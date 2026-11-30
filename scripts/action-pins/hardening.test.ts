@@ -134,6 +134,28 @@ describe('action-pins modular hardening', () => {
     const validSha = '3d3c42e5aac5ba805825da76410c181273ba90b1';
 
     fs.writeFileSync(
+      path.join(workflowsDir, 'local.yml'),
+      [
+        'name: Local Reusable Workflow',
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  local-noop:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 5',
+        '    steps:',
+        '      - run: echo "ok"',
+        '',
+      ].join('\n')
+    );
+
+    const localActionDir = path.join(tempDir, '.github', 'actions', 'valid-composite');
+    fs.mkdirSync(localActionDir, { recursive: true });
+    fs.writeFileSync(path.join(localActionDir, 'action.yml'), 'name: Valid Composite\n');
+
+    fs.writeFileSync(
       path.join(workflowsDir, 'multiline-valid.yml'),
       [
         'name: Valid Multiline & Reusable Job Uses',
@@ -155,6 +177,7 @@ describe('action-pins modular hardening', () => {
         `          actions/checkout@${validSha} # v7.0.1`,
         '        with:',
         '          persist-credentials: false',
+        '      - uses: ./.github/actions/valid-composite',
         '      - uses: >- # v7.1.0',
         '          actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
         '',
@@ -162,6 +185,9 @@ describe('action-pins modular hardening', () => {
     );
 
     expect(checkActionPins(workflowsDir).violations).toEqual([]);
+
+    const missingManifestDir = path.join(tempDir, '.github', 'actions', 'empty-dir');
+    fs.mkdirSync(missingManifestDir, { recursive: true });
 
     fs.writeFileSync(
       path.join(workflowsDir, 'multiline-invalid.yml'),
@@ -174,6 +200,8 @@ describe('action-pins modular hardening', () => {
         'jobs:',
         '  unpinned-reusable:',
         '    uses: octo-org/shared-workflows/.github/workflows/release.yml@main',
+        '  missing-local-workflow:',
+        '    uses: ./.github/workflows/missing-local.yml',
         '  empty-job-uses:',
         '    uses:',
         '  step-forms:',
@@ -186,6 +214,7 @@ describe('action-pins modular hardening', () => {
         '      - uses: "   "',
         '      - uses: [actions/upload-artifact@v4]',
         `      - uses: docker://alpine@${validSha} # v3.20.0`,
+        '      - uses: ./.github/actions/empty-dir',
         '',
       ].join('\n')
     );
@@ -197,6 +226,16 @@ describe('action-pins modular hardening', () => {
           filePath: '.github/workflows/multiline-invalid.yml',
           actionRef: 'octo-org/shared-workflows/.github/workflows/release.yml@main',
           reason: expect.stringContaining('is not a 40-character commit SHA'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/multiline-invalid.yml',
+          actionRef: './.github/workflows/missing-local.yml',
+          reason: expect.stringContaining('does not exist'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/multiline-invalid.yml',
+          actionRef: './.github/actions/empty-dir',
+          reason: expect.stringContaining('missing an action.yml, action.yaml, or Dockerfile manifest'),
         }),
         expect.objectContaining({
           filePath: '.github/workflows/multiline-invalid.yml',

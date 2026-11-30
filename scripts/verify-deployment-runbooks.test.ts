@@ -1422,4 +1422,32 @@ describe('verify-deployment-runbooks', () => {
       ])
     );
   });
+
+  it('supports isolated scoped next.config.ts arguments for fast pre-commit validation', () => {
+    const isolatedDir = fs.mkdtempSync(path.join(path.dirname(tempDir), 'scoped-next-config-'));
+    try {
+      fs.copyFileSync(
+        path.join(process.cwd(), 'next.config.ts'),
+        path.join(isolatedDir, 'next.config.ts')
+      );
+      expect(verifyDeploymentRunbooks(isolatedDir, ['next.config.ts'])).toEqual([]);
+
+      fs.writeFileSync(
+        path.join(isolatedDir, 'next.config.ts'),
+        "const nextConfig = { output: 'export' };\nexport default nextConfig;\n",
+        'utf8'
+      );
+      expect(verifyDeploymentRunbooks(isolatedDir, ['next.config.ts'])).toEqual([
+        "next.config.ts: Must specify output: 'standalone' for provider-neutral deployment",
+        'next.config.ts: Missing server rewrite from `/uploads/:path*` to `/api/uploads/:path*`',
+      ]);
+
+      fs.unlinkSync(path.join(isolatedDir, 'next.config.ts'));
+      expect(verifyDeploymentRunbooks(isolatedDir, ['next.config.ts'])).toEqual([
+        'Required repository file not found: next.config.ts',
+      ]);
+    } finally {
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
+    }
+  });
 });

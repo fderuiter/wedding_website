@@ -185,4 +185,37 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
     );
     expect(res.stderr).toContain('src/lib/readinessManifest.ts');
   }, 25000);
+
+  it('reads src/lib/readinessManifest.ts from options.cwd to detect staged manifest drift or deletion', () => {
+    fs.mkdirSync(path.join(tempDir, 'prisma'), { recursive: true });
+    fs.mkdirSync(path.join(tempDir, 'src', 'lib'), { recursive: true });
+    fs.copyFileSync(
+      path.join(process.cwd(), 'prisma/schema.prisma'),
+      path.join(tempDir, 'prisma/schema.prisma'),
+    );
+    fs.cpSync(
+      path.join(process.cwd(), 'prisma/migrations'),
+      path.join(tempDir, 'prisma/migrations'),
+      { recursive: true },
+    );
+
+    const manifestRaw = fs.readFileSync(
+      path.join(process.cwd(), 'src/lib/readinessManifest.ts'),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'src/lib/readinessManifest.ts'),
+      manifestRaw.replace("  'AuthLockout',\n", ''),
+      'utf8',
+    );
+
+    expect(verifyReadinessManifestParity({ cwd: tempDir })).toEqual([
+      expect.stringContaining('AuthLockout'),
+    ]);
+
+    fs.unlinkSync(path.join(tempDir, 'src/lib/readinessManifest.ts'));
+    expect(verifyReadinessManifestParity({ cwd: tempDir })).toEqual([
+      expect.stringContaining('Readiness manifest file not found'),
+    ]);
+  });
 });

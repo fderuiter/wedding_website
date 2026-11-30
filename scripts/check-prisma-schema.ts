@@ -194,6 +194,29 @@ function findDuplicates(items: readonly string[]): string[] {
   return Array.from(duplicates);
 }
 
+function parseManifestStringArray(source: string, exportName: string): string[] | null {
+  const stripped = source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\r\n]*/g, '');
+  const pattern = new RegExp(
+    `export\\s+const\\s+${exportName}\\s*(?::[^=]+)?=\\s*\\[([\\s\\S]*?)\\]`
+  );
+  const match = stripped.match(pattern);
+  if (!match) {
+    return null;
+  }
+  const entries: string[] = [];
+  const literalRegex = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+  let literalMatch: RegExpExecArray | null;
+  while ((literalMatch = literalRegex.exec(match[1])) !== null) {
+    const val = (literalMatch[1] ?? literalMatch[2] ?? '').trim();
+    if (val) {
+      entries.push(val);
+    }
+  }
+  return entries;
+}
+
 export function verifyReadinessManifestParity(options: {
   cwd?: string;
   schemaPath?: string;
@@ -204,10 +227,31 @@ export function verifyReadinessManifestParity(options: {
   const cwd = options.cwd ?? process.cwd();
   const schemaAbsPath = path.resolve(cwd, options.schemaPath ?? 'prisma/schema.prisma');
   const migrationsAbsPath = path.resolve(cwd, options.migrationsPath ?? 'prisma/migrations');
-  const manifestTables = options.requiredTables ?? REQUIRED_SCHEMA_TABLES;
-  const manifestMigrations = options.requiredMigrations ?? REQUIRED_MIGRATION_NAMES;
+  const manifestAbsPath = path.resolve(cwd, 'src/lib/readinessManifest.ts');
 
   const issues: string[] = [];
+
+  let diskTables: readonly string[] | null = null;
+  let diskMigrations: readonly string[] | null = null;
+  if (!options.requiredTables || !options.requiredMigrations) {
+    if (!fs.existsSync(manifestAbsPath)) {
+      issues.push(`Readiness manifest file not found at ${manifestAbsPath}.`);
+      return issues;
+    }
+    const manifestRaw = fs.readFileSync(manifestAbsPath, 'utf8');
+    diskTables = parseManifestStringArray(manifestRaw, 'REQUIRED_SCHEMA_TABLES');
+    diskMigrations = parseManifestStringArray(manifestRaw, 'REQUIRED_MIGRATION_NAMES');
+    if (diskTables === null || diskMigrations === null) {
+      issues.push(
+        'src/lib/readinessManifest.ts must export REQUIRED_SCHEMA_TABLES and REQUIRED_MIGRATION_NAMES arrays.'
+      );
+      return issues;
+    }
+  }
+
+  const manifestTables = options.requiredTables ?? diskTables ?? REQUIRED_SCHEMA_TABLES;
+  const manifestMigrations =
+    options.requiredMigrations ?? diskMigrations ?? REQUIRED_MIGRATION_NAMES;
 
   if (!fs.existsSync(schemaAbsPath)) {
     issues.push(`Prisma schema file not found at ${schemaAbsPath}.`);

@@ -19,7 +19,16 @@ function checkGitRepo() {
   }
 }
 
-if (process.env.CI || process.env.CONTINUOUS_INTEGRATION || !checkGitRepo()) {
+function isCiEnvValue(raw) {
+  if (typeof raw !== 'string') return false;
+  return ['1', 'true'].includes(raw.trim().toLowerCase());
+}
+
+function isCiEnv() {
+  return isCiEnvValue(process.env.CI) || isCiEnvValue(process.env.CONTINUOUS_INTEGRATION);
+}
+
+if (isCiEnv() || !checkGitRepo()) {
   console.log('CI environment or not inside a Git repository. Skipping Git hooks configuration.');
   process.exit(0);
 }
@@ -40,6 +49,9 @@ try {
     }
   }
 } catch (err) {
-  console.warn('Warning: Failed to configure Git hooks:', err.message);
-  process.exit(0);
+  console.error(
+    'Error: Failed to configure Git hooks:',
+    err instanceof Error ? err.message : String(err)
+  );
+  process.exit(1);
 }

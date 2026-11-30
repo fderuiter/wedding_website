@@ -1050,7 +1050,51 @@ function extractPost010ChangelogSlice(changelogMd: string): {
   };
 }
 
-export function verifyDeploymentRunbooks(repoRoot: string = process.cwd()): string[] {
+function verifyScopedNextConfigContract(repoRoot: string): string[] {
+  const errors: string[] = [];
+  const nextConfigPath = path.join(repoRoot, 'next.config.ts');
+  if (!fs.existsSync(nextConfigPath) || !fs.statSync(nextConfigPath).isFile()) {
+    errors.push('Required repository file not found: next.config.ts');
+    return errors;
+  }
+
+  const nextConfigRaw = fs.readFileSync(nextConfigPath, 'utf8');
+  if (!/\boutput\s*:[^\r\n]*['"]standalone['"]/.test(nextConfigRaw)) {
+    errors.push(
+      "next.config.ts: Must specify output: 'standalone' for provider-neutral deployment"
+    );
+  }
+  if (
+    !nextConfigRaw.includes("source: '/uploads/:path*'") ||
+    !nextConfigRaw.includes("destination: '/api/uploads/:path*'")
+  ) {
+    errors.push('next.config.ts: Missing server rewrite from `/uploads/:path*` to `/api/uploads/:path*`');
+  }
+
+  const uploadRoutePath = path.join(repoRoot, 'src/app/api/uploads/[...path]/route.ts');
+  if (fs.existsSync(uploadRoutePath) && fs.statSync(uploadRoutePath).isFile()) {
+    const uploadRouteRaw = fs.readFileSync(uploadRoutePath, 'utf8');
+    if (!uploadRouteRaw.includes('X-Content-Type-Options') || !uploadRouteRaw.includes('nosniff')) {
+      errors.push('src/app/api/uploads/[...path]/route.ts: Must set `X-Content-Type-Options: nosniff` on responses');
+    }
+  }
+
+  return errors;
+}
+
+export function verifyDeploymentRunbooks(
+  repoRoot: string = process.cwd(),
+  targetFiles?: string[]
+): string[] {
+  if (targetFiles && targetFiles.length > 0) {
+    const relTargets = targetFiles.map((raw) =>
+      path.relative(repoRoot, path.resolve(repoRoot, raw)).replace(/\\/g, '/')
+    );
+    if (relTargets.every((rel) => rel === 'next.config.ts')) {
+      return verifyScopedNextConfigContract(repoRoot);
+    }
+  }
+
   const errors: string[] = [];
 
   const requiredFiles = [
@@ -4088,7 +4132,19 @@ export function verifyDeploymentRunbooks(repoRoot: string = process.cwd()): stri
 }
 
 function main(): void {
-  const errors = verifyDeploymentRunbooks(process.cwd());
+  const cliArgs = process.argv.slice(2);
+  const unknownFlags = cliArgs.filter((arg) => arg.startsWith('-'));
+  if (unknownFlags.length > 0) {
+    console.error(
+      `❌ Unknown option(s) passed to verify-deployment-runbooks.ts: ${unknownFlags.join(', ')}`
+    );
+    process.exit(1);
+  }
+
+  const errors = verifyDeploymentRunbooks(
+    process.cwd(),
+    cliArgs.length > 0 ? cliArgs : undefined
+  );
   if (errors.length > 0) {
     console.error('❌ Deployment runbook & upgrade contract verification failed:');
     for (const err of errors) {
@@ -4114,7 +4170,9 @@ runtime contracts across:
 
 const isMain =
   typeof process.argv[1] === 'string' &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  (path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)) ||
+    process.argv[1].endsWith('verify-deployment-runbooks.ts') ||
+    process.argv[1].endsWith('verify-deployment-runbooks.js'));
 
 if (isMain) {
   main();
