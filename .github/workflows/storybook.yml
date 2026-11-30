@@ -10,6 +10,11 @@ on:
         description: 'Pre-resolved GitHub Pages Storybook base path from caller'
         required: false
         type: string
+      caller_holds_lock:
+        description: 'Whether the calling workflow already manages run-level concurrency'
+        required: false
+        type: boolean
+        default: false
     outputs:
       storybook_base_path:
         description: 'Resolved GitHub Pages Storybook base path'
@@ -17,8 +22,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: storybook-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+  group: ${{ inputs.caller_holds_lock && format('caller-storybook-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) || format('storybook-{0}', github.ref) }}
+  cancel-in-progress: false
   queue: max
 
 jobs:

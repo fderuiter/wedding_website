@@ -53,6 +53,8 @@ updates:
       - dependency-name: "typescript"
         versions: [">= 6.1.0"]
         update-types: ["version-update:semver-major"]
+      - dependency-name: "@dimforge/rapier3d-compat"
+        versions: [">= 0.20.0"]
     groups:
       prisma:
         patterns:
