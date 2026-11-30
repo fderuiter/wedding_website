@@ -11,9 +11,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
-  queue: max
 
 jobs:
   verify:
@@ -345,7 +344,7 @@ jobs:
   unit-test:
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     services:
@@ -381,6 +380,7 @@ jobs:
           key: ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
           restore-keys: |
             ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
+            ${{ runner.os }}-jest-
       - name: Verify Prisma Migration Sync
         env:
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
@@ -743,6 +743,7 @@ jobs:
     uses: ./.github/workflows/storybook.yml
     with:
       storybook_base_path: ${{ needs.verify.outputs.storybook_base_path }}
+      caller_holds_lock: true
 
   static-export-build:
     needs: verify

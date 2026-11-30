@@ -481,7 +481,7 @@ describe('verify-setup-guides contract check', () => {
     const pkgPath = path.join(tempDir, 'package.json');
     fs.writeFileSync(
       pkgPath,
-      fs.readFileSync(pkgPath, 'utf8').replace('"@types/node": "^22.12.0"', '"@types/node": "^26.6.5"')
+      fs.readFileSync(pkgPath, 'utf8').replace(/"@types\/node":\s*"[^"]+"/, '"@types/node": "^26.6.5"')
     );
 
     const pretestPath = path.join(tempDir, 'scripts/pretest.mjs');

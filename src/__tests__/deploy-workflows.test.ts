@@ -519,13 +519,15 @@ process.exit(1);
       }
     }
 
-    // 4. ci.yml and storybook.yml enforce queue: max FIFO concurrency and deploy-docs locks github-pages
+    // 4. ci.yml isolates main push concurrency by run_id without queue: max, storybook.yml isolates caller_holds_lock with queue: max, and deploy-docs locks github-pages
     const ciDoc = parseDocument(ciYml, { version: '1.2', strict: true }).toJS() as {
       concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
       jobs?: Record<
         string,
         {
           if?: string;
+          uses?: string;
+          with?: Record<string, unknown>;
           concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
         }
       >;
@@ -533,17 +535,28 @@ process.exit(1);
     const storybookDoc = parseDocument(storybookYml, { version: '1.2', strict: true }).toJS() as WorkflowShape;
 
     expect(ciDoc.concurrency).toEqual({
-      group: '${{ github.workflow }}-${{ github.ref }}',
+      group:
+        "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}",
       'cancel-in-progress':
         "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
-      queue: 'max',
     });
+    expect(ciDoc.concurrency?.queue).toBeUndefined();
+    expect(ciDoc.jobs?.['storybook-build']?.uses).toBe('./.github/workflows/storybook.yml');
+    expect(ciDoc.jobs?.['storybook-build']?.with?.caller_holds_lock).toBe(true);
+
+    expect(storybookDoc.on?.workflow_call?.inputs?.caller_holds_lock).toEqual(
+      expect.objectContaining({ type: 'boolean', default: false })
+    );
     expect(storybookDoc.concurrency).toEqual({
-      group: 'storybook-${{ github.ref }}',
-      'cancel-in-progress':
-        "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
+      group:
+        "${{ inputs.caller_holds_lock && format('caller-storybook-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) || format('storybook-{0}', github.ref) }}",
+      'cancel-in-progress': false,
       queue: 'max',
     });
+    for (const forbiddenCtx of ['needs.', 'steps.', 'secrets.', 'strategy.', 'matrix.']) {
+      expect(ciDoc.concurrency?.group ?? '').not.toContain(forbiddenCtx);
+      expect(storybookDoc.concurrency?.group ?? '').not.toContain(forbiddenCtx);
+    }
     expect(ciDoc.jobs?.['prepare-docs']?.if).toBe(
       "github.ref == 'refs/heads/main' && github.event_name == 'push'"
     );

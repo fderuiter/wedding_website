@@ -154,19 +154,24 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(onSection).not.toContain('published');
 
     const ciConcurrency = extractTopLevelSection(ciWorkflow, 'concurrency');
-    expect(ciConcurrency).toContain('group: ${{ github.workflow }}-${{ github.ref }}');
+    expect(ciConcurrency).toContain(
+      "group: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}"
+    );
     expect(ciConcurrency).toContain(
       "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
     );
-    expect(ciConcurrency).toContain('queue: max');
+    expect(ciConcurrency).not.toContain('queue:');
 
     const storybookWorkflow = readWorkflow('storybook.yml');
+    const storybookOn = extractTopLevelSection(storybookWorkflow, 'on');
+    expect(storybookOn).toContain('caller_holds_lock:');
     const storybookConcurrency = extractTopLevelSection(storybookWorkflow, 'concurrency');
-    expect(storybookConcurrency).toContain('group: storybook-${{ github.ref }}');
     expect(storybookConcurrency).toContain(
-      "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+      "group: ${{ inputs.caller_holds_lock && format('caller-storybook-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) || format('storybook-{0}', github.ref) }}"
     );
+    expect(storybookConcurrency).toContain('cancel-in-progress: false');
     expect(storybookConcurrency).toContain('queue: max');
+    expect(storybookConcurrency).not.toContain('pull_request');
 
     for (const jobId of [
       'verify:',
@@ -2224,6 +2229,7 @@ process.exit(1);
     const storybookCiSection =
       (ciWorkflow.split(/\n  storybook-build:\n/)[1] ?? '').split(/\n  static-export-build:\n/)[0] ?? '';
     expect(storybookCiSection).toContain('uses: ./.github/workflows/storybook.yml');
+    expect(storybookCiSection).toContain('caller_holds_lock: true');
 
     const storybookWorkflow = readWorkflow('storybook.yml');
     expect(storybookWorkflow).toContain('run: npm ci --ignore-scripts');
