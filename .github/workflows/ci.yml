@@ -10,9 +10,8 @@ on:
   merge_group:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
-  queue: max
 
 jobs:
   verify:
@@ -742,6 +741,7 @@ jobs:
     uses: ./.github/workflows/storybook.yml
     with:
       storybook_base_path: ${{ needs.verify.outputs.storybook_base_path }}
+      caller_holds_lock: true
 
   static-export-build:
     needs: verify
