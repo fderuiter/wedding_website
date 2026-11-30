@@ -566,6 +566,7 @@ describe('Upgraded OpenAPI 3.0.3 AST Generator', () => {
       'POST /api/admin/registry/items/{id}/unclaim',
       'POST /api/admin/seating/auto-assign',
       'POST /api/admin/setup',
+      'POST /api/guest/recover',
     ]);
   });
 

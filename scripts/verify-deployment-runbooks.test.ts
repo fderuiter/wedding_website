@@ -1073,6 +1073,7 @@ describe('verify-deployment-runbooks', () => {
       fs
         .readFileSync(ciWorkflowPath, 'utf8')
         .replace('uses: ./.github/workflows/storybook.yml', 'uses: ./.github/workflows/other.yml')
+        .replace('caller_holds_lock: true', 'caller_holds_lock: false')
     );
 
     const errors = verifyDeploymentRunbooks(tempDir);
@@ -1098,6 +1099,9 @@ describe('verify-deployment-runbooks', () => {
         ),
         expect.stringContaining(
           '.github/workflows/ci.yml: `storybook-build` job must delegate to reusable workflow `./.github/workflows/storybook.yml`'
+        ),
+        expect.stringContaining(
+          '.github/workflows/ci.yml: `storybook-build` must pass `with.caller_holds_lock: true` to `./.github/workflows/storybook.yml`'
         ),
         expect.stringContaining(
           '.github/workflows/storybook.yml: `actions/cache` must cache "node_modules/.cache/storybook"'

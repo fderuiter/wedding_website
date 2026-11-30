@@ -4,8 +4,11 @@ import { fileURLToPath } from 'url';
 import { isMap, isPair, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 import {
   conditionExcludesTrigger,
+  evaluateConditionForTrigger,
   extractLocalWorkflowCallTarget,
+  getDeclaredWorkflowTriggers,
   getUntrustedWorkflowTriggers,
+  groupIsolatesTriggerByRunId,
   permissionsHaveWriteScope,
   UntrustedTriggerInfo,
 } from './action-pins/condition-parser';
@@ -28,7 +31,7 @@ const REMEDIATION_STEPS = [
   'All third-party GitHub Actions and reusable workflows must be pinned to full\n   40-character commit SHAs reachable from an upstream tag or branch.',
   'Every third-party uses: directive must include an inline "# v..." version comment:\n   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
   'Local workflow references (starting with ./) do not require commit SHAs.',
-  'Every non-cancelling concurrency block must set "queue: max" to queue pending runs in FIFO order.',
+  'Every non-cancelling concurrency block must set "queue: max" with "cancel-in-progress: false" (never combining "queue: max" with "true" or conditional "cancel-in-progress" expressions), or isolate non-cancelling runs via "github.run_id".',
   'Every job invoking actions/deploy-pages must set concurrency: { group: github-pages, cancel-in-progress: false, queue: max }.',
   'Every runs-on job must declare an integer "timeout-minutes" between 1 and 60 (reusable workflow caller jobs with uses: and no runs-on are exempt), and any step "timeout-minutes" must be an integer strictly less than its enclosing job "timeout-minutes".',
   'Step "run" scripts must bind GitHub Actions expressions via "env:" instead of interpolating "${{ ... }}" directly.',
@@ -105,22 +108,42 @@ function subsequentStepCleansDockerConfig(
   return false;
 }
 
-function concurrencyAlwaysCancelsInProgress(concurrencyNode: unknown): boolean {
-  if (!isMap(concurrencyNode)) {
+function concurrencyGroupIsolatesNonCancellingRuns(
+  concurrencyNode: unknown,
+  activeTriggers: string[]
+): boolean {
+  const groupVal = isScalar(concurrencyNode)
+    ? getScalarString(concurrencyNode)?.trim() ?? ''
+    : isMap(concurrencyNode)
+      ? getScalarString(concurrencyNode.get('group', true))?.trim() ?? ''
+      : '';
+  if (!groupVal) {
     return false;
   }
-  const cancelNode: unknown = concurrencyNode.get('cancel-in-progress', true);
-  if (!isScalar(cancelNode)) {
-    return false;
+
+  const cancelCondition = isMap(concurrencyNode)
+    ? getConditionString(concurrencyNode.get('cancel-in-progress', true))
+    : null;
+
+  if (activeTriggers.length === 0) {
+    return groupIsolatesTriggerByRunId(groupVal, '__unconditional__');
   }
-  if (cancelNode.value === true) {
-    return true;
+
+  let hasNonCancellingTrigger = false;
+  for (const trigger of activeTriggers) {
+    if (
+      cancelCondition !== null &&
+      evaluateConditionForTrigger(cancelCondition, trigger) === 'true'
+    ) {
+      continue;
+    }
+    hasNonCancellingTrigger = true;
+    if (!groupIsolatesTriggerByRunId(groupVal, trigger)) {
+      return false;
+    }
   }
-  if (typeof cancelNode.value === 'string') {
-    const trimmed = cancelNode.value.trim();
-    return trimmed === 'true' || /^\$\{\{\s*true\s*\}\}$/.test(trimmed);
-  }
-  return false;
+
+  return hasNonCancellingTrigger ? true : groupIsolatesTriggerByRunId(groupVal, '__unconditional__');
 }
 
 function hasGithubPagesFifoConcurrency(concurrencyNode: unknown): boolean {
@@ -170,28 +193,74 @@ function evaluateAstPolicies(
 
   const checkConcurrencyFifoQueue = (
     concurrencyNode: unknown,
-    scopeRef: string
+    scopeRef: string,
+    activeTriggers: string[]
   ): void => {
     if (concurrencyNode === undefined || concurrencyNode === null) {
       return;
     }
-    if (concurrencyAlwaysCancelsInProgress(concurrencyNode)) {
+
+    const queuePair = isMap(concurrencyNode)
+      ? findMapPair(concurrencyNode, 'queue')
+      : undefined;
+    const queueNode: unknown = queuePair?.value;
+    let queueVal: 'single' | 'max' | null = null;
+
+    if (queuePair) {
+      const rawQueue = getScalarString(queueNode)?.trim();
+      if (rawQueue === 'single' || rawQueue === 'max') {
+        queueVal = rawQueue;
+      } else {
+        const formattedQueue = isScalar(queueNode)
+          ? JSON.stringify(queueNode.value)
+          : 'non-scalar value';
+        addAstViolation(
+          queueNode ?? queuePair.key ?? concurrencyNode,
+          scopeRef,
+          `Invalid ${scopeRef}.queue value (${formattedQueue}); GitHub Actions allows only static "single" or "max" values for concurrency.queue.`
+        );
+        return;
+      }
+    }
+
+    const cancelPair = isMap(concurrencyNode)
+      ? findMapPair(concurrencyNode, 'cancel-in-progress')
+      : undefined;
+    const cancelNode: unknown = cancelPair?.value;
+    const alwaysCancels =
+      isScalar(cancelNode) &&
+      (cancelNode.value === true ||
+        (typeof cancelNode.value === 'string' &&
+          (cancelNode.value.trim() === 'true' ||
+            /^\$\{\{\s*true\s*\}\}$/.test(cancelNode.value.trim()))));
+
+    if (queueVal === 'max') {
+      if (cancelPair && !(isScalar(cancelNode) && cancelNode.value === false)) {
+        addAstViolation(
+          cancelNode ?? cancelPair.key ?? queueNode ?? concurrencyNode,
+          scopeRef,
+          `${scopeRef} block cannot combine "queue: max" with "cancel-in-progress: true" or a conditional "cancel-in-progress" expression; GitHub Actions rejects "queue: max" when cancelling in-progress runs.`
+        );
+      }
       return;
     }
-    const queueNode: unknown = isMap(concurrencyNode)
-      ? concurrencyNode.get('queue', true)
-      : undefined;
-    const queueVal = getScalarString(queueNode)?.trim();
-    if (queueVal !== 'max') {
-      addAstViolation(
-        queueNode ?? concurrencyNode,
-        scopeRef,
-        `Non-cancelling ${scopeRef} block must set "queue: max" to queue pending runs in FIFO order without evicting commits.`
-      );
+
+    if (
+      alwaysCancels ||
+      concurrencyGroupIsolatesNonCancellingRuns(concurrencyNode, activeTriggers)
+    ) {
+      return;
     }
+
+    addAstViolation(
+      queueNode ?? concurrencyNode,
+      scopeRef,
+      `Non-cancelling ${scopeRef} block must set "queue: max" to queue pending runs in FIFO order without evicting commits (or isolate non-cancelling runs via "github.run_id").`
+    );
   };
 
   const onNode: unknown = doc.contents.get('on', true);
+  const declaredTriggers = getDeclaredWorkflowTriggers(onNode);
   const directTriggers = getUntrustedWorkflowTriggers(onNode);
   const triggerInfos: UntrustedTriggerInfo[] = directTriggers.map((trigger) => ({
     trigger,
@@ -213,7 +282,7 @@ function evaluateAstPolicies(
   const topPermissionsNode: unknown = doc.contents.get('permissions', true);
   const topConcurrencyNode: unknown = doc.contents.get('concurrency', true);
 
-  checkConcurrencyFifoQueue(topConcurrencyNode, 'concurrency');
+  checkConcurrencyFifoQueue(topConcurrencyNode, 'concurrency', declaredTriggers);
 
   // Rule: workflow_call.secrets must not declare unused secrets
   const jobsNode: unknown = doc.contents.get('jobs', true);
@@ -317,7 +386,14 @@ function evaluateAstPolicies(
     const jobHasWritePermissions = permissionsHaveWriteScope(jobPermissionsNode);
 
     const jobConcurrencyNode: unknown = jobMap.get('concurrency', true);
-    checkConcurrencyFifoQueue(jobConcurrencyNode, `jobs.${jobId}.concurrency`);
+    const activeJobTriggers = jobIf
+      ? declaredTriggers.filter((trigger) => !conditionExcludesTrigger(jobIf, trigger))
+      : declaredTriggers;
+    checkConcurrencyFifoQueue(
+      jobConcurrencyNode,
+      `jobs.${jobId}.concurrency`,
+      activeJobTriggers
+    );
     const effectiveJobConcurrency: unknown = jobMap.has('concurrency')
       ? jobConcurrencyNode
       : topConcurrencyNode;

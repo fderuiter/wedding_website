@@ -3046,12 +3046,57 @@ export function verifyDeploymentRunbooks(
     );
   } else {
     const wfCallNode: unknown = storybookOnNode.get('workflow_call', true);
+    const wfCallInputs: unknown = isMap(wfCallNode) ? wfCallNode.get('inputs', true) : null;
+    const callerLockInput: unknown = isMap(wfCallInputs)
+      ? wfCallInputs.get('caller_holds_lock', true)
+      : null;
+    const callerLockType = isMap(callerLockInput) ? callerLockInput.get('type', true) : null;
+    const callerLockDefault = isMap(callerLockInput) ? callerLockInput.get('default', true) : null;
+    if (
+      !isScalar(callerLockType) ||
+      callerLockType.value !== 'boolean' ||
+      !isScalar(callerLockDefault) ||
+      callerLockDefault.value !== false
+    ) {
+      errors.push(
+        '.github/workflows/storybook.yml: `on.workflow_call.inputs.caller_holds_lock` must declare `type: boolean` with `default: false`'
+      );
+    }
     const wfCallOutputs: unknown = isMap(wfCallNode) ? wfCallNode.get('outputs', true) : null;
     if (!isMap(wfCallOutputs) || !wfCallOutputs.has('storybook_base_path')) {
       errors.push(
         '.github/workflows/storybook.yml: `on.workflow_call.outputs` must export `storybook_base_path`'
       );
     }
+  }
+
+  const storybookConcurrencyNode: unknown = isMap(storybookDoc.contents)
+    ? storybookDoc.contents.get('concurrency', true)
+    : null;
+  const storybookGroupNode: unknown = isMap(storybookConcurrencyNode)
+    ? storybookConcurrencyNode.get('group', true)
+    : null;
+  const storybookCancelNode: unknown = isMap(storybookConcurrencyNode)
+    ? storybookConcurrencyNode.get('cancel-in-progress', true)
+    : null;
+  const storybookQueueNode: unknown = isMap(storybookConcurrencyNode)
+    ? storybookConcurrencyNode.get('queue', true)
+    : null;
+  const storybookGroup =
+    isScalar(storybookGroupNode) && typeof storybookGroupNode.value === 'string'
+      ? storybookGroupNode.value.trim()
+      : '';
+  if (
+    !storybookGroup.includes('inputs.caller_holds_lock') ||
+    !storybookGroup.includes('github.run_id') ||
+    !isScalar(storybookCancelNode) ||
+    storybookCancelNode.value !== false ||
+    !isScalar(storybookQueueNode) ||
+    storybookQueueNode.value !== 'max'
+  ) {
+    errors.push(
+      '.github/workflows/storybook.yml: `concurrency` must isolate `inputs.caller_holds_lock` runs via `github.run_id` with `cancel-in-progress: false` and `queue: max`'
+    );
   }
 
   const standaloneStorybookCache = extractCacheConfig(extractJobSteps(storybookDoc, 'build'));
@@ -3099,6 +3144,14 @@ export function verifyDeploymentRunbooks(
   if (!ciStorybookBaseInput.includes('needs.verify.outputs.storybook_base_path')) {
     errors.push(
       '.github/workflows/ci.yml: `storybook-build` must pass `with.storybook_base_path: ${{ needs.verify.outputs.storybook_base_path }}` to `./.github/workflows/storybook.yml`'
+    );
+  }
+  const ciStorybookCallerLockNode: unknown = isMap(ciStorybookWithNode)
+    ? ciStorybookWithNode.get('caller_holds_lock', true)
+    : null;
+  if (!isScalar(ciStorybookCallerLockNode) || ciStorybookCallerLockNode.value !== true) {
+    errors.push(
+      '.github/workflows/ci.yml: `storybook-build` must pass `with.caller_holds_lock: true` to `./.github/workflows/storybook.yml`'
     );
   }
   const ciVerifyJob: unknown = isMap(ciJobsNode) ? ciJobsNode.get('verify', true) : null;

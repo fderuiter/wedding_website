@@ -9,6 +9,10 @@ import path from 'path';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { parseDocument, isMap, isPair, isScalar, isSeq } from 'yaml';
 import { server as mswServer } from '../src/mocks/server';
+import {
+  evaluateConditionForTrigger,
+  groupIsolatesTriggerByRunId,
+} from './action-pins/condition-parser';
 import { checkActionPins, verifyUpstreamActionPins } from './check-action-pins';
 
 const REPO_ROOT = process.cwd();
@@ -571,10 +575,11 @@ describe('check-action-pins', () => {
 
     fs.rmSync(path.join(workflowsDir, 'missing-queues.yml'));
     fs.rmSync(path.join(workflowsDir, 'cancelling-pages.yml'));
+
     fs.writeFileSync(
-      path.join(workflowsDir, 'compliant-queues.yml'),
+      path.join(workflowsDir, 'invalid-queues.yml'),
       [
-        'name: Compliant Queue & Pages Workflow',
+        'name: Invalid Queue & Cancelling Combinations',
         'on:',
         '  push:',
         '    branches: [ main ]',
@@ -586,12 +591,111 @@ describe('check-action-pins', () => {
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
         '  queue: max',
         'jobs:',
+        '  true-cancel-max:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    concurrency:',
+        '      group: pr-${{ github.ref }}',
+        '      cancel-in-progress: true',
+        '      queue: max',
+        '    steps:',
+        '      - run: echo "bad"',
+        '  bogus-queue-name:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    concurrency:',
+        '      group: fifo-${{ github.ref }}',
+        '      cancel-in-progress: false',
+        '      queue: fifo',
+        '    steps:',
+        '      - run: echo "bad"',
+        '  expr-queue-value:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    concurrency:',
+        '      group: expr-${{ github.ref }}',
+        '      cancel-in-progress: false',
+        "      queue: ${{ github.event_name == 'push' && 'max' || 'single' }}",
+        '    steps:',
+        '      - run: echo "bad"',
+        '  inverted-run-id-branch:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    concurrency:',
+        "      group: ${{ github.event_name == 'pull_request' && format('CI-{0}-{1}', github.ref, github.run_id) || format('CI-{0}', github.ref) }}",
+        "      cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        '    steps:',
+        '      - run: echo "bad"',
+        '',
+      ].join('\n')
+    );
+
+    const invalidQueueViolations = checkActionPins(workflowsDir).violations.filter(
+      (v) => v.filePath === '.github/workflows/invalid-queues.yml'
+    );
+    expect(invalidQueueViolations).toEqual([
+      expect.objectContaining({
+        actionRef: 'concurrency',
+        reason: expect.stringContaining(
+          'concurrency block cannot combine "queue: max" with "cancel-in-progress: true" or a conditional "cancel-in-progress" expression'
+        ),
+      }),
+      expect.objectContaining({
+        actionRef: 'jobs.true-cancel-max.concurrency',
+        reason: expect.stringContaining(
+          'jobs.true-cancel-max.concurrency block cannot combine "queue: max" with "cancel-in-progress: true"'
+        ),
+      }),
+      expect.objectContaining({
+        actionRef: 'jobs.bogus-queue-name.concurrency',
+        reason: expect.stringContaining(
+          'Invalid jobs.bogus-queue-name.concurrency.queue value ("fifo")'
+        ),
+      }),
+      expect.objectContaining({
+        actionRef: 'jobs.expr-queue-value.concurrency',
+        reason: expect.stringContaining(
+          'GitHub Actions allows only static "single" or "max" values for concurrency.queue'
+        ),
+      }),
+      expect.objectContaining({
+        actionRef: 'jobs.inverted-run-id-branch.concurrency',
+        reason: expect.stringContaining(
+          'Non-cancelling jobs.inverted-run-id-branch.concurrency block must set "queue: max"'
+        ),
+      }),
+    ]);
+
+    fs.rmSync(path.join(workflowsDir, 'invalid-queues.yml'));
+    fs.writeFileSync(
+      path.join(workflowsDir, 'compliant-queues.yml'),
+      [
+        'name: Compliant Queue & Pages Workflow',
+        'on:',
+        '  push:',
+        '    branches: [ main ]',
+        '  pull_request:',
+        'permissions:',
+        '  contents: read',
+        'concurrency:',
+        "  group: ${{ github.event_name == 'pull_request' && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}",
+        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        'jobs:',
         '  pr-lint:',
         '    runs-on: ubuntu-latest',
         '    timeout-minutes: 10',
         '    concurrency:',
         '      group: pr-lint-${{ github.ref }}',
         '      cancel-in-progress: true',
+        '      queue: single',
+        '    steps:',
+        '      - run: echo "ok"',
+        '  isolated-run:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    concurrency:',
+        '      group: isolated-${{ github.ref }}-${{ github.run_id }}',
+        '      cancel-in-progress: false',
         '    steps:',
         '      - run: echo "ok"',
         '  deploy-docs:',
@@ -626,6 +730,50 @@ describe('check-action-pins', () => {
       { cwd: tempDir, encoding: 'utf8' }
     );
     expect(cliUnknownFlag.status).toBe(1);
+  });
+
+  it('evaluates quoted format() and event_name expressions in linear time without ReDoS backtracking', () => {
+    const repeatedEscapes = '\\!'.repeat(5000);
+    const start = performance.now();
+
+    expect(
+      groupIsolatesTriggerByRunId(
+        `\${{ (github.event_name == "pull_request" && format("${repeatedEscapes}\\"{0}", github.run_id)) || format("CI-{0}-{1}", github.ref, github.run_id) }}`,
+        'pull_request'
+      )
+    ).toBe(true);
+    expect(
+      groupIsolatesTriggerByRunId(
+        `\${{ (inputs.flag && format("${repeatedEscapes}\n")) || github.run_id }}`,
+        'push'
+      )
+    ).toBe(false);
+    expect(
+      groupIsolatesTriggerByRunId(
+        `\${{ format("${repeatedEscapes}\\") || format(" || github.run_id }}`,
+        'push'
+      )
+    ).toBe(false);
+    expect(
+      groupIsolatesTriggerByRunId(
+        "${{ (inputs.flag && format('CI-{0}') == format('other')) || format('CI-{0}-{1}', github.ref, github.run_id) }}",
+        'workflow_dispatch'
+      )
+    ).toBe(false);
+    expect(
+      evaluateConditionForTrigger(
+        `\${{ github.event_name == "${repeatedEscapes}" }}`,
+        'pull_request'
+      )
+    ).toBe('false');
+    expect(
+      evaluateConditionForTrigger(
+        `\${{ "${repeatedEscapes}" != github.event_name }}`,
+        'pull_request'
+      )
+    ).toBe('true');
+
+    expect(performance.now() - start).toBeLessThan(200);
   });
 
   it('rejects runs-on jobs with missing, non-integer, zero, negative, or over-60 timeout-minutes and invalid step timeouts', () => {
