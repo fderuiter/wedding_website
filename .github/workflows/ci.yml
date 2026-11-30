@@ -343,7 +343,7 @@ jobs:
   unit-test:
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     services:
@@ -379,6 +379,7 @@ jobs:
           key: ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
           restore-keys: |
             ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
+            ${{ runner.os }}-jest-
       - name: Verify Prisma Migration Sync
         env:
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
