@@ -219,15 +219,58 @@ function tokenizeCondition(expr: string): ConditionToken[] | null {
   return tokens;
 }
 
-function unquoteLiteral(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('\'') && trimmed.endsWith('\'')) {
-    return trimmed.slice(1, -1).replace(/''/g, '\'');
+function readQuotedStringPrefix(
+  raw: string,
+  startIndex = 0
+): { value: string; endIndex: number } | null {
+  if (startIndex < 0 || startIndex >= raw.length) {
+    return null;
   }
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1');
+  const quote = raw[startIndex];
+  if (quote !== '\'' && quote !== '"') {
+    return null;
+  }
+  let value = '';
+  let i = startIndex + 1;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (quote === '\'') {
+      if (ch === '\'') {
+        if (raw[i + 1] === '\'') {
+          value += '\'';
+          i += 2;
+          continue;
+        }
+        return { value, endIndex: i + 1 };
+      }
+      value += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= raw.length) {
+        return null;
+      }
+      value += raw[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      return { value, endIndex: i + 1 };
+    }
+    value += ch;
+    i += 1;
   }
   return null;
+}
+
+function unquoteLiteral(raw: string): string | null {
+  const trimmed = raw.trim();
+  const parsed = readQuotedStringPrefix(trimmed, 0);
+  if (!parsed || parsed.endIndex !== trimmed.length) {
+    return null;
+  }
+  return parsed.value;
 }
 
 function evaluateAtomForTrigger(
@@ -245,34 +288,41 @@ function evaluateAtomForTrigger(
     return 'true';
   }
 
-  const lhsMatch = trimmed.match(
-    /^github\.event_name\s*(==|!=)\s*('(?:''|[^'])*'|"(?:\\.|[^"])*")$/
-  );
-  if (lhsMatch) {
-    const op = lhsMatch[1];
-    const compared = unquoteLiteral(lhsMatch[2])?.toLowerCase();
-    if (compared !== undefined) {
-      if (viaWorkflowCall && compared === 'workflow_call') {
-        return 'unknown';
+  if (trimmed.startsWith('github.event_name')) {
+    const afterIdent = trimmed.slice('github.event_name'.length).trimStart();
+    const op = afterIdent.startsWith('==')
+      ? '=='
+      : afterIdent.startsWith('!=')
+        ? '!='
+        : null;
+    if (op !== null) {
+      const compared = unquoteLiteral(afterIdent.slice(op.length))?.toLowerCase();
+      if (compared !== undefined) {
+        if (viaWorkflowCall && compared === 'workflow_call') {
+          return 'unknown';
+        }
+        const isEqual = compared === triggerLower;
+        return op === '=='
+          ? isEqual
+            ? 'true'
+            : 'false'
+          : isEqual
+            ? 'false'
+            : 'true';
       }
-      const isEqual = compared === triggerLower;
-      return op === '=='
-        ? isEqual
-          ? 'true'
-          : 'false'
-        : isEqual
-          ? 'false'
-          : 'true';
     }
   }
 
-  const rhsMatch = trimmed.match(
-    /^('(?:''|[^'])*'|"(?:\\.|[^"])*")\s*(==|!=)\s*github\.event_name$/
-  );
-  if (rhsMatch) {
-    const compared = unquoteLiteral(rhsMatch[1])?.toLowerCase();
-    const op = rhsMatch[2];
-    if (compared !== undefined) {
+  const leadingLiteral = readQuotedStringPrefix(trimmed, 0);
+  if (leadingLiteral) {
+    const afterLiteral = trimmed.slice(leadingLiteral.endIndex).trimStart();
+    const op = afterLiteral.startsWith('==')
+      ? '=='
+      : afterLiteral.startsWith('!=')
+        ? '!='
+        : null;
+    if (op !== null && afterLiteral.slice(op.length).trim() === 'github.event_name') {
+      const compared = leadingLiteral.value.toLowerCase();
       if (viaWorkflowCall && compared === 'workflow_call') {
         return 'unknown';
       }
@@ -524,10 +574,22 @@ function isDefinitelyTruthyValueExpr(raw: string): boolean {
   if (unquoted !== null) {
     return unquoted.length > 0;
   }
-  const formatMatch = trimmed.match(/^format\s*\(\s*('(?:''|[^'])*'|"(?:\\.|[^"])*")/);
-  if (formatMatch) {
-    const fmtTemplate = unquoteLiteral(formatMatch[1]);
-    return fmtTemplate !== null && fmtTemplate.replace(/\{\d+\}/g, '').length > 0;
+  if (trimmed.startsWith('format')) {
+    const afterKeyword = trimmed.slice('format'.length).trimStart();
+    if (
+      afterKeyword.startsWith('(') &&
+      afterKeyword.endsWith(')') &&
+      stripOuterParens(afterKeyword) !== afterKeyword
+    ) {
+      const innerArgs = afterKeyword.slice(1, -1).trimStart();
+      const firstArg = readQuotedStringPrefix(innerArgs, 0);
+      if (firstArg !== null) {
+        const restArgs = innerArgs.slice(firstArg.endIndex).trimStart();
+        if (restArgs.length === 0 || restArgs.startsWith(',')) {
+          return firstArg.value.replace(/\{\d+\}/g, '').length > 0;
+        }
+      }
+    }
   }
   return false;
 }
@@ -572,16 +634,49 @@ function extractWorkflowExpressions(raw: string): string[] {
   return expressions;
 }
 
+function hasBalancedQuotesAndParens(expr: string): boolean {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '\'' && !inDouble) {
+      if (inSingle && expr[i + 1] === '\'') {
+        i += 1;
+        continue;
+      }
+      inSingle = !inSingle;
+    } else if (inDouble && ch === '\\') {
+      if (i + 1 >= expr.length) {
+        return false;
+      }
+      i += 1;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (!inSingle && !inDouble) {
+      if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+        if (depth < 0) {
+          return false;
+        }
+      }
+    }
+  }
+  return !inSingle && !inDouble && depth === 0;
+}
+
 function expressionGuaranteesRunIdOnTrigger(exprRaw: string, trigger: string): boolean {
   const expr = stripOuterParens(exprRaw);
-  if (!expr) {
+  if (!expr || !hasBalancedQuotesAndParens(expr)) {
     return false;
   }
 
   const orIdx = findLastTopLevelOperator(expr, '||');
   if (orIdx !== -1) {
-    const lhs = expr.slice(0, orIdx).trim();
-    const rhs = expr.slice(orIdx + 2).trim();
+    const lhs = stripOuterParens(expr.slice(0, orIdx));
+    const rhs = stripOuterParens(expr.slice(orIdx + 2));
     const andIdx = findLastTopLevelOperator(lhs, '&&');
     if (andIdx !== -1) {
       const cond = lhs.slice(0, andIdx).trim();

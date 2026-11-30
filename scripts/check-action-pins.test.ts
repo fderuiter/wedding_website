@@ -9,6 +9,10 @@ import path from 'path';
 import { http as mswHttp, HttpResponse } from 'msw';
 import { parseDocument, isMap, isPair, isScalar, isSeq } from 'yaml';
 import { server as mswServer } from '../src/mocks/server';
+import {
+  evaluateConditionForTrigger,
+  groupIsolatesTriggerByRunId,
+} from './action-pins/condition-parser';
 import { checkActionPins, verifyUpstreamActionPins } from './check-action-pins';
 
 const REPO_ROOT = process.cwd();
@@ -708,6 +712,50 @@ describe('check-action-pins', () => {
       { cwd: tempDir, encoding: 'utf8' }
     );
     expect(cliUnknownFlag.status).toBe(1);
+  });
+
+  it('evaluates quoted format() and event_name expressions in linear time without ReDoS backtracking', () => {
+    const repeatedEscapes = '\\!'.repeat(5000);
+    const start = performance.now();
+
+    expect(
+      groupIsolatesTriggerByRunId(
+        `\${{ (github.event_name == "pull_request" && format("${repeatedEscapes}\\"{0}", github.run_id)) || format("CI-{0}-{1}", github.ref, github.run_id) }}`,
+        'pull_request'
+      )
+    ).toBe(true);
+    expect(
+      groupIsolatesTriggerByRunId(
+        `\${{ (inputs.flag && format("${repeatedEscapes}\n")) || github.run_id }}`,
+        'push'
+      )
+    ).toBe(false);
+    expect(
+      groupIsolatesTriggerByRunId(
+        `\${{ format("${repeatedEscapes}\\") || format(" || github.run_id }}`,
+        'push'
+      )
+    ).toBe(false);
+    expect(
+      groupIsolatesTriggerByRunId(
+        "${{ (inputs.flag && format('CI-{0}') == format('other')) || format('CI-{0}-{1}', github.ref, github.run_id) }}",
+        'workflow_dispatch'
+      )
+    ).toBe(false);
+    expect(
+      evaluateConditionForTrigger(
+        `\${{ github.event_name == "${repeatedEscapes}" }}`,
+        'pull_request'
+      )
+    ).toBe('false');
+    expect(
+      evaluateConditionForTrigger(
+        `\${{ "${repeatedEscapes}" != github.event_name }}`,
+        'pull_request'
+      )
+    ).toBe('true');
+
+    expect(performance.now() - start).toBeLessThan(200);
   });
 
   it('rejects runs-on jobs with missing, non-integer, zero, negative, or over-60 timeout-minutes and invalid step timeouts', () => {
