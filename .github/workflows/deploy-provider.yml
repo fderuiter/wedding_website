@@ -358,6 +358,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_ACTOR_LOGIN: ${{ github.actor }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           IMAGE_URI: ${{ steps.resolve.outputs.image_uri }}
           IMAGE_DIGEST: ${{ steps.resolve.outputs.image_digest }}
           RAW_TAG: ${{ inputs.image_tag }}
@@ -494,37 +495,8 @@ jobs:
             exit 1
           fi
 
-          API_BASE="${GITHUB_API_URL:-https://api.github.com}"
-          AUTH_ARGS=()
-          if [ -n "${GH_TOKEN:-}" ]; then
-            AUTH_ARGS=(-H "Authorization: Bearer ${GH_TOKEN}")
-          fi
-
-          if ! CI_RUNS_JSON=$(curl -fsSL \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "${AUTH_ARGS[@]}" \
-            "${API_BASE}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SOURCE_REVISION}&status=completed&per_page=100"); then
-            echo "::error::Failed to query ci.yml workflow runs for signed source revision '${SOURCE_REVISION}' in '${GITHUB_REPOSITORY}'. Blocking deployment."
-            exit 1
-          fi
-
-          VERIFIED_CI_RUN_ID=$(printf '%s' "$CI_RUNS_JSON" | jq -r \
-            --arg sha "$SOURCE_REVISION" \
-            --arg repo "$GITHUB_REPOSITORY" '
-            [
-              .workflow_runs[]?
-              | select(.status == "completed" and .conclusion == "success")
-              | select((.head_sha // "" | ascii_downcase) == ($sha | ascii_downcase))
-              | select((.head_repository == null) or ((.head_repository.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)))
-              | (.id | tostring)
-            ][0] // empty
-          ')
-
-          if [ -z "$VERIFIED_CI_RUN_ID" ]; then
-            echo "::error::No completed successful ci.yml workflow run found for signed source revision '${SOURCE_REVISION}' in '${GITHUB_REPOSITORY}'. Blocking deployment."
-            exit 1
-          fi
+          VERIFIED_CI_ROW=$(bash ./scripts/verify-release-target.sh --target-sha "$SOURCE_REVISION" --ci-only)
+          IFS='|' read -r _ _ _ VERIFIED_CI_RUN_ID <<< "$VERIFIED_CI_ROW"
 
           echo "source_ref=${EXPECTED_SOURCE_REF}" >> "$GITHUB_OUTPUT"
           echo "source_revision=${SOURCE_REVISION}" >> "$GITHUB_OUTPUT"
@@ -590,6 +562,10 @@ jobs:
           VERIFIED_ROW=$(bash ./scripts/verify-release-target.sh "${VERIFY_ARGS[@]}")
           IFS='|' read -r TARGET_SHA_LOWER VERIFICATION_SOURCE MATCHED_TAG VERIFIED_CI_RUN_ID <<< "$VERIFIED_ROW"
 
+          TRUSTED_VERIFY_SCRIPT="${RUNNER_TEMP:-/tmp}/trusted-verify-release-target.sh"
+          cp ./scripts/verify-release-target.sh "$TRUSTED_VERIFY_SCRIPT"
+          chmod 755 "$TRUSTED_VERIFY_SCRIPT"
+
           if ! git rev-parse --verify "${TARGET_SHA_LOWER}^1" >/dev/null 2>&1; then
             if git remote get-url origin >/dev/null 2>&1; then
               GIT_AUTH_ARGS=()
@@ -606,6 +582,7 @@ jobs:
           git checkout --detach "$TARGET_SHA_LOWER"
 
           echo "target_sha=${TARGET_SHA_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "verify_script_path=${TRUSTED_VERIFY_SCRIPT}" >> "$GITHUB_OUTPUT"
           echo "cloud_run_labels=commit-sha=${TARGET_SHA_LOWER}" >> "$GITHUB_OUTPUT"
           echo "Verified standalone promotion commit ${TARGET_SHA_LOWER} (source: ${VERIFICATION_SOURCE}, tag: ${MATCHED_TAG:-none}, CI run: ${VERIFIED_CI_RUN_ID}) and detached HEAD."
 
@@ -660,42 +637,69 @@ jobs:
         timeout-minutes: 3
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ steps.standalone-target.outputs.target_sha }}
           TARGET_ENV: ${{ inputs.environment || 'production' }}
+          VERIFY_SCRIPT_PATH: ${{ steps.standalone-target.outputs.verify_script_path }}
         with:
           script: |
+            const { execFileSync } = require('child_process');
+            const path = require('path');
+
             const targetSha = (process.env.TARGET_SHA || '').trim();
             const normalizedTargetSha = targetSha.toLowerCase();
             const targetEnv = (process.env.TARGET_ENV || 'production').trim();
             const fullRepo = `${context.repo.owner}/${context.repo.repo}`;
+            const normalizedFullRepo = fullRepo.toLowerCase();
 
-            const ciRuns = await github.paginate(
-              github.rest.actions.listWorkflowRuns,
-              {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: 'ci.yml',
-                head_sha: targetSha,
-                status: 'completed',
-                per_page: 100,
-              }
-            );
-
-            const successfulCiRun = ciRuns.find(
-              (run) =>
-                run.conclusion === 'success' &&
-                (run.head_sha || '').toLowerCase() === normalizedTargetSha &&
-                (!run.head_repository || run.head_repository.full_name === fullRepo)
-            );
-
-            if (!successfulCiRun) {
+            if (!/^[a-f0-9]{40}$/.test(normalizedTargetSha)) {
               core.setFailed(
-                `Standalone live promotion blocked: no completed successful ci.yml workflow run found for commit ${targetSha} in ${fullRepo}.`
+                `Standalone live promotion blocked: invalid 40-character target commit SHA '${targetSha}'.`
               );
               return;
             }
 
-            const jobMatchesTargetEnvironment = (job) => {
+            const verifyScriptPath =
+              (process.env.VERIFY_SCRIPT_PATH || '').trim() ||
+              path.resolve(process.cwd(), 'scripts', 'verify-release-target.sh');
+            let verifiedCiRunId = '';
+            try {
+              const verifiedRow = execFileSync(
+                'bash',
+                [verifyScriptPath, '--target-sha', targetSha, '--ci-only'],
+                {
+                  encoding: 'utf8',
+                  env: {
+                    ...process.env,
+                    GITHUB_REPOSITORY: fullRepo,
+                  },
+                }
+              ).trim();
+              verifiedCiRunId = (verifiedRow.split('|')[3] || '').trim();
+            } catch (err) {
+              const detail = (
+                err && typeof err === 'object' && 'stderr' in err && err.stderr
+                  ? String(err.stderr)
+                  : err instanceof Error
+                    ? err.message
+                    : String(err)
+              ).trim();
+              core.setFailed(
+                `Standalone live promotion blocked: no completed successful ci.yml workflow run found for commit ${targetSha} in ${fullRepo}.${detail ? ` ${detail}` : ''}`
+              );
+              return;
+            }
+
+            const isTrustedRepoRun = (run) =>
+              Boolean(
+                run &&
+                  run.head_repository != null &&
+                  typeof run.head_repository.full_name === 'string' &&
+                  run.head_repository.full_name.toLowerCase() === normalizedFullRepo
+              );
+
+            const expectedCommitStepLower = `record migrated commit (${normalizedTargetSha})`;
+            const jobMatchesTargetEnvironmentAndCommit = (job) => {
               if (!job || job.conclusion !== 'success') return false;
               const jobName = typeof job.name === 'string' ? job.name : '';
               const isMigrationJob =
@@ -704,32 +708,30 @@ jobs:
               if (!isMigrationJob) return false;
 
               const steps = Array.isArray(job.steps) ? job.steps : [];
-              const confirmStep = steps.find(
-                (s) => s && s.name === 'Verify Manual Migration Confirmation'
+              const confirmOk = steps.some(
+                (s) =>
+                  s &&
+                  s.name === 'Verify Manual Migration Confirmation' &&
+                  s.conclusion === 'success'
               );
-              if (confirmStep && confirmStep.conclusion !== 'success') {
-                return false;
-              }
+              if (!confirmOk) return false;
 
-              const envSteps = steps.filter(
+              const envOk = steps.some(
+                (s) =>
+                  s &&
+                  s.name === `Record Target Environment (${targetEnv})` &&
+                  s.conclusion === 'success'
+              );
+              if (!envOk) return false;
+
+              const commitOk = steps.some(
                 (s) =>
                   s &&
                   typeof s.name === 'string' &&
-                  s.name.startsWith('Record Target Environment (')
+                  s.name.toLowerCase() === expectedCommitStepLower &&
+                  s.conclusion === 'success'
               );
-              if (envSteps.length > 0) {
-                return envSteps.some(
-                  (s) =>
-                    s.name === `Record Target Environment (${targetEnv})` &&
-                    s.conclusion === 'success'
-                );
-              }
-
-              if (typeof job.environment === 'string' && job.environment.length > 0) {
-                return job.environment === targetEnv;
-              }
-
-              return false;
+              return commitOk;
             };
 
             const migrateRuns = await github.paginate(
@@ -738,17 +740,14 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 workflow_id: 'db-migrate.yml',
-                head_sha: targetSha,
                 status: 'completed',
+                exclude_pull_requests: true,
                 per_page: 100,
               }
             );
 
             const candidateMigrateRuns = migrateRuns.filter(
-              (run) =>
-                run.conclusion === 'success' &&
-                (run.head_sha || '').toLowerCase() === normalizedTargetSha &&
-                (!run.head_repository || run.head_repository.full_name === fullRepo)
+              (run) => run && run.conclusion === 'success' && isTrustedRepoRun(run)
             );
 
             let verifiedMigrateRun = null;
@@ -765,7 +764,7 @@ jobs:
                   per_page: 100,
                 }
               );
-              if (Array.isArray(jobs) && jobs.some(jobMatchesTargetEnvironment)) {
+              if (Array.isArray(jobs) && jobs.some(jobMatchesTargetEnvironmentAndCommit)) {
                 verifiedMigrateRun = run;
                 break;
               }
@@ -778,16 +777,13 @@ jobs:
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   workflow_id: 'deploy.yml',
-                  head_sha: targetSha,
                   status: 'completed',
+                  exclude_pull_requests: true,
                   per_page: 100,
                 }
               );
               for (const run of deployRuns) {
-                if (
-                  (run.head_sha || '').toLowerCase() !== normalizedTargetSha ||
-                  (run.head_repository && run.head_repository.full_name !== fullRepo)
-                ) {
+                if (!isTrustedRepoRun(run)) {
                   continue;
                 }
                 const jobs = await github.paginate(
@@ -799,7 +795,7 @@ jobs:
                     per_page: 100,
                   }
                 );
-                if (Array.isArray(jobs) && jobs.some(jobMatchesTargetEnvironment)) {
+                if (Array.isArray(jobs) && jobs.some(jobMatchesTargetEnvironmentAndCommit)) {
                   verifiedMigrateRun = run;
                   break;
                 }
@@ -814,7 +810,7 @@ jobs:
             }
 
             core.info(
-              `Verified CI run #${successfulCiRun.run_number} and database migration run #${verifiedMigrateRun.run_number} (${targetEnv}) for commit ${targetSha}.`
+              `Verified CI run (ID: ${verifiedCiRunId}) and database migration run #${verifiedMigrateRun.run_number} (${targetEnv}) for commit ${targetSha}.`
             );
 
       - name: Setup Node.js for Migration Linter
@@ -2746,19 +2742,68 @@ jobs:
             fail_inline_rollback
           fi
 
-          CI_RUNS_JSON=$(curl -fsSL --connect-timeout 5 --max-time 10 \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${TOKEN}" \
-            "${API_BASE}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${RESTORED_SOURCE_REVISION}&status=completed&per_page=100" 2>/dev/null || true)
-          VERIFIED_CI_ID=$(printf '%s' "$CI_RUNS_JSON" | jq -r --arg sha "$RESTORED_SOURCE_REVISION" --arg repo "$GITHUB_REPOSITORY" '
-            [
-              .workflow_runs[]?
-              | select(.status == "completed" and .conclusion == "success")
-              | select((.head_sha // "" | ascii_downcase) == ($sha | ascii_downcase))
-              | select((.head_repository == null) or ((.head_repository.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)))
-              | (.id | tostring)
-            ][0] // empty
-          ' 2>/dev/null || true)
+          CI_PAGE=1
+          CI_MAX_PAGES=50
+          CI_ACCUMULATED='[]'
+          CI_SEEN_IDS=","
+          CI_QUERY_OK="true"
+          while [ "$CI_PAGE" -le "$CI_MAX_PAGES" ]; do
+            CI_PAGE_JSON=$(curl -fsSL --connect-timeout 5 --max-time 10 \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              "${API_BASE}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${RESTORED_SOURCE_REVISION}&status=completed&exclude_pull_requests=true&per_page=100&page=${CI_PAGE}" 2>/dev/null || true)
+            if [ -z "${CI_PAGE_JSON//[[:space:]]/}" ]; then
+              CI_QUERY_OK="false"
+              break
+            fi
+            CI_RAW_COUNT=$(printf '%s' "$CI_PAGE_JSON" | jq -r '(.workflow_runs // []) | length' 2>/dev/null || echo "")
+            if [[ ! "$CI_RAW_COUNT" =~ ^[0-9]+$ ]]; then
+              CI_QUERY_OK="false"
+              break
+            fi
+            CI_PAGE_TRUSTED=$(printf '%s' "$CI_PAGE_JSON" | jq -c \
+              --arg sha "$RESTORED_SOURCE_REVISION" \
+              --arg repo "$GITHUB_REPOSITORY" '
+              [
+                .workflow_runs[]?
+                | select(.status == "completed")
+                | select((.head_sha // "" | ascii_downcase) == ($sha | ascii_downcase))
+                | select(.event == "push" or .event == "workflow_dispatch")
+                | select(.head_repository != null and ((.head_repository.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)))
+              ]
+            ' 2>/dev/null || echo "[]")
+            CI_ACCUMULATED=$(jq -cn --argjson acc "$CI_ACCUMULATED" --argjson cur "$CI_PAGE_TRUSTED" '($acc + $cur) | unique_by(.id)' 2>/dev/null || echo "[]")
+
+            CI_PAGE_IDS=$(printf '%s' "$CI_PAGE_JSON" | jq -r '[.workflow_runs[]? | (.id | tostring)] | join(",")' 2>/dev/null || true)
+            CI_NEW_ID_FOUND="false"
+            if [ -n "$CI_PAGE_IDS" ]; then
+              IFS=',' read -r -a CI_ID_ARR <<< "$CI_PAGE_IDS"
+              for ci_rid in "${CI_ID_ARR[@]}"; do
+                [ -z "$ci_rid" ] && continue
+                case "$CI_SEEN_IDS" in
+                  *",${ci_rid},"*) ;;
+                  *)
+                    CI_SEEN_IDS="${CI_SEEN_IDS}${ci_rid},"
+                    CI_NEW_ID_FOUND="true"
+                    ;;
+                esac
+              done
+            fi
+
+            if [ "$CI_RAW_COUNT" -lt 100 ] || [ "$CI_NEW_ID_FOUND" != "true" ]; then
+              break
+            fi
+            CI_PAGE=$((CI_PAGE + 1))
+          done
+
+          VERIFIED_CI_ID=""
+          if [ "$CI_QUERY_OK" = "true" ]; then
+            VERIFIED_CI_ID=$(printf '%s' "$CI_ACCUMULATED" | jq -r '
+              (sort_by([(.updated_at // ""), (.id // 0)]) | reverse)
+              | if (length > 0 and .[0].conclusion == "success") then (.[0].id | tostring) else empty end
+            ' 2>/dev/null || true)
+          fi
 
           if [ -z "$VERIFIED_CI_ID" ]; then
             echo "::error::Inline fallback rollback aborted: no passing ci.yml run found for '${RESTORED_SOURCE_REVISION}'."

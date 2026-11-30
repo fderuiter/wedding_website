@@ -382,6 +382,19 @@ jobs:
           echo "Executing database migrations..."
           npx prisma migrate deploy
 
+      - name: Record Migrated Commit (${{ needs.preflight.outputs.target_sha }})
+        if: steps.confirm_gate.outcome == 'success'
+        env:
+          TARGET_SHA: ${{ needs.preflight.outputs.target_sha }}
+        run: |
+          HEAD_SHA=$(git rev-parse HEAD | tr '[:upper:]' '[:lower:]')
+          EXPECTED_SHA=$(printf '%s' "${TARGET_SHA:-}" | tr '[:upper:]' '[:lower:]')
+          if [[ ! "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]] || [ "$HEAD_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::Migrated workspace HEAD '${HEAD_SHA}' does not match verified target_sha '${TARGET_SHA:-}'."
+            exit 1
+          fi
+          echo "Recorded migrated commit: ${EXPECTED_SHA}"
+
       - name: Handle Migration Failure
         if: failure() && steps.confirm_gate.outcome == 'success'
         run: |

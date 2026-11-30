@@ -19,6 +19,7 @@ describe('scripts/verify-release-target.sh', () => {
   let workRepoDir: string;
   let binDir: string;
   let ciRunsFile: string;
+  let ciRequestsFile: string;
   let apiServerProc: ReturnType<typeof spawn>;
   let apiBaseUrl: string;
 
@@ -38,6 +39,8 @@ describe('scripts/verify-release-target.sh', () => {
     workRepoDir = path.join(tempDir, 'work');
     binDir = path.join(tempDir, 'bin');
     ciRunsFile = path.join(tempDir, 'ci_runs.json');
+    ciRequestsFile = path.join(tempDir, 'ci_requests.log');
+    fs.writeFileSync(ciRequestsFile, '');
 
     fs.mkdirSync(binDir, { recursive: true });
     fs.mkdirSync(path.join(workRepoDir, 'scripts'), { recursive: true });
@@ -179,6 +182,8 @@ process.exit(1);
     setMockCiRuns([
       {
         id: 9101,
+        event: 'push',
+        updated_at: '2026-11-30T10:01:00Z',
         head_sha: mainBaseSha,
         status: 'completed',
         conclusion: 'success',
@@ -186,6 +191,8 @@ process.exit(1);
       },
       {
         id: 9102,
+        event: 'push',
+        updated_at: '2026-11-30T10:02:00Z',
         head_sha: mainHeadSha,
         status: 'completed',
         conclusion: 'success',
@@ -193,6 +200,8 @@ process.exit(1);
       },
       {
         id: 9103,
+        event: 'push',
+        updated_at: '2026-11-30T10:03:00Z',
         head_sha: maintenanceSha,
         status: 'completed',
         conclusion: 'success',
@@ -200,6 +209,8 @@ process.exit(1);
       },
       {
         id: 9104,
+        event: 'push',
+        updated_at: '2026-11-30T10:04:00Z',
         head_sha: unmergedBranchSha,
         status: 'completed',
         conclusion: 'success',
@@ -207,6 +218,8 @@ process.exit(1);
       },
       {
         id: 9105,
+        event: 'push',
+        updated_at: '2026-11-30T10:05:00Z',
         head_sha: unattestedTagSha,
         status: 'completed',
         conclusion: 'success',
@@ -223,16 +236,21 @@ const fs = require('fs');
 const http = require('http');
 const url = require('url');
 const runsFile = process.argv[1];
+const reqLogFile = process.argv[2];
 const server = http.createServer((req, res) => {
   const parsed = url.parse(req.url || '', true);
   if (parsed.pathname === '/repos/OwnerOrg/Wedding_Website/actions/workflows/ci.yml/runs') {
+    fs.appendFileSync(reqLogFile, String(req.url || '') + '\\n');
     const headSha = String(parsed.query.head_sha || '').toLowerCase();
+    const perPage = Number(parsed.query.per_page || 100);
+    const page = Number(parsed.query.page || 1);
     const payload = JSON.parse(fs.readFileSync(runsFile, 'utf8'));
     const filtered = (payload.workflow_runs || []).filter(
       (r) => !headSha || String(r.head_sha || '').toLowerCase() === headSha
     );
+    const paged = filtered.slice((page - 1) * perPage, page * perPage);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ workflow_runs: filtered }));
+    res.end(JSON.stringify({ workflow_runs: paged }));
     return;
   }
   res.writeHead(404);
@@ -243,6 +261,7 @@ server.listen(0, '127.0.0.1', () => {
 });
 `,
         ciRunsFile,
+        ciRequestsFile,
       ],
       { stdio: ['ignore', 'pipe', 'ignore'] }
     );
@@ -270,11 +289,16 @@ server.listen(0, '127.0.0.1', () => {
   });
 
   function runVerify(args: string[], envOverrides: Record<string, string> = {}, cwd?: string) {
+    const effectiveCwd = cwd ?? workRepoDir;
+    const candidateScript = path.join(effectiveCwd, 'scripts', 'verify-release-target.sh');
+    const scriptPath = fs.existsSync(candidateScript)
+      ? candidateScript
+      : path.join(workRepoDir, 'scripts', 'verify-release-target.sh');
     return spawnSync(
       'bash',
-      [path.join(cwd ?? workRepoDir, 'scripts', 'verify-release-target.sh'), ...args],
+      [scriptPath, ...args],
       {
-        cwd: cwd ?? workRepoDir,
+        cwd: effectiveCwd,
         encoding: 'utf8',
         env: {
           ...process.env,
@@ -379,5 +403,220 @@ server.listen(0, '127.0.0.1', () => {
     expect(runVerify(['--release-tag', 'feature/branch']).status).toBe(1);
     expect(runVerify(['--target-sha', 'not-a-40-hex-sha']).status).toBe(1);
     expect(runVerify(['--target-sha', mainHeadSha, '--release-tag', 'v1.0.0']).status).toBe(1);
+  });
+
+  it('enforces exclude_pull_requests=true, >100 pagination, non-null head_repository, push/workflow_dispatch events, and latest updated_at conclusion == success', () => {
+    const syntheticSha = 'fedcba9876543210fedcba9876543210fedcba98';
+
+    // 1. Rejects pull_request, pull_request_target, and null head_repository runs in --ci-only mode
+    setMockCiRuns([
+      {
+        id: 10001,
+        event: 'pull_request',
+        updated_at: '2026-11-30T11:00:00Z',
+        head_sha: syntheticSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 10002,
+        event: 'pull_request_target',
+        updated_at: '2026-11-30T11:01:00Z',
+        head_sha: syntheticSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 10003,
+        event: 'push',
+        updated_at: '2026-11-30T11:02:00Z',
+        head_sha: syntheticSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: null,
+      },
+    ]);
+
+    fs.writeFileSync(ciRequestsFile, '');
+    const untrustedRes = runVerify(['--target-sha', syntheticSha, '--ci-only'], {}, tempDir);
+    expect(untrustedRes.status).toBe(1);
+    expect(untrustedRes.stderr).toContain('No completed successful ci.yml workflow run found');
+    const requestLog = fs.readFileSync(ciRequestsFile, 'utf8');
+    expect(requestLog).toContain('exclude_pull_requests=true');
+    expect(requestLog).toContain('per_page=100');
+
+    // 2. Paginates >100 runs across pages and accepts workflow_dispatch with case-insensitive head_repository
+    const manyUntrusted = Array.from({ length: 105 }, (_, idx) => ({
+      id: 20000 + idx,
+      event: 'pull_request',
+      updated_at: '2026-11-30T09:00:00Z',
+      head_sha: syntheticSha,
+      status: 'completed',
+      conclusion: 'success',
+      head_repository: null,
+    }));
+    setMockCiRuns([
+      ...manyUntrusted,
+      {
+        id: 29999,
+        event: 'workflow_dispatch',
+        updated_at: '2026-11-30T12:00:00Z',
+        head_sha: syntheticSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'ownerorg/wedding_website' },
+      },
+    ]);
+
+    fs.writeFileSync(ciRequestsFile, '');
+    const pagedRes = runVerify(['--target-sha', syntheticSha, '--ci-only'], {}, tempDir);
+    expect(pagedRes.status).toBe(0);
+    expect(pagedRes.stdout.trim()).toBe(`${syntheticSha}|ci-only||29999`);
+    const pagedQueries = fs.readFileSync(ciRequestsFile, 'utf8');
+    expect(pagedQueries).toContain('page=1');
+    expect(pagedQueries).toContain('page=2');
+
+    // 3. Fails closed when a newer completed trusted re-run on main failed despite an older passing run
+    setMockCiRuns([
+      {
+        id: 30001,
+        event: 'push',
+        updated_at: '2026-11-30T10:00:00Z',
+        head_sha: mainHeadSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 30002,
+        event: 'workflow_dispatch',
+        updated_at: '2026-11-30T12:30:00Z',
+        head_sha: mainHeadSha,
+        status: 'completed',
+        conclusion: 'failure',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+    ]);
+    const latestFailedRes = runVerify(['--target-sha', mainHeadSha]);
+    expect(latestFailedRes.status).toBe(1);
+    expect(latestFailedRes.stderr).toContain(
+      'Latest completed trusted ci.yml workflow run (ID: 30002, conclusion: failure)'
+    );
+
+    // 4. Succeeds again once a newer completed trusted re-run finishes with success
+    setMockCiRuns([
+      {
+        id: 30001,
+        event: 'push',
+        updated_at: '2026-11-30T10:00:00Z',
+        head_sha: mainHeadSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 30002,
+        event: 'workflow_dispatch',
+        updated_at: '2026-11-30T12:30:00Z',
+        head_sha: mainHeadSha,
+        status: 'completed',
+        conclusion: 'failure',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 30003,
+        event: 'workflow_dispatch',
+        updated_at: '2026-11-30T13:00:00Z',
+        head_sha: mainHeadSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+    ]);
+    const recoveredRes = runVerify(['--target-sha', mainHeadSha]);
+    expect(recoveredRes.status).toBe(0);
+    expect(recoveredRes.stdout.trim()).toBe(`${mainHeadSha}|origin-main||30003`);
+  });
+
+  it('polls active trusted ci.yml runs in --poll-ci mode and writes step summary', async () => {
+    const polledSha = '0123456789abcdef0123456789abcdef01234567';
+    const summaryPath = path.join(tempDir, 'poll-summary.md');
+    fs.writeFileSync(summaryPath, '');
+
+    setMockCiRuns([
+      {
+        id: 40001,
+        event: 'push',
+        updated_at: '2026-11-30T14:00:00Z',
+        head_sha: polledSha,
+        status: 'in_progress',
+        conclusion: null,
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+    ]);
+
+    setTimeout(() => {
+      setMockCiRuns([
+        {
+          id: 40001,
+          event: 'push',
+          updated_at: '2026-11-30T14:01:00Z',
+          head_sha: polledSha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+        },
+      ]);
+    }, 350);
+
+    const child = spawn(
+      'bash',
+      [
+        path.join(workRepoDir, 'scripts', 'verify-release-target.sh'),
+        '--target-sha',
+        polledSha,
+        '--poll-ci',
+      ],
+      {
+        cwd: tempDir,
+        env: {
+          ...process.env,
+          GH_TOKEN: 'ghs_test_token',
+          GITHUB_REPOSITORY: 'OwnerOrg/Wedding_Website',
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          EVENT_NAME: 'push',
+          CI_POLL_INTERVAL_SECONDS: '1',
+          CI_POLL_TIMEOUT_SECONDS: '5',
+          CI_INITIAL_GRACE_SECONDS: '0',
+        },
+      }
+    );
+
+    const outcome = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (resolve, reject) => {
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (c: Buffer) => {
+          stdout += c.toString();
+        });
+        child.stderr.on('data', (c: Buffer) => {
+          stderr += c.toString();
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stdout, stderr }));
+      }
+    );
+
+    expect(outcome.code).toBe(0);
+    expect(outcome.stdout.trim()).toBe(`${polledSha}|poll-ci||40001`);
+    expect(fs.readFileSync(summaryPath, 'utf8')).toContain('**Verified CI Run ID:** `40001`');
+
+    // Incompatible flag combinations fail closed
+    expect(runVerify(['--target-sha', polledSha, '--ci-only', '--poll-ci']).status).toBe(1);
+    expect(runVerify(['--target-sha', polledSha, '--ci-only', '--skip-ci-check']).status).toBe(1);
+    expect(runVerify(['--release-tag', 'v1.0.0', '--ci-only']).status).toBe(1);
   });
 });

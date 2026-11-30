@@ -107,6 +107,29 @@ function extractRunBlocks(yaml: string): string[] {
   return blocks;
 }
 
+function runBashAsync(
+  script: string,
+  options: { cwd?: string; env: NodeJS.ProcessEnv }
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn('bash', ['-eo', 'pipefail', '-c', script], {
+      cwd: options.cwd,
+      env: options.env,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    child.on('close', (code) => {
+      resolve({ status: code, stdout, stderr });
+    });
+  });
+}
+
 describe('Release Workflow CI Gating & Artifact Deduplication', () => {
   const ciWorkflow = readWorkflow('ci.yml');
   const publishWorkflow = readWorkflow('publish-artifact.yml');
@@ -121,7 +144,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(ciWorkflow).toContain('name: CI');
     const onSection = extractTopLevelSection(ciWorkflow, 'on');
     expect(onSection).toContain('push:');
-    expect(onSection).toContain('branches: [ main ]');
+    expect(onSection).toContain("branches: [ main, 'release/**' ]");
+    expect(onSection).toContain('workflow_dispatch:');
     expect(onSection).not.toContain('tags:');
     expect(onSection).not.toContain("'v*'");
     expect(onSection).toContain('pull_request:');
@@ -510,7 +534,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(migrateWorkflow).toMatch(/migrate:\n\s+name: Execute Database Migrations\n\s+needs: \[preflight\]/);
     expect(migrateWorkflow).toContain('npm ci --ignore-scripts');
     const schemaJobChunk = deployWorkflow.split('  schema-compatibility:\n')[1]?.split(/\n  [a-z-]+:\n/)[0] ?? '';
+    expect(schemaJobChunk).toContain('deployments: read');
     expect(schemaJobChunk).not.toContain('actions: read');
+    expect(schemaJobChunk).not.toContain('deployments: write');
+    expect(schemaJobChunk).not.toContain('DATABASE_URL');
+    expect(migrateWorkflow).not.toContain('deployments: write');
     const verifyJobChunk = deployStageWorkflow.split('  verify-deployment:\n')[1]?.split(/\n  [a-z-]+:\n/)[0] ?? '';
     expect(verifyJobChunk).not.toContain('actions: read');
     expect(deployWorkflow.match(/deployments:\s*write/g) ?? []).toHaveLength(2);
@@ -571,8 +599,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
   });
 
   it('verifies a completed successful CI run for target_sha on workflow_dispatch and workflow_call and propagates resolved target_sha', () => {
-    // Preflight gate checks ci.yml runs for targetSha on manual/reusable invocations
-    expect(deployWorkflow).toContain("workflow_id: 'ci.yml'");
+    // Preflight gate checks ci.yml runs for targetSha on manual/reusable invocations via shared verify-release-target.sh --ci-only
+    expect(deployWorkflow).toContain(
+      'bash ./scripts/verify-release-target.sh --target-sha "$TARGET_SHA" --ci-only'
+    );
     expect(deployWorkflow).toContain('WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}');
     expect(deployWorkflow).toContain('CURRENT_SHA: ${{ github.sha }}');
     expect(deployWorkflow).toContain('RELEASE_REF: ${{ inputs.release_ref }}');
@@ -636,7 +666,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(publishWorkflow).toMatch(/build:\n\s+name:[^\n]+\n\s+needs:\s*\[preflight\]/);
     const runBlocks = extractRunBlocks(publishWorkflow);
     const pollCiScript = runBlocks.find((block) =>
-      block.includes('actions/workflows/ci.yml/runs?head_sha=')
+      block.includes('verify-release-target.sh --target-sha "$RESOLVED_SHA" --poll-ci')
     );
     expect(pollCiScript).toBeDefined();
 
@@ -646,11 +676,15 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     const server = http.createServer((req, res) => {
       if (req.url?.startsWith('/repos/fderuiter/wedding_website/actions/workflows/ci.yml/runs')) {
-        if (onRequest) {
+        const parsed = new URL(req.url, 'http://127.0.0.1');
+        const page = Number(parsed.searchParams.get('page') || '1');
+        const perPage = Number(parsed.searchParams.get('per_page') || '100');
+        if (onRequest && page === 1) {
           onRequest();
         }
+        const paged = runsResponse.slice((page - 1) * perPage, page * perPage);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ workflow_runs: runsResponse }));
+        res.end(JSON.stringify({ workflow_runs: paged }));
         return;
       }
       res.writeHead(404);
@@ -662,6 +696,12 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const port = typeof address === 'object' && address ? address.port : 0;
     const apiBase = `http://127.0.0.1:${port}`;
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-ci-gate-'));
+    fs.mkdirSync(path.join(tempDir, 'scripts'), { recursive: true });
+    fs.copyFileSync(
+      path.join(process.cwd(), 'scripts', 'verify-release-target.sh'),
+      path.join(tempDir, 'scripts', 'verify-release-target.sh')
+    );
+    fs.chmodSync(path.join(tempDir, 'scripts', 'verify-release-target.sh'), 0o755);
 
     const execGate = (envOverrides: Record<string, string>) =>
       new Promise<{ status: number | null; stdout: string; stderr: string; summary: string }>(
@@ -711,10 +751,12 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       expect(missingRes.status).not.toBe(0);
       expect(missingRes.stdout + missingRes.stderr).toContain('No completed successful ci.yml workflow run found');
 
-      // 2. Fails closed when only fork or failed runs exist
+      // 2. Fails closed when only fork, pull_request, null head_repository, or failed runs exist
       runsResponse = [
         {
           id: 101,
+          event: 'push',
+          updated_at: '2026-11-30T10:00:00Z',
           head_sha: targetSha,
           status: 'completed',
           conclusion: 'success',
@@ -722,6 +764,26 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         },
         {
           id: 102,
+          event: 'pull_request',
+          updated_at: '2026-11-30T10:01:00Z',
+          head_sha: targetSha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+        {
+          id: 103,
+          event: 'push',
+          updated_at: '2026-11-30T10:02:00Z',
+          head_sha: targetSha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: null,
+        },
+        {
+          id: 104,
+          event: 'push',
+          updated_at: '2026-11-30T10:03:00Z',
           head_sha: targetSha,
           status: 'completed',
           conclusion: 'failure',
@@ -731,14 +793,26 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       const failedRes = await execGate({});
       expect(failedRes.status).not.toBe(0);
 
-      // 3. Polls active ci.yml run on tag push until completed with success
+      // 3. Polls active ci.yml run on tag push across >100 paginated runs until completed with success
       let pollCalls = 0;
       onRequest = () => {
         pollCalls += 1;
+        const filler = Array.from({ length: 102 }, (_, idx) => ({
+          id: 1000 + idx,
+          event: 'pull_request',
+          updated_at: '2026-11-30T09:00:00Z',
+          head_sha: targetSha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: null,
+        }));
         if (pollCalls === 1) {
           runsResponse = [
+            ...filler,
             {
               id: 205,
+              event: 'push',
+              updated_at: '2026-11-30T11:00:00Z',
               head_sha: targetSha,
               status: 'in_progress',
               conclusion: null,
@@ -747,8 +821,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           ];
         } else {
           runsResponse = [
+            ...filler,
             {
               id: 205,
+              event: 'push',
+              updated_at: '2026-11-30T11:01:00Z',
               head_sha: targetSha,
               status: 'completed',
               conclusion: 'success',
@@ -770,6 +847,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           runsResponse = [
             {
               id: 301,
+              event: 'workflow_dispatch',
+              updated_at: '2026-11-30T12:00:00Z',
               head_sha: targetSha,
               status: 'queued',
               conclusion: null,
@@ -777,6 +856,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
             },
             {
               id: 200,
+              event: 'push',
+              updated_at: '2026-11-30T10:00:00Z',
               head_sha: targetSha,
               status: 'completed',
               conclusion: 'success',
@@ -787,6 +868,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           runsResponse = [
             {
               id: 301,
+              event: 'workflow_dispatch',
+              updated_at: '2026-11-30T12:05:00Z',
               head_sha: targetSha,
               status: 'completed',
               conclusion: 'failure',
@@ -794,6 +877,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
             },
             {
               id: 200,
+              event: 'push',
+              updated_at: '2026-11-30T10:00:00Z',
               head_sha: targetSha,
               status: 'completed',
               conclusion: 'success',
@@ -1590,30 +1675,6 @@ process.exit(1);
   });
 
   it('resolves target_sha from release_ref or image_digest OIDC provenance and checks out the tag commit in schema-compatibility', async () => {
-    const http = await import('http');
-    const { spawn } = await import('child_process');
-    const runBashAsync = (
-      script: string,
-      options: { cwd?: string; env: NodeJS.ProcessEnv }
-    ): Promise<{ status: number | null; stdout: string; stderr: string }> =>
-      new Promise((resolve) => {
-        const child = spawn('bash', ['-eo', 'pipefail', '-c', script], {
-          cwd: options.cwd,
-          env: options.env,
-        });
-        let stdout = '';
-        let stderr = '';
-        child.stdout.on('data', (chunk) => {
-          stdout += chunk.toString();
-        });
-        child.stderr.on('data', (chunk) => {
-          stderr += chunk.toString();
-        });
-        child.on('close', (code) => {
-          resolve({ status: code, stdout, stderr });
-        });
-      });
-
     const runBlocks = extractRunBlocks(deployWorkflow);
     const resolveShaScript = runBlocks.find((block) => block.includes('REF_RESOLVED_SHA='));
     const alignWorkspaceScript = runBlocks.find((block) =>
@@ -1733,6 +1794,8 @@ process.exit(1);
             workflow_runs: [
               {
                 id: 801,
+                event: 'push',
+                updated_at: '2026-11-30T10:00:00Z',
                 head_sha: v010Sha,
                 status: 'completed',
                 conclusion: 'success',
@@ -1740,6 +1803,8 @@ process.exit(1);
               },
               {
                 id: 802,
+                event: 'push',
+                updated_at: '2026-11-30T10:05:00Z',
                 head_sha: mainHeadSha,
                 status: 'completed',
                 conclusion: 'success',
@@ -1880,16 +1945,43 @@ process.exit(1);
     const ancestryStep = steps.find((s) => s.name === 'Verify Commit SHA & Main Branch Ancestry');
     const ciStep = steps.find((s) => s.name === 'Verify Successful CI Run for Commit');
     expect(ancestryStep?.run).toBeDefined();
-    expect(ciStep?.with?.script).toBeDefined();
+    expect(ciStep?.run).toContain('verify-release-target.sh --target-sha "$TARGET_SHA" --ci-only');
 
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-preflight-test-'));
     const bareOrigin = path.join(tempRoot, 'origin.git');
     const workRepo = path.join(tempRoot, 'work');
     const outputFile = path.join(tempRoot, 'github_output.txt');
 
+    let mockCiRuns: Array<Record<string, unknown>> = [];
+    const ciServer = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname.endsWith('/actions/workflows/ci.yml/runs')) {
+        const page = Number(url.searchParams.get('page') || '1');
+        const perPage = Number(url.searchParams.get('per_page') || '100');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            workflow_runs: mockCiRuns.slice((page - 1) * perPage, page * perPage),
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => ciServer.listen(0, '127.0.0.1', () => resolve()));
+    const ciAddr = ciServer.address();
+    const ciPort = typeof ciAddr === 'object' && ciAddr ? ciAddr.port : 0;
+
     try {
       spawnSync('git', ['init', '--bare', bareOrigin], { stdio: 'pipe' });
       spawnSync('git', ['init', '-b', 'main', workRepo], { stdio: 'pipe' });
+      fs.mkdirSync(path.join(workRepo, 'scripts'), { recursive: true });
+      fs.copyFileSync(
+        path.join(process.cwd(), 'scripts', 'verify-release-target.sh'),
+        path.join(workRepo, 'scripts', 'verify-release-target.sh')
+      );
+      fs.chmodSync(path.join(workRepo, 'scripts', 'verify-release-target.sh'), 0o755);
       spawnSync('git', ['-C', workRepo, 'config', 'user.email', 'ci@example.com'], { stdio: 'pipe' });
       spawnSync('git', ['-C', workRepo, 'config', 'user.name', 'CI Bot'], { stdio: 'pipe' });
       spawnSync('git', ['-C', workRepo, 'remote', 'add', 'origin', bareOrigin], { stdio: 'pipe' });
@@ -1924,7 +2016,9 @@ process.exit(1);
         },
       });
       expect(okAncestor.status).toBe(0);
-      expect(fs.readFileSync(outputFile, 'utf8')).toContain(`resolved_sha=${ancestorSha}`);
+      const ancestorOutputs = fs.readFileSync(outputFile, 'utf8');
+      expect(ancestorOutputs).toContain(`resolved_sha=${ancestorSha}`);
+      expect(ancestorOutputs).toContain('is_main_ancestor=true');
 
       // Unmerged commit fails closed
       fs.writeFileSync(outputFile, '');
@@ -1941,54 +2035,83 @@ process.exit(1);
       expect(badBranch.status).not.toBe(0);
       expect(badBranch.stdout + badBranch.stderr).toContain('is not an ancestor of origin/main');
 
-      // Execute github-script CI gate against simulated GitHub REST API responses
-      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
-        ...args: string[]
-      ) => (github: unknown, context: unknown, core: unknown) => Promise<void>;
-      const runCiGate = new AsyncFunction('github', 'context', 'core', ciStep!.with!.script!);
-
-      const prevTarget = process.env.TARGET_SHA;
-      process.env.TARGET_SHA = mainHeadSha;
-      try {
-        const failedMessages: string[] = [];
-        await runCiGate(
-          {
-            rest: { actions: { listWorkflowRuns: 'listWorkflowRuns' } },
-            paginate: async () => [
-              { conclusion: 'failure', head_sha: mainHeadSha, head_repository: { full_name: 'fderuiter/wedding_website' } },
-            ],
+      // Execute delegated CI gate step against simulated GitHub REST API responses
+      const execCiStep = (sha: string) =>
+        runBashAsync(ciStep!.run!, {
+          cwd: workRepo,
+          env: {
+            ...process.env,
+            GH_TOKEN: 'ghs_test_token',
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            GITHUB_API_URL: `http://127.0.0.1:${ciPort}`,
+            TARGET_SHA: sha,
           },
-          { repo: { owner: 'fderuiter', repo: 'wedding_website' } },
-          { setFailed: (msg: string) => failedMessages.push(msg), info: () => undefined }
-        );
-        expect(failedMessages).toHaveLength(1);
-        expect(failedMessages[0]).toContain('No completed successful CI workflow run found');
+        });
 
-        const okFailures: string[] = [];
-        const okInfos: string[] = [];
-        await runCiGate(
-          {
-            rest: { actions: { listWorkflowRuns: 'listWorkflowRuns' } },
-            paginate: async () => [
-              {
-                id: 901,
-                run_number: 42,
-                conclusion: 'success',
-                head_sha: mainHeadSha,
-                head_repository: { full_name: 'fderuiter/wedding_website' },
-              },
-            ],
-          },
-          { repo: { owner: 'fderuiter', repo: 'wedding_website' } },
-          { setFailed: (msg: string) => okFailures.push(msg), info: (msg: string) => okInfos.push(msg) }
-        );
-        expect(okFailures).toHaveLength(0);
-        expect(okInfos[0]).toContain('Verified successful CI run #42');
-      } finally {
-        if (prevTarget === undefined) delete process.env.TARGET_SHA;
-        else process.env.TARGET_SHA = prevTarget;
-      }
+      mockCiRuns = [
+        {
+          id: 900,
+          event: 'push',
+          updated_at: '2026-11-30T10:00:00Z',
+          status: 'completed',
+          conclusion: 'failure',
+          head_sha: mainHeadSha,
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+      ];
+      const failCiRes = await execCiStep(mainHeadSha);
+      expect(failCiRes.status).not.toBe(0);
+
+      // Latest failed re-run overrides older passing run
+      mockCiRuns = [
+        {
+          id: 901,
+          event: 'push',
+          updated_at: '2026-11-30T10:00:00Z',
+          status: 'completed',
+          conclusion: 'success',
+          head_sha: mainHeadSha,
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+        {
+          id: 902,
+          event: 'workflow_dispatch',
+          updated_at: '2026-11-30T11:00:00Z',
+          status: 'completed',
+          conclusion: 'failure',
+          head_sha: mainHeadSha,
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+      ];
+      const rerunFailRes = await execCiStep(mainHeadSha);
+      expect(rerunFailRes.status).not.toBe(0);
+
+      // Paginated (>100) trusted passing run succeeds
+      mockCiRuns = [
+        ...Array.from({ length: 104 }, (_, idx) => ({
+          id: 1000 + idx,
+          event: 'pull_request',
+          updated_at: '2026-11-30T09:00:00Z',
+          status: 'completed',
+          conclusion: 'success',
+          head_sha: mainHeadSha,
+          head_repository: null,
+        })),
+        {
+          id: 903,
+          event: 'push',
+          updated_at: '2026-11-30T12:00:00Z',
+          status: 'completed',
+          conclusion: 'success',
+          head_sha: mainHeadSha,
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+      ];
+      const okCiRes = await execCiStep(mainHeadSha);
+      expect(okCiRes.status).toBe(0);
+      expect(okCiRes.stdout).toContain('Verified successful CI run (ID: 903)');
     } finally {
+      await new Promise<void>((resolve) => ciServer.close(() => resolve()));
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
@@ -2758,6 +2881,403 @@ process.exit(1);
           }
         }
       }
+    }
+  });
+
+  it('simulates end-to-end N-1 maintenance-tag release/v1.0 -> v1.0.1 across ci.yml, publish-artifact.yml, release.yml, deploy.yml, and verify-release-target.sh', async () => {
+    const parsedPublish = parseDocument(publishWorkflow, { version: '1.2', strict: true }).toJS() as {
+      jobs?: {
+        preflight?: { steps?: Array<{ id?: string; name?: string; run?: string }> };
+        build?: { steps?: Array<{ id?: string; name?: string; run?: string }> };
+      };
+    };
+    const parsedRelease = parseDocument(releaseWorkflow, { version: '1.2', strict: true }).toJS() as {
+      jobs?: {
+        'prepare-release'?: {
+          steps?: Array<{ id?: string; name?: string; uses?: string; run?: string }>;
+        };
+      };
+    };
+    const parsedDeploy = parseDocument(deployWorkflow, { version: '1.2', strict: true }).toJS() as {
+      jobs?: {
+        'ci-gate'?: { steps?: Array<{ id?: string; name?: string; run?: string }> };
+      };
+    };
+
+    const prepareSteps = parsedRelease.jobs?.['prepare-release']?.steps ?? [];
+    const buildxIdx = prepareSteps.findIndex((s) => s.uses?.startsWith('docker/setup-buildx-action@'));
+    const resolveIdx = prepareSteps.findIndex((s) => s.id === 'resolve');
+    expect(buildxIdx).toBeGreaterThan(-1);
+    expect(resolveIdx).toBeGreaterThan(buildxIdx);
+
+    const publishResolveRun =
+      parsedPublish.jobs?.preflight?.steps?.find((s) => s.id === 'resolve')?.run ?? '';
+    const publishMetaRun =
+      parsedPublish.jobs?.preflight?.steps?.find((s) => s.id === 'meta')?.run ?? '';
+    const publishAlignRun =
+      parsedPublish.jobs?.build?.steps?.find((s) => s.id === 'align-commit')?.run ?? '';
+    const releaseResolveRun = prepareSteps[resolveIdx]?.run ?? '';
+    const deployVerifyCiRun =
+      parsedDeploy.jobs?.['ci-gate']?.steps?.find((s) => s.name === 'Verify Successful CI Run for Commit')
+        ?.run ?? '';
+
+    expect(publishResolveRun).not.toBe('');
+    expect(publishMetaRun).not.toBe('');
+    expect(publishAlignRun).not.toBe('');
+    expect(releaseResolveRun).toContain(
+      'bash ./scripts/verify-release-target.sh --target-sha "$TARGET_SHA" --release-tag "$TAG_NAME"'
+    );
+    expect(deployVerifyCiRun).toContain(
+      'bash ./scripts/verify-release-target.sh --target-sha "$TARGET_SHA" --ci-only'
+    );
+
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'n-minus-1-e2e-'));
+    const bareOrigin = path.join(tempRoot, 'origin.git');
+    const workRepo = path.join(tempRoot, 'work');
+    const binDir = path.join(tempRoot, 'bin');
+    const outFile = path.join(tempRoot, 'github_output.txt');
+    fs.mkdirSync(binDir, { recursive: true });
+
+    let mockCiRuns: Array<Record<string, unknown>> = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname.endsWith('/actions/workflows/ci.yml/runs')) {
+        const headSha = (url.searchParams.get('head_sha') || '').toLowerCase();
+        const page = Number(url.searchParams.get('page') || '1');
+        const perPage = Number(url.searchParams.get('per_page') || '100');
+        const matching = mockCiRuns.filter(
+          (r) => !headSha || String(r.head_sha || '').toLowerCase() === headSha
+        );
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            workflow_runs: matching.slice((page - 1) * perPage, page * perPage),
+          })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const srvAddr = server.address();
+    const srvPort = typeof srvAddr === 'object' && srvAddr ? srvAddr.port : 0;
+    const apiBaseUrl = `http://127.0.0.1:${srvPort}`;
+
+    try {
+      spawnSync('git', ['init', '--bare', bareOrigin], { stdio: 'pipe' });
+      spawnSync('git', ['init', '-b', 'main', workRepo], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'config', 'user.email', 'ci@example.com'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'config', 'user.name', 'CI Bot'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'remote', 'add', 'origin', bareOrigin], { stdio: 'pipe' });
+
+      fs.mkdirSync(path.join(workRepo, 'scripts'), { recursive: true });
+      for (const scriptName of [
+        'verify-release-target.sh',
+        'resolve-oci-provenance.sh',
+        'persist-buildkit-mounts.sh',
+        'release-integrity.sh',
+        'test-container.mjs',
+        'smoke-runner.mjs',
+      ]) {
+        const src = path.join(process.cwd(), 'scripts', scriptName);
+        const dst = path.join(workRepo, 'scripts', scriptName);
+        fs.copyFileSync(src, dst);
+        fs.chmodSync(dst, 0o755);
+      }
+
+      // 1. Base v1.0.0 commit on main
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v1.0.0\n');
+      spawnSync('git', ['-C', workRepo, 'add', '.'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'release v1.0.0'], { stdio: 'pipe' });
+      const v100Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v1.0.0', v100Sha], { stdio: 'pipe' });
+
+      // 2. Maintenance branch release/v1.0 with hotfix commit + tag v1.0.1
+      spawnSync('git', ['-C', workRepo, 'checkout', '-b', 'release/v1.0', v100Sha], { stdio: 'pipe' });
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v1.0.1\n');
+      spawnSync('git', ['-C', workRepo, 'add', 'version.txt'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'hotfix v1.0.1'], { stdio: 'pipe' });
+      const v101Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v1.0.1', v101Sha], { stdio: 'pipe' });
+
+      // 3. Unmerged feature branch tag v1.0.2 (NOT on origin/release/*)
+      spawnSync('git', ['-C', workRepo, 'checkout', '-b', 'feature/spoofed', v100Sha], { stdio: 'pipe' });
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v1.0.2-spoofed\n');
+      spawnSync('git', ['-C', workRepo, 'add', 'version.txt'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'spoofed feature tag'], { stdio: 'pipe' });
+      const spoofedFeatureSha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v1.0.2', spoofedFeatureSha], { stdio: 'pipe' });
+
+      // 4. release/v3.0 branch tag v3.0.1 WITHOUT any v3.0.* base tag on origin/main
+      spawnSync('git', ['-C', workRepo, 'checkout', '-b', 'release/v3.0', v100Sha], { stdio: 'pipe' });
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v3.0.1\n');
+      spawnSync('git', ['-C', workRepo, 'add', 'version.txt'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'unanchored v3.0.1'], { stdio: 'pipe' });
+      const unanchoredReleaseSha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v3.0.1', unanchoredReleaseSha], { stdio: 'pipe' });
+
+      // 5. Advance main to v2.0.0 and create release/v2.0 -> v2.0.1 BEFORE main advances past v2.0.0
+      spawnSync('git', ['-C', workRepo, 'checkout', 'main'], { stdio: 'pipe' });
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v2.0.0\n');
+      spawnSync('git', ['-C', workRepo, 'add', 'version.txt'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'release v2.0.0'], { stdio: 'pipe' });
+      const v200MainHeadSha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v2.0.0', v200MainHeadSha], { stdio: 'pipe' });
+
+      spawnSync('git', ['-C', workRepo, 'checkout', '-b', 'release/v2.0', v200MainHeadSha], { stdio: 'pipe' });
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v2.0.1\n');
+      spawnSync('git', ['-C', workRepo, 'add', 'version.txt'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'premature v2.0.1 before main advances'], { stdio: 'pipe' });
+      const prematureV201Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v2.0.1', prematureV201Sha], { stdio: 'pipe' });
+
+      spawnSync('git', ['-C', workRepo, 'checkout', 'main'], { stdio: 'pipe' });
+      spawnSync(
+        'git',
+        [
+          '-C',
+          workRepo,
+          'push',
+          'origin',
+          'main',
+          'release/v1.0',
+          'release/v2.0',
+          'release/v3.0',
+          '--tags',
+        ],
+        { stdio: 'pipe' }
+      );
+
+      // Shim gh and docker for OIDC attestation verification of v1.0.1
+      const sampleDigest = `sha256:${'a'.repeat(64)}`;
+      fs.writeFileSync(
+        path.join(binDir, 'gh'),
+        `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'attestation' && args[1] === 'verify' && args.includes('--format') && args.includes('json')) {
+  const refIdx = args.indexOf('--source-ref');
+  const sourceRef = refIdx >= 0 ? args[refIdx + 1] : '';
+  if (sourceRef === 'refs/tags/v1.0.1') {
+    process.stdout.write(JSON.stringify([{
+      verificationResult: {
+        signature: {
+          certificate: {
+            sourceRepositoryDigest: '${v101Sha}',
+            sourceRepositoryRef: 'refs/tags/v1.0.1'
+          }
+        },
+        statement: {
+          predicate: {
+            buildDefinition: {
+              externalParameters: { inputs: { commit_sha: '${v101Sha}' } },
+              resolvedDependencies: [{ digest: { gitCommit: '${v101Sha}' } }]
+            }
+          }
+        }
+      }
+    }]));
+    process.exit(0);
+  }
+}
+process.exit(1);
+`,
+        { mode: 0o755 }
+      );
+      fs.writeFileSync(
+        path.join(binDir, 'docker'),
+        `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'login') process.exit(0);
+if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect') {
+  if (args.includes('--raw')) {
+    process.stdout.write(JSON.stringify({ annotations: { 'org.opencontainers.image.revision': '${v101Sha}' } }));
+    process.exit(0);
+  }
+  process.stdout.write('${sampleDigest}\\n');
+  process.exit(0);
+}
+process.exit(1);
+`,
+        { mode: 0o755 }
+      );
+
+      // A. publish-artifact.yml resolve + meta + align-commit accept N-1 v1.0.1 on release/v1.0 and force PUBLISH_LATEST=false
+      fs.writeFileSync(outFile, '');
+      const resolveV101 = spawnSync('bash', ['-eo', 'pipefail', '-c', publishResolveRun], {
+        cwd: workRepo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_REF: 'refs/tags/v1.0.1',
+          GITHUB_REF_NAME: 'v1.0.1',
+          INPUT_COMMIT_SHA: '',
+          RAW_INPUT_TAG: '',
+          CURRENT_SHA: v101Sha,
+        },
+      });
+      expect(resolveV101.status).toBe(0);
+      const resolveOutputs = fs.readFileSync(outFile, 'utf8');
+      expect(resolveOutputs).toContain(`resolved_sha=${v101Sha}`);
+      expect(resolveOutputs).toContain('is_main_ancestor=false');
+
+      fs.writeFileSync(outFile, '');
+      const metaV101 = spawnSync('bash', ['-eo', 'pipefail', '-c', publishMetaRun], {
+        cwd: workRepo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          GITHUB_REF: 'refs/tags/v1.0.1',
+          GITHUB_REF_NAME: 'v1.0.1',
+          EVENT_NAME: 'push',
+          RAW_INPUT_TAG: '',
+          INPUT_COMMIT_SHA: '',
+          STEPS_RESOLVED_SHA: v101Sha,
+          IS_MAIN_ANCESTOR: 'false',
+          DOCKERHUB_USERNAME: 'demo',
+          DOCKERHUB_TOKEN: 'configured',
+        },
+      });
+      expect(metaV101.status).toBe(0);
+      const metaOutputs = fs.readFileSync(outFile, 'utf8');
+      expect(metaOutputs).toContain('tag_name=v1.0.1');
+      expect(metaOutputs).toContain('ghcr.io/fderuiter/wedding_website:v1.0.1');
+      expect(metaOutputs).not.toContain(':latest');
+
+      const alignV101 = spawnSync('bash', ['-eo', 'pipefail', '-c', publishAlignRun], {
+        cwd: workRepo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          RESOLVED_SHA: v101Sha,
+          TAG_NAME: 'v1.0.1',
+          TRUSTED_SCRIPTS_DIR: path.join(tempRoot, 'trusted-scripts'),
+        },
+      });
+      expect(alignV101.status).toBe(0);
+      expect(
+        spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim()
+      ).toBe(v101Sha);
+
+      // B. Rejects spoofed feature tag (not on origin/release/*), unanchored v3.0.1 (no v3.0.* on main), and premature v2.0.1 (main has not advanced past v2.0.0)
+      for (const [badTag, badSha] of [
+        ['v1.0.2', spoofedFeatureSha],
+        ['v3.0.1', unanchoredReleaseSha],
+        ['v2.0.1', prematureV201Sha],
+      ] as const) {
+        const badResolve = spawnSync('bash', ['-eo', 'pipefail', '-c', publishResolveRun], {
+          cwd: workRepo,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outFile,
+            GITHUB_REF: `refs/tags/${badTag}`,
+            GITHUB_REF_NAME: badTag,
+            INPUT_COMMIT_SHA: '',
+            RAW_INPUT_TAG: '',
+            CURRENT_SHA: badSha,
+          },
+        });
+        expect({ badTag, status: badResolve.status }).toEqual({ badTag, status: 1 });
+      }
+
+      // C. release.yml resolve + deploy.yml Verify Successful CI Run enforce paginated trusted ci.yml runs and force make_latest=false for v1.0.1
+      mockCiRuns = [
+        ...Array.from({ length: 103 }, (_, idx) => ({
+          id: 5000 + idx,
+          event: 'pull_request',
+          updated_at: '2026-11-30T08:00:00Z',
+          head_sha: v101Sha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: null,
+        })),
+        {
+          id: 5201,
+          event: 'push',
+          updated_at: '2026-11-30T11:00:00Z',
+          head_sha: v101Sha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+      ];
+
+      fs.writeFileSync(outFile, '');
+      const relResolveOk = await runBashAsync(releaseResolveRun, {
+        cwd: workRepo,
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          REPO: 'fderuiter/wedding_website',
+          REPO_OWNER: 'fderuiter',
+          SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
+          GH_TOKEN: 'ghs_test_token',
+          GITHUB_ACTOR_LOGIN: 'octocat',
+          EVENT_NAME: 'workflow_run',
+          WORKFLOW_RUN_BRANCH: 'v1.0.1',
+          WORKFLOW_RUN_SHA: v101Sha,
+          INPUT_TAG_NAME: '',
+        },
+      });
+      expect(relResolveOk.status).toBe(0);
+      const relOutputs = fs.readFileSync(outFile, 'utf8');
+      expect(relOutputs).toContain('tag_name=v1.0.1');
+      expect(relOutputs).toContain(`target_sha=${v101Sha}`);
+      expect(relOutputs).toContain('make_latest=false');
+
+      // Failed latest re-run blocks both release.yml resolve and deploy.yml Verify Successful CI Run for Commit
+      mockCiRuns.push({
+        id: 5202,
+        event: 'workflow_dispatch',
+        updated_at: '2026-11-30T12:30:00Z',
+        head_sha: v101Sha,
+        status: 'completed',
+        conclusion: 'failure',
+        head_repository: { full_name: 'fderuiter/wedding_website' },
+      });
+
+      const relResolveBlocked = await runBashAsync(releaseResolveRun, {
+        cwd: workRepo,
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          REPO: 'fderuiter/wedding_website',
+          REPO_OWNER: 'fderuiter',
+          SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
+          GH_TOKEN: 'ghs_test_token',
+          GITHUB_ACTOR_LOGIN: 'octocat',
+          EVENT_NAME: 'workflow_run',
+          WORKFLOW_RUN_BRANCH: 'v1.0.1',
+          WORKFLOW_RUN_SHA: v101Sha,
+          INPUT_TAG_NAME: '',
+        },
+      });
+      expect(relResolveBlocked.status).toBe(1);
+
+      const deployCiBlocked = await runBashAsync(deployVerifyCiRun, {
+        cwd: workRepo,
+        env: {
+          ...process.env,
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          GH_TOKEN: 'ghs_test_token',
+          TARGET_SHA: v101Sha,
+        },
+      });
+      expect(deployCiBlocked.status).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 });

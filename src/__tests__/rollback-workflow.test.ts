@@ -2907,6 +2907,19 @@ exit 1
         },
       ];
 
+      let mockInlineCiRuns: Array<Record<string, unknown>> = [
+        {
+          id: 77,
+          event: 'push',
+          updated_at: '2026-11-30T10:00:00Z',
+          status: 'completed',
+          conclusion: 'success',
+          head_sha: healthyPriorSha,
+          head_repository: { full_name: 'example/wedding_website' },
+        },
+      ];
+      const inlineCiQueryUrls: string[] = [];
+
       const server = http.createServer((req, res) => {
         const url = new URL(req.url || '/', 'http://127.0.0.1');
         if (url.pathname === '/api/health') {
@@ -2938,18 +2951,18 @@ exit 1
             return;
           }
           if (req.method === 'GET' && url.pathname === '/repos/example/wedding_website/actions/workflows/ci.yml/runs') {
+            inlineCiQueryUrls.push(url.search);
+            const perPage = Number(url.searchParams.get('per_page') || '100');
+            const page = Number(url.searchParams.get('page') || '1');
+            const headShaFilter = (url.searchParams.get('head_sha') || '').toLowerCase();
+            const matching = mockInlineCiRuns.filter(
+              (r) => !headShaFilter || String(r.head_sha || '').toLowerCase() === headShaFilter
+            );
+            const paged = matching.slice((page - 1) * perPage, page * perPage);
             res.writeHead(200);
             res.end(
               JSON.stringify({
-                workflow_runs: [
-                  {
-                    id: 77,
-                    status: 'completed',
-                    conclusion: 'success',
-                    head_sha: healthyPriorSha,
-                    head_repository: { full_name: 'example/wedding_website' },
-                  },
-                ],
+                workflow_runs: paged,
               })
             );
             return;
@@ -3072,6 +3085,137 @@ exit 1
           auto_inactive: true,
           environment: 'production',
         });
+        expect(inlineCiQueryUrls.some((q) => q.includes('exclude_pull_requests=true') && q.includes('per_page=100'))).toBe(true);
+
+        // 3. Inline rollback blocks when ci.yml only has pull_request, null head_repository, or latest failed re-run
+        for (const untrustedRuns of [
+          [
+            {
+              id: 80,
+              event: 'pull_request',
+              updated_at: '2026-11-30T11:00:00Z',
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: healthyPriorSha,
+              head_repository: { full_name: 'example/wedding_website' },
+            },
+          ],
+          [
+            {
+              id: 81,
+              event: 'push',
+              updated_at: '2026-11-30T11:00:00Z',
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: healthyPriorSha,
+              head_repository: null,
+            },
+          ],
+          [
+            {
+              id: 82,
+              event: 'push',
+              updated_at: '2026-11-30T10:00:00Z',
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: healthyPriorSha,
+              head_repository: { full_name: 'example/wedding_website' },
+            },
+            {
+              id: 83,
+              event: 'workflow_dispatch',
+              updated_at: '2026-11-30T12:00:00Z',
+              status: 'completed',
+              conclusion: 'failure',
+              head_sha: healthyPriorSha,
+              head_repository: { full_name: 'example/wedding_website' },
+            },
+          ],
+        ]) {
+          mockInlineCiRuns = untrustedRuns;
+          const blockedCiRes = await runBashStepAsync(
+            inlineRollbackScript,
+            {
+              PATH: `${binDir}:${process.env.PATH || ''}`,
+              GH_TOKEN: 'ghs_test_token',
+              GITHUB_TOKEN: 'ghs_test_token',
+              GITHUB_REPOSITORY: 'example/wedding_website',
+              GITHUB_API_URL: baseUrl,
+              REPO_OWNER: 'example',
+              SIGNER_WORKFLOW: 'example/wedding_website/.github/workflows/publish-artifact.yml',
+              TARGET_ENV: 'production',
+              PROVIDER: 'google-cloud-run',
+              FAILING_SOURCE_REVISION: failingSha,
+              INPUT_COMMIT_SHA: failingSha,
+              CURRENT_SHA: failingSha,
+              FAILING_IMAGE_DIGEST: failingDigest,
+              PREVIOUS_TAG_OVERRIDE: '',
+              CAPTURED_PREVIOUS_TAG: healthyPriorSha,
+              CAPTURED_PREVIOUS_DIGEST: healthyDigest,
+              CLOUD_RUN_SERVICE: 'wedding-website',
+              CLOUD_RUN_REGION: 'us-central1',
+              GCP_PROJECT_ID: 'oidc-project',
+              VAR_SERVICE_URL: '',
+              CLOUDRUN_URL: '',
+              SECRET_SERVICE_URL: baseUrl,
+            },
+            ROOT_DIR
+          );
+          expect(blockedCiRes.status).toBe(1);
+          expect(blockedCiRes.outputs.inline_rollback_completed).toBe('false');
+        }
+
+        // 4. Inline rollback paginates >100 ci.yml runs and finds trusted passing run on page 2
+        mockInlineCiRuns = [
+          ...Array.from({ length: 105 }, (_, idx) => ({
+            id: 500 + idx,
+            event: 'pull_request',
+            updated_at: '2026-11-30T09:00:00Z',
+            status: 'completed',
+            conclusion: 'success',
+            head_sha: healthyPriorSha,
+            head_repository: null,
+          })),
+          {
+            id: 999,
+            event: 'workflow_dispatch',
+            updated_at: '2026-11-30T13:00:00Z',
+            status: 'completed',
+            conclusion: 'success',
+            head_sha: healthyPriorSha,
+            head_repository: { full_name: 'EXAMPLE/WEDDING_WEBSITE' },
+          },
+        ];
+        const pagedRollbackRes = await runBashStepAsync(
+          inlineRollbackScript,
+          {
+            PATH: `${binDir}:${process.env.PATH || ''}`,
+            GH_TOKEN: 'ghs_test_token',
+            GITHUB_TOKEN: 'ghs_test_token',
+            GITHUB_REPOSITORY: 'example/wedding_website',
+            GITHUB_API_URL: baseUrl,
+            REPO_OWNER: 'example',
+            SIGNER_WORKFLOW: 'example/wedding_website/.github/workflows/publish-artifact.yml',
+            TARGET_ENV: 'production',
+            PROVIDER: 'google-cloud-run',
+            FAILING_SOURCE_REVISION: failingSha,
+            INPUT_COMMIT_SHA: failingSha,
+            CURRENT_SHA: failingSha,
+            FAILING_IMAGE_DIGEST: failingDigest,
+            PREVIOUS_TAG_OVERRIDE: '',
+            CAPTURED_PREVIOUS_TAG: healthyPriorSha,
+            CAPTURED_PREVIOUS_DIGEST: healthyDigest,
+            CLOUD_RUN_SERVICE: 'wedding-website',
+            CLOUD_RUN_REGION: 'us-central1',
+            GCP_PROJECT_ID: 'oidc-project',
+            VAR_SERVICE_URL: '',
+            CLOUDRUN_URL: '',
+            SECRET_SERVICE_URL: baseUrl,
+          },
+          ROOT_DIR
+        );
+        expect(pagedRollbackRes.status).toBe(1);
+        expect(pagedRollbackRes.outputs.inline_rollback_completed).toBe('true');
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         fs.rmSync(binDir, { recursive: true, force: true });
@@ -3318,6 +3462,8 @@ process.exit(1);
                 workflow_runs: [
                   {
                     id: 91,
+                    event: 'push',
+                    updated_at: '2026-11-30T10:00:00Z',
                     status: 'completed',
                     conclusion: 'success',
                     head_sha: c1BuiltSha,
