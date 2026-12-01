@@ -1,7 +1,10 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import LoginPage from '../page';
 import { useRouter } from 'next/navigation';
+
+expect.extend(toHaveNoViolations);
 
 jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
@@ -72,7 +75,46 @@ describe('Admin Login Page', () => {
     });
   });
 
-  it('shows error message on failed login', async () => {
+  it('shows error message on failed login without reloading on HTTP 401 and restores focus to #password', async () => {
+    const push = jest.fn();
+    (useRouter as jest.Mock).mockReturnValue({ push });
+    window.history.pushState({}, '', '/admin/login');
+
+    const fetchMock = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockResolvedValue({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'Invalid password.' }),
+      } as unknown as Response);
+    globalWithFetch.fetch = fetchMock;
+
+    try {
+      render(<LoginPage />);
+
+      const passwordInput = screen.getByPlaceholderText('••••••••');
+      const submitButton = screen.getByRole('button', { name: /login/i });
+      fireEvent.change(passwordInput, {
+        target: { value: 'wrong' },
+      });
+      submitButton.focus();
+      fireEvent.click(submitButton);
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveAttribute('id', 'login-error');
+      expect(alert).toHaveTextContent('Invalid password.');
+      expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
+      expect(passwordInput).toHaveAttribute('aria-describedby', 'login-error');
+      await waitFor(() => {
+        expect(passwordInput).toHaveFocus();
+      });
+      expect(push).not.toHaveBeenCalled();
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('keeps #login-error mounted and restores focus to #password on HTTP 429 rate-limit errors', async () => {
     const push = jest.fn();
     (useRouter as jest.Mock).mockReturnValue({ push });
 
@@ -80,18 +122,26 @@ describe('Admin Login Page', () => {
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
       .mockResolvedValue({
         ok: false,
-        json: async () => ({ error: 'Invalid password' }),
+        status: 429,
+        json: async () => ({ error: 'Too many failed attempts. Please try again later.' }),
       } as unknown as Response);
     globalWithFetch.fetch = fetchMock;
 
     render(<LoginPage />);
 
-    fireEvent.change(screen.getByPlaceholderText('••••••••'), {
-      target: { value: 'wrong' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /login/i }));
+    const passwordInput = screen.getByPlaceholderText('••••••••');
+    const submitButton = screen.getByRole('button', { name: /login/i });
+    fireEvent.change(passwordInput, { target: { value: 'wrong-again' } });
+    submitButton.focus();
+    fireEvent.click(submitButton);
 
-    expect(await screen.findByText('Invalid password')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Too many failed attempts. Please try again later.');
+    expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
+    expect(passwordInput).toHaveAttribute('aria-describedby', 'login-error');
+    await waitFor(() => {
+      expect(passwordInput).toHaveFocus();
+    });
     expect(push).not.toHaveBeenCalled();
   });
 
@@ -177,11 +227,12 @@ describe('Admin Login Page', () => {
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
       .mockResolvedValue({
         ok: false,
+        status: 401,
         json: async () => ({ error: 'Invalid password' }),
       } as unknown as Response);
     globalWithFetch.fetch = fetchMock;
 
-    render(<LoginPage />);
+    const { container } = render(<LoginPage />);
 
     // 1. Check sequential focus and lack of autofocus
     const passwordInput = screen.getByPlaceholderText('••••••••');
@@ -204,12 +255,18 @@ describe('Admin Login Page', () => {
     const toggleButton = screen.getByLabelText(/show password/i);
     expect(toggleButton).toHaveClass('dark:text-gray-400');
 
-    // Submit and trigger error to check error message text contrast
+    // Submit and trigger error to check error message text contrast and focus restoration
     fireEvent.change(passwordInput, { target: { value: 'wrong' } });
     fireEvent.click(screen.getByRole('button', { name: /login/i }));
 
     const errorMsg = await screen.findByRole('alert');
-    expect(errorMsg).toHaveClass('text-red-600');
-    expect(errorMsg).toHaveClass('dark:text-primary-text');
+    expect(errorMsg).toHaveClass('text-red-700');
+    expect(errorMsg).toHaveClass('dark:text-red-200');
+    expect(errorMsg).toHaveClass('bg-red-50');
+    expect(errorMsg).toHaveClass('dark:bg-red-900/30');
+    await waitFor(() => {
+      expect(passwordInput).toHaveFocus();
+    });
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

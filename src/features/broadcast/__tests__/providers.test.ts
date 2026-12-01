@@ -1633,5 +1633,148 @@ describe('MultiChannelMessagingProvider', () => {
         timeoutSpy.mockRestore();
       }
     });
+
+    it('uses a 5,000 ms default AbortSignal.timeout in sendTwilioSms and returns { success: false } when Twilio hangs', async () => {
+      const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+      try {
+        global.fetch = jest.fn().mockResolvedValue({
+          ok: true,
+          text: async () => '{}',
+        }) as unknown as typeof fetch;
+
+        const defaultTwilio = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: 'AC1234567890abcdef',
+          twilioAuthToken: 'twilio_secret_token',
+          twilioFromNumber: '+15550001111',
+        });
+        const okSms = await defaultTwilio.sendSms({
+          to: '+15559876543',
+          body: 'One-click recovery link',
+        });
+        expect(okSms).toEqual({ success: true });
+        expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+
+        const stalledFetch = jest.fn((_url: string, init?: RequestInit) => {
+          return new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (signal?.aborted) {
+              reject(signal.reason ?? new DOMException('Timed out', 'TimeoutError'));
+              return;
+            }
+            signal?.addEventListener(
+              'abort',
+              () => {
+                reject(signal.reason ?? new DOMException('Timed out', 'TimeoutError'));
+              },
+              { once: true }
+            );
+          });
+        });
+        global.fetch = stalledFetch as unknown as typeof fetch;
+
+        const boundedTwilio = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: 'AC1234567890abcdef',
+          twilioAuthToken: 'twilio_secret_token',
+          twilioFromNumber: '+15550001111',
+          smsTimeoutMs: 35,
+        });
+        const timedOutSms = await boundedTwilio.sendSms({
+          to: '+15559876543',
+          body: 'Stalled SMS delivery',
+        });
+        expect(timedOutSms).toEqual({
+          success: false,
+          error: 'Twilio API request timed out after 35ms',
+        });
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    it('bounds total executeSmtpTransaction duration across slow multi-step SMTP handshakes', async () => {
+      const activeSockets = new Set<net.Socket>();
+      const tarpitTimers = new Set<ReturnType<typeof setTimeout>>();
+      const tarpitServer = tls.createServer(
+        {
+          key: TEST_TLS_KEY,
+          cert: TEST_TLS_CERT,
+        },
+        (tlsSock) => {
+          activeSockets.add(tlsSock);
+          tlsSock.on('close', () => activeSockets.delete(tlsSock));
+
+          const delayedWrite = (line: string, delayMs: number) => {
+            const timer = setTimeout(() => {
+              tarpitTimers.delete(timer);
+              if (!tlsSock.destroyed) {
+                tlsSock.write(`${line}\r\n`);
+              }
+            }, delayMs);
+            tarpitTimers.add(timer);
+          };
+
+          delayedWrite('220 127.0.0.1 Tarpit ESMTP', 60);
+
+          let buf = '';
+          tlsSock.on('data', (chunk: Buffer | string) => {
+            buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+            let idx = buf.indexOf('\n');
+            while (idx !== -1) {
+              const rawLine = buf.slice(0, idx).replace(/\r$/, '').toUpperCase();
+              buf = buf.slice(idx + 1);
+              if (rawLine.startsWith('EHLO ')) {
+                delayedWrite('250 127.0.0.1 Hello', 60);
+              } else if (rawLine.startsWith('MAIL FROM:')) {
+                delayedWrite('250 2.1.0 OK', 60);
+              } else if (rawLine.startsWith('RCPT TO:')) {
+                delayedWrite('250 2.1.5 OK', 60);
+              } else if (rawLine === 'DATA') {
+                delayedWrite('354 Start mail input', 60);
+              }
+              idx = buf.indexOf('\n');
+            }
+          });
+        }
+      );
+
+      await new Promise<void>((resolve) => {
+        tarpitServer.listen(0, '127.0.0.1', () => resolve());
+      });
+      const port = (tarpitServer.address() as net.AddressInfo).port;
+      allowLoopbackTestTarget(port);
+
+      const provider = new MultiChannelMessagingProvider({
+        emailProvider: 'smtp',
+        smtpHost: 'smtp.example.org',
+        smtpPort: port,
+        smtpSecure: true,
+        smtpTimeoutMs: 170,
+      });
+
+      try {
+        const startedAt = Date.now();
+        const res = await provider.sendEmail({
+          to: 'guest@example.com',
+          subject: 'Overall Deadline Check',
+          body: 'Each step takes 60ms (<170ms) but cumulative steps exceed 170ms',
+        });
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(res.success).toBe(false);
+        expect(res.error).toMatch(/timed out/i);
+        expect(elapsedMs).toBeLessThan(400);
+      } finally {
+        await provider.close();
+        for (const timer of tarpitTimers) {
+          clearTimeout(timer);
+        }
+        for (const s of activeSockets) {
+          s.destroy();
+        }
+        await new Promise<void>((resolve) => tarpitServer.close(() => resolve()));
+      }
+    });
   });
 });

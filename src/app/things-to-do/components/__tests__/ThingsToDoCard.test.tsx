@@ -1,4 +1,5 @@
 import { render, screen, fireEvent } from '@testing-library/react';
+import { axe } from 'jest-axe';
 import ThingsToDoCard from '../ThingsToDoCard';
 import { AttractionDTO } from '@/features/attractions';
 
@@ -44,13 +45,19 @@ describe('ThingsToDoCard', () => {
   });
 
   it('has correct links for website and directions', () => {
-    render(<ThingsToDoCard attraction={mockAttraction} />);
+    const { container } = render(<ThingsToDoCard attraction={mockAttraction} />);
 
-    const websiteLink = screen.getByText('Website').closest('a');
+    expect(container.querySelector('article')).toBeInTheDocument();
+
+    const websiteLink = screen.getByRole('link', {
+      name: 'Website for Test Attraction (opens in a new tab)',
+    });
     expect(websiteLink).toHaveAttribute('href', 'https://example.com');
     expect(websiteLink).toHaveAttribute('target', '_blank');
 
-    const directionsLink = screen.getByText('Directions').closest('a');
+    const directionsLink = screen.getByRole('link', {
+      name: 'Directions for Test Attraction (opens in a new tab)',
+    });
     expect(directionsLink).toHaveAttribute('href', 'https://maps.google.com');
     expect(directionsLink).toHaveAttribute('target', '_blank');
   });
@@ -62,8 +69,12 @@ describe('ThingsToDoCard', () => {
     expect(image.src).toContain('/images/placeholder.png');
   });
 
-  it('renders hotel block metadata when present', () => {
-    render(<ThingsToDoCard attraction={mockHotelAttraction} />);
+  it('renders hotel block metadata when present', async () => {
+    const { container } = render(<ThingsToDoCard attraction={mockHotelAttraction} />);
+
+    expect(
+      await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
+    ).toHaveNoViolations();
 
     expect(screen.getByText('Grand Hyatt Hotel')).toBeInTheDocument();
     expect(screen.getByText('$149/night')).toBeInTheDocument();
@@ -71,7 +82,9 @@ describe('ThingsToDoCard', () => {
     expect(screen.getByText('October 15, 2026')).toBeInTheDocument();
     expect(screen.getByText('Shuttle leaves every 30 minutes')).toBeInTheDocument();
 
-    const bookBtn = screen.getByText('Book Hotel Block').closest('a');
+    const bookBtn = screen.getByRole('link', {
+      name: 'Book Hotel Block for Grand Hyatt Hotel (opens in a new tab)',
+    });
     expect(bookBtn).toHaveAttribute('href', 'https://hyatt.example.com/booking');
     expect(bookBtn).toHaveAttribute('target', '_blank');
   });
@@ -86,13 +99,18 @@ describe('ThingsToDoCard', () => {
 
     render(<ThingsToDoCard attraction={mockHotelAttraction} />);
 
-    const copyBtn = screen.getByRole('button', { name: /Copy promo code WEDDING2026/i });
+    const copyBtn = screen.getByRole('button', {
+      name: 'Copy Code: copy promo code WEDDING2026 for Grand Hyatt Hotel',
+    });
     expect(copyBtn).toBeInTheDocument();
 
     fireEvent.click(copyBtn);
 
     expect(writeTextMock).toHaveBeenCalledWith('WEDDING2026');
     expect(await screen.findByText('Copied!')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Promo code WEDDING2026 copied to clipboard.'
+    );
   });
 
   it('omits booking link when bookingUrl contains an unsafe protocol', () => {

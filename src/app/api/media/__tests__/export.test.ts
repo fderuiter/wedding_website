@@ -964,6 +964,15 @@ describe('GET & POST /api/media/export Integration Tests', () => {
       process.env.S3_BUCKET = 'wedding-test-bucket';
 
       const arrayBufferSpy = jest.spyOn(Response.prototype, 'arrayBuffer');
+      const originalStringMatch = String.prototype.match;
+      const matchSpy = jest
+        .spyOn(String.prototype, 'match')
+        .mockImplementation(function (this: string, matcher: unknown) {
+          if (this.length > 1024 * 1024) {
+            throw new RangeError('Maximum call stack size exceeded');
+          }
+          return originalStringMatch.call(this, matcher as RegExp);
+        });
       try {
         const oversizedBase64 = 'A'.repeat(Math.ceil(((MAX_REMOTE_EXPORT_BYTES + 1024) * 4) / 3));
 
@@ -1058,11 +1067,17 @@ describe('GET & POST /api/media/export Integration Tests', () => {
         expect(entryNames).toContain('error_Data_Overflow.jpg.txt');
         expect(entryNames).toContain('error_S3_Overflow.jpg.txt');
 
+        const dataNotice = entries.find((e) => e.name === 'error_Data_Overflow.jpg.txt')!;
+        expect(dataNotice.data.toString('utf8')).toContain(
+          `Fetch error: Data URL exceeded maximum size of ${MAX_REMOTE_EXPORT_BYTES} bytes`
+        );
+
         const s3Notice = entries.find((e) => e.name === 'error_S3_Overflow.jpg.txt')!;
         expect(s3Notice.data.toString('utf8')).toContain(
           `Storage stream error: Response body exceeded maximum size of ${MAX_REMOTE_EXPORT_BYTES} bytes`
         );
       } finally {
+        matchSpy.mockRestore();
         arrayBufferSpy.mockRestore();
         if (prevS3Bucket === undefined) {
           delete process.env.S3_BUCKET;

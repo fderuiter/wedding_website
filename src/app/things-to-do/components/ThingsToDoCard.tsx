@@ -5,6 +5,8 @@ import { MediaImage } from '@/components/MediaImage';
 import type { AttractionDTO } from '@/features/attractions';
 import { Icon } from '@/components/ui/Icon';
 import { Heading, type HeadingLevel } from '@/components/ui/Layout';
+import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { sanitizeUrl } from '@/utils/validation';
 import {
   resolveDirectionsUrl,
@@ -87,7 +89,10 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
   );
 
   return (
-    <div className="group bg-white dark:bg-gray-800 rounded-xl shadow-[var(--shadow-lg)] overflow-hidden transform hover:scale-105 transition-transform duration-[var(--motion-duration-normal)] flex flex-col h-full" style={{ boxShadow: 'var(--shadow-lg)' }}>
+    <article
+      className="group bg-white dark:bg-gray-800 rounded-xl shadow-[var(--shadow-lg)] overflow-hidden transform hover:scale-105 transition-transform duration-[var(--motion-duration-normal)] flex flex-col h-full"
+      style={{ boxShadow: 'var(--shadow-lg)' }}
+    >
       <div className="relative h-48 w-full">
         <MediaImage
           media={attraction.image}
@@ -138,13 +143,16 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
                   onClick={handleCopyCode}
                   aria-label={
                     copied
-                      ? `Copied! Promo code ${attraction.promoCode} copied`
-                      : `Copy Code: copy promo code ${attraction.promoCode}`
+                      ? `Copied! Promo code ${attraction.promoCode} for ${attraction.name} copied`
+                      : `Copy Code: copy promo code ${attraction.promoCode} for ${attraction.name}`
                   }
                   className="px-2.5 py-1 text-xs font-semibold rounded bg-primary text-white hover:bg-primary/90 transition-colors shrink-0"
                 >
                   {copied ? 'Copied!' : 'Copy Code'}
                 </button>
+                <LiveStatusRegion>
+                  {copied ? `Promo code ${attraction.promoCode} copied to clipboard.` : ''}
+                </LiveStatusRegion>
               </div>
             )}
 
@@ -164,16 +172,14 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
 
             {isBookingUrlSafe && safeBookingUrl && (
               <div className="pt-1">
-                <a
+                <AccessibleExternalLink
                   href={safeBookingUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  srContext={`for ${attraction.name}`}
                   className="w-full min-h-11 inline-flex items-center justify-center px-4 py-2.5 bg-primary text-white font-semibold rounded-lg hover:bg-primary/90 transition-colors"
                 >
                   <Icon name="ExternalLink" size={16} className="mr-2" />
                   Book Hotel Block
-                  <span className="sr-only"> (opens in a new tab)</span>
-                </a>
+                </AccessibleExternalLink>
               </div>
             )}
           </div>
@@ -181,32 +187,28 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
 
         <div className="mt-auto flex justify-between items-center pt-4 border-t border-gray-200 dark:border-gray-700">
           {isWebsiteUrlSafe && safeWebsiteUrl ? (
-            <a
+            <AccessibleExternalLink
               href={safeWebsiteUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+              srContext={`for ${attraction.name}`}
               className="min-h-11 min-w-11 inline-flex items-center text-primary dark:text-primary hover:text-primary dark:hover:text-primary transition-colors"
             >
               <Icon name="Globe" size={18} className="mr-2" />
               Website
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
+            </AccessibleExternalLink>
           ) : <div />}
           {directionsUrl ? (
-            <a
+            <AccessibleExternalLink
               href={directionsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+              srContext={`for ${attraction.name}`}
               className="min-h-11 min-w-11 inline-flex items-center text-primary dark:text-primary hover:text-primary dark:hover:text-primary transition-colors"
             >
               <Icon name="MapPin" size={18} className="mr-2" />
               Directions
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
+            </AccessibleExternalLink>
           ) : null}
         </div>
       </div>
-    </div>
+    </article>
   );
 };
 

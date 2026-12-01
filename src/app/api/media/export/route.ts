@@ -574,6 +574,10 @@ async function handleExport(req: NextRequest) {
               if (semicolonIdx <= 5 || !headerWindow.startsWith(base64Marker, semicolonIdx)) {
                 return [];
               }
+              const mediaTypeHeader = headerWindow.slice(5, semicolonIdx);
+              if (mediaTypeHeader.includes('\n') || mediaTypeHeader.includes('\r')) {
+                return [];
+              }
               const payloadOffset = semicolonIdx + base64Marker.length;
               const payloadLength = item.url.length - payloadOffset;
               if (payloadLength <= 0) {
@@ -732,8 +736,8 @@ async function handleExport(req: NextRequest) {
             if (!exportAbortController.signal.aborted && !streamClosed) {
               const safeLogUrl = item.url.startsWith('data:')
                 ? `${item.url.slice(0, 64)}...[data-url len=${item.url.length}]`
-                : item.url.length > 256
-                  ? `${item.url.slice(0, 256)}...[truncated]`
+                : item.url.length > 200
+                  ? `${item.url.slice(0, 64)}...[truncated]`
                   : item.url;
               console.error(`Error archiving media ${safeLogUrl}:`, err);
             }

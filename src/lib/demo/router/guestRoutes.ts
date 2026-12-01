@@ -376,10 +376,11 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
   if (path === '/api/guest/recover' && (method === 'GET' || method === 'POST')) {
     const {
       RECOVERY_CONFIRMATION_MESSAGE,
+      claimRecoveryCooldown,
       findUnambiguousRecoverableInvitation,
       hasRecoveryHoneypotTripped,
       isHouseholdOnRecoveryCooldown,
-      markHouseholdRecoverySent,
+      isRecoveryIdentifierOnCooldown,
       parseRecoveryIdentifier,
     } = await import('@/utils/guestSignInRecovery');
 
@@ -411,6 +412,14 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     }
 
     const dataset = getActiveArchetypeDataset();
+    const demoScope = 'demo';
+    if (isRecoveryIdentifierOnCooldown(parsed.data, undefined, demoScope)) {
+      return jsonResponse({
+        success: true,
+        message: RECOVERY_CONFIRMATION_MESSAGE,
+      });
+    }
+
     const candidates = dataset.guests.map((g) => ({
       id: g.id,
       code: g.code,
@@ -496,7 +505,12 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
               ...current.broadcastMessages,
             ],
           }));
-          markHouseholdRecoverySent(cooldownKey);
+          claimRecoveryCooldown({
+            householdKey: cooldownKey,
+            parsedIdentifier: parsed.data,
+            invitation: matched.invitation,
+            scopePrefix: demoScope,
+          });
         }
       }
     }

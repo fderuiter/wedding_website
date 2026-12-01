@@ -15,7 +15,9 @@ import {
 } from '@/components/guest/GuestHelpModal';
 import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
 import { HouseholdPartyRosterCard } from '@/components/guest/HouseholdPartyRosterCard';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useTheme } from '@/components/ThemeProvider';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
 
@@ -37,7 +39,19 @@ export default function GuestAddressPage() {
   const theme = useTheme();
   const toastContext = useOptionalToast();
   const [rsvpStatus, setRsvpStatus] = useState<ScheduleRsvpStatusInfo | null>(null);
+  const [fallbackSwitchStatus, setFallbackSwitchStatus] = useState('');
   const codeInputRef = useRef<HTMLInputElement | null>(null);
+  const { requestFocusHandoff } = useFocusHandoff();
+
+  const onSwitchHouseholdClick = useCallback(async () => {
+    await handleSwitchHousehold();
+    if (!toastContext) {
+      setFallbackSwitchStatus(
+        'Switched out of household invitation. Enter another invitation code anytime.'
+      );
+    }
+    requestFocusHandoff(() => codeInputRef.current ?? '#guest-invitation-code');
+  }, [handleSwitchHousehold, requestFocusHandoff, toastContext]);
 
   const focusInvitationCodeInput = useCallback(() => {
     codeInputRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
@@ -83,6 +97,11 @@ export default function GuestAddressPage() {
           isPasscodeVisitor ? 'max-w-2xl mx-auto' : 'max-w-md'
         } bg-white dark:bg-zinc-800 rounded-3xl shadow-xl p-8 border border-gray-100 dark:border-zinc-700 space-y-6`}
       >
+        {!toastContext && (
+          <LiveStatusRegion data-testid="guest-portal-switch-status">
+            {fallbackSwitchStatus}
+          </LiveStatusRegion>
+        )}
         <div className="text-center space-y-2">
           <h1 className="text-2xl font-bold text-[var(--color-primary-text)] dark:text-red-300">
             Guest RSVP &amp; Address Portal
@@ -273,7 +292,7 @@ export default function GuestAddressPage() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={handleSwitchHousehold}
+              onClick={() => void onSwitchHouseholdClick()}
               data-testid="guest-switch-household-button"
             >
               Switch Household

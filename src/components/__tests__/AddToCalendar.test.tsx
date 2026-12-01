@@ -241,8 +241,13 @@ describe('AddToCalendar', () => {
       </div>
     );
 
-    const triggers = screen.getAllByRole('button', { name: 'Add to Calendar' });
+    const triggers = [
+      screen.getByRole('button', { name: 'Add to Calendar: Sample Event' }),
+      screen.getByRole('button', { name: 'Add to Calendar: Second Event' }),
+    ];
     expect(triggers).toHaveLength(2);
+    expect(triggers[0]).toHaveTextContent('Add to Calendar');
+    expect(triggers[1]).toHaveTextContent('Add to Calendar');
 
     const firstTriggerId = triggers[0].getAttribute('id');
     const secondTriggerId = triggers[1].getAttribute('id');
@@ -262,7 +267,9 @@ describe('AddToCalendar', () => {
     expect(menu).toHaveAttribute('aria-labelledby', firstTriggerId);
     expect(document.getElementById(firstMenuId!)).toBe(menu);
 
-    expect(await axe(container)).toHaveNoViolations();
+    expect(
+      await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
+    ).toHaveNoViolations();
 
     // Pressing Tab inside the first menu closes it and moves focus sequentially to the second trigger
     const firstMenuItem = screen.getByRole('menuitem', { name: 'Google' });
@@ -279,7 +286,7 @@ describe('AddToCalendar', () => {
 
   it('closes an open calendar menu on the first pointer click on its trigger button', () => {
     render(<AddToCalendar event={sampleEvent} />);
-    const trigger = screen.getByRole('button', { name: 'Add to Calendar' });
+    const trigger = screen.getByRole('button', { name: 'Add to Calendar: Sample Event' });
 
     fireEvent.click(trigger);
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
@@ -295,7 +302,7 @@ describe('AddToCalendar', () => {
 
   it('opens menu when ArrowDown or ArrowUp key is pressed on closed trigger button', () => {
     const { unmount } = render(<AddToCalendar event={sampleEvent} />);
-    const trigger = screen.getByRole('button', { name: 'Add to Calendar' });
+    const trigger = screen.getByRole('button', { name: 'Add to Calendar: Sample Event' });
 
     // ArrowDown on closed trigger
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
@@ -304,7 +311,7 @@ describe('AddToCalendar', () => {
     unmount();
 
     render(<AddToCalendar event={sampleEvent} />);
-    const trigger2 = screen.getByRole('button', { name: 'Add to Calendar' });
+    const trigger2 = screen.getByRole('button', { name: 'Add to Calendar: Sample Event' });
 
     // ArrowUp on closed trigger
     fireEvent.keyDown(trigger2, { key: 'ArrowUp' });

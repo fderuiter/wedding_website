@@ -372,7 +372,7 @@ function HistoryTimelineContent({
                           ({resolveViewedCount(item)} viewed)
                         </span>
                       )}
-                      {item.failedCount > 0 && <span className="text-red-500 font-bold ml-1">({item.failedCount} failed)</span>}
+                      {item.failedCount > 0 && <span className="text-red-700 dark:text-red-300 font-bold ml-1">({item.failedCount} failed)</span>}
                     </TableCell>
                     <TableCell>
                       <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
@@ -487,7 +487,7 @@ function HistoryTimelineContent({
                   <div key={r.id} className="p-2 text-xs flex justify-between items-center gap-2">
                     <div>
                       <span className="font-semibold">{r.guestName}</span> ({r.destination})
-                      {r.error && <span className="block text-red-600 dark:text-red-400 text-[11px] mt-0.5">{r.error}</span>}
+                      {r.error && <span className="block text-red-700 dark:text-red-300 text-[11px] mt-0.5">{r.error}</span>}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${

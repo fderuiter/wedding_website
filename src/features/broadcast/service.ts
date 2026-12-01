@@ -1,3 +1,5 @@
+import { after } from 'next/server';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import { generateSecureUUID } from '@/utils/uuid';
@@ -226,23 +228,107 @@ export class BroadcastService {
     });
   }
 
+  private static buildGuestRecoveryCandidateWhere(
+    parsedIdentifier: import('@/utils/guestSignInRecovery').ParsedRecoveryIdentifier,
+    extractNameGroups: (
+      parsed: Extract<
+        import('@/utils/guestSignInRecovery').ParsedRecoveryIdentifier,
+        { kind: 'name' }
+      >
+    ) => string[][]
+  ): Prisma.InvitationCodeWhereInput {
+    const baseConditions: Prisma.InvitationCodeWhereInput = {
+      isSample: false,
+      NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+    };
+
+    if (parsedIdentifier.kind === 'email') {
+      const targetEmail = parsedIdentifier.email;
+      return {
+        ...baseConditions,
+        OR: [
+          { email: { equals: targetEmail, mode: 'insensitive' } },
+          {
+            members: {
+              some: {
+                role: { not: 'CHILD' },
+                email: { equals: targetEmail, mode: 'insensitive' },
+              },
+            },
+          },
+          { extraFields: { path: ['email'], string_contains: targetEmail, mode: 'insensitive' } },
+          { extraFields: { path: ['Email'], string_contains: targetEmail, mode: 'insensitive' } },
+          {
+            extraFields: {
+              path: ['guestEmail'],
+              string_contains: targetEmail,
+              mode: 'insensitive',
+            },
+          },
+          {
+            extraFields: {
+              path: ['contactEmail'],
+              string_contains: targetEmail,
+              mode: 'insensitive',
+            },
+          },
+        ],
+      };
+    }
+
+    const nameGroups = extractNameGroups(parsedIdentifier);
+    const groupPredicates: Prisma.InvitationCodeWhereInput[] = nameGroups.map((variants) => ({
+      OR: variants.flatMap((term): Prisma.InvitationCodeWhereInput[] => [
+        { guestName: { contains: term, mode: 'insensitive' } },
+        { plusOneFirstName: { contains: term, mode: 'insensitive' } },
+        { plusOneLastName: { contains: term, mode: 'insensitive' } },
+        {
+          members: {
+            some: {
+              role: { not: 'CHILD' },
+              OR: [
+                { fullName: { contains: term, mode: 'insensitive' } },
+                { firstName: { contains: term, mode: 'insensitive' } },
+                { lastName: { contains: term, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
+      ]),
+    }));
+
+    return {
+      ...baseConditions,
+      OR: [
+        { guestName: { equals: parsedIdentifier.fullName, mode: 'insensitive' } },
+        ...(groupPredicates.length > 0 ? [{ AND: groupPredicates }] : []),
+      ],
+    };
+  }
+
   /**
    * Dispatches a personalized one-click `/guest?code=` sign-in link to a matched
-   * invited household via the active email or SMS provider, enforcing per-household
-   * send cooldowns and skipping sample / address-collection records.
+   * invited household via the active email or SMS provider, enforcing early identifier
+   * and per-household send cooldowns, targeted PostgreSQL filtering, narrow column
+   * projections, and optional post-response `after()` delivery with cooldown rollback
+   * on provider failure.
    */
   static async requestGuestSignInRecoveryLink(params: {
     parsedIdentifier: import('@/utils/guestSignInRecovery').ParsedRecoveryIdentifier;
     config?: Record<string, any> | null;
     requestOrigin?: string;
     nowMs?: number;
+    deliveryMode?: 'after' | 'inline';
   }): Promise<{ dispatched: boolean; channel?: BroadcastChannel }> {
     const {
+      claimRecoveryCooldown,
+      clearClaimedRecoveryCooldown,
+      extractSignificantRecoveryNameSearchGroups,
       findUnambiguousRecoverableInvitation,
       isEmailProviderActive,
       isHouseholdOnRecoveryCooldown,
+      isRecoveryIdentifierOnCooldown,
       isSmsProviderActive,
-      markHouseholdRecoverySent,
     } = await import('@/utils/guestSignInRecovery');
 
     const config = params.config ?? (await getAppConfig());
@@ -252,13 +338,39 @@ export class BroadcastService {
       return { dispatched: false };
     }
 
+    const nowMs = params.nowMs ?? Date.now();
+    if (isRecoveryIdentifierOnCooldown(params.parsedIdentifier, nowMs)) {
+      return { dispatched: false };
+    }
+
     const candidates = await prisma.invitationCode.findMany({
-      where: {
-        isSample: false,
-      },
-      include: {
+      where: this.buildGuestRecoveryCandidateWhere(
+        params.parsedIdentifier,
+        extractSignificantRecoveryNameSearchGroups
+      ),
+      select: {
+        id: true,
+        code: true,
+        guestName: true,
+        householdName: true,
+        email: true,
+        plusOneFirstName: true,
+        plusOneLastName: true,
+        partyTags: true,
+        extraFields: true,
+        isSample: true,
         members: {
+          where: { role: { not: 'CHILD' } },
           orderBy: { displayOrder: 'asc' },
+          select: {
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            email: true,
+            phone: true,
+            displayOrder: true,
+          },
         },
       },
     });
@@ -270,7 +382,6 @@ export class BroadcastService {
 
     const { invitation, preferredEmail } = matched;
     const cooldownKey = invitation.id || invitation.code.trim().toUpperCase();
-    const nowMs = params.nowMs ?? Date.now();
     if (isHouseholdOnRecoveryCooldown(cooldownKey, nowMs)) {
       return { dispatched: false };
     }
@@ -319,27 +430,68 @@ export class BroadcastService {
       subject: channel === 'EMAIL' ? 'Your Guest Portal Sign-In Link — {{coupleNames}}' : undefined,
     });
 
+    const claimedCooldown: import('@/utils/guestSignInRecovery').ClaimedRecoveryCooldown =
+      claimRecoveryCooldown({
+        householdKey: cooldownKey,
+        parsedIdentifier: params.parsedIdentifier,
+        invitation,
+        nowMs,
+      });
+
+    const targetChannel: BroadcastChannel = channel;
+    const targetDestination: string = destination;
     const provider = new MultiChannelMessagingProvider(config);
-    let result: DispatchResult;
-    try {
-      result = await this.dispatchChannelMessage(
-        provider,
-        channel,
-        destination,
-        rendered.body,
-        rendered.subject
-      );
-    } finally {
-      await provider.close();
+
+    let deliveryPromise: Promise<boolean> | undefined;
+    const executeDelivery = (): Promise<boolean> =>
+      (deliveryPromise ??= (async () => {
+        try {
+          const result = await this.dispatchChannelMessage(
+            provider,
+            targetChannel,
+            targetDestination,
+            rendered.body,
+            rendered.subject
+          );
+          if (!result.success) {
+            clearClaimedRecoveryCooldown(claimedCooldown);
+            console.error(
+              '[BroadcastService] Guest sign-in link recovery dispatch failed:',
+              result.error
+            );
+            return false;
+          }
+          return true;
+        } catch (err) {
+          clearClaimedRecoveryCooldown(claimedCooldown);
+          console.error(
+            '[BroadcastService] Unexpected error during guest sign-in link recovery dispatch:',
+            err
+          );
+          return false;
+        } finally {
+          await provider.close();
+        }
+      })());
+
+    const deliveryMode = params.deliveryMode ?? 'inline';
+    if (deliveryMode === 'after' && typeof after === 'function') {
+      try {
+        after(async () => {
+          await executeDelivery();
+        });
+        return { dispatched: true, channel: targetChannel };
+      } catch {
+        // Fall back to inline execution when called outside an active Next.js request scope
+      }
     }
 
-    if (!result.success) {
-      console.error('[BroadcastService] Guest sign-in link recovery dispatch failed:', result.error);
+    const succeeded = await executeDelivery();
+    if (!succeeded) {
       return { dispatched: false };
     }
 
-    markHouseholdRecoverySent(cooldownKey, undefined, nowMs);
-    return { dispatched: true, channel };
+    return { dispatched: true, channel: targetChannel };
   }
 
   private static deriveBroadcastStatus(

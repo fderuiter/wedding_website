@@ -202,6 +202,25 @@ export function TableCell({
   );
 }
 
+export function TableRowHeader({
+  className,
+  scope = 'row',
+  ref,
+  ...props
+}: React.ComponentPropsWithRef<'th'>) {
+  return (
+    <th
+      ref={ref}
+      scope={scope}
+      className={cn(
+        'p-4 text-left align-middle font-medium [&:has([role=checkbox])]:pr-0',
+        className
+      )}
+      {...props}
+    />
+  );
+}
+
 export function TableCaption({
   className,
   ref,

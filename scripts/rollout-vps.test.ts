@@ -16,6 +16,8 @@ interface ContainerRecord {
   cid: string;
   imageId: string;
   status: string;
+  restartCount?: number;
+  exitCode?: number;
   health?: string;
 }
 
@@ -35,7 +37,9 @@ interface MockDockerState {
     upStandby?: boolean;
     upAppImages?: string[];
     standbyStatus?: string;
+    standbyContainerPatch?: Partial<ContainerRecord>;
     appStatusByImage?: Record<string, string>;
+    appContainerPatchByImage?: Record<string, Partial<ContainerRecord>>;
   };
   events: DockerEventRecord[];
 }
@@ -82,7 +86,9 @@ const MOCK_DOCKER_JS = [
   '  const targetCid = args[args.length - 1];',
   '  const found = Object.values(state.containers).find((c) => c.cid === targetCid);',
   '  if (!found) { saveAndExit(1); }',
-  '  if (fmt.includes("Health")) {',
+  '  if (fmt.includes("|")) {',
+  '    console.log([found.status || "", String(found.restartCount || 0), String(found.exitCode || 0), found.health || ""].join("|"));',
+  '  } else if (fmt.includes("Health")) {',
   '    console.log(found.health || found.status);',
   '  } else {',
   '    console.log(found.status);',
@@ -98,9 +104,11 @@ const MOCK_DOCKER_JS = [
   '  const sub = args[i];',
   '  const rest = args.slice(i + 1);',
   '  if (sub === "ps") {',
-  '    const svc = rest[rest.length - 1];',
+  '    const showAll = rest.includes("-a") || rest.includes("--all");',
+  '    const nonFlags = rest.filter((token) => !token.startsWith("-"));',
+  '    const svc = nonFlags[nonFlags.length - 1];',
   '    const c = state.containers[svc];',
-  '    if (c) { console.log(c.cid); }',
+  '    if (c && (showAll || (c.status !== "exited" && c.status !== "dead"))) { console.log(c.cid); }',
   '    saveAndExit(0);',
   '  }',
   '  if (sub === "build") {',
@@ -122,29 +130,31 @@ const MOCK_DOCKER_JS = [
   '    const latestImage = state.images["wedding-website:latest"] || "missing-image";',
   '    if (svc === "app-standby") {',
   '      if (state.failOn.upStandby) {',
-  '        state.containers["app-standby"] = { cid: "cid-standby-failed", imageId: latestImage, status: "exited" };',
+  '        state.containers["app-standby"] = { cid: "cid-standby-failed", imageId: latestImage, status: "exited", exitCode: 1 };',
   '        console.error("Standby up failed");',
   '        saveAndExit(1);',
   '      }',
-  '      state.containers["app-standby"] = {',
+  '      const standbyPatch = state.failOn.standbyContainerPatch || {};',
+  '      state.containers["app-standby"] = Object.assign({',
   '        cid: "cid-standby-" + latestImage,',
   '        imageId: latestImage,',
   '        status: state.failOn.standbyStatus || "running",',
-  '      };',
+  '      }, standbyPatch);',
   '      saveAndExit(0);',
   '    }',
   '    if (svc === "app") {',
   '      if (Array.isArray(state.failOn.upAppImages) && state.failOn.upAppImages.includes(latestImage)) {',
-  '        state.containers.app = { cid: "cid-app-failed-" + latestImage, imageId: latestImage, status: "exited" };',
+  '        state.containers.app = { cid: "cid-app-failed-" + latestImage, imageId: latestImage, status: "exited", exitCode: 1 };',
   '        console.error("Primary up failed for " + latestImage);',
   '        saveAndExit(1);',
   '      }',
   '      const customStatus = state.failOn.appStatusByImage && state.failOn.appStatusByImage[latestImage];',
-  '      state.containers.app = {',
+  '      const appPatch = (state.failOn.appContainerPatchByImage && state.failOn.appContainerPatchByImage[latestImage]) || {};',
+  '      state.containers.app = Object.assign({',
   '        cid: "cid-app-" + latestImage,',
   '        imageId: latestImage,',
   '        status: customStatus || "running",',
-  '      };',
+  '      }, appPatch);',
   '      saveAndExit(0);',
   '    }',
   '    saveAndExit(0);',
@@ -739,5 +749,212 @@ describe('scripts/rollout-vps.sh', () => {
       status: 'running',
     });
     expect(finalState.containers['app-standby']).toBeUndefined();
+  });
+
+  it('fails fast in under two poll intervals when app-standby exits immediately (visible via docker compose ps -a -q)', async () => {
+    writeState({
+      failOn: {
+        standbyContainerPatch: {
+          status: 'exited',
+          exitCode: 1,
+        },
+      },
+    });
+
+    const pollIntervalSec = 3;
+    const startedAt = Date.now();
+    const res = await runRollout({
+      ROLLOUT_WAIT_SECONDS: '30',
+      ROLLOUT_POLL_INTERVAL: String(pollIntervalSec),
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(res.status).not.toBe(0);
+    expect(elapsedMs).toBeLessThan(pollIntervalSec * 2 * 1000);
+    expect(res.stderr).toContain('standby slot (app-standby) (app-standby) failed during startup');
+    expect(res.stderr).toContain('Rollout aborted before primary cutover');
+
+    const finalState = readState();
+    const standbyPsEvents = finalState.events.filter(
+      (e) =>
+        e.args[0] === 'compose' &&
+        e.args.includes('ps') &&
+        e.args.includes('-a') &&
+        e.args.includes('-q') &&
+        e.args[e.args.length - 1] === 'app-standby'
+    );
+    expect(standbyPsEvents).toHaveLength(1);
+    expect(finalState.containers['app-standby']).toBeUndefined();
+    expect(finalState.images['wedding-website:latest']).toBe('sha256:v1-stable');
+  });
+
+  it('fails fast in under two poll intervals and rolls back primary app when docker inspect reports restarting, RestartCount > 0, non-zero ExitCode, or unhealthy health', async () => {
+    const crashCases: Array<{ label: string; patch: Partial<ContainerRecord> }> = [
+      { label: 'restarting', patch: { status: 'restarting', restartCount: 1, exitCode: 1 } },
+      { label: 'restartCount > 0', patch: { status: 'running', restartCount: 2, exitCode: 0 } },
+      { label: 'non-zero exitCode', patch: { status: 'running', restartCount: 0, exitCode: 137 } },
+      { label: 'unhealthy healthcheck', patch: { status: 'running', health: 'unhealthy' } },
+    ];
+
+    const pollIntervalSec = 3;
+    for (const crashCase of crashCases) {
+      writeState({
+        images: { 'wedding-website:latest': 'sha256:v1-stable' },
+        containers: {
+          db: { cid: 'cid-db', imageId: 'postgres:15-alpine', status: 'running', health: 'healthy' },
+          app: { cid: 'cid-app-initial', imageId: 'sha256:v1-stable', status: 'running' },
+        },
+        failOn: {
+          appContainerPatchByImage: {
+            'sha256:v2-release': crashCase.patch,
+          },
+        },
+        events: [],
+      });
+
+      const startedAt = Date.now();
+      const res = await runRollout({
+        ROLLOUT_WAIT_SECONDS: '30',
+        ROLLOUT_POLL_INTERVAL: String(pollIntervalSec),
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(res.status).not.toBe(0);
+      expect(elapsedMs).toBeLessThan(pollIntervalSec * 2 * 1000);
+      expect(res.stderr).toContain('primary service (app) (app) failed during startup');
+      expect(res.stderr).toContain('Automatic primary rollback to wedding-website:previous succeeded');
+
+      const finalState = readState();
+      const brokenPrimaryPsEvents = finalState.events.filter(
+        (e) =>
+          e.args[0] === 'compose' &&
+          e.args.includes('ps') &&
+          e.args.includes('-a') &&
+          e.args.includes('-q') &&
+          e.args[e.args.length - 1] === 'app' &&
+          e.images['wedding-website:latest'] === 'sha256:v2-release'
+      );
+      expect(brokenPrimaryPsEvents).toHaveLength(1);
+      expect(finalState.images['wedding-website:latest']).toBe('sha256:v1-stable');
+      expect(finalState.containers.app).toMatchObject({
+        imageId: 'sha256:v1-stable',
+        status: 'running',
+      });
+      expect(finalState.containers['app-standby']).toBeUndefined();
+    }
+  });
+
+  it('honors export PORT, export STANDBY_PORT, COMPOSE_EXTRA_FILES, and CONTAINER_DATABASE_URL (skipping bundled db startup) from .env', async () => {
+    fs.writeFileSync(path.join(tempDir, 'docker-compose.extra.yml'), 'services: {}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tempDir, '.env'),
+      [
+        `export PORT=${primaryPort}`,
+        `  export STANDBY_PORT="${standbyPort}" # standby loopback`,
+        'COMPOSE_EXTRA_FILES="docker-compose.extra.yml"',
+        'export CONTAINER_DATABASE_URL="postgresql://wedding_user:secure_pw@db.example.com:5432/wedding?sslmode=require"',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    writeState({
+      images: { 'wedding-website:latest': 'sha256:v1-stable' },
+      containers: {
+        app: { cid: 'cid-app-initial', imageId: 'sha256:v1-stable', status: 'running' },
+      },
+      failOn: {},
+      events: [],
+    });
+
+    const res = await runRollout({
+      PORT: '',
+      STANDBY_PORT: '',
+      COMPOSE_EXTRA_FILES: '',
+    });
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(
+      'External CONTAINER_DATABASE_URL configured; skipping bundled PostgreSQL service (db).'
+    );
+
+    const finalState = readState();
+    const dbUpEvents = finalState.events.filter(
+      (e) => e.args[0] === 'compose' && e.args.includes('up') && e.args.includes('db')
+    );
+    expect(dbUpEvents).toHaveLength(0);
+
+    const composeEvents = finalState.events.filter((e) => e.args[0] === 'compose');
+    expect(composeEvents.length).toBeGreaterThan(0);
+    for (const evt of composeEvents) {
+      expect(evt.args).toEqual(expect.arrayContaining(['-f', 'docker-compose.extra.yml']));
+    }
+  });
+
+  it('preserves pre-pulled wedding-website:latest tags when SKIP_IMAGE_BUILD=true fails before cutover while still rolling back on post-cutover failure', async () => {
+    // 1. Pre-cutover failure (standby crash): pre-pulled wedding-website:latest must NOT be overwritten
+    writeState({
+      images: {
+        'wedding-website:previous': 'sha256:v1-stable',
+        'wedding-website:latest': 'sha256:v2-prepulled',
+      },
+      containers: {
+        db: { cid: 'cid-db', imageId: 'postgres:15-alpine', status: 'running', health: 'healthy' },
+        app: { cid: 'cid-app-initial', imageId: 'sha256:v1-stable', status: 'running' },
+      },
+      failOn: {
+        standbyContainerPatch: { status: 'exited', exitCode: 1 },
+      },
+      events: [],
+    });
+
+    const preCutoverRes = await runRollout({
+      SKIP_IMAGE_BUILD: 'true',
+      ROLLOUT_WAIT_SECONDS: '5',
+      ROLLOUT_POLL_INTERVAL: '0.2',
+    });
+    expect(preCutoverRes.status).not.toBe(0);
+    expect(preCutoverRes.stderr).toContain('Rollout aborted before primary cutover');
+    expect(preCutoverRes.stderr).not.toContain('Restoring wedding-website:previous to wedding-website:latest');
+
+    const afterPreCutover = readState();
+    expect(afterPreCutover.images['wedding-website:latest']).toBe('sha256:v2-prepulled');
+    expect(afterPreCutover.images['wedding-website:previous']).toBe('sha256:v1-stable');
+    expect(afterPreCutover.containers.app).toMatchObject({
+      imageId: 'sha256:v1-stable',
+      status: 'running',
+    });
+
+    // 2. Post-cutover failure under SKIP_IMAGE_BUILD=true: still rolls primary back onto wedding-website:previous
+    writeState({
+      images: {
+        'wedding-website:previous': 'sha256:v1-stable',
+        'wedding-website:latest': 'sha256:v2-prepulled',
+      },
+      containers: {
+        db: { cid: 'cid-db', imageId: 'postgres:15-alpine', status: 'running', health: 'healthy' },
+        app: { cid: 'cid-app-initial', imageId: 'sha256:v1-stable', status: 'running' },
+      },
+      failOn: {
+        appContainerPatchByImage: {
+          'sha256:v2-prepulled': { status: 'restarting', restartCount: 1, exitCode: 1 },
+        },
+      },
+      events: [],
+    });
+
+    const postCutoverRes = await runRollout({
+      SKIP_IMAGE_BUILD: 'true',
+      ROLLOUT_WAIT_SECONDS: '5',
+      ROLLOUT_POLL_INTERVAL: '0.2',
+    });
+    expect(postCutoverRes.status).not.toBe(0);
+    expect(postCutoverRes.stderr).toContain('Automatic primary rollback to wedding-website:previous succeeded');
+
+    const afterPostCutover = readState();
+    expect(afterPostCutover.images['wedding-website:latest']).toBe('sha256:v1-stable');
+    expect(afterPostCutover.containers.app).toMatchObject({
+      imageId: 'sha256:v1-stable',
+      status: 'running',
+    });
+    expect(afterPostCutover.containers['app-standby']).toBeUndefined();
   });
 });
