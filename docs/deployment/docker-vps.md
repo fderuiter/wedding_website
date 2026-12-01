@@ -16,13 +16,13 @@ The generic Docker/VPS deployment path serves as the **canonical portable baseli
 ### Provisioning
 You can run PostgreSQL either alongside the application via Docker Compose or connect to an external managed database (such as AWS RDS, DigitalOcean Managed Database, Neon, or Supabase).
 
-*   **Docker Compose Co-location**: Uses the official `postgres:15-alpine` image (`db` service) with persistent volume mounting (`db_data:/var/lib/postgresql/data`), loopback host port binding (`127.0.0.1:${DB_PORT:-5432}:5432`), and a `pg_isready` healthcheck. `migration`, `app` (`docker-compose.yml`), and `app-standby` (`docker-compose.rollout.yml`) construct container `DATABASE_URL` identically from `DB_USER`, mandatory `DB_PASSWORD`, and `DB_NAME` via `${CONTAINER_DATABASE_URL:-postgres://${DB_USER:-wedding}:${DB_PASSWORD:?DB_PASSWORD is required}@db:5432/${DB_NAME:-wedding}}` and scope container `POSTGRES_URL_NON_POOLING` via `${CONTAINER_POSTGRES_URL_NON_POOLING:-}` whenever explicit container overrides are not provided in `.env` (preventing host `@localhost:5432` `DATABASE_URL` and `POSTGRES_URL_NON_POOLING` settings from leaking into containers).
-*   **External PostgreSQL**: Ensure PostgreSQL v15+ is running and accessible over port `5432` with SSL/TLS enabled if remote. Set `CONTAINER_DATABASE_URL` (and optional `CONTAINER_POSTGRES_URL_NON_POOLING` when `CONTAINER_DATABASE_URL` connects via PgBouncer) directly in `.env` when orchestrating with `docker-compose.yml` (`migration`, `app`, and `app-standby` honor both container overrides automatically), or pass `DATABASE_URL` (and optional `POSTGRES_URL_NON_POOLING`) directly when running standalone `docker run`.
+*   **Docker Compose Co-location**: Uses the official `postgres:15-alpine` image (`db` service, gated via `profiles: ["${CONTAINER_DATABASE_URL:+bundled-db}"]`) with persistent volume mounting (`db_data:/var/lib/postgresql/data`), loopback host port binding (`127.0.0.1:${DB_PORT:-5432}:5432`), and a `pg_isready` healthcheck. `migration`, `app` (`docker-compose.yml`), and `app-standby` (`docker-compose.rollout.yml`) construct container `DATABASE_URL` identically from `DB_USER`, mandatory `DB_PASSWORD`, and `DB_NAME` via `${CONTAINER_DATABASE_URL:-postgres://${DB_USER:-wedding}:${DB_PASSWORD:?DB_PASSWORD is required}@db:5432/${DB_NAME:-wedding}?sslmode=disable}` and scope container `POSTGRES_URL_NON_POOLING` via `${CONTAINER_POSTGRES_URL_NON_POOLING:-}` whenever explicit container overrides are not provided in `.env` (preventing host `@localhost:5432` `DATABASE_URL` and `POSTGRES_URL_NON_POOLING` settings from leaking into containers).
+*   **External PostgreSQL**: Ensure PostgreSQL v15+ is running and accessible over port `5432` with SSL/TLS enabled if remote. Set `CONTAINER_DATABASE_URL` (and optional `CONTAINER_POSTGRES_URL_NON_POOLING` when `CONTAINER_DATABASE_URL` connects via PgBouncer) directly in `.env` when orchestrating with `docker-compose.yml` (`migration`, `app`, and `app-standby` honor both container overrides automatically, while `docker-compose.yml` and `./scripts/rollout-vps.sh` automatically skip starting the bundled `db` container and bypass the `DB_PASSWORD` requirement), or pass `DATABASE_URL` (and optional `POSTGRES_URL_NON_POOLING`) directly when running standalone `docker run`.
 
 ### Connection String Format
 Configure `DATABASE_URL` as an unquoted standard PostgreSQL URI (`datasource.url` via `resolvePrismaDatasourceUrl` in `prisma.config.ts`, used by both the Next.js runtime and Prisma CLI; leave values unquoted in `.env` so standalone `docker run --env-file .env` does not inject literal quote characters):
 ```env
-DATABASE_URL=postgresql://wedding_user:secure_password@db_host:5432/wedding_db?schema=public&sslmode=prefer
+DATABASE_URL=postgresql://wedding_user:secure_password@db_host:5432/wedding_db?schema=public&sslmode=require
 ```
 When `DATABASE_URL` (or `CONTAINER_DATABASE_URL` under Docker Compose) connects through a transaction-mode pooler such as PgBouncer, configure a direct unpooled URI targeting the same database and schema in `POSTGRES_URL_NON_POOLING` (for standalone `docker run`) or `CONTAINER_POSTGRES_URL_NON_POOLING` (for Docker Compose) so `resolvePrismaDatasourceUrl` in `prisma.config.ts` promotes the direct endpoint during `prisma migrate deploy` while keeping `shadowDatabaseUrl` `undefined`:
 ```env
@@ -65,7 +65,7 @@ For the complete environment variable matrix, defaults, and persisted entity rul
 ### Primary Path: Dedicated `migration` Service in `docker-compose.yml`
 `docker-compose.yml` decouples schema migrations from application container boot:
 1. `db` starts `postgres:15-alpine` bound to `127.0.0.1:${DB_PORT:-5432}:5432` and waits until its `pg_isready` healthcheck reports `service_healthy`.
-2. `migration` runs `./node_modules/.bin/prisma migrate deploy` offline (`restart: "no"`, `read_only: true`, `cap_drop: [ALL]`, `tmpfs: [/tmp]`) against `DATABASE_URL` (`${CONTAINER_DATABASE_URL:-postgres://${DB_USER:-wedding}:${DB_PASSWORD:?DB_PASSWORD is required}@db:5432/${DB_NAME:-wedding}}`) and optional `POSTGRES_URL_NON_POOLING` (`${CONTAINER_POSTGRES_URL_NON_POOLING:-}`).
+2. `migration` runs `./node_modules/.bin/prisma migrate deploy` offline (`restart: "no"`, `read_only: true`, `cap_drop: [ALL]`, `tmpfs: [/tmp]`) against `DATABASE_URL` (`${CONTAINER_DATABASE_URL:-postgres://${DB_USER:-wedding}:${DB_PASSWORD:?DB_PASSWORD is required}@db:5432/${DB_NAME:-wedding}?sslmode=disable}`) and optional `POSTGRES_URL_NON_POOLING` (`${CONTAINER_POSTGRES_URL_NON_POOLING:-}`).
 3. `app` defaults `RUN_MIGRATIONS` to `false` (`${RUN_MIGRATIONS:-false}`), sets `NODE_ENV: production`, and waits on `migration` (`condition: service_completed_successfully`) before executing `node server.js` behind `/usr/bin/tini`.
 
 To run migrations on demand via Docker Compose (when `CONTAINER_DATABASE_URL` uses an external PgBouncer pooler, setting `CONTAINER_POSTGRES_URL_NON_POOLING` in `.env` allows `migration` to route through `prisma.config.ts` without extra flags):
@@ -179,7 +179,7 @@ cat <<EOF > .env
 DB_USER=wedding
 DB_PASSWORD=${DB_SECRET}
 DB_NAME=wedding
-DATABASE_URL=postgresql://wedding:${DB_SECRET}@db:5432/wedding?schema=public
+DATABASE_URL=postgresql://wedding:${DB_SECRET}@db:5432/wedding?schema=public&sslmode=disable
 PORT=3000
 STANDBY_PORT=3001
 ADMIN_PASSWORD=${ADMIN_HASH}

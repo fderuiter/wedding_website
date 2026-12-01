@@ -512,10 +512,12 @@ async function handleExport(req: NextRequest) {
         const rawTitle = item.title || item.altText || `photo_${index + 1}`;
 
         let urlPath = '';
-        try {
-          urlPath = new URL(item.url, 'http://localhost').pathname;
-        } catch {
-          urlPath = item.url;
+        if (!item.url.startsWith('data:')) {
+          try {
+            urlPath = new URL(item.url, 'http://localhost').pathname;
+          } catch {
+            urlPath = item.url;
+          }
         }
 
         let ext = path.extname(urlPath) || '.jpg';
@@ -566,11 +568,18 @@ async function handleExport(req: NextRequest) {
 
           try {
             if (item.url.startsWith('data:')) {
-              const semiIdx = item.url.indexOf(';', 5);
-              if (semiIdx > 5 && item.url.startsWith(';base64,', semiIdx)) {
-                const payloadStart = semiIdx + 8;
+              const base64Marker = ';base64,';
+              const markerIndex = item.url.indexOf(base64Marker, 5);
+              if (markerIndex > 5) {
+                const mediaTypeHeader = item.url.slice(5, markerIndex);
+                const payloadStart = markerIndex + base64Marker.length;
                 const payloadLength = item.url.length - payloadStart;
-                if (payloadLength > 0) {
+                if (
+                  !mediaTypeHeader.includes(';') &&
+                  !mediaTypeHeader.includes('\n') &&
+                  !mediaTypeHeader.includes('\r') &&
+                  payloadLength > 0
+                ) {
                   const estimatedBytes = Math.floor((payloadLength * 3) / 4);
                   if (estimatedBytes > MAX_REMOTE_EXPORT_BYTES) {
                     return [
@@ -583,9 +592,9 @@ async function handleExport(req: NextRequest) {
                       },
                     ];
                   }
-                  const base64Payload = item.url.slice(payloadStart);
-                  if (!/[\r\n\u2028\u2029]/.test(base64Payload)) {
-                    const buffer = Buffer.from(base64Payload, 'base64');
+                  const payload = item.url.slice(payloadStart);
+                  if (!payload.includes('\n') && !payload.includes('\r')) {
+                    const buffer = Buffer.from(payload, 'base64');
                     return [{ type: 'buffer', buffer, name: filename }];
                   }
                 }
@@ -724,7 +733,9 @@ async function handleExport(req: NextRequest) {
             }
           } catch (err) {
             if (!exportAbortController.signal.aborted && !streamClosed) {
-              console.error(`Error archiving media ${item.url}:`, err);
+              const safeUrlLabel =
+                item.url.length > 200 ? `${item.url.slice(0, 64)}...[truncated]` : item.url;
+              console.error(`Error archiving media ${safeUrlLabel}:`, err);
             }
             return [];
           }

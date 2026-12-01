@@ -421,4 +421,131 @@ describe('scripts/preflight-env.ts', () => {
     expect(missingRes.exitCode).toBe(1);
     expect(missingRes.stderr).toContain('[ENV_FILE]');
   });
+
+  it('exits 1 in --mode production on remote disable, allow, prefer, and no-verify PostgreSQL URLs and on @db:5432 URLs omitting sslmode=disable', () => {
+    const validHash = generateValidAdminScryptHash();
+    const canarySecret = 'CANARY_PROD_TLS_SECRET_445566';
+    const envPath = path.join(tempDir, '.env.tls');
+
+    for (const insecureQuery of [
+      'sslmode=disable',
+      'ssl=false',
+      'ssl=0',
+      'sslmode=allow',
+      'sslmode=prefer',
+      'sslmode=no-verify',
+      'ssl=no-verify',
+    ]) {
+      for (const varKey of [
+        'DATABASE_URL',
+        'CONTAINER_DATABASE_URL',
+        'POSTGRES_URL_NON_POOLING',
+        'CONTAINER_POSTGRES_URL_NON_POOLING',
+      ] as const) {
+        fs.writeFileSync(
+          envPath,
+          [
+            'DB_PASSWORD=a9f3e71b24c80d6512ab98cd34ef56789012abcd3456ef78',
+            `ADMIN_PASSWORD="${validHash}"`,
+            'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+            'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+            'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+            `${varKey}="postgresql://wedding:${canarySecret}@db.example.com:5432/wedding?${insecureQuery}"`,
+          ].join('\n'),
+          'utf8'
+        );
+
+        const cliRes = runPreflightCli(['--mode', 'production', '--env-file', envPath], tempDir);
+        expect(cliRes.exitCode).toBe(1);
+        expect(cliRes.stderr).toContain(`[${varKey}]`);
+        expect(cliRes.stderr).not.toContain(canarySecret);
+      }
+    }
+
+    for (const badComposeDbUrl of [
+      `postgresql://wedding:${canarySecret}@db:5432/wedding`,
+      `postgresql://wedding:${canarySecret}@db:5432/wedding?schema=public`,
+      `postgresql://wedding:${canarySecret}@db:5432/wedding?ssl=false`,
+      `postgresql://wedding:${canarySecret}@db:5432/wedding?sslmode=prefer`,
+      `postgresql://wedding:${canarySecret}@db:5432/wedding?sslmode=require`,
+    ]) {
+      fs.writeFileSync(
+        envPath,
+        [
+          'DB_PASSWORD=a9f3e71b24c80d6512ab98cd34ef56789012abcd3456ef78',
+          `DATABASE_URL="${badComposeDbUrl}"`,
+          `ADMIN_PASSWORD="${validHash}"`,
+          'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+          'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+          'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+        ].join('\n'),
+        'utf8'
+      );
+
+      const badDbRes = runPreflightCli(['--mode', 'production', '--env-file', envPath], tempDir);
+      expect(badDbRes.exitCode).toBe(1);
+      expect(badDbRes.stderr).toContain('[DATABASE_URL]');
+      expect(badDbRes.stderr).not.toContain(canarySecret);
+    }
+
+    fs.writeFileSync(
+      envPath,
+      [
+        'DB_PASSWORD=a9f3e71b24c80d6512ab98cd34ef56789012abcd3456ef78',
+        `DATABASE_URL="postgresql://wedding:${canarySecret}@db:5432/wedding?schema=public&sslmode=disable"`,
+        `ADMIN_PASSWORD="${validHash}"`,
+        'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+        'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+        'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+      ].join('\n'),
+      'utf8'
+    );
+    const validInternalDbRes = runPreflightCli(['--mode', 'production', '--env-file', envPath], tempDir);
+    expect(validInternalDbRes.exitCode).toBe(0);
+  });
+
+  it('exits 0 in --mode production when CONTAINER_DATABASE_URL points to an external TLS database without DB_PASSWORD, while rejecting missing DB_PASSWORD when CONTAINER_DATABASE_URL is unset', () => {
+    const validHash = generateValidAdminScryptHash();
+    const externalEnvPath = path.join(tempDir, '.env.external-db');
+    fs.writeFileSync(
+      externalEnvPath,
+      [
+        'CONTAINER_DATABASE_URL="postgresql://wedding_user:9a8b7c6d5e4f3a2b1c0d@db.example.com:6543/wedding_db?schema=public&pgbouncer=true&sslmode=require"',
+        'CONTAINER_POSTGRES_URL_NON_POOLING="postgresql://wedding_user:9a8b7c6d5e4f3a2b1c0d@db-direct.example.com:5432/wedding_db?schema=public&sslmode=verify-full"',
+        `ADMIN_PASSWORD="${validHash}"`,
+        'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+        'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+        'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+        'E2E_TEST=false',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const externalRes = runPreflightCli(
+      ['--mode', 'production', '--env-file', externalEnvPath],
+      tempDir
+    );
+    expect(externalRes.exitCode).toBe(0);
+    expect(externalRes.stderr).toBe('');
+
+    const missingDbPasswordPath = path.join(tempDir, '.env.missing-db-pw');
+    fs.writeFileSync(
+      missingDbPasswordPath,
+      [
+        `ADMIN_PASSWORD="${validHash}"`,
+        'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+        'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+        'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+        'E2E_TEST=false',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const missingRes = runPreflightCli(
+      ['--mode', 'production', '--env-file', missingDbPasswordPath],
+      tempDir
+    );
+    expect(missingRes.exitCode).toBe(1);
+    expect(missingRes.stderr).toContain('[DB_PASSWORD]');
+  });
 });

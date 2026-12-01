@@ -70,6 +70,7 @@ const mockSparklesPoints = { rotation: { x: 0, y: 0, z: 0 } };
 const frameCallbacks: ((state: any, delta: number) => void)[] = [];
 let canvasRenderCount = 0;
 let pendingPhysicsPromise: Promise<void> | null = null;
+let physicsErrorToThrow: Error | null = null;
 
 jest.mock('@react-three/fiber', () => ({
   Canvas: ({
@@ -224,6 +225,9 @@ jest.mock('@react-three/rapier', () => {
 
   return {
     Physics: ({ children }: { children: React.ReactNode }) => {
+      if (physicsErrorToThrow) {
+        throw physicsErrorToThrow;
+      }
       if (pendingPhysicsPromise) {
         throw pendingPhysicsPromise;
       }
@@ -312,6 +316,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     getMockDynamicState().mountCount = 0;
     getMockDynamicState().deferLoad = false;
     pendingPhysicsPromise = null;
+    physicsErrorToThrow = null;
     delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
     delete (window as Window & { WebGL2RenderingContext?: unknown }).WebGL2RenderingContext;
     frameCallbacks.length = 0;
@@ -931,5 +936,91 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(rootRequire.resolve('@dimforge/rapier3d-compat')).toBe(
       rapierRequire.resolve('@dimforge/rapier3d-compat'),
     );
+  });
+
+  it('switches to WebGLFallback with status notice on webglcontextlost, recovers on webglcontextrestored or Reset, and detaches listeners on unmount', () => {
+    const { container, unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+    const canvasEl = container.querySelector('canvas');
+    expect(canvasEl).not.toBeNull();
+    const removeListenerSpy = jest.spyOn(canvasEl as HTMLCanvasElement, 'removeEventListener');
+
+    // Simulate runtime WebGL context loss
+    const lostEvent = new Event('webglcontextlost', { cancelable: true });
+    act(() => {
+      canvasEl?.dispatchEvent(lostEvent);
+    });
+
+    expect(lostEvent.defaultPrevented).toBe(true);
+    expect(screen.getByTestId('webgl-fallback-container')).toBeInTheDocument();
+    expect(screen.getByTestId('webgl-fallback-heart')).toBeInTheDocument();
+    expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
+      'Switched to 2D heart after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Switched to 2D heart after 3D graphics reset.',
+    );
+
+    // Automatic recovery when browser fires webglcontextrestored on the same canvas
+    act(() => {
+      canvasEl?.dispatchEvent(new Event('webglcontextrestored'));
+    });
+
+    expect(screen.queryByTestId('webgl-fallback-heart')).not.toBeInTheDocument();
+    expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
+      'Use arrow keys to move the heart, Space or Enter to break it',
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
+
+    // Lose context again and verify manual Reset remounts 3D scene and detaches old listeners
+    act(() => {
+      canvasEl?.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    });
+    expect(screen.getByTestId('webgl-fallback-heart')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset heart' }));
+    expect(removeListenerSpy).toHaveBeenCalledWith('webglcontextlost', expect.any(Function));
+    expect(removeListenerSpy).toHaveBeenCalledWith('webglcontextrestored', expect.any(Function));
+    expect(screen.queryByTestId('webgl-fallback-heart')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
+
+    // Verify the newly mounted canvas also detaches listeners on unmount
+    const nextCanvasEl = container.querySelector('canvas') as HTMLCanvasElement;
+    const nextRemoveSpy = jest.spyOn(nextCanvasEl, 'removeEventListener');
+    unmount();
+    expect(nextRemoveSpy).toHaveBeenCalledWith('webglcontextlost', expect.any(Function));
+    expect(nextRemoveSpy).toHaveBeenCalledWith('webglcontextrestored', expect.any(Function));
+  });
+
+  it('catches runtime 3D crashes via ErrorBoundary, renders WebGLFallback without stuck Loading overlay, and recovers on Reset', () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    physicsErrorToThrow = new Error('Rapier WASM runtime failure');
+
+    try {
+      render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+      expect(screen.getByTestId('webgl-fallback-container')).toBeInTheDocument();
+      expect(screen.getByTestId('webgl-fallback-heart')).toBeInTheDocument();
+      expect(screen.queryByTestId('heart-loading-overlay')).not.toBeInTheDocument();
+      expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
+        'Switched to 2D heart after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D',
+      );
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'Switched to 2D heart after 3D graphics reset.',
+      );
+
+      // Clear fault and click Reset to retry 3D rendering
+      physicsErrorToThrow = null;
+      fireEvent.click(screen.getByRole('button', { name: 'Reset heart' }));
+
+      expect(screen.queryByTestId('webgl-fallback-heart')).not.toBeInTheDocument();
+      expect(screen.getByTestId('canvas')).toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
+      expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
+        'Use arrow keys to move the heart, Space or Enter to break it',
+      );
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 });
