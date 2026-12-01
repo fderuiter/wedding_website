@@ -909,12 +909,32 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
     return 5_000;
   }
 
+  private resolveSmsTimeoutMs(): number {
+    const raw =
+      this.config?.smsTimeoutMs ??
+      this.config?.twilioTimeoutMs ??
+      this.config?.providerTimeoutMs ??
+      this.config?.timeoutMs;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw;
+    }
+    return 5_000;
+  }
+
   private isAbortOrTimeoutError(err: unknown): boolean {
     if (!err || typeof err !== 'object') {
       return false;
     }
     const name = 'name' in err ? (err as { name?: unknown }).name : undefined;
-    return name === 'TimeoutError' || name === 'AbortError';
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      return true;
+    }
+    const cause = 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
+    if (cause && typeof cause === 'object') {
+      const causeName = 'name' in cause ? (cause as { name?: unknown }).name : undefined;
+      return causeName === 'TimeoutError' || causeName === 'AbortError';
+    }
+    return false;
   }
 
   private async sendResendEmail(payload: EmailMessagePayload): Promise<DispatchResult> {
@@ -1059,6 +1079,7 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
       return { success: false, error: 'Twilio Account SID or Auth Token missing' };
     }
 
+    const timeoutMs = this.resolveSmsTimeoutMs();
     const url = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
     const credentials = Buffer.from(`${accountSid}:${authToken}`).toString('base64');
 
@@ -1067,21 +1088,29 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
     bodyParams.append('From', payload.from || '');
     bodyParams.append('Body', payload.body);
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Authorization: `Basic ${credentials}`,
-      },
-      body: bodyParams.toString(),
-    });
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: `Basic ${credentials}`,
+        },
+        body: bodyParams.toString(),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      return { success: false, error: `Twilio API error (${res.status}): ${errText}` };
+      if (!res.ok) {
+        const errText = await res.text();
+        return { success: false, error: `Twilio API error (${res.status}): ${errText}` };
+      }
+
+      return { success: true };
+    } catch (err: unknown) {
+      if (this.isAbortOrTimeoutError(err)) {
+        return { success: false, error: `Twilio API request timed out after ${timeoutMs}ms` };
+      }
+      throw err;
     }
-
-    return { success: true };
   }
 
   private resolveSecret(inputSecret?: string | null, storedSecret?: string | null): string {

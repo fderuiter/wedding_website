@@ -1505,6 +1505,40 @@ describe('MultiChannelMessagingProvider', () => {
         });
         expect(sendgridResult.success).toBe(false);
         expect(sendgridResult.error).toMatch(/SendGrid API request timed out after 35ms/i);
+
+        // Verify default 5,000 ms timeout and stalled timeout handling for Twilio SMS
+        timeoutSpy.mockClear();
+        global.fetch = jest.fn().mockResolvedValue({
+          ok: true,
+          text: async () => '{}',
+        }) as unknown as typeof fetch;
+
+        const defaultTwilio = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: 'AC1234567890',
+          twilioAuthToken: 'twilio_test_token',
+          twilioFromNumber: '+15550001111',
+        });
+        await defaultTwilio.sendSms({
+          to: '+15552223333',
+          body: 'Default Twilio Timeout Check',
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+
+        global.fetch = stalledFetch as unknown as typeof fetch;
+        const boundedTwilio = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: 'AC1234567890',
+          twilioAuthToken: 'twilio_test_token',
+          twilioFromNumber: '+15550001111',
+          smsTimeoutMs: 35,
+        });
+        const twilioResult = await boundedTwilio.sendSms({
+          to: '+15552223333',
+          body: 'Stalled Twilio SMS',
+        });
+        expect(twilioResult.success).toBe(false);
+        expect(twilioResult.error).toMatch(/Twilio API request timed out after 35ms/i);
       } finally {
         timeoutSpy.mockRestore();
       }

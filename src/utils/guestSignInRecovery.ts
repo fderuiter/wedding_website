@@ -432,9 +432,24 @@ export function markHouseholdRecoverySent(
   householdKey: string,
   cooldownMs: number = HOUSEHOLD_RECOVERY_COOLDOWN_MS,
   nowMs: number = Date.now(),
-): void {
+): number {
   pruneExpiredRecoveryCooldowns(nowMs);
-  householdRecoveryCooldownMap.set(householdKey, nowMs + cooldownMs);
+  const expiresAt = nowMs + cooldownMs;
+  householdRecoveryCooldownMap.set(householdKey, expiresAt);
+  return expiresAt;
+}
+
+export function clearHouseholdRecoveryCooldown(
+  householdKey: string,
+  expectedExpiresAt?: number,
+): void {
+  if (expectedExpiresAt !== undefined) {
+    if (householdRecoveryCooldownMap.get(householdKey) === expectedExpiresAt) {
+      householdRecoveryCooldownMap.delete(householdKey);
+    }
+    return;
+  }
+  householdRecoveryCooldownMap.delete(householdKey);
 }
 
 export function resetHouseholdRecoveryCooldownsForTests(): void {

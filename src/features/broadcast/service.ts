@@ -1,5 +1,15 @@
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
+import {
+  clearHouseholdRecoveryCooldown,
+  findUnambiguousRecoverableInvitation,
+  isEmailProviderActive,
+  isHouseholdOnRecoveryCooldown,
+  isSmsProviderActive,
+  markHouseholdRecoverySent,
+  type ParsedRecoveryIdentifier,
+} from '@/utils/guestSignInRecovery';
+import { isHostAllowed } from '@/utils/hostValidation';
 import { generateSecureUUID } from '@/utils/uuid';
 import { sanitizeUrl } from '@/utils/validationPrimitives';
 import { formatVenueWeddingDate } from '@/utils/venueDateTime';
@@ -39,6 +49,22 @@ function sanitizeBroadcastHttpOrigin(url: string | null | undefined): string {
   return '';
 }
 
+function sanitizeFallbackRequestOrigin(url: string | null | undefined): string {
+  const sanitized = sanitizeBroadcastHttpOrigin(url);
+  if (!sanitized) {
+    return '';
+  }
+  try {
+    const parsed = new URL(sanitized);
+    if (parsed.username || parsed.password || !isHostAllowed(parsed.host)) {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
 function resolveBroadcastBaseUrl(
   configBaseUrl: string | null | undefined,
   requestOrigin?: string
@@ -49,7 +75,7 @@ function resolveBroadcastBaseUrl(
   }
 
   const fallbackOrigin =
-    sanitizeBroadcastHttpOrigin(requestOrigin) || DEFAULT_FALLBACK_ORIGIN;
+    sanitizeFallbackRequestOrigin(requestOrigin) || DEFAULT_FALLBACK_ORIGIN;
 
   const rawConfigured = (configBaseUrl || '').trim();
   const baseUrlWarning = rawConfigured
@@ -226,25 +252,31 @@ export class BroadcastService {
     });
   }
 
+  private static pendingRecoveryDispatches = new Set<Promise<unknown>>();
+
+  /**
+   * Awaits all in-flight background guest sign-in recovery dispatches.
+   * Intended for deterministic synchronization in automated tests.
+   */
+  static async flushPendingRecoveryDispatches(): Promise<void> {
+    while (this.pendingRecoveryDispatches.size > 0) {
+      const pending = Array.from(this.pendingRecoveryDispatches);
+      await Promise.allSettled(pending);
+    }
+  }
+
   /**
    * Dispatches a personalized one-click `/guest?code=` sign-in link to a matched
    * invited household via the active email or SMS provider, enforcing per-household
    * send cooldowns and skipping sample / address-collection records.
    */
   static async requestGuestSignInRecoveryLink(params: {
-    parsedIdentifier: import('@/utils/guestSignInRecovery').ParsedRecoveryIdentifier;
+    parsedIdentifier: ParsedRecoveryIdentifier;
     config?: Record<string, any> | null;
     requestOrigin?: string;
     nowMs?: number;
+    awaitDelivery?: boolean;
   }): Promise<{ dispatched: boolean; channel?: BroadcastChannel }> {
-    const {
-      findUnambiguousRecoverableInvitation,
-      isEmailProviderActive,
-      isHouseholdOnRecoveryCooldown,
-      isSmsProviderActive,
-      markHouseholdRecoverySent,
-    } = await import('@/utils/guestSignInRecovery');
-
     const config = params.config ?? (await getAppConfig());
     const emailActive = isEmailProviderActive(config);
     const smsActive = isSmsProviderActive(config);
@@ -293,6 +325,10 @@ export class BroadcastService {
       return { dispatched: false };
     }
 
+    const selectedChannel = channel;
+    const selectedDestination = destination;
+    const reservationExpiresAt = markHouseholdRecoverySent(cooldownKey, undefined, nowMs);
+
     const { baseUrl } = resolveBroadcastBaseUrl(config?.baseUrl, params.requestOrigin);
     const emailTemplateBody = [
       'Hello {{guestName}},',
@@ -314,27 +350,58 @@ export class BroadcastService {
       },
       config,
       baseUrl,
-      channel,
-      body: channel === 'EMAIL' ? emailTemplateBody : smsTemplateBody,
-      subject: channel === 'EMAIL' ? 'Your Guest Portal Sign-In Link — {{coupleNames}}' : undefined,
+      channel: selectedChannel,
+      body: selectedChannel === 'EMAIL' ? emailTemplateBody : smsTemplateBody,
+      subject:
+        selectedChannel === 'EMAIL'
+          ? 'Your Guest Portal Sign-In Link — {{coupleNames}}'
+          : undefined,
     });
 
-    const provider = new MultiChannelMessagingProvider(config);
-    const result = await this.dispatchChannelMessage(
-      provider,
-      channel,
-      destination,
-      rendered.body,
-      rendered.subject
-    );
+    const deliveryTask = (async (): Promise<{
+      dispatched: boolean;
+      channel?: BroadcastChannel;
+    }> => {
+      try {
+        const provider = new MultiChannelMessagingProvider(config);
+        const result = await this.dispatchChannelMessage(
+          provider,
+          selectedChannel,
+          selectedDestination,
+          rendered.body,
+          rendered.subject
+        );
 
-    if (!result.success) {
-      console.error('[BroadcastService] Guest sign-in link recovery dispatch failed:', result.error);
-      return { dispatched: false };
+        if (!result.success) {
+          clearHouseholdRecoveryCooldown(cooldownKey, reservationExpiresAt);
+          console.error(
+            '[BroadcastService] Guest sign-in link recovery dispatch failed:',
+            result.error
+          );
+          return { dispatched: false };
+        }
+
+        return { dispatched: true, channel: selectedChannel };
+      } catch (err: unknown) {
+        clearHouseholdRecoveryCooldown(cooldownKey, reservationExpiresAt);
+        console.error(
+          '[BroadcastService] Unexpected error during guest sign-in recovery dispatch:',
+          err
+        );
+        return { dispatched: false };
+      }
+    })();
+
+    const trackedTask = deliveryTask.finally(() => {
+      this.pendingRecoveryDispatches.delete(trackedTask);
+    });
+    this.pendingRecoveryDispatches.add(trackedTask);
+
+    if (params.awaitDelivery) {
+      return trackedTask;
     }
 
-    markHouseholdRecoverySent(cooldownKey, undefined, nowMs);
-    return { dispatched: true, channel };
+    return { dispatched: true, channel: selectedChannel };
   }
 
   private static deriveBroadcastStatus(
