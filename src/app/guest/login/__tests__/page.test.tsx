@@ -571,21 +571,37 @@ describe('Guest Login Page with Unified Sign-In and Help Drawer', () => {
     ).toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
 
-    const recoveryInput = screen.getByLabelText(/email address or full guest name/i);
+    const recoveryInput = screen.getByLabelText('Email Address');
+    expect(recoveryInput).toHaveAttribute('type', 'email');
+    expect(recoveryInput).toHaveAttribute('autocomplete', 'email');
     const sendBtn = screen.getByRole('button', { name: /send sign-in link/i });
 
-    // Rejects single-word surname client-side before network call
+    // Rejects single-word surname client-side before network call and moves focus to input
+    fireEvent.click(screen.getByRole('button', { name: 'Full Guest Name' }));
+    expect(screen.getByLabelText('Full Guest Name')).toHaveAttribute('type', 'text');
+    expect(screen.getByLabelText('Full Guest Name')).toHaveAttribute('autocomplete', 'name');
     fireEvent.change(recoveryInput, { target: { value: 'Vance' } });
+    sendBtn.focus();
     fireEvent.click(sendBtn);
     expect(await screen.findByText(/first and last name/i)).toBeInTheDocument();
+    expect(document.activeElement).toBe(recoveryInput);
 
-    // Submits full name or email and displays generic confirmation without redirecting
+    // Switch back to Email Address mode and submit valid email; focus lands on reset button inside #guest-help-drawer (NOT Close help drawer)
+    fireEvent.click(screen.getByRole('button', { name: 'Email Address' }));
+    expect(screen.getByLabelText('Email Address')).toHaveAttribute('type', 'email');
+    expect(screen.getByLabelText('Email Address')).toHaveAttribute('autocomplete', 'email');
     fireEvent.change(recoveryInput, { target: { value: 'eleanor.vance@example.org' } });
+    sendBtn.focus();
     fireEvent.click(sendBtn);
 
     const confirmation = await screen.findByTestId('guest-recovery-confirmation');
     expect(confirmation).toHaveAttribute('role', 'status');
     expect(confirmation).toHaveTextContent(/personal one-click sign-in link/i);
+    const resetBtn = screen.getByRole('button', { name: /try another email or guest name/i });
+    expect(document.activeElement).toBe(resetBtn);
+    expect(document.activeElement).not.toBe(
+      screen.getByRole('button', { name: /close help drawer/i })
+    );
     expect(mockPush).not.toHaveBeenCalled();
     expect(await axe(container)).toHaveNoViolations();
   });

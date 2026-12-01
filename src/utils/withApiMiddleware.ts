@@ -178,7 +178,11 @@ export function withApiMiddleware(
           if (resolvedBucket === 'auth') {
             if (typeof acquireAuthIpLock === 'function') {
               const maxQueued = Math.min(25, Math.max(DEFAULT_MAX_AUTH_QUEUE_PER_IP, authLimit));
-              releaseAuthIpLock = await acquireAuthIpLock(req, maxQueued);
+              const lockScope =
+                normalizedPathname === '/api/guest/recover' && method.toUpperCase() === 'POST'
+                  ? 'guest-recover'
+                  : options?.keyPrefix;
+              releaseAuthIpLock = await acquireAuthIpLock(req, maxQueued, lockScope);
               if (!releaseAuthIpLock) {
                 return NextResponse.json(
                   { success: false, error: 'Too many requests, please try again later.' },

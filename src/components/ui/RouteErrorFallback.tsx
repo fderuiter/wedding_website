@@ -1,11 +1,17 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
 import { Heading, type HeadingLevel } from '@/components/ui/Layout';
 import { useToast } from '@/components/ui/ToastProvider';
+
+export interface RouteErrorContextValue {
+  reportRouteErrorMounted: () => () => void;
+}
+
+export const RouteErrorContext = createContext<RouteErrorContextValue | null>(null);
 
 export interface RouteErrorFallbackProps {
   error: Error & { digest?: string };
@@ -51,7 +57,13 @@ export function RouteErrorFallback({
   toastMessage,
 }: RouteErrorFallbackProps) {
   const toastContext = useSafeToast();
+  const routeErrorContext = useContext(RouteErrorContext);
   const notifiedRef = useRef(false);
+
+  useEffect(() => {
+    if (!routeErrorContext) return;
+    return routeErrorContext.reportRouteErrorMounted();
+  }, [routeErrorContext]);
 
   useEffect(() => {
     console.error('Route error boundary caught an error:', error);

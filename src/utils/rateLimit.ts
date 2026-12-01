@@ -922,32 +922,48 @@ export function createAuthLockoutInstance(options?: {
 
 const defaultAuthLockoutInstance = createAuthLockoutInstance({ store: authStore });
 
+function resolveAuthIpLockScope(req: NextRequest, lockScope?: string): string {
+  const explicitScope = typeof lockScope === 'string' ? lockScope.trim() : '';
+  if (explicitScope) {
+    return explicitScope;
+  }
+  const normalizedPathname = normalizeApiPathname(extractRawPathname(req));
+  const upperMethod = (req.method || 'GET').toUpperCase();
+  if (normalizedPathname === '/api/guest/recover' && upperMethod === 'POST') {
+    return 'guest-recover';
+  }
+  return '';
+}
+
 export async function acquireAuthIpLock(
   req: NextRequest,
-  maxQueued: number = MAX_AUTH_WAITERS_PER_IP
+  maxQueued: number = MAX_AUTH_WAITERS_PER_IP,
+  lockScope?: string
 ): Promise<(() => void) | null> {
   const ipKey = getClientIp(req);
-  let state = authIpLocks.get(ipKey);
+  const effectiveScope = resolveAuthIpLockScope(req, lockScope);
+  const lockKey = effectiveScope ? `${effectiveScope}:${ipKey}` : ipKey;
+  let state = authIpLocks.get(lockKey);
 
   if (!state) {
     if (authIpLocks.size >= MAX_RATE_LIMIT_KEYS) {
       return null;
     }
     state = { active: true, waiters: [] };
-    authIpLocks.set(ipKey, state);
+    authIpLocks.set(lockKey, state);
     const createdState = state;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      const current = authIpLocks.get(ipKey);
+      const current = authIpLocks.get(lockKey);
       if (!current || current !== createdState) return;
       const next = current.waiters.shift();
       if (next) {
         next();
       } else {
         current.active = false;
-        authIpLocks.delete(ipKey);
+        authIpLocks.delete(lockKey);
       }
     };
   }
@@ -969,14 +985,14 @@ export async function acquireAuthIpLock(
   return () => {
     if (released) return;
     released = true;
-    const current = authIpLocks.get(ipKey);
+    const current = authIpLocks.get(lockKey);
     if (!current || current !== acquiredState) return;
     const next = current.waiters.shift();
     if (next) {
       next();
     } else {
       current.active = false;
-      authIpLocks.delete(ipKey);
+      authIpLocks.delete(lockKey);
     }
   };
 }

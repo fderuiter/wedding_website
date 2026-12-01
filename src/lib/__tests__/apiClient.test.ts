@@ -1,4 +1,5 @@
-import { ApiClient, getResponsePaginationMeta } from '../apiClient';
+import { ApiClient, ApiError, getResponsePaginationMeta } from '../apiClient';
+import { apiClient as adminApiClient } from '@/features/admin';
 
 describe('ApiClient pagination header metadata', () => {
   const originalFetch = global.fetch;
@@ -107,6 +108,129 @@ describe('ApiClient subpath resolution', () => {
       3,
       'https://api.example.com/health',
       expect.objectContaining({ method: 'GET' })
+    );
+  });
+});
+
+describe('ApiClient 401 unauthorized redirect guarding', () => {
+  const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+  const originalFetch = global.fetch;
+  const globalWithWindow = globalThis as unknown as {
+    window?: unknown;
+    localStorage?: unknown;
+  };
+  const originalWindow = globalWithWindow.window;
+  const originalLocalStorage = globalWithWindow.localStorage;
+
+  afterEach(() => {
+    if (originalBasePath === undefined) {
+      delete process.env.NEXT_PUBLIC_BASE_PATH;
+    } else {
+      process.env.NEXT_PUBLIC_BASE_PATH = originalBasePath;
+    }
+    global.fetch = originalFetch;
+    if (originalWindow === undefined) {
+      delete globalWithWindow.window;
+    } else {
+      globalWithWindow.window = originalWindow;
+    }
+    if (originalLocalStorage === undefined) {
+      delete globalWithWindow.localStorage;
+    } else {
+      globalWithWindow.localStorage = originalLocalStorage;
+    }
+  });
+
+  it('invokes onUnauthorized on 401 by default and skips it when skipAuthRedirect is true without leaking skipAuthRedirect to fetch', async () => {
+    const onUnauthorized = jest.fn();
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ error: 'Invalid password.' }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const client = new ApiClient({ onUnauthorized });
+
+    await expect(
+      client.post('/api/admin/login', { password: 'bad' }, { skipAuthRedirect: true })
+    ).rejects.toMatchObject({
+      statusCode: 401,
+      message: 'Invalid password.',
+    });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('skipAuthRedirect');
+
+    await expect(client.get('/api/admin/settings')).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+    const suppressedClient = new ApiClient({ onUnauthorized, skipAuthRedirect: true });
+    await expect(suppressedClient.get('/api/admin/settings')).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('redirects protected /admin/dashboard callers on 401 while skipping reload loops on /admin/login and subpath trailing slashes', async () => {
+    const assignMock = jest.fn();
+    const dispatchEventMock = jest.fn();
+    const removeItemMock = jest.fn();
+
+    const mockLocation = {
+      origin: 'https://wedding.example.com',
+      pathname: '/admin/dashboard/guests',
+      assign: assignMock,
+    };
+    globalWithWindow.localStorage = { removeItem: removeItemMock };
+    globalWithWindow.window = {
+      location: mockLocation,
+      dispatchEvent: dispatchEventMock,
+    };
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ error: 'Unauthorized' }),
+    }) as unknown as typeof fetch;
+
+    // 1. Protected dashboard route clears session and redirects to /admin/login
+    await expect(adminApiClient.get('/api/admin/invitation-codes')).rejects.toMatchObject({
+      statusCode: 401,
+    });
+    expect(removeItemMock).toHaveBeenCalledWith('isAdminLoggedIn');
+    expect(dispatchEventMock).toHaveBeenCalledTimes(1);
+    expect(assignMock).toHaveBeenCalledWith('https://wedding.example.com/admin/login');
+
+    assignMock.mockClear();
+
+    // 2. Root /admin/login and /admin/login/ skip reload loops even without skipAuthRedirect
+    mockLocation.pathname = '/admin/login';
+    await expect(adminApiClient.post('/api/admin/login', { password: 'wrong' })).rejects.toMatchObject({
+      statusCode: 401,
+    });
+    expect(assignMock).not.toHaveBeenCalled();
+
+    mockLocation.pathname = '/admin/login/';
+    await expect(adminApiClient.post('/api/admin/login', { password: 'wrong' })).rejects.toMatchObject({
+      statusCode: 401,
+    });
+    expect(assignMock).not.toHaveBeenCalled();
+
+    // 3. Static demo subpath with trailing slash (/wedding_website/demo/admin/login/) also skips reload loops
+    process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+    mockLocation.pathname = '/wedding_website/demo/admin/login/';
+    await expect(adminApiClient.post('/api/admin/login', { password: 'wrong' })).rejects.toMatchObject({
+      statusCode: 401,
+    });
+    expect(assignMock).not.toHaveBeenCalled();
+
+    // 4. Protected subpath dashboard route redirects to subpath /admin/login
+    mockLocation.pathname = '/wedding_website/demo/admin/dashboard/';
+    await expect(adminApiClient.get('/api/admin/settings')).rejects.toMatchObject({
+      statusCode: 401,
+    });
+    expect(assignMock).toHaveBeenCalledWith(
+      'https://wedding.example.com/wedding_website/demo/admin/login'
     );
   });
 });

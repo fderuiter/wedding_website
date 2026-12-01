@@ -775,8 +775,8 @@ describe('verify-deployment-runbooks', () => {
       fs
         .readFileSync(dockerPath, 'utf8')
         .replace(
-          'DATABASE_URL=postgresql://wedding_user:secure_password@db_host:5432/wedding_db?schema=public&sslmode=prefer',
-          'DATABASE_URL="postgresql://wedding_user:secure_password@db_host:5432/wedding_db?schema=public&sslmode=prefer"'
+          'DATABASE_URL=postgresql://wedding_user:secure_password@db_host:5432/wedding_db?schema=public&sslmode=require',
+          'DATABASE_URL="postgresql://wedding_user:secure_password@db_host:5432/wedding_db?schema=public&sslmode=require"'
         )
         .replace(
           'ADMIN_HASH=$(docker run --rm wedding-website:latest node scripts/generate-password-hash.mjs "replace-with-strong-admin-password")',
@@ -1453,5 +1453,31 @@ describe('verify-deployment-runbooks', () => {
     } finally {
       fs.rmSync(isolatedDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects insecure remote PostgreSQL TLS modes and @db:5432 URLs omitting sslmode=disable in deployment runbooks without leaking credentials', () => {
+    const secret = 'RUNBOOK_TLS_SECRET_7788';
+    const dockerPath = path.join(tempDir, 'docs/deployment/docker-vps.md');
+    fs.writeFileSync(
+      dockerPath,
+      [
+        fs.readFileSync(dockerPath, 'utf8'),
+        '',
+        '```env',
+        `CONTAINER_DATABASE_URL=postgresql://wedding_user:${secret}@db_host:5432/wedding_db?schema=public&sslmode=prefer`,
+        `DATABASE_URL=postgresql://wedding:${secret}@db:5432/wedding?schema=public`,
+        '```',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('CONTAINER_DATABASE_URL must not use insecure TLS mode "prefer"'),
+        expect.stringContaining('DATABASE_URL targeting internal Docker Compose host "db" must explicitly set sslmode=disable'),
+      ])
+    );
+    expect(errors.join('\n')).not.toContain(secret);
   });
 });

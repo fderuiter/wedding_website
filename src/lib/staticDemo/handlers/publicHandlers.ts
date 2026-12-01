@@ -34,10 +34,12 @@ import {
 } from '@/utils/venueDateTime';
 import {
   RECOVERY_CONFIRMATION_MESSAGE,
+  claimRecoveryCooldown,
   findUnambiguousRecoverableInvitation,
   hasRecoveryHoneypotTripped,
   isEmailProviderActive,
   isHouseholdOnRecoveryCooldown,
+  isRecoveryIdentifierOnCooldown,
   isSmsProviderActive,
   markHouseholdRecoverySent,
   parseRecoveryIdentifier,
@@ -965,6 +967,19 @@ export async function handlePublicRoutes(
       );
     }
 
+    const staticDemoScope = `staticDemo:${snapshot.activeArchetype}`;
+    if (isRecoveryIdentifierOnCooldown(parsed.data, undefined, staticDemoScope)) {
+      return wrapMiddlewareJson(
+        {
+          success: true,
+          message: RECOVERY_CONFIRMATION_MESSAGE,
+        },
+        {
+          headers: { 'Cache-Control': 'no-store' },
+        },
+      );
+    }
+
     const candidates = snapshot.invitationCode.map((inv) => ({
       ...inv,
       members: getOrderedDemoHouseholdMembers(snapshot, inv),
@@ -973,7 +988,7 @@ export async function handlePublicRoutes(
 
     if (matched) {
       const { invitation, preferredEmail } = matched;
-      const cooldownKey = `staticDemo:${snapshot.activeArchetype}:${invitation.id}`;
+      const cooldownKey = `${staticDemoScope}:${invitation.id}`;
       if (!isHouseholdOnRecoveryCooldown(cooldownKey)) {
         const adultMembers = invitation.members.filter((m) => m.role !== 'CHILD');
         const resolvedEmail =
@@ -1040,6 +1055,12 @@ export async function handlePublicRoutes(
             });
           });
           markHouseholdRecoverySent(cooldownKey);
+          claimRecoveryCooldown({
+            householdKey: cooldownKey,
+            parsedIdentifier: parsed.data,
+            invitation,
+            scopePrefix: staticDemoScope,
+          });
         }
       }
     }

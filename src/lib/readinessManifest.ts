@@ -76,4 +76,6 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261123020000_add_plus_one_seat_numbers',
   '20261124000000_add_registry_access_tiers_and_hold_limits',
   '20261125000000_add_household_members_and_member_rsvps',
+  '20261130000000_add_invitation_code_email_index',
+  '20261130000100_add_invitation_code_guest_name_index',
 ] as const;
