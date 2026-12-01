@@ -244,6 +244,102 @@ export function optimizeContrast(baseHex: string, bgHex: string, minRatio: numbe
   return computedHex;
 }
 
+function calibrateNonTextAgainstSurfaces(
+  baseHex: string,
+  bgHexes: readonly string[],
+  minRatio: number = 3.0
+): string {
+  const validBgHexes = Array.from(
+    new Set(bgHexes.filter((bg) => typeof bg === 'string' && hexColorRegex.test(bg)))
+  );
+  if (!baseHex || !hexColorRegex.test(baseHex) || validBgHexes.length === 0) {
+    return baseHex;
+  }
+
+  const bgRgbs = validBgHexes.map((bg) => hexToRgb(bg));
+  const minContrastForRgb = (rgb: RGB): number => {
+    let minC = Infinity;
+    for (const bgRgb of bgRgbs) {
+      const c = getContrastRatio(rgb, bgRgb);
+      if (c < minC) minC = c;
+    }
+    return minC;
+  };
+
+  const baseRgb = hexToRgb(baseHex);
+  if (minContrastForRgb(baseRgb) >= minRatio) {
+    return baseHex;
+  }
+
+  const baseLum = getLuminance(baseRgb);
+  let darkestBgHex = validBgHexes[0];
+  let brightestBgHex = validBgHexes[0];
+  let darkestLum = getLuminance(bgRgbs[0]);
+  let brightestLum = darkestLum;
+
+  for (let i = 1; i < validBgHexes.length; i++) {
+    const lum = getLuminance(bgRgbs[i]);
+    if (lum < darkestLum) {
+      darkestLum = lum;
+      darkestBgHex = validBgHexes[i];
+    }
+    if (lum > brightestLum) {
+      brightestLum = lum;
+      brightestBgHex = validBgHexes[i];
+    }
+  }
+
+  const directCandidates = [
+    optimizeContrast(baseHex, brightestBgHex, minRatio),
+    optimizeContrast(baseHex, darkestBgHex, minRatio),
+  ];
+
+  let bestPassingHex: string | null = null;
+  let bestPassingLumDiff = Infinity;
+
+  for (const candHex of directCandidates) {
+    const candRgb = hexToRgb(candHex);
+    if (minContrastForRgb(candRgb) >= minRatio) {
+      const lumDiff = Math.abs(getLuminance(candRgb) - baseLum);
+      if (lumDiff < bestPassingLumDiff) {
+        bestPassingLumDiff = lumDiff;
+        bestPassingHex = candHex;
+      }
+    }
+  }
+
+  if (bestPassingHex) {
+    return bestPassingHex;
+  }
+
+  const { h, s } = rgbToHsl(baseRgb.r, baseRgb.g, baseRgb.b);
+  let bestFallbackHex = baseHex;
+  let bestFallbackMinContrast = minContrastForRgb(baseRgb);
+
+  for (const sat of s === 0 ? [0] : [s, 0]) {
+    for (let step = 0; step <= 255; step++) {
+      const testRgb = hslToRgb(h, sat, step / 255);
+      const testMinC = minContrastForRgb(testRgb);
+      const testHex = rgbToHex(testRgb.r, testRgb.g, testRgb.b);
+      if (testMinC >= minRatio) {
+        const lumDiff = Math.abs(getLuminance(testRgb) - baseLum);
+        if (lumDiff < bestPassingLumDiff) {
+          bestPassingLumDiff = lumDiff;
+          bestPassingHex = testHex;
+        }
+      } else if (testMinC > bestFallbackMinContrast) {
+        bestFallbackMinContrast = testMinC;
+        bestFallbackHex = testHex;
+      }
+    }
+    if (bestPassingHex) {
+      return bestPassingHex;
+    }
+  }
+
+  return bestPassingHex ?? bestFallbackHex;
+}
+
 const NEUTRAL_SURFACE_FAMILIES = ['gray', 'slate', 'zinc', 'stone', 'neutral'] as const;
 const BASE_DARK_SHADES = ['800', '900', '950'] as const;
 
@@ -288,6 +384,7 @@ function resolveMinLightSurfaceBg(
 
 interface LightSurfaceTokenSet {
   primaryText: string;
+  primaryBorder: string;
   secondaryText: string;
   errorText: string;
   focusRing: string;
@@ -306,11 +403,13 @@ function calibrateLightSurfaceTokensForBg(
   safeSecondary: string,
   surfaceBgHex: string
 ): LightSurfaceTokenSet {
+  const calibratedPrimaryBorder = optimizeContrast(safePrimary, surfaceBgHex, 3.0);
   return {
     primaryText: optimizeContrast(safePrimary, surfaceBgHex, 4.5),
+    primaryBorder: calibratedPrimaryBorder,
     secondaryText: optimizeContrast(safeSecondary, surfaceBgHex, 4.5),
     errorText: optimizeContrast('#DC2626', surfaceBgHex, 4.5),
-    focusRing: optimizeContrast(safePrimary, surfaceBgHex, 3.0),
+    focusRing: calibratedPrimaryBorder,
     surfaceBorder: optimizeContrast('#6B7280', surfaceBgHex, 3.0),
     mutedText: optimizeContrast('#4B5563', surfaceBgHex, 4.5),
     warningBg: 'rgba(245, 158, 11, 0.1)',
@@ -342,6 +441,7 @@ function renderLightContainerDeclarations(
   return `      --color-primary: ${solidPrimary};
       --color-secondary: ${solidSecondary};
       --color-primary-text: ${tokens.primaryText};
+      --color-primary-border: ${tokens.primaryBorder};
       --color-secondary-text: ${tokens.secondaryText};
       --color-error-text: ${tokens.errorText};
       --color-focus-ring: ${tokens.focusRing};
@@ -379,6 +479,7 @@ function buildLightShadeSelectors(shades: readonly string[]): string[] {
 
 interface DarkSurfaceTokenSet {
   primaryText: string;
+  primaryBorder: string;
   secondaryText: string;
   errorText: string;
   focusRing: string;
@@ -397,11 +498,13 @@ function calibrateDarkSurfaceTokens(
   safeSecondary: string,
   surfaceBgHex: string
 ): DarkSurfaceTokenSet {
+  const calibratedPrimaryBorder = optimizeContrast(safePrimary, surfaceBgHex, 3.0);
   return {
     primaryText: optimizeContrast(safePrimary, surfaceBgHex, 4.5),
+    primaryBorder: calibratedPrimaryBorder,
     secondaryText: optimizeContrast(safeSecondary, surfaceBgHex, 4.5),
     errorText: optimizeContrast('#EF4444', surfaceBgHex, 4.5),
-    focusRing: optimizeContrast(safePrimary, surfaceBgHex, 3.0),
+    focusRing: calibratedPrimaryBorder,
     surfaceBorder: optimizeContrast('#9CA3AF', surfaceBgHex, 3.0),
     mutedText: optimizeContrast('#9CA3AF', surfaceBgHex, 4.5),
     warningBg: 'rgba(245, 158, 11, 0.15)',
@@ -421,6 +524,7 @@ function renderDarkContainerDeclarations(
   return `      --color-primary: ${solidPrimary};
       --color-secondary: ${solidSecondary};
       --color-primary-text: ${tokens.primaryText};
+      --color-primary-border: ${tokens.primaryBorder};
       --color-secondary-text: ${tokens.secondaryText};
       --color-error-text: ${tokens.errorText};
       --color-focus-ring: ${tokens.focusRing};
@@ -689,7 +793,15 @@ export function generateDynamicStyles(
       return parsed ? rgbToHex(parsed.r, parsed.g, parsed.b) : fallback;
     };
 
-    const actionBgHex = resolveHex(targetTokens['--toast-action-bg'], '#ffffff');
+    const toastSurfaceHexes = [
+      resolveTokenColorHex(targetTokens['--toast-success-bg'], '#15803d'),
+      resolveTokenColorHex(targetTokens['--toast-error-bg'], '#b91c1c'),
+      resolveTokenColorHex(targetTokens['--toast-info-bg'], '#1d4ed8'),
+      resolveTokenColorHex(targetTokens['--toast-confirm-bg'], '#1f2937'),
+    ];
+
+    const rawActionBgHex = resolveHex(targetTokens['--toast-action-bg'], '#ffffff');
+    const actionBgHex = calibrateNonTextAgainstSurfaces(rawActionBgHex, toastSurfaceHexes, 3.0);
     const actionHoverBgHex = resolveHex(targetTokens['--toast-action-hover-bg'], '#e5e7eb');
     const rawActionTextHex = resolveHex(targetTokens['--toast-action-text'], '#111827');
 
@@ -721,17 +833,38 @@ export function generateDynamicStyles(
     targetTokens['--badge-inverse-text'] = optimizeContrast(rawBadgeTextHex, badgeInverseBgHex, 4.5);
 
     const isDarkTarget = targetTokens === darkPresetTokens;
+    const canvasBgFallback = isDarkTarget ? '#111827' : '#f8fafc';
+    const tableBgFallback = isDarkTarget ? '#1f2937' : '#ffffff';
+    const tableBorderFallback = isDarkTarget ? '#9ca3af' : '#6b7280';
     const dimmedBgFallback = isDarkTarget ? '#374151' : '#e5e7eb';
     const dimmedTextFallback = isDarkTarget ? '#f3f4f6' : '#374151';
-    const dimmedBorderFallback = isDarkTarget ? '#6b7280' : '#9ca3af';
+    const dimmedBorderFallback = isDarkTarget ? '#9ca3af' : '#6b7280';
 
+    const canvasBgHex = resolveTokenColorHex(targetTokens['--canvas-bg'], canvasBgFallback);
+    const tableBgHex = resolveTokenColorHex(targetTokens['--floorplan-table-bg'], tableBgFallback);
+    const rawTableBorderHex = resolveTokenColorHex(
+      targetTokens['--floorplan-table-border'],
+      tableBorderFallback
+    );
     const dimmedBgHex = resolveHex(targetTokens['--floorplan-seat-dimmed-bg'], dimmedBgFallback);
     const rawDimmedTextHex = resolveHex(targetTokens['--floorplan-seat-dimmed-text'], dimmedTextFallback);
-    const dimmedBorderHex = resolveHex(targetTokens['--floorplan-seat-dimmed-border'], dimmedBorderFallback);
+    const rawDimmedBorderHex = resolveHex(
+      targetTokens['--floorplan-seat-dimmed-border'],
+      dimmedBorderFallback
+    );
 
+    targetTokens['--floorplan-table-border'] = calibrateNonTextAgainstSurfaces(
+      rawTableBorderHex,
+      [tableBgHex, canvasBgHex],
+      3.0
+    );
     targetTokens['--floorplan-seat-dimmed-bg'] = dimmedBgHex;
     targetTokens['--floorplan-seat-dimmed-text'] = optimizeContrast(rawDimmedTextHex, dimmedBgHex, 4.5);
-    targetTokens['--floorplan-seat-dimmed-border'] = dimmedBorderHex;
+    targetTokens['--floorplan-seat-dimmed-border'] = calibrateNonTextAgainstSurfaces(
+      rawDimmedBorderHex,
+      [dimmedBgHex, tableBgHex, canvasBgHex],
+      3.0
+    );
 
     const rawSuccessBgHex = resolveHex(targetTokens['--btn-success-bg'], '#15803d');
     const rawSuccessHoverBgHex = resolveHex(targetTokens['--btn-success-hover-bg'], '#166534');
@@ -991,6 +1124,63 @@ export function generateDynamicStyles(
     }
   }
 
+  const formNonTextTokenKeys = [
+    '--input-border',
+    '--input-error-border',
+    '--input-success-border',
+    '--input-warning-border',
+    '--input-focus-ring',
+    '--input-error-focus-ring',
+    '--input-success-focus-ring',
+    '--input-warning-focus-ring',
+    '--btn-outline-border',
+    '--btn-focus-ring',
+  ] as const;
+
+  const calibrateFormNonTextTokens = (
+    targetTokens: Record<string, string>,
+    surfaceHexes: readonly string[]
+  ) => {
+    for (const tokenKey of formNonTextTokenKeys) {
+      const rawVal = targetTokens[tokenKey];
+      if (!rawVal) continue;
+      if (/var\(\s*--color-primary(?![a-z0-9-])/i.test(rawVal)) {
+        targetTokens[tokenKey] = rawVal.replace(
+          /var\(\s*--color-primary(?![a-z0-9-])/gi,
+          'var(--color-primary-border'
+        );
+        continue;
+      }
+      const parsed = parseColorRgb(rawVal);
+      if (parsed) {
+        const rawHex = rgbToHex(parsed.r, parsed.g, parsed.b);
+        targetTokens[tokenKey] = calibrateNonTextAgainstSurfaces(rawHex, surfaceHexes, 3.0);
+      }
+    }
+  };
+
+  const evalLightCardBg = resolveTokenColorHex(lightPresetTokens['--card-bg'], lightCardBg);
+  const evalLightInputBg = resolveTokenColorHex(lightPresetTokens['--input-bg'], lightInputBg);
+  calibrateFormNonTextTokens(lightPresetTokens, [
+    lightInputBg,
+    lightCardBg,
+    lightContainerBg,
+    evalLightInputBg,
+    evalLightCardBg,
+  ]);
+
+  const evalDarkCardBg = resolveTokenColorHex(darkPresetTokens['--card-bg'], '#1f2937');
+  const evalDarkInputBg = resolveTokenColorHex(darkPresetTokens['--input-bg'], evalDarkCardBg);
+  const evalDarkContainerBg = resolveTokenColorHex(darkPresetTokens['--container-bg'], '#111827');
+  const evalDarkDialogBg = resolveTokenColorHex(darkPresetTokens['--dialog-bg'], evalDarkCardBg);
+  calibrateFormNonTextTokens(darkPresetTokens, [
+    evalDarkInputBg,
+    evalDarkCardBg,
+    evalDarkContainerBg,
+    evalDarkDialogBg,
+    darkCardAndInputBg,
+  ]);
+
   const safeContainerMaxWidth = sanitizeLayoutToken(layoutTokens?.containerMaxWidth, '64rem');
   const safeGridGap = sanitizeLayoutToken(layoutTokens?.gridGap, '1.5rem');
   const safeCardPadding = sanitizeLayoutToken(layoutTokens?.cardPadding, '2rem');
@@ -1066,15 +1256,33 @@ export function generateDynamicStyles(
     return baseBgHex;
   };
 
+  const blendAlphaOnDark = (fgHex: string, alpha: number, baseBgHex: string): string => {
+    const fg = hexToRgb(fgHex);
+    const bg = hexToRgb(baseBgHex);
+    return rgbToHex(
+      fg.r * alpha + bg.r * (1 - alpha),
+      fg.g * alpha + bg.g * (1 - alpha),
+      fg.b * alpha + bg.b * (1 - alpha)
+    );
+  };
+
   const darkGhostHoverBg = resolveDarkSurfaceBg(
     compositeOverlayOnDark(darkCardSurfaceBg, darkPresetTokens['--btn-ghost-hover-bg']),
     compositeOverlayOnDark(darkCardSurfaceBg, darkPresetTokens['--btn-outline-hover-bg'])
   );
 
-  // #44403B (Tailwind v4 stone-700) bounds #374151, #364153, and ghost/outline dark hover overlays so all 700 surfaces >= 4.5:1
+  const darkPrimaryTintBg = resolveDarkSurfaceBg(
+    blendAlphaOnDark(solidPrimary, 0.1, darkCardSurfaceBg),
+    blendAlphaOnDark(solidPrimary, 0.2, darkCardSurfaceBg)
+  );
+
+  // #44403B (Tailwind v4 stone-700) bounds #374151, #364153, bg-primary/10..20, and ghost/outline dark hover overlays
   const dark700SurfaceBg = resolveDarkSurfaceBg(
-    resolveDarkSurfaceBg('#44403B', darkCardSurfaceBg),
-    darkGhostHoverBg
+    resolveDarkSurfaceBg(
+      resolveDarkSurfaceBg('#44403B', darkCardSurfaceBg),
+      darkGhostHoverBg
+    ),
+    darkPrimaryTintBg
   );
   const dark600SurfaceBg = resolveDarkSurfaceBg('#4B5563', dark700SurfaceBg);
 
@@ -1191,6 +1399,7 @@ ${lightPresetCssRules}
       --color-primary: ${solidPrimary};
       --color-secondary: ${solidSecondary};
       --color-primary-text: ${baseLightTokensCalibrated.primaryText};
+      --color-primary-border: ${baseLightTokensCalibrated.primaryBorder};
       --color-secondary-text: ${baseLightTokensCalibrated.secondaryText};
       --color-error-text: ${baseLightTokensCalibrated.errorText};
       --color-focus-ring: ${baseLightTokensCalibrated.focusRing};
@@ -1208,6 +1417,9 @@ ${lightPresetCssRules}
       --color-status-not-needed-text: ${baseLightTokensCalibrated.statusInfoText};
       --color-foreground: #111827;
       --foreground: #111827;
+      --canvas-bg: ${lightPresetTokens['--canvas-bg']};
+      --floorplan-table-bg: ${lightPresetTokens['--floorplan-table-bg']};
+      --floorplan-table-border: ${lightPresetTokens['--floorplan-table-border']};
       --floorplan-seat-assigned-text: ${seatAssignedTextLight};
       --floorplan-seat-dimmed-bg: ${lightPresetTokens['--floorplan-seat-dimmed-bg']};
       --floorplan-seat-dimmed-text: ${lightPresetTokens['--floorplan-seat-dimmed-text']};

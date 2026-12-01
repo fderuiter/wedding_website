@@ -437,7 +437,7 @@ export function Input({
   };
 
   const stateStyles = {
-    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary,#B91C1C)))]',
+    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary-border,var(--color-primary,#B91C1C))))]',
     error: 'border-[var(--input-error-border,var(--color-error-text,#dc2626))] focus-visible:ring-[var(--input-error-focus-ring,var(--color-error-text,#dc2626))]',
     success: 'border-[var(--input-success-border,var(--color-status-success-text,#15803d))] focus-visible:ring-[var(--input-success-focus-ring,var(--color-status-success-text,#15803d))]',
     warning: 'border-[var(--input-warning-border,var(--color-warning-text,#b45309))] focus-visible:ring-[var(--input-warning-focus-ring,var(--color-warning-text,#b45309))]',
@@ -543,7 +543,7 @@ export function Textarea({
   const busyReadOnlyLock = isBusy && !disabled;
 
   const stateStyles = {
-    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary,#B91C1C)))]',
+    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary-border,var(--color-primary,#B91C1C))))]',
     error: 'border-[var(--input-error-border,var(--color-error-text,#dc2626))] focus-visible:ring-[var(--input-error-focus-ring,var(--color-error-text,#dc2626))]',
     success: 'border-[var(--input-success-border,var(--color-status-success-text,#15803d))] focus-visible:ring-[var(--input-success-focus-ring,var(--color-status-success-text,#15803d))]',
     warning: 'border-[var(--input-warning-border,var(--color-warning-text,#b45309))] focus-visible:ring-[var(--input-warning-focus-ring,var(--color-warning-text,#b45309))]',
@@ -621,7 +621,7 @@ export function Select({
   const busyAriaLock = isBusy && !disabled;
 
   const stateStyles = {
-    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary,#B91C1C)))]',
+    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary-border,var(--color-primary,#B91C1C))))]',
     error: 'border-[var(--input-error-border,var(--color-error-text,#dc2626))] focus-visible:ring-[var(--input-error-focus-ring,var(--color-error-text,#dc2626))]',
     success: 'border-[var(--input-success-border,var(--color-status-success-text,#15803d))] focus-visible:ring-[var(--input-success-focus-ring,var(--color-status-success-text,#15803d))]',
     warning: 'border-[var(--input-warning-border,var(--color-warning-text,#b45309))] focus-visible:ring-[var(--input-warning-focus-ring,var(--color-warning-text,#b45309))]',
@@ -736,7 +736,7 @@ export function Checkbox({
   const busyAriaLock = isBusy && !disabled;
 
   const stateStyles = {
-    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] text-[var(--color-primary,#B91C1C)] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary,#B91C1C)))]',
+    default: 'border-[var(--input-border,var(--color-surface-border,#6b7280))] text-[var(--color-primary-border,var(--color-primary,#B91C1C))] focus-visible:ring-[var(--input-focus-ring,var(--color-focus-ring,var(--color-primary-border,var(--color-primary,#B91C1C))))]',
     error: 'border-[var(--input-error-border,var(--color-error-text,#dc2626))] text-[var(--form-error-text,var(--color-error-text,#dc2626))] focus-visible:ring-[var(--input-error-focus-ring,var(--color-error-text,#dc2626))]',
     success: 'border-[var(--input-success-border,var(--color-status-success-text,#15803d))] text-[var(--form-success-text,var(--color-status-success-text,#166534))] focus-visible:ring-[var(--input-success-focus-ring,var(--color-status-success-text,#15803d))]',
     warning: 'border-[var(--input-warning-border,var(--color-warning-text,#b45309))] text-[var(--form-warning-text,var(--color-warning-text,#78350f))] focus-visible:ring-[var(--input-warning-focus-ring,var(--color-warning-text,#b45309))]',

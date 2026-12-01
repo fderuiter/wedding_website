@@ -55,7 +55,7 @@ export const PriceRangeFilter: React.FC<PriceRangeFilterProps> = ({ min, max, va
           max={max}
           value={minValue}
           onChange={handleMinChange}
-          className="accent-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-offset-2"
+          className="accent-primary-border focus-visible:ring-2 focus-visible:ring-primary-border focus-visible:outline-none focus-visible:ring-offset-2"
           aria-label="Minimum price"
           aria-valuetext={formattedMin}
         />
@@ -65,7 +65,7 @@ export const PriceRangeFilter: React.FC<PriceRangeFilterProps> = ({ min, max, va
           max={max}
           value={maxValue}
           onChange={handleMaxChange}
-          className="accent-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-offset-2"
+          className="accent-primary-border focus-visible:ring-2 focus-visible:ring-primary-border focus-visible:outline-none focus-visible:ring-offset-2"
           aria-label="Maximum price"
           aria-valuetext={formattedMax}
         />

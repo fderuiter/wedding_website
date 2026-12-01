@@ -17,7 +17,7 @@ const Wrapper = ({ min, max, initial, onChange }: { min: number; max: number; in
 };
 
 describe('PriceRangeFilter', () => {
-  it('applies accent-primary styling and composite group accessibility semantics without dangling htmlFor', async () => {
+  it('applies accent-primary-border styling and composite group accessibility semantics without dangling htmlFor', async () => {
     const { container } = render(
       <PriceRangeFilter min={0} max={100} value={[10, 90]} onChange={jest.fn()} />
     );
@@ -27,8 +27,8 @@ describe('PriceRangeFilter', () => {
 
     const minSlider = screen.getByLabelText('Minimum price');
     const maxSlider = screen.getByLabelText('Maximum price');
-    expect(minSlider).toHaveClass('accent-primary');
-    expect(maxSlider).toHaveClass('accent-primary');
+    expect(minSlider).toHaveClass('accent-primary-border', 'focus-visible:ring-primary-border');
+    expect(maxSlider).toHaveClass('accent-primary-border', 'focus-visible:ring-primary-border');
     expect(minSlider).toHaveAttribute('aria-valuetext', '$10.00');
     expect(maxSlider).toHaveAttribute('aria-valuetext', '$90.00');
 

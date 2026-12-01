@@ -536,6 +536,11 @@ describe('Theme Preset Catalog & Token Mapping', () => {
         const tokens = getPresetTokens(presetKey, mode);
         const cardBg = tokens['--card-bg'];
         const tagBg = tokens['--schedule-tag-bg'];
+        const canvasBg = tokens['--canvas-bg'];
+        const tableBg = tokens['--floorplan-table-bg'];
+        const tableBorder = tokens['--floorplan-table-border'];
+        const dimmedBg = tokens['--floorplan-seat-dimmed-bg'];
+        const dimmedBorder = tokens['--floorplan-seat-dimmed-border'];
 
         expect(getContrast(tokens['--schedule-tag-text'], tagBg)).toBeGreaterThanOrEqual(4.5);
         expect(getContrast(tokens['--form-error-text'], cardBg)).toBeGreaterThanOrEqual(4.5);
@@ -547,6 +552,13 @@ describe('Theme Preset Catalog & Token Mapping', () => {
         expect(
           getContrast(tokens['--btn-success-text'], tokens['--btn-success-hover-bg'])
         ).toBeGreaterThanOrEqual(4.5);
+
+        // Floorplan non-text borders strictly >= 3.0:1 across all 10 preset-mode pairs
+        expect(getContrast(tableBorder, tableBg)).toBeGreaterThanOrEqual(3.0);
+        expect(getContrast(tableBorder, canvasBg)).toBeGreaterThanOrEqual(3.0);
+        expect(getContrast(dimmedBorder, dimmedBg)).toBeGreaterThanOrEqual(3.0);
+        expect(getContrast(dimmedBorder, tableBg)).toBeGreaterThanOrEqual(3.0);
+        expect(getContrast(dimmedBorder, canvasBg)).toBeGreaterThanOrEqual(3.0);
       }
     }
   });

@@ -64,17 +64,20 @@
 @theme inline {
   --color-primary-text: var(--color-primary-text);
   --text-color-primary: var(--color-primary-text);
+  --color-primary-border: var(--color-primary-border);
   --color-secondary-text: var(--color-secondary-text);
   --text-color-secondary: var(--color-secondary-text);
 }
 
 :root {
+  color-scheme: light;
   --color-background: #FFFFFF;
   --color-foreground: #111827;
   --color-border: #E5E7EB;
   --color-text-on-primary: #FFFFFF;
   --color-text-on-secondary: #171717;
   --color-primary-text: #B91C1C;
+  --color-primary-border: #B91C1C;
   --color-secondary-text: #B45309;
   --color-error-text: #DC2626;
   --color-focus-ring: #B91C1C;
@@ -150,13 +153,13 @@
   --canvas-grid-dot: #cbd5e1;
   --canvas-border: 2px dashed #cbd5e1;
   --floorplan-table-bg: #ffffff;
-  --floorplan-table-border: #d1d5db;
+  --floorplan-table-border: #6b7280;
   --floorplan-table-radius: 0.75rem;
   --floorplan-seat-assigned-bg: var(--color-primary, #B91C1C);
   --floorplan-seat-assigned-text: #ffffff;
   --floorplan-seat-dimmed-bg: #e5e7eb;
   --floorplan-seat-dimmed-text: #374151;
-  --floorplan-seat-dimmed-border: #9ca3af;
+  --floorplan-seat-dimmed-border: #6b7280;
   --floorplan-seat-unassigned-hover: #fef2f2;
   --floorplan-status-overcapacity-bg: #fef2f2;
   --floorplan-status-overcapacity-border: #ef4444;
@@ -183,12 +186,14 @@
 }
 
 .dark {
+  color-scheme: dark;
   --color-background: #111827;
   --color-foreground: #F9FAFB;
   --color-border: #4B5563;
   --color-text-on-primary: #FFFFFF;
   --color-text-on-secondary: #171717;
   --color-primary-text: #e86666;
+  --color-primary-border: #dd2121;
   --color-secondary-text: #e96b0c;
   --color-error-text: #f15d5d;
   --color-focus-ring: #dd2121;
@@ -248,12 +253,12 @@
   --canvas-grid-dot: #374151;
   --canvas-border: 2px dashed #374151;
   --floorplan-table-bg: #1f2937;
-  --floorplan-table-border: #374151;
+  --floorplan-table-border: #9ca3af;
   --floorplan-seat-assigned-bg: var(--color-primary, #B91C1C);
   --floorplan-seat-assigned-text: #ffffff;
   --floorplan-seat-dimmed-bg: #374151;
   --floorplan-seat-dimmed-text: #f3f4f6;
-  --floorplan-seat-dimmed-border: #6b7280;
+  --floorplan-seat-dimmed-border: #9ca3af;
   --floorplan-seat-unassigned-hover: #374151;
   --floorplan-status-overcapacity-bg: #450a0a;
   --floorplan-status-overcapacity-border: #dc2626;
@@ -262,29 +267,47 @@
   --foreground: var(--color-foreground);
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: var(--font-body, var(--font-sans));
-}
+@layer base {
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-body, var(--font-sans));
+  }
 
-h1, h2, h3, h4, h5, h6 {
-  font-family: var(--font-heading, var(--font-serif), inherit);
-}
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-heading, var(--font-serif), inherit);
+  }
 
-input, textarea, select {
-  color: var(--color-foreground);
-  background: var(--color-background);
-  border-color: var(--color-border);
-}
-input:focus, textarea:focus, select:focus {
-  border-color: var(--color-primary);
-  outline-color: var(--color-primary);
-}
+  input, textarea, select {
+    color: var(--form-label-text, var(--color-foreground));
+    background-color: var(--input-bg, var(--color-background));
+    border-color: var(--input-border, var(--color-surface-border, #6b7280));
+  }
 
-/* Prevent default visited link colors from ruining contrast */
-a:visited {
-  color: inherit;
+  input[type="range"] {
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  input[type="checkbox"], input[type="radio"] {
+    accent-color: var(--color-primary-border, var(--color-primary));
+  }
+
+  input:focus, textarea:focus, select:focus {
+    border-color: var(--input-focus-ring, var(--color-focus-ring, var(--color-primary-border)));
+    outline-color: var(--input-focus-ring, var(--color-focus-ring, var(--color-primary-border)));
+  }
+
+  /* Prevent default visited link colors from ruining contrast */
+  a:visited {
+    color: inherit;
+  }
+
+  /* Focus styles */
+  :focus-visible {
+    outline: 2px solid var(--color-focus-ring, currentColor);
+    outline-offset: 3px;
+  }
 }
 
 /* Smooth scroll behavior with reduced motion respect */
@@ -364,12 +387,6 @@ html {
       )
     );
   }
-}
-
-/* Focus styles */
-:focus-visible {
-  outline: 2px solid var(--color-focus-ring, currentColor);
-  outline-offset: 3px;
 }
 
 /* Custom Leaflet Map Pin */
@@ -453,6 +470,35 @@ a.skip-link:focus {
     line-height: var(--line-height-body);
     letter-spacing: var(--letter-spacing-body, normal);
     font-family: var(--font-body, var(--font-sans), inherit);
+  }
+
+  :where(input:not([type="range"]), textarea, select):is(
+    .border-gray-200, .border-gray-300,
+    .border-slate-200, .border-slate-300,
+    .border-zinc-200, .border-zinc-300,
+    .border-stone-200, .border-stone-300,
+    .border-neutral-200, .border-neutral-300
+  ) {
+    border-color: var(--input-border, var(--color-surface-border, #6b7280));
+  }
+
+  :where(.dark, .dark *) :where(input:not([type="range"]), textarea, select):is(
+    .dark\:border-gray-600, .dark\:border-gray-700, .dark\:border-gray-800,
+    .dark\:border-slate-600, .dark\:border-slate-700, .dark\:border-slate-800,
+    .dark\:border-zinc-600, .dark\:border-zinc-700, .dark\:border-zinc-800,
+    .dark\:border-stone-600, .dark\:border-stone-700, .dark\:border-stone-800,
+    .dark\:border-neutral-600, .dark\:border-neutral-700, .dark\:border-neutral-800,
+    .border-gray-200, .border-gray-300,
+    .border-slate-200, .border-slate-300,
+    .border-zinc-200, .border-zinc-300,
+    .border-stone-200, .border-stone-300,
+    .border-neutral-200, .border-neutral-300
+  ) {
+    border-color: var(--input-border, var(--color-surface-border, #9ca3af));
+  }
+
+  :where(input:not([type="range"]), textarea, select).border-slate-600 {
+    border-color: var(--color-surface-border, #94a3b8);
   }
 }
 

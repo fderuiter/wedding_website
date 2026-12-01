@@ -895,7 +895,7 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     await waitFor(() => expect(screen.getByText('Step 3: Sample Data Selection')).toBeInTheDocument());
     // Destination Wedding archetype preset should still be selected
     const destinationPresetBtn = screen.getByText('Destination Wedding').closest('button');
-    expect(destinationPresetBtn).toHaveClass('border-primary');
+    expect(destinationPresetBtn).toHaveClass('border-primary-border');
   });
 
   test('navigates backwards from Step 5 to Step 4', async () => {

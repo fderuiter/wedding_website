@@ -205,7 +205,13 @@ describe('ToggleButtonGroup', () => {
 
     expect(ref.current).toBeInstanceOf(HTMLDivElement);
     const classicRadio = screen.getByRole('radio', { name: /Classic/i });
-    expect(classicRadio).toHaveClass('border-primary');
+    expect(classicRadio).toHaveClass(
+      'border-primary-border',
+      'ring-primary-border',
+      'focus-visible:ring-primary-border',
+      'forced-colors:outline',
+      'forced-colors:outline-2'
+    );
     expect(classicRadio.querySelector('svg[aria-hidden="true"]')).toBeInTheDocument();
   });
 

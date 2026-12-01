@@ -335,6 +335,15 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
       'text-secondary',
       'dark:text-secondary-text',
       'text-muted-text',
+      'border-primary-border',
+      'ring-primary-border',
+      'ring-primary-border/30',
+      'accent-primary-border',
+      'focus-visible:ring-primary-border',
+      'focus-visible:outline-none',
+      'focus-visible:ring-[var(--toast-action-bg,#ffffff)]',
+      'border-[var(--input-border,var(--color-surface-border,#6b7280))]',
+      'border-[var(--input-error-border,var(--color-error-text,#dc2626))]',
       'bg-primary',
       'from-primary',
       'btn-secondary',
@@ -351,6 +360,31 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
       /\.dark\\:text-secondary-text[^{]*\{[^}]*color:\s*var\(--color-secondary-text\)/
     );
     expect(builtCss).toMatch(/\.text-muted-text\s*\{[^}]*color:\s*var\(--color-muted-text\)/);
+
+    // Non-text control boundary utilities bind to calibrated --color-primary-border
+    expect(builtCss).toMatch(
+      /\.border-primary-border\s*\{[^}]*border-color:\s*var\(--color-primary-border\)/
+    );
+    expect(builtCss).toMatch(
+      /\.ring-primary-border\s*\{[^}]*--tw-ring-color:\s*var\(--color-primary-border\)/
+    );
+    expect(builtCss).toMatch(
+      /\.accent-primary-border\s*\{[^}]*accent-color:\s*var\(--color-primary-border\)/
+    );
+
+    // Form and :focus-visible rules live inside @layer base while forms.tsx and ToastProvider utilities live in @layer utilities
+    expect(builtCss).toMatch(
+      /@layer base\s*\{[\s\S]*?input,\s*textarea,\s*select\s*\{[\s\S]*?border-color:\s*var\(--input-border/
+    );
+    expect(builtCss).toMatch(/@layer base\s*\{[\s\S]*?:focus-visible\s*\{[\s\S]*?outline:/);
+    expect(builtCss).toMatch(
+      /@layer utilities\s*\{[\s\S]*?outline-style:\s*none/
+    );
+    expect(builtCss).toMatch(
+      /@layer utilities\s*\{[\s\S]*?border-color:\s*var\(--input-error-border/
+    );
+    expect(globalsContent).not.toMatch(/^:focus-visible\s*\{/m);
+    expect(globalsContent).not.toMatch(/^input,\s*textarea,\s*select\s*\{/m);
 
     // Solid background and gradient utilities keep --color-primary
     expect(builtCss).toMatch(/\.bg-primary\s*\{[^}]*background-color:\s*var\(--color-primary\)/);
@@ -370,15 +404,33 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
     expect(darkBlockMatch).toBeTruthy();
     const darkBlock = darkBlockMatch![1];
     const staticPrimaryMatch = darkBlock.match(/--color-primary-text:\s*(#[0-9a-fA-F]{6})/);
+    const staticPrimaryBorderMatch = darkBlock.match(/--color-primary-border:\s*(#[0-9a-fA-F]{6})/);
     const staticSecondaryMatch = darkBlock.match(/--color-secondary-text:\s*(#[0-9a-fA-F]{6})/);
+    const staticTableBorderMatch = darkBlock.match(/--floorplan-table-border:\s*(#[0-9a-fA-F]{6})/);
+    const staticDimmedBorderMatch = darkBlock.match(
+      /--floorplan-seat-dimmed-border:\s*(#[0-9a-fA-F]{6})/
+    );
+    expect(darkBlock).toContain('color-scheme: dark;');
     expect(staticPrimaryMatch).toBeTruthy();
+    expect(staticPrimaryBorderMatch).toBeTruthy();
     expect(staticSecondaryMatch).toBeTruthy();
+    expect(staticTableBorderMatch).toBeTruthy();
+    expect(staticDimmedBorderMatch).toBeTruthy();
     expect(
       getContrastRatio(hexToRgb(staticPrimaryMatch![1]), hexToRgb('#1F2937'))
     ).toBeGreaterThanOrEqual(4.5);
     expect(
+      getContrastRatio(hexToRgb(staticPrimaryBorderMatch![1]), hexToRgb('#1F2937'))
+    ).toBeGreaterThanOrEqual(3.0);
+    expect(
       getContrastRatio(hexToRgb(staticSecondaryMatch![1]), hexToRgb('#1F2937'))
     ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      getContrastRatio(hexToRgb(staticTableBorderMatch![1]), hexToRgb('#1F2937'))
+    ).toBeGreaterThanOrEqual(3.0);
+    expect(
+      getContrastRatio(hexToRgb(staticDimmedBorderMatch![1]), hexToRgb('#374151'))
+    ).toBeGreaterThanOrEqual(3.0);
 
     // @media print overrides remain intact
     expect(globalsContent).toMatch(/@media print[\s\S]*--color-primary-text:\s*var\(--print-text\)\s*!important/);
@@ -982,6 +1034,251 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
       expect(getContrastRatio(hexToRgb(pText), hexToRgb(pHover))).toBeGreaterThanOrEqual(4.5);
       expect(getContrastRatio(hexToRgb(sText), hexToRgb(sBg))).toBeGreaterThanOrEqual(4.5);
       expect(getContrastRatio(hexToRgb(sText), hexToRgb(sHover))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('calibrates non-text tokens (input borders, --color-primary-border, floorplan borders, and --toast-action-bg) to strict >= 3.0:1 across all 5 presets and custom themeTokens overrides', async () => {
+    const { THEME_PRESET_KEYS, getPresetTokens } = await import('@/lib/theme/presets');
+
+    const extractVar = (blockCss: string, varName: string): string => {
+      const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = blockCss.match(new RegExp(`${escaped}:\\s*([^;]+);`, 'i'));
+      return m ? m[1].trim() : '';
+    };
+
+    const compositeRgbaOverHex = (raw: string, backdropHex: string): string => {
+      const unwrapped = raw.replace(/^var\([^,]+,\s*([^)]+)\)$/, '$1').trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(unwrapped)) {
+        return unwrapped;
+      }
+      const m = unwrapped.match(
+        /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i
+      );
+      if (!m) return backdropHex;
+      const r = Number(m[1]);
+      const g = Number(m[2]);
+      const b = Number(m[3]);
+      const a = m[4] !== undefined ? Number(m[4]) : 1;
+      const bg = hexToRgb(backdropHex);
+      const toHex = (n: number) => Math.round(n).toString(16).padStart(2, '0');
+      return `#${toHex(r * a + bg.r * (1 - a))}${toHex(g * a + bg.g * (1 - a))}${toHex(b * a + bg.b * (1 - a))}`;
+    };
+
+    const compositeAlphaHex = (fgHex: string, alpha: number, backdropHex: string): string => {
+      const fg = hexToRgb(fgHex);
+      const bg = hexToRgb(backdropHex);
+      const toHex = (n: number) => Math.round(n).toString(16).padStart(2, '0');
+      return `#${toHex(fg.r * alpha + bg.r * (1 - alpha))}${toHex(fg.g * alpha + bg.g * (1 - alpha))}${toHex(fg.b * alpha + bg.b * (1 - alpha))}`;
+    };
+
+    const palettes = [
+      { primary: '#B91C1C', secondary: '#B45309' },
+      { primary: '#7F1D1D', secondary: '#92400E' },
+      { primary: '#F472B6', secondary: '#FACC15' },
+      { primary: '#1E3A8A', secondary: '#0F766E' },
+    ];
+
+    // 1. All 5 presets across light & dark modes (10 preset-mode pairs) x brand palettes
+    for (const preset of THEME_PRESET_KEYS) {
+      const lightPreset = getPresetTokens(preset, 'light');
+      const lightContainerBg = compositeRgbaOverHex(lightPreset['--container-bg'], '#FFFFFF');
+      const lightCardBg = compositeRgbaOverHex(lightPreset['--card-bg'], lightContainerBg);
+      const lightInputBg = compositeRgbaOverHex(lightPreset['--input-bg'], lightCardBg);
+
+      for (const palette of palettes) {
+        const css = generateThemeStylesheet({
+          colorPrimary: palette.primary,
+          colorSecondary: palette.secondary,
+          themePreset: preset,
+        });
+
+        const rootBlock = css.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+        const lightBlock = css.match(/\[data-surface="light"\]\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+        const darkBlock = css.match(/\.dark\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+
+        // Keep --color-primary at solidPrimary (4.5:1 vs #FFFFFF)
+        const expectedSolidPrimary = optimizeContrast(palette.primary, '#FFFFFF', 4.5);
+        expect(extractVar(rootBlock, '--color-primary').toLowerCase()).toBe(
+          expectedSolidPrimary.toLowerCase()
+        );
+        expect(extractVar(darkBlock, '--color-primary').toLowerCase()).toBe(
+          expectedSolidPrimary.toLowerCase()
+        );
+
+        // Light input borders >= 3.0:1 against both --input-bg and --card-bg
+        for (const borderVar of [
+          '--input-border',
+          '--input-error-border',
+          '--input-success-border',
+          '--input-warning-border',
+        ]) {
+          const lightBorderHex = extractVar(rootBlock, borderVar);
+          expect(getContrastRatio(hexToRgb(lightBorderHex), hexToRgb(lightInputBg))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(lightBorderHex), hexToRgb(lightCardBg))).toBeGreaterThanOrEqual(3.0);
+        }
+
+        // Dark input borders >= 3.0:1 against both --input-bg and --card-bg
+        const darkCardBg = extractVar(darkBlock, '--card-bg');
+        const darkInputBg = extractVar(darkBlock, '--input-bg');
+        for (const borderVar of [
+          '--input-border',
+          '--input-error-border',
+          '--input-success-border',
+          '--input-warning-border',
+        ]) {
+          const darkBorderHex = extractVar(darkBlock, borderVar);
+          expect(getContrastRatio(hexToRgb(darkBorderHex), hexToRgb(darkInputBg))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(darkBorderHex), hexToRgb(darkCardBg))).toBeGreaterThanOrEqual(3.0);
+        }
+
+        // Light & dark floorplan borders >= 3.0:1 against --floorplan-table-bg and --canvas-bg
+        for (const [block, label] of [
+          [rootBlock, 'root'],
+          [lightBlock, 'light'],
+          [darkBlock, 'dark'],
+        ] as const) {
+          const canvasBg = extractVar(block, '--canvas-bg');
+          const tableBg = extractVar(block, '--floorplan-table-bg');
+          const tableBorder = extractVar(block, '--floorplan-table-border');
+          const dimmedBg = extractVar(block, '--floorplan-seat-dimmed-bg');
+          const dimmedBorder = extractVar(block, '--floorplan-seat-dimmed-border');
+
+          expect(tableBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+          expect(dimmedBorder).toMatch(/^#[0-9a-fA-F]{6}$/);
+          expect({
+            preset,
+            label,
+            ratio: getContrastRatio(hexToRgb(tableBorder), hexToRgb(tableBg)),
+          }.ratio).toBeGreaterThanOrEqual(3.0);
+          expect({
+            preset,
+            label,
+            ratio: getContrastRatio(hexToRgb(tableBorder), hexToRgb(canvasBg)),
+          }.ratio).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(dimmedBorder), hexToRgb(dimmedBg))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(dimmedBorder), hexToRgb(tableBg))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(dimmedBorder), hexToRgb(canvasBg))).toBeGreaterThanOrEqual(3.0);
+        }
+
+        // Toast action bg >= 3.0:1 against all 4 toast surface tokens in light & dark
+        for (const block of [rootBlock, darkBlock]) {
+          const actionBg = extractVar(block, '--toast-action-bg');
+          for (const toastSurfaceVar of [
+            '--toast-success-bg',
+            '--toast-error-bg',
+            '--toast-info-bg',
+            '--toast-confirm-bg',
+          ]) {
+            const toastBg = extractVar(block, toastSurfaceVar);
+            expect(getContrastRatio(hexToRgb(actionBg), hexToRgb(toastBg))).toBeGreaterThanOrEqual(3.0);
+          }
+        }
+
+        // Contextual container --color-primary-border >= 3.0:1 on dark cards, bg-primary/10, and dark:bg-gray-700
+        const styleEl = document.createElement('style');
+        styleEl.textContent = css;
+        document.head.appendChild(styleEl);
+        const prevClass = document.documentElement.className;
+        document.documentElement.className = 'dark';
+        const host = document.createElement('div');
+        host.innerHTML = `
+          <div id="dark-card" class="bg-white dark:bg-gray-800">
+            <div id="tint-card" class="bg-primary/10"></div>
+            <button id="pill-700" class="bg-white dark:bg-gray-700"></button>
+          </div>
+        `;
+        document.body.appendChild(host);
+        try {
+          const cardPrimaryBorder = getComputedStyle(document.getElementById('dark-card')!)
+            .getPropertyValue('--color-primary-border')
+            .trim();
+          const tintPrimaryBorder = getComputedStyle(document.getElementById('tint-card')!)
+            .getPropertyValue('--color-primary-border')
+            .trim();
+          const pillPrimaryBorder = getComputedStyle(document.getElementById('pill-700')!)
+            .getPropertyValue('--color-primary-border')
+            .trim();
+
+          const blendedTintBg = compositeAlphaHex(expectedSolidPrimary, 0.1, darkCardBg);
+          expect(getContrastRatio(hexToRgb(cardPrimaryBorder), hexToRgb(darkCardBg))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(cardPrimaryBorder), hexToRgb('#1F2937'))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(tintPrimaryBorder), hexToRgb(blendedTintBg))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(pillPrimaryBorder), hexToRgb('#374151'))).toBeGreaterThanOrEqual(3.0);
+          expect(getContrastRatio(hexToRgb(pillPrimaryBorder), hexToRgb('#44403B'))).toBeGreaterThanOrEqual(3.0);
+        } finally {
+          host.remove();
+          styleEl.remove();
+          document.documentElement.className = prevClass;
+        }
+      }
+    }
+
+    // 2. Custom low-contrast themeTokens overrides are calibrated >= 3.0:1 across input, floorplan, and toast tokens
+    const customOverrideCss = generateThemeStylesheet({
+      colorPrimary: '#7F1D1D',
+      colorSecondary: '#92400E',
+      themePreset: 'classic',
+      themeTokens: {
+        '--input-bg': '#f8fafc',
+        '--card-bg': '#ffffff',
+        '--input-border': '#e2e8f0',
+        '--input-error-border': '#fca5a5',
+        '--input-success-border': '#86efac',
+        '--input-warning-border': '#fde047',
+        '--floorplan-table-bg': '#ffffff',
+        '--canvas-bg': '#f1f5f9',
+        '--floorplan-table-border': '#e2e8f0',
+        '--floorplan-seat-dimmed-bg': '#e5e7eb',
+        '--floorplan-seat-dimmed-border': '#d1d5db',
+        '--toast-success-bg': '#dcfce7',
+        '--toast-error-bg': '#fee2e2',
+        '--toast-info-bg': '#dbeafe',
+        '--toast-confirm-bg': '#f1f5f9',
+        '--toast-action-bg': '#ffffff',
+      },
+    });
+
+    const customRoot = customOverrideCss.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    const customDark = customOverrideCss.match(/\.dark\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+
+    for (const borderVar of [
+      '--input-border',
+      '--input-error-border',
+      '--input-success-border',
+      '--input-warning-border',
+    ]) {
+      const rootBorder = extractVar(customRoot, borderVar);
+      expect(getContrastRatio(hexToRgb(rootBorder), hexToRgb('#f8fafc'))).toBeGreaterThanOrEqual(3.0);
+      expect(getContrastRatio(hexToRgb(rootBorder), hexToRgb('#ffffff'))).toBeGreaterThanOrEqual(3.0);
+
+      const darkBorder = extractVar(customDark, borderVar);
+      const darkInputBg = extractVar(customDark, '--input-bg');
+      const darkCardBg = extractVar(customDark, '--card-bg');
+      expect(getContrastRatio(hexToRgb(darkBorder), hexToRgb(darkInputBg))).toBeGreaterThanOrEqual(3.0);
+      expect(getContrastRatio(hexToRgb(darkBorder), hexToRgb(darkCardBg))).toBeGreaterThanOrEqual(3.0);
+    }
+
+    const customRootTableBorder = extractVar(customRoot, '--floorplan-table-border');
+    const customRootDimmedBorder = extractVar(customRoot, '--floorplan-seat-dimmed-border');
+    expect(getContrastRatio(hexToRgb(customRootTableBorder), hexToRgb('#ffffff'))).toBeGreaterThanOrEqual(3.0);
+    expect(getContrastRatio(hexToRgb(customRootTableBorder), hexToRgb('#f1f5f9'))).toBeGreaterThanOrEqual(3.0);
+    expect(getContrastRatio(hexToRgb(customRootDimmedBorder), hexToRgb('#e5e7eb'))).toBeGreaterThanOrEqual(3.0);
+
+    for (const block of [customRoot, customDark]) {
+      const actionBg = extractVar(block, '--toast-action-bg');
+      const actionHoverBg = extractVar(block, '--toast-action-hover-bg');
+      const actionText = extractVar(block, '--toast-action-text');
+      for (const toastSurfaceVar of [
+        '--toast-success-bg',
+        '--toast-error-bg',
+        '--toast-info-bg',
+        '--toast-confirm-bg',
+      ]) {
+        const toastBg = extractVar(block, toastSurfaceVar);
+        expect(getContrastRatio(hexToRgb(actionBg), hexToRgb(toastBg))).toBeGreaterThanOrEqual(3.0);
+      }
+      expect(getContrastRatio(hexToRgb(actionText), hexToRgb(actionBg))).toBeGreaterThanOrEqual(4.5);
+      expect(getContrastRatio(hexToRgb(actionText), hexToRgb(actionHoverBg))).toBeGreaterThanOrEqual(4.5);
     }
   });
 });

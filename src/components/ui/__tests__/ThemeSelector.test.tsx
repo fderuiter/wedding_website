@@ -39,6 +39,12 @@ describe('ThemeSelector', () => {
     fireEvent.click(darkRadio);
 
     expect(darkRadio).toHaveAttribute('aria-checked', 'true');
+    expect(darkRadio).toHaveClass(
+      'border-primary-border',
+      'focus-visible:ring-primary-border',
+      'forced-colors:outline'
+    );
+    expect(lightRadio).toHaveClass('border-transparent');
     expect(localStorage.getItem('theme_mode')).toBe('dark');
     expect(document.cookie).toContain('theme_mode=dark');
   });

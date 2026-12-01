@@ -227,8 +227,8 @@ export function ToggleButtonGroup<T extends string = string>(props: ToggleButton
         const isOptionAriaDisabled = Boolean(opt.disabled || isOptionBusy);
 
         const defaultActiveStyles = isCardOption
-          ? 'border-2 border-primary bg-primary/10 ring-2 ring-primary font-semibold'
-          : 'bg-white dark:bg-gray-700 text-primary dark:text-white shadow-sm font-bold border border-primary ring-2 ring-primary/30';
+          ? 'border-2 border-primary-border bg-primary/10 ring-2 ring-primary-border font-semibold'
+          : 'bg-white dark:bg-gray-700 text-primary dark:text-white shadow-sm font-bold border border-primary-border ring-2 ring-primary-border/30';
 
         const defaultInactiveStyles = isCardOption
           ? 'border border-gray-300 dark:border-gray-700 hover:border-gray-400'
@@ -260,7 +260,7 @@ export function ToggleButtonGroup<T extends string = string>(props: ToggleButton
               isCardOption
                 ? 'p-4 rounded-xl text-left transition-all'
                 : 'inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-all',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-busy:cursor-wait',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-border disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-busy:cursor-wait',
               isSelected
                 ? opt.activeClassName ?? defaultActiveStyles
                 : opt.inactiveClassName ?? defaultInactiveStyles,

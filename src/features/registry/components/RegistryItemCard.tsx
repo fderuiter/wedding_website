@@ -2270,7 +2270,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                     checked={effectiveCoverFee}
                     onChange={(e) => setCoverFee(e.target.checked)}
                     disabled={isSubmitting}
-                    className="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary shrink-0 cursor-pointer"
+                    className="mt-0.5 h-4 w-4 rounded border-gray-300 accent-primary-border text-primary-border focus:ring-primary-border shrink-0 cursor-pointer"
                   />
                   <span className="text-xs text-gray-700 dark:text-gray-200 font-medium leading-tight">
                     Cover transaction processing fee (2.5% / {formatCurrency(estimatedProcessingFee)}) so the couple receives 100% of your gift
