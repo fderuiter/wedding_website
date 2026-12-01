@@ -407,7 +407,76 @@ export function findUnambiguousRecoverableInvitation<T extends RecoverableInvita
   return matches[0];
 }
 
+export function extractSignificantRecoveryNameSearchGroups(
+  parsed: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>,
+): string[][] {
+  const rawTokens = parsed.fullName
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const groups: string[][] = [];
+  for (const rawToken of rawTokens) {
+    const normalizedToken = normalizeNameForComparison(rawToken);
+    if (!normalizedToken || HONORIFIC_AND_CONNECTOR_TOKENS.has(normalizedToken)) {
+      continue;
+    }
+    if (!/[\p{L}\p{N}]/u.test(normalizedToken)) {
+      continue;
+    }
+
+    const variants = new Set<string>();
+    const lowerRaw = rawToken.toLowerCase();
+    variants.add(normalizedToken);
+    if (lowerRaw !== normalizedToken) {
+      variants.add(lowerRaw);
+    }
+
+    const punctuationParts = lowerRaw
+      .split(/[.,'`’"]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length >= 2 && /[\p{L}\p{N}]/u.test(part));
+    for (const part of punctuationParts) {
+      if (!HONORIFIC_AND_CONNECTOR_TOKENS.has(part)) {
+        variants.add(part);
+      }
+    }
+
+    if (/^[odl][a-z]{3,}$/i.test(normalizedToken)) {
+      variants.add(normalizedToken.slice(1));
+    } else if (/^[a-z]{2}$/i.test(normalizedToken)) {
+      variants.add(`${normalizedToken[0]}.${normalizedToken[1]}`);
+    }
+
+    groups.push(Array.from(variants));
+  }
+
+  return groups;
+}
+
 const householdRecoveryCooldownMap = new Map<string, number>();
+
+export interface ClaimedRecoveryCooldown {
+  entries: ReadonlyArray<readonly [string, number]>;
+}
+
+function buildIdentifierCooldownKeysForParsed(
+  parsed: ParsedRecoveryIdentifier,
+  scopePrefix: string = '',
+): string[] {
+  const prefix = scopePrefix ? `${scopePrefix}:id:` : 'id:';
+  if (parsed.kind === 'email') {
+    return [`${prefix}email:${parsed.email.trim().toLowerCase()}`];
+  }
+  const keys = new Set<string>();
+  if (parsed.normalizedName) {
+    keys.add(`${prefix}name:${parsed.normalizedName}`);
+  }
+  if (parsed.strippedHonorificName && parsed.strippedHonorificName.split(' ').length >= 2) {
+    keys.add(`${prefix}name:${parsed.strippedHonorificName}`);
+  }
+  return Array.from(keys);
+}
 
 function pruneExpiredRecoveryCooldowns(nowMs: number): void {
   if (householdRecoveryCooldownMap.size === 0) return;
@@ -423,6 +492,19 @@ function pruneExpiredRecoveryCooldowns(nowMs: number): void {
   }
 }
 
+export function isRecoveryIdentifierOnCooldown(
+  parsed: ParsedRecoveryIdentifier,
+  nowMs: number = Date.now(),
+  scopePrefix: string = '',
+): boolean {
+  pruneExpiredRecoveryCooldowns(nowMs);
+  const keys = buildIdentifierCooldownKeysForParsed(parsed, scopePrefix);
+  return keys.some((key) => {
+    const expiresAt = householdRecoveryCooldownMap.get(key);
+    return typeof expiresAt === 'number' && expiresAt > nowMs;
+  });
+}
+
 export function isHouseholdOnRecoveryCooldown(
   householdKey: string,
   nowMs: number = Date.now(),
@@ -430,6 +512,86 @@ export function isHouseholdOnRecoveryCooldown(
   pruneExpiredRecoveryCooldowns(nowMs);
   const expiresAt = householdRecoveryCooldownMap.get(householdKey);
   return typeof expiresAt === 'number' && expiresAt > nowMs;
+}
+
+export function claimRecoveryCooldown(params: {
+  householdKey: string;
+  parsedIdentifier?: ParsedRecoveryIdentifier;
+  invitation?: RecoverableInvitationRecord;
+  cooldownMs?: number;
+  nowMs?: number;
+  scopePrefix?: string;
+}): ClaimedRecoveryCooldown {
+  const nowMs = params.nowMs ?? Date.now();
+  const cooldownMs = params.cooldownMs ?? HOUSEHOLD_RECOVERY_COOLDOWN_MS;
+  const scopePrefix = params.scopePrefix ?? '';
+  const expiresAt = nowMs + cooldownMs;
+
+  pruneExpiredRecoveryCooldowns(nowMs);
+
+  const keysToClaim = new Set<string>([params.householdKey]);
+  if (params.parsedIdentifier) {
+    for (const key of buildIdentifierCooldownKeysForParsed(params.parsedIdentifier, scopePrefix)) {
+      keysToClaim.add(key);
+    }
+  }
+  if (params.invitation) {
+    const idPrefix = scopePrefix ? `${scopePrefix}:id:` : 'id:';
+    const invite = params.invitation;
+    if (typeof invite.email === 'string' && invite.email.trim()) {
+      keysToClaim.add(`${idPrefix}email:${invite.email.trim().toLowerCase()}`);
+    }
+    const extraEmail = readExtraFieldString(invite.extraFields, [
+      'email',
+      'Email',
+      'guestEmail',
+      'contactEmail',
+    ]);
+    if (extraEmail) {
+      keysToClaim.add(`${idPrefix}email:${extraEmail.toLowerCase()}`);
+    }
+    if (Array.isArray(invite.members)) {
+      for (const member of invite.members) {
+        if (
+          member &&
+          member.role !== 'CHILD' &&
+          typeof member.email === 'string' &&
+          member.email.trim()
+        ) {
+          keysToClaim.add(`${idPrefix}email:${member.email.trim().toLowerCase()}`);
+        }
+      }
+    }
+    for (const candidateName of collectCandidateNameForms(invite)) {
+      keysToClaim.add(`${idPrefix}name:${candidateName}`);
+    }
+  }
+
+  const claimedEntries: Array<[string, number]> = [];
+  for (const key of keysToClaim) {
+    const existing = householdRecoveryCooldownMap.get(key);
+    if (typeof existing === 'number' && existing >= expiresAt) {
+      continue;
+    }
+    householdRecoveryCooldownMap.set(key, expiresAt);
+    claimedEntries.push([key, expiresAt]);
+  }
+  pruneExpiredRecoveryCooldowns(nowMs);
+
+  return { entries: claimedEntries };
+}
+
+export function clearClaimedRecoveryCooldown(
+  claim: ClaimedRecoveryCooldown | null | undefined,
+): void {
+  if (!claim || !Array.isArray(claim.entries)) {
+    return;
+  }
+  for (const [key, claimedExpiresAt] of claim.entries) {
+    if (householdRecoveryCooldownMap.get(key) === claimedExpiresAt) {
+      householdRecoveryCooldownMap.delete(key);
+    }
+  }
 }
 
 export function markHouseholdRecoverySent(
