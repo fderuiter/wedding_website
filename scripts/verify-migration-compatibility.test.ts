@@ -929,7 +929,7 @@ describe('SQL Migration Backwards Compatibility Linter', () => {
     it('passes across all repository migrations in prisma/migrations without modifying historical files', () => {
       const result = verifyMigrations();
       expect(result.valid).toBe(true);
-      expect(result.totalFiles).toBe(49);
+      expect(result.totalFiles).toBe(51);
       expect(result.violations).toEqual([]);
       expect(result.errors).toEqual([]);
     });
