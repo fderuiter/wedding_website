@@ -228,6 +228,7 @@
     "@babel/plugin-syntax-top-level-await": {
       "@babel/core": "$@babel/core"
     },
+    "cross-spawn@>=7.0.0 <8.0.0": "^7.1.2",
     "effect": "^3.22.5",
     "eslint-plugin-import": {
       "eslint": "$eslint"
