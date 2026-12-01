@@ -512,10 +512,12 @@ async function handleExport(req: NextRequest) {
         const rawTitle = item.title || item.altText || `photo_${index + 1}`;
 
         let urlPath = '';
-        try {
-          urlPath = new URL(item.url, 'http://localhost').pathname;
-        } catch {
-          urlPath = item.url;
+        if (!item.url.startsWith('data:')) {
+          try {
+            urlPath = new URL(item.url, 'http://localhost').pathname;
+          } catch {
+            urlPath = item.url;
+          }
         }
 
         let ext = path.extname(urlPath) || '.jpg';
@@ -566,24 +568,35 @@ async function handleExport(req: NextRequest) {
 
           try {
             if (item.url.startsWith('data:')) {
-              const matches = item.url.match(/^data:([^;]+);base64,(.+)$/);
-              if (matches && matches[2]) {
-                const estimatedBytes = Math.floor((matches[2].length * 3) / 4);
-                if (estimatedBytes > MAX_REMOTE_EXPORT_BYTES) {
-                  return [
-                    {
-                      type: 'buffer',
-                      buffer: Buffer.from(
-                        `Fetch error: Data URL exceeded maximum size of ${MAX_REMOTE_EXPORT_BYTES} bytes`
-                      ),
-                      name: `error_${filename}.txt`,
-                    },
-                  ];
-                }
-                const buffer = Buffer.from(matches[2], 'base64');
-                return [{ type: 'buffer', buffer, name: filename }];
+              const base64Marker = ';base64,';
+              const headerWindow = item.url.length > 1024 ? item.url.slice(0, 1024) : item.url;
+              const semicolonIdx = headerWindow.indexOf(';', 5);
+              if (semicolonIdx <= 5 || !headerWindow.startsWith(base64Marker, semicolonIdx)) {
+                return [];
               }
-              return [];
+              const payloadOffset = semicolonIdx + base64Marker.length;
+              const payloadLength = item.url.length - payloadOffset;
+              if (payloadLength <= 0) {
+                return [];
+              }
+              const estimatedBytes = Math.floor((payloadLength * 3) / 4);
+              if (estimatedBytes > MAX_REMOTE_EXPORT_BYTES) {
+                return [
+                  {
+                    type: 'buffer',
+                    buffer: Buffer.from(
+                      `Fetch error: Data URL exceeded maximum size of ${MAX_REMOTE_EXPORT_BYTES} bytes`
+                    ),
+                    name: `error_${filename}.txt`,
+                  },
+                ];
+              }
+              const base64Payload = item.url.slice(payloadOffset);
+              if (base64Payload.includes('\n') || base64Payload.includes('\r')) {
+                return [];
+              }
+              const buffer = Buffer.from(base64Payload, 'base64');
+              return [{ type: 'buffer', buffer, name: filename }];
             }
 
             if (item.url.startsWith('http://') || item.url.startsWith('https://')) {
@@ -717,7 +730,12 @@ async function handleExport(req: NextRequest) {
             }
           } catch (err) {
             if (!exportAbortController.signal.aborted && !streamClosed) {
-              console.error(`Error archiving media ${item.url}:`, err);
+              const safeLogUrl = item.url.startsWith('data:')
+                ? `${item.url.slice(0, 64)}...[data-url len=${item.url.length}]`
+                : item.url.length > 256
+                  ? `${item.url.slice(0, 256)}...[truncated]`
+                  : item.url;
+              console.error(`Error archiving media ${safeLogUrl}:`, err);
             }
             return [];
           }

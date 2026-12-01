@@ -1071,5 +1071,58 @@ describe('GET & POST /api/media/export Integration Tests', () => {
         }
       }
     });
+
+    test('validates oversized and malformed data URLs without full-string regex evaluation', async () => {
+      const matchSpy = jest.spyOn(String.prototype, 'match');
+      try {
+        const hugeBase64 = 'A'.repeat(64 * 1024 * 1024);
+        const validPayload = Buffer.from('inline-jpeg-bytes');
+
+        mockPrisma.media.findMany.mockResolvedValue([
+          {
+            id: 'd-ok',
+            url: `data:image/jpeg;base64,${validPayload.toString('base64')}`,
+            altText: 'Valid_Inline',
+          },
+          {
+            id: 'd-huge',
+            url: `data:image/jpeg;base64,${hugeBase64}`,
+            altText: 'Huge_Inline',
+          },
+          { id: 'd-no-mime', url: 'data:;base64,QUJD', altText: 'Missing_Mime' },
+          { id: 'd-non-b64', url: 'data:image/jpeg,raw', altText: 'Non_Base64' },
+          { id: 'd-empty', url: 'data:image/jpeg;base64,', altText: 'Empty_Base64' },
+          { id: 'd-newline', url: 'data:image/jpeg;base64,QU\nJD', altText: 'Newline_Base64' },
+        ]);
+        mockPrisma.contentNode.findMany.mockResolvedValue([]);
+
+        const req = new NextRequest(
+          'http://localhost/api/media/export?ids=d-ok,d-huge,d-no-mime,d-non-b64,d-empty,d-newline'
+        );
+        const res = await GET(req);
+        expect(res.status).toBe(200);
+
+        const zipBuffer = await readStream(res);
+        const entries = parseZipArchive(zipBuffer);
+        const entryNames = entries.map((e) => e.name);
+
+        expect(entryNames).toEqual(['Valid_Inline.jpg', 'error_Huge_Inline.jpg.txt']);
+
+        const okEntry = entries.find((e) => e.name === 'Valid_Inline.jpg')!;
+        expect(okEntry.data.equals(validPayload)).toBe(true);
+
+        const hugeNotice = entries.find((e) => e.name === 'error_Huge_Inline.jpg.txt')!;
+        expect(hugeNotice.data.toString('utf8')).toBe(
+          `Fetch error: Data URL exceeded maximum size of ${MAX_REMOTE_EXPORT_BYTES} bytes`
+        );
+
+        const matchedDataUrl = matchSpy.mock.instances.some((str) =>
+          String(str).startsWith('data:')
+        );
+        expect(matchedDataUrl).toBe(false);
+      } finally {
+        matchSpy.mockRestore();
+      }
+    });
   });
 });
