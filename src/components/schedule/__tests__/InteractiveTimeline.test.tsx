@@ -1419,4 +1419,140 @@ describe('InteractiveTimeline Component', () => {
       expect(await within(card1).findByText('RSVP submitted successfully!')).toBeInTheDocument();
     });
   });
+
+  describe('Attire, Venue-Localized Untimed Calendar Links, Weekend .ics, and Calendar Gating', () => {
+    it('renders Attire label only when attireRules is non-empty and localizes untimed calendar links to defaultDateStr', async () => {
+      const mixedEvents: ContentNodeDTO[] = [
+        {
+          id: 'evt-timed',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Garden Ceremony',
+            startTime: '2027-05-15T21:00:00.000Z',
+            endTime: '2027-05-15T22:00:00.000Z',
+            categoryTags: ['Ceremony'],
+            locationName: 'Rose Terrace',
+            attireRules: 'Black Tie Optional',
+          },
+          createdAt: new Date('2027-01-01'),
+          updatedAt: new Date('2027-01-01'),
+        },
+        {
+          id: 'evt-untimed',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Sunday Send-Off',
+            startTime: null,
+            endTime: null,
+            categoryTags: ['Brunch'],
+            locationName: 'Conservatory',
+            attireRules: '',
+          },
+          createdAt: new Date('2027-01-02'),
+          updatedAt: new Date('2027-01-02'),
+        },
+      ];
+
+      const { container } = render(
+        <InteractiveTimeline
+          events={mixedEvents}
+          timezone="America/Chicago"
+          defaultDateStr="2027-05-15"
+          showAddToCalendar={true}
+        />
+      );
+
+      expect(screen.getByText('Black Tie Optional')).toBeInTheDocument();
+      expect(screen.getAllByText(/^Attire:$/i)).toHaveLength(1);
+      expect(screen.getByTestId('download-weekend-ics-button')).toBeInTheDocument();
+
+      const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
+      try {
+        const calendarButtons = screen.getAllByRole('button', { name: /add to calendar/i });
+        expect(calendarButtons).toHaveLength(2);
+
+        fireEvent.click(calendarButtons[0]);
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Google' }));
+        expect(openSpy).toHaveBeenLastCalledWith(
+          expect.stringContaining('Attire%3A+Black+Tie+Optional'),
+          '_blank',
+          'noopener,noreferrer'
+        );
+
+        // Open Add to Calendar menu for the untimed event (second card)
+        fireEvent.click(calendarButtons[1]);
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Google' }));
+        const googleUrl = String(openSpy.mock.calls[openSpy.mock.calls.length - 1][0]);
+        expect(googleUrl).toContain('dates=20270515T120000%2F20270515T130000');
+        expect(googleUrl).not.toContain('20260620');
+
+        fireEvent.click(calendarButtons[1]);
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Outlook.com' }));
+        const outlookUrl = String(openSpy.mock.calls[openSpy.mock.calls.length - 1][0]);
+        expect(outlookUrl).toContain('2027-05-15T12%3A00%3A00');
+        expect(outlookUrl).not.toContain('2026-06-20');
+
+        fireEvent.click(calendarButtons[1]);
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Yahoo' }));
+        const yahooUrl = String(openSpy.mock.calls[openSpy.mock.calls.length - 1][0]);
+        expect(yahooUrl).toContain('20270515T170000Z');
+        expect(yahooUrl).not.toContain('20260620');
+      } finally {
+        openSpy.mockRestore();
+      }
+
+      expect(await axe(container)).toHaveNoViolations();
+    });
+
+    it('hides weekend .ics download and per-event Add to Calendar controls when showAddToCalendar is false', () => {
+      render(
+        <InteractiveTimeline
+          events={sampleEvents}
+          timezone="UTC"
+          showAddToCalendar={false}
+        />
+      );
+
+      expect(screen.queryByTestId('download-weekend-ics-button')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /add to calendar/i })).not.toBeInTheDocument();
+    });
+
+    it('hides calendar controls when fetchLiveSchedule returns canAddToCalendar: false from /api/schedule', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: [
+            {
+              id: 'live-1',
+              title: 'Live Ceremony',
+              startTime: null,
+              endTime: null,
+              attireRules: 'Formal',
+              isPrivate: false,
+              isReadOnly: false,
+              userRsvp: null,
+            },
+          ],
+          isGuest: false,
+          defaultEventDate: '2027-05-15',
+          canAddToCalendar: false,
+        }),
+      } as any);
+
+      try {
+        render(<InteractiveTimeline events={[]} timezone="America/Chicago" fetchLiveSchedule={true} />);
+
+        expect(await screen.findByText('Live Ceremony')).toBeInTheDocument();
+        expect(screen.getByText('Formal')).toBeInTheDocument();
+        expect(screen.queryByTestId('download-weekend-ics-button')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /add to calendar/i })).not.toBeInTheDocument();
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+  });
 });

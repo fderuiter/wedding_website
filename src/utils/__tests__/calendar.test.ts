@@ -3,6 +3,8 @@ import {
   createYahooCalendarLink,
   createOutlookCalendarLink,
   createIcsFile,
+  createMultiEventIcsFile,
+  isCalendarExportEnabled,
   buildVTimezoneBlock,
   formatScheduleEventToCalendarEvent,
 } from '../calendar';
@@ -357,6 +359,68 @@ describe('calendar utils', () => {
         'America/Los_Angeles'
       );
       expect(streetOnlyResult.location).toBe('500 Market St, San Francisco, CA');
+    });
+  });
+
+  describe('createMultiEventIcsFile', () => {
+    it('builds a single VCALENDAR with deduplicated VTIMEZONE and multiple VEVENT entries', () => {
+      const first = formatScheduleEventToCalendarEvent(
+        {
+          id: 'evt-1',
+          title: 'Welcome Drinks',
+          startTime: '2027-05-14T23:00:00.000Z',
+          endTime: '2027-05-15T01:00:00.000Z',
+          locationName: 'Rooftop Lounge',
+          attireRules: 'Cocktail Attire',
+          description: 'Kick off the weekend.',
+        },
+        '2027-05-15',
+        'America/Chicago'
+      );
+      const second = formatScheduleEventToCalendarEvent(
+        {
+          id: 'evt-2',
+          title: 'Untimed Brunch',
+          locationName: 'Sunroom',
+          attireRules: 'Casual',
+        },
+        '2027-05-15',
+        'America/Chicago'
+      );
+
+      const ics = createMultiEventIcsFile([first, second]);
+      expect((ics.match(/BEGIN:VCALENDAR/g) || []).length).toBe(1);
+      expect((ics.match(/BEGIN:VTIMEZONE/g) || []).length).toBe(1);
+      expect((ics.match(/BEGIN:VEVENT/g) || []).length).toBe(2);
+      expect(ics).toContain('SUMMARY:Welcome Drinks');
+      expect(ics).toContain('Attire: Cocktail Attire');
+      expect(ics).toContain('DTSTART;TZID=America/Chicago:20270514T180000');
+      expect(ics).toContain('SUMMARY:Untimed Brunch');
+      expect(ics).toContain('Attire: Casual');
+      expect(ics).toContain('DTSTART;TZID=America/Chicago:20270515T120000');
+      expect(ics).toContain('DTEND;TZID=America/Chicago:20270515T130000');
+    });
+
+    it('returns an empty VCALENDAR envelope when given zero events', () => {
+      const ics = createMultiEventIcsFile([]);
+      expect(ics).toContain('BEGIN:VCALENDAR');
+      expect(ics).not.toContain('BEGIN:VEVENT');
+      expect(ics).toContain('END:VCALENDAR');
+    });
+  });
+
+  describe('isCalendarExportEnabled', () => {
+    it('returns false when showAddToCalendar or modules.addToCalendar is false', () => {
+      expect(isCalendarExportEnabled(null)).toBe(true);
+      expect(isCalendarExportEnabled({ showAddToCalendar: true, modules: { addToCalendar: true } })).toBe(true);
+      expect(isCalendarExportEnabled({ showAddToCalendar: false, modules: { addToCalendar: true } })).toBe(false);
+      expect(isCalendarExportEnabled({ showAddToCalendar: true, modules: { addToCalendar: false } })).toBe(false);
+      expect(
+        isCalendarExportEnabled({
+          showAddToCalendar: true,
+          modules: JSON.stringify({ addToCalendar: false }),
+        })
+      ).toBe(false);
     });
   });
 });

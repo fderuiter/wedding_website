@@ -498,16 +498,20 @@ function createEntityRecord(
             : 'Wedding Event',
         description: typeof body.description === 'string' ? body.description : '',
         startTime:
-          typeof body.startTime === 'string' && body.startTime
-            ? body.startTime
-            : '2026-09-19T18:00:00.000Z',
+          body.startTime === null || body.startTime === ''
+            ? null
+            : typeof body.startTime === 'string' && body.startTime
+              ? body.startTime
+              : '2026-09-19T18:00:00.000Z',
         endTime:
-          typeof body.endTime === 'string' && body.endTime
-            ? body.endTime
-            : '2026-09-19T21:00:00.000Z',
+          body.endTime === null || body.endTime === ''
+            ? null
+            : typeof body.endTime === 'string' && body.endTime
+              ? body.endTime
+              : '2026-09-19T21:00:00.000Z',
         locationName: typeof body.locationName === 'string' ? body.locationName : '',
         location: typeof body.location === 'string' ? body.location : '',
-        attireRules: typeof body.attireRules === 'string' ? body.attireRules : undefined,
+        attireRules: typeof body.attireRules === 'string' ? body.attireRules.trim() : '',
         category: typeof body.category === 'string' ? body.category : 'Celebration',
         isPrivate: Boolean(body.isPrivate),
         mealOptions: Array.isArray(body.mealOptions)
@@ -743,7 +747,11 @@ function updateEntityRecordById(
       if (patch.endTime !== undefined) ev.endTime = typeof patch.endTime === 'string' ? patch.endTime : null;
       if (typeof patch.locationName === 'string') ev.locationName = patch.locationName;
       if (typeof patch.location === 'string') ev.location = patch.location;
-      if (typeof patch.attireRules === 'string') ev.attireRules = patch.attireRules;
+      if (typeof patch.attireRules === 'string') {
+        ev.attireRules = patch.attireRules.trim();
+      } else if (patch.attireRules === null) {
+        ev.attireRules = '';
+      }
       if (typeof patch.category === 'string') ev.category = patch.category;
       if (typeof patch.isPrivate === 'boolean') ev.isPrivate = patch.isPrivate;
       if (Array.isArray(patch.mealOptions)) {

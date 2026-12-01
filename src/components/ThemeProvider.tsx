@@ -51,6 +51,9 @@ export type ThemeLighting = {
 
 type ThemeContextType = {
   timezone: string;
+  weddingDate: Date | string | null;
+  showAddToCalendar: boolean;
+  modules?: unknown;
   contactEmail: string;
   contactPhone: string;
   isMessagingActive: boolean;
@@ -87,6 +90,9 @@ type ThemeContextType = {
 
 const ThemeContext = createContext<ThemeContextType>({
   timezone: '',
+  weddingDate: null,
+  showAddToCalendar: true,
+  modules: undefined,
   contactEmail: '',
   contactPhone: '',
   isMessagingActive: false,
@@ -207,6 +213,9 @@ type ThemeProviderProps = {
   children: React.ReactNode;
   config?: {
     timezone?: string | null;
+    weddingDate?: Date | string | null;
+    showAddToCalendar?: boolean | null;
+    modules?: unknown;
     contactEmail?: string | null;
     contactPhone?: string | null;
     twilioFromNumber?: string | null;
@@ -240,6 +249,9 @@ type ThemeProviderProps = {
 function normalizeThemeConfig(propConfig?: ThemeProviderProps['config']) {
   return {
     timezone: typeof propConfig?.timezone === 'string' ? propConfig.timezone.trim() : '',
+    weddingDate: propConfig?.weddingDate ?? null,
+    showAddToCalendar: propConfig?.showAddToCalendar !== false,
+    modules: propConfig?.modules,
     contactEmail: propConfig?.contactEmail || '',
     contactPhone: propConfig?.contactPhone || propConfig?.twilioFromNumber || '',
     isMessagingActive: Boolean(propConfig?.isMessagingActive),
@@ -578,6 +590,9 @@ export function ThemeProvider({
 
   const contextValue: ThemeContextType = {
     timezone: config.timezone || '',
+    weddingDate: config.weddingDate ?? null,
+    showAddToCalendar: config.showAddToCalendar !== false,
+    modules: config.modules,
     contactEmail: config.contactEmail || '',
     contactPhone: config.contactPhone || '',
     isMessagingActive: Boolean(config.isMessagingActive),

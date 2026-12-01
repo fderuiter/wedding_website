@@ -14,8 +14,12 @@ import Link from 'next/link';
 import BackToTop from '@/components/BackToTop';
 import { Interactive3DCard } from '@/components/ui/Interactive3DCard';
 import { formatDate } from '@/utils/intl';
-import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
 import {
+  formatScheduleEventToCalendarEvent,
+  isCalendarExportEnabled,
+} from '@/utils/calendar';
+import {
+  extractVenueDateAndTime,
   formatVenueWeddingDate,
   normalizeVenueWeddingDate,
 } from '@/utils/venueDateTime';
@@ -357,12 +361,17 @@ export default function HomePageClient({
         const innerSectionId = feature.id === 'schedule' ? undefined : feature.id;
 
         if (hasStructuredSchedule) {
+          const defaultScheduleDateStr =
+            extractVenueDateAndTime(config.weddingDate, config.timezone).date || undefined;
+          const canShowTimelineCalendar = isCalendarExportEnabled(config);
           return (
             <div key={feature.id} id="schedule" className="scroll-mt-24">
               <motion.div id={innerSectionId} initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
                 <InteractiveTimeline
                   events={contentNodes}
                   timezone={config.timezone}
+                  defaultDateStr={defaultScheduleDateStr}
+                  showAddToCalendar={canShowTimelineCalendar}
                   title={feature.title || 'Wedding Day Details'}
                   isPreview={hasDraftContent}
                 />

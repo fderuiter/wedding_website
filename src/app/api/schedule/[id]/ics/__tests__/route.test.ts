@@ -201,4 +201,60 @@ describe('GET /api/schedule/[id]/ics Route', () => {
     expect(icsContent).toContain('DTSTART;TZID=UTC:20260919T160000');
     expect(icsContent).toContain('DTEND;TZID=UTC:20260919T170000');
   });
+
+  it('defaults untimed sub-events to the venue-localized weddingDate at 12:00-13:00 instead of hardcoded 2026-06-20', async () => {
+    mockGetGuestInviteSession.mockResolvedValue(null);
+    mockGetAppConfig.mockResolvedValue({
+      timezone: 'America/Chicago',
+      weddingDate: new Date('2027-05-16T01:00:00.000Z'), // 2027-05-15 in America/Chicago
+      showAddToCalendar: true,
+    } as any);
+    mockGetSubEventByIdForGuest.mockResolvedValue({
+      id: 'se-untimed',
+      title: 'Sunday Farewell',
+      startTime: null,
+      endTime: null,
+      isPrivate: false,
+      attireRules: 'Casual',
+    });
+
+    const res = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-untimed/ics'),
+      { params: Promise.resolve({ id: 'se-untimed' }) }
+    );
+    expect(res.status).toBe(200);
+    const icsContent = await res.text();
+    expect(icsContent).toContain('DTSTART;TZID=America/Chicago:20270515T120000');
+    expect(icsContent).toContain('DTEND;TZID=America/Chicago:20270515T130000');
+    expect(icsContent).toContain('Attire: Casual');
+    expect(icsContent).not.toContain('20260620');
+  });
+
+  it('returns 404 Not Found when showAddToCalendar or modules.addToCalendar is disabled', async () => {
+    mockGetGuestInviteSession.mockResolvedValue(null);
+    mockGetAppConfig.mockResolvedValueOnce({
+      timezone: 'America/New_York',
+      showAddToCalendar: false,
+    } as any);
+
+    const res1 = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-ceremony/ics'),
+      { params: Promise.resolve({ id: 'se-ceremony' }) }
+    );
+    expect(res1.status).toBe(404);
+    expect(mockGetSubEventByIdForGuest).not.toHaveBeenCalled();
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      timezone: 'America/New_York',
+      showAddToCalendar: true,
+      modules: { addToCalendar: false },
+    } as any);
+
+    const res2 = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-ceremony/ics'),
+      { params: Promise.resolve({ id: 'se-ceremony' }) }
+    );
+    expect(res2.status).toBe(404);
+    expect(mockGetSubEventByIdForGuest).not.toHaveBeenCalled();
+  });
 });

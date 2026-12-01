@@ -823,5 +823,40 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         ).toBe(false);
       }
     });
+
+    test('DatabaseBackupSchema preserves SubEvent attireRules and accepts legacy backups omitting attireRules', () => {
+      const backup: Record<string, unknown> = getValidBackup();
+      backup.subEvent = [
+        {
+          id: 'se-with-attire',
+          title: 'Evening Reception',
+          attireRules: 'Black Tie Optional',
+          isPrivate: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'se-legacy',
+          title: 'Legacy Ceremony',
+          isPrivate: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'se-null-attire',
+          title: 'Brunch',
+          attireRules: null,
+          isPrivate: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ];
+
+      const parsed = DatabaseBackupSchema.parse(backup);
+      expect(parsed.subEvent).toHaveLength(3);
+      expect(parsed.subEvent?.[0].attireRules).toBe('Black Tie Optional');
+      expect(parsed.subEvent?.[1].attireRules).toBeUndefined();
+      expect(parsed.subEvent?.[2].attireRules).toBeNull();
+    });
   });
 });

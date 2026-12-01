@@ -17,7 +17,9 @@ import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecov
 import { HouseholdPartyRosterCard } from '@/components/guest/HouseholdPartyRosterCard';
 import { useTheme } from '@/components/ThemeProvider';
 import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
+import { isCalendarExportEnabled } from '@/utils/calendar';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
+import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 
 export default function GuestAddressPage() {
   const {
@@ -48,6 +50,15 @@ export default function GuestAddressPage() {
     () => getSafeHostEmailLink(theme.contactEmail),
     [theme.contactEmail]
   );
+  const portalDefaultDateStr = useMemo(
+    () =>
+      extractVenueDateAndTime(theme.weddingDate, theme.timezone || undefined).date ||
+      undefined,
+    [theme.weddingDate, theme.timezone]
+  );
+  const portalShowAddToCalendar = theme.hasThemeProvider
+    ? isCalendarExportEnabled(theme)
+    : undefined;
   const phoneContact = useMemo(
     () => getSafeHostPhoneLink(theme.contactPhone),
     [theme.contactPhone]
@@ -221,6 +232,8 @@ export default function GuestAddressPage() {
               <InteractiveTimeline
                 events={[]}
                 timezone={theme.timezone || undefined}
+                defaultDateStr={portalDefaultDateStr}
+                showAddToCalendar={portalShowAddToCalendar}
                 title="Public Wedding Schedule"
                 className="!px-0 !py-2"
                 emptyStateMessage="Wedding schedule events will appear here as soon as they are published."
@@ -398,6 +411,8 @@ export default function GuestAddressPage() {
           <InteractiveTimeline
             events={[]}
             timezone={theme.timezone || undefined}
+            defaultDateStr={portalDefaultDateStr}
+            showAddToCalendar={portalShowAddToCalendar}
             title="Your Wedding Schedule & RSVPs"
             className="!px-0 !py-2"
             emptyStateMessage="Wedding schedule events will appear here as soon as they are published."

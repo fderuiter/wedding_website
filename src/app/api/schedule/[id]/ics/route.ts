@@ -3,8 +3,13 @@ import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { subEventService } from '@/features/sub-events';
 import { getAppConfig } from '@/lib/config';
-import { formatScheduleEventToCalendarEvent, createIcsFile } from '@/utils/calendar';
+import {
+  formatScheduleEventToCalendarEvent,
+  createIcsFile,
+  isCalendarExportEnabled,
+} from '@/utils/calendar';
 import { joinEventLocations } from '@/utils/maps';
+import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 import { ApiError } from '@/utils/ApiError';
 
 export const GET = withApiMiddleware(
@@ -16,12 +21,16 @@ export const GET = withApiMiddleware(
       throw new ApiError(404, 'Sub-event ID is required.');
     }
 
+    const config = await getAppConfig();
+    if (!isCalendarExportEnabled(config)) {
+      throw new ApiError(404, 'Calendar export is disabled.');
+    }
+
     const session = await getGuestInviteSession(request);
-    const [event, config] = await Promise.all([
-      subEventService.getSubEventByIdForGuest(id.trim(), session?.code),
-      getAppConfig(),
-    ]);
+    const event = await subEventService.getSubEventByIdForGuest(id.trim(), session?.code);
     const timezone = config?.timezone || 'UTC';
+    const defaultDateStr =
+      extractVenueDateAndTime(config?.weddingDate, timezone).date || undefined;
 
     const combinedLocation = joinEventLocations(event.locationName, event.location);
     const calendarEvent = formatScheduleEventToCalendarEvent(
@@ -35,7 +44,7 @@ export const GET = withApiMiddleware(
         attireRules: event.attireRules || undefined,
         description: event.description || undefined,
       },
-      undefined,
+      defaultDateStr,
       timezone
     );
 

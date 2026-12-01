@@ -819,12 +819,22 @@ const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
       id: nextDemoId('demo-subevent'),
       title: String(body.title || 'Wedding Event'),
       description: String(body.description || ''),
-      startTime: typeof body.startTime === 'string' ? body.startTime : '2026-09-19T18:00:00.000Z',
-      endTime: typeof body.endTime === 'string' ? body.endTime : '2026-09-19T21:00:00.000Z',
+      startTime:
+        body.startTime === null || body.startTime === ''
+          ? null
+          : typeof body.startTime === 'string'
+            ? body.startTime
+            : '2026-09-19T18:00:00.000Z',
+      endTime:
+        body.endTime === null || body.endTime === ''
+          ? null
+          : typeof body.endTime === 'string'
+            ? body.endTime
+            : '2026-09-19T21:00:00.000Z',
       locationName: String(body.locationName || body.location || 'Main Venue'),
       location: String(body.location || body.locationName || 'Main Venue'),
       category: String(body.category || 'Wedding'),
-      attireRules: typeof body.attireRules === 'string' ? body.attireRules : null,
+      attireRules: typeof body.attireRules === 'string' ? body.attireRules.trim() : '',
       isPrivate: Boolean(body.isPrivate),
       displayOrder: Number(body.displayOrder ?? dataset.subEvents.length),
       mealOptions: Array.isArray(body.mealOptions)
@@ -857,11 +867,12 @@ const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
           data: {
             title: created.title,
             description: created.description ?? '',
-            startTime: String(created.startTime),
-            endTime: String(created.endTime),
+            ...(created.startTime ? { startTime: String(created.startTime) } : {}),
+            ...(created.endTime ? { endTime: String(created.endTime) } : {}),
             locationName: created.locationName ?? '',
             location: created.location ?? '',
             category: created.category ?? 'Wedding',
+            ...(created.attireRules ? { attireRules: created.attireRules } : {}),
             isSample: false,
             isVisible: true,
           },
@@ -882,14 +893,24 @@ const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
     ...existing,
     ...(typeof body.title === 'string' ? { title: body.title } : {}),
     ...(typeof body.description === 'string' ? { description: body.description } : {}),
-    ...(typeof body.startTime === 'string' ? { startTime: body.startTime } : {}),
-    ...(typeof body.endTime === 'string' ? { endTime: body.endTime } : {}),
+    ...(body.startTime === null || body.startTime === ''
+      ? { startTime: null }
+      : typeof body.startTime === 'string'
+        ? { startTime: body.startTime }
+        : {}),
+    ...(body.endTime === null || body.endTime === ''
+      ? { endTime: null }
+      : typeof body.endTime === 'string'
+        ? { endTime: body.endTime }
+        : {}),
     ...(typeof body.locationName === 'string' ? { locationName: body.locationName } : {}),
     ...(typeof body.location === 'string' ? { location: body.location } : {}),
     ...(typeof body.category === 'string' ? { category: body.category } : {}),
-    ...(body.attireRules === null || typeof body.attireRules === 'string'
-      ? { attireRules: body.attireRules }
-      : {}),
+    ...(body.attireRules === null
+      ? { attireRules: '' }
+      : typeof body.attireRules === 'string'
+        ? { attireRules: body.attireRules.trim() }
+        : {}),
     ...(typeof body.isPrivate === 'boolean' ? { isPrivate: body.isPrivate } : {}),
     ...(Array.isArray(body.mealOptions)
       ? { mealOptions: body.mealOptions as SubEventDTO['mealOptions'] }
@@ -902,6 +923,24 @@ const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
   writeUpdated: (curr, updated) => ({
     ...curr,
     subEvents: curr.subEvents.map((s) => (s.id === updated.id ? updated : s)),
+    scheduleNodes: curr.scheduleNodes.map((node) =>
+      node.id === `${updated.id}-schedule-node` && node.type === 'Schedule'
+        ? {
+          ...node,
+          data: {
+            ...node.data,
+            title: updated.title,
+            description: updated.description ?? '',
+            startTime: updated.startTime ? String(updated.startTime) : undefined,
+            endTime: updated.endTime ? String(updated.endTime) : undefined,
+            locationName: updated.locationName ?? '',
+            location: updated.location ?? '',
+            category: updated.category ?? 'Wedding',
+            attireRules: updated.attireRules || undefined,
+          },
+        }
+        : node
+    ),
   }),
   removeByIds: (curr, ids) => {
     const remaining = curr.subEvents.filter((s) => !ids.has(s.id));

@@ -685,7 +685,12 @@ export class SubEventService {
       category: subEvent.category || '',
       isPrivate: subEvent.isPrivate,
       isReadOnly: false,
-      attireRules: (subEvent as any).attireRules || (subEvent as any).attire || null,
+      attireRules:
+        (typeof subEvent.attireRules === 'string' ? subEvent.attireRules.trim() : '') ||
+        (typeof (subEvent as { attire?: unknown }).attire === 'string'
+          ? ((subEvent as { attire?: string }).attire ?? '').trim()
+          : '') ||
+        null,
       mealOptions: normalizeMealOptions(subEvent.mealOptions),
       customQuestions: normalizeCustomQuestions(subEvent.customQuestions),
       userRsvp: rsvp
@@ -901,7 +906,12 @@ export class SubEventService {
         category: evt.category || '',
         isPrivate: evt.isPrivate,
         isReadOnly: false,
-        attireRules: (evt as any).attireRules || (evt as any).attire || null,
+        attireRules:
+          (typeof evt.attireRules === 'string' ? evt.attireRules.trim() : '') ||
+          (typeof (evt as { attire?: unknown }).attire === 'string'
+            ? ((evt as { attire?: string }).attire ?? '').trim()
+            : '') ||
+          null,
         mealOptions: normalizeMealOptions(evt.mealOptions),
         customQuestions: normalizeCustomQuestions(evt.customQuestions),
         userRsvp: rsvp
@@ -2125,6 +2135,7 @@ export class SubEventService {
                   'locationName', s."locationName",
                   'location', s."location",
                   'category', s."category",
+                  'attireRules', s."attireRules",
                   'isPrivate', s."isPrivate",
                   'mealOptions', s."mealOptions",
                   'customQuestions', s."customQuestions",
@@ -2357,6 +2368,7 @@ export class SubEventService {
       locationName?: string;
       location?: string;
       category?: string;
+      attireRules?: string;
       isPrivate: boolean;
       mealOptions?: MealOptionDTO[];
       customQuestions?: CustomRsvpQuestionDTO[];
@@ -2377,6 +2389,7 @@ export class SubEventService {
         locationName: e.locationName || '',
         location: e.location || '',
         category: e.category || '',
+        ...(e.attireRules !== undefined ? { attireRules: e.attireRules || '' } : {}),
         isPrivate: e.isPrivate,
         ...(e.mealOptions !== undefined ? { mealOptions: normalizeMealOptions(e.mealOptions) } : {}),
         ...(e.customQuestions !== undefined

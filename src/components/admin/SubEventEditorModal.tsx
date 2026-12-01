@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Label, Input, Textarea, Checkbox, Select } from '@/components/ui/forms';
+import { Icon } from '@/components/ui/Icon';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import {
@@ -12,6 +13,7 @@ import {
   isEndTimeBeforeStartTime,
   formatSubEventSchedule,
 } from '@/utils/dateTime';
+import { formatVenueWeddingDate } from '@/utils/venueDateTime';
 import {
   DIETARY_TAG_OPTIONS,
   normalizeMealOptions,
@@ -23,6 +25,13 @@ import type {
   CustomRsvpQuestionDTO,
 } from '@/features/sub-events';
 
+const ATTIRE_PRESET_OPTIONS = [
+  'Black Tie Optional',
+  'Cocktail Attire',
+  'Formal',
+  'Casual',
+] as const;
+
 export interface EditableSubEvent {
   id: string;
   title: string;
@@ -32,6 +41,7 @@ export interface EditableSubEvent {
   locationName?: string | null;
   location?: string | null;
   category?: string | null;
+  attireRules?: string | null;
   isPrivate: boolean;
   mealOptions?: MealOptionDTO[];
   customQuestions?: CustomRsvpQuestionDTO[];
@@ -56,6 +66,7 @@ interface SubEventEditorModalProps {
   onSelectEdit?: (_subEvent: EditableSubEvent | null) => void;
   onRequestDelete?: (_subEvent: EditableSubEvent) => void;
   timezone?: string;
+  weddingDate?: Date | string | null;
 }
 
 interface SubEventFormSnapshot {
@@ -64,6 +75,7 @@ interface SubEventFormSnapshot {
   locationName: string;
   location: string;
   category: string;
+  attireRules: string;
   startTime: string;
   endTime: string;
   isPrivate: boolean;
@@ -85,6 +97,7 @@ function createInitialSubEventSnapshot(
     locationName: editingEvent ? (editingEvent.locationName ?? '') : '',
     location: editingEvent ? (editingEvent.location ?? '') : '',
     category: editingEvent ? (editingEvent.category ?? '') : '',
+    attireRules: editingEvent ? (editingEvent.attireRules ?? '') : '',
     startTime: editingEvent ? toDateTimeLocalValue(editingEvent.startTime, timeZone) : '',
     endTime: editingEvent ? toDateTimeLocalValue(editingEvent.endTime, timeZone) : '',
     isPrivate: editingEvent ? Boolean(editingEvent.isPrivate) : true,
@@ -105,6 +118,7 @@ interface SubEventEditorFormProps {
   onSave: (_payload: Partial<SubEventDTO> & { choiceRenames?: Record<string, Record<string, string>> }, _editingId?: string) => Promise<unknown>;
   onDirtyChange: (_isDirty: boolean) => void;
   timezone?: string;
+  weddingDate?: Date | string | null;
   existingEventsSection?: React.ReactNode;
 }
 
@@ -114,6 +128,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
   onSave,
   onDirtyChange,
   timezone,
+  weddingDate,
   existingEventsSection,
 }) => {
   const { addToast } = useToast();
@@ -126,6 +141,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
   const [locationName, setLocationName] = useState(() => initialSnapshot.locationName);
   const [location, setLocation] = useState(() => initialSnapshot.location);
   const [category, setCategory] = useState(() => initialSnapshot.category);
+  const [attireRules, setAttireRules] = useState(() => initialSnapshot.attireRules);
   const [startTime, setStartTime] = useState(() => initialSnapshot.startTime);
   const [endTime, setEndTime] = useState(() => initialSnapshot.endTime);
   const [isPrivate, setIsPrivate] = useState(() => initialSnapshot.isPrivate);
@@ -155,6 +171,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
     locationName,
     location,
     category,
+    attireRules,
     startTime,
     endTime,
     isPrivate,
@@ -462,6 +479,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
         locationName: isEditMode ? locationName.trim() : locationName.trim() || undefined,
         location: isEditMode ? location.trim() : location.trim() || undefined,
         category: isEditMode ? category.trim() : category.trim() || undefined,
+        attireRules: isEditMode ? attireRules.trim() : attireRules.trim() || undefined,
         startTime: fromDateTimeLocalValue(startTime, timezone),
         endTime: fromDateTimeLocalValue(endTime, timezone),
         isPrivate,
@@ -482,6 +500,13 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
       setIsSaving(false);
     }
   };
+
+  const resolvedTimezoneLabel = timezone?.trim() || 'UTC';
+  const formattedDefaultDate = formatVenueWeddingDate(weddingDate, resolvedTimezoneLabel, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
@@ -510,35 +535,49 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
         />
       </FormGroup>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <FormGroup>
-          <Label>Start Time (Optional)</Label>
-          <Input
-            type="datetime-local"
-            value={startTime}
-            onChange={(e) => {
-              const val = e.target.value;
-              setStartTime(val);
-              updateSnapshotField('startTime', val);
-              if (validationError) setValidationError(null);
-            }}
-          />
-        </FormGroup>
+      <div className="space-y-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <FormGroup>
+            <Label>Start Time (Optional)</Label>
+            <Input
+              type="datetime-local"
+              value={startTime}
+              onChange={(e) => {
+                const val = e.target.value;
+                setStartTime(val);
+                updateSnapshotField('startTime', val);
+                if (validationError) setValidationError(null);
+              }}
+            />
+          </FormGroup>
 
-        <FormGroup state={scheduleInvalid ? 'error' : 'default'}>
-          <Label>End Time (Optional)</Label>
-          <Input
-            type="datetime-local"
-            value={endTime}
-            min={startTime || undefined}
-            onChange={(e) => {
-              const val = e.target.value;
-              setEndTime(val);
-              updateSnapshotField('endTime', val);
-              if (validationError) setValidationError(null);
-            }}
-          />
-        </FormGroup>
+          <FormGroup state={scheduleInvalid ? 'error' : 'default'}>
+            <Label>End Time (Optional)</Label>
+            <Input
+              type="datetime-local"
+              value={endTime}
+              min={startTime || undefined}
+              onChange={(e) => {
+                const val = e.target.value;
+                setEndTime(val);
+                updateSnapshotField('endTime', val);
+                if (validationError) setValidationError(null);
+              }}
+            />
+          </FormGroup>
+        </div>
+        <p
+          data-testid="sub-event-timezone-note"
+          className="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400"
+        >
+          <Icon name="Calendar" size={14} className="shrink-0 text-gray-500 dark:text-gray-400" />
+          <span>
+            {`Times use venue timezone (${resolvedTimezoneLabel}).`}
+            {formattedDefaultDate
+              ? ` Untimed calendar invites default to ${formattedDefaultDate}.`
+              : ''}
+          </span>
+        </p>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -571,19 +610,64 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
         </FormGroup>
       </div>
 
-      <FormGroup>
-        <Label>Category</Label>
-        <Input
-          type="text"
-          value={category}
-          onChange={(e) => {
-            const val = e.target.value;
-            setCategory(val);
-            updateSnapshotField('category', val);
-          }}
-          placeholder="e.g. Dining"
-        />
-      </FormGroup>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+        <FormGroup>
+          <Label>Category</Label>
+          <Input
+            type="text"
+            value={category}
+            onChange={(e) => {
+              const val = e.target.value;
+              setCategory(val);
+              updateSnapshotField('category', val);
+            }}
+            placeholder="e.g. Ceremony or Dining"
+          />
+        </FormGroup>
+
+        <div className="space-y-2">
+          <FormGroup>
+            <Label>Attire / Dress Code</Label>
+            <Input
+              type="text"
+              value={attireRules}
+              onChange={(e) => {
+                const val = e.target.value;
+                setAttireRules(val);
+                updateSnapshotField('attireRules', val);
+              }}
+              placeholder="e.g. Black Tie Optional"
+            />
+          </FormGroup>
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="group"
+            aria-label="Quick-select dress code presets"
+          >
+            {ATTIRE_PRESET_OPTIONS.map((preset) => {
+              const isSelected = attireRules.trim() === preset;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    setAttireRules(preset);
+                    updateSnapshotField('attireRules', preset);
+                  }}
+                  className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    isSelected
+                      ? 'border-red-700 bg-red-50 text-red-900 dark:border-red-400 dark:bg-red-950/60 dark:text-red-100 font-semibold'
+                      : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100 dark:border-zinc-600 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  {preset}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
 
       <FormGroup>
         <Label>Description</Label>
@@ -951,6 +1035,7 @@ interface SubEventEditorModalBodyProps {
   isDirty: boolean;
   onDirtyChange: (_isDirty: boolean) => void;
   timezone?: string;
+  weddingDate?: Date | string | null;
 }
 
 const SubEventEditorModalBody: React.FC<SubEventEditorModalBodyProps> = ({
@@ -963,6 +1048,7 @@ const SubEventEditorModalBody: React.FC<SubEventEditorModalBodyProps> = ({
   isDirty,
   onDirtyChange,
   timezone,
+  weddingDate,
 }) => {
   const { confirm } = useToast();
   const isEditMode = Boolean(editingEvent);
@@ -1062,6 +1148,7 @@ const SubEventEditorModalBody: React.FC<SubEventEditorModalBodyProps> = ({
         onSave={onSave}
         onDirtyChange={onDirtyChange}
         timezone={timezone}
+        weddingDate={weddingDate}
         existingEventsSection={existingEventsSection}
       />
     </div>
@@ -1077,9 +1164,11 @@ export const SubEventEditorModal: React.FC<SubEventEditorModalProps> = ({
   onSelectEdit,
   onRequestDelete,
   timezone,
+  weddingDate,
 }) => {
   const theme = useTheme();
   const effectiveTimezone = timezone || theme.timezone || undefined;
+  const effectiveWeddingDate = weddingDate !== undefined ? weddingDate : theme.weddingDate;
   const [dirtyEntry, setDirtyEntry] = useState<{ key: string; isDirty: boolean }>({
     key: '',
     isDirty: false,
@@ -1110,6 +1199,7 @@ export const SubEventEditorModal: React.FC<SubEventEditorModalProps> = ({
         isDirty={isDirty}
         onDirtyChange={(nextDirty) => setDirtyEntry({ key: editingKey, isDirty: nextDirty })}
         timezone={effectiveTimezone}
+        weddingDate={effectiveWeddingDate}
       />
     </Dialog>
   );

@@ -343,6 +343,7 @@ model SubEvent {
   locationName String?          @default("")
   location     String?          @default("")
   category        String?          @default("")
+  attireRules     String?          @default("")
   isPrivate       Boolean          @default(false)
   mealOptions     Json             @default("[]")
   customQuestions Json             @default("[]")

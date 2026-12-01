@@ -13,6 +13,7 @@ import { StickyBar } from '@/components/ui/useStickyOffset';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
 import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { useToast } from '@/components/ui/ToastProvider';
+import { useTheme } from '@/components/ThemeProvider';
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
 import { CsvImportWizardModal } from '@/components/admin/CsvImportWizardModal';
 import { BroadcastModal } from '@/components/admin/BroadcastModal';
@@ -532,6 +533,7 @@ export default function InvitationCodesDashboardPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { confirm, addToast } = useToast();
+  const { timezone, weddingDate } = useTheme();
   const { containerRef, captureFocusTarget } = useFocusSuccessor<HTMLDivElement>();
 
   const {
@@ -2641,6 +2643,8 @@ export default function InvitationCodesDashboardPage() {
           }}
           editingEvent={editingSubEvent}
           onSave={handleSaveSubEvent}
+          timezone={timezone || undefined}
+          weddingDate={weddingDate}
           existingSubEvents={subEvents}
           onSelectEdit={(evt) => setEditingSubEvent(evt)}
           onRequestDelete={(evt) => setDeletingSubEvent(evt)}

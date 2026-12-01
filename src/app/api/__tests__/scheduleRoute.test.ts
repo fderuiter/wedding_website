@@ -2,9 +2,11 @@ import { GET } from '../schedule/route';
 import { NextRequest } from 'next/server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { subEventService } from '@/features/sub-events';
+import { getAppConfig } from '@/lib/config';
 
 jest.mock('@/core/auth/guestInviteSession');
 jest.mock('@/features/sub-events/service');
+jest.mock('@/lib/config');
 
 describe('GET /api/schedule Route', () => {
   const mockGetGuestInviteSession = getGuestInviteSession as jest.MockedFunction<typeof getGuestInviteSession>;
@@ -18,10 +20,17 @@ describe('GET /api/schedule Route', () => {
   const mockGetRsvpStatus = subEventService.getRsvpStatus as jest.MockedFunction<
     typeof subEventService.getRsvpStatus
   >;
+  const mockGetAppConfig = getAppConfig as jest.MockedFunction<typeof getAppConfig>;
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetSavedPlusOneNames.mockResolvedValue([]);
+    mockGetAppConfig.mockResolvedValue({
+      timezone: 'America/Chicago',
+      weddingDate: new Date('2027-05-16T01:00:00.000Z'),
+      showAddToCalendar: true,
+      modules: { addToCalendar: true },
+    } as any);
   });
 
   it('returns public sub-events and null plusOneAllocations for unauthenticated visitors', async () => {
@@ -119,5 +128,36 @@ describe('GET /api/schedule Route', () => {
     expect(json.rsvpClosedMessage).toBe('Online RSVPs are closed — email hosts@example.com.');
     expect(json.rsvpGracePeriodHours).toBeUndefined();
     expect(json.isInGraceWindow).toBeUndefined();
+    expect(json.defaultEventDate).toBe('2027-05-15');
+    expect(json.canAddToCalendar).toBe(true);
+  });
+
+  it('sets canAddToCalendar to false when showAddToCalendar or modules.addToCalendar is disabled', async () => {
+    mockGetGuestInviteSession.mockResolvedValue(null);
+    mockGetScheduleForGuest.mockResolvedValue([
+      { id: '1', title: 'Main Ceremony', isPrivate: false, isReadOnly: false, userRsvp: null },
+    ]);
+    mockGetAppConfig.mockResolvedValueOnce({
+      timezone: 'America/Chicago',
+      weddingDate: new Date('2027-05-16T01:00:00.000Z'),
+      showAddToCalendar: false,
+      modules: { addToCalendar: true },
+    } as any);
+
+    const res1 = await GET(new NextRequest('http://localhost:3000/api/schedule'), {});
+    const json1 = await res1.json();
+    expect(json1.canAddToCalendar).toBe(false);
+    expect(json1.defaultEventDate).toBe('2027-05-15');
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      timezone: 'America/Chicago',
+      weddingDate: new Date('2027-05-16T01:00:00.000Z'),
+      showAddToCalendar: true,
+      modules: { addToCalendar: false },
+    } as any);
+
+    const res2 = await GET(new NextRequest('http://localhost:3000/api/schedule'), {});
+    const json2 = await res2.json();
+    expect(json2.canAddToCalendar).toBe(false);
   });
 });

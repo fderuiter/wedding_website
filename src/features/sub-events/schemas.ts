@@ -69,6 +69,7 @@ const SubEventSchema = z.object({
   locationName: z.string().optional().default(''),
   location: z.string().optional().default(''),
   category: z.string().optional().default(''),
+  attireRules: z.string().nullable().optional().default(''),
   isPrivate: z.boolean().default(false),
   mealOptions: MealOptionsListSchema.optional().default([]),
   customQuestions: CustomRsvpQuestionsListSchema.optional().default([]),

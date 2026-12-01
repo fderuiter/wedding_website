@@ -902,6 +902,7 @@ describe('Upgraded OpenAPI 3.0.3 AST Generator', () => {
       { routePath: '/api/admin/thank-you-notes/export-labels', method: 'get', mediaTypes: ['application/pdf'] },
       { routePath: '/api/media/export', method: 'get', mediaTypes: ['application/zip'] },
       { routePath: '/api/media/export', method: 'post', mediaTypes: ['application/zip'] },
+      { routePath: '/api/schedule/ics', method: 'get', mediaTypes: ['text/calendar'] },
       { routePath: '/api/schedule/{id}/ics', method: 'get', mediaTypes: ['text/calendar'] },
       { routePath: '/api/og', method: 'get', mediaTypes: ['image/png'] },
     ];

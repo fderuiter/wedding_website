@@ -115,6 +115,31 @@ describe('SubEventAdminService', () => {
       });
     });
 
+    it('trims attireRules on create and preserves empty string when clearing attireRules on update', async () => {
+      mockPrismaClient.subEvent.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: 'se-attire', ...data })
+      );
+      mockPrismaClient.subEvent.update.mockImplementation(({ where, data }: any) =>
+        Promise.resolve({ id: where.id, ...data })
+      );
+
+      const created = await service.create({
+        title: 'Cocktail Hour',
+        attireRules: '  Cocktail Attire  ',
+        isPrivate: false,
+      });
+      expect(created.attireRules).toBe('Cocktail Attire');
+
+      const cleared = await service.update('se-attire', {
+        attireRules: '   ',
+      });
+      expect(cleared.attireRules).toBe('');
+      expect(mockPrismaClient.subEvent.update).toHaveBeenCalledWith({
+        where: { id: 'se-attire' },
+        data: { attireRules: '' },
+      });
+    });
+
     it('rejects update when endTime precedes startTime in payload', async () => {
       await expect(
         service.update('se-1', {

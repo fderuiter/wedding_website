@@ -230,7 +230,7 @@ const SEARCH_DEBOUNCE_MS = 250;
 
 function SubEventsMatrixPageContent() {
   const { addToast } = useToast();
-  const { timezone } = useTheme();
+  const { timezone, weddingDate } = useTheme();
   const effectiveTimezone = timezone || undefined;
   const {
     create: createSubEvent,
@@ -1236,6 +1236,7 @@ function SubEventsMatrixPageContent() {
         editingEvent={editingSubEvent}
         onSave={handleSaveSubEvent}
         timezone={effectiveTimezone}
+        weddingDate={weddingDate}
         existingSubEvents={subEvents}
         onSelectEdit={(evt) => setEditingSubEvent(evt)}
         onRequestDelete={(evt) => setDeletingSubEvent(evt)}

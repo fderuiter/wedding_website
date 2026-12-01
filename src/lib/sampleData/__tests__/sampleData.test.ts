@@ -191,6 +191,7 @@ describe('Sample Data Generator & Purge', () => {
       include: { rsvps: true },
     });
     expect(seededReception).not.toBeNull();
+    expect(seededReception?.attireRules).toBeTruthy();
     expect(Array.isArray(seededReception?.mealOptions)).toBe(true);
     expect((seededReception?.mealOptions as unknown[]).length).toBeGreaterThan(0);
     expect(seededReception?.rsvps.length).toBeGreaterThan(0);

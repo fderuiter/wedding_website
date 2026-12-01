@@ -6,8 +6,13 @@ import type { ContentNodeDTO } from '@/features/content';
 import AddToCalendar from '@/components/AddToCalendar';
 import EmptyState from '@/components/EmptyState';
 import { useTheme } from '@/components/ThemeProvider';
-import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  formatScheduleEventToCalendarEvent,
+  isCalendarExportEnabled,
+} from '@/utils/calendar';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
+import { downloadExportBlob } from '@/utils/exportDownload';
+import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import {
   MAX_RSVP_PLUS_ONE_COUNT,
@@ -35,6 +40,7 @@ import {
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
+import { useOptionalToast } from '@/components/ui/ToastProvider';
 import { useGuestHelp } from '@/components/guest/GuestHelpModal';
 import { joinEventLocations, resolveDirectionsUrl } from '@/utils/maps';
 import {
@@ -89,6 +95,8 @@ export interface ScheduleRsvpStatusInfo {
 interface InteractiveTimelineProps {
   events: ContentNodeDTO[];
   timezone?: string;
+  defaultDateStr?: string;
+  showAddToCalendar?: boolean;
   title?: string;
   className?: string;
   sectionId?: string;
@@ -251,6 +259,8 @@ function normalizeEvents(nodes: ContentNodeDTO[]): ScheduleEventItem[] {
 export default function InteractiveTimeline({
   events: initialNodes,
   timezone,
+  defaultDateStr,
+  showAddToCalendar,
   title = 'Schedule of Events',
   className = '',
   sectionId = 'schedule-timeline',
@@ -266,6 +276,7 @@ export default function InteractiveTimeline({
   onRequestInvitationCode,
 }: InteractiveTimelineProps) {
   const theme = useTheme();
+  const toast = useOptionalToast();
   const [subEventsFromApi, setSubEventsFromApi] = useState<ScheduleEventItem[] | null>(null);
   const [isGuest, setIsGuest] = useState(false);
   const [guestName, setGuestName] = useState<string | null>(null);
@@ -281,6 +292,9 @@ export default function InteractiveTimeline({
   );
   const [apiTimezone, setApiTimezone] = useState<string | undefined>(undefined);
   const [apiClosedMessage, setApiClosedMessage] = useState<string | undefined>(undefined);
+  const [apiDefaultEventDate, setApiDefaultEventDate] = useState<string | undefined>(undefined);
+  const [apiCanAddToCalendar, setApiCanAddToCalendar] = useState<boolean | undefined>(undefined);
+  const [isDownloadingWeekendIcs, setIsDownloadingWeekendIcs] = useState(false);
   const [hasResolvedRsvpStatus, setHasResolvedRsvpStatus] = useState<boolean>(
     () =>
       rsvpOpenProp !== undefined ||
@@ -310,6 +324,21 @@ export default function InteractiveTimeline({
       ? apiFormattedDeadline
       : (rsvpFormattedDeadlineProp ?? null);
   const effectiveTimezone = apiTimezone || timezone || theme.timezone || 'UTC';
+  const themeDefaultDate = useMemo(
+    () => extractVenueDateAndTime(theme.weddingDate, effectiveTimezone).date || undefined,
+    [theme.weddingDate, effectiveTimezone]
+  );
+  const effectiveDefaultDateStr = isPreview
+    ? defaultDateStr || themeDefaultDate
+    : apiDefaultEventDate || defaultDateStr || themeDefaultDate;
+  const themeCanAddToCalendar = theme.hasThemeProvider
+    ? isCalendarExportEnabled(theme)
+    : true;
+  const effectiveShowAddToCalendar = isPreview
+    ? (showAddToCalendar ?? themeCanAddToCalendar)
+    : showAddToCalendar === false || apiCanAddToCalendar === false
+      ? false
+      : (apiCanAddToCalendar ?? showAddToCalendar ?? themeCanAddToCalendar);
   const effectiveClosedMessage =
     sanitizeRsvpClosedMessage(apiClosedMessage ?? rsvpClosedMessageProp) ||
     DEFAULT_RSVP_CLOSED_MESSAGE;
@@ -425,6 +454,12 @@ export default function InteractiveTimeline({
           if (json.plusOneAllocations === undefined) {
             setApiMaxPlusOnes(undefined);
           }
+        }
+        if (typeof json.defaultEventDate === 'string' && json.defaultEventDate.trim()) {
+          setApiDefaultEventDate(json.defaultEventDate.trim());
+        }
+        if (typeof json.canAddToCalendar === 'boolean') {
+          setApiCanAddToCalendar(json.canAddToCalendar);
         }
         const resolvedHouseholdMembers: ScheduleHouseholdMember[] | null = Array.isArray(
           json.householdMembers
@@ -709,6 +744,24 @@ export default function InteractiveTimeline({
     }
   };
 
+  const handleDownloadWeekendIcs = async () => {
+    if (isDownloadingWeekendIcs) return;
+    setIsDownloadingWeekendIcs(true);
+    try {
+      await downloadExportBlob('/api/schedule/ics', 'wedding-weekend-schedule.ics');
+      toast?.addToast('Weekend schedule (.ics) downloaded.', 'success');
+    } catch (err: unknown) {
+      toast?.addToast(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to download weekend calendar.',
+        'error'
+      );
+    } finally {
+      setIsDownloadingWeekendIcs(false);
+    }
+  };
+
   const firstVisibleErrorEventId = effectiveRsvpOpen
     ? filteredEvents.find((ev) => {
       const hasExplicitUserRsvp = ev.userRsvp !== undefined && ev.userRsvp !== null;
@@ -719,7 +772,30 @@ export default function InteractiveTimeline({
 
   return (
     <section className={`mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 ${className}`} id={sectionId}>
-      <h2 className="text-center type-h2 text-[var(--color-primary-text)] mb-8">{title}</h2>
+      <h2 className="text-center type-h2 text-[var(--color-primary-text)] mb-6">{title}</h2>
+
+      {effectiveShowAddToCalendar && normalizedEvents.length > 0 && (
+        <div className="flex justify-center mb-8">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            busy={isDownloadingWeekendIcs}
+            onClick={() => {
+              void handleDownloadWeekendIcs();
+            }}
+            data-testid="download-weekend-ics-button"
+            className="inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold shadow-sm"
+          >
+            <Icon name="Calendar" size={16} />
+            <span>
+              {isDownloadingWeekendIcs
+                ? 'Preparing Calendar...'
+                : 'Download Weekend Schedule (.ics)'}
+            </span>
+          </Button>
+        </div>
+      )}
 
       {/* ARIA Live Status Region for Filter Updates */}
       {categories.length > 1 && (
@@ -912,7 +988,7 @@ export default function InteractiveTimeline({
                   attireRules: event.attireRules,
                   description: event.description,
                 },
-                undefined,
+                effectiveDefaultDateStr,
                 effectiveTimezone
               );
 
@@ -2040,18 +2116,20 @@ export default function InteractiveTimeline({
 
 
                     {/* Per-Event Calendar Export Dropdown */}
-                    <div
-                      className="pt-2 border-t"
-                      style={{
-                        borderColor: 'var(--schedule-card-border)',
-                      }}
-                    >
-                      <AddToCalendar
-                        event={calendarEvent}
-                        eventId={event.id}
-                        downloadUrl={`/api/schedule/${event.id}/ics`}
-                      />
-                    </div>
+                    {effectiveShowAddToCalendar && (
+                      <div
+                        className="pt-2 border-t"
+                        style={{
+                          borderColor: 'var(--schedule-card-border)',
+                        }}
+                      >
+                        <AddToCalendar
+                          event={calendarEvent}
+                          eventId={event.id}
+                          downloadUrl={`/api/schedule/${event.id}/ics`}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               );

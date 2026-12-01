@@ -304,3 +304,4 @@ Use this checklist for every upstream upgrade:
 - [ ] Verified `/api/live` and `/api/health` readiness probes (and local `npm test` if running a modified fork).
 
 - `20261125000000_add_household_members_and_member_rsvps`: Adds `HouseholdMember` and `SubEventMemberRsvp` relational tables and idempotently backfills existing household primaries, companions, seat numbers, and sub-event RSVP meal/dietary selections. Full-site JSON backups (`v2.0`) include `householdMember` and `subEventMemberRsvp` collections while remaining backward-compatible with pre-migration `v2.0` archives.
+- `20261130000000_add_sub_event_attire_rules`: Adds optional `attireRules` (`TEXT DEFAULT ''`) to `SubEvent` for persisted sub-event dress codes while keeping legacy `v1.0` and `v2.0` JSON backups backward-compatible.

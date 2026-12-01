@@ -204,6 +204,11 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
     if (typeof finalData.title === 'string') {
       finalData.title = finalData.title.trim();
     }
+    if (finalData.attireRules === null) {
+      finalData.attireRules = '';
+    } else if (typeof finalData.attireRules === 'string') {
+      finalData.attireRules = finalData.attireRules.trim();
+    }
     if (finalData.startTime === '' || finalData.startTime === null) {
       finalData.startTime = null;
     } else if (finalData.startTime && typeof finalData.startTime === 'string') {

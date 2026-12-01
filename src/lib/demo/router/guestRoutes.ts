@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
-import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  createIcsFile,
+  createMultiEventIcsFile,
+  formatScheduleEventToCalendarEvent,
+  isCalendarExportEnabled,
+} from '@/utils/calendar';
+import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 import {
   DEFAULT_RSVP_CLOSED_MESSAGE,
   evaluateRsvpCutoff,
@@ -246,7 +252,9 @@ function buildScheduleForGuest(invitationCode?: string | null) {
       isPrivate: Boolean(evt.isPrivate),
       isReadOnly: false,
       attireRules:
-        'attireRules' in evt && typeof evt.attireRules === 'string' ? evt.attireRules : null,
+        'attireRules' in evt && typeof evt.attireRules === 'string' && evt.attireRules.trim()
+          ? evt.attireRules.trim()
+          : null,
       mealOptions: normalizeMealOptions(evt.mealOptions),
       customQuestions: normalizeCustomQuestions(evt.customQuestions),
       userRsvp,
@@ -875,6 +883,16 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
 
     const schedule = buildScheduleForGuest(matchedGuest?.code ?? null);
     const householdMembers = matchedGuest ? buildDemoHouseholdMembersForGuest(matchedGuest) : [];
+    const defaultEventDate =
+      extractVenueDateAndTime(
+        settings.weddingDate as string | Date | null | undefined,
+        cutoff.timezone
+      ).date || null;
+    const canAddToCalendar = isCalendarExportEnabled({
+      showAddToCalendar:
+        typeof settings.showAddToCalendar === 'boolean' ? settings.showAddToCalendar : true,
+      modules: settings.modules,
+    });
 
     return jsonResponse({
       success: true,
@@ -890,7 +908,53 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       rsvpFormattedDeadline: cutoff.formattedDeadline,
       timezone: cutoff.timezone,
       rsvpClosedMessage: cutoff.closedMessage,
+      defaultEventDate,
+      canAddToCalendar,
     });
+  }
+
+  if (path === '/api/schedule/ics' && method === 'GET') {
+    const state = getDemoState();
+    const settings = getEffectiveDemoSettings(state);
+    if (
+      !isCalendarExportEnabled({
+        showAddToCalendar:
+          typeof settings.showAddToCalendar === 'boolean' ? settings.showAddToCalendar : true,
+        modules: settings.modules,
+      })
+    ) {
+      return jsonResponse({ success: false, error: 'Calendar export is disabled.' }, 404);
+    }
+
+    const tz = typeof settings.timezone === 'string' && settings.timezone ? settings.timezone : 'UTC';
+    const defaultDateStr =
+      extractVenueDateAndTime(
+        settings.weddingDate as string | Date | null | undefined,
+        tz
+      ).date || undefined;
+    const schedule = buildScheduleForGuest(state.guestSession?.invitationCode ?? null);
+    const calendarEvents = schedule.map((evt) =>
+      formatScheduleEventToCalendarEvent(
+        {
+          id: evt.id,
+          title: evt.title,
+          startTime: evt.startTime || undefined,
+          endTime: evt.endTime || undefined,
+          locationName: evt.locationName || undefined,
+          location: evt.location || undefined,
+          attireRules: evt.attireRules || undefined,
+          description: evt.description || undefined,
+        },
+        defaultDateStr,
+        tz
+      )
+    );
+    const icsContent = createMultiEventIcsFile(calendarEvents);
+    return binaryResponse(
+      icsContent,
+      'text/calendar; charset=utf-8',
+      'wedding-weekend-schedule.ics'
+    );
   }
 
   const scheduleIcsMatch = path.match(/^\/api\/schedule\/([^/]+)\/ics$/);
@@ -899,6 +963,16 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     const dataset = getActiveArchetypeDataset();
     const state = getDemoState();
     const settings = getEffectiveDemoSettings(state);
+    if (
+      !isCalendarExportEnabled({
+        showAddToCalendar:
+          typeof settings.showAddToCalendar === 'boolean' ? settings.showAddToCalendar : true,
+        modules: settings.modules,
+      })
+    ) {
+      return jsonResponse({ success: false, error: 'Calendar export is disabled.' }, 404);
+    }
+
     const datasetEvent = dataset.subEvents.find((evt) => evt.id === eventId);
     const seededEvent = datasetEvent
       ? null
@@ -906,6 +980,17 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
 
     if (!datasetEvent && !seededEvent) {
       return jsonResponse({ success: false, error: 'Schedule event not found.' }, 404);
+    }
+
+    const isPrivate = Boolean(datasetEvent?.isPrivate ?? seededEvent?.isPrivate);
+    if (isPrivate) {
+      const accessibleSchedule = buildScheduleForGuest(state.guestSession?.invitationCode ?? null);
+      if (!accessibleSchedule.some((evt) => evt.id === eventId)) {
+        return jsonResponse(
+          { success: false, error: 'Forbidden: You do not have access to this private sub-event.' },
+          403
+        );
+      }
     }
 
     const title = datasetEvent?.title ?? seededEvent!.title;
@@ -932,6 +1017,12 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       seededEvent?.attireRules ??
       undefined;
     const description = datasetEvent?.description ?? seededEvent?.description ?? '';
+    const tz = typeof settings.timezone === 'string' && settings.timezone ? settings.timezone : 'UTC';
+    const defaultDateStr =
+      extractVenueDateAndTime(
+        settings.weddingDate as string | Date | null | undefined,
+        tz
+      ).date || undefined;
 
     const calendarEvent = formatScheduleEventToCalendarEvent(
       {
@@ -944,8 +1035,8 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
         attireRules: attireRules || undefined,
         description: description || undefined,
       },
-      undefined,
-      typeof settings.timezone === 'string' ? settings.timezone : 'UTC'
+      defaultDateStr,
+      tz
     );
     const icsContent =
       createIcsFile(calendarEvent) ||

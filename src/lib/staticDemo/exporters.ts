@@ -1,4 +1,9 @@
-import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  createIcsFile,
+  createMultiEventIcsFile,
+  formatScheduleEventToCalendarEvent,
+} from '@/utils/calendar';
+import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 import type {
   DemoAppConfigRecord,
   DemoContributorRecord,
@@ -623,6 +628,9 @@ export function buildSubEventIcs(
   event: DemoSubEventRecord,
   config?: DemoAppConfigRecord,
 ): { filename: string; content: string } {
+  const timezone = config?.timezone || 'UTC';
+  const defaultDateStr =
+    extractVenueDateAndTime(config?.weddingDate, timezone).date || undefined;
   const calendarEvent = formatScheduleEventToCalendarEvent(
     {
       id: event.id,
@@ -634,8 +642,8 @@ export function buildSubEventIcs(
       attireRules: event.attireRules || undefined,
       description: event.description || undefined,
     },
-    undefined,
-    config?.timezone || 'UTC',
+    defaultDateStr,
+    timezone,
   );
   const icsContent =
     createIcsFile(calendarEvent) ||
@@ -656,6 +664,35 @@ export function buildSubEventIcs(
   };
 }
 
+export function buildWeekendScheduleIcs(
+  events: DemoSubEventRecord[],
+  config?: DemoAppConfigRecord,
+): { filename: string; content: string } {
+  const timezone = config?.timezone || 'UTC';
+  const defaultDateStr =
+    extractVenueDateAndTime(config?.weddingDate, timezone).date || undefined;
+  const calendarEvents = events.map((event) =>
+    formatScheduleEventToCalendarEvent(
+      {
+        id: event.id,
+        title: event.title,
+        startTime: event.startTime || undefined,
+        endTime: event.endTime || undefined,
+        locationName: event.locationName || undefined,
+        location: event.location || undefined,
+        attireRules: event.attireRules || undefined,
+        description: event.description || undefined,
+      },
+      defaultDateStr,
+      timezone,
+    ),
+  );
+  return {
+    filename: 'wedding-weekend-schedule.ics',
+    content: createMultiEventIcsFile(calendarEvents),
+  };
+}
+
 export function buildBackupExportPayload(snapshot: StaticDemoSnapshot): Record<string, unknown> {
   return {
     version: STATIC_DEMO_BACKUP_SCHEMA_VERSION,
@@ -671,7 +708,10 @@ export function buildBackupExportPayload(snapshot: StaticDemoSnapshot): Record<s
     attraction: snapshot.attraction,
     registryItem: snapshot.registryItem,
     contributor: snapshot.contributor,
-    subEvent: snapshot.subEvent.map(({ attireRules: _attireRules, ...rest }) => rest),
+    subEvent: snapshot.subEvent.map((se) => ({
+      ...se,
+      attireRules: se.attireRules ?? '',
+    })),
     subEventAccess: snapshot.subEventAccess,
     subEventRsvp: snapshot.subEventRsvp,
     subEventMemberRsvp: snapshot.subEventMemberRsvp ?? [],

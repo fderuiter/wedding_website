@@ -44,6 +44,7 @@ describe('SubEventService', () => {
           title: 'Main Ceremony',
           isPrivate: false,
           startTime: new Date('2026-06-20T15:00:00Z'),
+          attireRules: 'Black Tie Optional',
           rsvps: [],
         },
       ]);
@@ -56,6 +57,7 @@ describe('SubEventService', () => {
       });
       expect(events).toHaveLength(1);
       expect(events[0].title).toBe('Main Ceremony');
+      expect(events[0].attireRules).toBe('Black Tie Optional');
       expect(events[0].isPrivate).toBe(false);
       expect(events[0].isReadOnly).toBe(false);
       expect(events[0].userRsvp).toBeNull();

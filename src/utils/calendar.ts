@@ -1,4 +1,5 @@
 import { createEvent, type EventAttributes } from 'ics';
+import { isFeatureEnabled } from '../lib/modules';
 import { joinEventLocations } from './maps';
 
 /**
@@ -654,4 +655,77 @@ export function createIcsFile(event: CalendarEvent): string {
   }
 
   return icsContent;
+}
+
+/**
+ * Checks whether guest calendar links and .ics exports are enabled in AppConfig.
+ * Both `showAddToCalendar` and `modules.addToCalendar` must be enabled.
+ */
+export function isCalendarExportEnabled(
+  config?: { showAddToCalendar?: boolean | null; modules?: unknown } | null
+): boolean {
+  if (!config) {
+    return true;
+  }
+  return config.showAddToCalendar !== false && isFeatureEnabled('addToCalendar', config.modules);
+}
+
+/**
+ * Creates a multi-event RFC 5545 .ics calendar payload containing deduplicated
+ * VTIMEZONE definitions and one VEVENT block per event.
+ */
+export function createMultiEventIcsFile(events: CalendarEvent[]): string {
+  const vtimezoneBlocks: string[] = [];
+  const seenTimeZones = new Set<string>();
+  const veventBlocks: string[] = [];
+
+  for (const event of events) {
+    const icsEvent: EventAttributes = {
+      ...(event.id ? { uid: `${event.id}@wedding.schedule` } : {}),
+      title: event.name,
+      description: event.description,
+      location: event.location,
+      start: formatDateTuple(event.startDate, event.startTime),
+      end: formatDateTuple(event.endDate, event.endTime),
+      startOutputType: 'local',
+      endOutputType: 'local',
+    };
+
+    const { error, value } = createEvent(icsEvent);
+    if (error || !value) {
+      console.error(error);
+      return '';
+    }
+
+    let eventContent = value;
+    if (event.timeZone) {
+      eventContent = eventContent
+        .replace('DTSTART:', `DTSTART;TZID=${event.timeZone}:`)
+        .replace('DTEND:', `DTEND;TZID=${event.timeZone}:`);
+
+      if (!seenTimeZones.has(event.timeZone)) {
+        seenTimeZones.add(event.timeZone);
+        vtimezoneBlocks.push(
+          buildVTimezoneBlock(event.timeZone, event.startDate, event.startTime)
+        );
+      }
+    }
+
+    const match = eventContent.match(/BEGIN:VEVENT[\s\S]*?END:VEVENT/);
+    if (match) {
+      veventBlocks.push(match[0]);
+    }
+  }
+
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'CALSCALE:GREGORIAN',
+    'PRODID:adamgibbons/ics',
+    'METHOD:PUBLISH',
+    ...vtimezoneBlocks,
+    ...veventBlocks,
+    'END:VCALENDAR',
+    '',
+  ].join('\r\n');
 }

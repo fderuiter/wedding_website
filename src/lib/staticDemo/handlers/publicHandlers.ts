@@ -24,9 +24,10 @@ import {
   toAdminConfigDto,
   toPhotoDto,
 } from '../dtoMappers';
-import { buildSubEventIcs } from '../exporters';
+import { buildSubEventIcs, buildWeekendScheduleIcs } from '../exporters';
 import { synthesizeDemoHouseholdMembersFromInvitations } from '../seeds';
 import { createCompactUploadThumbnail, createDemoSvgDataUrl } from '../svgAssets';
+import { isCalendarExportEnabled } from '@/utils/calendar';
 import { normalizePartyTags, splitMemberFullName } from '@/utils/invitationValidation';
 import {
   extractVenueDateAndTime,
@@ -309,6 +310,34 @@ export async function handlePublicRoutes(
       rsvpClosedMessage:
         config.rsvpClosedMessage ||
         'Online RSVPs are now closed. Please contact the hosts directly if your plans or dietary needs have changed.',
+      defaultEventDate:
+        extractVenueDateAndTime(config.weddingDate, config.timezone || 'America/Chicago').date ||
+        null,
+      canAddToCalendar: isCalendarExportEnabled(config),
+    });
+  }
+
+  if (pathname === '/api/schedule/ics' && method === 'GET') {
+    const snapshot = store.getSnapshot();
+    const config = getActiveAppConfig(snapshot);
+    if (!isCalendarExportEnabled(config)) {
+      return errorJson(404, 'Calendar export is disabled.');
+    }
+    const activeInvite = resolveActiveInvitation(snapshot);
+    const sortedEvents = [...snapshot.subEvent].sort((a, b) =>
+      (a.startTime ?? '').localeCompare(b.startTime ?? ''),
+    );
+    const visibleEvents = sortedEvents.filter((event) => {
+      if (!event.isPrivate) return true;
+      if (!activeInvite) return false;
+      return snapshot.subEventAccess.some(
+        (acc) =>
+          acc.subEventId === event.id && acc.invitationCodeId === activeInvite.id,
+      );
+    });
+    const { filename, content } = buildWeekendScheduleIcs(visibleEvents, config);
+    return binaryResponse(content, 'text/calendar; charset=utf-8', {
+      'Content-Disposition': `attachment; filename="${filename}"`,
     });
   }
 
@@ -317,9 +346,26 @@ export async function handlePublicRoutes(
     const eventId = decodeURIComponent(icsMatch[1]);
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
+    if (!isCalendarExportEnabled(config)) {
+      return errorJson(404, 'Calendar export is disabled.');
+    }
     const subEvent = snapshot.subEvent.find((e) => e.id === eventId);
     if (!subEvent) {
       return errorJson(404, 'Schedule event not found');
+    }
+    if (subEvent.isPrivate) {
+      const activeInvite = resolveActiveInvitation(snapshot);
+      const hasAccess = Boolean(
+        activeInvite &&
+          snapshot.subEventAccess.some(
+            (acc) =>
+              acc.subEventId === subEvent.id &&
+              acc.invitationCodeId === activeInvite.id,
+          ),
+      );
+      if (!hasAccess) {
+        return errorJson(403, 'Forbidden: You do not have access to this private sub-event.');
+      }
     }
     const { filename, content } = buildSubEventIcs(subEvent, config);
     return binaryResponse(content, 'text/calendar; charset=utf-8', {

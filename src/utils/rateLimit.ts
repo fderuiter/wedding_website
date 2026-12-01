@@ -149,6 +149,7 @@ const KNOWN_STATIC_API_PATHS = new Set([
   '/api/registry/webhook/stripe',
   '/api/rsvp',
   '/api/schedule',
+  '/api/schedule/ics',
   '/api/weather',
 ]);
 

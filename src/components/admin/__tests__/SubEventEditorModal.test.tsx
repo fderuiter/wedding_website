@@ -380,4 +380,81 @@ describe('SubEventEditorModal & SubEventDeleteConfirmModal', () => {
       location: '600 E Grand Ave, Chicago, IL 60611',
     });
   });
+
+  it('populates Attire / Dress Code via quick-select preset chips, supports custom input, and passes jest-axe', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+
+    const { baseElement } = render(
+      <ToastProvider>
+        <SubEventEditorModal
+          isOpen={true}
+          onClose={jest.fn()}
+          editingEvent={null}
+          timezone="America/Chicago"
+          weddingDate="2026-09-19T22:00:00.000Z"
+          onSave={onSave}
+        />
+      </ToastProvider>
+    );
+
+    expect(screen.getByTestId('sub-event-timezone-note')).toHaveTextContent(
+      'Times use venue timezone (America/Chicago). Untimed calendar invites default to Sep 19, 2026.'
+    );
+
+    fireEvent.change(screen.getByLabelText(/Title \*/i), {
+      target: { value: 'Evening Gala' },
+    });
+
+    const blackTieChip = screen.getByRole('button', { name: 'Black Tie Optional' });
+    expect(blackTieChip).toHaveAttribute('aria-pressed', 'false');
+
+    fireEvent.click(blackTieChip);
+    expect(blackTieChip).toHaveAttribute('aria-pressed', 'true');
+    const attireInput = screen.getByLabelText('Attire / Dress Code') as HTMLInputElement;
+    expect(attireInput.value).toBe('Black Tie Optional');
+
+    const cocktailChip = screen.getByRole('button', { name: 'Cocktail Attire' });
+    fireEvent.click(cocktailChip);
+    expect(cocktailChip).toHaveAttribute('aria-pressed', 'true');
+    expect(blackTieChip).toHaveAttribute('aria-pressed', 'false');
+    expect(attireInput.value).toBe('Cocktail Attire');
+
+    expect(await axe(baseElement)).toHaveNoViolations();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create Sub-Event' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      title: 'Evening Gala',
+      attireRules: 'Cocktail Attire',
+    });
+  });
+
+  it('sends empty string attireRules in edit mode when clearing an existing dress code', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+
+    render(
+      <ToastProvider>
+        <SubEventEditorModal
+          isOpen={true}
+          onClose={jest.fn()}
+          editingEvent={{ ...sampleEvents[0], attireRules: 'Black Tie Optional' }}
+          onSave={onSave}
+        />
+      </ToastProvider>
+    );
+
+    const attireInput = screen.getByLabelText('Attire / Dress Code') as HTMLInputElement;
+    expect(attireInput.value).toBe('Black Tie Optional');
+
+    fireEvent.change(attireInput, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+    expect(onSave.mock.calls[0][0].attireRules).toBe('');
+  });
 });
