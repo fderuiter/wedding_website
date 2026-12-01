@@ -26,6 +26,7 @@ import {
   NormalizedHouseholdMemberInput,
   NormalizedInvitationCodeRecord,
   computeMergedInvitationPreview,
+  isExcludedFromBatchGuestMatch,
   mergeDietaryNotes,
   normalizeBatchInvitationRecord,
   normalizeHouseholdMemberInputs,
@@ -78,6 +79,9 @@ interface HouseholdMemberTxClient {
     create?: (args: {
       data: Record<string, unknown>;
     }) => Promise<{ id?: string }>;
+    createMany?: (args: {
+      data: Array<Record<string, unknown>>;
+    }) => Promise<unknown>;
     deleteMany?: (args: {
       where: { id: { in: string[] } };
     }) => Promise<unknown>;
@@ -992,16 +996,36 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           email: true,
           householdName: true,
           partyTags: true,
+          isSample: true,
+          dietaryNotes: true,
+          plusOneAllocations: true,
+          plusOneFirstName: true,
+          plusOneLastName: true,
+          seatNumber: true,
+          plusOneSeatNumbers: true,
+          extraFields: true,
         },
       });
+      const existingById = new Map(existingDbRecords.map((r) => [r.id, r]));
       const normalizedRows = records.map((r) => normalizeBatchInvitationRecord(r));
       const { dbCodeMap, matches } = resolveBatchGuestMatches(normalizedRows, existingDbRecords);
+
+      const allKnownCodes = new Set<string>();
+      const reservedExcludedCodes = new Set<string>();
+      for (const dbRec of existingDbRecords) {
+        const upper = dbRec.code?.trim().toUpperCase();
+        if (!upper) continue;
+        allKnownCodes.add(upper);
+        if (!dbCodeMap.has(upper) && isExcludedFromBatchGuestMatch(dbRec)) {
+          reservedExcludedCodes.add(upper);
+        }
+      }
 
       let imported = 0;
       let skipped = 0;
       let updated = 0;
       const seenBatchCodes = new Set<string>();
-      const allKnownCodes = new Set<string>(dbCodeMap.keys());
+      const seenExplicitBatchCodes = new Set<string>();
       const toCreate: Prisma.InvitationCodeCreateManyInput[] = [];
       const toUpdate: Array<{ id: string; data: Record<string, unknown> }> = [];
       const createdMembersByCode = new Map<string, NormalizedHouseholdMemberInput[]>();
@@ -1012,6 +1036,25 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         const normalized = normalizedRows[i];
         const guestName = normalized.guestName;
         let code = normalized.code;
+
+        if (code) {
+          const isExplicitIntraBatchDup = seenExplicitBatchCodes.has(code);
+          seenExplicitBatchCodes.add(code);
+          if (isExplicitIntraBatchDup && !dbCodeMap.has(code)) {
+            if (collisionStrategy === 'reject') {
+              throw new Error(`Duplicate invitation code found: ${code}`);
+            }
+            if (collisionStrategy === 'skip') {
+              skipped++;
+            }
+            continue;
+          }
+          if (reservedExcludedCodes.has(code)) {
+            // Reassign explicit CSV codes colliding with quarantined or sample rows
+            // so we never skip, reject, or overwrite the quarantined/sample record.
+            code = '';
+          }
+        }
 
         if (!code && matches[i]?.matchedRecord) {
           code = matches[i].matchedRecord!.code;
@@ -1080,6 +1123,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             updated++;
           }
         } else {
+          const createPartyTags = normalized.partyTags ?? [];
           const createItem: Prisma.InvitationCodeCreateManyInput = {
             guestName,
             code,
@@ -1096,7 +1140,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             plusOneLastName: normalized.plusOneLastName,
             householdName: normalized.householdName,
             partyGroup: normalized.partyGroup,
-            partyTags: normalized.partyTags,
+            partyTags: createPartyTags,
             extraFields: (normalized.extraFields as Prisma.InputJsonValue | null) ?? undefined,
             used: false,
           };
@@ -1109,7 +1153,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
                 guestName: normalized.guestName,
                 email: normalized.email,
                 dietaryNotes: normalized.dietaryNotes,
-                partyTags: normalized.partyTags,
+                partyTags: createPartyTags,
                 plusOneAllocations: normalized.plusOneAllocations ?? 0,
                 plusOneFirstName: normalized.plusOneFirstName,
                 plusOneLastName: normalized.plusOneLastName,
@@ -1317,13 +1361,126 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
 
         await tx.$executeRaw(bulkUpdateQuery);
 
-        if (
-          updatedMembersById.size > 0 &&
-          typeof (tx as unknown as { householdMember?: { findMany?: unknown } })?.householdMember
-            ?.findMany === 'function'
-        ) {
+        const txMemberClient = tx as unknown as HouseholdMemberTxClient | null | undefined;
+        if (typeof txMemberClient?.householdMember?.findMany === 'function') {
           for (const [updatedId, desired] of updatedMembersById.entries()) {
             await reconcileHouseholdMembersInTx(tx, updatedId, desired);
+          }
+
+          for (const [updatedId, d] of updatesById.entries()) {
+            if (updatedMembersById.has(updatedId)) continue;
+            const prev = existingById.get(updatedId);
+            const nextGuestName =
+              typeof d.guestName === 'string' && d.guestName.trim()
+                ? d.guestName.trim()
+                : (prev?.guestName ?? '').trim();
+            const prevGuestName = (prev?.guestName ?? '').trim();
+            const hasEmailPatch = 'email' in d;
+            const nextEmail = hasEmailPatch
+              ? ((d.email as string | null | undefined) ?? null)
+              : (prev?.email ?? null);
+            const nameChanged = Boolean(nextGuestName) && nextGuestName !== prevGuestName;
+            const emailChanged = hasEmailPatch && nextEmail !== (prev?.email ?? null);
+
+            if (!nameChanged && !emailChanged && !hasEmailPatch) {
+              continue;
+            }
+
+            const existingMembers = await txMemberClient.householdMember.findMany({
+              where: { invitationCodeId: updatedId },
+              orderBy: { displayOrder: 'asc' },
+            });
+
+            if (existingMembers.length > 0) {
+              const primaryMember =
+                existingMembers.find((m) => m.role === 'PRIMARY') ?? existingMembers[0];
+              if (
+                primaryMember &&
+                typeof txMemberClient.householdMember.update === 'function'
+              ) {
+                const split = splitMemberFullName(nextGuestName || primaryMember.fullName);
+                const desiredFullName = nextGuestName || primaryMember.fullName;
+                const desiredEmail = hasEmailPatch ? nextEmail : (primaryMember.email ?? null);
+                const hasDietaryPatch = 'dietaryNotes' in d;
+                const desiredDietary = hasDietaryPatch
+                  ? ((d.dietaryNotes as string | null | undefined) ?? null)
+                  : (primaryMember.dietaryNotes ?? null);
+
+                if (
+                  primaryMember.fullName !== desiredFullName ||
+                  primaryMember.firstName !== split.firstName ||
+                  primaryMember.lastName !== split.lastName ||
+                  (primaryMember.email ?? null) !== desiredEmail ||
+                  (hasDietaryPatch && (primaryMember.dietaryNotes ?? null) !== desiredDietary)
+                ) {
+                  await txMemberClient.householdMember.update({
+                    where: { id: primaryMember.id },
+                    data: {
+                      fullName: desiredFullName,
+                      firstName: split.firstName,
+                      lastName: split.lastName,
+                      email: desiredEmail,
+                      ...(hasDietaryPatch ? { dietaryNotes: desiredDietary } : {}),
+                    },
+                  });
+                }
+              }
+            } else {
+              const synthesized = buildSynthesizedMemberInputsFromRecord({
+                guestName: nextGuestName,
+                email: nextEmail,
+                dietaryNotes:
+                  'dietaryNotes' in d
+                    ? ((d.dietaryNotes as string | null | undefined) ?? null)
+                    : (prev?.dietaryNotes ?? null),
+                partyTags:
+                  'partyTags' in d
+                    ? ((d.partyTags as string[] | undefined) ?? [])
+                    : (prev?.partyTags ?? []),
+                plusOneAllocations:
+                  'plusOneAllocations' in d
+                    ? ((d.plusOneAllocations as number | undefined) ?? 0)
+                    : (prev?.plusOneAllocations ?? 0),
+                plusOneFirstName:
+                  'plusOneFirstName' in d
+                    ? ((d.plusOneFirstName as string | null | undefined) ?? null)
+                    : (prev?.plusOneFirstName ?? null),
+                plusOneLastName:
+                  'plusOneLastName' in d
+                    ? ((d.plusOneLastName as string | null | undefined) ?? null)
+                    : (prev?.plusOneLastName ?? null),
+                seatNumber: prev?.seatNumber ?? null,
+                plusOneSeatNumbers: prev?.plusOneSeatNumbers ?? null,
+                extraFields:
+                  'extraFields' in d
+                    ? { ...parseExtraObject(prev?.extraFields), ...parseExtraObject(d.extraFields) }
+                    : prev?.extraFields,
+              });
+              if (synthesized.length > 0) {
+                if (typeof txMemberClient.householdMember.create === 'function') {
+                  await reconcileHouseholdMembersInTx(tx, updatedId, synthesized);
+                } else if (typeof txMemberClient.householdMember.createMany === 'function') {
+                  await txMemberClient.householdMember.createMany({
+                    data: synthesized.map((m, idx) => ({
+                      invitationCodeId: updatedId,
+                      fullName: m.fullName,
+                      firstName: m.firstName,
+                      lastName: m.lastName,
+                      role:
+                        idx === 0 && !synthesized.some((s) => s.role === 'PRIMARY')
+                          ? 'PRIMARY'
+                          : m.role,
+                      email: m.email,
+                      phone: m.phone,
+                      dietaryNotes: m.dietaryNotes,
+                      tags: m.tags,
+                      displayOrder: idx,
+                      seatNumber: m.seatNumber ?? null,
+                    })),
+                  });
+                }
+              }
+            }
           }
         }
       }
@@ -1362,11 +1519,20 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         email: true,
         householdName: true,
         partyTags: true,
+        isSample: true,
       },
     });
 
     const normalizedRows = records.map((r) => normalizeBatchInvitationRecord(r));
     const { dbCodeMap, matches } = resolveBatchGuestMatches(normalizedRows, existingDbRecords);
+
+    const reservedExcludedCodes = new Set<string>();
+    for (const dbRec of existingDbRecords) {
+      const upper = dbRec.code?.trim().toUpperCase();
+      if (upper && !dbCodeMap.has(upper) && isExcludedFromBatchGuestMatch(dbRec)) {
+        reservedExcludedCodes.add(upper);
+      }
+    }
 
     const batchCodeFreq = new Map<string, number>();
     const effectiveCodeFreq = new Map<string, number>();
@@ -1443,6 +1609,12 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           isDuplicate = true;
           pushCodeError(`Duplicate invitation code "${normalized.code}" within batch.`);
           actionOutcome = 'invalid';
+        } else if (reservedExcludedCodes.has(normalized.code)) {
+          resolvedCode = '';
+          warnings.push(
+            `Code "${normalized.code}" is reserved; an auto-generated code will be assigned.`
+          );
+          actionOutcome = 'create';
         } else {
           actionOutcome = 'create';
         }

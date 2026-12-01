@@ -1559,4 +1559,104 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(deletedFull.data.previous.phone).toBe('[REDACTED]');
     expect(deletedFull.data.previous.ssn).toBe('[REDACTED]');
   });
+
+  it('excludes quarantined address-collection and sample rows in staticDemo validate and batch imports while preserving omitted partyTags on update', async () => {
+    const store = createDemoStore({ storage: new MemoryStorage() });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    const collectRes = await router('http://localhost:3000/api/guest/address/public', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        guestName: 'Static Canary Lead',
+        email: 'static-canary@example.org',
+        addressLine1: '500 Quarantine Blvd',
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+      }),
+    });
+    expect(collectRes?.status).toBe(201);
+    const quarantinedLead = store
+      .getSnapshot()
+      .invitationCode.find((i) => i.email === 'static-canary@example.org')!;
+    expect(quarantinedLead.partyTags).toContain('address-collection');
+
+    const validateRes = await router(
+      'http://localhost:3000/api/admin/invitation-codes/batch/validate',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          records: [
+            { guestName: 'Static Canary Lead', email: 'static-canary@example.org' },
+            { guestName: 'Colliding Code Guest', code: quarantinedLead.code },
+          ],
+          collisionStrategy: 'reject',
+        }),
+      },
+    );
+    expect(validateRes?.status).toBe(200);
+    const validateJson = await validateRes!.json();
+    expect(validateJson.summary.dbCollisions).toBe(0);
+    expect(validateJson.rows[0].hasCollision).toBe(false);
+    expect(validateJson.rows[1].hasCollision).toBe(false);
+
+    const createRes = await router('http://localhost:3000/api/admin/invitation-codes/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        records: [
+          {
+            guestName: 'Static Canary Lead',
+            email: 'static-canary@example.org',
+            partyTags: ['VIP', 'Family'],
+          },
+          {
+            guestName: 'Colliding Code Guest',
+            code: quarantinedLead.code,
+          },
+        ],
+        collisionStrategy: 'reject',
+      }),
+    });
+    expect(createRes?.status).toBe(200);
+    const createJson = await createRes!.json();
+    expect(createJson.imported).toBe(2);
+    expect(createJson.skipped).toBe(0);
+    const invitedCode = createJson.records[0].code;
+    expect(invitedCode).not.toBe(quarantinedLead.code);
+    expect(createJson.records[1].code).not.toBe(quarantinedLead.code);
+
+    const updateRes = await router('http://localhost:3000/api/admin/invitation-codes/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        records: [
+          {
+            code: invitedCode,
+            guestName: 'Static Canary Lead Renamed',
+            email: 'static-renamed@example.org',
+            partyGroup: 'Bride Side',
+          },
+        ],
+        collisionStrategy: 'update',
+      }),
+    });
+    expect(updateRes?.status).toBe(200);
+    const updateJson = await updateRes!.json();
+    expect(updateJson.updated).toBe(1);
+    expect(updateJson.records[0].partyTags).toEqual(['VIP', 'Family']);
+
+    const afterSnap = store.getSnapshot();
+    const stillQuarantined = afterSnap.invitationCode.find((i) => i.id === quarantinedLead.id)!;
+    expect(stillQuarantined.partyTags).toContain('address-collection');
+    const updatedPrimaryMember = afterSnap.householdMember.find(
+      (m) => m.invitationCodeId === createJson.records[0].id && m.role === 'PRIMARY',
+    );
+    expect(updatedPrimaryMember).toMatchObject({
+      fullName: 'Static Canary Lead Renamed',
+      email: 'static-renamed@example.org',
+    });
+  });
 });

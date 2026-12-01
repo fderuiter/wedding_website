@@ -844,5 +844,48 @@ describe('invitationValidation shared helpers', () => {
       );
       expect(result.ambiguityBySubmissionId.get('addr-unmatched')).toBeUndefined();
     });
+
+    it('excludes single and multiple address-collection and isSample rows across code, email, name_household, and unique_name tiers in resolveBatchGuestMatches', () => {
+      const quarantinedAndSampleOnly = [
+        {
+          id: 'q-1',
+          code: 'QUAR0001',
+          guestName: 'Canary Update Invitee',
+          email: 'canary-claimant@example.test',
+          householdName: 'Canary Household',
+          partyTags: ['Address-Collection'],
+        },
+        {
+          id: 's-1',
+          code: 'SAMP0001',
+          guestName: 'Sample Household Guest',
+          email: 'sample@example.test',
+          householdName: 'Sample Family',
+          partyTags: ['VIP'],
+          isSample: true,
+        },
+      ];
+
+      const { dbCodeMap, matches } = resolveBatchGuestMatches(
+        [
+          { guestName: 'Canary Update Invitee', code: 'QUAR0001' },
+          { guestName: 'Canary Update Invitee', email: 'canary-claimant@example.test', code: '' },
+          { guestName: 'Canary Update Invitee', householdName: 'Canary Household', code: '' },
+          { guestName: 'Canary Update Invitee', code: '' },
+          { guestName: 'Sample Household Guest', code: 'SAMP0001' },
+          { guestName: 'Sample Household Guest', email: 'sample@example.test', code: '' },
+        ].map(normalizeBatchInvitationRecord),
+        quarantinedAndSampleOnly
+      );
+
+      expect(dbCodeMap.size).toBe(0);
+      for (const match of matches) {
+        expect(match).toEqual({
+          matchedRecord: null,
+          matchedBy: null,
+          ambiguityWarning: null,
+        });
+      }
+    });
   });
 });

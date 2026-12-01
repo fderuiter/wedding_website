@@ -550,6 +550,7 @@ interface ExistingGuestMatchCandidate {
   email?: string | null;
   householdName?: string | null;
   partyTags?: string[] | null;
+  isSample?: boolean | null;
 }
 
 const ADDRESS_COLLECTION_PARTY_TAG = 'address-collection';
@@ -563,11 +564,18 @@ function hasAddressCollectionPartyTag(tags: unknown): boolean {
   );
 }
 
+export function isExcludedFromBatchGuestMatch(candidate: {
+  isSample?: boolean | null;
+  partyTags?: unknown;
+}): boolean {
+  return Boolean(candidate.isSample) || hasAddressCollectionPartyTag(candidate.partyTags);
+}
+
 function disambiguateInvitedCandidate(
   candidates: ReadonlyArray<ExistingGuestMatchCandidate>
 ): ExistingGuestMatchCandidate | null {
   if (candidates.length <= 1) return candidates[0] ?? null;
-  const invitedOnly = candidates.filter((c) => !hasAddressCollectionPartyTag(c.partyTags));
+  const invitedOnly = candidates.filter((c) => !isExcludedFromBatchGuestMatch(c));
   return invitedOnly.length === 1 ? invitedOnly[0] : null;
 }
 
@@ -591,6 +599,7 @@ function normalizeMatchEmail(value: string | null | undefined): string {
 
 /**
  * Resolves batch invitation records against existing DB guests in memory (zero DB calls).
+ * - Quarantined `address-collection` and `isSample` rows are excluded from candidate matching.
  * - Explicit `code` rows match strictly by normalized uppercase code.
  * - Blank-code rows match by precedence: (1) email, (2) name + household, (3) unique name.
  * - Ambiguous multi-guest matches emit a warning instead of overwriting any record.
@@ -609,6 +618,7 @@ export function resolveBatchGuestMatches(
 
   for (const rawRec of existingDbRecords) {
     if (!rawRec || !rawRec.code) continue;
+    if (isExcludedFromBatchGuestMatch(rawRec)) continue;
     const upperCode = rawRec.code.trim().toUpperCase();
     if (!upperCode) continue;
 
@@ -619,6 +629,7 @@ export function resolveBatchGuestMatches(
       email: rawRec.email ?? null,
       householdName: rawRec.householdName ?? null,
       ...(rawRec.partyTags !== undefined ? { partyTags: rawRec.partyTags } : {}),
+      ...(rawRec.isSample !== undefined ? { isSample: rawRec.isSample } : {}),
     };
     dbCodeMap.set(upperCode, rec);
 

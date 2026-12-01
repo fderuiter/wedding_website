@@ -2185,4 +2185,90 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
     jest.dontMock('../demoSeed');
     jest.dontMock('@/lib/demo/demoSeed');
   });
+
+  it('excludes quarantined address-collection and sample rows during demo CSV validate and batch imports while preserving omitted partyTags on update', async () => {
+    resetDemoState();
+    setDemoRuntimeActive(true);
+    const cleanup = installDemoFetchInterceptor();
+    try {
+      const publicCollectRes = await window.fetch('/api/guest/address/public', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          guestName: 'Canary Demo Lead',
+          email: 'canary-demo@example.test',
+          addressLine1: '100 Quarantine Way',
+          city: 'Austin',
+          state: 'TX',
+          zipCode: '78701',
+        }),
+      });
+      expect(publicCollectRes.ok).toBe(true);
+
+      const validateRes = await (
+        await window.fetch('/api/admin/invitation-codes/batch/validate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            records: [
+              { guestName: 'Canary Demo Lead', email: 'canary-demo@example.test' },
+            ],
+            collisionStrategy: 'reject',
+          }),
+        })
+      ).json();
+      expect(validateRes.valid).toBe(true);
+      expect(validateRes.summary.duplicateCount).toBe(0);
+      expect(validateRes.rows[0].actionOutcome).toBe('create');
+
+      const createBatchRes = await window.fetch('/api/admin/invitation-codes/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          records: [
+            {
+              guestName: 'Canary Demo Lead',
+              email: 'canary-demo@example.test',
+              partyTags: ['VIP', 'Bride'],
+            },
+          ],
+          collisionStrategy: 'skip',
+        }),
+      });
+      expect(createBatchRes.status).toBe(201);
+      const createBatchJson = await createBatchRes.json();
+      expect(createBatchJson.imported).toBe(1);
+      expect(createBatchJson.skipped).toBe(0);
+      const createdCode = createBatchJson.records[0].code;
+
+      const updateBatchRes = await window.fetch('/api/admin/invitation-codes/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          records: [
+            {
+              code: createdCode,
+              guestName: 'Canary Demo Lead Updated',
+              partyGroup: 'Close Friends',
+            },
+          ],
+          collisionStrategy: 'update',
+        }),
+      });
+      expect(updateBatchRes.status).toBe(201);
+      const updateBatchJson = await updateBatchRes.json();
+      expect(updateBatchJson.updated).toBe(1);
+      expect(updateBatchJson.records[0].partyTags).toEqual(['VIP', 'Bride']);
+      expect(updateBatchJson.records[0].members[0].fullName).toBe('Canary Demo Lead Updated');
+
+      const allGuests = getActiveArchetypeDataset().guests;
+      const quarantinedRows = allGuests.filter((g) =>
+        (g.partyTags || []).includes('address-collection')
+      );
+      expect(quarantinedRows.some((g) => g.email === 'canary-demo@example.test')).toBe(true);
+    } finally {
+      cleanup();
+      setDemoRuntimeActive(false);
+    }
+  });
 });

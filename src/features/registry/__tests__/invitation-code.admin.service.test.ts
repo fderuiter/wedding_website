@@ -1140,4 +1140,215 @@ describe('InvitationCodeAdminService', () => {
       });
     });
   });
+
+  describe('quarantined and sample exclusion + scalar HouseholdMember sync in CSV imports', () => {
+    const quarantinedAndSampleDb = [
+      {
+        id: 'quar-1',
+        code: 'QUAR1000',
+        guestName: 'Canary Update Invitee',
+        email: 'canary-claimant@example.test',
+        householdName: 'Canary Household',
+        partyTags: ['address-collection'],
+        isSample: false,
+      },
+      {
+        id: 'samp-1',
+        code: 'SAMP1000',
+        guestName: 'Sample Guest',
+        email: 'sample@example.test',
+        householdName: 'Sample Household',
+        partyTags: ['Bride'],
+        isSample: true,
+      },
+    ];
+
+    it('never matches, skips, rejects, or updates quarantined or sample rows across skip, reject, and update in dryRunValidateBatch and importBatch', async () => {
+      for (const strategy of ['skip', 'reject', 'update'] as const) {
+        mockPrismaClient.invitationCode.findMany.mockResolvedValue(quarantinedAndSampleDb);
+
+        const dryRun = await service.dryRunValidateBatch(
+          [
+            { guestName: 'Canary Update Invitee', email: 'canary-claimant@example.test' },
+            { guestName: 'Sample Guest', email: 'sample@example.test' },
+            { guestName: 'Explicit Colliding Guest', code: 'QUAR1000' },
+          ],
+          strategy
+        );
+
+        expect(dryRun.summary).toMatchObject({
+          total: 3,
+          validCount: 3,
+          invalidCount: 0,
+          duplicateCount: 0,
+          createdCount: 3,
+          skippedCount: 0,
+          updatedCount: 0,
+        });
+        expect(dryRun.rows.every((r) => r.actionOutcome === 'create')).toBe(true);
+        expect(dryRun.rows[2].code).toBe('');
+        expect(dryRun.rows[2].warnings[0]).toContain('Code "QUAR1000" is reserved');
+
+        mockPrismaClient.invitationCode.createMany.mockClear();
+        mockPrismaClient.$executeRaw.mockClear();
+        mockPrismaClient.invitationCode.createMany.mockResolvedValue({ count: 3 });
+
+        const commit = await service.importBatch(
+          [
+            { guestName: 'Canary Update Invitee', email: 'canary-claimant@example.test' },
+            { guestName: 'Sample Guest', email: 'sample@example.test' },
+            { guestName: 'Explicit Colliding Guest', code: 'QUAR1000' },
+          ],
+          strategy,
+          'Admin'
+        );
+
+        expect(commit).toEqual({
+          success: true,
+          count: 3,
+          imported: 3,
+          skipped: 0,
+          updated: 0,
+        });
+        expect(mockPrismaClient.$executeRaw).not.toHaveBeenCalled();
+        expect(mockPrismaClient.invitationCode.createMany).toHaveBeenCalledTimes(1);
+        const createdCodes = mockPrismaClient.invitationCode.createMany.mock.calls[0][0].data.map(
+          (row: { code: string }) => row.code
+        );
+        expect(createdCodes).not.toContain('QUAR1000');
+        expect(createdCodes).not.toContain('SAMP1000');
+      }
+    });
+
+    it('reconciles primary HouseholdMember or synthesizes members when an update import changes guestName or email without members', async () => {
+      const existingInvited = [
+        {
+          id: 'inv-has-members',
+          code: 'HASMEM01',
+          guestName: 'Old Primary Name',
+          email: 'old@example.test',
+          householdName: 'Smith Family',
+          partyTags: ['VIP'],
+          isSample: false,
+          dietaryNotes: null,
+          plusOneAllocations: 1,
+          plusOneFirstName: 'Pat',
+          plusOneLastName: 'Smith',
+          seatNumber: null,
+          plusOneSeatNumbers: [],
+          extraFields: null,
+        },
+        {
+          id: 'inv-no-members',
+          code: 'NOMEM001',
+          guestName: 'Legacy Solo Guest',
+          email: null,
+          householdName: 'Legacy Household',
+          partyTags: ['Friends'],
+          isSample: false,
+          dietaryNotes: null,
+          plusOneAllocations: 0,
+          plusOneFirstName: null,
+          plusOneLastName: null,
+          seatNumber: null,
+          plusOneSeatNumbers: [],
+          extraFields: null,
+        },
+      ];
+
+      const memberUpdateMock = jest.fn().mockResolvedValue({});
+      const memberCreateMock = jest.fn().mockResolvedValue({ id: 'mem-synth-1' });
+      const memberFindManyMock = jest.fn(async ({ where }: { where: { invitationCodeId: string } }) => {
+        if (where.invitationCodeId === 'inv-has-members') {
+          return [
+            {
+              id: 'mem-pri-1',
+              invitationCodeId: 'inv-has-members',
+              fullName: 'Old Primary Name',
+              firstName: 'Old',
+              lastName: 'Primary Name',
+              role: 'PRIMARY',
+              email: 'old@example.test',
+              phone: null,
+              dietaryNotes: null,
+              tags: ['VIP'],
+              displayOrder: 0,
+              seatNumber: null,
+            },
+            {
+              id: 'mem-comp-1',
+              invitationCodeId: 'inv-has-members',
+              fullName: 'Pat Smith',
+              firstName: 'Pat',
+              lastName: 'Smith',
+              role: 'PARTNER',
+              email: 'pat@example.test',
+              phone: null,
+              dietaryNotes: null,
+              tags: ['VIP'],
+              displayOrder: 1,
+              seatNumber: null,
+            },
+          ];
+        }
+        return [];
+      });
+
+      const txMock: any = {
+        ...mockPrismaClient,
+        invitationCode: {
+          ...mockPrismaClient.invitationCode,
+          findMany: jest.fn().mockResolvedValue(existingInvited),
+        },
+        householdMember: {
+          findMany: memberFindManyMock,
+          update: memberUpdateMock,
+          create: memberCreateMock,
+          deleteMany: jest.fn().mockResolvedValue({}),
+        },
+        $executeRaw: jest.fn().mockResolvedValue(2),
+      };
+      mockPrismaClient.$transaction = jest.fn((cb: any) => cb(txMock));
+
+      const res = await service.importBatch(
+        [
+          {
+            code: 'HASMEM01',
+            guestName: 'Updated Primary Name',
+            email: 'updated@example.test',
+          },
+          {
+            code: 'NOMEM001',
+            guestName: 'Synthesized Guest Name',
+            email: 'synth@example.test',
+          },
+        ],
+        'update',
+        'Admin'
+      );
+
+      expect(res.updated).toBe(2);
+      expect(memberUpdateMock).toHaveBeenCalledTimes(1);
+      expect(memberUpdateMock).toHaveBeenCalledWith({
+        where: { id: 'mem-pri-1' },
+        data: {
+          fullName: 'Updated Primary Name',
+          firstName: 'Updated',
+          lastName: 'Primary Name',
+          email: 'updated@example.test',
+        },
+      });
+      expect(memberCreateMock).toHaveBeenCalledTimes(1);
+      expect(memberCreateMock).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          invitationCodeId: 'inv-no-members',
+          fullName: 'Synthesized Guest Name',
+          firstName: 'Synthesized',
+          lastName: 'Guest Name',
+          role: 'PRIMARY',
+          email: 'synth@example.test',
+        }),
+      });
+    });
+  });
 });

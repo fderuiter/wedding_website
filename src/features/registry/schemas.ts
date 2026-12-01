@@ -1008,8 +1008,7 @@ const BatchImportInvitationCodeItemSchema = z.object({
       z.array(z.string()),
       z.string().transform((val) => normalizePartyTags(val)),
     ])
-    .optional()
-    .default([]),
+    .optional(),
   extraFields: z.record(z.string(), z.any()).optional().nullable(),
   members: z.array(HouseholdMemberInputSchema).max(25).optional(),
 });

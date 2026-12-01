@@ -116,9 +116,39 @@ describe('POST /api/admin/invitation-codes/validate', () => {
     const body = await res.json();
     expect(body).toEqual(mockResult);
     expect(mockServiceInstance.dryRunValidateBatch).toHaveBeenCalledWith(
-      payload.records.map((r) => ({ partyTags: [], ...r })),
+      payload.records,
       'skip'
     );
+    expect(mockServiceInstance.dryRunValidateBatch.mock.calls[0][0][0].partyTags).toBeUndefined();
+  });
+
+  test('fallback envelope mapper keeps omitted partyTags undefined on mixed-validity rows', async () => {
+    mockServiceInstance.dryRunValidateBatch.mockResolvedValue({
+      success: true,
+      summary: {
+        total: 1,
+        validCount: 0,
+        invalidCount: 1,
+        duplicateCount: 0,
+        updatedCount: 0,
+        skippedCount: 0,
+        createdCount: 0,
+      },
+      rows: [],
+    });
+
+    const req = new NextRequest('http://localhost/api/admin/invitation-codes/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        records: [{ guestName: '', email: 'bad-email' }],
+        collisionStrategy: 'update',
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    expect(mockServiceInstance.dryRunValidateBatch.mock.calls[0][0][0].partyTags).toBeUndefined();
   });
 
   test('passes mixed valid and row-invalid CSV records to dryRunValidateBatch instead of rejecting the entire batch with 400', async () => {

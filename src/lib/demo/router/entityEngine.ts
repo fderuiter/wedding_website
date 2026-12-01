@@ -9,7 +9,14 @@ import type {
 import type { SeatingTableDTO } from '@/features/seating';
 import type { SubEventDTO } from '@/features/sub-events';
 import type { WeddingPartyMemberDTO, WeddingPartySide } from '@/features/wedding-party';
-import { normalizePartyTags, splitMemberFullName } from '@/utils/invitationValidation';
+import {
+  type BatchInvitationCodeRecord,
+  isExcludedFromBatchGuestMatch,
+  normalizeBatchInvitationRecord,
+  normalizePartyTags,
+  resolveBatchGuestMatches,
+  splitMemberFullName,
+} from '@/utils/invitationValidation';
 import {
   buildDemoHouseholdMembersForGuest,
   createSampleItemSvgDataUrl,
@@ -660,7 +667,7 @@ const invitationCodesDescriptor: DemoEntityDescriptor<InvitationCodeDTO> = {
       ...(body.partyGroup === null || typeof body.partyGroup === 'string'
         ? { partyGroup: body.partyGroup }
         : {}),
-      ...(Array.isArray(body.partyTags)
+      ...(Array.isArray(body.partyTags) || typeof body.partyTags === 'string'
         ? { partyTags: normalizePartyTags(body.partyTags, { dedupe: true }) }
         : {}),
       plusOneAllocations: Array.isArray(body.members)
@@ -1287,6 +1294,173 @@ function dispatchEntityBatch(
       : Array.isArray(rawBody)
         ? rawBody.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
         : [];
+
+  if (
+    entity === 'invitation-codes' &&
+    Array.isArray(body.records) &&
+    batchItems.length > 0 &&
+    method === 'POST'
+  ) {
+    const strategy =
+      body.collisionStrategy === 'reject' || body.collisionStrategy === 'update'
+        ? body.collisionStrategy
+        : 'skip';
+    const now = new Date();
+    const datasetSnapshot = getActiveArchetypeDataset();
+    const invitedCandidates = datasetSnapshot.guests.filter(
+      (g) => !isExcludedFromBatchGuestMatch(g)
+    );
+    const invitedById = new Map(invitedCandidates.map((g) => [g.id, g]));
+    const allKnownCodes = new Set(
+      datasetSnapshot.guests.map((g) => g.code.trim().toUpperCase()).filter(Boolean)
+    );
+    const reservedExcludedCodes = new Set(
+      datasetSnapshot.guests
+        .filter((g) => isExcludedFromBatchGuestMatch(g))
+        .map((g) => g.code.trim().toUpperCase())
+        .filter(Boolean)
+    );
+
+    const normalizedRows = batchItems.map((item) =>
+      normalizeBatchInvitationRecord({
+        ...(item as Partial<BatchInvitationCodeRecord>),
+        guestName: typeof item.guestName === 'string' ? item.guestName : '',
+      })
+    );
+    const { dbCodeMap, matches } = resolveBatchGuestMatches(normalizedRows, invitedCandidates);
+
+    let imported = 0;
+    let skipped = 0;
+    let updated = 0;
+    const seenBatchCodes = new Set<string>();
+    const seenExplicitBatchCodes = new Set<string>();
+    const savedRecords: InvitationCodeDTO[] = [];
+
+    const allocateDemoBatchCode = (idx: number): string => {
+      let seq = 100 + idx;
+      while (allKnownCodes.has(`GUEST${seq}`)) {
+        seq++;
+      }
+      const generated = `GUEST${seq}`;
+      allKnownCodes.add(generated);
+      return generated;
+    };
+
+    for (let i = 0; i < batchItems.length; i++) {
+      const item = batchItems[i];
+      const normalized = normalizedRows[i];
+      let code = normalized.code;
+
+      if (code) {
+        const isIntraBatchDup = seenExplicitBatchCodes.has(code);
+        seenExplicitBatchCodes.add(code);
+        if (isIntraBatchDup && !dbCodeMap.has(code)) {
+          if (strategy === 'reject') {
+            return jsonResponse({ error: `Duplicate invitation code found: ${code}` }, 400);
+          }
+          if (strategy === 'skip') skipped += 1;
+          continue;
+        }
+        if (reservedExcludedCodes.has(code)) {
+          code = '';
+        }
+      }
+
+      if (!code && matches[i]?.matchedRecord) {
+        code = matches[i].matchedRecord!.code;
+      }
+
+      if (!code) {
+        code = allocateDemoBatchCode(i);
+      }
+
+      const existsInDb = dbCodeMap.has(code);
+      const existsInBatch = seenBatchCodes.has(code);
+
+      if (strategy === 'reject' && (existsInDb || existsInBatch)) {
+        return jsonResponse({ error: `Duplicate invitation code found: ${code}` }, 400);
+      }
+
+      if (existsInBatch) {
+        if (strategy === 'skip') {
+          skipped += 1;
+          continue;
+        }
+        if (strategy === 'update' && existsInDb) {
+          const targetId = dbCodeMap.get(code)!.id;
+          const currentTarget =
+            getActiveArchetypeDataset().guests.find((g) => g.id === targetId) ??
+            invitedById.get(targetId);
+          if (currentTarget) {
+            const patchBody = { ...item };
+            delete patchBody.code;
+            const merged = invitationCodesDescriptor.mergeUpdated(currentTarget, patchBody, now);
+            mutateActiveDataset((curr) => invitationCodesDescriptor.writeUpdated(curr, merged));
+            savedRecords.push(merged);
+            updated += 1;
+          }
+        }
+        continue;
+      }
+
+      seenBatchCodes.add(code);
+      allKnownCodes.add(code);
+
+      if (existsInDb) {
+        if (strategy === 'skip') {
+          skipped += 1;
+        } else if (strategy === 'update') {
+          const targetId = dbCodeMap.get(code)!.id;
+          const currentTarget =
+            getActiveArchetypeDataset().guests.find((g) => g.id === targetId) ??
+            invitedById.get(targetId);
+          if (currentTarget) {
+            const patchBody = { ...item };
+            delete patchBody.code;
+            const merged = invitationCodesDescriptor.mergeUpdated(currentTarget, patchBody, now);
+            mutateActiveDataset((curr) => invitationCodesDescriptor.writeUpdated(curr, merged));
+            savedRecords.push(merged);
+            updated += 1;
+          }
+        }
+      } else {
+        const created = invitationCodesDescriptor.buildCreated(
+          { ...item, code },
+          getActiveArchetypeDataset(),
+          now
+        );
+        mutateActiveDataset((curr) => invitationCodesDescriptor.writeCreated(curr, created, now));
+        savedRecords.push(created);
+        imported += 1;
+      }
+    }
+
+    if (savedRecords.length > 0) {
+      upsertInvitationsIntoStaticDemoStore(savedRecords);
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        count: batchItems.length,
+        imported,
+        skipped,
+        updated,
+        createdCount: imported,
+        records: savedRecords,
+        data: {
+          count: batchItems.length,
+          imported,
+          skipped,
+          updated,
+          createdCount: imported,
+          items: savedRecords,
+          records: savedRecords,
+        },
+      },
+      201
+    );
+  }
 
   if (batchItems.length > 0 && method === 'POST') {
     const now = new Date();

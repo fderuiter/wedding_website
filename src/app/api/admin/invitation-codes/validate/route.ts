@@ -44,7 +44,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
         ? rawTags.map((t) => String(t))
         : typeof rawTags === 'string'
           ? normalizePartyTags(rawTags)
-          : [];
+          : undefined;
       const rawPlusOnes = raw.plusOneAllocations;
       const plusOneAllocations =
         typeof rawPlusOnes === 'number'

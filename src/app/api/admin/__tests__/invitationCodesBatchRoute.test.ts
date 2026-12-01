@@ -115,10 +115,44 @@ describe('POST /api/admin/invitation-codes/batch', () => {
     const body = await res.json();
     expect(body).toEqual(mockResult);
     expect(mockServiceInstance.importBatch).toHaveBeenCalledWith(
-      payload.records.map((r) => ({ partyTags: [], ...r })),
+      payload.records,
       'skip',
       'Admin'
     );
+  });
+
+  test('keeps omitted partyTags undefined on update while normalizing explicit string or array partyTags', async () => {
+    mockServiceInstance.importBatch.mockResolvedValue({
+      success: true,
+      count: 2,
+      imported: 0,
+      skipped: 0,
+      updated: 2,
+    });
+
+    const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        records: [
+          { guestName: 'Alice', code: 'ALICE100', partyGroup: 'Friends' },
+          { guestName: 'Bob', code: 'BOB200', partyTags: 'VIP, Rehearsal' },
+        ],
+        collisionStrategy: 'update',
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(201);
+    expect(mockServiceInstance.importBatch).toHaveBeenCalledWith(
+      [
+        { guestName: 'Alice', code: 'ALICE100', partyGroup: 'Friends' },
+        { guestName: 'Bob', code: 'BOB200', partyTags: ['VIP', 'Rehearsal'] },
+      ],
+      'update',
+      'Admin'
+    );
+    expect(mockServiceInstance.importBatch.mock.calls[0][0][0].partyTags).toBeUndefined();
   });
 
   test('handles duplicate error with 400 status', async () => {

@@ -18,7 +18,15 @@ import {
   hasCustomStoryText,
   hasNonPlaceholderVenueDetails,
 } from '@/lib/setupCopy';
-import { normalizePartyTags, splitMemberFullName } from '@/utils/invitationValidation';
+import {
+  type BatchInvitationCodeRecord,
+  isExcludedFromBatchGuestMatch,
+  normalizeBatchInvitationRecord,
+  normalizePartyTags,
+  resolveBatchGuestMatches,
+  splitMemberFullName,
+  validateInvitationGuestFieldsWithColumns,
+} from '@/utils/invitationValidation';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
 import {
   sanitizeDemoVersionData,
@@ -752,19 +760,173 @@ export async function handleAdminWorkflowRoutes(
       : Array.isArray(body.items)
         ? body.items
         : [];
+    const collisionStrategy =
+      body.collisionStrategy === 'reject' || body.collisionStrategy === 'update'
+        ? body.collisionStrategy
+        : 'skip';
+
+    const allGuests = getActiveArchetypeDataset().guests;
+    const invitedCandidates = allGuests.filter((g) => !isExcludedFromBatchGuestMatch(g));
+    const reservedExcludedCodes = new Set(
+      allGuests
+        .filter((g) => isExcludedFromBatchGuestMatch(g))
+        .map((g) => g.code.trim().toUpperCase())
+        .filter(Boolean)
+    );
+
+    const normalizedRows = records.map((raw) =>
+      normalizeBatchInvitationRecord(
+        raw && typeof raw === 'object'
+          ? (raw as BatchInvitationCodeRecord)
+          : ({ guestName: '' } as BatchInvitationCodeRecord)
+      )
+    );
+    const { dbCodeMap, matches } = resolveBatchGuestMatches(normalizedRows, invitedCandidates);
+
+    const batchCodeFreq = new Map<string, number>();
+    for (const row of normalizedRows) {
+      if (row.code) {
+        batchCodeFreq.set(row.code, (batchCodeFreq.get(row.code) || 0) + 1);
+      }
+    }
+
+    let validCount = 0;
+    let invalidCount = 0;
+    let duplicateCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let createdCount = 0;
+    const issues: Array<{ rowIndex: number; message: string }> = [];
+
+    const rows = normalizedRows.map((normalized, i) => {
+      const { errors, fieldErrors } = validateInvitationGuestFieldsWithColumns(normalized, {
+        mode: 'row',
+      });
+      const warnings: string[] = [];
+      let resolvedCode = normalized.code;
+      let isDuplicate = false;
+      let existingGuestName: string | null = null;
+      let actionOutcome: 'create' | 'update' | 'skip' | 'reject' | 'invalid' = 'create';
+
+      const pushCodeError = (msg: string) => {
+        errors.push(msg);
+        fieldErrors.code = fieldErrors.code ? [...fieldErrors.code, msg] : [msg];
+      };
+
+      if (normalized.code) {
+        const existingInDb = dbCodeMap.get(normalized.code);
+        const isBatchDuplicate = (batchCodeFreq.get(normalized.code) || 0) > 1;
+        if (existingInDb) {
+          isDuplicate = true;
+          existingGuestName = existingInDb.guestName;
+          if (collisionStrategy === 'reject') {
+            pushCodeError(
+              `Code "${normalized.code}" already exists in database (belongs to "${existingGuestName}").`
+            );
+            actionOutcome = 'reject';
+          } else if (collisionStrategy === 'skip') {
+            warnings.push(
+              `Code "${normalized.code}" already exists in database for guest "${existingGuestName}". Will be skipped.`
+            );
+            actionOutcome = 'skip';
+          } else {
+            warnings.push(
+              `Code "${normalized.code}" already exists in database for guest "${existingGuestName}". Will be updated.`
+            );
+            actionOutcome = 'update';
+          }
+        } else if (isBatchDuplicate) {
+          isDuplicate = true;
+          pushCodeError(`Duplicate invitation code "${normalized.code}" within batch.`);
+          actionOutcome = 'invalid';
+        } else if (reservedExcludedCodes.has(normalized.code)) {
+          resolvedCode = '';
+          warnings.push(
+            `Code "${normalized.code}" is reserved; an auto-generated code will be assigned.`
+          );
+          actionOutcome = 'create';
+        }
+      } else if (matches[i]?.matchedRecord) {
+        const matched = matches[i].matchedRecord!;
+        resolvedCode = matched.code;
+        isDuplicate = true;
+        existingGuestName = matched.guestName;
+        if (collisionStrategy === 'reject') {
+          pushCodeError(`Matched existing guest "${existingGuestName}" (${resolvedCode}).`);
+          actionOutcome = 'reject';
+        } else if (collisionStrategy === 'skip') {
+          warnings.push(
+            `Matched existing guest "${existingGuestName}" (${resolvedCode}). Will be skipped.`
+          );
+          actionOutcome = 'skip';
+        } else {
+          warnings.push(
+            `Matched existing guest "${existingGuestName}" (${resolvedCode}). Will be updated.`
+          );
+          actionOutcome = 'update';
+        }
+      } else if (matches[i]?.ambiguityWarning) {
+        warnings.push(matches[i].ambiguityWarning!);
+      } else {
+        warnings.push('Blank code: Auto-generated code will be assigned.');
+      }
+
+      const isValid = errors.length === 0;
+      if (!isValid) {
+        if (actionOutcome !== 'reject') actionOutcome = 'invalid';
+        invalidCount++;
+        for (const err of errors) {
+          issues.push({ rowIndex: i + 1, message: err });
+        }
+      } else {
+        validCount++;
+        if (actionOutcome === 'create') createdCount++;
+        else if (actionOutcome === 'update') updatedCount++;
+        else if (actionOutcome === 'skip') skippedCount++;
+      }
+      if (isDuplicate) duplicateCount++;
+
+      return {
+        rowIndex: i + 1,
+        ...normalized,
+        code: resolvedCode,
+        isValid,
+        errors,
+        fieldErrors: errors.length > 0 ? fieldErrors : undefined,
+        warnings,
+        isDuplicate,
+        existingGuestName,
+        actionOutcome,
+      };
+    });
+
+    const summary = {
+      total: records.length,
+      validCount,
+      invalidCount,
+      duplicateCount,
+      updatedCount,
+      skippedCount,
+      createdCount,
+    };
+
     return jsonResponse({
       success: true,
-      valid: true,
-      validCount: records.length,
-      invalidCount: 0,
-      duplicateCount: 0,
-      issues: [],
+      valid: invalidCount === 0,
+      validCount,
+      invalidCount,
+      duplicateCount,
+      issues,
+      summary,
+      rows,
       data: {
-        valid: true,
-        validCount: records.length,
-        invalidCount: 0,
-        duplicateCount: 0,
-        issues: [],
+        valid: invalidCount === 0,
+        validCount,
+        invalidCount,
+        duplicateCount,
+        issues,
+        summary,
+        rows,
       },
     });
   }
@@ -777,6 +939,25 @@ export async function handleAdminWorkflowRoutes(
         ? (body.items as Array<Record<string, unknown>>)
         : [];
     const nowIso = new Date().toISOString();
+    const reservedCodes = new Set(
+      getActiveArchetypeDataset()
+        .guests.map((g) => g.code.trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const allocateUniqueDemoImportCode = (preferred: string, idx: number): string => {
+      const upper = preferred.trim().toUpperCase();
+      if (upper && !reservedCodes.has(upper)) {
+        reservedCodes.add(upper);
+        return upper;
+      }
+      let seq = 100 + idx;
+      while (reservedCodes.has(`IMPORT${seq}`)) {
+        seq++;
+      }
+      const next = `IMPORT${seq}`;
+      reservedCodes.add(next);
+      return next;
+    };
     const created: InvitationCodeDTO[] = records.map((rec, idx) => {
       const invId = `${nextDemoId('demo-imported')}-${idx}`;
       const rawMembers = Array.isArray(rec.members)
@@ -814,9 +995,13 @@ export async function handleAdminWorkflowRoutes(
             };
           })
           : undefined;
+      const resolvedCode = allocateUniqueDemoImportCode(
+        typeof rec.code === 'string' ? rec.code : '',
+        idx
+      );
       const base: InvitationCodeDTO = {
         id: invId,
-        code: String(rec.code || `IMPORT${100 + idx}`).toUpperCase(),
+        code: resolvedCode,
         guestName: String(rec.guestName || `Imported Guest ${idx + 1}`),
         householdName: typeof rec.householdName === 'string' ? rec.householdName : '',
         email: typeof rec.email === 'string' && rec.email.trim() ? rec.email.trim() : null,
@@ -828,7 +1013,10 @@ export async function handleAdminWorkflowRoutes(
         country: typeof rec.country === 'string' ? rec.country : null,
         dietaryNotes: typeof rec.dietaryNotes === 'string' ? rec.dietaryNotes : null,
         partyGroup: typeof rec.partyGroup === 'string' ? rec.partyGroup : 'Imported',
-        partyTags: Array.isArray(rec.partyTags) ? rec.partyTags.map(String) : [],
+        partyTags:
+          Array.isArray(rec.partyTags) || typeof rec.partyTags === 'string'
+            ? normalizePartyTags(rec.partyTags, { dedupe: true })
+            : [],
         plusOneAllocations: explicitMembers
           ? Math.max(Number(rec.plusOneAllocations || 0), explicitMembers.length - 1)
           : Number(rec.plusOneAllocations || 0),

@@ -52,7 +52,13 @@ import {
   toPublicConfigDto,
   toRegistryItemDto,
 } from '../dtoMappers';
-import { splitMemberFullName } from '@/utils/invitationValidation';
+import {
+  type BatchInvitationCodeRecord,
+  isExcludedFromBatchGuestMatch,
+  normalizeBatchInvitationRecord,
+  resolveBatchGuestMatches,
+  splitMemberFullName,
+} from '@/utils/invitationValidation';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
 import {
   sanitizeDemoVersionData,
@@ -1465,9 +1471,27 @@ export async function handleAdminWorkflowRoutes(
     const body = await readJsonBody(request);
     const records = Array.isArray(body.records) ? body.records : [];
     const snapshot = store.getSnapshot();
-    const existingCodes = new Set(
-      snapshot.invitationCode.map((i) => i.code.toUpperCase()),
+    const invitedRecords = snapshot.invitationCode.filter(
+      (i) => !isExcludedFromBatchGuestMatch(i),
     );
+    const reservedExcludedCodes = new Set(
+      snapshot.invitationCode
+        .filter((i) => isExcludedFromBatchGuestMatch(i))
+        .map((i) => i.code.trim().toUpperCase())
+        .filter(Boolean),
+    );
+    const normalizedRows = records.map((raw) =>
+      normalizeBatchInvitationRecord(
+        raw && typeof raw === 'object'
+          ? (raw as BatchInvitationCodeRecord)
+          : ({ guestName: '' } as BatchInvitationCodeRecord),
+      ),
+    );
+    const { dbCodeMap, matches } = resolveBatchGuestMatches(
+      normalizedRows,
+      invitedRecords,
+    );
+
     const seenBatchCodes = new Set<string>();
     let invalidRows = 0;
     let duplicateCodes = 0;
@@ -1476,10 +1500,9 @@ export async function handleAdminWorkflowRoutes(
     const rows = records.map((raw, index) => {
       const rec =
         raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-      const guestName =
-        typeof rec.guestName === 'string' ? rec.guestName.trim() : '';
-      const code =
-        typeof rec.code === 'string' ? rec.code.trim().toUpperCase() : '';
+      const normalized = normalizedRows[index];
+      const guestName = normalized.guestName;
+      const code = normalized.code;
       const errors: string[] = [];
       const warnings: string[] = [];
       if (!guestName) {
@@ -1492,11 +1515,23 @@ export async function handleAdminWorkflowRoutes(
           warnings.push(`Duplicate code ${code} in batch.`);
         }
         seenBatchCodes.add(code);
-        if (existingCodes.has(code)) {
+        if (dbCodeMap.has(code)) {
           hasCollision = true;
           dbCollisions += 1;
           warnings.push(`Code ${code} already exists.`);
+        } else if (reservedExcludedCodes.has(code)) {
+          warnings.push(
+            `Code ${code} is reserved; an auto-generated code will be assigned.`,
+          );
         }
+      } else if (matches[index]?.matchedRecord) {
+        hasCollision = true;
+        dbCollisions += 1;
+        warnings.push(
+          `Matched existing guest "${matches[index].matchedRecord!.guestName}" (${matches[index].matchedRecord!.code}).`,
+        );
+      } else if (matches[index]?.ambiguityWarning) {
+        warnings.push(matches[index].ambiguityWarning!);
       }
       const isValid = errors.length === 0;
       if (!isValid) invalidRows += 1;
@@ -1599,6 +1634,55 @@ export async function handleAdminWorkflowRoutes(
         ? body.collisionStrategy
         : 'skip';
 
+    if (strategy === 'reject') {
+      const preSnapshot = store.getSnapshot();
+      const invitedPre = preSnapshot.invitationCode.filter(
+        (i) => !isExcludedFromBatchGuestMatch(i),
+      );
+      const reservedExcludedPre = new Set(
+        preSnapshot.invitationCode
+          .filter((i) => isExcludedFromBatchGuestMatch(i))
+          .map((i) => i.code.trim().toUpperCase())
+          .filter(Boolean),
+      );
+      const normalizedPre = rawRecords.map((raw) =>
+        normalizeBatchInvitationRecord(
+          raw && typeof raw === 'object'
+            ? (raw as BatchInvitationCodeRecord)
+            : ({ guestName: '' } as BatchInvitationCodeRecord),
+        ),
+      );
+      const preMatch = resolveBatchGuestMatches(normalizedPre, invitedPre);
+      const seenExplicitPre = new Set<string>();
+      const seenEffectivePre = new Set<string>();
+
+      for (let idx = 0; idx < rawRecords.length; idx++) {
+        const normalized = normalizedPre[idx];
+        let code = normalized.code;
+        if (code) {
+          if (seenExplicitPre.has(code)) {
+            return errorJson(400, `Duplicate invitation code found: ${code}`);
+          }
+          seenExplicitPre.add(code);
+          if (reservedExcludedPre.has(code) && !preMatch.dbCodeMap.has(code)) {
+            code = '';
+          }
+        }
+        if (!code && preMatch.matches[idx]?.matchedRecord) {
+          code = preMatch.matches[idx].matchedRecord!.code;
+        }
+        if (
+          code &&
+          (preMatch.dbCodeMap.has(code) || seenEffectivePre.has(code))
+        ) {
+          return errorJson(400, `Duplicate invitation code found: ${code}`);
+        }
+        if (code) {
+          seenEffectivePre.add(code);
+        }
+      }
+    }
+
     const outcome = store.mutate((draft) => {
       let imported = 0;
       let skipped = 0;
@@ -1606,33 +1690,165 @@ export async function handleAdminWorkflowRoutes(
       const saved: DemoInvitationCodeRecord[] = [];
       const nowIso = new Date().toISOString();
 
+      const invitedCandidates = draft.invitationCode.filter(
+        (i) => !isExcludedFromBatchGuestMatch(i),
+      );
+      const invitedById = new Map(invitedCandidates.map((i) => [i.id, i]));
+      const allKnownCodes = new Set(
+        draft.invitationCode
+          .map((i) => i.code.trim().toUpperCase())
+          .filter(Boolean),
+      );
+      const reservedExcludedCodes = new Set(
+        draft.invitationCode
+          .filter((i) => isExcludedFromBatchGuestMatch(i))
+          .map((i) => i.code.trim().toUpperCase())
+          .filter(Boolean),
+      );
+
+      const normalizedRows = rawRecords.map((raw) =>
+        normalizeBatchInvitationRecord(
+          raw && typeof raw === 'object'
+            ? (raw as BatchInvitationCodeRecord)
+            : ({ guestName: '' } as BatchInvitationCodeRecord),
+        ),
+      );
+      const { dbCodeMap, matches } = resolveBatchGuestMatches(
+        normalizedRows,
+        invitedCandidates,
+      );
+      const seenBatchCodes = new Set<string>();
+      const seenExplicitBatchCodes = new Set<string>();
+
+      const allocateUniqueStaticCode = (idx: number): string => {
+        const stem = Date.now().toString(36).slice(-4).toUpperCase();
+        let attempt = idx + 1;
+        while (allKnownCodes.has(`IMP${stem}${attempt}`)) {
+          attempt += 1;
+        }
+        const next = `IMP${stem}${attempt}`;
+        allKnownCodes.add(next);
+        return next;
+      };
+
       rawRecords.forEach((raw, idx) => {
         if (!raw || typeof raw !== 'object') return;
         const entry = raw as Record<string, unknown>;
-        const guestName =
-          typeof entry.guestName === 'string' && entry.guestName.trim()
-            ? entry.guestName.trim()
-            : '';
+        const normalized = normalizedRows[idx];
+        const guestName = normalized.guestName;
         if (!guestName) {
           skipped += 1;
           return;
         }
-        const code =
-          typeof entry.code === 'string' && entry.code.trim()
-            ? entry.code.trim().toUpperCase()
-            : `IMP${Date.now().toString(36).slice(-4).toUpperCase()}${idx + 1}`;
 
-        const existing = draft.invitationCode.find(
-          (i) => i.code.toUpperCase() === code,
-        );
+        let code = normalized.code;
+        if (code) {
+          const isExplicitDup = seenExplicitBatchCodes.has(code);
+          seenExplicitBatchCodes.add(code);
+          if (isExplicitDup && !dbCodeMap.has(code)) {
+            if (strategy === 'skip') skipped += 1;
+            return;
+          }
+          if (reservedExcludedCodes.has(code) && !dbCodeMap.has(code)) {
+            code = '';
+          }
+        }
+
+        if (!code && matches[idx]?.matchedRecord) {
+          code = matches[idx].matchedRecord!.code;
+        }
+
+        if (!code) {
+          code = allocateUniqueStaticCode(idx);
+        }
+
+        const matchedInvitedCandidate = dbCodeMap.get(code);
+        const existing = matchedInvitedCandidate
+          ? invitedById.get(matchedInvitedCandidate.id)
+          : undefined;
+
+        if (seenBatchCodes.has(code) && !existing) {
+          if (strategy === 'skip') skipped += 1;
+          return;
+        }
+
+        seenBatchCodes.add(code);
+        allKnownCodes.add(code);
+
         if (existing) {
           if (strategy === 'overwrite' || strategy === 'update') {
             existing.guestName = guestName;
-            if (typeof entry.email === 'string') existing.email = entry.email;
-            if (typeof entry.householdName === 'string') {
-              existing.householdName = entry.householdName;
+            if (entry.email !== undefined) {
+              existing.email = normalized.email;
+            }
+            if (entry.addressLine1 !== undefined) {
+              existing.addressLine1 = normalized.addressLine1;
+            }
+            if (entry.addressLine2 !== undefined) {
+              existing.addressLine2 = normalized.addressLine2;
+            }
+            if (entry.city !== undefined) existing.city = normalized.city;
+            if (entry.state !== undefined) existing.state = normalized.state;
+            if (entry.zipCode !== undefined) {
+              existing.zipCode = normalized.zipCode;
+            }
+            if (entry.country !== undefined) {
+              existing.country = normalized.country;
+            }
+            if (entry.dietaryNotes !== undefined) {
+              existing.dietaryNotes = normalized.dietaryNotes;
+            }
+            if (
+              entry.plusOneAllocations !== undefined &&
+              normalized.plusOneAllocations !== undefined
+            ) {
+              existing.plusOneAllocations = normalized.plusOneAllocations;
+            }
+            if (entry.householdName !== undefined) {
+              existing.householdName = normalized.householdName ?? '';
+            }
+            if (entry.partyGroup !== undefined) {
+              existing.partyGroup = normalized.partyGroup;
+            }
+            if (entry.partyTags !== undefined) {
+              existing.partyTags = normalized.partyTags;
             }
             existing.updatedAt = nowIso;
+
+            const existingMembers = draft.householdMember
+              .filter((m) => m.invitationCodeId === existing.id)
+              .sort((a, b) => a.displayOrder - b.displayOrder);
+            const rawUpdateMembers = Array.isArray(entry.members)
+              ? entry.members
+              : [];
+            if (rawUpdateMembers.length === 0) {
+              if (existingMembers.length > 0) {
+                const primary =
+                  existingMembers.find((m) => m.role === 'PRIMARY') ??
+                  existingMembers[0];
+                if (primary) {
+                  const parts = splitMemberFullName(guestName);
+                  primary.fullName = guestName;
+                  primary.firstName = parts.firstName;
+                  primary.lastName = parts.lastName;
+                  if (entry.email !== undefined) {
+                    primary.email = normalized.email;
+                  }
+                  if (entry.dietaryNotes !== undefined) {
+                    primary.dietaryNotes = normalized.dietaryNotes;
+                  }
+                  primary.updatedAt = nowIso;
+                }
+              } else {
+                draft.householdMember.push(
+                  ...synthesizeDemoHouseholdMembersFromInvitations(
+                    [existing],
+                    nowIso,
+                  ),
+                );
+              }
+            }
+
             updatedCount += 1;
             saved.push({ ...existing });
           } else {
@@ -1645,37 +1861,27 @@ export async function handleAdminWorkflowRoutes(
           id: generateDemoId('inv'),
           code,
           guestName,
-          email:
-            typeof entry.email === 'string' && entry.email.trim()
-              ? entry.email.trim()
-              : null,
-          addressLine1:
-            typeof entry.addressLine1 === 'string' ? entry.addressLine1 : null,
-          addressLine2:
-            typeof entry.addressLine2 === 'string' ? entry.addressLine2 : null,
-          city: typeof entry.city === 'string' ? entry.city : null,
-          state: typeof entry.state === 'string' ? entry.state : null,
-          zipCode: typeof entry.zipCode === 'string' ? entry.zipCode : null,
-          country:
-            typeof entry.country === 'string' ? entry.country : 'United States',
-          dietaryNotes:
-            typeof entry.dietaryNotes === 'string' ? entry.dietaryNotes : null,
+          email: normalized.email,
+          addressLine1: normalized.addressLine1,
+          addressLine2: normalized.addressLine2,
+          city: normalized.city,
+          state: normalized.state,
+          zipCode: normalized.zipCode,
+          country: normalized.country ?? 'United States',
+          dietaryNotes: normalized.dietaryNotes,
           plusOneAllocations: Math.max(
             0,
             Number(entry.plusOneAllocations ?? 0) || 0,
           ),
-          plusOneFirstName: null,
-          plusOneLastName: null,
+          plusOneFirstName: normalized.plusOneFirstName,
+          plusOneLastName: normalized.plusOneLastName,
           householdName:
             typeof entry.householdName === 'string'
               ? entry.householdName
               : guestName,
-          partyGroup:
-            typeof entry.partyGroup === 'string' ? entry.partyGroup : null,
-          partyTags: Array.isArray(entry.partyTags)
-            ? entry.partyTags.filter((t): t is string => typeof t === 'string')
-            : [],
-          extraFields: null,
+          partyGroup: normalized.partyGroup,
+          partyTags: normalized.partyTags ?? [],
+          extraFields: normalized.extraFields,
           used: false,
           usedAt: null,
           tableId: null,

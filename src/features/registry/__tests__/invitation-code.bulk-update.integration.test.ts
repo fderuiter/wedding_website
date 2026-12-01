@@ -1051,5 +1051,202 @@ describe('InvitationCodeAdminService Bulk SQL Update Integration', () => {
       expect(createdNew).not.toBeNull();
       expect(createdNew!.plusOneAllocations).toBe(0);
     });
+
+    it('excludes quarantined address-collection and sample rows across skip/reject/update, preserves omitted partyTags on update, and reconciles/synthesizes HouseholdMembers', async () => {
+      const quarantinedLead = await realPrisma.invitationCode.create({
+        data: {
+          code: 'QUARLEAD',
+          guestName: 'Canary Update Invitee',
+          email: 'canary-claimant@example.test',
+          householdName: 'Canary Update Invitee',
+          addressLine1: '200 Canary Update Ln',
+          city: 'Austin',
+          state: 'TX',
+          zipCode: '78701',
+          partyTags: ['address-collection'],
+          isSample: false,
+          members: {
+            create: [
+              {
+                fullName: 'Canary Update Invitee',
+                firstName: 'Canary',
+                lastName: 'Update Invitee',
+                role: 'PRIMARY',
+                email: 'canary-claimant@example.test',
+                tags: ['address-collection'],
+                displayOrder: 0,
+              },
+            ],
+          },
+        },
+      });
+
+      const sampleGuest = await realPrisma.invitationCode.create({
+        data: {
+          code: 'SAMPSEED',
+          guestName: 'Sample Seed Household',
+          email: 'sample-seed@example.test',
+          householdName: 'Sample Seed Household',
+          partyTags: ['Family'],
+          isSample: true,
+        },
+      });
+
+      const invitedWithMembers = await realPrisma.invitationCode.create({
+        data: {
+          code: 'INVTAG01',
+          guestName: 'Original Invited Host',
+          email: 'original-host@example.test',
+          householdName: 'Host Family',
+          partyTags: ['VIP', 'Bride Side'],
+          plusOneAllocations: 1,
+          members: {
+            create: [
+              {
+                fullName: 'Original Invited Host',
+                firstName: 'Original',
+                lastName: 'Invited Host',
+                role: 'PRIMARY',
+                email: 'original-host@example.test',
+                tags: ['VIP'],
+                displayOrder: 0,
+              },
+              {
+                fullName: 'Companion Host',
+                firstName: 'Companion',
+                lastName: 'Host',
+                role: 'PARTNER',
+                email: 'companion-host@example.test',
+                tags: ['VIP'],
+                displayOrder: 1,
+              },
+            ],
+          },
+        },
+      });
+
+      const invitedWithoutMembers = await realPrisma.invitationCode.create({
+        data: {
+          code: 'INVNOMEM',
+          guestName: 'Memberless Invited Guest',
+          email: 'memberless@example.test',
+          partyTags: ['Groom Side'],
+        },
+      });
+
+      // 1. skip strategy creates an invited row without skipping quarantined lead
+      const skipResult = await service.importBatch(
+        [
+          {
+            guestName: 'Canary Update Invitee',
+            email: 'canary-claimant@example.test',
+            partyTags: ['Friends'],
+          },
+        ],
+        'skip',
+        'Admin'
+      );
+      expect(skipResult).toEqual({
+        success: true,
+        count: 1,
+        imported: 1,
+        skipped: 0,
+        updated: 0,
+      });
+
+      // 2. reject strategy creates an invited row even when matching sample guest or colliding explicit quarantined code
+      const rejectResult = await service.importBatch(
+        [
+          {
+            guestName: 'Sample Seed Household',
+            email: 'sample-seed@example.test',
+          },
+          {
+            code: 'QUARLEAD',
+            guestName: 'Explicit Colliding Invitee',
+          },
+        ],
+        'reject',
+        'Admin'
+      );
+      expect(rejectResult).toEqual({
+        success: true,
+        count: 2,
+        imported: 2,
+        skipped: 0,
+        updated: 0,
+      });
+
+      // 3. update strategy updates invited households while preserving omitted partyTags, reconciling primary member,
+      // synthesizing missing members, and keeping quarantined & sample rows untouched
+      const updateResult = await service.importBatch(
+        [
+          {
+            code: 'INVTAG01',
+            guestName: 'Renamed Invited Host',
+            email: 'renamed-host@example.test',
+            partyGroup: 'Wedding Party',
+          },
+          {
+            code: 'INVNOMEM',
+            guestName: 'Synthesized Invited Guest',
+            email: 'synth-memberless@example.test',
+          },
+        ],
+        'update',
+        'Admin'
+      );
+      expect(updateResult).toEqual({
+        success: true,
+        count: 2,
+        imported: 0,
+        skipped: 0,
+        updated: 2,
+      });
+
+      const reloadedQuarantined = await realPrisma.invitationCode.findUnique({
+        where: { id: quarantinedLead.id },
+      });
+      expect(reloadedQuarantined!.partyTags).toEqual(['address-collection']);
+      expect(reloadedQuarantined!.code).toBe('QUARLEAD');
+
+      const reloadedSample = await realPrisma.invitationCode.findUnique({
+        where: { id: sampleGuest.id },
+      });
+      expect(reloadedSample!.isSample).toBe(true);
+      expect(reloadedSample!.partyTags).toEqual(['Family']);
+
+      const reloadedInvitedWithMembers = await realPrisma.invitationCode.findUnique({
+        where: { id: invitedWithMembers.id },
+        include: { members: { orderBy: { displayOrder: 'asc' } } },
+      });
+      expect(reloadedInvitedWithMembers!.partyTags).toEqual(['VIP', 'Bride Side']);
+      expect(reloadedInvitedWithMembers!.partyGroup).toBe('Wedding Party');
+      expect(reloadedInvitedWithMembers!.members).toHaveLength(2);
+      expect(reloadedInvitedWithMembers!.members[0]).toMatchObject({
+        role: 'PRIMARY',
+        fullName: 'Renamed Invited Host',
+        firstName: 'Renamed',
+        lastName: 'Invited Host',
+        email: 'renamed-host@example.test',
+      });
+      expect(reloadedInvitedWithMembers!.members[1]).toMatchObject({
+        role: 'PARTNER',
+        fullName: 'Companion Host',
+        email: 'companion-host@example.test',
+      });
+
+      const reloadedInvitedWithoutMembers = await realPrisma.invitationCode.findUnique({
+        where: { id: invitedWithoutMembers.id },
+        include: { members: { orderBy: { displayOrder: 'asc' } } },
+      });
+      expect(reloadedInvitedWithoutMembers!.partyTags).toEqual(['Groom Side']);
+      expect(reloadedInvitedWithoutMembers!.members).toHaveLength(1);
+      expect(reloadedInvitedWithoutMembers!.members[0]).toMatchObject({
+        role: 'PRIMARY',
+        fullName: 'Synthesized Invited Guest',
+        email: 'synth-memberless@example.test',
+      });
+    });
   });
 });
