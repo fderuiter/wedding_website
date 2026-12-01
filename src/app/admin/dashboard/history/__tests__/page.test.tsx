@@ -333,6 +333,9 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
       });
 
       expect(screen.getByText('(1 viewed)')).toBeInTheDocument();
+      const failedCountBadge = screen.getByText('(1 failed)');
+      expect(failedCountBadge).toHaveClass('text-red-700');
+      expect(failedCountBadge).toHaveClass('dark:text-red-300');
       expect(mockGet).not.toHaveBeenCalledWith('/api/admin/broadcast/bc-lazy-1');
 
       fireEvent.click(screen.getByRole('button', { name: 'Details' }));
@@ -371,6 +374,9 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
       await waitFor(() => {
         expect(screen.getByText('550 Mailbox unavailable')).toBeInTheDocument();
       });
+      const recipientError = screen.getByText('550 Mailbox unavailable');
+      expect(recipientError).toHaveClass('text-red-700');
+      expect(recipientError).toHaveClass('dark:text-red-300');
       expect(screen.getByText('Full personalized message body')).toBeInTheDocument();
       expect(screen.getByText('Noah Patel')).toBeInTheDocument();
       expect(screen.getByText('Maya Lin')).toBeInTheDocument();
