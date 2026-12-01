@@ -69,8 +69,9 @@ export async function safeFetch(url: string, options: RequestInit = {}): Promise
     }
 
     // SSRF Guardrail & IP Resolution:
-    // Resolves hostname to IP(s) and ensures no addresses belong to private/restricted ranges.
-    const pinned = await validateAndResolveHost(parsedUrl.hostname);
+    // Resolves hostname to IP(s) per hop (bypassing short-lived host cache to block multi-hop DNS rebinding)
+    // and ensures no addresses belong to private/restricted ranges.
+    const pinned = await validateAndResolveHost(parsedUrl.hostname, { bypassCache: true });
 
     // Create a custom undici dispatcher that binds the connection to the validated IP
     const dispatcher = createPinnedDispatcher(pinned.address, pinned.family);

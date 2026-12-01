@@ -343,7 +343,10 @@ export async function isPrivateUrl(url: string): Promise<boolean> {
  * Returns the first resolved public IP address (canonicalized) to pin the connection.
  * Throws an error if any address is private or if resolution fails.
  */
-export async function validateAndResolveHost(hostname: string): Promise<ResolvedAddress> {
+export async function validateAndResolveHost(
+  hostname: string,
+  options?: { bypassCache?: boolean },
+): Promise<ResolvedAddress> {
   const cleanHost = hostname.trim().replace(/^\[|\]$/g, '').trim();
   if (!cleanHost) {
     throw new Error(BLOCKED_HOST_MESSAGE);
@@ -364,27 +367,32 @@ export async function validateAndResolveHost(hostname: string): Promise<Resolved
     return { address: directIp.address, family: directIp.family };
   }
 
+  const bypassCache = options?.bypassCache === true;
   const cacheKey = cleanHost.toLowerCase();
-  const now = Date.now();
-  const cached = resolvedHostCache.get(cacheKey);
-  if (cached) {
-    if (cached.expiresAt > now) {
-      return { ...cached.value };
+
+  if (!bypassCache) {
+    const now = Date.now();
+    const cached = resolvedHostCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        return { ...cached.value };
+      }
+      resolvedHostCache.delete(cacheKey);
     }
-    resolvedHostCache.delete(cacheKey);
+
+    const existingInFlight = inFlightHostResolutions.get(cacheKey);
+    if (existingInFlight) {
+      const resolved = await existingInFlight;
+      return { ...resolved };
+    }
   }
 
-  const existingInFlight = inFlightHostResolutions.get(cacheKey);
-  if (existingInFlight) {
-    const resolved = await existingInFlight;
-    return { ...resolved };
-  }
-
-  const resolutionPromise = (async (): Promise<ResolvedAddress> => {
+  const resolveUncached = async (): Promise<ResolvedAddress> => {
     let lookupResult: unknown;
     try {
       lookupResult = await dns.promises.lookup(cleanHost, { all: true });
     } catch {
+      resolvedHostCache.delete(cacheKey);
       throw new Error(BLOCKED_HOST_MESSAGE);
     }
 
@@ -409,12 +417,14 @@ export async function validateAndResolveHost(hostname: string): Promise<Resolved
       if (cleanAddr.includes(':')) {
         const v6 = parseIPv6ToBigInt(cleanAddr);
         if (v6 === null || isPrivateIPv6BigInt(v6)) {
+          resolvedHostCache.delete(cacheKey);
           throw new Error(BLOCKED_HOST_MESSAGE);
         }
         validatedAddresses.push({ address: formatIPv6BigInt(v6), family: 6 });
       } else {
         const v4 = parseIPv4ToBigInt(cleanAddr);
         if (v4 === null || isPrivateIPv4BigInt(v4)) {
+          resolvedHostCache.delete(cacheKey);
           throw new Error(BLOCKED_HOST_MESSAGE);
         }
         validatedAddresses.push({ address: formatIPv4BigInt(v4), family: 4 });
@@ -422,24 +432,33 @@ export async function validateAndResolveHost(hostname: string): Promise<Resolved
     }
 
     if (validatedAddresses.length === 0) {
+      resolvedHostCache.delete(cacheKey);
       throw new Error(BLOCKED_HOST_MESSAGE);
     }
 
     const primary = validatedAddresses[0];
-    if (resolvedHostCache.size >= MAX_HOST_RESOLUTION_CACHE_ENTRIES) {
-      const oldestKey = resolvedHostCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        resolvedHostCache.delete(oldestKey);
+    if (!bypassCache) {
+      if (resolvedHostCache.size >= MAX_HOST_RESOLUTION_CACHE_ENTRIES) {
+        const oldestKey = resolvedHostCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          resolvedHostCache.delete(oldestKey);
+        }
       }
+      resolvedHostCache.set(cacheKey, {
+        value: primary,
+        expiresAt: Date.now() + HOST_RESOLUTION_CACHE_TTL_MS,
+      });
     }
-    resolvedHostCache.set(cacheKey, {
-      value: primary,
-      expiresAt: Date.now() + HOST_RESOLUTION_CACHE_TTL_MS,
-    });
 
     return primary;
-  })();
+  };
 
+  if (bypassCache) {
+    const resolved = await resolveUncached();
+    return { ...resolved };
+  }
+
+  const resolutionPromise = resolveUncached();
   inFlightHostResolutions.set(cacheKey, resolutionPromise);
   try {
     const resolved = await resolutionPromise;

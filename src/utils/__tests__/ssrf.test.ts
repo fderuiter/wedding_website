@@ -326,4 +326,37 @@ describe('validateAndResolveHost', () => {
     });
     expect(mockLookup).toHaveBeenCalledTimes(3);
   });
+
+  it('performs fresh DNS lookups when bypassCache is true and evicts stale cached entries on private rebind', async () => {
+    mockLookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    await expect(validateAndResolveHost('dynamic.example.com')).resolves.toEqual({
+      address: '93.184.216.34',
+      family: 4,
+    });
+    expect(mockLookup).toHaveBeenCalledTimes(1);
+
+    // bypassCache forces a fresh lookup even while dynamic.example.com is in the TTL cache
+    mockLookup.mockResolvedValueOnce([{ address: '93.184.216.35', family: 4 }]);
+    await expect(
+      validateAndResolveHost('dynamic.example.com', { bypassCache: true }),
+    ).resolves.toEqual({
+      address: '93.184.216.35',
+      family: 4,
+    });
+    expect(mockLookup).toHaveBeenCalledTimes(2);
+
+    // If a fresh bypassCache lookup detects DNS rebinding to a private IP, it rejects and evicts the cached entry
+    mockLookup.mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
+    await expect(
+      validateAndResolveHost('dynamic.example.com', { bypassCache: true }),
+    ).rejects.toThrow('Blocked: URL resolves to a private or restricted IP address');
+    expect(mockLookup).toHaveBeenCalledTimes(3);
+
+    // Subsequent default lookup must re-resolve rather than serving the evicted pre-rebind address
+    mockLookup.mockResolvedValueOnce([{ address: '10.0.0.1', family: 4 }]);
+    await expect(validateAndResolveHost('dynamic.example.com')).rejects.toThrow(
+      'Blocked: URL resolves to a private or restricted IP address',
+    );
+    expect(mockLookup).toHaveBeenCalledTimes(4);
+  });
 });
