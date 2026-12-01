@@ -1327,21 +1327,92 @@ process.exit(0);
           }).trim()
         ).toBe('-1');
 
-        // Live repo has legacy v2.0.2 @ 40404d47 before epoch 59039805f0fcd19bbe0c65a6fa1a40f62fe92f02
+        // Epoch-scoped highest-stable checks in a self-contained git fixture (and live REPO_ROOT when unshallowed)
+        const epochFixtureDir = path.join(tmpDir, 'epoch-git');
+        fs.mkdirSync(epochFixtureDir, { recursive: true });
+        const gitEnv = {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        };
+        execFileSync('git', ['init', '-b', 'main'], { cwd: epochFixtureDir, env: gitEnv, stdio: 'pipe' });
+        fs.writeFileSync(path.join(epochFixtureDir, 'v.txt'), '2.0.2\n');
+        execFileSync('git', ['add', 'v.txt'], { cwd: epochFixtureDir, env: gitEnv, stdio: 'pipe' });
+        execFileSync('git', ['commit', '-m', 'pre-epoch v2.0.2'], {
+          cwd: epochFixtureDir,
+          env: gitEnv,
+          stdio: 'pipe',
+        });
+        execFileSync('git', ['tag', 'v2.0.2'], { cwd: epochFixtureDir, env: gitEnv, stdio: 'pipe' });
+        fs.writeFileSync(path.join(epochFixtureDir, 'v.txt'), '0.1.0\n');
+        execFileSync('git', ['add', 'v.txt'], { cwd: epochFixtureDir, env: gitEnv, stdio: 'pipe' });
+        execFileSync('git', ['commit', '-m', 'epoch reset 0.1.0'], {
+          cwd: epochFixtureDir,
+          env: gitEnv,
+          stdio: 'pipe',
+        });
+        const fixtureEpochSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+          cwd: epochFixtureDir,
+          encoding: 'utf8',
+        }).trim();
+        execFileSync('git', ['tag', 'v0.1.0'], { cwd: epochFixtureDir, env: gitEnv, stdio: 'pipe' });
+
         for (const activeTag of ['v0.1.0', 'v0.2.0', 'v1.0.0', 'v0.2.0+2026-11-27']) {
           expect(
-            execFileSync('bash', [INTEGRITY_SCRIPT, 'is-highest-stable', activeTag], {
-              cwd: REPO_ROOT,
-              encoding: 'utf8',
-            }).trim()
+            execFileSync(
+              'bash',
+              [INTEGRITY_SCRIPT, 'is-highest-stable', '--epoch-sha', fixtureEpochSha, activeTag],
+              { cwd: epochFixtureDir, encoding: 'utf8' }
+            ).trim()
           ).toBe('true');
         }
         expect(
-          execFileSync('bash', [INTEGRITY_SCRIPT, 'is-highest-stable', 'v0.2.0-rc.1+build.1'], {
-            cwd: REPO_ROOT,
-            encoding: 'utf8',
-          }).trim()
+          execFileSync(
+            'bash',
+            [INTEGRITY_SCRIPT, 'is-highest-stable', '--epoch-sha', fixtureEpochSha, 'v0.2.0-rc.1+build.1'],
+            { cwd: epochFixtureDir, encoding: 'utf8' }
+          ).trim()
         ).toBe('false');
+
+        // Also verify against live REPO_ROOT when full epoch history and legacy v2.0.2 @ 40404d47 are checked out
+        let hasLiveEpochHistory = false;
+        try {
+          execFileSync(
+            'git',
+            ['rev-parse', '--verify', '--quiet', '59039805f0fcd19bbe0c65a6fa1a40f62fe92f02^{commit}'],
+            { cwd: REPO_ROOT, stdio: 'pipe' }
+          );
+          execFileSync('git', ['rev-parse', '--verify', '--quiet', 'refs/tags/v2.0.2^{commit}'], {
+            cwd: REPO_ROOT,
+            stdio: 'pipe',
+          });
+          execFileSync(
+            'git',
+            ['merge-base', '--is-ancestor', '59039805f0fcd19bbe0c65a6fa1a40f62fe92f02', 'HEAD'],
+            { cwd: REPO_ROOT, stdio: 'pipe' }
+          );
+          hasLiveEpochHistory = true;
+        } catch {
+          hasLiveEpochHistory = false;
+        }
+        if (hasLiveEpochHistory) {
+          for (const activeTag of ['v0.1.0', 'v0.2.0', 'v1.0.0', 'v0.2.0+2026-11-27']) {
+            expect(
+              execFileSync('bash', [INTEGRITY_SCRIPT, 'is-highest-stable', activeTag], {
+                cwd: REPO_ROOT,
+                encoding: 'utf8',
+              }).trim()
+            ).toBe('true');
+          }
+          expect(
+            execFileSync('bash', [INTEGRITY_SCRIPT, 'is-highest-stable', 'v0.2.0-rc.1+build.1'], {
+              cwd: REPO_ROOT,
+              encoding: 'utf8',
+            }).trim()
+          ).toBe('false');
+        }
 
         // Package version parity checks
         const samplePkg = path.join(tmpDir, 'package.json');

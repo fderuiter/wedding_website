@@ -868,7 +868,7 @@ cmd_verify_release_version() {
   local tmp_dir=""
   tmp_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-version-check.XXXXXX")
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp_dir'" RETURN
+  trap "rm -rf '$tmp_dir'" EXIT RETURN
 
   local pkg_target="package.json"
   local changelog_target="CHANGELOG.md"

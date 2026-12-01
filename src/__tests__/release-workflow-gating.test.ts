@@ -1202,13 +1202,31 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(releaseResolveRun).toBeDefined();
     expect(deployProviderProvenanceRun).toBeDefined();
 
-    // 1. Live repository contains legacy v2.0.2 @ 40404d47 and epoch commit 59039805f0fcd19bbe0c65a6fa1a40f62fe92f02:
-    // candidate tags v0.1.0, v0.2.0, and v1.0.0 MUST evaluate PUBLISH_LATEST=true across publish-artifact.yml
+    // 1. Live repository (when checked out with full history and tags) contains legacy v2.0.2 @ 40404d47
+    // and epoch commit 59039805f0fcd19bbe0c65a6fa1a40f62fe92f02; shallow CI checkouts (fetch-depth: 1)
+    // omit historical tags/commits and rely on the self-contained epochRepo fixture below.
     const liveHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    const legacyV202Sha = execFileSync('git', ['rev-parse', 'refs/tags/v2.0.2^{commit}'], {
-      encoding: 'utf8',
-    }).trim();
-    expect(legacyV202Sha.startsWith('40404d47')).toBe(true);
+    const liveEpochProbe = spawnSync(
+      'git',
+      ['rev-parse', '--verify', '--quiet', '59039805f0fcd19bbe0c65a6fa1a40f62fe92f02^{commit}'],
+      { encoding: 'utf8' }
+    );
+    const legacyV202Probe = spawnSync(
+      'git',
+      ['rev-parse', '--verify', '--quiet', 'refs/tags/v2.0.2^{commit}'],
+      { encoding: 'utf8' }
+    );
+    const hasFullLiveEpochHistory =
+      liveEpochProbe.status === 0 &&
+      legacyV202Probe.status === 0 &&
+      spawnSync(
+        'git',
+        ['merge-base', '--is-ancestor', '59039805f0fcd19bbe0c65a6fa1a40f62fe92f02', liveHeadSha],
+        { stdio: 'ignore' }
+      ).status === 0;
+    if (hasFullLiveEpochHistory) {
+      expect(legacyV202Probe.stdout.trim().startsWith('40404d47')).toBe(true);
+    }
 
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'semver-epoch-gates-'));
     const outFile = path.join(tempRoot, 'github_output.txt');
@@ -1240,27 +1258,29 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const apiBaseUrl = `http://127.0.0.1:${apiPort}`;
 
     try {
-      for (const candidateTag of ['v0.1.0', 'v0.2.0', 'v1.0.0']) {
-        fs.writeFileSync(outFile, '');
-        const liveMetaRes = spawnSync('bash', ['-eo', 'pipefail', '-c', publishMetaRun!], {
-          cwd: process.cwd(),
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            GITHUB_OUTPUT: outFile,
-            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
-            GITHUB_SHA: liveHeadSha,
-            STEPS_RESOLVED_SHA: liveHeadSha,
-            IS_MAIN_ANCESTOR: 'true',
-            EVENT_NAME: 'push',
-            RAW_INPUT_TAG: '',
-            INPUT_COMMIT_SHA: '',
-            GITHUB_REF: `refs/tags/${candidateTag}`,
-            GITHUB_REF_NAME: candidateTag,
-          },
-        });
-        expect(liveMetaRes.status).toBe(0);
-        expect(fs.readFileSync(outFile, 'utf8')).toContain('ghcr.io/fderuiter/wedding_website:latest');
+      if (hasFullLiveEpochHistory) {
+        for (const candidateTag of ['v0.1.0', 'v0.2.0', 'v1.0.0']) {
+          fs.writeFileSync(outFile, '');
+          const liveMetaRes = spawnSync('bash', ['-eo', 'pipefail', '-c', publishMetaRun!], {
+            cwd: process.cwd(),
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              GITHUB_OUTPUT: outFile,
+              GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+              GITHUB_SHA: liveHeadSha,
+              STEPS_RESOLVED_SHA: liveHeadSha,
+              IS_MAIN_ANCESTOR: 'true',
+              EVENT_NAME: 'push',
+              RAW_INPUT_TAG: '',
+              INPUT_COMMIT_SHA: '',
+              GITHUB_REF: `refs/tags/${candidateTag}`,
+              GITHUB_REF_NAME: candidateTag,
+            },
+          });
+          expect(liveMetaRes.status).toBe(0);
+          expect(fs.readFileSync(outFile, 'utf8')).toContain('ghcr.io/fderuiter/wedding_website:latest');
+        }
       }
 
       // 2. Build fixture repo with pre-epoch v2.0.2, epoch commit, post-epoch v0.1.0, v0.2.0+2026-11-27, v0.2.0-rc.1+build.1, v2.0.0, and post-epoch v1.4.3
@@ -1311,6 +1331,31 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       }).trim();
       execFileSync('git', ['-C', epochRepo, 'tag', 'v0.1.0'], { stdio: 'ignore' });
       execFileSync('git', ['-C', epochRepo, 'tag', 'v0.1.0+20261127'], { stdio: 'ignore' });
+
+      // Candidate tags v0.1.0, v0.2.0, and v1.0.0 MUST evaluate PUBLISH_LATEST=true despite pre-epoch v2.0.2
+      for (const candidateTag of ['v0.1.0', 'v0.2.0', 'v1.0.0']) {
+        fs.writeFileSync(outFile, '');
+        const fixtureMetaRes = spawnSync('bash', ['-eo', 'pipefail', '-c', publishMetaRun!], {
+          cwd: epochRepo,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            VERSIONING_EPOCH_SHA: epochSha,
+            GITHUB_OUTPUT: outFile,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            GITHUB_SHA: epochSha,
+            STEPS_RESOLVED_SHA: epochSha,
+            IS_MAIN_ANCESTOR: 'true',
+            EVENT_NAME: 'push',
+            RAW_INPUT_TAG: '',
+            INPUT_COMMIT_SHA: '',
+            GITHUB_REF: `refs/tags/${candidateTag}`,
+            GITHUB_REF_NAME: candidateTag,
+          },
+        });
+        expect(fixtureMetaRes.status).toBe(0);
+        expect(fs.readFileSync(outFile, 'utf8')).toContain('ghcr.io/fderuiter/wedding_website:latest');
+      }
 
       // Post-epoch 0.2.0 commit (with +build and -rc.1+build.1 tags)
       writeReleaseFiles('0.2.0', ['0.2.0', '0.2.0-rc.1', '0.1.0']);
