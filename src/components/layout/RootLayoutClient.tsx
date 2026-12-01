@@ -19,6 +19,10 @@ import {
 } from '@/components/guest/GuestHelpModal';
 import { GlobalRadialGlow } from '@/components/ui/GlobalRadialGlow';
 import { MainLandmark, SiteFooter } from '@/components/ui/Layout';
+import {
+  RouteErrorContext,
+  type RouteErrorContextValue,
+} from '@/components/ui/RouteErrorFallback';
 import { useStickyOffset } from '@/components/ui/useStickyOffset';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
@@ -108,6 +112,19 @@ function RootLayoutInner({
   const [previewDraftConfig, setPreviewDraftConfig] =
     useState<Partial<PublicAppConfig> | null>(null);
   const [storageIsAdmin, setStorageIsAdmin] = useState(false);
+  const [activeRouteErrorCount, setActiveRouteErrorCount] = useState(0);
+  const routeErrorContextValue = useMemo<RouteErrorContextValue>(
+    () => ({
+      reportRouteErrorMounted: () => {
+        setActiveRouteErrorCount((count) => count + 1);
+        return () => {
+          setActiveRouteErrorCount((count) => Math.max(0, count - 1));
+        };
+      },
+    }),
+    []
+  );
+  const hasRouteError = activeRouteErrorCount > 0;
   const router = useRouter();
   const pathname = usePathname();
   const headerRef = useRef<HTMLElement>(null);
@@ -216,12 +233,14 @@ function RootLayoutInner({
   const isSetupPage =
     normalizedPathname === '/admin/setup' ||
     Boolean(normalizedPathname?.startsWith('/admin/setup/'));
-  const isStandalonePage = isHeartPage || isSlideshowPage || isSetupPage;
+  const isStandaloneGuestPage = isHeartPage || isSlideshowPage;
+  const isStandalonePage = isSetupPage || (isStandaloneGuestPage && !hasRouteError);
   const isAdminDashboardPage =
     normalizedPathname === '/admin/dashboard' ||
     Boolean(normalizedPathname?.startsWith('/admin/dashboard/')) ||
     isSetupPage;
-  const delegatesMainLandmark = isAdminDashboardPage || isSlideshowPage;
+  const delegatesMainLandmark =
+    isAdminDashboardPage || (isSlideshowPage && !hasRouteError);
 
   const previewRegionRef = useRef<HTMLElement>(null);
   const isEmbeddedIframe =
@@ -295,80 +314,82 @@ function RootLayoutInner({
     : '';
 
   return (
-    <GuestHelpProvider config={helpConfig} pathname={pathname}>
-      <GlobalRadialGlow />
-      {isSetupPersona ? (
-        <DemoSetupSlot
-          className={bottomToolbarClearance}
-          resetCounter={demo?.resetCounter ?? 0}
-          onDemoComplete={() => router.push('/admin/dashboard')}
-        />
-      ) : (
-        <>
-          {!isStandalonePage && (
-            <Navbar
-              headerRef={headerRef}
-              isAdmin={isAdmin}
-              handleLogout={handleLogout}
-              config={effectiveConfig}
-              hasVisibleFaqs={effectiveFaqs ? effectiveFaqs.length > 0 : undefined}
-              isPreview={isPreview}
-            />
-          )}
-          {delegatesMainLandmark ? (
-            <div
-              className={bottomToolbarClearance}
-              style={{ paddingTop: isStandalonePage ? 0 : mainPaddingTop }}
-            >
-              {children}
-            </div>
-          ) : isPreview ? (
-            <MainLandmark
-              ref={previewRegionRef}
-              suppressLandmark
-              role="region"
-              aria-label="Live Preview"
-              data-scroll-region={isInlinePreview ? '' : undefined}
-              className={bottomToolbarClearance}
-              style={
-                {
-                  paddingTop: isStandalonePage ? 0 : mainPaddingTop,
-                  ...(mainPaddingTop > 0
-                    ? {
-                      '--header-h': `${mainPaddingTop}px`,
-                      '--local-sticky-top': `${mainPaddingTop}px`,
-                    }
-                    : {}),
-                } as React.CSSProperties
-              }
-            >
-              {children}
-              {isHomePage && (
-                <SiteFooter suppressLandmark>
-                  <HomeFooterContent config={effectiveConfig} />
-                </SiteFooter>
-              )}
-            </MainLandmark>
-          ) : (
-            <>
-              <MainLandmark
-                aria-label="Application Content"
-                className={!isHomePage ? bottomToolbarClearance : undefined}
+    <RouteErrorContext.Provider value={routeErrorContextValue}>
+      <GuestHelpProvider config={helpConfig} pathname={pathname}>
+        <GlobalRadialGlow />
+        {isSetupPersona ? (
+          <DemoSetupSlot
+            className={bottomToolbarClearance}
+            resetCounter={demo?.resetCounter ?? 0}
+            onDemoComplete={() => router.push('/admin/dashboard')}
+          />
+        ) : (
+          <>
+            {!isStandalonePage && (
+              <Navbar
+                headerRef={headerRef}
+                isAdmin={isAdmin}
+                handleLogout={handleLogout}
+                config={effectiveConfig}
+                hasVisibleFaqs={effectiveFaqs ? effectiveFaqs.length > 0 : undefined}
+                isPreview={isPreview}
+              />
+            )}
+            {delegatesMainLandmark ? (
+              <div
+                className={bottomToolbarClearance}
                 style={{ paddingTop: isStandalonePage ? 0 : mainPaddingTop }}
               >
                 {children}
+              </div>
+            ) : isPreview ? (
+              <MainLandmark
+                ref={previewRegionRef}
+                suppressLandmark
+                role="region"
+                aria-label="Live Preview"
+                data-scroll-region={isInlinePreview ? '' : undefined}
+                className={bottomToolbarClearance}
+                style={
+                  {
+                    paddingTop: isStandalonePage ? 0 : mainPaddingTop,
+                    ...(mainPaddingTop > 0
+                      ? {
+                        '--header-h': `${mainPaddingTop}px`,
+                        '--local-sticky-top': `${mainPaddingTop}px`,
+                      }
+                      : {}),
+                  } as React.CSSProperties
+                }
+              >
+                {children}
+                {isHomePage && (
+                  <SiteFooter suppressLandmark>
+                    <HomeFooterContent config={effectiveConfig} />
+                  </SiteFooter>
+                )}
               </MainLandmark>
-              {isHomePage && (
-                <SiteFooter className={bottomToolbarClearance}>
-                  <HomeFooterContent config={effectiveConfig} />
-                </SiteFooter>
-              )}
-            </>
-          )}
-        </>
-      )}
-      {!isPreview && (isDemoMode ? <DemoToolbar /> : <StaticDemoMount queryClient={queryClient} />)}
-    </GuestHelpProvider>
+            ) : (
+              <>
+                <MainLandmark
+                  aria-label="Application Content"
+                  className={!isHomePage ? bottomToolbarClearance : undefined}
+                  style={{ paddingTop: isStandalonePage ? 0 : mainPaddingTop }}
+                >
+                  {children}
+                </MainLandmark>
+                {isHomePage && (
+                  <SiteFooter className={bottomToolbarClearance}>
+                    <HomeFooterContent config={effectiveConfig} />
+                  </SiteFooter>
+                )}
+              </>
+            )}
+          </>
+        )}
+        {!isPreview && (isDemoMode ? <DemoToolbar /> : <StaticDemoMount queryClient={queryClient} />)}
+      </GuestHelpProvider>
+    </RouteErrorContext.Provider>
   );
 }
 
