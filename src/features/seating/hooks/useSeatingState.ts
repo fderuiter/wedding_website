@@ -55,7 +55,14 @@ export interface SeatingState {
 }
 
 type SeatingAction =
-  | { type: 'INIT_DATA'; payload: { tables: SeatingTableDTO[]; guests: InvitationCodeDTO[] } }
+  | {
+    type: 'INIT_DATA';
+    payload: {
+      tables: SeatingTableDTO[];
+      guests: InvitationCodeDTO[];
+      hiddenSampleGuestCount?: number;
+    };
+  }
   | { type: 'SET_LOADING'; payload: boolean }
   | { type: 'SET_ERROR'; payload: string | null }
   | {
@@ -182,7 +189,10 @@ function dedupeById<T extends { id?: string }>(items: T[]): T[] {
   return result;
 }
 
-function extractNumericMeta(json: unknown, key: 'total' | 'totalPages' | 'limit'): number | null {
+function extractNumericMeta(
+  json: unknown,
+  key: 'total' | 'totalPages' | 'limit' | 'hiddenSampleCount'
+): number | null {
   if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
   const record = json as Record<string, unknown>;
   const direct = record[key];
@@ -263,19 +273,19 @@ async function fetchRemainingPages<T extends { id?: string }>(
   totalCount: number | null
 ): Promise<T[]> {
   const PAGE_LIMIT = 100;
+  const initialSkip = firstBatch.length;
 
-  // Re-fetch from skip=0 with deterministic primary-key ordering (`orderBy=id&orderDir=asc`)
-  // so records sharing identical `createdAt` timestamps in PostgreSQL cannot shift across pages.
-  if (totalCount !== null && totalCount > firstBatch.length) {
+  // Page 1 already sorted deterministically (`createdAt DESC, id ASC`); fetch only remaining offsets starting at `firstBatch.length`.
+  if (totalCount !== null && totalCount > initialSkip) {
     const offsets: number[] = [];
-    for (let skip = 0; skip < totalCount; skip += PAGE_LIMIT) {
+    for (let skip = initialSkip; skip < totalCount; skip += PAGE_LIMIT) {
       offsets.push(skip);
     }
     const pageResponses = await Promise.all(
       offsets.map((skip, idx) =>
         fetch(
           withBasePath(
-            `${endpoint}?page=${idx + 1}&skip=${skip}&limit=${PAGE_LIMIT}&orderBy=id&orderDir=asc`
+            `${endpoint}?page=${idx + 2}&skip=${skip}&limit=${PAGE_LIMIT}`
           )
         )
       )
@@ -286,22 +296,21 @@ async function fetchRemainingPages<T extends { id?: string }>(
       }
     }
     const pagePayloads = await Promise.all(pageResponses.map((r) => r.json()));
-    const combined: T[] = [];
+    const combined: T[] = [...firstBatch];
     for (const payload of pagePayloads) {
       combined.push(...extractArrayPayload<T>(payload));
     }
-    combined.push(...firstBatch);
     return dedupeById(combined);
   }
 
-  const combined: T[] = [];
-  let skip = 0;
-  let page = 1;
+  const combined: T[] = [...firstBatch];
+  let skip = initialSkip;
+  let page = 2;
   // Sequential fallback when X-Has-Next-Page is present without X-Total-Count
   while (true) {
     const nextRes = await fetch(
       withBasePath(
-        `${endpoint}?page=${page}&skip=${skip}&limit=${PAGE_LIMIT}&orderBy=id&orderDir=asc`
+        `${endpoint}?page=${page}&skip=${skip}&limit=${PAGE_LIMIT}`
       )
     );
     if (!nextRes.ok) {
@@ -321,8 +330,27 @@ async function fetchRemainingPages<T extends { id?: string }>(
       break;
     }
   }
-  combined.push(...firstBatch);
   return dedupeById(combined);
+}
+
+const SEATING_CATALOG_QUERY_SUFFIX =
+  'view=seating&seatingFilter=unassigned&orderBy=code&orderDir=asc';
+
+function extractHiddenSampleCount(res: Response, json: unknown): number | undefined {
+  const fromBody = extractNumericMeta(json, 'hiddenSampleCount');
+  if (fromBody !== null && fromBody >= 0) {
+    return fromBody;
+  }
+  if (res.headers && typeof res.headers.get === 'function') {
+    const rawHeader = res.headers.get('X-Hidden-Sample-Count');
+    if (rawHeader !== null && rawHeader.trim() !== '') {
+      const parsed = Number(rawHeader);
+      if (Number.isInteger(parsed) && parsed >= 0) {
+        return parsed;
+      }
+    }
+  }
+  return undefined;
 }
 
 async function fetchRemainingCatalogPages<T extends { id?: string }>(
@@ -333,14 +361,16 @@ async function fetchRemainingCatalogPages<T extends { id?: string }>(
 ): Promise<T[]> {
   const pageLimit = Math.min(1000, Math.max(1, initialLimit));
 
-  // Re-fetch catalog pages ordered deterministically by unique `code` (`orderBy=code&orderDir=asc`)
+  // Page 1 already ordered deterministically by unique `code` (`orderBy=code&orderDir=asc`); request only pages 2..totalPages.
   if (totalCount !== null && totalCount > firstBatch.length) {
     const totalPages = Math.ceil(totalCount / pageLimit);
-    const pages = Array.from({ length: totalPages }, (_, idx) => idx + 1);
+    const pages = Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) => idx + 2);
     const pageResponses = await Promise.all(
       pages.map((page) =>
         fetch(
-          withBasePath(`${endpoint}?page=${page}&limit=${pageLimit}&orderBy=code&orderDir=asc`)
+          withBasePath(
+            `${endpoint}?page=${page}&limit=${pageLimit}&${SEATING_CATALOG_QUERY_SUFFIX}`
+          )
         )
       )
     );
@@ -350,19 +380,20 @@ async function fetchRemainingCatalogPages<T extends { id?: string }>(
       }
     }
     const pagePayloads = await Promise.all(pageResponses.map((r) => r.json()));
-    const combined: T[] = [];
+    const combined: T[] = [...firstBatch];
     for (const payload of pagePayloads) {
       combined.push(...extractArrayPayload<T>(payload));
     }
-    combined.push(...firstBatch);
     return dedupeById(combined);
   }
 
-  const combined: T[] = [];
-  let page = 1;
+  const combined: T[] = [...firstBatch];
+  let page = 2;
   while (true) {
     const nextRes = await fetch(
-      withBasePath(`${endpoint}?page=${page}&limit=${pageLimit}&orderBy=code&orderDir=asc`)
+      withBasePath(
+        `${endpoint}?page=${page}&limit=${pageLimit}&${SEATING_CATALOG_QUERY_SUFFIX}`
+      )
     );
     if (!nextRes.ok) {
       throw new Error('Failed to load seating chart data.');
@@ -387,7 +418,6 @@ async function fetchRemainingCatalogPages<T extends { id?: string }>(
     }
     page += 1;
   }
-  combined.push(...firstBatch);
   return dedupeById(combined);
 }
 
@@ -567,11 +597,11 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
         }
       }
 
-      let hiddenSampleGuestCount = 0;
+      let countedSampleGuestCount = 0;
       const realGuests: InvitationCodeDTO[] = [];
       for (const guest of allMergedGuests) {
         if (guest.isSample === true) {
-          hiddenSampleGuestCount += 1;
+          countedSampleGuestCount += 1;
           continue;
         }
         if (guest.tableId && sampleTableIds.has(guest.tableId)) {
@@ -585,6 +615,11 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
           realGuests.push(guest);
         }
       }
+
+      const hiddenSampleGuestCount = Math.max(
+        countedSampleGuestCount,
+        action.payload.hiddenSampleGuestCount ?? 0
+      );
 
       const nextTables = syncTablesWithGuests(realTables, realGuests);
       return {
@@ -1178,7 +1213,11 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
     try {
       const [tablesRes, guestsRes] = await Promise.all([
         fetch(withBasePath('/api/admin/seating-tables')),
-        fetch(withBasePath('/api/admin/invitation-codes/catalog?limit=1000')),
+        fetch(
+          withBasePath(
+            `/api/admin/invitation-codes/catalog?limit=1000&${SEATING_CATALOG_QUERY_SUFFIX}`
+          )
+        ),
       ]);
 
       if (!tablesRes.ok || !guestsRes.ok) {
@@ -1187,6 +1226,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
 
       const tablesData = await tablesRes.json();
       const guestsData = await guestsRes.json();
+      const reportedHiddenSampleCount = extractHiddenSampleCount(guestsRes, guestsData);
 
       let allTables = extractArrayPayload<SeatingTableDTO>(tablesData);
       let allGuests = extractArrayPayload<InvitationCodeDTO>(guestsData);
@@ -1230,6 +1270,9 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         payload: {
           tables: allTables,
           guests: allGuests,
+          ...(reportedHiddenSampleCount !== undefined
+            ? { hiddenSampleGuestCount: reportedHiddenSampleCount }
+            : {}),
         },
       });
     } catch (err: any) {

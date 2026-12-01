@@ -9581,7 +9581,8 @@
                 "code",
                 "householdName",
                 "partyGroup",
-                "usedAt"
+                "usedAt",
+                "id"
               ]
             }
           },
@@ -9595,6 +9596,33 @@
               "enum": [
                 "asc",
                 "desc"
+              ]
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "full",
+                "codes",
+                "address",
+                "roster",
+                "seating"
+              ]
+            }
+          },
+          {
+            "name": "seatingFilter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "unassigned"
               ]
             }
           }
@@ -9672,7 +9700,8 @@
                         "page",
                         "limit",
                         "totalPages"
-                      ]
+                      ],
+                      "additionalProperties": true
                     }
                   }
                 }

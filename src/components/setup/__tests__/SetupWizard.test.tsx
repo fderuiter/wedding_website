@@ -28,13 +28,15 @@ jest.mock('@/hooks/admin/useAdminAttractions', () => ({
   }),
 }));
 
+const mockUseAdminInvitationCodes = jest.fn((_options?: unknown) => ({
+  data: [],
+  isLoading: false,
+  error: null,
+  fetchAll: jest.fn(() => Promise.resolve([])),
+}));
+
 jest.mock('@/hooks/admin/useAdminInvitationCodes', () => ({
-  useAdminInvitationCodes: () => ({
-    data: [],
-    isLoading: false,
-    error: null,
-    fetchAll: jest.fn(() => Promise.resolve([])),
-  }),
+  useAdminInvitationCodes: (options?: unknown) => mockUseAdminInvitationCodes(options),
 }));
 
 jest.mock('@/core/auth/auth.client', () => ({
@@ -1984,5 +1986,16 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     const laPayload = submittedPayloads.find((p) => p.timezone === 'America/Los_Angeles')!;
     expect(laPayload.weddingDate).toBe('2027-06-21T02:30:00.000Z');
     expect(laPayload.ceremonyTime).toBe('19:30');
+  });
+
+  test('requests narrow view=codes projection via useAdminInvitationCodes', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+    renderWithProviders(<SetupWizard />);
+
+    await waitFor(() => {
+      expect(mockUseAdminInvitationCodes).toHaveBeenCalledWith(
+        expect.objectContaining({ view: 'codes', enabled: true })
+      );
+    });
   });
 });

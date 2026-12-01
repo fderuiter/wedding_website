@@ -2,6 +2,12 @@ import { formatCurrency } from '@/utils/intl';
 import { withBasePath } from '@/lib/basePath';
 import { isFeatureEnabled, resolveModuleConfig } from '@/lib/modules';
 import {
+  isCatalogGuestEligibleForSeating,
+  parseDemoCatalogQueryParams,
+  projectDemoCatalogItem,
+  sortCatalogItemsDeterministically,
+} from '@/utils/invitationCatalogProjection';
+import {
   cleanOptionalSetupText,
   hasCustomStoryText,
   hasNonPlaceholderVenueDetails,
@@ -1373,71 +1379,70 @@ export async function handleAdminWorkflowRoutes(
 
   // --- Invitation Codes Workflows ---
   if (pathname === '/api/admin/invitation-codes/catalog' && method === 'GET') {
+    const parsedQuery = parseDemoCatalogQueryParams(searchParams);
+    if (!parsedQuery.ok) {
+      return errorJson(400, parsedQuery.error);
+    }
+    const { page, limit, search, orderBy, orderDir, view, seatingFilter } = parsedQuery.data;
+    const normalizedSearch = search ? search.toLowerCase() : '';
     const snapshot = store.getSnapshot();
-    const search = searchParams.get('search')?.trim().toLowerCase() || '';
-    const orderBy = searchParams.get('orderBy')?.trim() || 'createdAt';
-    const orderDir =
-      searchParams.get('orderDir')?.trim().toLowerCase() === 'asc' ? 'asc' : 'desc';
-    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
-    const limit = Math.min(
-      1000,
-      Math.max(1, parseInt(searchParams.get('limit') || '1000', 10) || 1000),
-    );
-    const filtered = snapshot.invitationCode
-      .filter((inv) => {
-        if (!search) return true;
-        if (
-          inv.guestName.toLowerCase().includes(search) ||
-          inv.code.toLowerCase().includes(search) ||
-          (inv.householdName ?? '').toLowerCase().includes(search) ||
-          (inv.partyGroup ?? '').toLowerCase().includes(search) ||
-          (inv.dietaryNotes ?? '').toLowerCase().includes(search) ||
-          (inv.email ?? '').toLowerCase().includes(search)
-        ) {
-          return true;
-        }
-        return (snapshot.householdMember ?? []).some(
+    const enriched = snapshot.invitationCode.map((inv) => ({
+      ...inv,
+      plusOneSeatNumbers: Array.isArray(inv.plusOneSeatNumbers)
+        ? inv.plusOneSeatNumbers
+        : [],
+      members: getOrderedDemoHouseholdMembers(snapshot, inv),
+      subEventRsvps: toInvitationSubEventRsvps(snapshot, inv.id),
+    }));
+
+    const filtered = enriched.filter((inv) => {
+      if (normalizedSearch) {
+        const matchesInvite =
+          inv.guestName.toLowerCase().includes(normalizedSearch) ||
+          inv.code.toLowerCase().includes(normalizedSearch) ||
+          (inv.householdName ?? '').toLowerCase().includes(normalizedSearch) ||
+          (inv.partyGroup ?? '').toLowerCase().includes(normalizedSearch) ||
+          (inv.dietaryNotes ?? '').toLowerCase().includes(normalizedSearch) ||
+          (inv.email ?? '').toLowerCase().includes(normalizedSearch);
+        const matchesMember = (inv.members ?? []).some(
           (m) =>
-            m.invitationCodeId === inv.id &&
-            (m.fullName.toLowerCase().includes(search) ||
-              (m.email ?? '').toLowerCase().includes(search) ||
-              (m.phone ?? '').toLowerCase().includes(search) ||
-              (m.dietaryNotes ?? '').toLowerCase().includes(search)),
+            m.fullName.toLowerCase().includes(normalizedSearch) ||
+            (m.email ?? '').toLowerCase().includes(normalizedSearch) ||
+            (m.phone ?? '').toLowerCase().includes(normalizedSearch) ||
+            (m.dietaryNotes ?? '').toLowerCase().includes(normalizedSearch),
         );
-      })
-      .slice()
-      .sort((a, b) => {
-        const valA =
-          orderBy === 'code'
-            ? a.code
-            : orderBy === 'guestName'
-              ? a.guestName
-              : orderBy === 'id'
-                ? a.id
-                : a.createdAt;
-        const valB =
-          orderBy === 'code'
-            ? b.code
-            : orderBy === 'guestName'
-              ? b.guestName
-              : orderBy === 'id'
-                ? b.id
-                : b.createdAt;
-        const cmp = String(valA).localeCompare(String(valB));
-        return orderDir === 'asc' ? cmp : -cmp;
-      });
-    const total = filtered.length;
+        if (!matchesInvite && !matchesMember) {
+          return false;
+        }
+      }
+      if (seatingFilter === 'unassigned') {
+        return !inv.tableId && isCatalogGuestEligibleForSeating(inv);
+      }
+      return true;
+    });
+
+    const sorted = sortCatalogItemsDeterministically(filtered, orderBy, orderDir);
+    const total = sorted.length;
     const totalPages = Math.max(1, Math.ceil(total / limit));
-    const items = filtered
+    const items = sorted
       .slice((page - 1) * limit, page * limit)
-      .map((inv) => ({
-        ...inv,
-        plusOneSeatNumbers: Array.isArray(inv.plusOneSeatNumbers)
-          ? inv.plusOneSeatNumbers
-          : [],
-        members: getOrderedDemoHouseholdMembers(snapshot, inv),
-        subEventRsvps: toInvitationSubEventRsvps(snapshot, inv.id),
-      }));
+      .map((inv) => projectDemoCatalogItem(inv, view));
+
+    const hiddenSampleCount =
+      seatingFilter === 'unassigned'
+        ? snapshot.invitationCode.filter((inv) => inv.isSample === true).length
+        : undefined;
+
+    const headers: Record<string, string> = {
+      'X-Total-Count': String(total),
+      'X-Page': String(page),
+      'X-Limit': String(limit),
+      'X-Total-Pages': String(totalPages),
+    };
+    if (typeof hiddenSampleCount === 'number') {
+      headers['X-Hidden-Sample-Count'] = String(hiddenSampleCount);
+    }
+
     return wrapMiddlewareJson(
       {
         items,
@@ -1445,15 +1450,9 @@ export async function handleAdminWorkflowRoutes(
         page,
         limit,
         totalPages,
+        ...(typeof hiddenSampleCount === 'number' ? { hiddenSampleCount } : {}),
       },
-      {
-        headers: {
-          'X-Total-Count': String(total),
-          'X-Page': String(page),
-          'X-Limit': String(limit),
-          'X-Total-Pages': String(totalPages),
-        },
-      },
+      { headers },
     );
   }
 

@@ -20,8 +20,12 @@ interface PaginatedEntityCache<T> {
 
 type EntityCacheValue<T> = T[] | PaginatedEntityCache<T>;
 
-interface UseEntityOrchestrationOptions {
+type QuerySnapshotEntries<T> = Array<[QueryKey, EntityCacheValue<T> | undefined]>;
+
+interface UseEntityOrchestrationOptions<T> {
   queryKey: QueryKey;
+  cacheQueryKeyPrefix?: QueryKey;
+  projectCacheItem?: (_item: T, _cacheKey: QueryKey) => T;
   endpoint: string;
   fetchEndpoint?: string;
   invalidateQueryKeys?: readonly QueryKey[];
@@ -125,14 +129,71 @@ function updateEntityCache<T>(
 
 export function useEntityOrchestration<T extends { id: string }>({
   queryKey,
+  cacheQueryKeyPrefix,
+  projectCacheItem,
   endpoint,
   fetchEndpoint,
   invalidateQueryKeys,
   entityName,
   apiClient,
   enabled,
-}: UseEntityOrchestrationOptions) {
+}: UseEntityOrchestrationOptions<T>) {
   const queryClient = useQueryClient();
+  const targetPrefix = cacheQueryKeyPrefix ?? queryKey;
+
+  const projectForKey = (item: T, cacheKey: QueryKey): T =>
+    projectCacheItem ? projectCacheItem(item, cacheKey) : item;
+
+  const snapshotMatchingCaches = (): {
+    previousData: EntityCacheValue<T> | undefined;
+    previousEntries: QuerySnapshotEntries<T>;
+  } => {
+    const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
+    const previousEntries = cacheQueryKeyPrefix
+      ? queryClient.getQueriesData<EntityCacheValue<T>>({ queryKey: cacheQueryKeyPrefix })
+      : [];
+    return { previousData, previousEntries };
+  };
+
+  const applyAcrossMatchingCaches = (
+    updaterForKey: (
+      _cacheKey: QueryKey,
+      _old: EntityCacheValue<T> | undefined
+    ) => EntityCacheValue<T> | undefined,
+    initializeCurrentIfMissing = false
+  ) => {
+    if (!cacheQueryKeyPrefix) {
+      queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+        updaterForKey(queryKey, old)
+      );
+      return;
+    }
+
+    const entries = queryClient.getQueriesData<EntityCacheValue<T>>({
+      queryKey: cacheQueryKeyPrefix,
+    });
+    let updatedCurrent = false;
+    for (const [entryKey, entryVal] of entries) {
+      if (
+        entryKey.length === queryKey.length &&
+        entryKey.every((seg, idx) => seg === queryKey[idx]) &&
+        entryVal !== undefined
+      ) {
+        updatedCurrent = true;
+      }
+      if (entryVal !== undefined) {
+        queryClient.setQueryData<EntityCacheValue<T> | undefined>(entryKey, (old) =>
+          updaterForKey(entryKey, old)
+        );
+      }
+    }
+
+    if (initializeCurrentIfMissing && !updatedCurrent) {
+      queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+        updaterForKey(queryKey, old)
+      );
+    }
+  };
 
   const invalidateRelatedQueries = () => {
     queryClient.invalidateQueries({ queryKey: ADMIN_ONBOARDING_MILESTONES_QUERY_KEY });
@@ -142,8 +203,25 @@ export function useEntityOrchestration<T extends { id: string }>({
     }
   };
 
-  const restorePreviousCache = (context: { previousData?: EntityCacheValue<T> } | undefined) => {
-    if (context && context.previousData !== undefined) {
+  const restorePreviousCache = (
+    context:
+      | {
+        previousData?: EntityCacheValue<T>;
+        previousEntries?: QuerySnapshotEntries<T>;
+      }
+      | undefined
+  ) => {
+    if (!context) return;
+    if (cacheQueryKeyPrefix && Array.isArray(context.previousEntries)) {
+      for (const [entryKey, prevVal] of context.previousEntries) {
+        queryClient.setQueryData(entryKey, prevVal);
+      }
+      if (context.previousData !== undefined) {
+        queryClient.setQueryData(queryKey, context.previousData);
+      }
+      return;
+    }
+    if (context.previousData !== undefined) {
       queryClient.setQueryData(queryKey, context.previousData);
     }
   };
@@ -170,34 +248,44 @@ export function useEntityOrchestration<T extends { id: string }>({
       return unwrapEntityResponse<T>(res);
     },
     onMutate: async (payload) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
+      await queryClient.cancelQueries({ queryKey: targetPrefix });
+      const { previousData, previousEntries } = snapshotMatchingCaches();
       const optimisticId = `temp-${generateSecureUUID()}`;
       const optimisticItem = { id: optimisticId, ...payload } as unknown as T;
-      queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
-        updateEntityCache<T>(old, (items) => [optimisticItem, ...items], 1)
+      applyAcrossMatchingCaches(
+        (entryKey, old) =>
+          updateEntityCache<T>(
+            old,
+            (items) => [projectForKey(optimisticItem, entryKey), ...items],
+            1
+          ),
+        true
       );
-      return { previousData, optimisticId };
+      return { previousData, previousEntries, optimisticId };
     },
     onError: (_err, _variables, context) => {
       restorePreviousCache(context);
     },
     onSuccess: (newItem, _variables, context) => {
-      queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) => {
-        if (old === undefined) return [newItem];
-        return updateEntityCache<T>(old, (items) => {
-          if (items.length === 0) return [newItem];
-          const exists = items.some(
-            (item) => item.id === context?.optimisticId || item.id === newItem.id
-          );
-          if (exists) {
-            return items.map((item) =>
-              item.id === context?.optimisticId || item.id === newItem.id ? newItem : item
+      applyAcrossMatchingCaches(
+        (entryKey, old) => {
+          const projectedNew = projectForKey(newItem, entryKey);
+          if (old === undefined) return [projectedNew];
+          return updateEntityCache<T>(old, (items) => {
+            if (items.length === 0) return [projectedNew];
+            const exists = items.some(
+              (item) => item.id === context?.optimisticId || item.id === newItem.id
             );
-          }
-          return [newItem, ...items];
-        });
-      });
+            if (exists) {
+              return items.map((item) =>
+                item.id === context?.optimisticId || item.id === newItem.id ? projectedNew : item
+              );
+            }
+            return [projectedNew, ...items];
+          });
+        },
+        true
+      );
       invalidateRelatedQueries();
     },
     meta: {
@@ -211,24 +299,30 @@ export function useEntityOrchestration<T extends { id: string }>({
       return unwrapEntityResponse<T>(res);
     },
     onMutate: async ({ id, payload }) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
-      if (previousData !== undefined) {
-        queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+      await queryClient.cancelQueries({ queryKey: targetPrefix });
+      const { previousData, previousEntries } = snapshotMatchingCaches();
+      if (previousData !== undefined || previousEntries.length > 0) {
+        applyAcrossMatchingCaches((entryKey, old) =>
           updateEntityCache<T>(old, (items) =>
-            items.map((item) => (item.id === id ? { ...item, ...payload } : item))
+            items.map((item) =>
+              item.id === id ? projectForKey({ ...item, ...payload }, entryKey) : item
+            )
           )
         );
       }
-      return { previousData };
+      return { previousData, previousEntries };
     },
     onError: (_err, _variables, context) => {
       restorePreviousCache(context);
     },
     onSuccess: (updatedItem) => {
-      queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+      applyAcrossMatchingCaches((entryKey, old) =>
         updateEntityCache<T>(old, (items) =>
-          items.map((item) => (item.id === updatedItem.id ? updatedItem : item))
+          items.map((item) =>
+            item.id === updatedItem.id
+              ? projectForKey({ ...item, ...updatedItem }, entryKey)
+              : item
+          )
         )
       );
       invalidateRelatedQueries();
@@ -241,14 +335,14 @@ export function useEntityOrchestration<T extends { id: string }>({
   const { mutateAsync: removeItem } = useMutation({
     mutationFn: async (id: string) => apiClient.delete(`${endpoint}/${id}`),
     onMutate: async (id) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
-      if (previousData !== undefined) {
-        queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+      await queryClient.cancelQueries({ queryKey: targetPrefix });
+      const { previousData, previousEntries } = snapshotMatchingCaches();
+      if (previousData !== undefined || previousEntries.length > 0) {
+        applyAcrossMatchingCaches((_entryKey, old) =>
           updateEntityCache<T>(old, (items) => items.filter((item) => item.id !== id), -1)
         );
       }
-      return { previousData };
+      return { previousData, previousEntries };
     },
     onSuccess: () => {
       invalidateRelatedQueries();
@@ -264,11 +358,11 @@ export function useEntityOrchestration<T extends { id: string }>({
   const { mutateAsync: removeBatchItems } = useMutation({
     mutationFn: async (ids: string[]) => apiClient.delete(`${endpoint}/batch`, { ids }),
     onMutate: async (ids) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
-      if (previousData !== undefined) {
+      await queryClient.cancelQueries({ queryKey: targetPrefix });
+      const { previousData, previousEntries } = snapshotMatchingCaches();
+      if (previousData !== undefined || previousEntries.length > 0) {
         const idSet = new Set(ids);
-        queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+        applyAcrossMatchingCaches((_entryKey, old) =>
           updateEntityCache<T>(
             old,
             (items) => items.filter((item) => !idSet.has(item.id)),
@@ -276,11 +370,11 @@ export function useEntityOrchestration<T extends { id: string }>({
           )
         );
       }
-      return { previousData };
+      return { previousData, previousEntries };
     },
     onSuccess: (_data, ids) => {
       const idSet = new Set(ids);
-      queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+      applyAcrossMatchingCaches((_entryKey, old) =>
         updateEntityCache<T>(old, (items) => items.filter((item) => !idSet.has(item.id)))
       );
       invalidateRelatedQueries();
@@ -297,24 +391,28 @@ export function useEntityOrchestration<T extends { id: string }>({
     mutationFn: async ({ ids, payload }: { ids: string[]; payload: Partial<T> }) =>
       apiClient.post<unknown>(`${endpoint}/batch`, { ids, ...payload }),
     onMutate: async ({ ids, payload }) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
-      if (previousData !== undefined) {
+      await queryClient.cancelQueries({ queryKey: targetPrefix });
+      const { previousData, previousEntries } = snapshotMatchingCaches();
+      if (previousData !== undefined || previousEntries.length > 0) {
         const idSet = new Set(ids);
-        queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+        applyAcrossMatchingCaches((entryKey, old) =>
           updateEntityCache<T>(old, (items) =>
-            items.map((item) => (idSet.has(item.id) ? { ...item, ...payload } : item))
+            items.map((item) =>
+              idSet.has(item.id) ? projectForKey({ ...item, ...payload }, entryKey) : item
+            )
           )
         );
       }
-      return { previousData };
+      return { previousData, previousEntries };
     },
     onSuccess: (_data, variables) => {
       const idSet = new Set(variables.ids);
-      queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+      applyAcrossMatchingCaches((entryKey, old) =>
         updateEntityCache<T>(old, (items) =>
           items.map((item) =>
-            idSet.has(item.id) ? { ...item, ...variables.payload } : item
+            idSet.has(item.id)
+              ? projectForKey({ ...item, ...variables.payload }, entryKey)
+              : item
           )
         )
       );
@@ -331,10 +429,10 @@ export function useEntityOrchestration<T extends { id: string }>({
   const { mutateAsync: reorderItems } = useMutation({
     mutationFn: async (orderedIds: string[]) => apiClient.put(endpoint, { action: 'reorder', orderedIds }),
     onMutate: async (orderedIds) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
-      if (previousData !== undefined) {
-        queryClient.setQueryData<EntityCacheValue<T> | undefined>(queryKey, (old) =>
+      await queryClient.cancelQueries({ queryKey: targetPrefix });
+      const { previousData, previousEntries } = snapshotMatchingCaches();
+      if (previousData !== undefined || previousEntries.length > 0) {
+        applyAcrossMatchingCaches((_entryKey, old) =>
           updateEntityCache<T>(old, (items) => {
             const entityMap = new Map<string, T>(items.map((entity) => [entity.id, entity]));
             const reordered: T[] = [];
@@ -350,7 +448,7 @@ export function useEntityOrchestration<T extends { id: string }>({
           })
         );
       }
-      return { previousData };
+      return { previousData, previousEntries };
     },
     onSuccess: () => {
       invalidateRelatedQueries();

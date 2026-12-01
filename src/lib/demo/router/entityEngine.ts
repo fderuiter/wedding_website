@@ -367,7 +367,47 @@ const attractionsDescriptor: DemoEntityDescriptor<AttractionDTO> = {
 const seatingTablesDescriptor: DemoEntityDescriptor<SeatingTableDTO> = {
   auditType: 'SeatingTable',
   notFoundError: 'Table not found',
-  selectAll: (d) => d.seatingTables,
+  selectAll: (d) => {
+    const guestMap = new Map<string, InvitationCodeDTO[]>();
+    for (const g of d.guests) {
+      if (!g.tableId) continue;
+      const list = guestMap.get(g.tableId) ?? [];
+      list.push({
+        ...g,
+        ...(Array.isArray(g.subEventRsvps)
+          ? {
+            subEventRsvps: g.subEventRsvps.map((rsvp) => {
+              const rawSubEvent = (rsvp as unknown as { subEvent?: { id?: string; title?: string } }).subEvent;
+              if (!rawSubEvent) return rsvp;
+              return {
+                ...rsvp,
+                subEvent: { id: rawSubEvent.id ?? '', title: rawSubEvent.title ?? 'Event' },
+              } as typeof rsvp;
+            }),
+          }
+          : {}),
+      });
+      guestMap.set(g.tableId, list);
+    }
+    return [...d.seatingTables]
+      .sort((a, b) => {
+        const cmp = String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? ''));
+        return cmp !== 0 ? cmp : String(a.id).localeCompare(String(b.id));
+      })
+      .map((table) => {
+        const seatedFromDataset = guestMap.get(table.id);
+        const rawOccupants =
+          seatedFromDataset && seatedFromDataset.length > 0
+            ? seatedFromDataset
+            : (table.invitationCodes ?? []);
+        return {
+          ...table,
+          invitationCodes: [...rawOccupants].sort(
+            (a, b) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999)
+          ),
+        };
+      });
+  },
   buildCreated: (body, _dataset, now) => {
     const nowIso = now.toISOString();
     const resolvedShape: SeatingTableDTO['shape'] =
@@ -1099,13 +1139,45 @@ function dispatchEntityCollectionGet(
   const limitParam = Number(url.searchParams.get('limit') || '0');
 
   const baseItems = descriptor.selectAll(dataset);
-  const filtered = descriptor.filterList ? descriptor.filterList(baseItems, url, search) : baseItems;
-  const effectiveLimit = limitParam > 0 ? limitParam : Math.max(50, filtered.length);
+  const filteredBase = descriptor.filterList
+    ? descriptor.filterList(baseItems, url, search)
+    : baseItems;
+  const orderField = url.searchParams.get('orderBy')?.trim();
+  const orderDir =
+    (url.searchParams.get('orderDir') || 'desc').trim().toLowerCase() === 'asc' ? 'asc' : 'desc';
+  const filtered =
+    orderField
+      ? [...filteredBase].sort((a, b) => {
+        const recA = a as Record<string, unknown>;
+        const recB = b as Record<string, unknown>;
+        const valA = recA[orderField] instanceof Date ? (recA[orderField] as Date).toISOString() : String(recA[orderField] ?? '');
+        const valB = recB[orderField] instanceof Date ? (recB[orderField] as Date).toISOString() : String(recB[orderField] ?? '');
+        const cmp = valA.localeCompare(valB);
+        if (cmp !== 0) {
+          return orderDir === 'asc' ? cmp : -cmp;
+        }
+        return String(a.id).localeCompare(String(b.id));
+      })
+      : filteredBase;
+  const defaultLimit = descriptor === (seatingTablesDescriptor as unknown) ? 50 : Math.max(50, filtered.length);
+  const maxEntityLimit = descriptor === (invitationCodesDescriptor as unknown) ? 1000 : 100;
+  const effectiveLimit =
+    limitParam > 0 ? Math.min(limitParam, maxEntityLimit) : defaultLimit;
+  const hasExplicitSkip = url.searchParams.has('skip');
+  const skip = hasExplicitSkip
+    ? Math.max(0, Number(url.searchParams.get('skip') || '0') || 0)
+    : (page - 1) * effectiveLimit;
 
   if (descriptor.paginatedEnvelope) {
-    const start = limitParam > 0 ? (page - 1) * limitParam : 0;
-    const paged = limitParam > 0 ? filtered.slice(start, start + limitParam) : filtered;
+    const start = limitParam > 0 || hasExplicitSkip ? skip : 0;
+    const paged =
+      limitParam > 0 || hasExplicitSkip
+        ? filtered.slice(start, start + effectiveLimit)
+        : filtered;
     const totalPages = Math.max(1, Math.ceil(filtered.length / effectiveLimit));
+    const headers = buildPaginationHeaders(filtered.length, page, effectiveLimit);
+    headers['X-Has-Next-Page'] = String(start + paged.length < filtered.length);
+    headers['X-Has-Prev-Page'] = String(start > 0 || page > 1);
     return jsonResponse(
       {
         success: true,
@@ -1118,14 +1190,23 @@ function dispatchEntityCollectionGet(
         },
       },
       200,
-      buildPaginationHeaders(filtered.length, page, effectiveLimit)
+      headers
     );
   }
 
+  const shouldSliceCollection =
+    descriptor === (seatingTablesDescriptor as unknown) || limitParam > 0 || hasExplicitSkip || page > 1;
+  const pagedCollection = shouldSliceCollection
+    ? filtered.slice(skip, skip + effectiveLimit)
+    : filtered;
+  const headers = buildPaginationHeaders(filtered.length, page, effectiveLimit);
+  headers['X-Has-Next-Page'] = String(skip + pagedCollection.length < filtered.length);
+  headers['X-Has-Prev-Page'] = String(skip > 0 || page > 1);
+
   return jsonResponse(
-    { success: true, data: filtered },
+    { success: true, data: pagedCollection },
     200,
-    buildPaginationHeaders(filtered.length, page, effectiveLimit)
+    headers
   );
 }
 

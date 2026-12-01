@@ -79,6 +79,7 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
   ]);
 
   const totalPages = limit > 0 ? Math.ceil(total / limit) : 0;
+  const hasNextPage = skip !== undefined ? skip + records.length < total : page < totalPages;
 
   const responseHeaders: Record<string, string> = {
     'X-Total-Count': String(total),
@@ -87,13 +88,13 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
     'X-Total-Pages': String(totalPages),
     'X-Per-Page': String(limit),
     'X-Current-Page': String(page),
-    'X-Has-Next-Page': String(page < totalPages),
-    'X-Has-Prev-Page': String(page > 1),
+    'X-Has-Next-Page': String(hasNextPage),
+    'X-Has-Prev-Page': String(skip !== undefined ? skip > 0 : page > 1),
     'Access-Control-Expose-Headers':
       'X-Total-Count, X-Page, X-Limit, X-Total-Pages, X-Per-Page, X-Current-Page, X-Has-Next-Page, X-Has-Prev-Page, X-Next-Cursor',
   };
 
-  if (records.length > 0 && (records.length === limit || page < totalPages)) {
+  if (records.length > 0 && (records.length === limit || hasNextPage)) {
     if (records[records.length - 1]?.id) {
       responseHeaders['X-Next-Cursor'] = records[records.length - 1].id;
     }

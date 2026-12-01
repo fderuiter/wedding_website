@@ -337,7 +337,7 @@ export default function ThankYouNotesPage() {
   const loadInvitationCatalog = useCallback(async () => {
     try {
       const inviteRes = await fetch(
-        withBasePath('/api/admin/invitation-codes/catalog?limit=500')
+        withBasePath('/api/admin/invitation-codes/catalog?limit=500&view=address')
       );
       if (inviteRes.ok) {
         const inviteJson = await inviteRes.json();
@@ -656,7 +656,7 @@ export default function ThankYouNotesPage() {
 
     setIsSearchingHouseholds(true);
     try {
-      const params = new URLSearchParams({ search: trimmed, limit: '8' });
+      const params = new URLSearchParams({ search: trimmed, limit: '8', view: 'address' });
       const res = await fetch(withBasePath(`/api/admin/invitation-codes/catalog?${params.toString()}`));
       if (!res.ok) {
         throw new Error('Failed to search guest households.');

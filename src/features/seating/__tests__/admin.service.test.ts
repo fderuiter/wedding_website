@@ -1,7 +1,9 @@
 /** @jest-environment node */
 
 import { SeatingTableAdminService } from '../admin.service';
+import { computeTableMealCounts, getInvitationPartyMembers } from '../utils/seatingHelpers';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
+import { prisma } from '@/lib/prisma';
 
 const mockTxSeatingTableCreate = jest.fn();
 const mockTxSeatingTableUpdate = jest.fn();
@@ -54,6 +56,12 @@ jest.mock('@/lib/prisma', () => {
       snapshotVersion: {
         create: jest.fn(),
         createMany: jest.fn(),
+      },
+      householdMember: {
+        findMany: jest.fn(),
+      },
+      subEvent: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
       $executeRaw: jest.fn(),
       $transaction: jest.fn((callback) => callback(mockTx)),
@@ -1372,6 +1380,170 @@ describe('SeatingTableAdminService', () => {
           seatNumber: 1,
         })
       );
+    });
+  });
+
+  describe('findMany payload projection & meal/dietary parity', () => {
+    it('omits subEvent.mealOptions from nested seated RSVPs, enforces deterministic id tie-breaker, and preserves meal & dietary summaries', async () => {
+      const mockTableFindMany = prisma.seatingTable.findMany as jest.Mock;
+      const mockSubEventFindMany = (prisma as unknown as { subEvent: { findMany: jest.Mock } })
+        .subEvent.findMany;
+
+      mockTableFindMany.mockResolvedValueOnce([
+        {
+          id: 'tbl-1',
+          name: 'Table 1',
+          shape: 'round',
+          capacity: 8,
+          invitationCodes: [
+            {
+              id: 'inv-modern',
+              code: 'MOD1',
+              guestName: 'Clara Oswald',
+              used: true,
+              seatNumber: 1,
+              dietaryNotes: 'Gluten-Free',
+              extraFields: {
+                attendanceStatus: 'attending',
+                mealSelections: [
+                  {
+                    subEventId: 'se-dinner',
+                    subEventTitle: 'Reception Dinner',
+                    selections: [
+                      {
+                        memberId: 'mem-clara',
+                        attendeeName: 'Clara Oswald',
+                        optionId: 'opt-salmon',
+                        label: 'Herb Roasted Salmon',
+                        dietaryTags: ['GF'],
+                      },
+                    ],
+                  },
+                ],
+              },
+              members: [
+                {
+                  id: 'mem-clara',
+                  fullName: 'Clara Oswald',
+                  role: 'PRIMARY',
+                  dietaryNotes: 'Gluten-Free',
+                  tags: [],
+                  displayOrder: 0,
+                  seatNumber: 1,
+                },
+              ],
+              subEventRsvps: [
+                {
+                  id: 'rsvp-mod',
+                  subEventId: 'se-dinner',
+                  status: 'attending',
+                  plusOneCount: 0,
+                  plusOneNames: [],
+                  mealSelections: ['Herb Roasted Salmon'],
+                  subEvent: { id: 'se-dinner', title: 'Reception Dinner' },
+                  memberRsvps: [
+                    {
+                      id: 'mr-clara',
+                      householdMemberId: 'mem-clara',
+                      status: 'attending',
+                      mealOptionId: 'opt-salmon',
+                      dietaryNotes: 'Gluten-Free',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+
+      const tables = await service.findMany({
+        skip: 0,
+        take: 50,
+        orderBy: { createdAt: 'desc' },
+      });
+      expect(mockTableFindMany).toHaveBeenCalledTimes(1);
+      const passedArgs = mockTableFindMany.mock.calls[0][0];
+
+      // 1. Deterministic tie-breaker appended to route orderBy
+      expect(passedArgs.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'asc' }]);
+
+      // 2. Nested subEvent select omits mealOptions JSONB
+      const nestedSubEventSelect =
+        passedArgs.include.invitationCodes.include.subEventRsvps.include.subEvent.select;
+      expect(nestedSubEventSelect).toEqual({ id: true, title: true });
+      expect(nestedSubEventSelect).not.toHaveProperty('mealOptions');
+
+      // 3. Zero extra subEvent lookup when extraFields.mealSelections already resolves labels
+      expect(mockSubEventFindMany).not.toHaveBeenCalled();
+
+      const summary = computeTableMealCounts(tables[0].invitationCodes as any);
+      expect(summary.mealCounts).toEqual([{ label: 'Herb Roasted Salmon', count: 1 }]);
+      expect(summary.dietaryCounts.map((d) => d.shortLabel)).toContain('GF');
+
+      const members = getInvitationPartyMembers(tables[0].invitationCodes![0] as any);
+      expect(members[0]?.mealChoice).toBe('Herb Roasted Salmon');
+
+      // 4. Backfills SubEvent.mealOptions once when raw-seeded memberRsvps only carry mealOptionId
+      mockTableFindMany.mockResolvedValueOnce([
+        {
+          id: 'tbl-2',
+          name: 'Table 2',
+          shape: 'round',
+          capacity: 8,
+          invitationCodes: [
+            {
+              id: 'inv-raw',
+              code: 'RAW1',
+              guestName: 'Rory Williams',
+              used: true,
+              seatNumber: 1,
+              extraFields: { attendanceStatus: 'attending' },
+              members: [
+                {
+                  id: 'mem-rory',
+                  fullName: 'Rory Williams',
+                  role: 'PRIMARY',
+                  displayOrder: 0,
+                  seatNumber: 1,
+                },
+              ],
+              subEventRsvps: [
+                {
+                  id: 'rsvp-raw',
+                  subEventId: 'se-dinner',
+                  status: 'attending',
+                  plusOneCount: 0,
+                  plusOneNames: [],
+                  mealSelections: [],
+                  subEvent: { id: 'se-dinner', title: 'Reception Dinner' },
+                  memberRsvps: [
+                    {
+                      id: 'mr-rory',
+                      householdMemberId: 'mem-rory',
+                      status: 'attending',
+                      mealOptionId: 'opt-steak',
+                      dietaryNotes: 'Nut allergy',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+      mockSubEventFindMany.mockResolvedValueOnce([
+        {
+          id: 'se-dinner',
+          mealOptions: [{ id: 'opt-steak', name: 'Filet Mignon' }],
+        },
+      ]);
+
+      const rawTables = await service.findMany({ skip: 0, take: 50 });
+      expect(mockSubEventFindMany).toHaveBeenCalledTimes(1);
+      const rawSummary = computeTableMealCounts(rawTables[0].invitationCodes as any);
+      expect(rawSummary.mealCounts).toEqual([{ label: 'Filet Mignon', count: 1 }]);
+      expect(rawSummary.dietaryCounts.map((d) => d.shortLabel)).toContain('NF');
     });
   });
 });

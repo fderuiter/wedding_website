@@ -1552,4 +1552,75 @@ describe('ThankYouNotesPage', () => {
 
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('requests view=address on initial catalog fetch and interactive household search', async () => {
+    const catalogUrls: string[] = [];
+    (global.fetch as jest.Mock).mockImplementation((url: string) => {
+      if (url.includes('/api/admin/invitation-codes/catalog')) {
+        catalogUrls.push(url);
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 'inv-addr-1',
+                  code: 'ADDR01',
+                  guestName: 'Alice Johnson',
+                  householdName: 'Johnson Household',
+                  addressLine1: '100 Main St',
+                  city: 'Denver',
+                  state: 'CO',
+                  zipCode: '80202',
+                },
+              ],
+            },
+          }),
+        });
+      }
+      if (url.startsWith('/api/registry/items')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { items: [] } }),
+        });
+      }
+      if (url.includes('/api/admin/thank-you-notes')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => mockData,
+        });
+      }
+      return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+    });
+
+    render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+    });
+
+    // Open offline gift drawer -> initial catalog load uses view=address
+    fireEvent.click(screen.getByRole('button', { name: 'Record Offline Gift' }));
+    await waitFor(() => {
+      expect(
+        catalogUrls.some((u) => u.includes('/api/admin/invitation-codes/catalog?limit=500&view=address'))
+      ).toBe(true);
+    });
+
+    // Interactive household search in edit mode also uses view=address
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+    const searchInput = screen.getByLabelText('Search guest household for Alice Johnson');
+    fireEvent.change(searchInput, { target: { value: 'Johnson' } });
+
+    await waitFor(() => {
+      expect(
+        catalogUrls.some((u) => u.includes('view=address') && u.includes('search=Johnson'))
+      ).toBe(true);
+    });
+  });
 });

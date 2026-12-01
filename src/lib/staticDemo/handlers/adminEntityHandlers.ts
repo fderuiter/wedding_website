@@ -201,8 +201,26 @@ function listEntityDtos(
         .map((r) => toRegistryItemDto(snapshot, r));
     case 'invitation-codes':
       return snapshot.invitationCode.map((i) => toInvitationCodeDto(snapshot, i));
-    case 'seating-tables':
-      return snapshot.seatingTable.map((t) => toSeatingTableDto(snapshot, t));
+    case 'seating-tables': {
+      const orderField = searchParams.get('orderBy')?.trim() || 'createdAt';
+      const orderDir =
+        (searchParams.get('orderDir') || 'desc').trim().toLowerCase() === 'asc'
+          ? 'asc'
+          : 'desc';
+      return [...snapshot.seatingTable]
+        .sort((a, b) => {
+          const recA = a as unknown as Record<string, unknown>;
+          const recB = b as unknown as Record<string, unknown>;
+          const cmp = String(recA[orderField] ?? '').localeCompare(
+            String(recB[orderField] ?? ''),
+          );
+          if (cmp !== 0) {
+            return orderDir === 'asc' ? cmp : -cmp;
+          }
+          return String(a.id).localeCompare(String(b.id));
+        })
+        .map((t) => toSeatingTableDto(snapshot, t));
+    }
     case 'sub-events':
       return [...snapshot.subEvent]
         .sort((a, b) => (a.startTime ?? '').localeCompare(b.startTime ?? ''))
@@ -933,6 +951,10 @@ export async function handleAdminEntityRoutes(
       const total = allRecords.length;
       const totalPages = limit > 0 ? Math.ceil(total / limit) : 0;
       const paged = allRecords.slice(skip, skip + limit);
+      const hasNextPage = searchParams.has('skip')
+        ? skip + paged.length < total
+        : page < totalPages;
+      const hasPrevPage = searchParams.has('skip') ? skip > 0 : page > 1;
 
       const headers: Record<string, string> = {
         'X-Total-Count': String(total),
@@ -941,13 +963,13 @@ export async function handleAdminEntityRoutes(
         'X-Total-Pages': String(totalPages),
         'X-Per-Page': String(limit),
         'X-Current-Page': String(page),
-        'X-Has-Next-Page': String(page < totalPages),
-        'X-Has-Prev-Page': String(page > 1),
+        'X-Has-Next-Page': String(hasNextPage),
+        'X-Has-Prev-Page': String(hasPrevPage),
         'Access-Control-Expose-Headers':
           'X-Total-Count, X-Page, X-Limit, X-Total-Pages, X-Per-Page, X-Current-Page, X-Has-Next-Page, X-Has-Prev-Page, X-Next-Cursor',
       };
       const lastItem = paged[paged.length - 1];
-      if (lastItem && typeof lastItem.id === 'string' && page < totalPages) {
+      if (lastItem && typeof lastItem.id === 'string' && hasNextPage) {
         headers['X-Next-Cursor'] = lastItem.id;
       }
 

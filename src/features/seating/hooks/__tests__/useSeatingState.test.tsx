@@ -1357,5 +1357,133 @@ describe('useSeatingState & seatingReducer', () => {
       expect(result.current.allGuests[0].tableId).toBe('real-table-a');
       expect(result.current.allGuests[0].seatNumber).toBe(1);
     });
+
+    it('paginates multi-page seating-tables from skip=50 without re-fetching page 1 and scopes catalog to view=seating&seatingFilter=unassigned', async () => {
+      const requestedUrls: string[] = [];
+      const firstPageTables = Array.from({ length: 50 }, (_, idx) => ({
+        id: `tbl-${String(idx + 1).padStart(2, '0')}`,
+        name: `Table ${String(idx + 1).padStart(2, '0')}`,
+        shape: 'round',
+        capacity: 8,
+        x: 50,
+        y: 50,
+        rotation: 0,
+        isSample: idx === 0,
+        invitationCodes:
+          idx === 1
+            ? [
+              {
+                id: 'seated-real-1',
+                code: 'SEAT01',
+                guestName: 'Already Seated',
+                tableId: 'tbl-02',
+                seatNumber: 1,
+                used: true,
+                isSample: false,
+              },
+            ]
+            : [],
+      }));
+      const secondPageTables = Array.from({ length: 10 }, (_, idx) => ({
+        id: `tbl-${idx + 51}`,
+        name: `Table ${idx + 51}`,
+        shape: 'round',
+        capacity: 8,
+        x: 100,
+        y: 100,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [],
+      }));
+
+      fetchMock.mockImplementation((url: string | URL | Request) => {
+        const urlStr = url.toString();
+        requestedUrls.push(urlStr);
+
+        if (urlStr.endsWith('/api/admin/seating-tables')) {
+          return Promise.resolve({
+            ok: true,
+            headers: new Headers({
+              'X-Total-Count': '60',
+              'X-Has-Next-Page': 'true',
+            }),
+            json: () => Promise.resolve(firstPageTables),
+          } as Response);
+        }
+        if (urlStr.includes('/api/admin/seating-tables?page=2&skip=50&limit=100')) {
+          return Promise.resolve({
+            ok: true,
+            headers: new Headers({
+              'X-Total-Count': '60',
+              'X-Has-Next-Page': 'false',
+            }),
+            json: () => Promise.resolve(secondPageTables),
+          } as Response);
+        }
+        if (urlStr.includes('/api/admin/invitation-codes/catalog')) {
+          return Promise.resolve({
+            ok: true,
+            headers: new Headers({
+              'X-Total-Count': '1',
+              'X-Total-Pages': '1',
+              'X-Hidden-Sample-Count': '4',
+            }),
+            json: () =>
+              Promise.resolve({
+                items: [
+                  {
+                    id: 'unseated-real-1',
+                    code: 'UNSEAT01',
+                    guestName: 'Unseated Eligible',
+                    tableId: null,
+                    seatNumber: null,
+                    used: true,
+                    isSample: false,
+                  },
+                ],
+                total: 1,
+                totalPages: 1,
+                hiddenSampleCount: 4,
+              }),
+          } as Response);
+        }
+        return Promise.reject(new Error(`Unexpected URL: ${urlStr}`));
+      });
+
+      const { result } = renderHook(() => useSeatingState());
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Verify skip=0 was NEVER re-requested — pagination started directly at skip=50!
+      expect(requestedUrls.some((u) => u.includes('skip=0'))).toBe(false);
+      expect(
+        requestedUrls.filter((u) => u.includes('/api/admin/seating-tables'))
+      ).toEqual([
+        '/api/admin/seating-tables',
+        '/api/admin/seating-tables?page=2&skip=50&limit=100',
+      ]);
+
+      // Verify catalog requested view=seating&seatingFilter=unassigned&orderBy=code&orderDir=asc
+      const catalogCalls = requestedUrls.filter((u) =>
+        u.includes('/api/admin/invitation-codes/catalog')
+      );
+      expect(catalogCalls).toHaveLength(1);
+      expect(catalogCalls[0]).toContain('view=seating');
+      expect(catalogCalls[0]).toContain('seatingFilter=unassigned');
+      expect(catalogCalls[0]).toContain('orderBy=code');
+      expect(catalogCalls[0]).toContain('orderDir=asc');
+
+      // 59 real tables (1 sample hidden), 2 real guests (1 seated from table + 1 unseated from catalog), 4 hidden sample guests reported
+      expect(result.current.tables).toHaveLength(59);
+      expect(result.current.hiddenSampleTableCount).toBe(1);
+      expect(result.current.hiddenSampleGuestCount).toBe(4);
+      expect(result.current.allGuests.map((g) => g.id).sort()).toEqual([
+        'seated-real-1',
+        'unseated-real-1',
+      ]);
+      expect(result.current.unassignedGuests.map((g) => g.id)).toEqual(['unseated-real-1']);
+    });
   });
 });

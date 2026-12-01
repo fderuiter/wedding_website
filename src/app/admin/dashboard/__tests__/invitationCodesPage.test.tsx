@@ -2844,6 +2844,78 @@ describe('InvitationCodesDashboardPage', () => {
         expect(mockMergeDuplicates).toHaveBeenCalledWith('inv-primary', ['addr-matched']);
       });
     });
+
+    it('requests view=roster and renders live sub-event pills and catering counts when subEventRsvps is omitted', async () => {
+      const originalFetch = global.fetch;
+      global.fetch = jest.fn().mockImplementation((url: string) => {
+        if (url.includes('/api/admin/sub-events/access')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                success: true,
+                data: {
+                  subEvents: [
+                    {
+                      id: 'se-live-1',
+                      title: 'Renamed Garden Ceremony',
+                      isPrivate: false,
+                      allowedInvitationCodeIds: [],
+                    },
+                  ],
+                  invitationCodes: [],
+                },
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+
+      (useAdminInvitationCodes as jest.Mock).mockClear();
+      (useAdminInvitationCodes as jest.Mock).mockReturnValue({
+        data: [
+          {
+            id: 'roster-1',
+            guestName: 'Nora Roster',
+            code: 'ROSTER01',
+            used: true,
+            dietaryNotes: 'Vegan',
+            extraFields: {
+              attendanceStatus: 'attending',
+              plusOneCount: 1,
+              eventRsvps: [
+                {
+                  subEventId: 'se-live-1',
+                  subEventTitle: 'Stale Snapshot Title',
+                  status: 'attending',
+                  plusOneCount: 1,
+                },
+              ],
+            },
+          },
+        ],
+        isLoading: false,
+        error: null,
+        create: mockCreate,
+        update: mockUpdate,
+        remove: mockRemove,
+        removeBatch: mockRemoveBatch,
+        updateBatch: mockUpdateBatch,
+        batchUpdateTags: mockBatchUpdateTags,
+        mergeDuplicates: mockMergeDuplicates,
+        fetchAll: mockFetchAll,
+      });
+
+      try {
+        renderComponent();
+        expect(useAdminInvitationCodes).toHaveBeenCalledWith({ view: 'roster' });
+        // Live titleById takes precedence over stale snapshot title even without subEventRsvps
+        expect(await screen.findByText(/Renamed Garden Ceremony/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Stale Snapshot Title/i)).not.toBeInTheDocument();
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
   });
 });
 

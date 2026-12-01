@@ -1559,4 +1559,102 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(deletedFull.data.previous.phone).toBe('[REDACTED]');
     expect(deletedFull.data.previous.ssn).toBe('[REDACTED]');
   });
+
+  it('supports scoped catalog views, seatingFilter=unassigned, validation 400s, and multi-page seating-tables skip pagination', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    // 1. Invalid query params return HTTP 400
+    expect(
+      (await router('http://localhost:3000/api/admin/invitation-codes/catalog?view=invalid'))
+        ?.status,
+    ).toBe(400);
+    expect(
+      (
+        await router(
+          'http://localhost:3000/api/admin/invitation-codes/catalog?seatingFilter=invalid',
+        )
+      )?.status,
+    ).toBe(400);
+
+    // 2. Narrow projections per view
+    const codesRes = await router(
+      'http://localhost:3000/api/admin/invitation-codes/catalog?view=codes',
+    );
+    expect(codesRes?.status).toBe(200);
+    const codesItems = (await codesRes!.json()).data.items;
+    expect(Object.keys(codesItems[0]).sort()).toEqual(['code', 'id', 'isSample', 'partyTags']);
+
+    const addrRes = await router(
+      'http://localhost:3000/api/admin/invitation-codes/catalog?view=address',
+    );
+    const addrItems = (await addrRes!.json()).data.items;
+    expect(addrItems[0]).not.toHaveProperty('subEventRsvps');
+    expect(addrItems[0]).not.toHaveProperty('members');
+
+    const rosterRes = await router(
+      'http://localhost:3000/api/admin/invitation-codes/catalog?view=roster',
+    );
+    const rosterItems = (await rosterRes!.json()).data.items;
+    expect(rosterItems[0]).not.toHaveProperty('subEventRsvps');
+
+    // 3. seatingFilter=unassigned excludes seated/sample/declined rows and reports hiddenSampleCount
+    // Mark first invite as non-sample unseated so we have a guaranteed non-sample unseated record
+    store.mutate((draft) => {
+      draft.invitationCode[0]!.isSample = false;
+      draft.invitationCode[0]!.tableId = null;
+      draft.invitationCode[0]!.used = true;
+    });
+    const unseatedRes = await router(
+      'http://localhost:3000/api/admin/invitation-codes/catalog?view=seating&seatingFilter=unassigned&orderBy=code&orderDir=asc',
+    );
+    expect(unseatedRes?.status).toBe(200);
+    expect(unseatedRes?.headers.get('X-Hidden-Sample-Count')).toBeDefined();
+    const unseatedData = (await unseatedRes!.json()).data;
+    expect(typeof unseatedData.hiddenSampleCount).toBe('number');
+    expect(unseatedData.items.length).toBeGreaterThanOrEqual(1);
+    expect(
+      unseatedData.items.every(
+        (g: { tableId: string | null; isSample: boolean }) => !g.tableId && !g.isSample,
+      ),
+    ).toBe(true);
+
+    // 4. Multi-page seating-tables skip=50 pagination & omitted subEvent.mealOptions
+    while (store.getSnapshot().seatingTable.length < 55) {
+      await router('http://localhost:3000/api/admin/seating-tables', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `Static Extra Table ${store.getSnapshot().seatingTable.length + 1}`,
+          shape: 'round',
+          capacity: 8,
+        }),
+      });
+    }
+    const page1Res = await router('http://localhost:3000/api/admin/seating-tables?skip=0&take=50');
+    expect(page1Res?.status).toBe(200);
+    expect(Number(page1Res?.headers.get('X-Total-Count'))).toBeGreaterThanOrEqual(55);
+    expect(page1Res?.headers.get('X-Has-Next-Page')).toBe('true');
+    const page1Items = (await page1Res!.json()).data;
+    expect(page1Items).toHaveLength(50);
+
+    const seatedTable = page1Items.find(
+      (t: { invitationCodes?: Array<{ subEventRsvps?: unknown[] }> }) =>
+        (t.invitationCodes?.length ?? 0) > 0 &&
+        (t.invitationCodes?.[0]?.subEventRsvps?.length ?? 0) > 0,
+    );
+    if (seatedTable) {
+      expect(seatedTable.invitationCodes[0].subEventRsvps[0].subEvent).not.toHaveProperty(
+        'mealOptions',
+      );
+    }
+
+    const page2Res = await router('http://localhost:3000/api/admin/seating-tables?skip=50&take=50');
+    expect(page2Res?.status).toBe(200);
+    expect(page2Res?.headers.get('X-Has-Next-Page')).toBe('false');
+    const page2Items = (await page2Res!.json()).data;
+    expect(page2Items.length).toBeGreaterThanOrEqual(5);
+    const page1Ids = new Set(page1Items.map((t: { id: string }) => t.id));
+    expect(page2Items.some((t: { id: string }) => page1Ids.has(t.id))).toBe(false);
+  });
 });

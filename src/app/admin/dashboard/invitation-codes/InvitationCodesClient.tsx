@@ -72,6 +72,22 @@ function getGuestAttendingPlusOneCount(item: InvitationCodeDTO): number {
       : null;
 
   if (extra) {
+    if (Array.isArray(extra.eventRsvps)) {
+      const attendingRows = extra.eventRsvps.filter(
+        (entry): entry is Record<string, unknown> =>
+          Boolean(entry && typeof entry === 'object' && (entry as Record<string, unknown>).status === 'attending')
+      );
+      if (attendingRows.length > 0) {
+        return Math.max(
+          0,
+          ...attendingRows.map((entry) =>
+            typeof entry.plusOneCount === 'number' && Number.isFinite(entry.plusOneCount)
+              ? Math.trunc(entry.plusOneCount)
+              : 0
+          )
+        );
+      }
+    }
     if (typeof extra.plusOneCount === 'number' && Number.isFinite(extra.plusOneCount)) {
       return Math.max(0, Math.trunc(extra.plusOneCount));
     }
@@ -137,8 +153,8 @@ function getGuestEventRsvpPills(
       if (rawStatus !== 'attending' && rawStatus !== 'declined' && rawStatus !== 'pending') return;
       const subEventId = typeof obj.subEventId === 'string' ? obj.subEventId : `evt-${idx}`;
       const title =
-        (typeof obj.subEventTitle === 'string' && obj.subEventTitle.trim()) ||
         titleById.get(subEventId) ||
+        (typeof obj.subEventTitle === 'string' && obj.subEventTitle.trim()) ||
         'Sub-Event';
       const plusOneCount =
         rawStatus === 'attending' && typeof obj.plusOneCount === 'number'
@@ -547,7 +563,7 @@ export default function InvitationCodesDashboardPage() {
     batchUpdateAttendance,
     mergeDuplicates,
     fetchAll,
-  } = useAdminInvitationCodes();
+  } = useAdminInvitationCodes({ view: 'roster' });
 
   const { data: rsvpSummary } = useQuery<RsvpSummaryResponse | null>({
     queryKey: RSVP_SUMMARY_QUERY_KEY,

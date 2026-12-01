@@ -1357,6 +1357,24 @@ export interface MergeInvitationCodesResult {
   };
 }
 
+const INVITATION_CATALOG_VIEWS = [
+  'full',
+  'codes',
+  'address',
+  'roster',
+  'seating',
+] as const;
+
+export type InvitationCatalogView = (typeof INVITATION_CATALOG_VIEWS)[number];
+
+const INVITATION_CATALOG_SEATING_FILTERS = [
+  'all',
+  'unassigned',
+] as const;
+
+export type InvitationCatalogSeatingFilter =
+  (typeof INVITATION_CATALOG_SEATING_FILTERS)[number];
+
 export const InvitationCatalogQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce
@@ -1377,9 +1395,12 @@ export const InvitationCatalogQuerySchema = z.object({
       'householdName',
       'partyGroup',
       'usedAt',
+      'id',
     ])
     .default('createdAt'),
   orderDir: z.enum(['asc', 'desc']).default('desc'),
+  view: z.enum(INVITATION_CATALOG_VIEWS).optional(),
+  seatingFilter: z.enum(INVITATION_CATALOG_SEATING_FILTERS).optional(),
 });
 
 interface InvitationSubEventMemberRsvpSummaryDTO {

@@ -6,8 +6,10 @@ export interface AdminHookOptions {
   enabled?: boolean;
 }
 
-export interface UseAdminEntityOrchestrationOptions {
+export interface UseAdminEntityOrchestrationOptions<T extends { id: string } = { id: string }> {
   queryKey: QueryKey;
+  cacheQueryKeyPrefix?: QueryKey;
+  projectCacheItem?: (_item: T, _cacheKey: QueryKey) => T;
   endpoint: string;
   fetchEndpoint?: string;
   invalidateQueryKeys?: readonly QueryKey[];
@@ -18,16 +20,20 @@ export interface UseAdminEntityOrchestrationOptions {
 
 export function useAdminEntityOrchestration<T extends { id: string }>({
   queryKey,
+  cacheQueryKeyPrefix,
+  projectCacheItem,
   endpoint,
   fetchEndpoint,
   invalidateQueryKeys,
   entityName,
   options,
   enabled,
-}: UseAdminEntityOrchestrationOptions) {
+}: UseAdminEntityOrchestrationOptions<T>) {
   const resolvedEnabled = options !== undefined ? options.enabled : enabled;
   return useEntityOrchestration<T>({
     queryKey,
+    cacheQueryKeyPrefix,
+    projectCacheItem,
     endpoint,
     fetchEndpoint,
     invalidateQueryKeys,

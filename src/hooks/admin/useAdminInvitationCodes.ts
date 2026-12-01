@@ -1,6 +1,10 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { apiClient } from '@/features/admin';
-import type { InvitationCodeDTO, MergeInvitationCodesResult } from '@/features/registry';
+import type {
+  InvitationCatalogView,
+  InvitationCodeDTO,
+  MergeInvitationCodesResult,
+} from '@/features/registry';
 import type {
   AdminSingleGuestRsvpOverrideDTO,
   AdminBatchAttendanceOverrideDTO,
@@ -15,6 +19,10 @@ import { useAdminEntityOrchestration, type AdminHookOptions } from './useAdminEn
 
 type TagUpdateAction = 'add' | 'remove' | 'replace';
 
+export interface UseAdminInvitationCodesOptions extends AdminHookOptions {
+  view?: InvitationCatalogView;
+}
+
 interface PaginatedInvitationCache {
   items: InvitationCodeDTO[];
   total?: number;
@@ -24,6 +32,7 @@ interface PaginatedInvitationCache {
 }
 
 type InvitationCacheValue = InvitationCodeDTO[] | PaginatedInvitationCache;
+type InvitationQuerySnapshotEntries = Array<[QueryKey, InvitationCacheValue | undefined]>;
 
 interface BatchUpdateTagsResponse {
   success?: boolean;
@@ -57,6 +66,62 @@ const INVITATION_CODES_QUERY_KEY = ['admin-invitation-codes'] as const;
 const INVITATION_CODES_ENDPOINT = '/api/admin/invitation-codes';
 const INVITATION_CODES_CATALOG_ENDPOINT = `${INVITATION_CODES_ENDPOINT}/catalog?limit=${INVITATION_MAX_CATALOG_LIMIT}`;
 
+function resolveInvitationQueryKey(view?: InvitationCatalogView): QueryKey {
+  if (!view || view === 'full') {
+    return INVITATION_CODES_QUERY_KEY;
+  }
+  return [...INVITATION_CODES_QUERY_KEY, view] as const;
+}
+
+function resolveInvitationCatalogEndpoint(view?: InvitationCatalogView): string {
+  if (!view || view === 'full') {
+    return INVITATION_CODES_CATALOG_ENDPOINT;
+  }
+  return `${INVITATION_CODES_CATALOG_ENDPOINT}&view=${encodeURIComponent(view)}`;
+}
+
+function projectInvitationForCacheKey(
+  item: InvitationCodeDTO,
+  cacheKey: QueryKey
+): InvitationCodeDTO {
+  const viewSegment = Array.isArray(cacheKey) ? cacheKey[1] : undefined;
+  if (viewSegment === 'codes') {
+    return {
+      id: item.id,
+      code: item.code ?? '',
+      isSample: Boolean(item.isSample),
+      partyTags: Array.isArray(item.partyTags) ? item.partyTags : [],
+    } as InvitationCodeDTO;
+  }
+  if (viewSegment === 'address') {
+    return {
+      id: item.id,
+      code: item.code ?? '',
+      guestName: item.guestName ?? '',
+      email: item.email ?? null,
+      householdName: item.householdName ?? null,
+      partyGroup: item.partyGroup ?? null,
+      partyTags: Array.isArray(item.partyTags) ? item.partyTags : [],
+      isSample: Boolean(item.isSample),
+      addressLine1: item.addressLine1 ?? null,
+      addressLine2: item.addressLine2 ?? null,
+      city: item.city ?? null,
+      state: item.state ?? null,
+      zipCode: item.zipCode ?? null,
+      country: item.country ?? null,
+    } as InvitationCodeDTO;
+  }
+  if (viewSegment === 'roster') {
+    if ('subEventRsvps' in item) {
+      const clone = { ...item };
+      delete clone.subEventRsvps;
+      return clone;
+    }
+    return item;
+  }
+  return item;
+}
+
 function isPaginatedCache(value: unknown): value is PaginatedInvitationCache {
   return (
     Boolean(value) &&
@@ -83,6 +148,21 @@ function updateInvitationCache(
   return old;
 }
 
+function setAllInvitationCaches(
+  queryClient: QueryClient,
+  updaterForKey: (_cacheKey: QueryKey, _items: InvitationCodeDTO[]) => InvitationCodeDTO[]
+): void {
+  const entries = queryClient.getQueriesData<InvitationCacheValue>({
+    queryKey: INVITATION_CODES_QUERY_KEY,
+  });
+  for (const [entryKey, entryVal] of entries) {
+    if (entryVal === undefined) continue;
+    queryClient.setQueryData<InvitationCacheValue | undefined>(entryKey, (old) =>
+      updateInvitationCache(old, (items) => updaterForKey(entryKey, items))
+    );
+  }
+}
+
 function computeNextTags(
   existingTags: string[] | undefined,
   cleanTags: string[],
@@ -104,12 +184,18 @@ const INVITATION_INVALIDATE_QUERY_KEYS = [
   ADMIN_ONBOARDING_MILESTONES_QUERY_KEY,
 ] as const;
 
-export function useAdminInvitationCodes(options?: AdminHookOptions) {
+export function useAdminInvitationCodes(options?: UseAdminInvitationCodesOptions) {
   const queryClient = useQueryClient();
+  const view = options?.view;
+  const scopedQueryKey = resolveInvitationQueryKey(view);
+  const scopedCatalogEndpoint = resolveInvitationCatalogEndpoint(view);
+
   const orchestration = useAdminEntityOrchestration<InvitationCodeDTO>({
-    queryKey: INVITATION_CODES_QUERY_KEY,
+    queryKey: scopedQueryKey,
+    cacheQueryKeyPrefix: INVITATION_CODES_QUERY_KEY,
+    projectCacheItem: projectInvitationForCacheKey,
     endpoint: INVITATION_CODES_ENDPOINT,
-    fetchEndpoint: INVITATION_CODES_CATALOG_ENDPOINT,
+    fetchEndpoint: scopedCatalogEndpoint,
     invalidateQueryKeys: INVITATION_INVALIDATE_QUERY_KEYS,
     entityName: 'invitation code',
     options,
@@ -141,39 +227,37 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
       }),
     onMutate: async ({ ids, tags, action = 'add' }) => {
       await queryClient.cancelQueries({ queryKey: INVITATION_CODES_QUERY_KEY });
-      const previousData = queryClient.getQueryData<InvitationCacheValue>(
-        INVITATION_CODES_QUERY_KEY
-      );
-      if (previousData !== undefined) {
+      const previousEntries: InvitationQuerySnapshotEntries =
+        queryClient.getQueriesData<InvitationCacheValue>({
+          queryKey: INVITATION_CODES_QUERY_KEY,
+        });
+      if (previousEntries.some(([, val]) => val !== undefined)) {
         const idSet = new Set(ids);
         const cleanTags = normalizePartyTags(tags, { dedupe: true });
-        queryClient.setQueryData<InvitationCacheValue | undefined>(
-          INVITATION_CODES_QUERY_KEY,
-          (old) =>
-            updateInvitationCache(old, (items) =>
-              items.map((item) =>
-                idSet.has(item.id)
-                  ? { ...item, partyTags: computeNextTags(item.partyTags, cleanTags, action) }
-                  : item
+        setAllInvitationCaches(queryClient, (entryKey, items) =>
+          items.map((item) =>
+            idSet.has(item.id)
+              ? projectInvitationForCacheKey(
+                { ...item, partyTags: computeNextTags(item.partyTags, cleanTags, action) },
+                entryKey
               )
-            )
+              : item
+          )
         );
       }
-      return { previousData };
+      return { previousEntries };
     },
     onSuccess: (response, { ids, tags, action = 'add' }) => {
       const serverRecords = response?.records;
       if (Array.isArray(serverRecords) && serverRecords.length > 0) {
         const byId = new Map(serverRecords.map((rec) => [rec.id, rec]));
-        queryClient.setQueryData<InvitationCacheValue | undefined>(
-          INVITATION_CODES_QUERY_KEY,
-          (old) =>
-            updateInvitationCache(old, (items) =>
-              items.map((item) => {
-                const updated = byId.get(item.id);
-                return updated ? { ...item, ...updated } : item;
-              })
-            )
+        setAllInvitationCaches(queryClient, (entryKey, items) =>
+          items.map((item) => {
+            const updated = byId.get(item.id);
+            return updated
+              ? projectInvitationForCacheKey({ ...item, ...updated }, entryKey)
+              : item;
+          })
         );
         invalidateDependentAdminQueries();
         return;
@@ -181,22 +265,23 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
 
       const idSet = new Set(ids);
       const cleanTags = normalizePartyTags(tags, { dedupe: true });
-      queryClient.setQueryData<InvitationCacheValue | undefined>(
-        INVITATION_CODES_QUERY_KEY,
-        (old) =>
-          updateInvitationCache(old, (items) =>
-            items.map((item) =>
-              idSet.has(item.id)
-                ? { ...item, partyTags: computeNextTags(item.partyTags, cleanTags, action) }
-                : item
+      setAllInvitationCaches(queryClient, (entryKey, items) =>
+        items.map((item) =>
+          idSet.has(item.id)
+            ? projectInvitationForCacheKey(
+              { ...item, partyTags: computeNextTags(item.partyTags, cleanTags, action) },
+              entryKey
             )
-          )
+            : item
+        )
       );
       invalidateDependentAdminQueries();
     },
     onError: (_err, _variables, context) => {
-      if (context && context.previousData !== undefined) {
-        queryClient.setQueryData(INVITATION_CODES_QUERY_KEY, context.previousData);
+      if (context && Array.isArray(context.previousEntries)) {
+        for (const [entryKey, prevVal] of context.previousEntries) {
+          queryClient.setQueryData(entryKey, prevVal);
+        }
       }
     },
     meta: {
@@ -220,15 +305,13 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
     onSuccess: (response, { primaryId, secondaryIds }) => {
       const secondarySet = new Set(secondaryIds);
       const mergedRecord = response?.record;
-      queryClient.setQueryData<InvitationCacheValue | undefined>(
-        INVITATION_CODES_QUERY_KEY,
-        (old) =>
-          updateInvitationCache(old, (items) =>
-            items
-              .filter((item) => !secondarySet.has(item.id))
-              .map((item) =>
-                item.id === primaryId && mergedRecord ? { ...item, ...mergedRecord } : item
-              )
+      setAllInvitationCaches(queryClient, (entryKey, items) =>
+        items
+          .filter((item) => !secondarySet.has(item.id))
+          .map((item) =>
+            item.id === primaryId && mergedRecord
+              ? projectInvitationForCacheKey({ ...item, ...mergedRecord }, entryKey)
+              : item
           )
       );
       invalidateDependentAdminQueries();
@@ -245,14 +328,12 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
     onSuccess: (response, variables) => {
       const updatedInvite = response?.invitationCode ?? response?.data?.invitationCode;
       if (updatedInvite) {
-        queryClient.setQueryData<InvitationCacheValue | undefined>(
-          INVITATION_CODES_QUERY_KEY,
-          (old) =>
-            updateInvitationCache(old, (items) =>
-              items.map((item) =>
-                item.id === variables.invitationCodeId ? { ...item, ...updatedInvite } : item
-              )
-            )
+        setAllInvitationCaches(queryClient, (entryKey, items) =>
+          items.map((item) =>
+            item.id === variables.invitationCodeId
+              ? projectInvitationForCacheKey({ ...item, ...updatedInvite }, entryKey)
+              : item
+          )
         );
       } else {
         queryClient.invalidateQueries({ queryKey: INVITATION_CODES_QUERY_KEY });
@@ -272,15 +353,13 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
       const updatedRecords = response?.records ?? response?.data?.records;
       if (Array.isArray(updatedRecords) && updatedRecords.length > 0) {
         const byId = new Map(updatedRecords.map((rec) => [rec.id, rec]));
-        queryClient.setQueryData<InvitationCacheValue | undefined>(
-          INVITATION_CODES_QUERY_KEY,
-          (old) =>
-            updateInvitationCache(old, (items) =>
-              items.map((item) => {
-                const updated = byId.get(item.id);
-                return updated ? { ...item, ...updated } : item;
-              })
-            )
+        setAllInvitationCaches(queryClient, (entryKey, items) =>
+          items.map((item) => {
+            const updated = byId.get(item.id);
+            return updated
+              ? projectInvitationForCacheKey({ ...item, ...updated }, entryKey)
+              : item;
+          })
         );
       } else {
         queryClient.invalidateQueries({ queryKey: INVITATION_CODES_QUERY_KEY });
@@ -293,8 +372,20 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
     },
   });
 
+  const fetchAllAndSyncViews: typeof orchestration.fetchAll = async (refetchOptions) => {
+    const result = await orchestration.fetchAll(refetchOptions);
+    await queryClient.invalidateQueries({
+      queryKey: INVITATION_CODES_QUERY_KEY,
+      predicate: (query) =>
+        query.queryKey.length !== scopedQueryKey.length ||
+        query.queryKey.some((seg, idx) => seg !== scopedQueryKey[idx]),
+    });
+    return result;
+  };
+
   return {
     ...orchestration,
+    fetchAll: fetchAllAndSyncViews,
     batchUpdateTags: (
       ids: string[],
       tags: string[],
@@ -311,4 +402,3 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
     ) => mutateBatchUpdateAttendance({ invitationCodeIds, status, subEventIds }),
   };
 }
-

@@ -96,6 +96,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
     const hasRelational =
       typeof (this.repo.client as any)?.householdMember?.findMany === 'function';
     this.defaultQueryArgs = {
+      orderBy: [{ id: 'asc' }],
       include: {
         invitationCodes: {
           orderBy: { seatNumber: 'asc' },
@@ -106,7 +107,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
                 subEventRsvps: {
                   include: {
                     memberRsvps: true,
-                    subEvent: { select: { id: true, title: true, mealOptions: true } },
+                    subEvent: { select: { id: true, title: true } },
                   },
                 },
               },
@@ -115,6 +116,181 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
         },
       },
     };
+  }
+
+  override async findMany(args?: any): Promise<SeatingTableDTO[]> {
+    const tables = await super.findMany(args);
+    await this.backfillMissingSeatedMealSummaries(tables);
+    return tables;
+  }
+
+  private async backfillMissingSeatedMealSummaries(tables: SeatingTableDTO[]): Promise<void> {
+    const subEventDelegate = (this.repo.client as any)?.subEvent;
+    if (typeof subEventDelegate?.findMany !== 'function' || !Array.isArray(tables) || tables.length === 0) {
+      return;
+    }
+
+    const unresolvedSubEventIds = new Set<string>();
+    const guestsNeedingBackfill: Array<Record<string, any>> = [];
+
+    for (const table of tables) {
+      const guests = (table as unknown as { invitationCodes?: Array<Record<string, any>> }).invitationCodes;
+      if (!Array.isArray(guests)) continue;
+      for (const guest of guests) {
+        if (!Array.isArray(guest?.subEventRsvps) || guest.subEventRsvps.length === 0) continue;
+        const knownOptionKeys = new Set<string>();
+        const knownMemberKeys = new Set<string>();
+        const extra =
+          guest.extraFields && typeof guest.extraFields === 'object' && !Array.isArray(guest.extraFields)
+            ? (guest.extraFields as Record<string, any>)
+            : null;
+        if (extra && Array.isArray(extra.mealSelections)) {
+          for (const block of extra.mealSelections) {
+            if (!block || typeof block !== 'object') continue;
+            const bSubId = typeof block.subEventId === 'string' ? block.subEventId : '';
+            const selections = Array.isArray(block.selections) ? block.selections : [block];
+            for (const sel of selections) {
+              if (!sel || typeof sel !== 'object') continue;
+              const hasLabel =
+                (typeof sel.label === 'string' && sel.label.trim().length > 0) ||
+                (typeof sel.mealOptionLabel === 'string' && sel.mealOptionLabel.trim().length > 0);
+              if (typeof sel.optionId === 'string' && sel.optionId && hasLabel) {
+                knownOptionKeys.add(`${bSubId}:${sel.optionId}`);
+                knownOptionKeys.add(sel.optionId);
+              }
+              if (typeof sel.memberId === 'string' && sel.memberId && hasLabel) {
+                knownMemberKeys.add(`${bSubId}:${sel.memberId}`);
+              }
+            }
+          }
+        }
+
+        let guestHasUnresolved = false;
+        for (const rsvp of guest.subEventRsvps) {
+          if (!rsvp || !Array.isArray(rsvp.memberRsvps)) continue;
+          const rSubId = typeof rsvp.subEventId === 'string' ? rsvp.subEventId : '';
+          for (const mr of rsvp.memberRsvps) {
+            if (!mr || mr.status === 'declined') continue;
+            const optId = typeof mr.mealOptionId === 'string' ? mr.mealOptionId.trim() : '';
+            if (!optId) continue;
+            const memberId = typeof mr.householdMemberId === 'string' ? mr.householdMemberId : '';
+            const isResolved =
+              knownOptionKeys.has(`${rSubId}:${optId}`) ||
+              knownOptionKeys.has(optId) ||
+              (memberId.length > 0 && knownMemberKeys.has(`${rSubId}:${memberId}`));
+            if (!isResolved && rSubId) {
+              unresolvedSubEventIds.add(rSubId);
+              guestHasUnresolved = true;
+            }
+          }
+        }
+        if (guestHasUnresolved) {
+          guestsNeedingBackfill.push(guest);
+        }
+      }
+    }
+
+    if (unresolvedSubEventIds.size === 0 || guestsNeedingBackfill.length === 0) {
+      return;
+    }
+
+    const subEvents = await subEventDelegate.findMany({
+      where: { id: { in: Array.from(unresolvedSubEventIds) } },
+      select: { id: true, title: true, mealOptions: true },
+    });
+    if (!Array.isArray(subEvents) || subEvents.length === 0) {
+      return;
+    }
+
+    const optionLookupBySubEvent = new Map<
+      string,
+      {
+        title: string;
+        options: Map<string, { label: string; dietaryTags: string[] }>;
+      }
+    >();
+    for (const ev of subEvents) {
+      if (!ev || typeof ev.id !== 'string') continue;
+      const optMap = new Map<string, { label: string; dietaryTags: string[] }>();
+      if (Array.isArray(ev.mealOptions)) {
+        for (const opt of ev.mealOptions) {
+          if (!opt || typeof opt !== 'object' || typeof opt.id !== 'string') continue;
+          const label =
+            (typeof opt.label === 'string' && opt.label.trim()) ||
+            (typeof opt.name === 'string' && opt.name.trim()) ||
+            opt.id;
+          const dietaryTags = Array.isArray(opt.dietaryTags)
+            ? opt.dietaryTags.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+            : [];
+          optMap.set(opt.id, { label, dietaryTags });
+        }
+      }
+      optionLookupBySubEvent.set(ev.id, {
+        title: typeof ev.title === 'string' && ev.title ? ev.title : 'Event',
+        options: optMap,
+      });
+    }
+
+    for (const guest of guestsNeedingBackfill) {
+      const existingExtra =
+        guest.extraFields && typeof guest.extraFields === 'object' && !Array.isArray(guest.extraFields)
+          ? { ...(guest.extraFields as Record<string, any>) }
+          : {};
+      const existingBlocks = Array.isArray(existingExtra.mealSelections)
+        ? [...existingExtra.mealSelections]
+        : [];
+      const memberNameById = new Map<string, string>();
+      if (Array.isArray(guest.members)) {
+        for (const m of guest.members) {
+          if (m && typeof m.id === 'string' && typeof m.fullName === 'string') {
+            memberNameById.set(m.id, m.fullName);
+          }
+        }
+      }
+
+      for (const rsvp of guest.subEventRsvps) {
+        if (!rsvp || !Array.isArray(rsvp.memberRsvps)) continue;
+        const rSubId = typeof rsvp.subEventId === 'string' ? rsvp.subEventId : '';
+        const evMeta = optionLookupBySubEvent.get(rSubId);
+        if (!evMeta) continue;
+        const selections: Array<{
+          memberId: string;
+          attendee: string;
+          optionId: string;
+          label: string;
+          dietaryTags: string[];
+        }> = [];
+        for (const mr of rsvp.memberRsvps) {
+          if (!mr || mr.status === 'declined') continue;
+          const optId = typeof mr.mealOptionId === 'string' ? mr.mealOptionId.trim() : '';
+          if (!optId) continue;
+          const resolved = evMeta.options.get(optId);
+          if (!resolved) continue;
+          selections.push({
+            memberId: typeof mr.householdMemberId === 'string' ? mr.householdMemberId : '',
+            attendee:
+              (typeof mr.householdMemberId === 'string' && memberNameById.get(mr.householdMemberId)) ||
+              guest.guestName ||
+              'Guest',
+            optionId: optId,
+            label: resolved.label,
+            dietaryTags: resolved.dietaryTags,
+          });
+        }
+        if (selections.length > 0) {
+          existingBlocks.push({
+            subEventId: rSubId,
+            subEventTitle: evMeta.title,
+            selections,
+          });
+        }
+      }
+
+      guest.extraFields = {
+        ...existingExtra,
+        mealSelections: existingBlocks,
+      };
+    }
   }
 
   private getGuestRelationalInclude(client: any) {
@@ -126,7 +302,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       subEventRsvps: {
         include: {
           memberRsvps: true,
-          subEvent: { select: { id: true, title: true, mealOptions: true } },
+          subEvent: { select: { id: true, title: true } },
         },
       },
     };

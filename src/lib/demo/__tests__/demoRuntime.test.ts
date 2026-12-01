@@ -2185,4 +2185,91 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
     jest.dontMock('../demoSeed');
     jest.dontMock('@/lib/demo/demoSeed');
   });
+
+  it('supports scoped catalog views, seatingFilter=unassigned, validation 400s, and multi-page seating-tables skip pagination', async () => {
+    setDemoRuntimeActive(true);
+    const uninstall = installDemoFetchInterceptor();
+    try {
+      // 1. Invalid query params return HTTP 400
+      expect(
+        (await window.fetch('/api/admin/invitation-codes/catalog?view=invalid')).status
+      ).toBe(400);
+      expect(
+        (await window.fetch('/api/admin/invitation-codes/catalog?seatingFilter=invalid')).status
+      ).toBe(400);
+
+      // 2. Narrow projections per view
+      const codesItems = (
+        await (await window.fetch('/api/admin/invitation-codes/catalog?view=codes')).json()
+      ).data.items;
+      expect(Object.keys(codesItems[0]).sort()).toEqual(['code', 'id', 'isSample', 'partyTags']);
+
+      const addrItems = (
+        await (await window.fetch('/api/admin/invitation-codes/catalog?view=address')).json()
+      ).data.items;
+      expect(addrItems[0]).not.toHaveProperty('subEventRsvps');
+      expect(addrItems[0]).not.toHaveProperty('members');
+
+      const rosterItems = (
+        await (await window.fetch('/api/admin/invitation-codes/catalog?view=roster')).json()
+      ).data.items;
+      expect(rosterItems[0]).not.toHaveProperty('subEventRsvps');
+
+      // 3. seatingFilter=unassigned excludes seated/sample/declined rows and reports hiddenSampleCount
+      const unseatedRes = await window.fetch(
+        '/api/admin/invitation-codes/catalog?view=seating&seatingFilter=unassigned&orderBy=code&orderDir=asc'
+      );
+      expect(unseatedRes.status).toBe(200);
+      expect(unseatedRes.headers.get('X-Hidden-Sample-Count')).toBeDefined();
+      const unseatedData = (await unseatedRes.json()).data;
+      expect(typeof unseatedData.hiddenSampleCount).toBe('number');
+      expect(
+        unseatedData.items.every(
+          (g: { tableId: string | null; isSample: boolean }) => !g.tableId && !g.isSample
+        )
+      ).toBe(true);
+
+      // 4. Multi-page seating-tables pagination (skip/take + X-Total-Count)
+      while (getActiveArchetypeDataset().seatingTables.length < 55) {
+        const nextIdx = getActiveArchetypeDataset().seatingTables.length + 1;
+        await window.fetch('/api/admin/seating-tables', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: `Extra Table ${nextIdx}`,
+            shape: 'round',
+            capacity: 8,
+          }),
+        });
+      }
+      const page1Res = await window.fetch('/api/admin/seating-tables?skip=0&limit=50');
+      expect(page1Res.status).toBe(200);
+      expect(Number(page1Res.headers.get('X-Total-Count'))).toBeGreaterThanOrEqual(55);
+      expect(page1Res.headers.get('X-Has-Next-Page')).toBe('true');
+      const page1Items = (await page1Res.json()).data;
+      expect(page1Items).toHaveLength(50);
+      // Nested seated RSVPs omit subEvent.mealOptions
+      const seatedTable = page1Items.find(
+        (t: { invitationCodes?: Array<{ subEventRsvps?: unknown[] }> }) =>
+          (t.invitationCodes?.length ?? 0) > 0 &&
+          (t.invitationCodes?.[0]?.subEventRsvps?.length ?? 0) > 0
+      );
+      if (seatedTable) {
+        expect(seatedTable.invitationCodes[0].subEventRsvps[0].subEvent).not.toHaveProperty(
+          'mealOptions'
+        );
+      }
+
+      const page2Res = await window.fetch('/api/admin/seating-tables?page=2&skip=50&limit=50');
+      expect(page2Res.status).toBe(200);
+      expect(page2Res.headers.get('X-Has-Next-Page')).toBe('false');
+      const page2Items = (await page2Res.json()).data;
+      expect(page2Items.length).toBeGreaterThanOrEqual(5);
+      // Zero overlap between page 1 and page 2
+      const page1Ids = new Set(page1Items.map((t: { id: string }) => t.id));
+      expect(page2Items.some((t: { id: string }) => page1Ids.has(t.id))).toBe(false);
+    } finally {
+      uninstall();
+      setDemoRuntimeActive(false);
+    }
+  });
 });

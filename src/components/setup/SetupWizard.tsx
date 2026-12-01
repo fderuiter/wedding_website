@@ -402,7 +402,10 @@ function SetupWizardContent({
   // Content Counts
   const { data: partyMembers = [] } = useAdminWeddingParty({ enabled: isAuthenticated });
   const { data: attractions = [] } = useAdminAttractions({ enabled: isAuthenticated });
-  const { data: invitationCodes = [], fetchAll: refetchInvitationCodes } = useAdminInvitationCodes({ enabled: isAuthenticated });
+  const { data: invitationCodes = [], fetchAll: refetchInvitationCodes } = useAdminInvitationCodes({
+    enabled: isAuthenticated,
+    view: 'codes',
+  });
   const nonSamplePartyMembers = partyMembers.filter((member) => !member.isSample);
   const nonSampleAttractions = attractions.filter((attraction) => !attraction.isSample);
   const nonSampleInvitationCodes = invitationCodes.filter(

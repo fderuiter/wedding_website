@@ -391,5 +391,190 @@ describe('useAdminEntityOrchestration', () => {
       expect(result.current.isLoading).toBe(false);
       expect(result.current.data).toEqual([]);
     });
+
+    it('isolates view-scoped invitation code caches and propagates optimistic mutations & rollbacks across views', async () => {
+      mockApiClient.get.mockImplementation((url: string) => {
+        if (url.includes('view=codes')) {
+          return Promise.resolve([
+            { id: 'inv-1', code: 'C1', isSample: false, partyTags: ['Family'] },
+            { id: 'inv-2', code: 'C2', isSample: false, partyTags: ['address-collection'] },
+          ]);
+        }
+        if (url.includes('view=roster')) {
+          return Promise.resolve([
+            {
+              id: 'inv-1',
+              code: 'C1',
+              guestName: 'Alice',
+              isSample: false,
+              partyTags: ['Family'],
+              used: false,
+              extraFields: null,
+            },
+            {
+              id: 'inv-2',
+              code: 'C2',
+              guestName: 'Alice Dup',
+              isSample: false,
+              partyTags: ['address-collection'],
+              used: false,
+              extraFields: null,
+            },
+          ]);
+        }
+        return Promise.resolve([
+          {
+            id: 'inv-1',
+            code: 'C1',
+            guestName: 'Alice',
+            isSample: false,
+            partyTags: ['Family'],
+            used: false,
+            subEventRsvps: [],
+          },
+          {
+            id: 'inv-2',
+            code: 'C2',
+            guestName: 'Alice Dup',
+            isSample: false,
+            partyTags: ['address-collection'],
+            used: false,
+            subEventRsvps: [],
+          },
+        ]);
+      });
+
+      const wrapper = createWrapper(queryClient);
+      const { result: codesHook } = renderHook(
+        () => useAdminInvitationCodes({ view: 'codes' }),
+        { wrapper }
+      );
+      const { result: rosterHook } = renderHook(
+        () => useAdminInvitationCodes({ view: 'roster' }),
+        { wrapper }
+      );
+      const { result: fullHook } = renderHook(() => useAdminInvitationCodes(), { wrapper });
+
+      await waitFor(() => {
+        expect(codesHook.current.data).toHaveLength(2);
+        expect(rosterHook.current.data).toHaveLength(2);
+        expect(fullHook.current.data).toHaveLength(2);
+      });
+
+      // Separate React Query keys do not overwrite one another
+      expect(Object.keys(codesHook.current.data[0]).sort()).toEqual([
+        'code',
+        'id',
+        'isSample',
+        'partyTags',
+      ]);
+      expect(rosterHook.current.data[0]).toHaveProperty('guestName', 'Alice');
+      expect(rosterHook.current.data[0]).not.toHaveProperty('subEventRsvps');
+      expect(fullHook.current.data[0]).toHaveProperty('subEventRsvps');
+
+      // 1. batchUpdateTags updates both codes, roster, and full caches while preserving narrow projection
+      mockApiClient.post.mockResolvedValueOnce({
+        success: true,
+        count: 1,
+        updatedCount: 1,
+        records: [
+          {
+            id: 'inv-1',
+            code: 'C1',
+            guestName: 'Alice',
+            isSample: false,
+            partyTags: ['Family', 'VIP'],
+            used: false,
+            subEventRsvps: [],
+          },
+        ],
+      });
+
+      await act(async () => {
+        await rosterHook.current.batchUpdateTags(['inv-1'], ['VIP'], 'add');
+      });
+
+      const codesAfterTag = queryClient.getQueryData<Array<Record<string, unknown>>>([
+        'admin-invitation-codes',
+        'codes',
+      ])!;
+      expect(codesAfterTag[0]).toEqual({
+        id: 'inv-1',
+        code: 'C1',
+        isSample: false,
+        partyTags: ['Family', 'VIP'],
+      });
+      expect(
+        queryClient.getQueryData<Array<{ partyTags: string[] }>>([
+          'admin-invitation-codes',
+          'roster',
+        ])![0].partyTags
+      ).toEqual(['Family', 'VIP']);
+
+      // 2. updateGuestRsvps updates extraFields.eventRsvps on roster without leaking subEventRsvps into roster or codes
+      mockApiClient.put.mockResolvedValueOnce({
+        success: true,
+        invitationCode: {
+          id: 'inv-1',
+          code: 'C1',
+          guestName: 'Alice',
+          isSample: false,
+          partyTags: ['Family', 'VIP'],
+          used: true,
+          extraFields: {
+            attendanceStatus: 'attending',
+            eventRsvps: [
+              { subEventId: 'se-1', subEventTitle: 'Dinner', status: 'attending', plusOneCount: 0 },
+            ],
+          },
+          subEventRsvps: [
+            {
+              id: 'rsvp-1',
+              subEventId: 'se-1',
+              subEventTitle: 'Dinner',
+              status: 'attending',
+              plusOneCount: 0,
+              plusOneNames: [],
+              mealSelections: [],
+              dietaryNotes: null,
+              customAnswers: {},
+            },
+          ],
+        },
+      });
+
+      await act(async () => {
+        await rosterHook.current.updateGuestRsvps({
+          invitationCodeId: 'inv-1',
+          overallAttendanceStatus: 'attending',
+          rsvps: [{ subEventId: 'se-1', status: 'attending' }],
+        });
+      });
+
+      const rosterAfterRsvp = queryClient.getQueryData<Array<Record<string, unknown>>>([
+        'admin-invitation-codes',
+        'roster',
+      ])!;
+      expect(rosterAfterRsvp[0]).not.toHaveProperty('subEventRsvps');
+      expect(rosterAfterRsvp[0].used).toBe(true);
+      expect(
+        queryClient.getQueryData<Array<Record<string, unknown>>>(['admin-invitation-codes'])![0]
+          .subEventRsvps
+      ).toHaveLength(1);
+
+      // 3. mergeDuplicates removes secondaryIds across all active view caches and rolls back on failure
+      mockApiClient.post.mockRejectedValueOnce(new Error('Merge conflict'));
+      await act(async () => {
+        await expect(
+          rosterHook.current.mergeDuplicates('inv-1', ['inv-2'])
+        ).rejects.toThrow('Merge conflict');
+      });
+      expect(
+        queryClient.getQueryData<unknown[]>(['admin-invitation-codes', 'codes'])
+      ).toHaveLength(2);
+      expect(
+        queryClient.getQueryData<unknown[]>(['admin-invitation-codes', 'roster'])
+      ).toHaveLength(2);
+    });
   });
 });

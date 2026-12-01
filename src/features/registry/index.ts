@@ -59,6 +59,8 @@ export type {
   ContributorStatus,
   AdminUpdateContributorInput,
   InvitationSubEventRsvpSummaryDTO,
+  InvitationCatalogView,
+  InvitationCatalogSeatingFilter,
 } from './schemas';
 export { sanitizeRegistryItem } from './lib/masking';
 export {

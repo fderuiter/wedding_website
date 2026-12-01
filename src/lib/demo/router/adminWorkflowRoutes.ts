@@ -63,6 +63,12 @@ import {
   upsertInvitationsIntoStaticDemoStore,
 } from './http';
 import { isDemoLandmarkShape } from './entityEngine';
+import {
+  isCatalogGuestEligibleForSeating,
+  parseDemoCatalogQueryParams,
+  projectDemoCatalogItem,
+  sortCatalogItemsDeterministically,
+} from '@/utils/invitationCatalogProjection';
 
 function isDemoAddressCollectionOnly(partyTags: unknown): boolean {
   return normalizePartyTags(partyTags).includes('address-collection');
@@ -703,41 +709,120 @@ export async function handleAdminWorkflowRoutes(
 
   // 6. Invitation Codes Workflows (Catalog, Validate, Import, Export, Merge, RSVPs)
   if (path === '/api/admin/invitation-codes/catalog' && method === 'GET') {
-    const search = (url.searchParams.get('search') || url.searchParams.get('q') || '')
-      .trim()
-      .toLowerCase();
-    const limitParam = Number(url.searchParams.get('limit') || '0');
-    let guests = getActiveArchetypeDataset().guests;
-    if (search) {
-      guests = guests.filter(
+    const parsedQuery = parseDemoCatalogQueryParams(url.searchParams);
+    if (!parsedQuery.ok) {
+      return jsonResponse({ success: false, error: parsedQuery.error }, 400);
+    }
+
+    const { page, limit, search, orderBy, orderDir, view, seatingFilter } = parsedQuery.data;
+    const dataset = getActiveArchetypeDataset();
+    const subEventTitleById = new Map(dataset.subEvents.map((ev) => [ev.id, ev.title]));
+    const rsvpsByInviteId = new Map<string, DemoSubEventRsvpRecord[]>();
+    for (const rsvp of dataset.subEventRsvps) {
+      const list = rsvpsByInviteId.get(rsvp.invitationCodeId) ?? [];
+      list.push(rsvp);
+      rsvpsByInviteId.set(rsvp.invitationCodeId, list);
+    }
+
+    const enrichedGuests = dataset.guests.map((g) => {
+      const guestRsvps = (rsvpsByInviteId.get(g.id) ?? []).map((rsvp) => {
+        const lowerStatus = String(rsvp.status || '').toLowerCase();
+        return {
+          id: rsvp.id,
+          subEventId: rsvp.subEventId,
+          subEventTitle: subEventTitleById.get(rsvp.subEventId) ?? 'Event',
+          status:
+            lowerStatus === 'attending' || lowerStatus === 'declined'
+              ? (lowerStatus as 'attending' | 'declined')
+              : ('pending' as const),
+          plusOneCount: rsvp.plusOneCount ?? 0,
+          plusOneNames: Array.isArray(rsvp.plusOneNames) ? rsvp.plusOneNames : [],
+          mealSelections: Array.isArray(rsvp.mealSelections) ? rsvp.mealSelections : [],
+          dietaryNotes: rsvp.dietaryNotes ?? null,
+          customAnswers:
+            rsvp.customAnswers && typeof rsvp.customAnswers === 'object' ? rsvp.customAnswers : {},
+          memberRsvps: (rsvp.memberRsvps ?? []).map((mr) => {
+            const lowerMrStatus = String(mr.status || '').toLowerCase();
+            return {
+              id: mr.id,
+              householdMemberId: mr.householdMemberId,
+              status:
+                lowerMrStatus === 'attending' || lowerMrStatus === 'declined'
+                  ? (lowerMrStatus as 'attending' | 'declined')
+                  : ('pending' as const),
+              mealOptionId: mr.mealOptionId ?? null,
+              dietaryNotes: mr.dietaryNotes ?? null,
+            };
+          }),
+          updatedAt: rsvp.updatedAt,
+        };
+      });
+      return {
+        ...g,
+        plusOneSeatNumbers: Array.isArray(g.plusOneSeatNumbers) ? g.plusOneSeatNumbers : [],
+        members: Array.isArray(g.members) && g.members.length > 0
+          ? g.members
+          : buildDemoHouseholdMembersForGuest(g),
+        subEventRsvps: guestRsvps,
+      };
+    });
+
+    const normalizedSearch = search ? search.toLowerCase() : '';
+    let filtered = enrichedGuests;
+    if (normalizedSearch) {
+      filtered = filtered.filter(
         (g) =>
-          g.guestName.toLowerCase().includes(search) ||
-          (g.householdName || '').toLowerCase().includes(search) ||
-          g.code.toLowerCase().includes(search) ||
-          (g.email || '').toLowerCase().includes(search) ||
+          g.guestName.toLowerCase().includes(normalizedSearch) ||
+          (g.householdName || '').toLowerCase().includes(normalizedSearch) ||
+          (g.partyGroup || '').toLowerCase().includes(normalizedSearch) ||
+          (g.dietaryNotes || '').toLowerCase().includes(normalizedSearch) ||
+          g.code.toLowerCase().includes(normalizedSearch) ||
+          (g.email || '').toLowerCase().includes(normalizedSearch) ||
           (g.members ?? []).some(
             (m) =>
-              m.fullName.toLowerCase().includes(search) ||
-              (m.email || '').toLowerCase().includes(search) ||
-              (m.phone || '').toLowerCase().includes(search)
+              m.fullName.toLowerCase().includes(normalizedSearch) ||
+              (m.email || '').toLowerCase().includes(normalizedSearch) ||
+              (m.phone || '').toLowerCase().includes(normalizedSearch) ||
+              (m.dietaryNotes || '').toLowerCase().includes(normalizedSearch)
           )
       );
     }
-    const effectiveLimit = limitParam > 0 ? limitParam : Math.max(50, guests.length);
-    const items = limitParam > 0 ? guests.slice(0, limitParam) : guests;
+    if (seatingFilter === 'unassigned') {
+      filtered = filtered.filter((g) => !g.tableId && isCatalogGuestEligibleForSeating(g));
+    }
+
+    const sorted = sortCatalogItemsDeterministically(filtered, orderBy, orderDir);
+    const total = sorted.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const skip = (page - 1) * limit;
+    const items = sorted
+      .slice(skip, skip + limit)
+      .map((item) => projectDemoCatalogItem(item, view));
+
+    const hiddenSampleCount =
+      seatingFilter === 'unassigned'
+        ? dataset.guests.filter((g) => g.isSample === true).length
+        : undefined;
+
+    const headers = buildPaginationHeaders(total, page, limit);
+    if (typeof hiddenSampleCount === 'number') {
+      headers['X-Hidden-Sample-Count'] = String(hiddenSampleCount);
+    }
+
     return jsonResponse(
       {
         success: true,
         data: {
           items,
-          total: guests.length,
-          page: 1,
-          limit: effectiveLimit,
-          totalPages: 1,
+          total,
+          page,
+          limit,
+          totalPages,
+          ...(typeof hiddenSampleCount === 'number' ? { hiddenSampleCount } : {}),
         },
       },
       200,
-      buildPaginationHeaders(guests.length, 1, effectiveLimit)
+      headers
     );
   }
 
