@@ -1519,7 +1519,7 @@ describe('InteractiveTimeline Component', () => {
       expect(screen.queryByRole('button', { name: /add to calendar/i })).not.toBeInTheDocument();
     });
 
-    it('hides calendar controls when fetchLiveSchedule returns canAddToCalendar: false from /api/schedule', async () => {
+    it('hides calendar controls when live /api/schedule fetch returns canAddToCalendar: false', async () => {
       const originalFetch = global.fetch;
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
@@ -1544,7 +1544,7 @@ describe('InteractiveTimeline Component', () => {
       } as any);
 
       try {
-        render(<InteractiveTimeline events={[]} timezone="America/Chicago" fetchLiveSchedule={true} />);
+        render(<InteractiveTimeline events={[]} timezone="America/Chicago" />);
 
         expect(await screen.findByText('Live Ceremony')).toBeInTheDocument();
         expect(screen.getByText('Formal')).toBeInTheDocument();
