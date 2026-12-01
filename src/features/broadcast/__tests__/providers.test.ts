@@ -239,6 +239,7 @@ interface MockSmtpServerOptions {
   authLoginStep1Line?: string;
   mailFromRejectLine?: string;
   rcptToRejectLine?: string;
+  onRcptTo?: (line: string) => string | undefined;
   dataRejectLine?: string;
   queuedRejectLine?: string;
   tlsKey?: string;
@@ -250,6 +251,8 @@ interface RunningSmtpServer {
   commands: string[];
   receivedMessages: string[];
   observedServernames: string[];
+  connectionCount: () => number;
+  dropActiveConnections: () => void;
   upgradedToTls: () => boolean;
   close: () => Promise<void>;
 }
@@ -268,6 +271,7 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
     authLoginStep1Line,
     mailFromRejectLine,
     rcptToRejectLine,
+    onRcptTo,
     dataRejectLine,
     queuedRejectLine,
     tlsKey = TEST_TLS_KEY,
@@ -277,6 +281,7 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
   const commands: string[] = [];
   const receivedMessages: string[] = [];
   const observedServernames: string[] = [];
+  let totalConnections = 0;
   let didUpgradeTls = implicitTls;
   const secureContext = tls.createSecureContext({ key: tlsKey, cert: tlsCert });
 
@@ -392,7 +397,15 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
       }
 
       if (upper.startsWith('RCPT TO:')) {
-        sock.write(`${rcptToRejectLine || '250 2.1.5 Recipient OK'}\r\n`);
+        const dynamicReply = onRcptTo?.(line);
+        sock.write(`${dynamicReply || rcptToRejectLine || '250 2.1.5 Recipient OK'}\r\n`);
+        return;
+      }
+
+      if (upper === 'RSET') {
+        dataBuffer = '';
+        state = 'COMMAND';
+        sock.write('250 2.0.0 Reset OK\r\n');
         return;
       }
 
@@ -441,6 +454,7 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
         },
       },
       (tlsSock) => {
+        totalConnections++;
         activeSockets.add(tlsSock);
         tlsSock.on('close', () => activeSockets.delete(tlsSock));
         if (!hangAfterConnect) {
@@ -450,6 +464,7 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
       }
     )
     : net.createServer((sock) => {
+      totalConnections++;
       activeSockets.add(sock);
       sock.on('close', () => activeSockets.delete(sock));
       if (!hangAfterConnect) {
@@ -469,6 +484,13 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
     commands,
     receivedMessages,
     observedServernames,
+    connectionCount: () => totalConnections,
+    dropActiveConnections: () => {
+      for (const s of activeSockets) {
+        s.destroy();
+      }
+      activeSockets.clear();
+    },
     upgradedToTls: () => didUpgradeTls,
     close: () =>
       new Promise<void>((resolve) => {
@@ -579,9 +601,9 @@ describe('MultiChannelMessagingProvider', () => {
           expect.stringMatching(/^AUTH PLAIN /),
           'MAIL FROM:<couple@wedding.test>',
           'RCPT TO:<guest@example.com>',
-          'QUIT',
         ])
       );
+      expect(smtpServer.commands).not.toContain('QUIT');
       expect(smtpServer.receivedMessages).toHaveLength(1);
 
       const rawMime = smtpServer.receivedMessages[0];
@@ -604,6 +626,9 @@ describe('MultiChannelMessagingProvider', () => {
         body: 'Rejected',
       });
       expect(malformedRes.success).toBe(false);
+
+      await provider.close();
+      expect(smtpServer.commands).toContain('QUIT');
     } finally {
       await smtpServer.close();
     }
@@ -639,8 +664,90 @@ describe('MultiChannelMessagingProvider', () => {
       expect(sendRes).toEqual({ success: true });
       expect(tlsServer.commands).toContain('AUTH LOGIN');
       expect(tlsServer.receivedMessages).toHaveLength(1);
+      await provider.close();
+      expect(tlsServer.commands).toContain('QUIT');
     } finally {
       await tlsServer.close();
+    }
+  });
+
+  it('reuses bounded SmtpSocketSession connections across batches, sends RSET on rejected addresses, replaces dropped sockets, and sends QUIT on teardown', async () => {
+    const smtpServer = await startTestSmtpServer({
+      advertiseStartTls: true,
+      authMode: 'PLAIN',
+      expectedUser: 'mailer@wedding.test',
+      expectedPass: 's3cret-pass',
+      onRcptTo: (line) =>
+        line.toLowerCase().includes('bounced@example.com')
+          ? '550 5.1.1 Mailbox unavailable'
+          : undefined,
+    });
+    allowLoopbackTestTarget(smtpServer.port);
+
+    try {
+      const provider = new MultiChannelMessagingProvider({
+        emailProvider: 'smtp',
+        smtpHost: '127.0.0.1',
+        smtpPort: smtpServer.port,
+        smtpSecure: false,
+        smtpUser: 'mailer@wedding.test',
+        smtpPass: 's3cret-pass',
+        smtpFrom: 'couple@wedding.test',
+        smtpMaxConnections: 3,
+      });
+
+      // Batch 1: 12 concurrent sends (1 rejected address + 11 valid) over max 3 pooled sessions
+      const batch1Results = await Promise.all(
+        Array.from({ length: 12 }, (_, i) =>
+          provider.sendEmail({
+            to: i === 4 ? 'bounced@example.com' : `batch1-guest-${i}@example.com`,
+            subject: `Batch 1 #${i}`,
+            body: `Hello Batch 1 Guest ${i}`,
+          })
+        )
+      );
+
+      expect(batch1Results.filter((r) => r.success)).toHaveLength(11);
+      expect(batch1Results[4]).toEqual({
+        success: false,
+        error: 'SMTP RCPT TO rejected (550)',
+      });
+      expect(smtpServer.connectionCount()).toBeLessThanOrEqual(3);
+      expect(smtpServer.commands).toContain('RSET');
+      expect(smtpServer.commands).not.toContain('QUIT');
+
+      const connectionsAfterBatch1 = smtpServer.connectionCount();
+
+      // Batch 2: 9 more concurrent sends reuse the exact same pooled sessions (0 new sockets)
+      const batch2Results = await Promise.all(
+        Array.from({ length: 9 }, (_, i) =>
+          provider.sendEmail({
+            to: `batch2-guest-${i}@example.com`,
+            subject: `Batch 2 #${i}`,
+            body: `Hello Batch 2 Guest ${i}`,
+          })
+        )
+      );
+      expect(batch2Results.every((r) => r.success)).toBe(true);
+      expect(smtpServer.connectionCount()).toBe(connectionsAfterBatch1);
+
+      // Simulate server dropping idle pooled connections between batches -> transparently replaced
+      smtpServer.dropActiveConnections();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      const afterDropRes = await provider.sendEmail({
+        to: 'recovered@example.com',
+        subject: 'Recovered After Drop',
+        body: 'Delivered over replacement session',
+      });
+      expect(afterDropRes).toEqual({ success: true });
+      expect(smtpServer.connectionCount()).toBe(connectionsAfterBatch1 + 1);
+      expect(smtpServer.receivedMessages).toHaveLength(21);
+
+      await provider.close();
+      expect(smtpServer.commands.filter((cmd) => cmd === 'QUIT').length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await smtpServer.close();
     }
   });
 
@@ -1505,6 +1612,23 @@ describe('MultiChannelMessagingProvider', () => {
         });
         expect(sendgridResult.success).toBe(false);
         expect(sendgridResult.error).toMatch(/SendGrid API request timed out after 35ms/i);
+
+        const boundedTwilio = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: 'AC_test_timeout',
+          twilioAuthToken: 'auth_token_timeout',
+          twilioFromNumber: '+15550001111',
+          smsTimeoutMs: 35,
+        });
+        const twilioResult = await boundedTwilio.sendSms({
+          to: '+15559998888',
+          body: 'Stalled SMS provider',
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(35);
+        expect(twilioResult).toEqual({
+          success: false,
+          error: 'Twilio API request timed out after 35ms',
+        });
       } finally {
         timeoutSpy.mockRestore();
       }

@@ -6024,28 +6024,91 @@
                       ]
                     },
                     "data": {
-                      "nullable": true,
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "additionalProperties": true
-                        },
-                        {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "additionalProperties": true
-                          }
-                        },
-                        {
+                      "type": "object",
+                      "properties": {
+                        "id": {
                           "type": "string"
                         },
-                        {
+                        "status": {
+                          "type": "string"
+                        },
+                        "channel": {
+                          "type": "string"
+                        },
+                        "subject": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "body": {
+                          "type": "string"
+                        },
+                        "targetFilters": {
+                          "nullable": true,
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "additionalProperties": true
+                            },
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": true
+                              }
+                            },
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            }
+                          ]
+                        },
+                        "totalRecipients": {
                           "type": "number"
                         },
-                        {
-                          "type": "boolean"
+                        "sentCount": {
+                          "type": "number"
+                        },
+                        "failedCount": {
+                          "type": "number"
+                        },
+                        "scheduledFor": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "sentAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "nullable": true
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
                         }
+                      },
+                      "required": [
+                        "id",
+                        "status",
+                        "channel",
+                        "subject",
+                        "body",
+                        "targetFilters",
+                        "totalRecipients",
+                        "sentCount",
+                        "failedCount",
+                        "scheduledFor",
+                        "sentAt",
+                        "createdAt",
+                        "updatedAt"
                       ]
                     }
                   }
@@ -16823,9 +16886,9 @@
                     "archetype": {
                       "type": "string",
                       "enum": [
-                        "destination",
                         "classic",
-                        "romantic"
+                        "romantic",
+                        "destination"
                       ]
                     },
                     "createdCounts": {
@@ -21962,29 +22025,8 @@
                     "processedBroadcasts": {
                       "type": "array",
                       "items": {
-                        "nullable": true,
-                        "anyOf": [
-                          {
-                            "type": "object",
-                            "additionalProperties": true
-                          },
-                          {
-                            "type": "array",
-                            "items": {
-                              "type": "object",
-                              "additionalProperties": true
-                            }
-                          },
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "number"
-                          },
-                          {
-                            "type": "boolean"
-                          }
-                        ]
+                        "type": "object",
+                        "additionalProperties": true
                       }
                     }
                   },
@@ -22060,29 +22102,8 @@
                     "processedBroadcasts": {
                       "type": "array",
                       "items": {
-                        "nullable": true,
-                        "anyOf": [
-                          {
-                            "type": "object",
-                            "additionalProperties": true
-                          },
-                          {
-                            "type": "array",
-                            "items": {
-                              "type": "object",
-                              "additionalProperties": true
-                            }
-                          },
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "number"
-                          },
-                          {
-                            "type": "boolean"
-                          }
-                        ]
+                        "type": "object",
+                        "additionalProperties": true
                       }
                     }
                   },

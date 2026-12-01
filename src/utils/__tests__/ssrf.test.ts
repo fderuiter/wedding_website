@@ -1,5 +1,6 @@
 
 import {
+  clearResolvedHostCache,
   isPrivateUrl,
   isPrivateIP,
   parseIPv4ToBigInt,
@@ -50,6 +51,7 @@ describe('isPrivateUrl', () => {
   const mockLookup = dns.promises.lookup as jest.Mock;
 
   beforeEach(() => {
+    clearResolvedHostCache();
     mockLookup.mockReset();
   });
 
@@ -180,6 +182,7 @@ describe('validateAndResolveHost', () => {
   const mockLookup = dns.promises.lookup as jest.Mock;
 
   beforeEach(() => {
+    clearResolvedHostCache();
     mockLookup.mockReset();
   });
 
@@ -251,5 +254,76 @@ describe('validateAndResolveHost', () => {
     await expect(validateAndResolveHost('unresolvable.test')).rejects.toThrow(
       'Blocked: URL resolves to a private or restricted IP address'
     );
+  });
+
+  it('serves repeated hostname lookups from the short-lived TTL cache and re-resolves after TTL expiry', async () => {
+    const nowSpy = jest.spyOn(Date, 'now');
+    try {
+      nowSpy.mockReturnValue(1_000_000);
+      mockLookup.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+
+      const first = await validateAndResolveHost('smtp.example.com');
+      const second = await validateAndResolveHost('SMTP.EXAMPLE.COM');
+
+      expect(first).toEqual({ address: '93.184.216.34', family: 4 });
+      expect(second).toEqual({ address: '93.184.216.34', family: 4 });
+      expect(mockLookup).toHaveBeenCalledTimes(1);
+
+      // Mutating returned object must not corrupt cached value
+      first.address = '127.0.0.1';
+      const third = await validateAndResolveHost('smtp.example.com');
+      expect(third).toEqual({ address: '93.184.216.34', family: 4 });
+      expect(mockLookup).toHaveBeenCalledTimes(1);
+
+      // Advance past 30s TTL -> cache expires -> performs fresh DNS lookup and checks private IP blocklist
+      nowSpy.mockReturnValue(1_031_000);
+      mockLookup.mockResolvedValueOnce([{ address: '10.0.0.99', family: 4 }]);
+
+      await expect(validateAndResolveHost('smtp.example.com')).rejects.toThrow(
+        'Blocked: URL resolves to a private or restricted IP address'
+      );
+      expect(mockLookup).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates concurrent in-flight DNS lookups for the same hostname and never caches private IPv4/IPv6 results', async () => {
+    let resolveLookup!: (records: Array<{ address: string; family: number }>) => void;
+    mockLookup.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLookup = resolve;
+        })
+    );
+
+    const pendingBatch = Promise.all([
+      validateAndResolveHost('relay.wedding.example'),
+      validateAndResolveHost('RELAY.WEDDING.EXAMPLE'),
+      validateAndResolveHost('relay.wedding.example'),
+    ]);
+
+    expect(mockLookup).toHaveBeenCalledTimes(1);
+    resolveLookup([{ address: '198.20.0.10', family: 4 }]);
+
+    const resolvedBatch = await pendingBatch;
+    expect(resolvedBatch).toEqual([
+      { address: '198.20.0.10', family: 4 },
+      { address: '198.20.0.10', family: 4 },
+      { address: '198.20.0.10', family: 4 },
+    ]);
+
+    // Blocked private IPv6 lookup on cache miss must not be cached
+    mockLookup.mockResolvedValueOnce([{ address: 'fd00::1234', family: 6 }]);
+    await expect(validateAndResolveHost('rebind-v6.example')).rejects.toThrow(
+      'Blocked: URL resolves to a private or restricted IP address'
+    );
+
+    mockLookup.mockResolvedValueOnce([{ address: '2606:4700:4700::1111', family: 6 }]);
+    await expect(validateAndResolveHost('rebind-v6.example')).resolves.toEqual({
+      address: '2606:4700:4700::1111',
+      family: 6,
+    });
+    expect(mockLookup).toHaveBeenCalledTimes(3);
   });
 });

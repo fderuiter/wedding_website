@@ -320,13 +320,18 @@ export class BroadcastService {
     });
 
     const provider = new MultiChannelMessagingProvider(config);
-    const result = await this.dispatchChannelMessage(
-      provider,
-      channel,
-      destination,
-      rendered.body,
-      rendered.subject
-    );
+    let result: DispatchResult;
+    try {
+      result = await this.dispatchChannelMessage(
+        provider,
+        channel,
+        destination,
+        rendered.body,
+        rendered.subject
+      );
+    } finally {
+      await provider.close();
+    }
 
     if (!result.success) {
       console.error('[BroadcastService] Guest sign-in link recovery dispatch failed:', result.error);
@@ -347,64 +352,87 @@ export class BroadcastService {
     return sentCount > 0 ? 'PARTIALLY_SENT' : 'FAILED';
   }
 
-  private static async persistDispatchBatch(outcomes: RecipientBatchOutcome[]): Promise<void> {
-    await Promise.all(
-      outcomes.map(({ target, result }) =>
-        result.success
-          ? prisma.broadcastRecipient.update({
-            where: { id: target.recipientId },
-            data: {
-              status: 'SENT',
-              sentAt: new Date(),
-            },
-          })
-          : prisma.broadcastRecipient.update({
-            where: { id: target.recipientId },
-            data: {
-              status: 'FAILED',
-              error: result.error || 'Dispatch failed',
-            },
-          })
-      )
-    );
-  }
+  private static async persistBatchOutcomes(
+    outcomes: RecipientBatchOutcome[],
+    defaultFailureMessage: string,
+    clearErrorOnSent: boolean
+  ): Promise<void> {
+    if (outcomes.length === 0) {
+      return;
+    }
 
-  private static async persistRetryBatch(outcomes: RecipientBatchOutcome[]): Promise<void> {
-    const successfulRecipientIds = outcomes
-      .filter((item) => item.result.success)
-      .map((item) => item.target.recipientId);
-    const failedBatchItems = outcomes.filter((item) => !item.result.success);
+    const successfulRecipientIds: string[] = [];
+    const failedIdsByError = new Map<string, string[]>();
 
-    const updatePromises: Promise<unknown>[] = [];
+    for (const { target, result } of outcomes) {
+      if (result.success) {
+        successfulRecipientIds.push(target.recipientId);
+      } else {
+        const errorMsg = result.error || defaultFailureMessage;
+        const group = failedIdsByError.get(errorMsg);
+        if (group) {
+          group.push(target.recipientId);
+        } else {
+          failedIdsByError.set(errorMsg, [target.recipientId]);
+        }
+      }
+    }
 
-    if (successfulRecipientIds.length > 0) {
-      updatePromises.push(
-        prisma.broadcastRecipient.updateMany({
+    if (typeof prisma.broadcastRecipient?.updateMany === 'function') {
+      if (successfulRecipientIds.length > 0) {
+        await prisma.broadcastRecipient.updateMany({
           where: { id: { in: successfulRecipientIds } },
           data: {
             status: 'SENT',
-            error: null,
+            ...(clearErrorOnSent ? { error: null } : {}),
             sentAt: new Date(),
           },
-        })
-      );
-    }
+        });
+      }
 
-    for (const item of failedBatchItems) {
-      updatePromises.push(
-        prisma.broadcastRecipient.update({
-          where: { id: item.target.recipientId },
+      for (const [errorMessage, recipientIds] of failedIdsByError.entries()) {
+        await prisma.broadcastRecipient.updateMany({
+          where: { id: { in: recipientIds } },
           data: {
             status: 'FAILED',
-            error: item.result.error || 'Retry failed',
+            error: errorMessage,
           },
-        })
-      );
+        });
+      }
+      return;
     }
 
-    if (updatePromises.length > 0) {
-      await Promise.all(updatePromises);
+    // Sequential fallback only for partial unit-test mocks without updateMany
+    const sentAt = new Date();
+    for (const recipientId of successfulRecipientIds) {
+      await prisma.broadcastRecipient.update({
+        where: { id: recipientId },
+        data: {
+          status: 'SENT',
+          ...(clearErrorOnSent ? { error: null } : {}),
+          sentAt,
+        },
+      });
     }
+    for (const [errorMessage, recipientIds] of failedIdsByError.entries()) {
+      for (const recipientId of recipientIds) {
+        await prisma.broadcastRecipient.update({
+          where: { id: recipientId },
+          data: {
+            status: 'FAILED',
+            error: errorMessage,
+          },
+        });
+      }
+    }
+  }
+
+  private static async persistDispatchBatch(outcomes: RecipientBatchOutcome[]): Promise<void> {
+    await this.persistBatchOutcomes(outcomes, 'Dispatch failed', false);
+  }
+
+  private static async persistRetryBatch(outcomes: RecipientBatchOutcome[]): Promise<void> {
+    await this.persistBatchOutcomes(outcomes, 'Retry failed', true);
   }
 
   private static async runThrottledRecipientBatches(params: {
@@ -417,53 +445,60 @@ export class BroadcastService {
     persistBatch: (_outcomes: RecipientBatchOutcome[]) => Promise<void>;
   }): Promise<{ sentCount: number; failedCount: number }> {
     const { targets, channel, subject, body, config, baseUrl, persistBatch } = params;
-    const provider = new MultiChannelMessagingProvider(config);
     const batchSize = config.broadcastBatchSize ?? 50;
     const batchDelayMs = config.broadcastBatchDelayMs ?? 500;
+    const provider = new MultiChannelMessagingProvider({
+      ...config,
+      smtpIdleTimeoutMs: Math.max(15_000, batchDelayMs + 5_000),
+    });
 
     let sentCount = 0;
     let failedCount = 0;
 
-    for (let i = 0; i < targets.length; i += batchSize) {
-      const batch = targets.slice(i, i + batchSize);
+    try {
+      for (let i = 0; i < targets.length; i += batchSize) {
+        const batch = targets.slice(i, i + batchSize);
 
-      const outcomes: RecipientBatchOutcome[] = await Promise.all(
-        batch.map(async (target) => {
-          const rendered = this.renderMessageContent({
-            guest: target,
-            config,
-            baseUrl,
-            channel,
-            body,
-            subject,
-          });
-          const result = await this.dispatchChannelMessage(
-            provider,
-            channel,
-            target.destination,
-            rendered.body,
-            rendered.subject
-          );
-          return { target, result };
-        })
-      );
+        const outcomes: RecipientBatchOutcome[] = await Promise.all(
+          batch.map(async (target) => {
+            const rendered = this.renderMessageContent({
+              guest: target,
+              config,
+              baseUrl,
+              channel,
+              body,
+              subject,
+            });
+            const result = await this.dispatchChannelMessage(
+              provider,
+              channel,
+              target.destination,
+              rendered.body,
+              rendered.subject
+            );
+            return { target, result };
+          })
+        );
 
-      for (const { result } of outcomes) {
-        if (result.success) {
-          sentCount++;
-        } else {
-          failedCount++;
+        for (const { result } of outcomes) {
+          if (result.success) {
+            sentCount++;
+          } else {
+            failedCount++;
+          }
+        }
+
+        await persistBatch(outcomes);
+
+        if (i + batchSize < targets.length && batchDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
         }
       }
 
-      await persistBatch(outcomes);
-
-      if (i + batchSize < targets.length && batchDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
-      }
+      return { sentCount, failedCount };
+    } finally {
+      await provider.close();
     }
-
-    return { sentCount, failedCount };
   }
   /**
    * Resolves target invitation code records based on filter criteria.
@@ -740,13 +775,18 @@ export class BroadcastService {
     });
 
     const provider = new MultiChannelMessagingProvider(config);
-    const result = await this.dispatchChannelMessage(
-      provider,
-      input.channel,
-      destination,
-      rendered.body,
-      rendered.subject
-    );
+    let result: DispatchResult;
+    try {
+      result = await this.dispatchChannelMessage(
+        provider,
+        input.channel,
+        destination,
+        rendered.body,
+        rendered.subject
+      );
+    } finally {
+      await provider.close();
+    }
 
     if (!result.success) {
       throw new Error(result.error || `Failed to dispatch test ${input.channel.toLowerCase()}.`);
@@ -790,9 +830,6 @@ export class BroadcastService {
           status: 'SCHEDULED',
           scheduledFor: scheduledDate,
           totalRecipients: guests.length,
-        },
-        include: {
-          recipients: true,
         },
       });
       return baseUrlWarning ? { ...broadcastMessage, baseUrlWarning } : broadcastMessage;
@@ -940,9 +977,6 @@ export class BroadcastService {
         totalRecipients: guests.length,
         sentAt: new Date(),
       },
-      include: {
-        recipients: true,
-      },
     });
 
     return baseUrlWarning && updatedMessage
@@ -1027,9 +1061,6 @@ export class BroadcastService {
       where: { id },
       data: {
         status: 'CANCELLED',
-      },
-      include: {
-        recipients: true,
       },
     });
   }
@@ -1146,7 +1177,8 @@ export class BroadcastService {
     });
 
     if (failedRecipients.length === 0) {
-      return broadcast;
+      const { recipients: _recipients, ...broadcastSummary } = broadcast;
+      return broadcastSummary;
     }
 
     const { baseUrl, baseUrlWarning } = resolveBroadcastBaseUrl(
@@ -1188,9 +1220,6 @@ export class BroadcastService {
         status: finalStatus,
         sentCount,
         failedCount,
-      },
-      include: {
-        recipients: true,
       },
     });
 

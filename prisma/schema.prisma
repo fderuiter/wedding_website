@@ -416,6 +416,9 @@ model BroadcastMessage {
   updatedAt       DateTime             @updatedAt
 
   recipients      BroadcastRecipient[]
+
+  @@index([status, scheduledFor])
+  @@index([createdAt(sort: Desc)])
 }
 
 model BroadcastRecipient {

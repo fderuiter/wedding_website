@@ -21,6 +21,7 @@ jest.mock('@/lib/prisma', () => ({
     broadcastRecipient: {
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       findMany: jest.fn(),
     },
   },
@@ -116,7 +117,6 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
         status: 'SCHEDULED',
         scheduledFor: new Date(futureTime),
         totalRecipients: 1,
-        recipients: [],
       });
 
       const message = await BroadcastService.sendBroadcast({
@@ -127,14 +127,13 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
       });
 
       expect(message.status).toBe('SCHEDULED');
-      expect(prisma.broadcastMessage.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            status: 'SCHEDULED',
-            scheduledFor: new Date(futureTime),
-          }),
-        })
-      );
+      expect(message).not.toHaveProperty('recipients');
+      expect(prisma.broadcastMessage.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          status: 'SCHEDULED',
+          scheduledFor: new Date(futureTime),
+        }),
+      });
       // Ensure recipient creation was NOT called during schedule phase
       expect(prisma.broadcastRecipient.create).not.toHaveBeenCalled();
     });
@@ -367,12 +366,10 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
 
       const result = await BroadcastService.cancelScheduledBroadcast('msg-sched');
       expect(result.status).toBe('CANCELLED');
-      expect(prisma.broadcastMessage.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'msg-sched' },
-          data: { status: 'CANCELLED' },
-        })
-      );
+      expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
+        where: { id: 'msg-sched' },
+        data: { status: 'CANCELLED' },
+      });
     });
 
     it('throws error if broadcast is not in SCHEDULED status', async () => {

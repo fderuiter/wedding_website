@@ -19,6 +19,24 @@ const HEXTET_MASK = BigInt(0xffff);
 const IPV4_MAX = BigInt(0xffffffff);
 const IPV6_MAX = (ONE << BigInt(128)) - ONE;
 const BLOCKED_HOST_MESSAGE = 'Blocked: URL resolves to a private or restricted IP address';
+const HOST_RESOLUTION_CACHE_TTL_MS = 30_000;
+const MAX_HOST_RESOLUTION_CACHE_ENTRIES = 256;
+
+interface CachedResolvedAddress {
+  readonly value: ResolvedAddress;
+  readonly expiresAt: number;
+}
+
+const resolvedHostCache = new Map<string, CachedResolvedAddress>();
+const inFlightHostResolutions = new Map<string, Promise<ResolvedAddress>>();
+
+/**
+ * Clears cached DNS host resolutions. Intended for deterministic unit testing.
+ */
+export function clearResolvedHostCache(): void {
+  resolvedHostCache.clear();
+  inFlightHostResolutions.clear();
+}
 
 /**
  * Parses a canonical dotted-decimal IPv4 literal into an unsigned 32-bit BigInt.
@@ -346,51 +364,91 @@ export async function validateAndResolveHost(hostname: string): Promise<Resolved
     return { address: directIp.address, family: directIp.family };
   }
 
-  let lookupResult: unknown;
+  const cacheKey = cleanHost.toLowerCase();
+  const now = Date.now();
+  const cached = resolvedHostCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      return { ...cached.value };
+    }
+    resolvedHostCache.delete(cacheKey);
+  }
+
+  const existingInFlight = inFlightHostResolutions.get(cacheKey);
+  if (existingInFlight) {
+    const resolved = await existingInFlight;
+    return { ...resolved };
+  }
+
+  const resolutionPromise = (async (): Promise<ResolvedAddress> => {
+    let lookupResult: unknown;
+    try {
+      lookupResult = await dns.promises.lookup(cleanHost, { all: true });
+    } catch {
+      throw new Error(BLOCKED_HOST_MESSAGE);
+    }
+
+    const rawRecords = Array.isArray(lookupResult) ? lookupResult : [lookupResult];
+    const validatedAddresses: ResolvedAddress[] = [];
+
+    for (const record of rawRecords) {
+      if (!record) {
+        continue;
+      }
+      const rawAddr =
+        typeof record === 'string'
+          ? record
+          : typeof record === 'object' && 'address' in record && typeof record.address === 'string'
+            ? record.address
+            : '';
+      const cleanAddr = rawAddr.trim().replace(/^\[|\]$/g, '').trim();
+      if (!cleanAddr) {
+        continue;
+      }
+
+      if (cleanAddr.includes(':')) {
+        const v6 = parseIPv6ToBigInt(cleanAddr);
+        if (v6 === null || isPrivateIPv6BigInt(v6)) {
+          throw new Error(BLOCKED_HOST_MESSAGE);
+        }
+        validatedAddresses.push({ address: formatIPv6BigInt(v6), family: 6 });
+      } else {
+        const v4 = parseIPv4ToBigInt(cleanAddr);
+        if (v4 === null || isPrivateIPv4BigInt(v4)) {
+          throw new Error(BLOCKED_HOST_MESSAGE);
+        }
+        validatedAddresses.push({ address: formatIPv4BigInt(v4), family: 4 });
+      }
+    }
+
+    if (validatedAddresses.length === 0) {
+      throw new Error(BLOCKED_HOST_MESSAGE);
+    }
+
+    const primary = validatedAddresses[0];
+    if (resolvedHostCache.size >= MAX_HOST_RESOLUTION_CACHE_ENTRIES) {
+      const oldestKey = resolvedHostCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        resolvedHostCache.delete(oldestKey);
+      }
+    }
+    resolvedHostCache.set(cacheKey, {
+      value: primary,
+      expiresAt: Date.now() + HOST_RESOLUTION_CACHE_TTL_MS,
+    });
+
+    return primary;
+  })();
+
+  inFlightHostResolutions.set(cacheKey, resolutionPromise);
   try {
-    lookupResult = await dns.promises.lookup(cleanHost, { all: true });
-  } catch {
-    throw new Error(BLOCKED_HOST_MESSAGE);
-  }
-
-  const rawRecords = Array.isArray(lookupResult) ? lookupResult : [lookupResult];
-  const validatedAddresses: ResolvedAddress[] = [];
-
-  for (const record of rawRecords) {
-    if (!record) {
-      continue;
-    }
-    const rawAddr =
-      typeof record === 'string'
-        ? record
-        : typeof record === 'object' && 'address' in record && typeof record.address === 'string'
-          ? record.address
-          : '';
-    const cleanAddr = rawAddr.trim().replace(/^\[|\]$/g, '').trim();
-    if (!cleanAddr) {
-      continue;
-    }
-
-    if (cleanAddr.includes(':')) {
-      const v6 = parseIPv6ToBigInt(cleanAddr);
-      if (v6 === null || isPrivateIPv6BigInt(v6)) {
-        throw new Error(BLOCKED_HOST_MESSAGE);
-      }
-      validatedAddresses.push({ address: formatIPv6BigInt(v6), family: 6 });
-    } else {
-      const v4 = parseIPv4ToBigInt(cleanAddr);
-      if (v4 === null || isPrivateIPv4BigInt(v4)) {
-        throw new Error(BLOCKED_HOST_MESSAGE);
-      }
-      validatedAddresses.push({ address: formatIPv4BigInt(v4), family: 4 });
+    const resolved = await resolutionPromise;
+    return { ...resolved };
+  } finally {
+    if (inFlightHostResolutions.get(cacheKey) === resolutionPromise) {
+      inFlightHostResolutions.delete(cacheKey);
     }
   }
-
-  if (validatedAddresses.length === 0) {
-    throw new Error(BLOCKED_HOST_MESSAGE);
-  }
-
-  return validatedAddresses[0];
 }
 
 export function isPrivateIP(ip: string): boolean {
