@@ -755,4 +755,89 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     expect(headerEl).not.toHaveAttribute('inert');
     expect(mobileToggle).not.toHaveAttribute('aria-controls');
   });
+
+  it('announces household exit politely and moves focus to Guest Portal link or #guest-invitation-code on Switch Household', async () => {
+    const originalFetch = global.fetch;
+    currentPathname = '/schedule';
+
+    let sessionStatus: 'invitation' | 'none' = 'invitation';
+    global.fetch = jest.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        sessionStatus = 'none';
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { status: 'none' } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          sessionStatus === 'invitation'
+            ? {
+              success: true,
+              data: { status: 'invitation', isVerified: true, code: 'FAM123' },
+            }
+            : {
+              success: true,
+              data: { status: 'none', isVerified: false },
+            },
+      };
+    }) as unknown as typeof fetch;
+
+    try {
+      const { unmount } = render(
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={{
+            ...mockConfig,
+            modules: { ...mockConfig.modules, schedule: true, rsvp: true },
+          }}
+        />
+      );
+
+      const switchBtn = await screen.findByTestId('navbar-switch-household-button');
+      switchBtn.focus();
+      fireEvent.click(switchBtn);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('navbar-switch-household-button')).not.toBeInTheDocument();
+      });
+
+      const statusRegion = screen.getByTestId('navbar-live-status');
+      expect(statusRegion).toHaveAttribute('role', 'status');
+      expect(statusRegion).toHaveTextContent(/Switched out of household invitation/i);
+      expect(document.activeElement).not.toBe(document.body);
+      expect(headerRef.current?.contains(document.activeElement)).toBe(true);
+      unmount();
+
+      // On /guest route, focus moves to #guest-invitation-code when mounted
+      sessionStatus = 'invitation';
+      currentPathname = '/guest';
+      render(
+        <div>
+          <Navbar
+            isAdmin={false}
+            handleLogout={jest.fn()}
+            headerRef={headerRef}
+            config={mockConfig}
+          />
+          <input id="guest-invitation-code" aria-label="Invitation Code" />
+        </div>
+      );
+
+      const guestSwitchBtn = await screen.findByTestId('navbar-switch-household-button');
+      guestSwitchBtn.focus();
+      fireEvent.click(guestSwitchBtn);
+
+      await waitFor(() => {
+        expect(document.getElementById('guest-invitation-code')).toHaveFocus();
+      });
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });

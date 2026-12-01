@@ -7,6 +7,7 @@ import {
   TableRow,
   TableHead,
   TableCell,
+  TableRowHeader,
   TableCaption,
 } from '../Table';
 
@@ -345,6 +346,29 @@ describe('Table Component Accessibility & Functionality', () => {
     region = screen.getByRole('region', { name: 'Thank-you notes' });
     expect(region).toHaveClass('sticky');
     expect(region).not.toHaveClass('relative');
+  });
+
+  test('TableRowHeader renders a semantic <th scope="row"> rowheader cell', () => {
+    render(
+      <Table containerAriaLabel="Household RSVP">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Attendee</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow>
+            <TableRowHeader>Eleanor Vance</TableRowHeader>
+            <TableCell>Attending</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    );
+
+    const rowHeader = screen.getByRole('rowheader', { name: 'Eleanor Vance' });
+    expect(rowHeader.tagName).toBe('TH');
+    expect(rowHeader).toHaveAttribute('scope', 'row');
   });
 });
 

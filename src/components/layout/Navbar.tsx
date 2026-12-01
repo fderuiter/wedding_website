@@ -18,6 +18,8 @@ import { getNavLinks } from '@/lib/routes';
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
 import { ThemeSelector } from '../ui/ThemeSelector';
+import { LiveStatusRegion } from '../ui/LiveStatusRegion';
+import { useOptionalToast } from '../ui/ToastProvider';
 import {
   GuestHelpProvider,
   GuestHelpTrigger,
@@ -25,6 +27,7 @@ import {
   useGuestHelp,
 } from '@/components/guest/GuestHelpModal';
 import { deriveBrandMonogram } from '@/features/content';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import {
   notifyGuestSessionChanged,
   subscribeGuestSessionChanged,
@@ -117,13 +120,17 @@ export default function Navbar({
   const [hasInviteSession, setHasInviteSession] = useState(false);
   const [isPhotoQrSession, setIsPhotoQrSession] = useState(false);
   const [isSwitchingHousehold, setIsSwitchingHousehold] = useState(false);
+  const [fallbackSwitchAnnouncement, setFallbackSwitchAnnouncement] = useState('');
   const hasInviteSessionRef = useRef(false);
   const isPhotoQrSessionRef = useRef(false);
+  const isInternalSessionEmitRef = useRef(false);
   const [trackedPathname, setTrackedPathname] = useState(pathname);
   const guideTriggerRef = useRef<HTMLButtonElement>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingInitialFocusRef = useRef<'first' | 'last' | null>(null);
   const guideTriggerId = useId();
+  const optionalToast = useOptionalToast();
+  const { requestFocusHandoff } = useFocusHandoff();
 
   if (trackedPathname !== pathname) {
     setTrackedPathname(pathname);
@@ -190,6 +197,7 @@ export default function Navbar({
     const controller = new AbortController();
     void refreshGuestSession(controller.signal);
     const unsubscribe = subscribeGuestSessionChanged(() => {
+      if (isInternalSessionEmitRef.current) return;
       void refreshGuestSession();
     });
     return () => {
@@ -197,6 +205,50 @@ export default function Navbar({
       unsubscribe();
     };
   }, [isAdmin, isPreview, normalizedPathname, refreshGuestSession]);
+
+  const resolveNavbarGuestPortalFocusTarget = useCallback((): HTMLElement | null => {
+    if (typeof document === 'undefined') return null;
+    const scope =
+      headerRef.current ??
+      document.querySelector<HTMLElement>('header[aria-label="Site header"]') ??
+      document;
+    const guestPortalHref = withBasePath('/guest');
+    const candidateLinks = Array.from(scope.querySelectorAll<HTMLElement>('a[href]')).filter(
+      (el) => {
+        const href = el.getAttribute('href') || '';
+        return (
+          href === '/guest' ||
+          href === guestPortalHref ||
+          href.endsWith('/guest') ||
+          el.textContent?.trim() === 'Guest Portal'
+        );
+      }
+    );
+
+    const visibleGuestLink = candidateLinks.find((el) => {
+      if (typeof window === 'undefined') return true;
+      let node: HTMLElement | null = el;
+      while (node && node !== document.body) {
+        const style = window.getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden') {
+          return false;
+        }
+        node = node.parentElement;
+      }
+      return true;
+    });
+
+    if (visibleGuestLink) {
+      return visibleGuestLink;
+    }
+    if (mobileMenuTriggerRef.current) {
+      const triggerStyle = window.getComputedStyle(mobileMenuTriggerRef.current);
+      if (triggerStyle.display !== 'none' && triggerStyle.visibility !== 'hidden') {
+        return mobileMenuTriggerRef.current;
+      }
+    }
+    return candidateLinks[0] ?? mobileMenuTriggerRef.current;
+  }, [headerRef]);
 
   const handleSwitchHousehold = useCallback(async () => {
     if (isSwitchingHousehold) return;
@@ -208,12 +260,42 @@ export default function Navbar({
     } catch {
       // Proceed to clear client session state even on network failure
     } finally {
+      const statusMessage =
+        'Switched out of household invitation. Enter another invitation code anytime.';
       applyGuestSessionStatus('none');
       setIsSwitchingHousehold(false);
       setIsMenuOpen(false);
-      notifyGuestSessionChanged();
+      isInternalSessionEmitRef.current = true;
+      try {
+        notifyGuestSessionChanged();
+      } finally {
+        isInternalSessionEmitRef.current = false;
+      }
+      if (optionalToast) {
+        optionalToast.addToast(statusMessage, 'info');
+      } else {
+        setFallbackSwitchAnnouncement(statusMessage);
+      }
+      const guestPortalPath = withBasePath('/guest');
+      const isOnGuestRoute =
+        normalizedPathname === '/guest' || normalizedPathname === guestPortalPath;
+      if (isOnGuestRoute) {
+        requestFocusHandoff('#guest-invitation-code', {
+          fallback: resolveNavbarGuestPortalFocusTarget,
+          timeoutMs: 400,
+        });
+      } else {
+        requestFocusHandoff(resolveNavbarGuestPortalFocusTarget);
+      }
     }
-  }, [applyGuestSessionStatus, isSwitchingHousehold]);
+  }, [
+    applyGuestSessionStatus,
+    isSwitchingHousehold,
+    normalizedPathname,
+    optionalToast,
+    requestFocusHandoff,
+    resolveNavbarGuestPortalFocusTarget,
+  ]);
 
   const handleCloseGuideMenu = useCallback(() => {
     setIsGuideMenuOpen(false);
@@ -726,6 +808,11 @@ export default function Navbar({
           </nav>
         )}
       </Overlay>
+      {!optionalToast && (
+        <LiveStatusRegion data-testid="navbar-live-status">
+          {fallbackSwitchAnnouncement}
+        </LiveStatusRegion>
+      )}
     </>
   );
 
