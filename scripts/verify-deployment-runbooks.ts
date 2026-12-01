@@ -3,7 +3,11 @@ import path from 'path';
 import { ts } from 'ts-morph';
 import { fileURLToPath } from 'url';
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
-import { parsePostgresUrl, redactPostgresUrl } from '../src/lib/postgres-url.js';
+import {
+  getProductionPostgresTlsError,
+  parsePostgresUrl,
+  redactPostgresUrl,
+} from '../src/lib/postgres-url.js';
 import { scanLinksAndCodeInLine, transformNonFencedMarkdownLines } from './check-doc-links';
 import { staticSteps } from './check-quality';
 import { ARCHITECTURAL_DOCS, rewriteMarkdownLinks } from './generate-portal';
@@ -253,6 +257,12 @@ function validateDocumentedPostgresUrlsInRunbook(
             allowEmptyHostSocket: false,
             requireDatabaseName: true,
           });
+          const tlsError = getProductionPostgresTlsError(materializedValue, envKey);
+          if (tlsError) {
+            errors.push(
+              `${relPath}: Invalid documented ${envKey} connection string (${redactPostgresUrl(unquotedValue)}): ${tlsError}`
+            );
+          }
           validatedNormalizedUrls.add(materializedValue);
         } catch (err) {
           const reason = err instanceof Error ? err.message : String(err);
@@ -291,6 +301,12 @@ function validateDocumentedPostgresUrlsInRunbook(
           allowEmptyHostSocket: false,
           requireDatabaseName: true,
         });
+        const tlsError = getProductionPostgresTlsError(candidateUri, 'PostgreSQL URI');
+        if (tlsError) {
+          errors.push(
+            `${relPath}: Invalid documented PostgreSQL URI (${redactPostgresUrl(candidateUri)}): ${tlsError}`
+          );
+        }
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         errors.push(
@@ -1249,7 +1265,12 @@ export function verifyDeploymentRunbooks(
     validateDocumentedPostgresUrlsInRunbook(
       relPath,
       content,
-      [urlEnvKey ?? 'DATABASE_URL', shadowUrlEnvKey ?? 'POSTGRES_URL_NON_POOLING'],
+      [
+        urlEnvKey ?? 'DATABASE_URL',
+        shadowUrlEnvKey ?? 'POSTGRES_URL_NON_POOLING',
+        'CONTAINER_DATABASE_URL',
+        'CONTAINER_POSTGRES_URL_NON_POOLING',
+      ],
       errors
     );
 

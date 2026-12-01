@@ -20,9 +20,16 @@ read_dotenv_value() {
   fi
 
   local line=""
-  line="$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "${env_file}" | tail -n 1 || true)"
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=" "${env_file}" | tail -n 1 || true)"
+  line="${line%$'\r'}"
   if [ -z "${line}" ]; then
     return 0
+  fi
+
+  # Trim leading whitespace and optional 'export ' prefix
+  line="${line#"${line%%[![:space:]]*}"}"
+  if [[ "${line}" =~ ^export[[:space:]]+(.*)$ ]]; then
+    line="${BASH_REMATCH[1]}"
   fi
 
   local val="${line#*=}"
@@ -33,6 +40,8 @@ read_dotenv_value() {
     val="${BASH_REMATCH[1]}"
   elif [[ "${val}" =~ ^\'(.*)\'[[:space:]]*(#.*)?$ ]]; then
     val="${BASH_REMATCH[1]}"
+  elif [[ "${val}" == \#* ]]; then
+    val=""
   else
     # Strip trailing unquoted inline comment and trailing whitespace
     val="${val%%[[:space:]]#*}"
@@ -62,6 +71,10 @@ resolve_setting() {
 
 PORT="$(resolve_setting PORT 3000)"
 STANDBY_PORT="$(resolve_setting STANDBY_PORT 3001)"
+COMPOSE_EXTRA_FILES="$(resolve_setting COMPOSE_EXTRA_FILES "")"
+CONTAINER_DATABASE_URL_SETTING="$(resolve_setting CONTAINER_DATABASE_URL "")"
+CONTAINER_DATABASE_URL_SETTING="${CONTAINER_DATABASE_URL_SETTING#"${CONTAINER_DATABASE_URL_SETTING%%[![:space:]]*}"}"
+CONTAINER_DATABASE_URL_SETTING="${CONTAINER_DATABASE_URL_SETTING%"${CONTAINER_DATABASE_URL_SETTING##*[![:space:]]}"}"
 ROLLOUT_WAIT_SECONDS="${ROLLOUT_WAIT_SECONDS:-60}"
 ROLLOUT_POLL_INTERVAL="${ROLLOUT_POLL_INTERVAL:-0.5}"
 DB_WAIT_SECONDS="${DB_WAIT_SECONDS:-60}"
@@ -90,6 +103,7 @@ ROLLOUT_COMPOSE_ARGS=("${BASE_COMPOSE_ARGS[@]}" -f docker-compose.rollout.yml)
 
 STANDBY_ACTIVE=false
 HAS_PREVIOUS_IMAGE=false
+RESTORE_PREVIOUS_ON_ABORT=false
 ROLLOUT_PHASE="pre-cutover"
 
 retire_standby() {
@@ -183,14 +197,34 @@ wait_for_service_probes() {
   echo "⏳ Waiting for ${label} on 127.0.0.1:${target_port}..."
   while [ "${SECONDS}" -lt "${deadline}" ]; do
     local cid=""
-    cid="$(docker compose "${compose_args[@]}" ps -q "${service_name}" 2>/dev/null || true)"
+    cid="$(docker compose "${compose_args[@]}" ps -a -q "${service_name}" 2>/dev/null || true)"
+    cid="${cid%%$'\n'*}"
     if [ -n "${cid}" ]; then
-      local state=""
-      state="$(docker inspect -f '{{.State.Status}}' "${cid}" 2>/dev/null || true)"
-      if [ "${state}" = "exited" ] || [ "${state}" = "dead" ]; then
-        echo "❌ ${label} (${service_name}) exited unexpectedly during startup:" >&2
-        docker compose "${compose_args[@]}" logs --tail=50 "${service_name}" >&2 || true
-        return 1
+      local inspect_info=""
+      inspect_info="$(docker inspect -f '{{.State.Status}}|{{.RestartCount}}|{{.State.ExitCode}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}' "${cid}" 2>/dev/null || true)"
+      inspect_info="${inspect_info%$'\r'}"
+      if [ -n "${inspect_info}" ]; then
+        local state=""
+        local restart_count="0"
+        local exit_code="0"
+        local health_status=""
+        IFS='|' read -r state restart_count exit_code health_status <<< "${inspect_info}"
+        if ! [[ "${restart_count}" =~ ^[0-9]+$ ]]; then
+          restart_count=0
+        fi
+        if ! [[ "${exit_code}" =~ ^-?[0-9]+$ ]]; then
+          exit_code=0
+        fi
+        if [ "${state}" = "exited" ] ||
+          [ "${state}" = "dead" ] ||
+          [ "${state}" = "restarting" ] ||
+          [ "${restart_count}" -gt 0 ] ||
+          [ "${exit_code}" -ne 0 ] ||
+          [ "${health_status}" = "unhealthy" ]; then
+          echo "❌ ${label} (${service_name}) failed during startup (status=${state}, restarts=${restart_count}, exit_code=${exit_code}, health=${health_status:-none}):" >&2
+          docker compose "${compose_args[@]}" logs --tail=50 "${service_name}" >&2 || true
+          return 1
+        fi
       fi
     fi
 
@@ -248,7 +282,9 @@ on_exit() {
         echo "⚠️  Rollout aborted before primary cutover; retiring standby slot and leaving primary 'app' running..." >&2
         retire_standby
       fi
-      restore_previous_image_tag || true
+      if [ "${RESTORE_PREVIOUS_ON_ABORT}" = "true" ]; then
+        restore_previous_image_tag || true
+      fi
       ;;
     cutover)
       echo "🚨 Primary cutover failed while standby slot 'app-standby' is serving traffic on 127.0.0.1:${STANDBY_PORT}." >&2
@@ -286,6 +322,10 @@ trap 'exit 143' TERM
 trap on_exit EXIT
 
 wait_for_db_healthy() {
+  if [ -n "${CONTAINER_DATABASE_URL_SETTING}" ]; then
+    echo "⏭️  External CONTAINER_DATABASE_URL configured; skipping bundled PostgreSQL service (db)."
+    return 0
+  fi
   local deadline=$((SECONDS + DB_WAIT_SECONDS))
   echo "🗄️  Ensuring PostgreSQL service (db) is running and healthy..."
   docker compose "${BASE_COMPOSE_ARGS[@]}" up -d db
@@ -320,6 +360,7 @@ if [ "${SKIP_IMAGE_BUILD:-false}" != "true" ]; then
     echo "🏷️  Tagging existing wedding-website:latest as wedding-website:previous for rollback..."
     docker tag wedding-website:latest wedding-website:previous
     HAS_PREVIOUS_IMAGE=true
+    RESTORE_PREVIOUS_ON_ABORT=true
   fi
   echo "🔨 Building wedding-website:latest once via service 'app'..."
   docker compose "${BASE_COMPOSE_ARGS[@]}" build app
