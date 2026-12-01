@@ -70,12 +70,18 @@ describe('ThingsToDoList', () => {
     render(<ThingsToDoList attractions={attractions as any} />);
     await screen.findByTestId('things-to-do-map');
 
+    const filterStatus = screen.getByTestId('things-to-do-filter-status');
+    expect(filterStatus).toHaveAttribute('role', 'status');
+    expect(filterStatus).toHaveAttribute('aria-live', 'polite');
+    expect(filterStatus).toHaveTextContent('Showing all 2 attractions.');
+
     const foodCheckbox = screen.getByLabelText('food');
     fireEvent.click(foodCheckbox);
 
     const foodAttractions = attractions.filter(a => a.category === 'food');
     const attractionCards = screen.getAllByText(/Directions/);
     expect(attractionCards.length).toBe(foodAttractions.length);
+    expect(filterStatus).toHaveTextContent('Showing 1 attraction for food.');
   });
 
   it('shows all attractions when no categories are selected', async () => {

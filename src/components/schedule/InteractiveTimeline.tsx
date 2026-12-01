@@ -34,7 +34,9 @@ import {
 } from '@/components/ui/forms';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
+import { TableRowHeader } from '@/components/ui/Table';
 import { Icon } from '@/components/ui/Icon';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { useGuestHelp } from '@/components/guest/GuestHelpModal';
 import { joinEventLocations, resolveDirectionsUrl } from '@/utils/maps';
 import {
@@ -363,13 +365,20 @@ export default function InteractiveTimeline({
     });
   }, [initialNodes]);
 
-  const handleRsvpClosedMidSession = useCallback((closedMessage: string) => {
-    setApiRsvpOpen(false);
-    if (closedMessage) {
-      setApiClosedMessage(closedMessage);
-    }
-    setHasResolvedRsvpStatus(true);
-  }, []);
+  const batchStatusSummaryRef = useRef<HTMLSpanElement | null>(null);
+  const { requestFocusHandoff } = useFocusHandoff();
+
+  const handleRsvpClosedMidSession = useCallback(
+    (closedMessage: string) => {
+      setApiRsvpOpen(false);
+      if (closedMessage) {
+        setApiClosedMessage(closedMessage);
+      }
+      setHasResolvedRsvpStatus(true);
+      requestFocusHandoff('[data-testid="schedule-rsvp-closed-banner"]');
+    },
+    [requestFocusHandoff]
+  );
 
   const effectiveHouseholdMembers = useMemo(
     () =>
@@ -701,12 +710,16 @@ export default function InteractiveTimeline({
 
   const handleBatchRsvpSubmit = async () => {
     const ok = await rsvpManager.submitBatch();
-    if (!ok) {
-      setInvalidFocusRequest((prev) => ({
-        selector: '#timeline-events-panel',
-        tick: (prev?.tick ?? 0) + 1,
-      }));
+    if (ok) {
+      requestFocusHandoff(() => batchStatusSummaryRef.current, {
+        fallback: '[data-testid="schedule-rsvp-closed-banner"]',
+      });
+      return;
     }
+    setInvalidFocusRequest((prev) => ({
+      selector: '#timeline-events-panel',
+      tick: (prev?.tick ?? 0) + 1,
+    }));
   };
 
   const firstVisibleErrorEventId = effectiveRsvpOpen
@@ -834,7 +847,12 @@ export default function InteractiveTimeline({
                   {rsvpManager.dirtyCount} {rsvpManager.dirtyCount === 1 ? 'event has' : 'events have'} unsaved changes
                 </span>
               ) : (
-                <span className="text-sm font-semibold text-status-success-text">
+                <span
+                  ref={batchStatusSummaryRef}
+                  tabIndex={-1}
+                  data-testid="rsvp-batch-status-summary"
+                  className="text-sm font-semibold text-status-success-text rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
                   {rsvpManager.batchSuccessMessage || 'All RSVPs up to date'}
                 </span>
               )}
@@ -1316,7 +1334,7 @@ export default function InteractiveTimeline({
                                         data-testid={`rsvp-member-row-${event.id}-${member.id}`}
                                         className="align-top"
                                       >
-                                        <td className="py-3 px-3 sm:px-4">
+                                        <TableRowHeader className="py-3 px-3 sm:px-4 font-normal">
                                           <div className="font-semibold text-xs sm:text-sm text-gray-900 dark:text-zinc-100">
                                             {member.fullName}
                                           </div>
@@ -1335,49 +1353,55 @@ export default function InteractiveTimeline({
                                               </span>
                                             )}
                                           </div>
-                                        </td>
+                                        </TableRowHeader>
 
                                         <td className="py-3 px-3 sm:px-4">
-                                          <ToggleButtonGroup
-                                            mode="radiogroup"
-                                            aria-label={`Attendance for ${member.fullName} at ${event.title}`}
-                                            aria-invalid={memberStatusError ? true : undefined}
-                                            data-rsvp-status-invalid={
-                                              memberStatusError ? 'true' : undefined
-                                            }
+                                          <FormGroup
+                                            state={memberStatusError ? 'error' : 'default'}
                                             busy={isControlDisabled}
-                                            value={
-                                              memberStatus === 'pending' ? null : memberStatus
-                                            }
-                                            onChange={(st) =>
-                                              rsvpManager.updateMemberRsvp(event.id, member.id, {
-                                                status: st,
-                                              })
-                                            }
-                                            className="flex flex-wrap gap-1.5 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
-                                            options={(['attending', 'declined'] as const).map(
-                                              (st) => ({
-                                                value: st,
-                                                label: st === 'attending' ? 'Attending' : 'Declined',
-                                                className:
-                                                  'px-2.5 py-1 rounded-lg text-xs font-semibold',
-                                                activeClassName:
-                                                  st === 'attending'
-                                                    ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
-                                                    : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
-                                                inactiveClassName:
-                                                  'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
-                                              })
+                                            className="space-y-1"
+                                          >
+                                            <ToggleButtonGroup
+                                              mode="radiogroup"
+                                              aria-label={`Attendance for ${member.fullName} at ${event.title}`}
+                                              aria-invalid={memberStatusError ? true : undefined}
+                                              data-rsvp-status-invalid={
+                                                memberStatusError ? 'true' : undefined
+                                              }
+                                              busy={isControlDisabled}
+                                              value={
+                                                memberStatus === 'pending' ? null : memberStatus
+                                              }
+                                              onChange={(st) =>
+                                                rsvpManager.updateMemberRsvp(event.id, member.id, {
+                                                  status: st,
+                                                })
+                                              }
+                                              className="flex flex-wrap gap-1.5 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
+                                              options={(['attending', 'declined'] as const).map(
+                                                (st) => ({
+                                                  value: st,
+                                                  label: st === 'attending' ? 'Attending' : 'Declined',
+                                                  className:
+                                                    'px-2.5 py-1 rounded-lg text-xs font-semibold',
+                                                  activeClassName:
+                                                    st === 'attending'
+                                                      ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
+                                                      : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
+                                                  inactiveClassName:
+                                                    'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
+                                                })
+                                              )}
+                                            />
+                                            {memberStatusError && (
+                                              <FormMessage
+                                                role={hasCardOrBatchAlert ? 'none' : undefined}
+                                                className="mt-1"
+                                              >
+                                                {memberStatusError}
+                                              </FormMessage>
                                             )}
-                                          />
-                                          {memberStatusError && (
-                                            <FormMessage
-                                              role={hasCardOrBatchAlert ? 'none' : undefined}
-                                              className="mt-1"
-                                            >
-                                              {memberStatusError}
-                                            </FormMessage>
-                                          )}
+                                          </FormGroup>
                                         </td>
 
                                         {eventMealOptions.length > 0 && (
@@ -1572,6 +1596,11 @@ export default function InteractiveTimeline({
                                 variant="primary"
                                 size="sm"
                                 busy={isControlDisabled}
+                                aria-label={
+                                  itemState.isSubmitting
+                                    ? `Submitting... Save RSVP for ${event.title}`
+                                    : `Save RSVP for ${event.title}`
+                                }
                                 onClick={() => {
                                   void handleSingleRsvpSubmit(event.id);
                                 }}
@@ -1999,6 +2028,11 @@ export default function InteractiveTimeline({
                               variant="primary"
                               size="sm"
                               busy={isControlDisabled}
+                              aria-label={
+                                itemState.isSubmitting
+                                  ? `Submitting... Save RSVP for ${event.title}`
+                                  : `Save RSVP for ${event.title}`
+                              }
                               onClick={() => {
                                 void handleSingleRsvpSubmit(event.id);
                               }}

@@ -282,6 +282,8 @@ model InvitationCode {
   subEventRsvps    SubEventRsvp[]
   broadcastRecipients BroadcastRecipient[]
 
+  @@index([email])
+  @@index([guestName])
   @@index([partyTags], type: Gin)
 }
 

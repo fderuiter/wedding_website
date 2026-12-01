@@ -104,6 +104,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       parsedIdentifier: parsedIdentifier.data,
       config,
       requestOrigin: req.nextUrl?.origin,
+      deliveryMode: 'after',
     });
   } catch (err) {
     console.error('[/api/guest/recover] Unexpected error during recovery dispatch:', err);

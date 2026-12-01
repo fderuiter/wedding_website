@@ -86,6 +86,22 @@ describe('ErrorBoundary Component', () => {
     expect(handleReset).toHaveBeenCalledTimes(1);
   });
 
+  it('calls onError with error and errorInfo when a child throws', () => {
+    const handleError = jest.fn();
+
+    render(
+      <ErrorBoundary onError={handleError}>
+        <ProblemChild shouldThrow={true} />
+      </ErrorBoundary>
+    );
+
+    expect(handleError).toHaveBeenCalledTimes(1);
+    expect(handleError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Test component crashed' }),
+      expect.objectContaining({ componentStack: expect.any(String) }),
+    );
+  });
+
   it('renders custom fallback element when provided as ReactNode', () => {
     render(
       <ErrorBoundary fallback={<div data-testid="custom-fallback">Custom Fallback UI</div>}>

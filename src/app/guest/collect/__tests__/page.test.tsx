@@ -421,4 +421,68 @@ describe('GuestAddressCollectPage (/guest/collect)', () => {
       expect(globalFetch).toHaveBeenCalledTimes(2);
     });
   });
+
+  test('manages focus handoff and polite status announcements across partner/child row toggles, submission, and reset without dropping to document.body', async () => {
+    globalFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, message: 'Address submitted successfully.' }),
+    });
+
+    render(<GuestAddressCollectPage />);
+
+    const liveStatus = screen.getByTestId('address-collect-status');
+    expect(liveStatus).toHaveAttribute('role', 'status');
+    expect(liveStatus).toHaveAttribute('aria-live', 'polite');
+
+    // + Add Partner / Spouse focuses #partner-fullName
+    const addPartnerBtn = screen.getByTestId('collect-add-partner-button');
+    addPartnerBtn.focus();
+    fireEvent.click(addPartnerBtn);
+    expect(document.getElementById('partner-fullName')).toHaveFocus();
+    expect(liveStatus).toHaveTextContent(/partner or spouse section added/i);
+
+    // Remove Partner restores focus to + Add Partner / Spouse
+    const removePartnerBtn = screen.getByRole('button', { name: /Remove Partner/i });
+    removePartnerBtn.focus();
+    fireEvent.click(removePartnerBtn);
+    expect(screen.getByTestId('collect-add-partner-button')).toHaveFocus();
+    expect(liveStatus).toHaveTextContent(/partner or spouse section removed/i);
+
+    // + Add Child focuses new child's Full Name input; Remove Child focuses successor or + Add Child
+    const addChildBtn = screen.getByTestId('collect-add-child-button');
+    addChildBtn.focus();
+    fireEvent.click(addChildBtn);
+    const child1Input = screen.getByLabelText('Child #1 Full Name');
+    expect(child1Input).toHaveFocus();
+    expect(liveStatus).toHaveTextContent(/Added Child #1/i);
+
+    fireEvent.click(addChildBtn);
+    expect(screen.getByLabelText('Child #2 Full Name')).toHaveFocus();
+
+    const removeChild1Btn = screen.getByRole('button', { name: 'Remove Child #1' });
+    removeChild1Btn.focus();
+    fireEvent.click(removeChild1Btn);
+    expect(screen.getByRole('button', { name: 'Remove Child #1' })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Child #1' }));
+    expect(screen.getByTestId('collect-add-child-button')).toHaveFocus();
+
+    // Submit valid form -> focuses Submit Another Address and announces polite status
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Clara Bennet' } });
+    fireEvent.change(screen.getByLabelText(/Street Address/i), { target: { value: '12 Park Ln' } });
+    fireEvent.change(screen.getByLabelText(/^City/i), { target: { value: 'Bath' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'BA' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '12345' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Address/i }));
+
+    const resetBtn = await screen.findByRole('button', { name: /Submit Another Address/i });
+    expect(resetBtn).toHaveFocus();
+    expect(liveStatus).toHaveTextContent(/Mailing address submitted successfully/i);
+
+    // Reset form -> focuses Full Name input and announces reset
+    fireEvent.click(resetBtn);
+    expect(screen.getByLabelText(/Full Name/i)).toHaveFocus();
+    expect(liveStatus).toHaveTextContent(/Mailing address form reset/i);
+    expect(document.activeElement).not.toBe(document.body);
+  });
 });
