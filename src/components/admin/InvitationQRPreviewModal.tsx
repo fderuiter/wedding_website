@@ -126,7 +126,7 @@ export const InvitationQRPreviewModal: React.FC<InvitationQRPreviewModalProps> =
             <span className="text-xs uppercase tracking-wider text-muted-text font-semibold mr-1.5">
               Code:
             </span>
-            <code className="bg-gray-100 dark:bg-gray-800 text-red-600 dark:text-red-400 px-2 py-0.5 rounded font-mono font-bold text-sm">
+            <code className="bg-gray-100 dark:bg-gray-800 text-red-700 dark:text-red-300 px-2 py-0.5 rounded font-mono font-bold text-sm">
               {guest.code}
             </code>
           </div>
