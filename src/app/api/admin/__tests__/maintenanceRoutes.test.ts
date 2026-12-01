@@ -160,6 +160,11 @@ jest.mock('@/lib/prisma', () => ({
       deleteMany: jest.fn(),
       createMany: jest.fn(),
     },
+    externalRegistry: {
+      findMany: jest.fn(),
+      deleteMany: jest.fn(),
+      createMany: jest.fn(),
+    },
     contributor: {
       findMany: jest.fn(),
       deleteMany: jest.fn(),
@@ -255,6 +260,16 @@ describe('Maintenance API Routes Integration Tests', () => {
       const mockWeddingParty = [{ id: 'wp1', name: 'Bob' }];
       const mockAttraction = [{ id: 'att1', name: 'Beach' }];
       const mockRegistry = [{ id: 'ri1', name: 'Kitchenware' }];
+      const mockExternalRegistry = [
+        {
+          id: 'er1',
+          name: 'Amazon Wedding Registry',
+          provider: 'amazon',
+          url: 'https://www.amazon.com/wedding/share/couple',
+          displayOrder: 0,
+          isVisible: true,
+        },
+      ];
       const mockContributor = [
         { id: 'c1', name: 'John', invitationCodeId: 'ic1' },
       ];
@@ -319,6 +334,9 @@ describe('Maintenance API Routes Integration Tests', () => {
       );
       mockPrisma.attraction.findMany.mockResolvedValue(mockAttraction as any);
       mockPrisma.registryItem.findMany.mockResolvedValue(mockRegistry as any);
+      mockPrisma.externalRegistry.findMany.mockResolvedValue(
+        mockExternalRegistry,
+      );
       mockPrisma.contributor.findMany.mockResolvedValue(mockContributor as any);
       mockPrisma.subEvent.findMany.mockResolvedValue(mockSubEvent as any);
       mockPrisma.subEventAccess.findMany.mockResolvedValue(
@@ -365,6 +383,7 @@ describe('Maintenance API Routes Integration Tests', () => {
         weddingPartyMember: mockWeddingParty,
         attraction: mockAttraction,
         registryItem: mockRegistry,
+        externalRegistry: mockExternalRegistry,
         contributor: mockContributor,
         subEvent: mockSubEvent,
         subEventAccess: mockSubEventAccess,
@@ -398,6 +417,7 @@ describe('Maintenance API Routes Integration Tests', () => {
       mockPrisma.registryItem.findMany
         .mockResolvedValueOnce(chunk1 as any)
         .mockResolvedValueOnce(chunk2 as any);
+      mockPrisma.externalRegistry.findMany.mockResolvedValue([]);
       mockPrisma.contributor.findMany.mockResolvedValue([]);
       mockPrisma.subEvent.findMany.mockResolvedValue([]);
       mockPrisma.subEventAccess.findMany.mockResolvedValue([]);
@@ -1467,6 +1487,43 @@ describe('Maintenance API Routes Integration Tests', () => {
       expect(res.status).toBe(400);
 
       // Verify transaction was never initialized
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    test('rejects backup containing unsafe externalRegistry URL scheme', async () => {
+      const invalidBackup = {
+        appConfig: [
+          {
+            id: 'global',
+            brideName: 'Alice',
+            createdAt: '2026-06-20T00:00:00.000Z',
+            updatedAt: '2026-06-20T00:00:00.000Z',
+          },
+        ],
+        registryItem: [],
+        externalRegistry: [
+          {
+            id: 'er-bad',
+            name: 'Unsafe Store',
+            provider: 'custom',
+            url: 'javascript:alert(1)',
+            displayOrder: 0,
+            isVisible: true,
+          },
+        ],
+      };
+
+      const req = new NextRequest(
+        'http://localhost/api/admin/maintenance/import',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(invalidBackup),
+        },
+      );
+      const res = await POST(req);
+
+      expect(res.status).toBe(400);
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
   });

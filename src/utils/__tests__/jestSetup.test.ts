@@ -10,6 +10,7 @@ const EXPECTED_MODEL_DELEGATES = [
   'weddingPartyMember',
   'attraction',
   'registryItem',
+  'externalRegistry',
   'contributor',
   'householdMember',
   'invitationCode',

@@ -3,11 +3,14 @@ import {
   AdminUpdateContributorInput,
   ContributorSchema,
   ContributorStatus,
+  ExternalRegistryCreateInput,
+  ExternalRegistryDTO,
   RegistryItemDTO,
 } from './schemas';
 import { formatCurrency } from '@/utils/intl';
 
 export type RegistryItem = RegistryItemDTO;
+export type ExternalRegistry = ExternalRegistryDTO;
 export type ContributorRecord = z.infer<typeof ContributorSchema>;
 
 export type RegistryGiftAccessTier = 'PASSCODE_GUESTS' | 'INVITED_HOUSEHOLDS';
@@ -192,10 +195,19 @@ export interface ActiveCatalogCapabilitiesSummary {
   hasActiveFundsOrGroupGifts: boolean;
 }
 
+export interface GetExternalRegistriesOptions {
+  includeHidden?: boolean;
+}
+
 export interface IRegistryRepository {
   getAllItems(options?: GetItemsOptions): Promise<PaginatedRegistryItems>;
   getItemById(id: string, options?: { includeContributors?: boolean }): Promise<RegistryItemDTO | null>;
   getActiveCatalogCapabilitiesSummary?(): Promise<ActiveCatalogCapabilitiesSummary>;
+  getExternalRegistries?(options?: GetExternalRegistriesOptions): Promise<ExternalRegistryDTO[]>;
+  createExternalRegistry?(
+    data: ExternalRegistryCreateInput,
+    author?: string
+  ): Promise<ExternalRegistryDTO>;
   createItem(data: CreateRegistryItemInput): Promise<RegistryItemDTO>;
   createBatchItems(items: CreateRegistryItemInput[]): Promise<RegistryItemDTO[]>;
   updateItem(id: string, data: Partial<RegistryItemDTO> & { imageUrl?: string; imageAlt?: string | null; imageDecorative?: boolean }): Promise<RegistryItemDTO>;

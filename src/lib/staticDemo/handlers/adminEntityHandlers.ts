@@ -1,6 +1,12 @@
+import {
+  EXTERNAL_REGISTRY_PROVIDERS,
+  sanitizeExternalRegistryHref,
+  type ExternalRegistryProvider,
+} from '@/utils/externalRegistryPresets';
 import type {
   DemoAttractionRecord,
   DemoContentNodeRecord,
+  DemoExternalRegistryRecord,
   DemoHouseholdMemberRecord,
   DemoHouseholdRole,
   DemoInvitationCodeRecord,
@@ -135,6 +141,7 @@ type AdminEntitySlug =
   | 'wedding-party'
   | 'attractions'
   | 'registry-items'
+  | 'external-registries'
   | 'invitation-codes'
   | 'seating-tables'
   | 'sub-events';
@@ -144,6 +151,7 @@ const VALID_ENTITY_SLUGS = new Set<AdminEntitySlug>([
   'wedding-party',
   'attractions',
   'registry-items',
+  'external-registries',
   'invitation-codes',
   'seating-tables',
   'sub-events',
@@ -163,6 +171,8 @@ function getAuditEntityType(slug: AdminEntitySlug): string {
       return 'Attraction';
     case 'registry-items':
       return 'RegistryItem';
+    case 'external-registries':
+      return 'ExternalRegistry';
     case 'invitation-codes':
       return 'InvitationCode';
     case 'seating-tables':
@@ -199,6 +209,13 @@ function listEntityDtos(
       return [...snapshot.registryItem]
         .sort((a, b) => a.displayOrder - b.displayOrder)
         .map((r) => toRegistryItemDto(snapshot, r));
+    case 'external-registries':
+      return [...(snapshot.externalRegistry ?? [])]
+        .sort(
+          (a, b) =>
+            a.displayOrder - b.displayOrder || a.createdAt.localeCompare(b.createdAt),
+        )
+        .map((s) => ({ ...s }));
     case 'invitation-codes':
       return snapshot.invitationCode.map((i) => toInvitationCodeDto(snapshot, i));
     case 'seating-tables':
@@ -365,6 +382,45 @@ function createEntityRecord(
       draft.registryItem.push(record);
       pushAuditVersion(draft, 'RegistryItem', record.id, record);
       return toRegistryItemDto(draft, record);
+    }
+    case 'external-registries': {
+      if (!Array.isArray(draft.externalRegistry)) {
+        draft.externalRegistry = [];
+      }
+      const name =
+        typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim()
+          : 'Store Registry';
+      const providerRaw = typeof body.provider === 'string' ? body.provider : 'custom';
+      const provider: ExternalRegistryProvider = (
+        EXTERNAL_REGISTRY_PROVIDERS as readonly string[]
+      ).includes(providerRaw)
+        ? (providerRaw as ExternalRegistryProvider)
+        : 'custom';
+      const rawUrl =
+        typeof body.url === 'string' && body.url.trim()
+          ? body.url.trim()
+          : 'https://example.com/registry';
+      const safeUrl = sanitizeExternalRegistryHref(rawUrl) ?? 'https://example.com/registry';
+      const record: DemoExternalRegistryRecord = {
+        id: generateDemoId('store'),
+        name,
+        provider,
+        url: safeUrl,
+        note:
+          typeof body.note === 'string' && body.note.trim() ? body.note.trim() : null,
+        displayOrder:
+          typeof body.displayOrder === 'number' && Number.isFinite(body.displayOrder)
+            ? Math.max(0, Math.trunc(body.displayOrder))
+            : draft.externalRegistry.length,
+        isVisible: body.isVisible !== false,
+        isSample: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      draft.externalRegistry.push(record);
+      pushAuditVersion(draft, 'ExternalRegistry', record.id, record);
+      return { ...record };
     }
     case 'invitation-codes': {
       const guestName =
@@ -622,6 +678,42 @@ function updateEntityRecordById(
       pushAuditVersion(draft, 'RegistryItem', item.id, item);
       return toRegistryItemDto(draft, item);
     }
+    case 'external-registries': {
+      if (!Array.isArray(draft.externalRegistry)) {
+        draft.externalRegistry = [];
+      }
+      const storeRec = draft.externalRegistry.find((s) => s.id === id);
+      if (!storeRec) return null;
+      if (typeof patch.name === 'string' && patch.name.trim()) {
+        storeRec.name = patch.name.trim();
+      }
+      if (
+        typeof patch.provider === 'string' &&
+        (EXTERNAL_REGISTRY_PROVIDERS as readonly string[]).includes(patch.provider)
+      ) {
+        storeRec.provider = patch.provider as ExternalRegistryProvider;
+      }
+      if (typeof patch.url === 'string') {
+        const safe = sanitizeExternalRegistryHref(patch.url);
+        if (safe) storeRec.url = safe;
+      }
+      if (patch.note !== undefined) {
+        storeRec.note =
+          typeof patch.note === 'string' && patch.note.trim()
+            ? patch.note.trim()
+            : null;
+      }
+      if (typeof patch.displayOrder === 'number' && Number.isFinite(patch.displayOrder)) {
+        storeRec.displayOrder = Math.max(0, Math.trunc(patch.displayOrder));
+      }
+      if (typeof patch.isVisible === 'boolean') {
+        storeRec.isVisible = patch.isVisible;
+      }
+      storeRec.isSample = false;
+      storeRec.updatedAt = nowIso;
+      pushAuditVersion(draft, 'ExternalRegistry', storeRec.id, storeRec);
+      return { ...storeRec };
+    }
     case 'invitation-codes': {
       const inv = draft.invitationCode.find((i) => i.id === id);
       if (!inv) return null;
@@ -795,6 +887,14 @@ function deleteEntityRecordById(
       pushAuditVersion(draft, entityType, id, { deleted: true, previous: removed });
       return true;
     }
+    case 'external-registries': {
+      if (!Array.isArray(draft.externalRegistry)) return false;
+      const idx = draft.externalRegistry.findIndex((s) => s.id === id);
+      if (idx < 0) return false;
+      const [removed] = draft.externalRegistry.splice(idx, 1);
+      pushAuditVersion(draft, entityType, id, { deleted: true, previous: removed });
+      return true;
+    }
     case 'invitation-codes': {
       const idx = draft.invitationCode.findIndex((i) => i.id === id);
       if (idx < 0) return false;
@@ -956,6 +1056,16 @@ export async function handleAdminEntityRoutes(
 
     if (method === 'POST') {
       const body = await readJsonBody(request);
+      if (slug === 'external-registries' && 'url' in body) {
+        const safeUrl =
+          typeof body.url === 'string' ? sanitizeExternalRegistryHref(body.url) : null;
+        if (!safeUrl) {
+          return errorJson(
+            400,
+            'Registry URL must use http:// or https:// with a valid domain',
+          );
+        }
+      }
       const created = store.mutate((draft) => createEntityRecord(draft, slug, body));
       return wrapMiddlewareJson(created, { status: 201 });
     }
@@ -974,11 +1084,19 @@ export async function handleAdminEntityRoutes(
             } else if (slug === 'registry-items') {
               const item = draft.registryItem.find((r) => r.id === id);
               if (item) item.displayOrder = index + 1;
+            } else if (slug === 'external-registries') {
+              const storeRec = draft.externalRegistry?.find((s) => s.id === id);
+              if (storeRec) storeRec.displayOrder = index;
             } else if (slug === 'content-nodes') {
               const node = draft.contentNode.find((n) => n.id === id);
               if (node) node.data = { ...node.data, order: index + 1 };
             }
           });
+          if (slug === 'external-registries' && draft.externalRegistry) {
+            draft.externalRegistry.sort(
+              (a, b) => a.displayOrder - b.displayOrder,
+            );
+          }
         });
         return wrapMiddlewareJson({ success: true });
       }
@@ -1003,6 +1121,16 @@ export async function handleAdminEntityRoutes(
 
     if (method === 'PUT' || method === 'PATCH') {
       const body = await readJsonBody(request);
+      if (slug === 'external-registries' && 'url' in body) {
+        const safeUrl =
+          typeof body.url === 'string' ? sanitizeExternalRegistryHref(body.url) : null;
+        if (!safeUrl) {
+          return errorJson(
+            400,
+            'Registry URL must use http:// or https:// with a valid domain',
+          );
+        }
+      }
       const updated = store.mutate((draft) =>
         updateEntityRecordById(draft, slug, id, body),
       );

@@ -8,6 +8,7 @@ import { VisibilitySentinel } from '@/components/VisibilitySentinel';
 
 import RegistryCard from '../components/RegistryCard';
 import RegistryItemCard from '../components/RegistryItemCard';
+import { ExternalStoreRegistriesSection } from '../components/ExternalStoreRegistriesSection';
 import { ClaimFulfillmentHub } from '../components/ClaimFulfillmentHub';
 import {
   CLAIM_HUB_UPDATED_EVENT,
@@ -53,6 +54,7 @@ export default function RegistryPage() {
 function RegistryPageContent() {
   const {
     items,
+    externalStores = [],
     isLoading,
     error,
     refetch,
@@ -230,7 +232,9 @@ function RegistryPageContent() {
           {liveAnnouncement}
         </div>
         <motion.h1
-          className="text-5xl font-extrabold text-center mb-12 pt-12 text-primary tracking-tight drop-shadow-lg"
+          className={`text-5xl font-extrabold text-center ${
+            externalStores.length > 0 ? 'mb-8' : 'mb-12'
+          } pt-12 text-primary tracking-tight drop-shadow-lg`}
           initial={{ opacity: 0, y: -30 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.7 }}
@@ -238,6 +242,7 @@ function RegistryPageContent() {
         >
           Wedding Registry
         </motion.h1>
+        <ExternalStoreRegistriesSection stores={externalStores} />
         <nav
           ref={filterNavRef}
           style={{ top: 'var(--header-h)' }}
@@ -433,7 +438,11 @@ function RegistryPageContent() {
           </div>
         ) : items.length === 0 ? (
           <EmptyState
-            message="No gifts have been added to the registry yet. Please check back later!"
+            message={
+              externalStores.length > 0
+                ? 'Individual gifts and cash funds will appear here once added. Explore our partner store registries above in the meantime!'
+                : 'No gifts have been added to the registry yet. Please check back later!'
+            }
             onAction={() => refetch()}
             actionLabel="Refresh Registry"
           />

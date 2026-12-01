@@ -51,6 +51,7 @@ const ENTITY_SLUGS = [
   'wedding-party',
   'attractions',
   'registry-items',
+  'external-registries',
   'invitation-codes',
   'seating-tables',
   'sub-events',
@@ -69,6 +70,8 @@ function resolveEntityRecordId(
       return snapshot.attraction[0]?.id ?? 'attr-1';
     case 'registry-items':
       return snapshot.registryItem[0]?.id ?? '1';
+    case 'external-registries':
+      return snapshot.externalRegistry[0]?.id ?? 'store-classic-1';
     case 'invitation-codes':
       return snapshot.invitationCode[0]?.id ?? 'inv-1';
     case 'seating-tables':
@@ -194,6 +197,25 @@ function buildOpenApiRequestInit(
       name: 'Sam Donor',
       email: 'sam@example.org',
     };
+  } else if (resolvedPath === '/api/registry/stores') {
+    body = {
+      name: 'Amazon Wedding Registry',
+      provider: 'amazon',
+      url: 'https://www.amazon.com/wedding/share/demo',
+      note: 'Kitchen essentials & home goods',
+      isVisible: true,
+    };
+  } else if (
+    resolvedPath === '/api/admin/external-registries' ||
+    resolvedPath.startsWith('/api/admin/external-registries/')
+  ) {
+    body = {
+      name: 'Target Registry',
+      provider: 'target',
+      url: 'https://www.target.com/gift-registry/gift/demo',
+      note: 'Everyday essentials',
+      isVisible: true,
+    };
   } else if (resolvedPath === '/api/registry/scrape') {
     body = { url: 'https://shop.example.org/linen-duvet-set' };
   } else if (resolvedPath === '/api/registry/scrape/batch') {
@@ -277,6 +299,7 @@ function buildOpenApiRequestInit(
         weddingPartyMember: snapshot.weddingPartyMember,
         attraction: snapshot.attraction,
         registryItem: snapshot.registryItem,
+        externalRegistry: snapshot.externalRegistry,
         invitationCode: snapshot.invitationCode,
         contributor: snapshot.contributor,
         seatingTable: snapshot.seatingTable,
@@ -330,7 +353,7 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     }
   });
 
-  it('serves every OpenAPI path and HTTP method (including all 7 dynamic [entity] slugs) with zero 404 or 5xx responses', async () => {
+  it('serves every OpenAPI path and HTTP method (including all 8 dynamic [entity] slugs) with zero 404 or 5xx responses', async () => {
     const specRaw = fs.readFileSync(
       path.join(process.cwd(), 'public/openapi.json'),
       'utf8',

@@ -1,11 +1,16 @@
 import { registryRepository } from './repository';
-import type { AdminUpdateContributorInput } from './schemas';
+import type {
+  AdminUpdateContributorInput,
+  ExternalRegistryCreateInput,
+  ExternalRegistryDTO,
+} from './schemas';
 import type {
   ActiveCatalogCapabilitiesSummary,
   ContributorDeleteResult,
   ContributorLifecycleResult,
   ContributorRecord,
   CreateRegistryItemInput,
+  GetExternalRegistriesOptions,
   GetItemsOptions,
   IRegistryRepository,
   OrderTrackingDetails,
@@ -59,6 +64,28 @@ class RegistryService {
       hasActivePhysicalItems: true,
       hasActiveFundsOrGroupGifts: true,
     };
+  }
+
+  async getExternalRegistries(
+    options?: GetExternalRegistriesOptions
+  ): Promise<ExternalRegistryDTO[]> {
+    if (typeof this.repository.getExternalRegistries === 'function') {
+      return this.repository.getExternalRegistries(options);
+    }
+    if (typeof registryRepository.getExternalRegistries === 'function') {
+      return registryRepository.getExternalRegistries(options);
+    }
+    return [];
+  }
+
+  async createExternalRegistry(
+    data: ExternalRegistryCreateInput,
+    author: string = 'Admin'
+  ): Promise<ExternalRegistryDTO> {
+    if (typeof this.repository.createExternalRegistry === 'function') {
+      return this.repository.createExternalRegistry(data, author);
+    }
+    return registryRepository.createExternalRegistry!(data, author);
   }
 
   /**
