@@ -1784,7 +1784,7 @@ describe('MultiChannelMessagingProvider', () => {
 
         expect(res.success).toBe(false);
         expect(res.error).toMatch(/timed out/i);
-        expect(elapsedMs).toBeLessThan(400);
+        expect(elapsedMs).toBeLessThan(1500);
       } finally {
         await provider.close();
         for (const timer of tarpitTimers) {

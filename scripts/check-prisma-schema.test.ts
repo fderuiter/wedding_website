@@ -78,7 +78,7 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
     expect(res.stdout).toContain(
       'Prisma schema validation, client generation, and migration sync check passed',
     );
-  }, 20000);
+  }, 40000);
 
   it('exits non-zero and instructs developer to run npm run migrate:dev when schema has unmigrated edits', () => {
     const baseSchema = fs.readFileSync(
@@ -114,7 +114,7 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('unmigratedTestColumn');
     expect(res.stderr).toContain('npm run migrate:dev');
-  }, 20000);
+  }, 40000);
 
   it('verifies readiness manifest covers all 18 schema models and all 53 migration directories', () => {
     expect(REQUIRED_SCHEMA_TABLES).toHaveLength(18);

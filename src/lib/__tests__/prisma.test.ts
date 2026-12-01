@@ -211,4 +211,28 @@ describe('prisma singleton behavior', () => {
       jest.dontMock('@prisma/client');
     }
   });
+
+  test('generates strictly monotonic RFC 9562 UUIDv7 identifiers and clamped timestamps across same-ms and backward clock jitter', async () => {
+    const { generateMonotonicSnapshotId, generateMonotonicSnapshotIdentity } = await import(
+      '../prisma'
+    );
+    const fixedMs = 1_796_166_000_000;
+    const ids = Array.from({ length: 50 }, () => generateMonotonicSnapshotId(fixedMs));
+
+    for (let i = 0; i < ids.length; i++) {
+      expect(ids[i]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      );
+      if (i > 0) {
+        expect(ids[i]! > ids[i - 1]!).toBe(true);
+      }
+    }
+
+    const beforeJitter = generateMonotonicSnapshotIdentity(fixedMs + 10);
+    const duringBackwardJitter = generateMonotonicSnapshotIdentity(fixedMs + 9);
+    expect(duringBackwardJitter.createdAt.getTime()).toBeGreaterThanOrEqual(
+      beforeJitter.createdAt.getTime()
+    );
+    expect(duringBackwardJitter.id > beforeJitter.id).toBe(true);
+  });
 });

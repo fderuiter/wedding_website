@@ -405,30 +405,33 @@ describe('SMTP socket IP pinning & binary CIDR SSRF guards', () => {
           smtpSecure: false,
           emailFromAddress: 'couple@wedding.test',
         });
+        try {
+          const res = await provider.sendEmail({
+            to: 'guest@example.com',
+            subject: 'Pinned STARTTLS',
+            body: 'Welcome!',
+          });
+          expect(res.success).toBe(true);
 
-        const res = await provider.sendEmail({
-          to: 'guest@example.com',
-          subject: 'Pinned STARTTLS',
-          body: 'Welcome!',
-        });
-        expect(res.success).toBe(true);
+          const netConnectCalls = (net.connect as unknown as jest.Mock).mock.calls;
+          expect(netConnectCalls).toHaveLength(1);
+          const [netOpts] = netConnectCalls[0] as [net.TcpSocketConnectOpts];
+          expect(netOpts.host).toBe('127.0.0.1');
+          expect(netOpts.port).toBe(server.port);
+          expect(netOpts.family).toBe(4);
+          expect(typeof netOpts.lookup).toBe('function');
 
-        const netConnectCalls = (net.connect as unknown as jest.Mock).mock.calls;
-        expect(netConnectCalls).toHaveLength(1);
-        const [netOpts] = netConnectCalls[0] as [net.TcpSocketConnectOpts];
-        expect(netOpts.host).toBe('127.0.0.1');
-        expect(netOpts.port).toBe(server.port);
-        expect(netOpts.family).toBe(4);
-        expect(typeof netOpts.lookup).toBe('function');
-
-        const tlsConnectCalls = (tls.connect as unknown as jest.Mock).mock.calls;
-        expect(tlsConnectCalls).toHaveLength(1);
-        const [upgradeOpts] = tlsConnectCalls[0] as [tls.ConnectionOptions];
-        expect(upgradeOpts.socket).toBeInstanceOf(net.Socket);
-        expect(upgradeOpts.host).toBe('smtp.public-mail.example');
-        expect(upgradeOpts.servername).toBe('smtp.public-mail.example');
-        expect(upgradeOpts.rejectUnauthorized).toBe(true);
-        expect(server.observedSni).toEqual(['smtp.public-mail.example']);
+          const tlsConnectCalls = (tls.connect as unknown as jest.Mock).mock.calls;
+          expect(tlsConnectCalls).toHaveLength(1);
+          const [upgradeOpts] = tlsConnectCalls[0] as [tls.ConnectionOptions];
+          expect(upgradeOpts.socket).toBeInstanceOf(net.Socket);
+          expect(upgradeOpts.host).toBe('smtp.public-mail.example');
+          expect(upgradeOpts.servername).toBe('smtp.public-mail.example');
+          expect(upgradeOpts.rejectUnauthorized).toBe(true);
+          expect(server.observedSni).toEqual(['smtp.public-mail.example']);
+        } finally {
+          await provider.close();
+        }
       } finally {
         await server.close();
       }
