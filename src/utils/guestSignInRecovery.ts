@@ -598,9 +598,11 @@ export function markHouseholdRecoverySent(
   householdKey: string,
   cooldownMs: number = HOUSEHOLD_RECOVERY_COOLDOWN_MS,
   nowMs: number = Date.now(),
-): void {
+): number {
   pruneExpiredRecoveryCooldowns(nowMs);
-  householdRecoveryCooldownMap.set(householdKey, nowMs + cooldownMs);
+  const expiresAt = nowMs + cooldownMs;
+  householdRecoveryCooldownMap.set(householdKey, expiresAt);
+  return expiresAt;
 }
 
 export function resetHouseholdRecoveryCooldownsForTests(): void {

@@ -180,6 +180,18 @@ describe('Host Validation Utility', () => {
         nextUrl: new URL('http://localhost:3000/api/admin/broadcast/send'),
       });
       expect(origin).toBe('http://localhost:3000');
+
+      // Also ignores untrusted X-Forwarded-Proto: https when Next.js standalone taints bind nextUrl
+      const standaloneHeaders = new Headers({
+        'x-forwarded-proto': 'https',
+        host: 'wedding.example',
+      });
+      expect(
+        resolveRequestOrigin({
+          headers: standaloneHeaders,
+          nextUrl: new URL('https://0.0.0.0:3000/api/guest/recover'),
+        })
+      ).toBe('http://wedding.example');
     });
 
     it('selects right-to-left x-forwarded-host and x-forwarded-proto hops when TRUST_PROXY is enabled', () => {
