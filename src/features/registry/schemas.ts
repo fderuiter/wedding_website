@@ -28,6 +28,10 @@ import {
   REGISTRY_DEFAULT_PAGE_LIMIT,
   REGISTRY_MAX_CATALOG_LIMIT,
 } from '@/utils/registryPagination';
+import {
+  isPlaceholderPlusOneName,
+  PlusOneNamesSubmissionSchema,
+} from '@/utils/rsvpPrompts';
 
 const trimmedEmailPipe = z
   .string()
@@ -1128,7 +1132,9 @@ export interface DryRunValidationResponse {
 
 const GuestPartyMemberUpdateSchema = z.object({
   id: z.string().trim().min(1, 'Household member ID is required.'),
-  fullName: requiredGuestNameField,
+  fullName: requiredGuestNameField.refine((val) => !isPlaceholderPlusOneName(val), {
+    message: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+  }),
   email: optionalNullableEmailField,
   phone: optionalMemberPhoneField,
   dietaryNotes: z
@@ -1144,6 +1150,7 @@ export const GuestAddressUpdateSchema = z.object({
   code: z.string().trim().optional(),
   householdName: optionalNullableTrimmedField(HOUSEHOLD_NAME_MAX_LENGTH, 'Household name'),
   members: z.array(GuestPartyMemberUpdateSchema).max(25).optional(),
+  plusOneNames: PlusOneNamesSubmissionSchema,
   ...optionalAddressFields,
 });
 

@@ -2185,4 +2185,74 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
     jest.dontMock('../demoSeed');
     jest.dontMock('@/lib/demo/demoSeed');
   });
+
+  it('persists /api/rsvp/draft only for invitation sessions without marking guest.used=true and strips rsvpDraft from demo backups', async () => {
+    resetDemoState();
+    setDemoRuntimeActive(true);
+    try {
+      const dataset = getActiveArchetypeDataset();
+      const targetGuest = dataset.guests.find((g) => !g.used) ?? dataset.guests[0];
+      targetGuest.used = false;
+
+      // Unauthenticated / passcode-only session (no invitationCode) receives 401 on /api/rsvp/draft
+      setDemoGuestSession(null);
+      const passcodeRes = await dispatchDemoApiRequest('http://localhost/api/rsvp/draft', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: { addressLine1: '999 Draft Ln' } }),
+      });
+      expect(passcodeRes).not.toBeNull();
+      expect(passcodeRes!.status).toBe(401);
+
+      // Invitation session saves draft without flipping used=true
+      setDemoGuestSession({
+        invitationCode: targetGuest.code,
+        guestName: targetGuest.guestName,
+      });
+      const saveRes = await dispatchDemoApiRequest('http://localhost/api/rsvp/draft', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          address: { addressLine1: '999 Draft Ln' },
+          events: {
+            [dataset.subEvents[0].id]: {
+              status: 'attending',
+              plusOneCount: 0,
+              dietaryNotes: 'No sesame',
+            },
+          },
+        }),
+      });
+      expect(saveRes).not.toBeNull();
+      expect(saveRes!.status).toBe(200);
+      const saveJson = await saveRes!.json();
+      expect(saveJson.data.rsvpDraft.address.addressLine1).toBe('999 Draft Ln');
+
+      const updatedGuest = findDemoGuestByCode(targetGuest.code);
+      expect(updatedGuest?.used).toBe(false);
+      expect((updatedGuest?.extraFields as Record<string, unknown>)?.rsvpDraft).toBeDefined();
+
+      // /api/schedule hydrates rsvpDraft for cross-session recovery
+      const scheduleRes = await dispatchDemoApiRequest('http://localhost/api/schedule', {
+        method: 'GET',
+      });
+      const scheduleJson = await scheduleRes!.json();
+      expect(scheduleJson.rsvpDraft?.events?.[dataset.subEvents[0].id]?.dietaryNotes).toBe(
+        'No sesame'
+      );
+
+      // Demo backup strips transient rsvpDraft keys from InvitationCode exports
+      const { buildDemoDatabaseBackup } = await import('../demoStore');
+      const backup = buildDemoDatabaseBackup() as {
+        invitationCode: Array<{ code: string; extraFields: Record<string, unknown> | null }>;
+      };
+      const exportedInvite = backup.invitationCode.find((inv) => inv.code === targetGuest.code);
+      expect(exportedInvite).toBeDefined();
+      expect(exportedInvite?.extraFields?.rsvpDraft).toBeUndefined();
+    } finally {
+      setDemoRuntimeActive(false);
+      resetDemoState();
+    }
+  });
 });
+

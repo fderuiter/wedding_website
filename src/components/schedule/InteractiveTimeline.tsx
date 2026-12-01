@@ -102,6 +102,8 @@ interface InteractiveTimelineProps {
   rsvpFormattedDeadline?: string | null;
   rsvpClosedMessage?: string;
   hideStatusBanner?: boolean;
+  readOnlyRsvps?: boolean;
+  headerAction?: React.ReactNode;
   onRsvpStatusChange?: (_status: ScheduleRsvpStatusInfo) => void;
   onRequestInvitationCode?: () => void;
 }
@@ -264,6 +266,8 @@ export default function InteractiveTimeline({
   rsvpFormattedDeadline: rsvpFormattedDeadlineProp,
   rsvpClosedMessage: rsvpClosedMessageProp,
   hideStatusBanner = false,
+  readOnlyRsvps = false,
+  headerAction,
   onRsvpStatusChange,
   onRequestInvitationCode,
 }: InteractiveTimelineProps) {
@@ -732,7 +736,10 @@ export default function InteractiveTimeline({
 
   return (
     <section className={`mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 ${className}`} id={sectionId}>
-      <h2 className="text-center type-h2 text-[var(--color-primary-text)] mb-8">{title}</h2>
+      <div className="mb-8 flex flex-col items-center gap-4 text-center">
+        <h2 className="type-h2 text-[var(--color-primary-text)]">{title}</h2>
+        {headerAction && <div className="flex flex-wrap items-center justify-center gap-3">{headerAction}</div>}
+      </div>
 
       {/* ARIA Live Status Region for Filter Updates */}
       {categories.length > 1 && (
@@ -829,7 +836,8 @@ export default function InteractiveTimeline({
       )}
 
       {/* Batch Coordination Action Bar */}
-      {effectiveRsvpOpen &&
+      {!readOnlyRsvps &&
+        effectiveRsvpOpen &&
         (rsvpManager.dirtyCount > 0 ||
           rsvpManager.isBatchSubmitting ||
           rsvpManager.batchError ||
@@ -1056,6 +1064,41 @@ export default function InteractiveTimeline({
                       const hasExplicitUserRsvp =
                         event.userRsvp !== undefined && event.userRsvp !== null;
                       const canShowRsvp = !event.isReadOnly && (isGuest || hasExplicitUserRsvp);
+
+                      if (readOnlyRsvps) {
+                        if (!canShowRsvp) return null;
+                        const savedRsvp = rsvpManager.getRsvpState(event.id).baseline;
+                        if (savedRsvp.status === 'pending' && effectiveRsvpOpen) {
+                          return null;
+                        }
+                        const statusLabel =
+                          savedRsvp.status === 'attending'
+                            ? 'Attending'
+                            : savedRsvp.status === 'declined'
+                              ? 'Declined'
+                              : 'Pending';
+                        const statusBadgeClass =
+                          savedRsvp.status === 'attending'
+                            ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+                            : savedRsvp.status === 'declined'
+                              ? 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+                              : 'bg-gray-200 text-gray-800 dark:bg-zinc-700 dark:text-zinc-200 border-gray-300 dark:border-zinc-600';
+                        return (
+                          <div
+                            data-testid={`rsvp-readonly-summary-${event.id}`}
+                            className="mb-4 inline-flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800/80 px-3.5 py-2 text-xs"
+                          >
+                            <span className="font-semibold text-gray-700 dark:text-zinc-200">
+                              Saved RSVP:
+                            </span>
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-bold ${statusBadgeClass}`}
+                            >
+                              {statusLabel}
+                            </span>
+                          </div>
+                        );
+                      }
 
                       if (!event.isReadOnly && effectiveRsvpOpen && !canShowRsvp) {
                         return (
@@ -1446,6 +1489,11 @@ export default function InteractiveTimeline({
                                                     </option>
                                                   ))}
                                                 </Select>
+                                                {selectedMealObj?.description && (
+                                                  <p className="mt-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300">
+                                                    {selectedMealObj.description}
+                                                  </p>
+                                                )}
                                                 {memberMealError && (
                                                   <FormMessage
                                                     role={hasCardOrBatchAlert ? 'none' : undefined}
@@ -1667,31 +1715,45 @@ export default function InteractiveTimeline({
                             )}
                           </div>
 
-                          <ToggleButtonGroup
-                            mode="radiogroup"
-                            aria-labelledby={`rsvp-heading-${event.id}`}
-                            aria-invalid={statusFieldError ? true : undefined}
-                            data-rsvp-status-invalid={statusFieldError ? 'true' : undefined}
+                          <FormGroup
+                            state={statusFieldError ? 'error' : 'default'}
                             busy={isControlDisabled}
-                            value={
-                              itemState.current.status === 'pending'
-                                ? null
-                                : itemState.current.status
-                            }
-                            onChange={(st) => rsvpManager.updateRsvp(event.id, { status: st })}
-                            className="flex flex-wrap gap-2 mb-3 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
-                            options={(['attending', 'declined'] as const).map((st) => ({
-                              value: st,
-                              label: st,
-                              className: 'px-3 py-1.5 rounded-lg text-xs font-semibold capitalize',
-                              activeClassName:
-                                st === 'attending'
-                                  ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
-                                  : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
-                              inactiveClassName:
-                                'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
-                            }))}
-                          />
+                            className="mb-3"
+                          >
+                            <ToggleButtonGroup
+                              mode="radiogroup"
+                              aria-labelledby={`rsvp-heading-${event.id}`}
+                              aria-invalid={statusFieldError ? true : undefined}
+                              data-rsvp-status-invalid={statusFieldError ? 'true' : undefined}
+                              busy={isControlDisabled}
+                              value={
+                                itemState.current.status === 'pending'
+                                  ? null
+                                  : itemState.current.status
+                              }
+                              onChange={(st) => rsvpManager.updateRsvp(event.id, { status: st })}
+                              className="flex flex-wrap gap-2 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
+                              options={(['attending', 'declined'] as const).map((st) => ({
+                                value: st,
+                                label: st,
+                                className: 'px-3 py-1.5 rounded-lg text-xs font-semibold capitalize',
+                                activeClassName:
+                                  st === 'attending'
+                                    ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
+                                    : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
+                                inactiveClassName:
+                                  'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
+                              }))}
+                            />
+                            {statusFieldError && (
+                              <FormMessage
+                                role={hasCardOrBatchAlert ? 'none' : undefined}
+                                className="mt-1"
+                              >
+                                {statusFieldError}
+                              </FormMessage>
+                            )}
+                          </FormGroup>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
                             <FormGroup
@@ -1760,9 +1822,6 @@ export default function InteractiveTimeline({
                                 onChange={(e) => {
                                   if (isControlDisabled) return;
                                   rsvpManager.updateRsvp(event.id, {
-                                    ...(itemState.current.status === 'pending'
-                                      ? { status: 'attending' }
-                                      : {}),
                                     dietaryNotes: e.target.value,
                                   });
                                 }}

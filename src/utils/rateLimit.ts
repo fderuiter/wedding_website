@@ -148,6 +148,7 @@ const KNOWN_STATIC_API_PATHS = new Set([
   '/api/registry/validate-code',
   '/api/registry/webhook/stripe',
   '/api/rsvp',
+  '/api/rsvp/draft',
   '/api/schedule',
   '/api/weather',
 ]);

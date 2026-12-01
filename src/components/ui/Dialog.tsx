@@ -102,7 +102,10 @@ function DialogInner({
       allowToastInteraction={role !== 'alertdialog'}
       layoutClassName={layoutClassName}
       className={cn(
-        'bg-white dark:bg-zinc-900 rounded-lg shadow-[var(--shadow-overlay)] w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col print:max-h-none print:overflow-visible overflow-hidden text-gray-900 dark:text-zinc-50 border',
+        'bg-white dark:bg-zinc-900 rounded-lg shadow-[var(--shadow-overlay)] w-full',
+        !/\b!?max-w-/.test(className ?? '') && 'max-w-md',
+        !/\b!?max-h-/.test(className ?? '') && 'max-h-[calc(100vh-2rem)]',
+        'flex flex-col print:max-h-none print:overflow-visible overflow-hidden text-gray-900 dark:text-zinc-50 border',
         className
       )}
       style={{

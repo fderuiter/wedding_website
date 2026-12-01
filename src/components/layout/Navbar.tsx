@@ -18,8 +18,9 @@ import { getNavLinks } from '@/lib/routes';
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
 import { ThemeSelector } from '../ui/ThemeSelector';
+import { useDirtyConfirmClose } from '../ui/Dialog';
 import { LiveStatusRegion } from '../ui/LiveStatusRegion';
-import { useOptionalToast } from '../ui/ToastProvider';
+import { EnsureToastProvider, useOptionalToast } from '../ui/ToastProvider';
 import {
   GuestHelpProvider,
   GuestHelpTrigger,
@@ -28,6 +29,11 @@ import {
 } from '@/components/guest/GuestHelpModal';
 import { deriveBrandMonogram } from '@/features/content';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
+import {
+  clearAllGuestSurfaceDirty,
+  clearGuestDraftSessionStorage,
+  useIsAnyGuestDraftDirty,
+} from '@/utils/guestDraftSync';
 import {
   notifyGuestSessionChanged,
   subscribeGuestSessionChanged,
@@ -103,14 +109,19 @@ const DEFAULT_HOME_FEATURES: HomeFeatureSection[] = [
  * @param {NavbarProps} props - The props for the component.
  * @returns {JSX.Element} The rendered Navbar component.
  */
-export default function Navbar({
+interface NavbarInnerProps extends NavbarProps {
+  hasOuterToast?: boolean;
+}
+
+function NavbarInner({
   isAdmin,
   handleLogout,
   headerRef,
   config,
   hasVisibleFaqs,
   isPreview = false,
-}: NavbarProps) {
+  hasOuterToast = true,
+}: NavbarInnerProps) {
   const pathname = usePathname();
   const normalizedPathname =
     pathname && pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
@@ -130,6 +141,7 @@ export default function Navbar({
   const pendingInitialFocusRef = useRef<'first' | 'last' | null>(null);
   const guideTriggerId = useId();
   const optionalToast = useOptionalToast();
+  const isAnyGuestDraftDirty = useIsAnyGuestDraftDirty();
   const { requestFocusHandoff } = useFocusHandoff();
 
   if (trackedPathname !== pathname) {
@@ -262,6 +274,8 @@ export default function Navbar({
     } finally {
       const statusMessage =
         'Switched out of household invitation. Enter another invitation code anytime.';
+      clearGuestDraftSessionStorage();
+      clearAllGuestSurfaceDirty();
       applyGuestSessionStatus('none');
       setIsSwitchingHousehold(false);
       setIsMenuOpen(false);
@@ -271,7 +285,7 @@ export default function Navbar({
       } finally {
         isInternalSessionEmitRef.current = false;
       }
-      if (optionalToast) {
+      if (hasOuterToast && optionalToast) {
         optionalToast.addToast(statusMessage, 'info');
       } else {
         setFallbackSwitchAnnouncement(statusMessage);
@@ -295,7 +309,16 @@ export default function Navbar({
     optionalToast,
     requestFocusHandoff,
     resolveNavbarGuestPortalFocusTarget,
+    hasOuterToast,
   ]);
+
+  const handleRequestSwitchHousehold = useDirtyConfirmClose(
+    isAnyGuestDraftDirty,
+    () => {
+      void handleSwitchHousehold();
+    },
+    'You have unsaved RSVP or address edits. Switch households and clear unsubmitted local changes?'
+  );
 
   const handleCloseGuideMenu = useCallback(() => {
     setIsGuideMenuOpen(false);
@@ -633,7 +656,7 @@ export default function Navbar({
           {!isAdmin && !isPreview && hasInviteSession && (
             <button
               type="button"
-              onClick={() => void handleSwitchHousehold()}
+              onClick={handleRequestSwitchHousehold}
               disabled={isSwitchingHousehold}
               data-testid="navbar-switch-household-button"
               className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[32px] min-w-[32px] rounded-md text-xs font-semibold border border-[var(--color-surface-border,rgba(0,0,0,0.15))] text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2"
@@ -717,7 +740,7 @@ export default function Navbar({
       {!isAdmin && !isPreview && hasInviteSession && (
         <button
           type="button"
-          onClick={() => void handleSwitchHousehold()}
+          onClick={handleRequestSwitchHousehold}
           disabled={isSwitchingHousehold}
           data-testid="mobile-navbar-switch-household-button"
           className="flex w-full items-center gap-2 text-left px-3 py-2 rounded-md text-base font-medium text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2"
@@ -808,7 +831,7 @@ export default function Navbar({
           </nav>
         )}
       </Overlay>
-      {!optionalToast && (
+      {(!hasOuterToast || !optionalToast) && (
         <LiveStatusRegion data-testid="navbar-live-status">
           {fallbackSwitchAnnouncement}
         </LiveStatusRegion>
@@ -825,4 +848,16 @@ export default function Navbar({
   }
 
   return navbarContent;
+}
+
+export default function Navbar(props: NavbarProps) {
+  const outerToast = useOptionalToast();
+  if (!outerToast && typeof EnsureToastProvider === 'function') {
+    return (
+      <EnsureToastProvider>
+        <NavbarInner {...props} hasOuterToast={false} />
+      </EnsureToastProvider>
+    );
+  }
+  return <NavbarInner {...props} hasOuterToast={Boolean(outerToast)} />;
 }

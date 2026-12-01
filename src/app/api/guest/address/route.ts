@@ -11,6 +11,7 @@ import {
 import {
   GuestAddressUpdateSchema,
   deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
   type HouseholdMemberDTO,
 } from '@/features/registry';
 import { mergeDietaryNotes, splitMemberFullName } from '@/utils/invitationValidation';
@@ -97,6 +98,14 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     }
   }
 
+  const extraRecord = parseExtraObject(record.extraFields);
+  const rsvpDraft =
+    extraRecord.rsvpDraft &&
+    typeof extraRecord.rsvpDraft === 'object' &&
+    !Array.isArray(extraRecord.rsvpDraft)
+      ? extraRecord.rsvpDraft
+      : null;
+
   return NextResponse.json({
     success: true,
     data: {
@@ -108,6 +117,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
       state: record.state || '',
       zipCode: record.zipCode || '',
       country: record.country || '',
+      ...(rsvpDraft ? { rsvpDraft } : {}),
       ...(membersPayload !== undefined
         ? {
           householdName: record.householdName || '',
@@ -208,6 +218,15 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
         continue;
       }
       const nextFullName = incoming.fullName.trim();
+      if (isPlaceholderPlusOneName(nextFullName)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+          },
+          { status: 400 }
+        );
+      }
       const split = splitMemberFullName(nextFullName);
       const nextEmail =
         incoming.email !== undefined ? (incoming.email ? incoming.email.trim() : null) : member.email;
@@ -275,19 +294,64 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     updateData.dietaryNotes = mergeDietaryNotes(nextMembers.map((m) => m.dietaryNotes));
 
     const companions = nextMembers.filter((m) => m.id !== primary?.id);
-    if (companions.length > 0) {
-      const firstCompanion = companions[0];
+    const namedCompanions = companions.filter((c) => !isPlaceholderPlusOneName(c.fullName));
+    const nextExtra = parseExtraObject(existing.extraFields);
+    if (namedCompanions.length > 0) {
+      const firstCompanion = namedCompanions[0];
       updateData.plusOneFirstName = firstCompanion.firstName;
       updateData.plusOneLastName = firstCompanion.lastName;
-      const nextExtra = parseExtraObject(existing.extraFields);
-      nextExtra.plusOneNames = companions.map((c) => c.fullName);
-      if (primary?.phone) {
-        nextExtra.phone = primary.phone;
+      nextExtra.plusOneNames = namedCompanions.map((c) => c.fullName);
+    } else {
+      const existingCombined = [existing.plusOneFirstName, existing.plusOneLastName]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      if (existingCombined && isPlaceholderPlusOneName(existingCombined)) {
+        updateData.plusOneFirstName = null;
+        updateData.plusOneLastName = null;
       }
-      updateData.extraFields = nextExtra as Prisma.InputJsonValue;
-    } else if (primary?.phone) {
-      const nextExtra = parseExtraObject(existing.extraFields);
+      if (Array.isArray(nextExtra.plusOneNames)) {
+        nextExtra.plusOneNames = nextExtra.plusOneNames.filter(
+          (n): n is string => typeof n === 'string' && !isPlaceholderPlusOneName(n)
+        );
+      }
+    }
+    if (primary?.phone) {
       nextExtra.phone = primary.phone;
+    }
+    if (
+      nextExtra.rsvpDraft &&
+      typeof nextExtra.rsvpDraft === 'object' &&
+      !Array.isArray(nextExtra.rsvpDraft)
+    ) {
+      const draftCopy = { ...(nextExtra.rsvpDraft as Record<string, unknown>) };
+      delete draftCopy.partyMembers;
+      if (!isRosterUpdate || addressLine1 !== undefined || city !== undefined || zipCode !== undefined) {
+        delete draftCopy.address;
+      }
+      const remainingKeys = Object.keys(draftCopy).filter((k) => k !== 'updatedAt');
+      if (remainingKeys.length > 0) {
+        nextExtra.rsvpDraft = draftCopy;
+      } else {
+        delete nextExtra.rsvpDraft;
+      }
+    }
+    updateData.extraFields = nextExtra as Prisma.InputJsonValue;
+  } else {
+    const nextExtra = parseExtraObject(existing.extraFields);
+    if (
+      nextExtra.rsvpDraft &&
+      typeof nextExtra.rsvpDraft === 'object' &&
+      !Array.isArray(nextExtra.rsvpDraft)
+    ) {
+      const draftCopy = { ...(nextExtra.rsvpDraft as Record<string, unknown>) };
+      delete draftCopy.address;
+      const remainingKeys = Object.keys(draftCopy).filter((k) => k !== 'updatedAt');
+      if (remainingKeys.length > 0) {
+        nextExtra.rsvpDraft = draftCopy;
+      } else {
+        delete nextExtra.rsvpDraft;
+      }
       updateData.extraFields = nextExtra as Prisma.InputJsonValue;
     }
   }

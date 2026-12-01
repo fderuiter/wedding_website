@@ -11,6 +11,11 @@ import type {
   RegistryItem,
   RegistryShippingAddress,
 } from '@/features/registry';
+import { isPlaceholderPlusOneName } from '@/utils/rsvpPrompts';
+import {
+  sanitizeInvitationCodeForBackup,
+  sanitizeSnapshotForBackup,
+} from '@/lib/backupPersistence';
 import type { SeatingTableDTO } from '@/features/seating';
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
 import type { AttractionDTO } from '@/features/attractions';
@@ -950,6 +955,7 @@ export function getActiveArchetypeDataset(
 }
 
 export function findDemoGuestByCode(rawCode: string): InvitationCodeDTO | null {
+  if (typeof rawCode !== 'string') return null;
   const normalized = rawCode.trim().toUpperCase();
   if (!normalized) return null;
 
@@ -1032,47 +1038,141 @@ export function updateDemoGuestAddress(
       let nextDietary = g.dietaryNotes;
       let nextAllocations = g.plusOneAllocations ?? 0;
 
+      let nextPlusOneFirstName = g.plusOneFirstName ?? null;
+      let nextPlusOneLastName = g.plusOneLastName ?? null;
+      const nextExtra: Record<string, unknown> =
+        g.extraFields && typeof g.extraFields === 'object' && !Array.isArray(g.extraFields)
+          ? { ...g.extraFields }
+          : {};
+
       if (Array.isArray(address.members) && address.members.length > 0) {
         const existingById = new Map(nextMembers.map((m) => [m.id, m]));
-        nextMembers = address.members.map((m, idx) => {
-          const prevMember = m.id ? existingById.get(m.id) : undefined;
-          const fullName = m.fullName.trim();
-          const split = splitMemberFullName(fullName);
-          const role: HouseholdMemberRole =
-            idx === 0
-              ? 'PRIMARY'
-              : m.role && m.role !== 'PRIMARY'
-                ? m.role
-                : (prevMember?.role && prevMember.role !== 'PRIMARY' ? prevMember.role : 'PARTNER');
-          return {
-            id: prevMember?.id || m.id || `${g.id}-member-${idx + 1}`,
-            invitationCodeId: g.id,
-            fullName,
-            firstName: m.firstName ?? split.firstName,
-            lastName: m.lastName ?? split.lastName,
-            role,
-            email: m.email !== undefined ? (m.email?.trim() || null) : (prevMember?.email ?? null),
-            phone: m.phone !== undefined ? (m.phone?.trim() || null) : (prevMember?.phone ?? null),
-            dietaryNotes:
-              m.dietaryNotes !== undefined
-                ? (m.dietaryNotes?.trim() || null)
-                : (prevMember?.dietaryNotes ?? null),
-            tags: Array.isArray(m.tags) ? m.tags.map(String) : (prevMember?.tags ?? []),
-            displayOrder: idx,
-            seatNumber: prevMember?.seatNumber ?? null,
-            createdAt: prevMember?.createdAt ?? nowIso,
-            updatedAt: nowIso,
-          };
-        });
+        const incomingById = new Map(
+          address.members
+            .filter((m): m is NonNullable<typeof address.members>[number] & { id: string } => Boolean(m.id))
+            .map((m) => [m.id, m])
+        );
+        if (incomingById.size > 0 && nextMembers.length > 0) {
+          nextMembers = nextMembers.map((prevMember, idx) => {
+            const incoming = incomingById.get(prevMember.id);
+            if (!incoming) return prevMember;
+            const fullName = incoming.fullName.trim();
+            const split = splitMemberFullName(fullName);
+            const role: HouseholdMemberRole =
+              idx === 0
+                ? 'PRIMARY'
+                : incoming.role && incoming.role !== 'PRIMARY'
+                  ? incoming.role
+                  : prevMember.role && prevMember.role !== 'PRIMARY'
+                    ? prevMember.role
+                    : 'PARTNER';
+            return {
+              ...prevMember,
+              fullName,
+              firstName: incoming.firstName ?? split.firstName,
+              lastName: incoming.lastName ?? split.lastName,
+              role,
+              email:
+                incoming.email !== undefined
+                  ? incoming.email?.trim() || null
+                  : (prevMember.email ?? null),
+              phone:
+                incoming.phone !== undefined
+                  ? incoming.phone?.trim() || null
+                  : (prevMember.phone ?? null),
+              dietaryNotes:
+                incoming.dietaryNotes !== undefined
+                  ? incoming.dietaryNotes?.trim() || null
+                  : (prevMember.dietaryNotes ?? null),
+              tags: Array.isArray(incoming.tags)
+                ? incoming.tags.map(String)
+                : (prevMember.tags ?? []),
+              updatedAt: nowIso,
+            };
+          });
+        } else {
+          nextMembers = address.members.map((m, idx) => {
+            const prevMember = m.id ? existingById.get(m.id) : undefined;
+            const fullName = m.fullName.trim();
+            const split = splitMemberFullName(fullName);
+            const role: HouseholdMemberRole =
+              idx === 0
+                ? 'PRIMARY'
+                : m.role && m.role !== 'PRIMARY'
+                  ? m.role
+                  : (prevMember?.role && prevMember.role !== 'PRIMARY' ? prevMember.role : 'PARTNER');
+            return {
+              id: prevMember?.id || m.id || `${g.id}-member-${idx + 1}`,
+              invitationCodeId: g.id,
+              fullName,
+              firstName: m.firstName ?? split.firstName,
+              lastName: m.lastName ?? split.lastName,
+              role,
+              email: m.email !== undefined ? (m.email?.trim() || null) : (prevMember?.email ?? null),
+              phone: m.phone !== undefined ? (m.phone?.trim() || null) : (prevMember?.phone ?? null),
+              dietaryNotes:
+                m.dietaryNotes !== undefined
+                  ? (m.dietaryNotes?.trim() || null)
+                  : (prevMember?.dietaryNotes ?? null),
+              tags: Array.isArray(m.tags) ? m.tags.map(String) : (prevMember?.tags ?? []),
+              displayOrder: idx,
+              seatNumber: prevMember?.seatNumber ?? null,
+              createdAt: prevMember?.createdAt ?? nowIso,
+              updatedAt: nowIso,
+            };
+          });
+        }
         const primary = nextMembers[0];
         if (primary) {
           nextGuestName = primary.fullName;
           nextEmail = primary.email ?? nextEmail ?? null;
           nextDietary = primary.dietaryNotes ?? '';
         }
+        const namedCompanions = nextMembers
+          .slice(1)
+          .filter((c) => !isPlaceholderPlusOneName(c.fullName));
+        if (namedCompanions.length > 0) {
+          nextPlusOneFirstName = namedCompanions[0].firstName ?? null;
+          nextPlusOneLastName = namedCompanions[0].lastName ?? null;
+          nextExtra.plusOneNames = namedCompanions.map((c) => c.fullName);
+        } else {
+          const prevCombined = [nextPlusOneFirstName, nextPlusOneLastName]
+            .filter(Boolean)
+            .join(' ')
+            .trim();
+          if (prevCombined && isPlaceholderPlusOneName(prevCombined)) {
+            nextPlusOneFirstName = null;
+            nextPlusOneLastName = null;
+          }
+        }
         nextAllocations = Math.max(nextAllocations, Math.max(0, nextMembers.length - 1));
         if (nextSession && nextSession.invitationCode.toUpperCase() === normalized) {
           nextSession = { ...nextSession, guestName: nextGuestName };
+        }
+      }
+
+      if (
+        nextExtra.rsvpDraft &&
+        typeof nextExtra.rsvpDraft === 'object' &&
+        !Array.isArray(nextExtra.rsvpDraft)
+      ) {
+        const draftCopy = { ...(nextExtra.rsvpDraft as Record<string, unknown>) };
+        if (Array.isArray(address.members) && address.members.length > 0) {
+          delete draftCopy.partyMembers;
+        }
+        if (
+          address.addressLine1 !== undefined ||
+          address.city !== undefined ||
+          address.zipCode !== undefined ||
+          !Array.isArray(address.members)
+        ) {
+          delete draftCopy.address;
+        }
+        const remainingKeys = Object.keys(draftCopy).filter((k) => k !== 'updatedAt');
+        if (remainingKeys.length > 0) {
+          nextExtra.rsvpDraft = draftCopy;
+        } else {
+          delete nextExtra.rsvpDraft;
         }
       }
 
@@ -1082,6 +1182,9 @@ export function updateDemoGuestAddress(
         email: nextEmail,
         dietaryNotes: nextDietary,
         plusOneAllocations: nextAllocations,
+        plusOneFirstName: nextPlusOneFirstName,
+        plusOneLastName: nextPlusOneLastName,
+        ...(Object.keys(nextExtra).length > 0 ? { extraFields: nextExtra } : { extraFields: undefined }),
         ...(address.householdName !== undefined ? { householdName: address.householdName } : {}),
         addressLine1:
           address.addressLine1 !== undefined ? address.addressLine1 : (g.addressLine1 ?? ''),
@@ -1966,12 +2069,14 @@ export function buildDemoDatabaseBackup(): Record<string, unknown> {
       createdAt: toDateInstance(rest.createdAt).toISOString(),
       updatedAt: toDateInstance(rest.updatedAt).toISOString(),
     })),
-    invitationCode: ds.guests.map(({ members: _omitMembers, ...g }) => ({
-      ...g,
-      usedAt: g.usedAt ? toDateInstance(g.usedAt).toISOString() : null,
-      createdAt: toDateInstance(g.createdAt).toISOString(),
-      updatedAt: toDateInstance(g.updatedAt).toISOString(),
-    })),
+    invitationCode: ds.guests.map(({ members: _omitMembers, ...g }) =>
+      sanitizeInvitationCodeForBackup({
+        ...g,
+        usedAt: g.usedAt ? toDateInstance(g.usedAt).toISOString() : null,
+        createdAt: toDateInstance(g.createdAt).toISOString(),
+        updatedAt: toDateInstance(g.updatedAt).toISOString(),
+      })
+    ),
     householdMember: ds.guests.flatMap((g) =>
       buildDemoHouseholdMembersForGuest(g).map((m, idx) => ({
         id: m.id,
@@ -2045,14 +2150,16 @@ export function buildDemoDatabaseBackup(): Record<string, unknown> {
     })(),
     broadcastMessage: broadcastMessages,
     broadcastRecipient: broadcastRecipients,
-    snapshotVersion: ds.snapshotVersions.map((v) => ({
-      id: v.id,
-      entityType: v.entityType,
-      entityId: v.entityId,
-      data: v.data,
-      author: v.createdBy,
-      createdAt: toDateInstance(v.createdAt).toISOString(),
-    })),
+    snapshotVersion: ds.snapshotVersions.map((v) =>
+      sanitizeSnapshotForBackup({
+        id: v.id,
+        entityType: v.entityType,
+        entityId: v.entityId,
+        data: v.data,
+        author: v.createdBy,
+        createdAt: toDateInstance(v.createdAt).toISOString(),
+      })
+    ),
   };
 }
 

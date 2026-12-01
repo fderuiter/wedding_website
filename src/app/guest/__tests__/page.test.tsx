@@ -352,6 +352,11 @@ describe('GuestAddressPage (/guest)', () => {
     });
 
     const saveBtn = screen.getByRole('button', { name: /Save Mailing Address/i });
+    expect(saveBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Address Line 1'), {
+      target: { value: 'Barton Park' },
+    });
+    expect(saveBtn).not.toBeDisabled();
     fireEvent.click(saveBtn);
 
     await waitFor(() => {
@@ -1017,6 +1022,11 @@ describe('GuestAddressPage (/guest)', () => {
     expect(await screen.findByText('Mailing Address')).toBeInTheDocument();
 
     const saveBtn = screen.getByRole('button', { name: /Save Mailing Address/i });
+    expect(saveBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Address Line 1'), {
+      target: { value: 'Pemberley House' },
+    });
+    expect(saveBtn).not.toBeDisabled();
     saveBtn.focus();
     fireEvent.click(saveBtn);
 

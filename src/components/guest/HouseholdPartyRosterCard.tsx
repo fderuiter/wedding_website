@@ -8,8 +8,9 @@ import type {
   GuestHouseholdMemberItem,
   GuestPartyRosterMemberInput,
 } from '@/hooks/useGuestAddressPortal';
+import { isPlaceholderPlusOneName } from '@/utils/rsvpPrompts';
 
-function deriveMemberDietaryBadges(
+export function deriveMemberDietaryBadges(
   tags: string[] | undefined,
   dietaryNotes: string | null | undefined,
   role: GuestHouseholdMemberItem['role']
@@ -76,7 +77,7 @@ interface MemberDraft {
   dietaryNotes: string;
 }
 
-function formatRoleLabel(role: GuestHouseholdMemberItem['role']): string {
+export function formatRoleLabel(role: GuestHouseholdMemberItem['role']): string {
   switch (role) {
     case 'PRIMARY':
       return 'Primary Adult';
@@ -151,6 +152,13 @@ export function HouseholdPartyRosterCard({
     for (const draft of drafts) {
       if (!draft.fullName.trim()) {
         setValidationError('Please enter a full name for every household member.');
+        requestFocusHandoff(`#roster-member-name-${draft.id}`);
+        return;
+      }
+      if (draft.role === 'PLUS_ONE' && isPlaceholderPlusOneName(draft.fullName)) {
+        setValidationError(
+          'Please enter a real full name instead of a placeholder like "Plus-One #1".'
+        );
         requestFocusHandoff(`#roster-member-name-${draft.id}`);
         return;
       }

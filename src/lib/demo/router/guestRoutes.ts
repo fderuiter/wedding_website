@@ -6,11 +6,15 @@ import {
   evaluateRsvpCutoff,
 } from '@/utils/rsvpDeadline';
 import {
+  applyRsvpDraftPatch,
+  extractRsvpDraft,
+  isPlaceholderPlusOneName,
   normalizeCustomAnswers,
   normalizeCustomQuestions,
   normalizeMealOptions,
   normalizeMealSelections,
   normalizePlusOneNames,
+  RsvpDraftPatchSchema,
 } from '@/utils/rsvpPrompts';
 import {
   ADDRESS_LINE_MAX_LENGTH,
@@ -788,11 +792,43 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
           zipCode: guest.zipCode || '',
           country: guest.country || '',
           members,
+          rsvpDraft: extractRsvpDraft(guest.extraFields),
         },
       });
     }
     if (method === 'PUT' || method === 'POST') {
       const body = await parseJsonBody(init, rawInput);
+      if (Array.isArray(body.plusOneNames)) {
+        for (const rawName of body.plusOneNames) {
+          const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+          if (!trimmed || isPlaceholderPlusOneName(trimmed)) {
+            return jsonResponse(
+              {
+                success: false,
+                error:
+                  'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              },
+              400
+            );
+          }
+        }
+      }
+      if (Array.isArray(body.members)) {
+        for (const rawMember of body.members) {
+          if (!rawMember || typeof rawMember !== 'object') continue;
+          const fullName = String((rawMember as Record<string, unknown>).fullName ?? '').trim();
+          if (fullName && isPlaceholderPlusOneName(fullName)) {
+            return jsonResponse(
+              {
+                success: false,
+                error:
+                  'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              },
+              400
+            );
+          }
+        }
+      }
       const rawMembers = Array.isArray(body.members)
         ? body.members
           .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
@@ -853,6 +889,7 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
           zipCode: updated?.zipCode || '',
           country: updated?.country || '',
           members,
+          rsvpDraft: extractRsvpDraft(updated?.extraFields),
         },
       });
     }
@@ -882,7 +919,7 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
           dataset.subEventRsvps
             .filter((r) => r.invitationCodeId === matchedGuest.id)
             .flatMap((r) => r.plusOneNames || [])
-            .filter(Boolean)
+            .filter((n) => Boolean(n) && !isPlaceholderPlusOneName(n))
         )
       )
       : [];
@@ -899,6 +936,7 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       householdMembers,
       plusOneAllocations: matchedGuest ? Math.max(0, matchedGuest.plusOneAllocations ?? 0) : null,
       savedPlusOneNames,
+      rsvpDraft: matchedGuest ? extractRsvpDraft(matchedGuest.extraFields) : null,
       rsvpOpen: cutoff.isOpen,
       rsvpDeadlineDate: cutoff.deadlineDate,
       rsvpFormattedDeadline: cutoff.formattedDeadline,
@@ -997,6 +1035,88 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     return jsonResponse({ success: true, data: accessible });
   }
 
+  // 7b. Guest RSVP Draft Sync
+  if (path === '/api/rsvp/draft' && (method === 'GET' || method === 'PATCH')) {
+    const session = getDemoState().guestSession;
+    const guest = session ? findDemoGuestByCode(session.invitationCode) : null;
+    if (!session || !guest) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Unauthorized: Please log in with your invitation code to sync RSVP drafts.',
+        },
+        401
+      );
+    }
+
+    if (method === 'GET') {
+      return jsonResponse({
+        success: true,
+        data: { rsvpDraft: extractRsvpDraft(guest.extraFields) },
+      });
+    }
+
+    const settings = getEffectiveDemoSettings();
+    const cutoff = evaluateRsvpCutoff({
+      rsvpOpen: Boolean(settings.rsvpOpen),
+      rsvpDeadlineDate:
+        typeof settings.rsvpDeadlineDate === 'string' ? settings.rsvpDeadlineDate : null,
+      rsvpGracePeriodHours: Number(settings.rsvpGracePeriodHours ?? 0),
+      rsvpClosedMessage:
+        typeof settings.rsvpClosedMessage === 'string'
+          ? settings.rsvpClosedMessage
+          : DEFAULT_RSVP_CLOSED_MESSAGE,
+      timezone: typeof settings.timezone === 'string' ? settings.timezone : 'America/Chicago',
+    });
+    if (!cutoff.isOpen) {
+      return jsonResponse({ success: false, error: cutoff.closedMessage }, 403);
+    }
+
+    const body = await parseJsonBody(init, rawInput);
+    const parsed = RsvpDraftPatchSchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonResponse(
+        {
+          success: false,
+          error: parsed.error.issues[0]?.message || 'Invalid RSVP draft payload.',
+        },
+        400
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    let savedDraft = extractRsvpDraft(guest.extraFields);
+    mutateActiveDataset((current) => {
+      const nextGuests = current.guests.map((g) => {
+        if (g.id !== guest.id) return g;
+        const { nextExtraFields, draft } = applyRsvpDraftPatch(
+          g.extraFields,
+          parsed.data,
+          nowIso
+        );
+        savedDraft = draft;
+        return {
+          ...g,
+          extraFields: nextExtraFields,
+        };
+      });
+      return {
+        ...current,
+        guests: nextGuests,
+      };
+    });
+
+    const updatedGuest = findDemoGuestByCode(session.invitationCode);
+    if (updatedGuest) {
+      upsertInvitationsIntoStaticDemoStore([updatedGuest]);
+    }
+
+    return jsonResponse({
+      success: true,
+      data: { rsvpDraft: savedDraft },
+    });
+  }
+
   // 8. Guest RSVP Submission
   if (path === '/api/rsvp' && method === 'POST') {
     const body = await parseJsonBody(init, rawInput);
@@ -1052,6 +1172,33 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       );
     }
 
+    const partyMemberUpdates = Array.isArray(body.partyMembers)
+      ? body.partyMembers.filter(
+        (m): m is Record<string, unknown> => Boolean(m && typeof m === 'object')
+      )
+      : [];
+
+    for (const pm of partyMemberUpdates) {
+      const fullName = typeof pm.fullName === 'string' ? pm.fullName.trim() : '';
+      if (fullName && isPlaceholderPlusOneName(fullName)) {
+        return jsonResponse(
+          {
+            success: false,
+            error: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+          },
+          400
+        );
+      }
+    }
+
+    const preCheckMembers = buildDemoHouseholdMembersForGuest(guest).map((m) => {
+      const incoming = partyMemberUpdates.find((pm) => pm.id === m.id);
+      if (!incoming) return m;
+      const trimmed = typeof incoming.fullName === 'string' ? incoming.fullName.trim() : '';
+      return trimmed ? { ...m, fullName: trimmed } : m;
+    });
+    const preCheckMemberById = new Map(preCheckMembers.map((m) => [m.id, m]));
+
     for (const sub of rawSubmissions) {
       const hasMemberRsvps = Array.isArray(sub.memberRsvps) && sub.memberRsvps.length > 0;
       const rawStatus = typeof sub.status === 'string' ? sub.status.trim().toLowerCase() : '';
@@ -1061,6 +1208,39 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
           400
         );
       }
+      if (hasMemberRsvps) {
+        for (const rawMr of sub.memberRsvps as Array<Record<string, unknown>>) {
+          if (!rawMr || typeof rawMr !== 'object') continue;
+          if (String(rawMr.status ?? '').trim().toLowerCase() === 'attending') {
+            const member = preCheckMemberById.get(String(rawMr.householdMemberId ?? ''));
+            if (!member || isPlaceholderPlusOneName(member.fullName)) {
+              return jsonResponse(
+                {
+                  success: false,
+                  error:
+                    'Please enter the real full name for each attending plus-one guest before submitting.',
+                },
+                400
+              );
+            }
+          }
+        }
+      } else if (rawStatus === 'attending' && sub.plusOneNames !== undefined) {
+        const names = Array.isArray(sub.plusOneNames) ? sub.plusOneNames : [];
+        for (const rawName of names) {
+          const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+          if (!trimmed || isPlaceholderPlusOneName(trimmed)) {
+            return jsonResponse(
+              {
+                success: false,
+                error:
+                  'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              },
+              400
+            );
+          }
+        }
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -1069,7 +1249,21 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     mutateActiveDataset((current) => {
       const nextRsvps = [...current.subEventRsvps];
       let nextGuestDietary: string | null = guest.dietaryNotes ?? null;
-      const guestMembers = buildDemoHouseholdMembersForGuest(guest);
+      const guestMembers = buildDemoHouseholdMembersForGuest(guest).map((m) => {
+        const incoming = partyMemberUpdates.find((pm) => pm.id === m.id);
+        if (!incoming) return m;
+        const trimmed = typeof incoming.fullName === 'string' ? incoming.fullName.trim() : '';
+        const parts = trimmed ? splitMemberFullName(trimmed) : null;
+        return {
+          ...m,
+          ...(trimmed && parts
+            ? { fullName: trimmed, firstName: parts.firstName, lastName: parts.lastName }
+            : {}),
+          ...(typeof incoming.dietaryNotes === 'string'
+            ? { dietaryNotes: incoming.dietaryNotes.trim() || null }
+            : {}),
+        };
+      });
       const memberById = new Map(guestMembers.map((m) => [m.id, m]));
 
       for (const sub of rawSubmissions) {
@@ -1227,14 +1421,30 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
         0
       );
 
+      const namedCompanion = guestMembers.find(
+        (m) => m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName)
+      );
+
       const nextGuests = current.guests.map((g) => {
         if (g.id !== guest.id) return g;
         const existingExtra =
           g.extraFields && typeof g.extraFields === 'object' ? { ...g.extraFields } : {};
+        const prevDraft = extractRsvpDraft(existingExtra);
+        if (prevDraft?.address) {
+          existingExtra.rsvpDraft = {
+            updatedAt: nowIso,
+            address: prevDraft.address,
+          };
+        } else {
+          delete existingExtra.rsvpDraft;
+        }
         return {
           ...g,
           used: overallStatus !== 'pending',
           dietaryNotes: nextGuestDietary,
+          members: guestMembers,
+          plusOneFirstName: namedCompanion?.firstName ?? null,
+          plusOneLastName: namedCompanion?.lastName ?? null,
           extraFields: {
             ...existingExtra,
             rsvpStatus: overallStatus,

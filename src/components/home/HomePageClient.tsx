@@ -1,8 +1,12 @@
 'use client';
 
-import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import { motion } from 'framer-motion';
+import { Button } from '@/components/ui/Button';
+import { Dialog } from '@/components/ui/Dialog';
+import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
+import { EnsureToastProvider } from '@/components/ui/ToastProvider';
 import type { AttractionDTO } from '@/features/attractions';
 import {
   compareFaqNodesByOrder,
@@ -22,9 +26,11 @@ import {
 import Countdown from '@/components/Countdown';
 import AddToCalendar from '@/components/AddToCalendar';
 import InteractiveTimeline from '@/components/schedule/InteractiveTimeline';
+import { HouseholdRsvpWorkspace } from '@/components/guest/HouseholdRsvpWorkspace';
 import FaqAccordion, { type FAQItemInput } from '@/components/faq/FaqAccordion';
 import ThingsToDoCard from '@/app/things-to-do/components/ThingsToDoCard';
-import { useGuestHelp } from '@/components/guest/GuestHelpModal';
+import { GuestHelpTrigger, useGuestHelp } from '@/components/guest/GuestHelpModal';
+import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import {
   resolveDirectionsUrl,
@@ -93,6 +99,113 @@ const getAdminPreviewClientSnapshot = () =>
     new URLSearchParams(window.location.search).get('preview') === 'true');
 const getAdminPreviewServerSnapshot = () => false;
 
+function ScheduleRsvpDrawerBody({
+  timezone,
+  onDirtyChange,
+}: {
+  timezone?: string;
+  onDirtyChange: (_dirty: boolean) => void;
+}) {
+  const {
+    state,
+    handleValidateCode,
+    handleSaveRoster,
+    setCode,
+    isLoading,
+    isValidating,
+    isAuthenticated,
+  } = useGuestAddressPortal();
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      onDirtyChange(false);
+    }
+  }, [isAuthenticated, onDirtyChange]);
+
+  if (isLoading) {
+    return (
+      <div
+        className="py-12 flex flex-col items-center justify-center gap-3"
+        role="status"
+        aria-live="polite"
+      >
+        <Icon
+          name="Loader2"
+          className="animate-spin h-7 w-7 text-[var(--color-primary-text)] dark:text-red-300"
+        />
+        <p className="text-sm font-medium text-gray-600 dark:text-zinc-300">
+          Checking your household invitation...
+        </p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div className="mx-auto max-w-md py-6 space-y-5" data-testid="schedule-rsvp-drawer-signin">
+        <div className="space-y-1.5 text-center">
+          <h3 className="text-xl font-bold text-[var(--color-primary-text)] dark:text-red-300">
+            Unlock Your Household RSVPs
+          </h3>
+          <p className="text-sm text-gray-600 dark:text-zinc-300">
+            Enter your personal household invitation code to respond to all invited events, select
+            entrées, and share standing allergies in one place.
+          </p>
+        </div>
+
+        {state.codeGuidance && (
+          <div
+            role="status"
+            className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 p-3.5 text-xs sm:text-sm text-amber-950 dark:text-amber-100"
+          >
+            {state.codeGuidance}
+          </div>
+        )}
+
+        <form onSubmit={handleValidateCode} noValidate className="space-y-4">
+          <FormGroup state={state.error ? 'error' : 'default'} busy={isValidating}>
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="guest-invitation-code" className="mb-0">
+                Invitation Code
+              </Label>
+              <GuestHelpTrigger defaultCategory="passcode" label="Need Help?" />
+            </div>
+            <Input
+              id="guest-invitation-code"
+              type="text"
+              value={state.code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="e.g. LOVE2026"
+              className="uppercase font-mono tracking-wider"
+              busy={isValidating}
+              required
+            />
+            {state.error && <FormMessage>{state.error}</FormMessage>}
+          </FormGroup>
+
+          <Button type="submit" className="w-full" busy={isValidating}>
+            {isValidating ? 'Verifying Code...' : 'Continue to Household RSVPs'}
+          </Button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <HouseholdRsvpWorkspace
+      invitationCode={state.code}
+      guestName={state.guestName}
+      householdName={state.householdName || undefined}
+      initialMembers={state.members}
+      initialDraft={state.rsvpDraft}
+      timezone={timezone}
+      mode="drawer"
+      onDirtyChange={onDirtyChange}
+      onSaveRoster={handleSaveRoster}
+    />
+  );
+}
+
 /**
  * Renders the client-side wedding homepage and updates its content live when receiving cross-window draft updates.
  *
@@ -117,7 +230,23 @@ export default function HomePageClient({
   const [draftConfig, setDraftConfig] = useState<Partial<PublicAppConfig> | null>(null);
   const [draftContentNodes, setDraftContentNodes] = useState<ContentNodeDTO[] | null>(null);
   const [draftAttractions, setDraftAttractions] = useState<AttractionDTO[] | null>(null);
+  const [isRsvpDrawerOpen, setIsRsvpDrawerOpen] = useState(false);
+  const [isRsvpDrawerDirty, setIsRsvpDrawerDirty] = useState(false);
+  const respondToEventsButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasRsvpDrawerOpenRef = useRef(false);
   const hasDraftContent = draftContentNodes !== null;
+
+  const handleCloseRsvpDrawer = useCallback(() => {
+    setIsRsvpDrawerOpen(false);
+    setIsRsvpDrawerDirty(false);
+  }, []);
+
+  useEffect(() => {
+    if (wasRsvpDrawerOpenRef.current && !isRsvpDrawerOpen) {
+      respondToEventsButtonRef.current?.focus();
+    }
+    wasRsvpDrawerOpenRef.current = isRsvpDrawerOpen;
+  }, [isRsvpDrawerOpen]);
 
   const isDemoMode = Boolean(demo?.isDemoMode);
   const demoConfigOverrides = demo?.configOverrides;
@@ -357,6 +486,7 @@ export default function HomePageClient({
         const innerSectionId = feature.id === 'schedule' ? undefined : feature.id;
 
         if (hasStructuredSchedule) {
+          const showRespondAction = !isAdminPreview && !hasDraftContent;
           return (
             <div key={feature.id} id="schedule" className="scroll-mt-24">
               <motion.div id={innerSectionId} initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
@@ -365,6 +495,20 @@ export default function HomePageClient({
                   timezone={config.timezone}
                   title={feature.title || 'Wedding Day Details'}
                   isPreview={hasDraftContent}
+                  readOnlyRsvps
+                  headerAction={
+                    showRespondAction ? (
+                      <Button
+                        ref={respondToEventsButtonRef}
+                        type="button"
+                        variant="primary"
+                        onClick={() => setIsRsvpDrawerOpen(true)}
+                        data-testid="schedule-respond-to-events-button"
+                      >
+                        Respond to Events
+                      </Button>
+                    ) : undefined
+                  }
                 />
               </motion.div>
             </div>
@@ -674,6 +818,32 @@ export default function HomePageClient({
           {features.map((feature, index) => renderSection(feature, index + 3))}
         </div>
         <BackToTop />
+        <Dialog
+          isOpen={isRsvpDrawerOpen}
+          onClose={handleCloseRsvpDrawer}
+          isDirty={isRsvpDrawerDirty}
+          confirmDiscardMessage="You have unsaved RSVP changes. Close the workspace and keep your saved draft for later?"
+          title="Household Event RSVPs"
+          description="Respond to every wedding event your household is invited to in one unified checklist."
+          showCloseButton
+          className="max-w-6xl w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-2rem)] rounded-2xl"
+          contentClassName="px-4 sm:px-6 py-5"
+        >
+          {isRsvpDrawerOpen &&
+            (typeof EnsureToastProvider === 'function' ? (
+              <EnsureToastProvider>
+                <ScheduleRsvpDrawerBody
+                  timezone={config.timezone}
+                  onDirtyChange={setIsRsvpDrawerDirty}
+                />
+              </EnsureToastProvider>
+            ) : (
+              <ScheduleRsvpDrawerBody
+                timezone={config.timezone}
+                onDirtyChange={setIsRsvpDrawerDirty}
+              />
+            ))}
+        </Dialog>
       </div>
     </>
   );

@@ -655,4 +655,37 @@ test('focusFirstInvalidControl focuses the first visible enabled aria-invalid="t
   expect(focusFirstInvalidControl(validContainer)).toBeNull();
 });
 
+test('Standalone FormMessage renders outside of FormGroup without throwing', () => {
+  render(<FormMessage data-testid="standalone-msg">Standalone error notice</FormMessage>);
+  const msg = screen.getByTestId('standalone-msg');
+  expect(msg).toBeInTheDocument();
+  expect(msg).toHaveTextContent('Standalone error notice');
+  expect(msg).toHaveAttribute('role', 'alert');
+  expect(msg).toHaveAttribute('aria-live', 'assertive');
+});
+
+test('focusFirstInvalidControl focuses the first enabled radio button inside an invalid radiogroup', () => {
+  const { container } = render(
+    <div>
+      <div role="radiogroup" aria-label="Attendance" aria-invalid="true">
+        <button type="button" role="radio" aria-checked="false" disabled data-testid="disabled-radio">
+          Disabled
+        </button>
+        <button type="button" role="radio" aria-checked="false" data-testid="attending-radio">
+          Attending
+        </button>
+        <button type="button" role="radio" aria-checked="false" data-testid="declined-radio">
+          Declined
+        </button>
+      </div>
+    </div>
+  );
+
+  const focused = focusFirstInvalidControl(container);
+  const attendingRadio = screen.getByTestId('attending-radio');
+  expect(focused).toBe(attendingRadio);
+  expect(document.activeElement).toBe(attendingRadio);
+});
+
+
 

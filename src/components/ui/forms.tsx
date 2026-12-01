@@ -199,7 +199,7 @@ export function FormGroup({
 }
 
 const INVALID_CONTROL_SELECTOR =
-  'input[aria-invalid="true"]:not([disabled]):not([type="hidden"]), select[aria-invalid="true"]:not([disabled]), textarea[aria-invalid="true"]:not([disabled]), [role="combobox"][aria-invalid="true"]:not([aria-disabled="true"]), [aria-invalid="true"][tabindex]:not([tabindex="-1"]):not([disabled])';
+  'input[aria-invalid="true"]:not([disabled]):not([type="hidden"]), select[aria-invalid="true"]:not([disabled]), textarea[aria-invalid="true"]:not([disabled]), [role="combobox"][aria-invalid="true"]:not([aria-disabled="true"]), [role="radiogroup"][aria-invalid="true"]:not([aria-disabled="true"]), [aria-invalid="true"][tabindex]:not([tabindex="-1"]):not([disabled])';
 
 export function focusFirstInvalidControl(
   root?: ParentNode | null
@@ -209,6 +209,16 @@ export function focusFirstInvalidControl(
   const candidates = scope.querySelectorAll<HTMLElement>(INVALID_CONTROL_SELECTOR);
   for (const el of Array.from(candidates)) {
     if (el.closest('[aria-hidden="true"], .hidden, [hidden]')) {
+      continue;
+    }
+    if (el.getAttribute('role') === 'radiogroup') {
+      const radioTarget = el.querySelector<HTMLElement>(
+        'button[role="radio"]:not([disabled]):not([aria-disabled="true"]), input[type="radio"]:not([disabled])'
+      );
+      if (radioTarget && !radioTarget.closest('[aria-hidden="true"], .hidden, [hidden]')) {
+        radioTarget.focus();
+        return radioTarget;
+      }
       continue;
     }
     el.focus();
@@ -807,7 +817,7 @@ export function FormMessage({
   ref,
   ...props
 }: React.ComponentPropsWithRef<'p'>) {
-  const { state, registerMessage } = useFormItem();
+  const context = useContext(FormItemContext);
   const messageUniqueId = React.useId();
   const resolvedId = propId || `${messageUniqueId}-message`;
   const hasContent =
@@ -815,8 +825,12 @@ export function FormMessage({
     children !== undefined &&
     children !== false &&
     children !== '';
+  const state: FormFeedbackState =
+    context?.state ?? (propRole === 'alert' || hasContent ? 'error' : 'default');
+  const registerMessage = context?.registerMessage;
 
   useIsomorphicLayoutEffect(() => {
+    if (!registerMessage) return;
     registerMessage(resolvedId, hasContent);
     return () => {
       registerMessage(resolvedId, false);
