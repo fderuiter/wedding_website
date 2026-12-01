@@ -4,22 +4,16 @@ import { prisma } from '@/lib/prisma';
 import { generateCsvContent } from '@/utils/csv';
 import {
   computeTableMealCounts,
+  filterEligibleGuests,
   generateAveryCardsPdf,
   generateSeatingChartPdf,
-  getInvitationPartyMembers,
   getTableOccupiedChairCount,
-  isGuestEligibleForSeating,
-  isLandmarkTable,
+  partitionEligibleSeatingTables,
   resolveDetailedSeatAssignments,
+  resolveInvitationPartySummary,
   type SeatingTableDTO,
 } from '@/features/seating';
-import {
-  formatAttendanceLabel,
-  formatGuestPlusOneNames,
-  formatGuestMealSelections,
-  formatGuestCustomAnswers,
-  type InvitationCodeDTO,
-} from '@/features/registry';
+import { type InvitationCodeDTO } from '@/features/registry';
 import { getAppConfig } from '@/lib/config';
 import { formatVenueWeddingDate } from '@/utils/venueDateTime';
 
@@ -69,6 +63,42 @@ interface TableMealCountRecord extends Record<string, unknown> {
   'Seated Guests': string;
   'Entree Counts': string;
   'Dietary Counts': string;
+}
+
+function buildGuestCsvExportRecord(
+  guest: InvitationCodeDTO,
+  placement?: {
+    tableName: string;
+    tableShape: string;
+    capacity: number;
+    resolvedPrimarySeat?: number;
+    plusOneSeats?: number[];
+    tableMealCounts: string;
+  }
+): SeatingExportRecord {
+  const summary = resolveInvitationPartySummary(guest);
+  const primarySeat = placement
+    ? summary.hasRelationalMembers
+      ? placement.resolvedPrimarySeat ?? guest.seatNumber
+      : guest.seatNumber || placement.resolvedPrimarySeat
+    : null;
+
+  return {
+    'Table Name': placement ? placement.tableName : 'Unassigned',
+    'Table Shape': placement ? placement.tableShape : '',
+    'Capacity': placement ? String(placement.capacity) : '',
+    'Seat Number': primarySeat ? String(primarySeat) : '',
+    'Guest Name': summary.primaryDisplayName,
+    'Dietary Notes': summary.csvDietaryNotes,
+    'Plus-One Name': summary.plusOneCsvNames,
+    'Plus-One Seats': placement?.plusOneSeats?.length
+      ? placement.plusOneSeats.map(String).join(', ')
+      : '',
+    'Attendance': summary.attendanceLabel,
+    'Meal Selections': summary.mealSelectionsText,
+    'Table Meal Counts': placement ? placement.tableMealCounts : '',
+    'Custom Answers': summary.customAnswersText,
+  };
 }
 
 async function resolveExportHeaderMetadata(): Promise<{
@@ -140,24 +170,11 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     }),
   ]);
 
-  const tables = rawTables
-    .filter((table) => !table.isSample)
-    .map((table) => ({
-      ...table,
-      invitationCodes: (table.invitationCodes || []).filter((guest) =>
-        isGuestEligibleForSeating(guest)
-      ),
-    }));
-  const unassignedGuests = rawUnassignedGuests.filter((guest) =>
-    isGuestEligibleForSeating(guest)
-  );
-  const guestTables = tables.filter((table) => !isLandmarkTable(table));
-
   if (format === 'pdf') {
     const { siteTitle, weddingDate } = await resolveExportHeaderMetadata();
     const pdfBuffer = await generateSeatingChartPdf(
-      tables as unknown as SeatingTableDTO[],
-      unassignedGuests as unknown as InvitationCodeDTO[],
+      rawTables as unknown as SeatingTableDTO[],
+      rawUnassignedGuests as unknown as InvitationCodeDTO[],
       { siteTitle, weddingDate }
     );
 
@@ -173,7 +190,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   if (format === 'place-cards' || format === 'escort-cards') {
     const { siteTitle, weddingDate } = await resolveExportHeaderMetadata();
     const pdfBuffer = await generateAveryCardsPdf(
-      tables as unknown as SeatingTableDTO[],
+      rawTables as unknown as SeatingTableDTO[],
       format,
       { siteTitle, weddingDate }
     );
@@ -188,6 +205,9 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       },
     });
   }
+
+  const { guestTables } = partitionEligibleSeatingTables(rawTables);
+  const unassignedGuests = filterEligibleGuests(rawUnassignedGuests);
 
   const dateStamp = new Date().toISOString().split('T')[0];
 
@@ -271,106 +291,22 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       });
 
       for (const guest of table.invitationCodes) {
-        const partyMembers = getInvitationPartyMembers(guest as unknown as InvitationCodeDTO);
-        const hasMemberBindings = partyMembers.some((m) => Boolean(m.memberId));
-        const primarySeat = hasMemberBindings
-          ? primarySeatByGuestId.get(guest.id) ?? guest.seatNumber
-          : guest.seatNumber || primarySeatByGuestId.get(guest.id);
-        const plusOneSeats = (plusOneSeatsByGuestId.get(guest.id) ?? []).sort((a, b) => a - b);
-
-        const primaryDisplayName = hasMemberBindings
-          ? partyMembers[0]?.attendeeName || guest.guestName
-          : guest.guestName;
-        const plusOneDisplayNames = hasMemberBindings
-          ? partyMembers
-            .slice(1)
-            .map((m) => m.attendeeName)
-            .join(', ')
-          : formatGuestPlusOneNames(guest);
-        const dietaryNotesText = hasMemberBindings
-          ? partyMembers
-            .map((m) => {
-              const badges = m.dietaryBadges
-                .filter((b) => b.category === 'kids')
-                .map((b) => b.label);
-              const combined = [m.dietaryNotesText, ...badges].filter(Boolean).join(', ');
-              if (!combined) return '';
-              return partyMembers.length > 1 ? `${m.attendeeName}: ${combined}` : combined;
-            })
-            .filter(Boolean)
-            .join('; ')
-          : guest.dietaryNotes || '';
-        const mealSelectionsText = hasMemberBindings
-          ? partyMembers
-            .filter((m) => Boolean(m.mealChoice))
-            .map((m) => `${m.attendeeName}: ${m.mealChoice}`)
-            .join('; ') || formatGuestMealSelections(guest)
-          : formatGuestMealSelections(guest);
-
-        exportRecords.push({
-          'Table Name': table.name,
-          'Table Shape': table.shape,
-          'Capacity': String(table.capacity),
-          'Seat Number': primarySeat ? String(primarySeat) : '',
-          'Guest Name': primaryDisplayName,
-          'Dietary Notes': dietaryNotesText,
-          'Plus-One Name': plusOneDisplayNames,
-          'Plus-One Seats': plusOneSeats.map(String).join(', '),
-          'Attendance': formatAttendanceLabel(guest as unknown as InvitationCodeDTO),
-          'Meal Selections': mealSelectionsText,
-          'Table Meal Counts': mealSummary.formattedMeals,
-          'Custom Answers': formatGuestCustomAnswers(guest),
-        });
+        exportRecords.push(
+          buildGuestCsvExportRecord(guest as unknown as InvitationCodeDTO, {
+            tableName: table.name,
+            tableShape: table.shape,
+            capacity: table.capacity,
+            resolvedPrimarySeat: primarySeatByGuestId.get(guest.id),
+            plusOneSeats: (plusOneSeatsByGuestId.get(guest.id) ?? []).sort((a, b) => a - b),
+            tableMealCounts: mealSummary.formattedMeals,
+          })
+        );
       }
     }
   }
 
   for (const guest of unassignedGuests) {
-    const partyMembers = getInvitationPartyMembers(guest as unknown as InvitationCodeDTO);
-    const hasMemberBindings = partyMembers.some((m) => Boolean(m.memberId));
-    const primaryDisplayName = hasMemberBindings
-      ? partyMembers[0]?.attendeeName || guest.guestName
-      : guest.guestName;
-    const plusOneDisplayNames = hasMemberBindings
-      ? partyMembers
-        .slice(1)
-        .map((m) => m.attendeeName)
-        .join(', ')
-      : formatGuestPlusOneNames(guest);
-    const dietaryNotesText = hasMemberBindings
-      ? partyMembers
-        .map((m) => {
-          const badges = m.dietaryBadges
-            .filter((b) => b.category === 'kids')
-            .map((b) => b.label);
-          const combined = [m.dietaryNotesText, ...badges].filter(Boolean).join(', ');
-          if (!combined) return '';
-          return partyMembers.length > 1 ? `${m.attendeeName}: ${combined}` : combined;
-        })
-        .filter(Boolean)
-        .join('; ')
-      : guest.dietaryNotes || '';
-    const mealSelectionsText = hasMemberBindings
-      ? partyMembers
-        .filter((m) => Boolean(m.mealChoice))
-        .map((m) => `${m.attendeeName}: ${m.mealChoice}`)
-        .join('; ') || formatGuestMealSelections(guest)
-      : formatGuestMealSelections(guest);
-
-    exportRecords.push({
-      'Table Name': 'Unassigned',
-      'Table Shape': '',
-      'Capacity': '',
-      'Seat Number': '',
-      'Guest Name': primaryDisplayName,
-      'Dietary Notes': dietaryNotesText,
-      'Plus-One Name': plusOneDisplayNames,
-      'Plus-One Seats': '',
-      'Attendance': formatAttendanceLabel(guest as unknown as InvitationCodeDTO),
-      'Meal Selections': mealSelectionsText,
-      'Table Meal Counts': '',
-      'Custom Answers': formatGuestCustomAnswers(guest),
-    });
+    exportRecords.push(buildGuestCsvExportRecord(guest as unknown as InvitationCodeDTO));
   }
 
   const csvString = generateCsvContent(exportRecords, ROSTER_HEADERS);

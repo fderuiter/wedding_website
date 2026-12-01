@@ -662,5 +662,185 @@ describe('PrintableFloorplan component', () => {
 
       expect(await axe(container)).toHaveNoViolations();
     });
+
+    it('marks chairs 3 and 5 in PrintableFloorplanSvg from HouseholdMember.seatNumber and renders solo-attending unassigned relational companions without declined members', async () => {
+      const relationalTables: SeatingTableDTO[] = [
+        {
+          id: 'tbl-rel-seats',
+          name: 'Magnolia Table',
+          shape: 'round',
+          capacity: 8,
+          x: 140,
+          y: 120,
+          width: 120,
+          height: 120,
+          rotation: 0,
+          isSample: false,
+          invitationCodes: [
+            {
+              ...createMockInvitationCode({
+                id: 'g-rel-seated',
+                code: 'SECRET-REL-SEATED',
+                guestName: 'Declined Primary',
+                seatNumber: 1,
+                used: true,
+                dietaryNotes: 'Stale Primary Shellfish',
+              }),
+              members: [
+                {
+                  id: 'hm-primary-dec',
+                  fullName: 'Declined Primary',
+                  role: 'PRIMARY',
+                  displayOrder: 0,
+                  seatNumber: 1,
+                  dietaryNotes: 'Stale Primary Shellfish',
+                  tags: [],
+                },
+                {
+                  id: 'hm-partner-3',
+                  fullName: 'Solo Attending Partner',
+                  role: 'PARTNER',
+                  displayOrder: 1,
+                  seatNumber: 3,
+                  dietaryNotes: 'Gluten-Free',
+                  tags: [],
+                },
+                {
+                  id: 'hm-child-5',
+                  fullName: 'Attending Child',
+                  role: 'CHILD',
+                  displayOrder: 2,
+                  seatNumber: 5,
+                  dietaryNotes: null,
+                  tags: [],
+                },
+              ],
+              subEventRsvps: [
+                {
+                  id: 'ser-seated',
+                  subEventId: 'se-rec',
+                  status: 'attending',
+                  subEvent: {
+                    id: 'se-rec',
+                    title: 'Reception',
+                    mealOptions: [
+                      { id: 'opt-steak', label: 'Filet Mignon', dietaryTags: [] },
+                      { id: 'opt-salmon', label: 'Herb Salmon', dietaryTags: ['gluten-free'] },
+                      { id: 'opt-kids', label: 'Kids Pasta', dietaryTags: ['kids'] },
+                    ],
+                  },
+                  memberRsvps: [
+                    { householdMemberId: 'hm-primary-dec', status: 'declined', mealOptionId: 'opt-steak' },
+                    { householdMemberId: 'hm-partner-3', status: 'attending', mealOptionId: 'opt-salmon' },
+                    { householdMemberId: 'hm-child-5', status: 'attending', mealOptionId: 'opt-kids' },
+                  ],
+                },
+              ],
+            } as unknown as InvitationCodeDTO,
+          ],
+        },
+      ];
+
+      const relationalUnassigned: InvitationCodeDTO[] = [
+        {
+          ...createMockInvitationCode({
+            id: 'g-rel-unassigned',
+            code: 'SECRET-REL-UNASSIGNED',
+            guestName: 'Declined Host',
+            used: true,
+            dietaryNotes: 'Stale Host Peanut',
+            extraFields: {
+              customAnswersSummary: 'Reception - Song?: Golden Hour',
+            },
+          }),
+          members: [
+            {
+              id: 'hm-u-dec',
+              fullName: 'Declined Host',
+              role: 'PRIMARY',
+              displayOrder: 0,
+              seatNumber: null,
+              dietaryNotes: 'Stale Host Peanut',
+              tags: [],
+            },
+            {
+              id: 'hm-u-solo',
+              fullName: 'Solo Companion',
+              role: 'PLUS_ONE',
+              displayOrder: 1,
+              seatNumber: null,
+              dietaryNotes: 'Vegan',
+              tags: [],
+            },
+          ],
+          subEventRsvps: [
+            {
+              id: 'ser-unassigned',
+              subEventId: 'se-rec',
+              status: 'attending',
+              subEvent: {
+                id: 'se-rec',
+                title: 'Reception',
+                mealOptions: [
+                  { id: 'opt-steak', label: 'Filet Mignon', dietaryTags: [] },
+                  { id: 'opt-risotto', label: 'Wild Mushroom Risotto', dietaryTags: ['vegan'] },
+                ],
+              },
+              memberRsvps: [
+                { householdMemberId: 'hm-u-dec', status: 'declined', mealOptionId: 'opt-steak' },
+                { householdMemberId: 'hm-u-solo', status: 'attending', mealOptionId: 'opt-risotto' },
+              ],
+            },
+          ],
+        } as unknown as InvitationCodeDTO,
+      ];
+
+      const { container } = render(
+        <PrintableFloorplan tables={relationalTables} unassignedGuests={relationalUnassigned} />
+      );
+
+      const seatCircles = container.querySelectorAll(
+        '[data-testid="printable-svg-table"][data-table-id="tbl-rel-seats"] [data-testid="printable-svg-seat"]'
+      );
+      expect(seatCircles).toHaveLength(8);
+      expect(seatCircles[0]).toHaveAttribute('data-occupied', 'false');
+      expect(seatCircles[1]).toHaveAttribute('data-occupied', 'false');
+      expect(seatCircles[2]).toHaveAttribute('data-occupied', 'true');
+      expect(seatCircles[3]).toHaveAttribute('data-occupied', 'false');
+      expect(seatCircles[4]).toHaveAttribute('data-occupied', 'true');
+      expect(seatCircles[5]).toHaveAttribute('data-occupied', 'false');
+      expect(seatCircles[6]).toHaveAttribute('data-occupied', 'false');
+      expect(seatCircles[7]).toHaveAttribute('data-occupied', 'false');
+
+      expect(screen.getByTestId('printable-svg-table-label')).toHaveTextContent('Magnolia Table (2/8)');
+      expect(screen.getByText('Seat 3: Solo Attending Partner')).toBeInTheDocument();
+      expect(screen.getByText(/Seat 5: Attending Child/)).toBeInTheDocument();
+      expect(screen.getByTestId('printable-table-meal-summary')).toHaveTextContent(
+        'Herb Salmon: 1, Kids Pasta: 1'
+      );
+
+      // Unassigned section shows only the solo-attending companion, their meal, and badge
+      expect(screen.getByRole('heading', { level: 2, name: 'Unassigned Guests (1)' })).toBeInTheDocument();
+      expect(screen.getByText('Solo Companion')).toBeInTheDocument();
+      const mealTexts = screen.getAllByTestId('printable-meal-selections').map((el) => el.textContent).join(' ');
+      expect(mealTexts).toContain('Wild Mushroom Risotto');
+      expect(mealTexts).not.toContain('Filet Mignon');
+
+      const badgeTexts = screen.getAllByTestId('printable-dietary-badge').map((el) => el.textContent).join(' ');
+      expect(badgeTexts).toContain('VG');
+      expect(badgeTexts).toContain('Kids Meal');
+
+      expect(screen.getByTestId('printable-custom-answers')).toHaveTextContent('Reception - Song?: Golden Hour');
+
+      // Declined members, their stale notes/meals, and secret codes are omitted
+      expect(container.textContent).not.toContain('Declined Primary');
+      expect(container.textContent).not.toContain('Declined Host');
+      expect(container.textContent).not.toContain('Stale Primary Shellfish');
+      expect(container.textContent).not.toContain('Stale Host Peanut');
+      expect(container.textContent).not.toContain('SECRET-REL-SEATED');
+      expect(container.textContent).not.toContain('SECRET-REL-UNASSIGNED');
+
+      expect(await axe(container)).toHaveNoViolations();
+    });
   });
 });

@@ -942,5 +942,219 @@ describe('pdf.service - generateSeatingChartPdf', () => {
         jest.restoreAllMocks();
       }
     });
+
+    it('marks chairs 3 and 5 in PDF schematics from HouseholdMember.seatNumber and renders solo-attending unassigned relational companions without declined members', async () => {
+      const drawnCircles: Array<{ x: number; y: number; r: number; fill?: string }> = [];
+      const renderedTexts: string[] = [];
+      const originalCircle = PDFDocument.prototype.circle;
+      const originalFillAndStroke = PDFDocument.prototype.fillAndStroke;
+      const originalText = PDFDocument.prototype.text;
+      let pendingCircle: { x: number; y: number; r: number; fill?: string } | null = null;
+
+      jest.spyOn(PDFDocument.prototype, 'circle').mockImplementation(function (
+        this: PDFKit.PDFDocument,
+        ...args: unknown[]
+      ) {
+        const [x, y, r] = args as [number, number, number];
+        pendingCircle = { x, y, r };
+        drawnCircles.push(pendingCircle);
+        return originalCircle.call(this, x, y, r);
+      });
+
+      jest.spyOn(PDFDocument.prototype, 'fillAndStroke').mockImplementation(function (
+        this: PDFKit.PDFDocument,
+        ...args: unknown[]
+      ) {
+        const [fillColor, strokeColor] = args as [
+          PDFKit.Mixins.ColorValue | undefined,
+          PDFKit.Mixins.ColorValue | undefined,
+        ];
+        if (pendingCircle && typeof fillColor === 'string') {
+          pendingCircle.fill = fillColor;
+          pendingCircle = null;
+        }
+        return originalFillAndStroke.call(this, fillColor, strokeColor);
+      });
+
+      jest.spyOn(PDFDocument.prototype, 'text').mockImplementation(function (
+        this: PDFKit.PDFDocument,
+        ...args: unknown[]
+      ) {
+        if (typeof args[0] === 'string') {
+          renderedTexts.push(args[0]);
+        }
+        return (originalText as (...a: unknown[]) => PDFKit.PDFDocument).apply(this, args);
+      });
+
+      try {
+        const relationalTable: SeatingTableDTO = {
+          id: 'tbl-pdf-rel',
+          name: 'Magnolia Table',
+          shape: 'rectangular',
+          capacity: 8,
+          x: 120,
+          y: 100,
+          width: 240,
+          height: 100,
+          rotation: 0,
+          isSample: false,
+          invitationCodes: [
+            {
+              id: 'g-pdf-rel-seated',
+              guestName: 'Declined Primary',
+              code: 'SECRET-PDF-REL-1',
+              seatNumber: 1,
+              used: true,
+              isSample: false,
+              dietaryNotes: 'Stale Primary Shellfish',
+              members: [
+                {
+                  id: 'hm-dec',
+                  fullName: 'Declined Primary',
+                  role: 'PRIMARY',
+                  displayOrder: 0,
+                  seatNumber: 1,
+                  dietaryNotes: 'Stale Primary Shellfish',
+                  tags: [],
+                },
+                {
+                  id: 'hm-partner',
+                  fullName: 'Solo Attending Partner',
+                  role: 'PARTNER',
+                  displayOrder: 1,
+                  seatNumber: 3,
+                  dietaryNotes: 'Gluten-Free',
+                  tags: [],
+                },
+                {
+                  id: 'hm-child',
+                  fullName: 'Attending Child',
+                  role: 'CHILD',
+                  displayOrder: 2,
+                  seatNumber: 5,
+                  dietaryNotes: null,
+                  tags: [],
+                },
+              ],
+              subEventRsvps: [
+                {
+                  id: 'ser-1',
+                  subEventId: 'se-rec',
+                  status: 'attending',
+                  subEvent: {
+                    id: 'se-rec',
+                    title: 'Reception',
+                    mealOptions: [
+                      { id: 'opt-steak', label: 'Filet Mignon', dietaryTags: [] },
+                      { id: 'opt-salmon', label: 'Herb Salmon', dietaryTags: ['gluten-free'] },
+                      { id: 'opt-kids', label: 'Kids Pasta', dietaryTags: ['kids'] },
+                    ],
+                  },
+                  memberRsvps: [
+                    { householdMemberId: 'hm-dec', status: 'declined', mealOptionId: 'opt-steak' },
+                    { householdMemberId: 'hm-partner', status: 'attending', mealOptionId: 'opt-salmon' },
+                    { householdMemberId: 'hm-child', status: 'attending', mealOptionId: 'opt-kids' },
+                  ],
+                },
+              ],
+            } as unknown as InvitationCodeDTO,
+          ],
+        };
+
+        const relationalUnassigned: InvitationCodeDTO[] = [
+          {
+            id: 'g-pdf-rel-unassigned',
+            guestName: 'Declined Host',
+            code: 'SECRET-PDF-REL-2',
+            used: true,
+            isSample: false,
+            dietaryNotes: 'Stale Host Peanut',
+            extraFields: {
+              customAnswersSummary: 'Reception - Song?: Golden Hour',
+            },
+            members: [
+              {
+                id: 'hm-u-dec',
+                fullName: 'Declined Host',
+                role: 'PRIMARY',
+                displayOrder: 0,
+                seatNumber: null,
+                dietaryNotes: 'Stale Host Peanut',
+                tags: [],
+              },
+              {
+                id: 'hm-u-solo',
+                fullName: 'Solo Companion',
+                role: 'PLUS_ONE',
+                displayOrder: 1,
+                seatNumber: null,
+                dietaryNotes: 'Vegan',
+                tags: [],
+              },
+            ],
+            subEventRsvps: [
+              {
+                id: 'ser-2',
+                subEventId: 'se-rec',
+                status: 'attending',
+                subEvent: {
+                  id: 'se-rec',
+                  title: 'Reception',
+                  mealOptions: [
+                    { id: 'opt-steak', label: 'Filet Mignon', dietaryTags: [] },
+                    { id: 'opt-risotto', label: 'Wild Mushroom Risotto', dietaryTags: ['vegan'] },
+                  ],
+                },
+                memberRsvps: [
+                  { householdMemberId: 'hm-u-dec', status: 'declined', mealOptionId: 'opt-steak' },
+                  { householdMemberId: 'hm-u-solo', status: 'attending', mealOptionId: 'opt-risotto' },
+                ],
+              },
+            ],
+          } as unknown as InvitationCodeDTO,
+        ];
+
+        const pdfBuffer = await generateSeatingChartPdf([relationalTable], relationalUnassigned);
+        expect(pdfBuffer.slice(0, 5).toString('ascii')).toBe('%PDF-');
+
+        // 8 rectangular table seats + 3 legend dots = 11 circles; only seats 3 (idx 2) and 5 (idx 4) are occupied
+        expect(drawnCircles).toHaveLength(11);
+        const seatCircles = drawnCircles.slice(0, 8);
+        expect(seatCircles[0].fill).toBe('#ffffff');
+        expect(seatCircles[1].fill).toBe('#ffffff');
+        expect(seatCircles[2].fill).toBe('#047857');
+        expect(seatCircles[3].fill).toBe('#ffffff');
+        expect(seatCircles[4].fill).toBe('#047857');
+        expect(seatCircles[5].fill).toBe('#ffffff');
+        expect(seatCircles[6].fill).toBe('#ffffff');
+        expect(seatCircles[7].fill).toBe('#ffffff');
+
+        const joined = renderedTexts.join('\n');
+        expect(joined).toContain('2/8 seats');
+        expect(joined).toContain('Seat 3');
+        expect(joined).toContain('Solo Attending Partner');
+        expect(joined).toContain('Seat 5');
+        expect(joined).toContain('Attending Child');
+        expect(joined).toContain('Unassigned Guests (1)');
+        expect(joined).toContain('Solo Companion');
+        expect(joined).toContain('Wild Mushroom Risotto');
+        expect(joined).toContain('[VG] Vegan');
+        expect(joined).toContain('Responses: Reception - Song?: Golden Hour');
+        expect(joined).not.toContain('Declined Primary');
+        expect(joined).not.toContain('Declined Host');
+        expect(joined).not.toContain('Filet Mignon');
+        expect(joined).not.toContain('SECRET-PDF-REL-1');
+        expect(joined).not.toContain('SECRET-PDF-REL-2');
+
+        renderedTexts.length = 0;
+        await generateAveryCardsPdf([relationalTable], 'place-cards');
+        const placeText = renderedTexts.join('\n');
+        expect(placeText).toContain('Solo Attending Partner');
+        expect(placeText).toContain('Attending Child');
+        expect(placeText).not.toContain('Declined Primary');
+      } finally {
+        jest.restoreAllMocks();
+      }
+    });
   });
 });

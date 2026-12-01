@@ -902,4 +902,160 @@ describe('Seating Export API Route (GET /api/admin/seating/export)', () => {
     expect(pdfText).toContain('June 20, 2027');
     expect(pdfText).not.toContain('June 21, 2027');
   });
+
+  it('exports consistent CSV columns and meal summaries for seated and unassigned relational households when primary invitees decline', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+
+    mockPrisma.seatingTable.findMany.mockResolvedValue([
+      {
+        id: 't-rel',
+        name: 'Magnolia Table',
+        shape: 'ROUND',
+        capacity: 8,
+        isSample: false,
+        invitationCodes: [
+          {
+            id: 'g-rel-seated',
+            guestName: 'Declined Primary',
+            code: 'SECRET-REL-CSV-1',
+            seatNumber: 1,
+            tableId: 't-rel',
+            used: true,
+            isSample: false,
+            dietaryNotes: 'Stale Primary Shellfish',
+            extraFields: {
+              customAnswersSummary: 'Shuttle?: Yes',
+            },
+            members: [
+              {
+                id: 'hm-dec',
+                fullName: 'Declined Primary',
+                role: 'PRIMARY',
+                displayOrder: 0,
+                seatNumber: 1,
+                dietaryNotes: 'Stale Primary Shellfish',
+                tags: [],
+              },
+              {
+                id: 'hm-partner',
+                fullName: 'Solo Attending Partner',
+                role: 'PARTNER',
+                displayOrder: 1,
+                seatNumber: 3,
+                dietaryNotes: 'Gluten-Free',
+                tags: [],
+              },
+              {
+                id: 'hm-child',
+                fullName: 'Attending Child',
+                role: 'CHILD',
+                displayOrder: 2,
+                seatNumber: 5,
+                dietaryNotes: null,
+                tags: [],
+              },
+            ],
+            subEventRsvps: [
+              {
+                id: 'ser-1',
+                subEventId: 'se-rec',
+                status: 'attending',
+                subEvent: {
+                  id: 'se-rec',
+                  title: 'Reception',
+                  mealOptions: [
+                    { id: 'opt-steak', label: 'Filet Mignon', dietaryTags: [] },
+                    { id: 'opt-salmon', label: 'Herb Salmon', dietaryTags: ['gluten-free'] },
+                    { id: 'opt-kids', label: 'Kids Pasta', dietaryTags: ['kids'] },
+                  ],
+                },
+                memberRsvps: [
+                  { householdMemberId: 'hm-dec', status: 'declined', mealOptionId: 'opt-steak' },
+                  { householdMemberId: 'hm-partner', status: 'attending', mealOptionId: 'opt-salmon' },
+                  { householdMemberId: 'hm-child', status: 'attending', mealOptionId: 'opt-kids' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ] as any);
+
+    mockPrisma.invitationCode.findMany.mockResolvedValue([
+      {
+        id: 'g-rel-unassigned',
+        guestName: 'Declined Host',
+        code: 'SECRET-REL-CSV-2',
+        seatNumber: null,
+        tableId: null,
+        used: true,
+        isSample: false,
+        dietaryNotes: 'Stale Host Peanut',
+        extraFields: {
+          customAnswersSummary: 'Song?: Golden Hour',
+        },
+        members: [
+          {
+            id: 'hm-u-dec',
+            fullName: 'Declined Host',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            seatNumber: null,
+            dietaryNotes: 'Stale Host Peanut',
+            tags: [],
+          },
+          {
+            id: 'hm-u-solo',
+            fullName: 'Solo Companion',
+            role: 'PLUS_ONE',
+            displayOrder: 1,
+            seatNumber: null,
+            dietaryNotes: 'Vegan',
+            tags: [],
+          },
+        ],
+        subEventRsvps: [
+          {
+            id: 'ser-2',
+            subEventId: 'se-rec',
+            status: 'attending',
+            subEvent: {
+              id: 'se-rec',
+              title: 'Reception',
+              mealOptions: [
+                { id: 'opt-steak', label: 'Filet Mignon', dietaryTags: [] },
+                { id: 'opt-risotto', label: 'Wild Mushroom Risotto', dietaryTags: ['vegan'] },
+              ],
+            },
+            memberRsvps: [
+              { householdMemberId: 'hm-u-dec', status: 'declined', mealOptionId: 'opt-steak' },
+              { householdMemberId: 'hm-u-solo', status: 'attending', mealOptionId: 'opt-risotto' },
+            ],
+          },
+        ],
+      },
+    ] as any);
+
+    const csvRes = await GET(new NextRequest('http://localhost:3000/api/admin/seating/export'));
+    expect(csvRes.status).toBe(200);
+    const csvText = await csvRes.text();
+    const lines = csvText.trim().split('\n');
+
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toBe(
+      'Magnolia Table,ROUND,8,3,Solo Attending Partner,Solo Attending Partner: Gluten-Free; Attending Child: Kids Meal,Attending Child,5,Attending,Solo Attending Partner: Herb Salmon; Attending Child: Kids Pasta,"Herb Salmon: 1, Kids Pasta: 1",Shuttle?: Yes'
+    );
+    expect(lines[2]).toBe(
+      'Unassigned,,,,Solo Companion,Vegan,,,Attending,Solo Companion: Wild Mushroom Risotto,,Song?: Golden Hour'
+    );
+    expect(csvText).not.toContain('Declined Primary');
+    expect(csvText).not.toContain('Declined Host');
+    expect(csvText).not.toContain('Filet Mignon');
+    expect(csvText).not.toContain('SECRET-REL-CSV-1');
+    expect(csvText).not.toContain('SECRET-REL-CSV-2');
+
+    const mealsRes = await GET(new NextRequest('http://localhost:3000/api/admin/seating/export?format=meals'));
+    const mealsText = await mealsRes.text();
+    expect(mealsText).toContain('Magnolia Table,ROUND,8,2,"Herb Salmon: 1, Kids Pasta: 1","GF: 1, KIDS: 1"');
+  });
 });

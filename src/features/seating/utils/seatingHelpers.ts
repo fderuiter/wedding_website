@@ -1,4 +1,8 @@
 import {
+  formatAttendanceLabel,
+  formatGuestCustomAnswers,
+  formatGuestMealSelections,
+  formatGuestPlusOneNames,
   getAttendanceStatus,
   isPlaceholderPlusOneName,
   matchDietaryCategory,
@@ -66,6 +70,7 @@ export interface SeatingSubEventMemberRsvpCandidate {
 export interface SeatingGuestCandidate {
   guestName?: string | null;
   used?: boolean | null;
+  isAttending?: boolean | null;
   isSample?: boolean | null;
   extraFields?: unknown;
   partyTags?: unknown;
@@ -303,6 +308,60 @@ export function isGuestEligibleForSeating(guest: SeatingGuestCandidate): boolean
     return false;
   }
   return true;
+}
+
+/**
+ * Filters a guest collection down to entries eligible for reception seating and rosters
+ * (excluding sample rows, declined RSVPs, and `address-collection` entries).
+ */
+export function filterEligibleGuests<G extends SeatingGuestCandidate>(
+  guests: ReadonlyArray<G> | null | undefined
+): G[] {
+  if (!guests || guests.length === 0) {
+    return [];
+  }
+  return guests.filter((guest) => isGuestEligibleForSeating(guest));
+}
+
+/**
+ * Excludes `isSample` tables, optionally filters each table's `invitationCodes` via `filterEligibleGuests`,
+ * and partitions the remaining tables into `visibleTables`, `guestTables`, and `landmarkTables`.
+ */
+export function partitionEligibleSeatingTables<
+  G extends SeatingGuestCandidate,
+  T extends {
+    isSample?: boolean | null;
+    shape?: string | null;
+    capacity?: number | null;
+    invitationCodes?: ReadonlyArray<G> | null;
+  },
+>(
+  tables: ReadonlyArray<T> | null | undefined,
+  options?: { filterGuests?: boolean }
+): { visibleTables: T[]; guestTables: T[]; landmarkTables: T[] } {
+  const visibleTables: T[] = [];
+  const guestTables: T[] = [];
+  const landmarkTables: T[] = [];
+  if (!tables || tables.length === 0) {
+    return { visibleTables, guestTables, landmarkTables };
+  }
+  const shouldFilterGuests = options?.filterGuests !== false;
+
+  for (const table of tables) {
+    if (!table || table.isSample === true) continue;
+    const normalizedTable =
+      shouldFilterGuests && Array.isArray(table.invitationCodes)
+        ? ({ ...table, invitationCodes: filterEligibleGuests(table.invitationCodes) } as T)
+        : table;
+    visibleTables.push(normalizedTable);
+    if (isLandmarkTable(normalizedTable)) {
+      landmarkTables.push(normalizedTable);
+    } else {
+      guestTables.push(normalizedTable);
+    }
+  }
+
+  return { visibleTables, guestTables, landmarkTables };
 }
 
 const GENERATIONAL_SUFFIX_PATTERN = /^(jr\.?|sr\.?|ii|iii|iv|v)$/i;
@@ -1248,6 +1307,109 @@ export function getInvitationPartyMembers(
       ),
     };
   });
+}
+
+/**
+ * Resolves attending names, companion suffixes, meals, dietary badges/notes, attendance label,
+ * and custom RSVP answers for an invitation across CSVs, PDFs, and browser printouts.
+ */
+export function resolveInvitationPartySummary(
+  guest: SeatingPartyGuestCandidate,
+  partyMembers: PartyMemberAttendeeInfo[] = getInvitationPartyMembers(guest)
+) {
+  const hasRelational = partyMembers.some((m) => Boolean(m.memberId));
+  const fallbackName = guest.guestName ?? '';
+  const primaryDisplayName = hasRelational
+    ? partyMembers[0]?.attendeeName || fallbackName
+    : fallbackName;
+  const companionNames = partyMembers.slice(1).map((m) => m.attendeeName);
+  const baseLabel = (primaryDisplayName || 'Guest').trim() || 'Guest';
+  const hasNamedCompanion = companionNames.some((c) => !c.startsWith(`${baseLabel} (+`));
+  const companionSuffix =
+    companionNames.length > 0
+      ? hasNamedCompanion
+        ? ` (+${companionNames.length}: ${companionNames.join(', ')})`
+        : ` (+${companionNames.length})`
+      : '';
+  const plusOneCsvNames = hasRelational
+    ? companionNames.join(', ')
+    : formatGuestPlusOneNames(guest);
+
+  const dietaryBadges: DietaryBadgeInfo[] = [];
+  const pushBadge = (badge: DietaryBadgeInfo) => {
+    if (!dietaryBadges.some((b) => b.category === badge.category)) {
+      dietaryBadges.push(badge);
+    }
+  };
+  if (!hasRelational) {
+    getDietaryBadges(guest.dietaryNotes, guest.extraFields, guest.partyTags).forEach(pushBadge);
+  }
+  for (const member of partyMembers) {
+    member.dietaryBadges.forEach(pushBadge);
+  }
+
+  const csvDietaryNotes = hasRelational
+    ? partyMembers
+      .map((m) => {
+        const kidsLabels = m.dietaryBadges
+          .filter((b) => b.category === 'kids')
+          .map((b) => b.label);
+        const combined = [m.dietaryNotesText, ...kidsLabels].filter(Boolean).join(', ');
+        if (!combined) return '';
+        return partyMembers.length > 1 ? `${m.attendeeName}: ${combined}` : combined;
+      })
+      .filter(Boolean)
+      .join('; ')
+    : guest.dietaryNotes || '';
+
+  const legacyMeals = formatGuestMealSelections(guest);
+  const { hasDecidedMemberRsvps, attendingMemberIds } = hasRelational
+    ? collectMemberRsvpDecisions(guest)
+    : { hasDecidedMemberRsvps: false, attendingMemberIds: new Set<string>() };
+  const relationalMeals = hasRelational
+    ? partyMembers
+      .filter((m) => Boolean(m.mealChoice))
+      .map((m) => `${m.attendeeName}: ${m.mealChoice}`)
+      .join('; ')
+    : '';
+  const mealSelectionsText = hasRelational
+    ? relationalMeals || (hasDecidedMemberRsvps ? '' : legacyMeals)
+    : legacyMeals;
+
+  const unassignedMealText = partyMembers
+    .map((m) =>
+      m.mealChoice
+        ? hasRelational && partyMembers.length > 1
+          ? `${m.attendeeName}: ${m.mealChoice}`
+          : m.mealChoice
+        : null
+    )
+    .filter((m): m is string => Boolean(m))
+    .join('; ');
+
+  const attendanceLabel =
+    hasRelational && attendingMemberIds.size > 0
+      ? 'Attending'
+      : formatAttendanceLabel({
+        used: guest.used,
+        isAttending: guest.isAttending,
+        extraFields: normalizeExtraFields(guest.extraFields),
+      });
+
+  return {
+    partyMembers,
+    hasRelationalMembers: hasRelational,
+    primaryDisplayName,
+    companionNames,
+    companionSuffix,
+    plusOneCsvNames,
+    dietaryBadges,
+    csvDietaryNotes,
+    mealSelectionsText,
+    unassignedMealText,
+    customAnswersText: formatGuestCustomAnswers(guest),
+    attendanceLabel,
+  };
 }
 
 /**

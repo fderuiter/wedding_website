@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { SeatingTableDTO } from '../schemas';
 import {
   InvitationCodeDTO,
@@ -13,16 +13,17 @@ import {
   computeSeatPosition,
   computeTableMinBounds,
   resolveDetailedSeatAssignments,
+  type ResolvedSeatOccupant,
 } from '../seatLayout';
 import {
-  getDietaryBadges,
-  getGuestCompanionNames,
+  filterEligibleGuests,
   getGuestPartySize,
-  getGuestsHeadcount,
+  getInvitationPartyMembers,
   getSeatingShapeLabel,
-  isGuestEligibleForSeating,
   isLandmarkTable,
   isOneSidedTableShape,
+  partitionEligibleSeatingTables,
+  resolveInvitationPartySummary,
   summarizeAttendeeMeals,
 } from '../utils/seatingHelpers';
 
@@ -98,254 +99,286 @@ function arePrintableFloorplanPropsEqual(
   );
 }
 
-function computeOccupiedSeatSet(
-  invitationCodes: ReadonlyArray<InvitationCodeDTO> | undefined,
-  capacity: number
-): { occupiedSeats: Set<number>; seatedHeadcount: number } {
-  const occupiedSeats = new Set<number>();
-  if (!invitationCodes || invitationCodes.length === 0 || capacity <= 0) {
-    return { occupiedSeats, seatedHeadcount: 0 };
-  }
+interface ResolvedPrintableTableRoster {
+  capacity: number;
+  invitationCodes: ReadonlyArray<InvitationCodeDTO> | undefined;
+  detailedSeatMap: Map<number, ResolvedSeatOccupant>;
+  seatedHeadcount: number;
+  mealSummary: ReturnType<typeof summarizeAttendeeMeals>;
+  orderedEntries: Array<{
+    entry: ResolvedSeatOccupant;
+    mealSelections: string;
+    customAnswers: string;
+  }>;
+}
 
-  const eligible = invitationCodes
-    .filter((guest) => isGuestEligibleForSeating(guest))
-    .sort((a, b) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999));
-
-  const unseatedPrimary: InvitationCodeDTO[] = [];
-  for (const guest of eligible) {
-    const primarySeat = guest.seatNumber;
-    if (
-      typeof primarySeat === 'number' &&
-      primarySeat >= 1 &&
-      primarySeat <= capacity &&
-      !occupiedSeats.has(primarySeat)
-    ) {
-      occupiedSeats.add(primarySeat);
-    } else {
-      unseatedPrimary.push(guest);
-    }
-  }
-
-  let nextFallback = 1;
-  const claimNextOpen = () => {
-    while (nextFallback <= capacity) {
-      const candidate = nextFallback++;
-      if (!occupiedSeats.has(candidate)) {
-        occupiedSeats.add(candidate);
-        return;
-      }
-    }
+function buildPrintableTableRoster(table: SeatingTableDTO): ResolvedPrintableTableRoster {
+  const eligibleGuests = filterEligibleGuests(table.invitationCodes);
+  const detailedSeatMap = resolveDetailedSeatAssignments(eligibleGuests, table.capacity);
+  const sorted = Array.from(detailedSeatMap.values()).sort(
+    (a, b) => a.seatNumber - b.seatNumber
+  );
+  const orderedEntries = sorted.map((entry) => ({
+    entry,
+    mealSelections:
+      !entry.isCompanion && !entry.memberId ? formatGuestMealSelections(entry.guest) : '',
+    customAnswers: !entry.isCompanion ? formatGuestCustomAnswers(entry.guest) : '',
+  }));
+  return {
+    capacity: table.capacity,
+    invitationCodes: table.invitationCodes,
+    detailedSeatMap,
+    seatedHeadcount: sorted.length,
+    mealSummary: summarizeAttendeeMeals(sorted),
+    orderedEntries,
   };
-
-  for (let i = 0; i < unseatedPrimary.length; i++) {
-    claimNextOpen();
-  }
-
-  let seatedHeadcount = 0;
-  for (const guest of eligible) {
-    const partySize = getGuestPartySize(guest);
-    seatedHeadcount += partySize;
-    const plusOneCount = Math.max(0, partySize - 1);
-    if (plusOneCount <= 0) continue;
-
-    const explicitPlusOnes = Array.isArray(guest.plusOneSeatNumbers)
-      ? guest.plusOneSeatNumbers
-      : [];
-    for (let idx = 0; idx < plusOneCount; idx++) {
-      const explicit = explicitPlusOnes[idx];
-      if (
-        typeof explicit === 'number' &&
-        explicit >= 1 &&
-        explicit <= capacity &&
-        !occupiedSeats.has(explicit)
-      ) {
-        occupiedSeats.add(explicit);
-      } else {
-        claimNextOpen();
-      }
-    }
-  }
-
-  return { occupiedSeats, seatedHeadcount };
 }
 
 interface PrintableFloorplanSvgProps {
   tables: SeatingTableDTO[];
+  rostersByTableId: ReadonlyMap<string, ResolvedPrintableTableRoster>;
 }
 
-const PrintableFloorplanSvg = React.memo(function PrintableFloorplanSvg({
-  tables,
-}: PrintableFloorplanSvgProps) {
-  const layout = useMemo(() => {
-    if (tables.length === 0) return null;
+const PrintableFloorplanSvg = React.memo(
+  function PrintableFloorplanSvg({ tables, rostersByTableId }: PrintableFloorplanSvgProps) {
+    const layout = useMemo(() => {
+      if (tables.length === 0) return null;
 
-    let minExtentX = Infinity;
-    let minExtentY = Infinity;
-    let maxExtentX = -Infinity;
-    let maxExtentY = -Infinity;
+      let minExtentX = Infinity;
+      let minExtentY = Infinity;
+      let maxExtentX = -Infinity;
+      let maxExtentY = -Infinity;
 
-    const items = tables.map((table) => {
-      const isLandmark = isLandmarkTable(table);
-      const rotationDeg = (((Number(table.rotation) || 0) % 360) + 360) % 360;
-      const isAxisAligned = rotationDeg % 90 === 0;
-      const { width: scaledW, height: scaledH } = computeScaledTableDimensions({
-        shape: table.shape,
-        capacity: table.capacity,
-        width: table.width,
-        height: table.height,
-        rotation: isAxisAligned ? 0 : 45,
-      });
-      const { minX, minY } = computeTableMinBounds({
-        shape: table.shape,
-        capacity: table.capacity,
-        width: table.width,
-        height: table.height,
-        rotation: rotationDeg,
-      });
-      const clampedX = Math.max(minX, Number(table.x) || 0);
-      const clampedY = Math.max(minY, Number(table.y) || 0);
-      const cx = clampedX + scaledW / 2;
-      const cy = clampedY + scaledH / 2;
+      const items = tables.map((table) => {
+        const isLandmark = isLandmarkTable(table);
+        const rotationDeg = (((Number(table.rotation) || 0) % 360) + 360) % 360;
+        const isAxisAligned = rotationDeg % 90 === 0;
+        const { width: scaledW, height: scaledH } = computeScaledTableDimensions({
+          shape: table.shape,
+          capacity: table.capacity,
+          width: table.width,
+          height: table.height,
+          rotation: isAxisAligned ? 0 : 45,
+        });
+        const { minX, minY } = computeTableMinBounds({
+          shape: table.shape,
+          capacity: table.capacity,
+          width: table.width,
+          height: table.height,
+          rotation: rotationDeg,
+        });
+        const clampedX = Math.max(minX, Number(table.x) || 0);
+        const clampedY = Math.max(minY, Number(table.y) || 0);
+        const cx = clampedX + scaledW / 2;
+        const cy = clampedY + scaledH / 2;
 
-      const rad = (rotationDeg * Math.PI) / 180;
-      const cos = Math.abs(Math.cos(rad));
-      const sin = Math.abs(Math.sin(rad));
-      const seatClearance = isLandmark ? 8 : 28;
-      const halfSpanX = (scaledW / 2) * cos + (scaledH / 2) * sin + seatClearance;
-      const halfSpanY = (scaledW / 2) * sin + (scaledH / 2) * cos + seatClearance;
+        const rad = (rotationDeg * Math.PI) / 180;
+        const cos = Math.abs(Math.cos(rad));
+        const sin = Math.abs(Math.sin(rad));
+        const seatClearance = isLandmark ? 8 : 28;
+        const halfSpanX = (scaledW / 2) * cos + (scaledH / 2) * sin + seatClearance;
+        const halfSpanY = (scaledW / 2) * sin + (scaledH / 2) * cos + seatClearance;
 
-      minExtentX = Math.min(minExtentX, cx - halfSpanX);
-      minExtentY = Math.min(minExtentY, cy - halfSpanY);
-      maxExtentX = Math.max(maxExtentX, cx + halfSpanX);
-      maxExtentY = Math.max(maxExtentY, cy + halfSpanY);
+        minExtentX = Math.min(minExtentX, cx - halfSpanX);
+        minExtentY = Math.min(minExtentY, cy - halfSpanY);
+        maxExtentX = Math.max(maxExtentX, cx + halfSpanX);
+        maxExtentY = Math.max(maxExtentY, cy + halfSpanY);
 
-      const { occupiedSeats, seatedHeadcount } = isLandmark
-        ? { occupiedSeats: new Set<number>(), seatedHeadcount: 0 }
-        : computeOccupiedSeatSet(table.invitationCodes, table.capacity);
+        const roster = isLandmark ? undefined : rostersByTableId.get(table.id);
+        const seatedHeadcount = roster?.seatedHeadcount ?? 0;
 
-      const isRound = table.shape === 'round';
-      const isOneSided = isOneSidedTableShape(table.shape);
-      const seatOffset = isRound || isOneSided ? 18 : 16;
-      const seats: Array<{ seatNumber: number; x: number; y: number; occupied: boolean }> = [];
+        const isRound = table.shape === 'round';
+        const isOneSided = isOneSidedTableShape(table.shape);
+        const seatOffset = isRound || isOneSided ? 18 : 16;
+        const seats: Array<{ seatNumber: number; x: number; y: number; occupied: boolean }> = [];
 
-      if (!isLandmark && table.capacity > 0) {
-        for (let s = 1; s <= table.capacity; s++) {
-          const pos = computeSeatPosition({
-            shape: table.shape,
-            seatNumber: s,
-            capacity: table.capacity,
-            width: scaledW,
-            height: scaledH,
-            offset: seatOffset,
-            originX: clampedX,
-            originY: clampedY,
-          });
-          seats.push({
-            seatNumber: s,
-            x: pos.x,
-            y: pos.y,
-            occupied: occupiedSeats.has(s),
-          });
+        if (!isLandmark && table.capacity > 0) {
+          for (let s = 1; s <= table.capacity; s++) {
+            const pos = computeSeatPosition({
+              shape: table.shape,
+              seatNumber: s,
+              capacity: table.capacity,
+              width: scaledW,
+              height: scaledH,
+              offset: seatOffset,
+              originX: clampedX,
+              originY: clampedY,
+            });
+            seats.push({
+              seatNumber: s,
+              x: pos.x,
+              y: pos.y,
+              occupied: Boolean(roster?.detailedSeatMap.has(s)),
+            });
+          }
         }
-      }
 
-      return {
-        table,
-        isLandmark,
-        rotationDeg,
-        clampedX,
-        clampedY,
-        scaledW,
-        scaledH,
-        cx,
-        cy,
-        seatedHeadcount,
-        seats,
-      };
-    });
+        return {
+          table,
+          isLandmark,
+          rotationDeg,
+          clampedX,
+          clampedY,
+          scaledW,
+          scaledH,
+          cx,
+          cy,
+          seatedHeadcount,
+          seats,
+        };
+      });
 
-    const pad = 24;
-    const viewX = Math.floor(minExtentX - pad);
-    const viewY = Math.floor(minExtentY - pad);
-    const viewW = Math.max(320, Math.ceil(maxExtentX - minExtentX + pad * 2));
-    const viewH = Math.max(180, Math.ceil(maxExtentY - minExtentY + pad * 2));
+      const pad = 24;
+      const viewX = Math.floor(minExtentX - pad);
+      const viewY = Math.floor(minExtentY - pad);
+      const viewW = Math.max(320, Math.ceil(maxExtentX - minExtentX + pad * 2));
+      const viewH = Math.max(180, Math.ceil(maxExtentY - minExtentY + pad * 2));
 
-    return { items, viewBox: `${viewX} ${viewY} ${viewW} ${viewH}` };
-  }, [tables]);
+      return { items, viewBox: `${viewX} ${viewY} ${viewW} ${viewH}` };
+    }, [tables, rostersByTableId]);
 
-  if (!layout) return null;
+    if (!layout) return null;
 
-  return (
-    <div
-      data-testid="printable-floorplan-diagram"
-      className="mb-6 p-4 border rounded-lg break-inside-avoid"
-      style={{
-        borderColor: 'var(--print-border)',
-        backgroundColor: 'var(--print-bg)',
-      }}
-    >
+    return (
       <div
-        className="flex justify-between items-center border-b pb-1.5 mb-3 text-xs font-bold uppercase tracking-wide"
-        style={{ borderColor: 'var(--print-header-border)' }}
+        data-testid="printable-floorplan-diagram"
+        className="mb-6 p-4 border rounded-lg break-inside-avoid"
+        style={{
+          borderColor: 'var(--print-border)',
+          backgroundColor: 'var(--print-bg)',
+        }}
       >
-        <span>2D Reception Floorplan Diagram</span>
-        <span className="font-normal text-[11px] normal-case opacity-80">
-          Filled circles = assigned seats · Dashed outlines = landmarks
-        </span>
-      </div>
-      <svg
-        data-testid="printable-floorplan-svg"
-        role="img"
-        aria-label="2D Reception Floorplan Diagram"
-        viewBox={layout.viewBox}
-        className="w-full h-auto max-h-[340px] block"
-      >
-        <title>2D Reception Floorplan Diagram</title>
-        {layout.items.map((item) => {
-          const {
-            table,
-            isLandmark,
-            rotationDeg,
-            clampedX,
-            clampedY,
-            scaledW,
-            scaledH,
-            cx,
-            cy,
-            seatedHeadcount,
-            seats,
-          } = item;
-          const rotateTransform =
-            rotationDeg !== 0 ? `rotate(${rotationDeg} ${cx} ${cy})` : undefined;
+        <div
+          className="flex justify-between items-center border-b pb-1.5 mb-3 text-xs font-bold uppercase tracking-wide"
+          style={{ borderColor: 'var(--print-header-border)' }}
+        >
+          <span>2D Reception Floorplan Diagram</span>
+          <span className="font-normal text-[11px] normal-case opacity-80">
+            Filled circles = assigned seats · Dashed outlines = landmarks
+          </span>
+        </div>
+        <svg
+          data-testid="printable-floorplan-svg"
+          role="img"
+          aria-label="2D Reception Floorplan Diagram"
+          viewBox={layout.viewBox}
+          className="w-full h-auto max-h-[340px] block"
+        >
+          <title>2D Reception Floorplan Diagram</title>
+          {layout.items.map((item) => {
+            const {
+              table,
+              isLandmark,
+              rotationDeg,
+              clampedX,
+              clampedY,
+              scaledW,
+              scaledH,
+              cx,
+              cy,
+              seatedHeadcount,
+              seats,
+            } = item;
+            const rotateTransform =
+              rotationDeg !== 0 ? `rotate(${rotationDeg} ${cx} ${cy})` : undefined;
 
-          if (isLandmark) {
-            const isCircularLandmark = table.shape === 'cake';
-            const radius = isCircularLandmark ? Math.min(scaledW, scaledH) / 2 : 8;
+            if (isLandmark) {
+              const isCircularLandmark = table.shape === 'cake';
+              const radius = isCircularLandmark ? Math.min(scaledW, scaledH) / 2 : 8;
+              return (
+                <g
+                  key={table.id}
+                  data-testid="printable-svg-landmark"
+                  data-table-id={table.id}
+                >
+                  <g
+                    data-testid="printable-svg-landmark-rotated"
+                    transform={rotateTransform}
+                  >
+                    <rect
+                      x={clampedX}
+                      y={clampedY}
+                      width={scaledW}
+                      height={scaledH}
+                      rx={radius}
+                      ry={radius}
+                      fill="var(--print-badge-bg, #f8fafc)"
+                      stroke="var(--print-border, #64748b)"
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                    />
+                  </g>
+                  <text
+                    data-testid="printable-svg-landmark-label"
+                    x={cx}
+                    y={cy}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={11}
+                    fontWeight="bold"
+                    fill="var(--print-text, #111827)"
+                  >
+                    {table.name} · {getSeatingShapeLabel(table.shape)}
+                  </text>
+                </g>
+              );
+            }
+
+            const isRound = table.shape === 'round';
             return (
               <g
                 key={table.id}
-                data-testid="printable-svg-landmark"
+                data-testid="printable-svg-table"
                 data-table-id={table.id}
               >
                 <g
-                  data-testid="printable-svg-landmark-rotated"
+                  data-testid="printable-svg-table-rotated"
                   transform={rotateTransform}
                 >
-                  <rect
-                    x={clampedX}
-                    y={clampedY}
-                    width={scaledW}
-                    height={scaledH}
-                    rx={radius}
-                    ry={radius}
-                    fill="var(--print-badge-bg, #f8fafc)"
-                    stroke="var(--print-border, #64748b)"
-                    strokeWidth={2}
-                    strokeDasharray="6 4"
-                  />
+                  {isRound ? (
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={Math.min(scaledW, scaledH) / 2}
+                      fill="var(--print-bg, #ffffff)"
+                      stroke="var(--print-header-border, #1f2937)"
+                      strokeWidth={2}
+                    />
+                  ) : (
+                    <rect
+                      x={clampedX}
+                      y={clampedY}
+                      width={scaledW}
+                      height={scaledH}
+                      rx={8}
+                      ry={8}
+                      fill="var(--print-bg, #ffffff)"
+                      stroke="var(--print-header-border, #1f2937)"
+                      strokeWidth={2}
+                    />
+                  )}
+                  {seats.map((seat) => (
+                    <circle
+                      key={seat.seatNumber}
+                      data-testid="printable-svg-seat"
+                      data-seat-number={seat.seatNumber}
+                      data-occupied={seat.occupied ? 'true' : 'false'}
+                      cx={seat.x}
+                      cy={seat.y}
+                      r={8}
+                      fill={
+                        seat.occupied
+                          ? 'var(--print-header-border, #1f2937)'
+                          : 'var(--print-bg, #ffffff)'
+                      }
+                      stroke="var(--print-header-border, #374151)"
+                      strokeWidth={1.5}
+                      strokeDasharray={seat.occupied ? undefined : '2 2'}
+                    />
+                  ))}
                 </g>
                 <text
-                  data-testid="printable-svg-landmark-label"
+                  data-testid="printable-svg-table-label"
                   x={cx}
                   y={cy}
                   textAnchor="middle"
@@ -354,110 +387,26 @@ const PrintableFloorplanSvg = React.memo(function PrintableFloorplanSvg({
                   fontWeight="bold"
                   fill="var(--print-text, #111827)"
                 >
-                  {table.name} · {getSeatingShapeLabel(table.shape)}
+                  {table.name} ({seatedHeadcount}/{table.capacity})
                 </text>
               </g>
             );
-          }
-
-          const isRound = table.shape === 'round';
-          return (
-            <g
-              key={table.id}
-              data-testid="printable-svg-table"
-              data-table-id={table.id}
-            >
-              <g
-                data-testid="printable-svg-table-rotated"
-                transform={rotateTransform}
-              >
-                {isRound ? (
-                  <circle
-                    cx={cx}
-                    cy={cy}
-                    r={Math.min(scaledW, scaledH) / 2}
-                    fill="var(--print-bg, #ffffff)"
-                    stroke="var(--print-header-border, #1f2937)"
-                    strokeWidth={2}
-                  />
-                ) : (
-                  <rect
-                    x={clampedX}
-                    y={clampedY}
-                    width={scaledW}
-                    height={scaledH}
-                    rx={8}
-                    ry={8}
-                    fill="var(--print-bg, #ffffff)"
-                    stroke="var(--print-header-border, #1f2937)"
-                    strokeWidth={2}
-                  />
-                )}
-                {seats.map((seat) => (
-                  <circle
-                    key={seat.seatNumber}
-                    data-testid="printable-svg-seat"
-                    data-seat-number={seat.seatNumber}
-                    data-occupied={seat.occupied ? 'true' : 'false'}
-                    cx={seat.x}
-                    cy={seat.y}
-                    r={8}
-                    fill={
-                      seat.occupied
-                        ? 'var(--print-header-border, #1f2937)'
-                        : 'var(--print-bg, #ffffff)'
-                    }
-                    stroke="var(--print-header-border, #374151)"
-                    strokeWidth={1.5}
-                    strokeDasharray={seat.occupied ? undefined : '2 2'}
-                  />
-                ))}
-              </g>
-              <text
-                data-testid="printable-svg-table-label"
-                x={cx}
-                y={cy}
-                textAnchor="middle"
-                dominantBaseline="central"
-                fontSize={11}
-                fontWeight="bold"
-                fill="var(--print-text, #111827)"
-              >
-                {table.name} ({seatedHeadcount}/{table.capacity})
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-    </div>
-  );
-});
+          })}
+        </svg>
+      </div>
+    );
+  },
+  (prev, next) => areTablesDiagramEqual(prev.tables, next.tables)
+);
 
 interface PrintableTableCardProps {
   table: SeatingTableDTO;
+  roster: ResolvedPrintableTableRoster;
 }
 
 const PrintableTableCard = React.memo(
-  function PrintableTableCard({ table }: PrintableTableCardProps) {
-    const { seatedHeadcount, mealSummary, orderedEntries } = useMemo(() => {
-      const eligibleGuests = (table.invitationCodes || []).filter((g) =>
-        isGuestEligibleForSeating(g)
-      );
-      const detailedSeatMap = resolveDetailedSeatAssignments(eligibleGuests, table.capacity);
-      const sorted = Array.from(detailedSeatMap.values()).sort(
-        (a, b) => a.seatNumber - b.seatNumber
-      );
-      const rows = sorted.map((entry) => ({
-        entry,
-        mealSelections: !entry.isCompanion ? formatGuestMealSelections(entry.guest) : '',
-        customAnswers: !entry.isCompanion ? formatGuestCustomAnswers(entry.guest) : '',
-      }));
-      return {
-        seatedHeadcount: sorted.length,
-        mealSummary: summarizeAttendeeMeals(sorted),
-        orderedEntries: rows,
-      };
-    }, [table.invitationCodes, table.capacity]);
+  function PrintableTableCard({ table, roster }: PrintableTableCardProps) {
+    const { seatedHeadcount, mealSummary, orderedEntries } = roster;
 
     return (
       <article
@@ -563,7 +512,8 @@ const PrintableTableCard = React.memo(
       </article>
     );
   },
-  (prev, next) => areTableRosterPropsEqual(prev.table, next.table)
+  (prev, next) =>
+    prev.roster === next.roster && areTableRosterPropsEqual(prev.table, next.table)
 );
 
 interface PrintableUnassignedSectionProps {
@@ -573,45 +523,26 @@ interface PrintableUnassignedSectionProps {
 const PrintableUnassignedSection = React.memo(
   function PrintableUnassignedSection({ unassignedGuests }: PrintableUnassignedSectionProps) {
     const printableUnassignedGuests = useMemo(
-      () => unassignedGuests.filter((g) => isGuestEligibleForSeating(g)),
+      () => filterEligibleGuests(unassignedGuests),
       [unassignedGuests]
     );
 
-    const unassignedHeadcount = useMemo(
-      () => getGuestsHeadcount(printableUnassignedGuests),
-      [printableUnassignedGuests]
-    );
-
-    const unassignedGuestCards = useMemo(
-      () =>
-        printableUnassignedGuests.map((guest) => {
-          const dietaryBadges = getDietaryBadges(
-            guest.dietaryNotes,
-            guest.extraFields,
-            guest.partyTags
-          );
-          const companions = getGuestCompanionNames(guest);
-          const hasNamedCompanion = companions.some(
-            (c) => !c.startsWith(`${guest.guestName} (+`)
-          );
-          const companionSuffix =
-            companions.length > 0
-              ? hasNamedCompanion
-                ? ` (+${companions.length}: ${companions.join(', ')})`
-                : ` (+${companions.length})`
-              : '';
-          const mealSelections = formatGuestMealSelections(guest);
-          const customAnswers = formatGuestCustomAnswers(guest);
-          return {
-            guest,
-            dietaryBadges,
-            companionSuffix,
-            mealSelections,
-            customAnswers,
-          };
-        }),
-      [printableUnassignedGuests]
-    );
+    const { unassignedHeadcount, unassignedGuestCards } = useMemo(() => {
+      let headcount = 0;
+      const cards = printableUnassignedGuests.map((guest) => {
+        const partyMembers = getInvitationPartyMembers(guest);
+        const summary = resolveInvitationPartySummary(guest, partyMembers);
+        headcount += partyMembers.length || getGuestPartySize(guest);
+        return {
+          id: guest.id,
+          displayLabel: `${summary.primaryDisplayName}${summary.companionSuffix}`,
+          dietaryBadges: summary.dietaryBadges,
+          mealSelections: summary.mealSelectionsText,
+          customAnswers: summary.customAnswersText,
+        };
+      });
+      return { unassignedHeadcount: headcount, unassignedGuestCards: cards };
+    }, [printableUnassignedGuests]);
 
     if (unassignedGuestCards.length === 0) {
       return null;
@@ -628,9 +559,9 @@ const PrintableUnassignedSection = React.memo(
         </h2>
         <div className="grid grid-cols-3 gap-2 text-xs">
           {unassignedGuestCards.map(
-            ({ guest, dietaryBadges, companionSuffix, mealSelections, customAnswers }) => (
+            ({ id, displayLabel, dietaryBadges, mealSelections, customAnswers }) => (
               <div
-                key={guest.id}
+                key={id}
                 className="p-1.5 border rounded space-y-0.5"
                 style={{
                   borderColor: 'var(--print-border)',
@@ -639,10 +570,7 @@ const PrintableUnassignedSection = React.memo(
               >
                 <div className="flex justify-between items-center gap-1">
                   <span className="flex items-center flex-wrap gap-1">
-                    <span>
-                      {guest.guestName}
-                      {companionSuffix}
-                    </span>
+                    <span>{displayLabel}</span>
                     {dietaryBadges.map((badge) => (
                       <span
                         key={badge.category}
@@ -682,24 +610,23 @@ export const PrintableFloorplan = React.memo(function PrintableFloorplan({
   tables,
   unassignedGuests,
 }: PrintableFloorplanProps) {
-  const { visibleTables, guestTables, landmarkTables } = useMemo(() => {
-    const nextVisibleTables: SeatingTableDTO[] = [];
-    const nextGuestTables: SeatingTableDTO[] = [];
-    const nextLandmarkTables: SeatingTableDTO[] = [];
-    for (const table of tables) {
-      if (table.isSample === true) continue;
-      nextVisibleTables.push(table);
-      if (isLandmarkTable(table)) {
-        nextLandmarkTables.push(table);
-      } else {
-        nextGuestTables.push(table);
-      }
+  const rosterCacheRef = useRef<Map<string, ResolvedPrintableTableRoster>>(new Map());
+
+  const { visibleTables, guestTables, landmarkTables, rostersByTableId } = useMemo(() => {
+    const partitioned = partitionEligibleSeatingTables(tables, { filterGuests: false });
+    const nextRosters = new Map<string, ResolvedPrintableTableRoster>();
+    for (const table of partitioned.guestTables) {
+      const cached = rosterCacheRef.current.get(table.id);
+      const roster =
+        cached &&
+        cached.capacity === table.capacity &&
+        areGuestListsEqual(cached.invitationCodes, table.invitationCodes)
+          ? cached
+          : buildPrintableTableRoster(table);
+      nextRosters.set(table.id, roster);
     }
-    return {
-      visibleTables: nextVisibleTables,
-      guestTables: nextGuestTables,
-      landmarkTables: nextLandmarkTables,
-    };
+    rosterCacheRef.current = nextRosters;
+    return { ...partitioned, rostersByTableId: nextRosters };
   }, [tables]);
 
   return (
@@ -727,7 +654,9 @@ export const PrintableFloorplan = React.memo(function PrintableFloorplan({
         </div>
       </div>
 
-      {visibleTables.length > 0 && <PrintableFloorplanSvg tables={visibleTables} />}
+      {visibleTables.length > 0 && (
+        <PrintableFloorplanSvg tables={visibleTables} rostersByTableId={rostersByTableId} />
+      )}
 
       {landmarkTables.length > 0 && (
         <div
@@ -765,7 +694,11 @@ export const PrintableFloorplan = React.memo(function PrintableFloorplan({
         </h2>
         <div className="grid grid-cols-2 gap-6 mb-8">
           {guestTables.map((table) => (
-            <PrintableTableCard key={table.id} table={table} />
+            <PrintableTableCard
+              key={table.id}
+              table={table}
+              roster={rostersByTableId.get(table.id)!}
+            />
           ))}
         </div>
       </section>

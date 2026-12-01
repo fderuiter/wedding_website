@@ -21,6 +21,7 @@ export {
 export {
   ADDRESS_COLLECTION_TAG,
   computeTableMealCounts,
+  filterEligibleGuests,
   getDietaryBadges,
   getGuestAttendanceStatus,
   getGuestCompanionNames,
@@ -32,5 +33,7 @@ export {
   getTableOccupiedChairCount,
   isGuestEligibleForSeating,
   isLandmarkTable,
+  partitionEligibleSeatingTables,
+  resolveInvitationPartySummary,
   summarizeAttendeeMeals,
 } from './utils/seatingHelpers';

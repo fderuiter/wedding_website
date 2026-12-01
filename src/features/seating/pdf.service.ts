@@ -9,17 +9,18 @@ import {
   computeScaledTableDimensions,
   computeSeatPosition,
   resolveDetailedSeatAssignments,
+  type ResolvedSeatOccupant,
 } from './seatLayout';
 import {
   computeTableMealCounts,
+  filterEligibleGuests,
   getDietaryBadges,
-  getGuestCompanionNames,
   getGuestsHeadcount,
-  getInvitationPartyMembers,
   getSeatingShapeLabel,
-  isGuestEligibleForSeating,
   isLandmarkTable,
+  partitionEligibleSeatingTables,
   parseAttendeeSortName,
+  resolveInvitationPartySummary,
   type DietaryBadgeInfo,
 } from './utils/seatingHelpers';
 
@@ -37,6 +38,170 @@ interface AveryCardEntry {
   mealChoice: string | null;
   dietaryBadges: DietaryBadgeInfo[];
   isPlusOne: boolean;
+}
+
+function formatPdfBadgeNoteLine(
+  badges: ReadonlyArray<DietaryBadgeInfo>,
+  notesText?: string | null
+): string {
+  const prefix =
+    badges.length > 0 ? `[${badges.map((b) => b.shortLabel).join(', ')}]` : '';
+  if (!notesText) return prefix;
+  return prefix ? `${prefix} ${notesText}` : notesText;
+}
+
+function joinPdfDetailLines(lines: Array<string | null | undefined>): string {
+  const filtered = lines.filter((line): line is string => Boolean(line));
+  return filtered.length > 0 ? filtered.join('\n') : '—';
+}
+
+function formatSeatedOccupantDietText(entry: ResolvedSeatOccupant): string {
+  if (entry.memberId) {
+    const customAnswers = !entry.isCompanion ? formatGuestCustomAnswers(entry.guest) : '';
+    return joinPdfDetailLines([
+      formatPdfBadgeNoteLine(entry.dietaryBadges, entry.dietaryNotesText),
+      customAnswers ? `Responses: ${customAnswers}` : '',
+    ]);
+  }
+  if (!entry.isCompanion) {
+    const primaryBadges = getDietaryBadges(
+      entry.guest.dietaryNotes,
+      entry.guest.extraFields,
+      entry.guest.partyTags
+    );
+    const effectiveBadges =
+      primaryBadges.length >= entry.dietaryBadges.length ? primaryBadges : entry.dietaryBadges;
+    const mealSelections = formatGuestMealSelections(entry.guest);
+    const customAnswers = formatGuestCustomAnswers(entry.guest);
+    return joinPdfDetailLines([
+      formatPdfBadgeNoteLine(effectiveBadges, entry.guest.dietaryNotes),
+      mealSelections ? `Meals: ${mealSelections}` : '',
+      customAnswers ? `Responses: ${customAnswers}` : '',
+    ]);
+  }
+  return formatPdfBadgeNoteLine(entry.dietaryBadges, entry.dietaryNotesText) || '—';
+}
+
+function formatUnassignedGuestDietText(
+  guest: InvitationCodeDTO,
+  summary: ReturnType<typeof resolveInvitationPartySummary>
+): string {
+  if (summary.hasRelationalMembers) {
+    const memberDietLines = summary.partyMembers
+      .map((m) => {
+        const note = formatPdfBadgeNoteLine(m.dietaryBadges, m.dietaryNotesText);
+        if (!note) return '';
+        return summary.partyMembers.length > 1 ? `${m.attendeeName}: ${note}` : note;
+      })
+      .filter(Boolean);
+    return joinPdfDetailLines([
+      ...memberDietLines,
+      summary.customAnswersText ? `Responses: ${summary.customAnswersText}` : '',
+    ]);
+  }
+  return joinPdfDetailLines([
+    formatPdfBadgeNoteLine(summary.dietaryBadges, guest.dietaryNotes),
+    summary.mealSelectionsText ? `Meals: ${summary.mealSelectionsText}` : '',
+    summary.customAnswersText ? `Responses: ${summary.customAnswersText}` : '',
+  ]);
+}
+
+function drawPdfGuestTableSchematic(
+  doc: PDFKit.PDFDocument,
+  table: SeatingTableDTO,
+  geometry: {
+    tx: number;
+    ty: number;
+    tw: number;
+    th: number;
+    cx: number;
+    cy: number;
+    rotationDeg: number;
+    scale: number;
+    shapeLower: string;
+    uprightLabelLeft: number;
+    uprightLabelWidth: number;
+  }
+): void {
+  const {
+    tx,
+    ty,
+    tw,
+    th,
+    cx,
+    cy,
+    rotationDeg,
+    scale,
+    shapeLower,
+    uprightLabelLeft,
+    uprightLabelWidth,
+  } = geometry;
+  const isRound = shapeLower === 'round';
+  const radius = Math.min(tw, th) / 2;
+  const assignedCount = getGuestsHeadcount(table.invitationCodes || []);
+  const isOverCapacity = assignedCount > table.capacity;
+  const fillColor = isOverCapacity ? '#fef2f2' : '#ffffff';
+  const strokeColor = isOverCapacity ? '#ef4444' : '#475569';
+  const seatMap = resolveDetailedSeatAssignments(table.invitationCodes, table.capacity);
+
+  doc.save();
+  if (rotationDeg !== 0) {
+    doc.rotate(rotationDeg, { origin: [cx, cy] });
+  }
+
+  if (isRound) {
+    doc.circle(cx, cy, radius).fillAndStroke(fillColor, strokeColor);
+  } else {
+    doc.roundedRect(tx, ty, tw, th, Math.max(3, 6 * scale)).fillAndStroke(fillColor, strokeColor);
+  }
+
+  const seatOffset = (isRound ? 12 : 10) * scale;
+  const seatDotRadius = Math.max(3, 4.5 * scale);
+
+  for (let i = 1; i <= table.capacity; i++) {
+    const { x: sx, y: sy } = computeSeatPosition({
+      shape: shapeLower,
+      seatNumber: i,
+      capacity: table.capacity,
+      width: tw,
+      height: th,
+      offset: seatOffset,
+      originX: tx,
+      originY: ty,
+    });
+    const seatEntry = seatMap.get(i);
+    if (seatEntry) {
+      const hasDietary = seatEntry.dietaryBadges.length > 0;
+      doc
+        .circle(sx, sy, seatDotRadius)
+        .fillAndStroke(
+          hasDietary ? '#047857' : '#0284c7',
+          hasDietary ? '#065f46' : '#0369a1'
+        );
+    } else {
+      doc.circle(sx, sy, seatDotRadius).fillAndStroke('#ffffff', '#94a3b8');
+    }
+  }
+
+  doc.restore();
+
+  const labelX = isRound ? cx - radius + 2 : uprightLabelLeft;
+  const labelWidth = isRound ? radius * 2 - 4 : uprightLabelWidth;
+
+  doc
+    .fontSize(Math.max(7, Math.min(10, 10 * scale)))
+    .font('Helvetica-Bold')
+    .fillColor('#0f172a')
+    .text(table.name, labelX, cy - 8, { width: labelWidth, align: 'center' });
+
+  doc
+    .fontSize(Math.max(6, Math.min(8, 8 * scale)))
+    .font('Helvetica')
+    .fillColor(isOverCapacity ? '#dc2626' : '#64748b')
+    .text(`${assignedCount}/${table.capacity} seats`, labelX, cy + 3, {
+      width: labelWidth,
+      align: 'center',
+    });
 }
 
 /**
@@ -82,20 +247,9 @@ export async function generateSeatingChartPdf(
           day: 'numeric',
         });
 
-      const visibleTables = tables
-        .filter((t) => !t.isSample)
-        .map((t) => ({
-          ...t,
-          invitationCodes: (t.invitationCodes || []).filter((g) =>
-            isGuestEligibleForSeating(g)
-          ),
-        }));
-      const eligibleUnassignedGuests = unassignedGuests.filter((g) =>
-        isGuestEligibleForSeating(g)
-      );
-
-      const guestTables = visibleTables.filter((t) => !isLandmarkTable(t));
-      const landmarkTables = visibleTables.filter((t) => isLandmarkTable(t));
+      const { visibleTables, guestTables, landmarkTables } =
+        partitionEligibleSeatingTables(tables);
+      const eligibleUnassignedGuests = filterEligibleGuests(unassignedGuests);
 
       // Calculate total stats using party headcounts
       let totalCapacity = 0;
@@ -251,134 +405,19 @@ export async function generateSeatingChartPdf(
             return;
           }
 
-          const isRound = shapeLower === 'round';
-          const assignedCount = getGuestsHeadcount(table.invitationCodes || []);
-          const isOverCapacity = assignedCount > table.capacity;
-
-          const fillColor = isOverCapacity ? '#fef2f2' : '#ffffff';
-          const strokeColor = isOverCapacity ? '#ef4444' : '#475569';
-
-          // Resolve explicit, clamped, and companion seat assignments with dietary metadata
-          const seatMap = resolveDetailedSeatAssignments(table.invitationCodes, table.capacity);
-
-          if (isRound) {
-            const radius = Math.min(tw, th) / 2;
-
-            doc.save();
-            if (rotationDeg !== 0) {
-              doc.rotate(rotationDeg, { origin: [cx, cy] });
-            }
-
-            doc.circle(cx, cy, radius).fillAndStroke(fillColor, strokeColor);
-
-            const seatOffset = 12 * scale;
-            const seatDotRadius = Math.max(3, 4.5 * scale);
-
-            for (let i = 1; i <= table.capacity; i++) {
-              const { x: sx, y: sy } = computeSeatPosition({
-                shape: shapeLower,
-                seatNumber: i,
-                capacity: table.capacity,
-                width: tw,
-                height: th,
-                offset: seatOffset,
-                originX: tx,
-                originY: ty,
-              });
-
-              const seatEntry = seatMap.get(i);
-              if (seatEntry) {
-                const hasDietary = seatEntry.dietaryBadges.length > 0;
-                doc
-                  .circle(sx, sy, seatDotRadius)
-                  .fillAndStroke(
-                    hasDietary ? '#047857' : '#0284c7',
-                    hasDietary ? '#065f46' : '#0369a1'
-                  );
-              } else {
-                doc.circle(sx, sy, seatDotRadius).fillAndStroke('#ffffff', '#94a3b8');
-              }
-            }
-
-            doc.restore();
-
-            doc
-              .fontSize(Math.max(7, Math.min(10, 10 * scale)))
-              .font('Helvetica-Bold')
-              .fillColor('#0f172a')
-              .text(table.name, cx - radius + 2, cy - 8, {
-                width: radius * 2 - 4,
-                align: 'center',
-              });
-
-            doc
-              .fontSize(Math.max(6, Math.min(8, 8 * scale)))
-              .font('Helvetica')
-              .fillColor(isOverCapacity ? '#dc2626' : '#64748b')
-              .text(`${assignedCount}/${table.capacity} seats`, cx - radius + 2, cy + 3, {
-                width: radius * 2 - 4,
-                align: 'center',
-              });
-          } else {
-            doc.save();
-            if (rotationDeg !== 0) {
-              doc.rotate(rotationDeg, { origin: [cx, cy] });
-            }
-
-            doc
-              .roundedRect(tx, ty, tw, th, Math.max(3, 6 * scale))
-              .fillAndStroke(fillColor, strokeColor);
-
-            const seatDotRadius = Math.max(3, 4.5 * scale);
-            const cap = table.capacity;
-            const offset = 10 * scale;
-
-            for (let i = 1; i <= cap; i++) {
-              const { x: sx, y: sy } = computeSeatPosition({
-                shape: shapeLower,
-                seatNumber: i,
-                capacity: cap,
-                width: tw,
-                height: th,
-                offset,
-                originX: tx,
-                originY: ty,
-              });
-
-              const seatEntry = seatMap.get(i);
-              if (seatEntry) {
-                const hasDietary = seatEntry.dietaryBadges.length > 0;
-                doc
-                  .circle(sx, sy, seatDotRadius)
-                  .fillAndStroke(
-                    hasDietary ? '#047857' : '#0284c7',
-                    hasDietary ? '#065f46' : '#0369a1'
-                  );
-              } else {
-                doc.circle(sx, sy, seatDotRadius).fillAndStroke('#ffffff', '#94a3b8');
-              }
-            }
-
-            doc.restore();
-
-            doc
-              .fontSize(Math.max(7, Math.min(10, 10 * scale)))
-              .font('Helvetica-Bold')
-              .fillColor('#0f172a')
-              .text(table.name, uprightLabelLeft, cy - 8, {
-                width: uprightLabelWidth,
-                align: 'center',
-              });
-
-            doc
-              .fontSize(Math.max(6, Math.min(8, 8 * scale)))
-              .font('Helvetica')
-              .fillColor(isOverCapacity ? '#dc2626' : '#64748b')
-              .text(`${assignedCount}/${table.capacity} seats`, uprightLabelLeft, cy + 3, {
-                width: uprightLabelWidth,
-                align: 'center',
-              });
-          }
+          drawPdfGuestTableSchematic(doc, table, {
+            tx,
+            ty,
+            tw,
+            th,
+            cx,
+            cy,
+            rotationDeg,
+            scale,
+            shapeLower,
+            uprightLabelLeft,
+            uprightLabelWidth,
+          });
         });
       }
 
@@ -437,6 +476,68 @@ export async function generateSeatingChartPdf(
         const colMealW = 145;
         const colDietW = 155;
 
+        const drawRosterColumnHeaders = (
+          nameHeader: string,
+          mealHeader: string,
+          seatHeader?: string
+        ) => {
+          doc.rect(margin, currentY, contentWidth, 18).fillAndStroke('#e2e8f0', '#cbd5e1');
+          doc.fontSize(8).font('Helvetica-Bold').fillColor('#334155');
+          if (seatHeader !== undefined) {
+            doc.text(seatHeader, margin + 6, currentY + 5, { width: colSeatW });
+            doc.text(nameHeader, margin + colSeatW + 6, currentY + 5, { width: colNameW });
+          } else {
+            doc.text(nameHeader, margin + 6, currentY + 5, { width: colSeatW + colNameW });
+          }
+          doc.text(mealHeader, margin + colSeatW + colNameW + 6, currentY + 5, { width: colMealW });
+          doc.text(
+            'Dietary / Special Notes',
+            margin + colSeatW + colNameW + colMealW + 6,
+            currentY + 5,
+            { width: colDietW }
+          );
+          currentY += 18;
+        };
+
+        const drawRosterRow = (
+          rowIndex: number,
+          nameText: string,
+          mealText: string,
+          dietText: string,
+          seatText?: string
+        ) => {
+          const nameColX = seatText !== undefined ? margin + colSeatW + 6 : margin + 6;
+          const nameColWidth = (seatText !== undefined ? colNameW : colSeatW + colNameW) - 6;
+
+          doc.fontSize(8).font('Helvetica');
+          const nameTextH = doc.heightOfString(nameText, { width: nameColWidth });
+          const mealTextH = doc.heightOfString(mealText, { width: colMealW - 6 });
+          const dietTextH = doc.heightOfString(dietText, { width: colDietW - 6 });
+          const rowHeight = Math.max(
+            18,
+            Math.ceil(Math.max(nameTextH, mealTextH, dietTextH)) + 8
+          );
+
+          checkPageBreak(rowHeight + 2);
+
+          const bg = rowIndex % 2 === 0 ? '#ffffff' : '#f8fafc';
+          doc.rect(margin, currentY, contentWidth, rowHeight).fillAndStroke(bg, '#e2e8f0');
+
+          doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
+          if (seatText !== undefined) {
+            doc.text(seatText, margin + 6, currentY + 5, { width: colSeatW - 6 });
+          }
+          doc.text(nameText, nameColX, currentY + 5, { width: nameColWidth });
+          doc.text(mealText, margin + colSeatW + colNameW + 6, currentY + 5, {
+            width: colMealW - 6,
+          });
+          doc.text(dietText, margin + colSeatW + colNameW + colMealW + 6, currentY + 5, {
+            width: colDietW - 6,
+          });
+
+          currentY += rowHeight;
+        };
+
         for (const table of guestTables) {
           const guests = table.invitationCodes || [];
           const seatedHeadcount = getGuestsHeadcount(guests);
@@ -472,20 +573,7 @@ export async function generateSeatingChartPdf(
           currentY += 18;
 
           // Column Header Row (No Invitation Code!)
-          doc.rect(margin, currentY, contentWidth, 18).fillAndStroke('#e2e8f0', '#cbd5e1');
-          doc.fontSize(8).font('Helvetica-Bold').fillColor('#334155');
-          doc.text('Seat #', margin + 6, currentY + 5, { width: colSeatW });
-          doc.text('Attendee Name', margin + colSeatW + 6, currentY + 5, { width: colNameW });
-          doc.text('Entrée Selection', margin + colSeatW + colNameW + 6, currentY + 5, {
-            width: colMealW,
-          });
-          doc.text(
-            'Dietary / Special Notes',
-            margin + colSeatW + colNameW + colMealW + 6,
-            currentY + 5,
-            { width: colDietW }
-          );
-          currentY += 18;
+          drawRosterColumnHeaders('Attendee Name', 'Entrée Selection', 'Seat #');
 
           // Guest & Companion Seat Rows
           if (orderedEntries.length === 0) {
@@ -496,85 +584,13 @@ export async function generateSeatingChartPdf(
           } else {
             for (let idx = 0; idx < orderedEntries.length; idx++) {
               const entry = orderedEntries[idx];
-              const badgePrefix =
-                entry.dietaryBadges.length > 0
-                  ? `[${entry.dietaryBadges.map((b) => b.shortLabel).join(', ')}]`
-                  : '';
-
-              let dietaryText = badgePrefix || '—';
-              if (entry.memberId) {
-                const customAnswers = !entry.isCompanion
-                  ? formatGuestCustomAnswers(entry.guest)
-                  : '';
-                const baseDietLine = entry.dietaryNotesText
-                  ? `${badgePrefix ? `${badgePrefix} ` : ''}${entry.dietaryNotesText}`
-                  : badgePrefix;
-                const detailLines = [
-                  baseDietLine,
-                  customAnswers ? `Responses: ${customAnswers}` : '',
-                ].filter(Boolean);
-                dietaryText = detailLines.length > 0 ? detailLines.join('\n') : '—';
-              } else if (!entry.isCompanion) {
-                const mealSelections = formatGuestMealSelections(entry.guest);
-                const customAnswers = formatGuestCustomAnswers(entry.guest);
-                const primaryBadges = getDietaryBadges(
-                  entry.guest.dietaryNotes,
-                  entry.guest.extraFields,
-                  entry.guest.partyTags
-                );
-                const effectiveBadges =
-                  primaryBadges.length >= entry.dietaryBadges.length
-                    ? primaryBadges
-                    : entry.dietaryBadges;
-                const dietaryPrefix =
-                  effectiveBadges.length > 0
-                    ? `[${effectiveBadges.map((b) => b.shortLabel).join(', ')}]`
-                    : '';
-                const baseDietLine = entry.guest.dietaryNotes
-                  ? `${dietaryPrefix ? `${dietaryPrefix} ` : ''}${entry.guest.dietaryNotes}`
-                  : dietaryPrefix;
-                const detailLines = [
-                  baseDietLine,
-                  mealSelections ? `Meals: ${mealSelections}` : '',
-                  customAnswers ? `Responses: ${customAnswers}` : '',
-                ].filter(Boolean);
-                dietaryText = detailLines.length > 0 ? detailLines.join('\n') : '—';
-              } else if (entry.dietaryNotesText) {
-                dietaryText = badgePrefix
-                  ? `${badgePrefix} ${entry.dietaryNotesText}`
-                  : entry.dietaryNotesText;
-              }
-
-              doc.fontSize(8).font('Helvetica');
-              const nameTextH = doc.heightOfString(entry.displayName, { width: colNameW - 6 });
-              const mealTextH = doc.heightOfString(entry.mealChoice || '—', { width: colMealW - 6 });
-              const dietTextH = doc.heightOfString(dietaryText, { width: colDietW - 6 });
-              const rowHeight = Math.max(
-                18,
-                Math.ceil(Math.max(nameTextH, mealTextH, dietTextH)) + 8
+              drawRosterRow(
+                idx,
+                entry.displayName,
+                entry.mealChoice || '—',
+                formatSeatedOccupantDietText(entry),
+                `Seat ${entry.seatNumber}`
               );
-
-              checkPageBreak(rowHeight + 2);
-
-              const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-              doc.rect(margin, currentY, contentWidth, rowHeight).fillAndStroke(bg, '#e2e8f0');
-
-              doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
-              doc.text(`Seat ${entry.seatNumber}`, margin + 6, currentY + 5, { width: colSeatW - 6 });
-              doc.text(entry.displayName, margin + colSeatW + 6, currentY + 5, {
-                width: colNameW - 6,
-              });
-              doc.text(entry.mealChoice || '—', margin + colSeatW + colNameW + 6, currentY + 5, {
-                width: colMealW - 6,
-              });
-              doc.text(
-                dietaryText,
-                margin + colSeatW + colNameW + colMealW + 6,
-                currentY + 5,
-                { width: colDietW - 6 }
-              );
-
-              currentY += rowHeight;
             }
           }
 
@@ -593,129 +609,17 @@ export async function generateSeatingChartPdf(
             .text(`Unassigned Guests (${unassignedCount})`, margin + 8, currentY + 6);
           currentY += 22;
 
-          doc.rect(margin, currentY, contentWidth, 18).fillAndStroke('#e2e8f0', '#cbd5e1');
-          doc.fontSize(8).font('Helvetica-Bold').fillColor('#334155');
-          doc.text('Guest & Party Members', margin + 6, currentY + 5, {
-            width: colNameW + colSeatW,
-          });
-          doc.text('Entrée Selections', margin + colSeatW + colNameW + 6, currentY + 5, {
-            width: colMealW,
-          });
-          doc.text(
-            'Dietary / Special Notes',
-            margin + colSeatW + colNameW + colMealW + 6,
-            currentY + 5,
-            { width: colDietW }
-          );
-          currentY += 18;
+          drawRosterColumnHeaders('Guest & Party Members', 'Entrée Selections');
 
           for (let idx = 0; idx < eligibleUnassignedGuests.length; idx++) {
             const guest = eligibleUnassignedGuests[idx];
-            const partyMembers = getInvitationPartyMembers(guest);
-            const hasRelational = partyMembers.some((m) => Boolean(m.memberId));
-            const companions = getGuestCompanionNames(guest);
-            const primaryUnassignedName = hasRelational
-              ? partyMembers[0]?.attendeeName || guest.guestName
-              : guest.guestName;
-            const guestDisplay =
-              companions.length > 0
-                ? `${primaryUnassignedName} (+${companions.length}: ${companions.join(', ')})`
-                : primaryUnassignedName;
-
-            const mealLabels = partyMembers
-              .map((m) =>
-                m.mealChoice
-                  ? hasRelational && partyMembers.length > 1
-                    ? `${m.attendeeName}: ${m.mealChoice}`
-                    : m.mealChoice
-                  : null
-              )
-              .filter((m): m is string => Boolean(m));
-            const mealColumnText = mealLabels.length > 0 ? mealLabels.join('; ') : '—';
-
-            const customAnswers = formatGuestCustomAnswers(guest);
-            let unassignedDietText = '—';
-
-            if (hasRelational) {
-              const memberDietLines = partyMembers
-                .map((m) => {
-                  const bp =
-                    m.dietaryBadges.length > 0
-                      ? `[${m.dietaryBadges.map((b) => b.shortLabel).join(', ')}]`
-                      : '';
-                  const note = m.dietaryNotesText
-                    ? `${bp ? `${bp} ` : ''}${m.dietaryNotesText}`
-                    : bp;
-                  if (!note) return '';
-                  return partyMembers.length > 1 ? `${m.attendeeName}: ${note}` : note;
-                })
-                .filter(Boolean);
-              const detailLines = [
-                ...memberDietLines,
-                customAnswers ? `Responses: ${customAnswers}` : '',
-              ].filter(Boolean);
-              unassignedDietText = detailLines.length > 0 ? detailLines.join('\n') : '—';
-            } else {
-              const mealSelections = formatGuestMealSelections(guest);
-              const unassignedBadges = getDietaryBadges(
-                guest.dietaryNotes,
-                guest.extraFields,
-                guest.partyTags
-              );
-              const unassignedPrefix =
-                unassignedBadges.length > 0
-                  ? `[${unassignedBadges.map((b) => b.shortLabel).join(', ')}]`
-                  : '';
-              const baseUnassignedDiet = guest.dietaryNotes
-                ? `${unassignedPrefix ? `${unassignedPrefix} ` : ''}${guest.dietaryNotes}`
-                : unassignedPrefix;
-              const unassignedDetailLines = [
-                baseUnassignedDiet,
-                mealSelections ? `Meals: ${mealSelections}` : '',
-                customAnswers ? `Responses: ${customAnswers}` : '',
-              ].filter(Boolean);
-              unassignedDietText =
-                unassignedDetailLines.length > 0 ? unassignedDetailLines.join('\n') : '—';
-            }
-
-            doc.fontSize(8).font('Helvetica');
-            const unassignedNameH = doc.heightOfString(guestDisplay, {
-              width: colNameW + colSeatW - 6,
-            });
-            const unassignedMealH = doc.heightOfString(mealColumnText, {
-              width: colMealW - 6,
-            });
-            const unassignedDietH = doc.heightOfString(unassignedDietText, {
-              width: colDietW - 6,
-            });
-            const unassignedRowHeight = Math.max(
-              18,
-              Math.ceil(Math.max(unassignedNameH, unassignedMealH, unassignedDietH)) + 8
+            const summary = resolveInvitationPartySummary(guest);
+            drawRosterRow(
+              idx,
+              `${summary.primaryDisplayName}${summary.companionSuffix}`,
+              summary.unassignedMealText || '—',
+              formatUnassignedGuestDietText(guest, summary)
             );
-
-            checkPageBreak(unassignedRowHeight + 2);
-
-            const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-            doc
-              .rect(margin, currentY, contentWidth, unassignedRowHeight)
-              .fillAndStroke(bg, '#e2e8f0');
-
-            doc.fontSize(8).font('Helvetica').fillColor('#1e293b');
-            doc.text(guestDisplay, margin + 6, currentY + 5, { width: colNameW + colSeatW - 6 });
-            doc.text(
-              mealColumnText,
-              margin + colSeatW + colNameW + 6,
-              currentY + 5,
-              { width: colMealW - 6 }
-            );
-            doc.text(
-              unassignedDietText,
-              margin + colSeatW + colNameW + colMealW + 6,
-              currentY + 5,
-              { width: colDietW - 6 }
-            );
-
-            currentY += unassignedRowHeight;
           }
         }
       }
@@ -788,12 +692,7 @@ export async function generateAveryCardsPdf(
       const margin = 36;
       const contentWidth = pageWidth - margin * 2;
 
-      const guestTables = tables
-        .filter((t) => !t.isSample && !isLandmarkTable(t))
-        .map((t) => ({
-          ...t,
-          invitationCodes: (t.invitationCodes || []).filter((g) => isGuestEligibleForSeating(g)),
-        }));
+      const { guestTables } = partitionEligibleSeatingTables(tables);
       const cards: AveryCardEntry[] = [];
 
       for (const table of guestTables) {
