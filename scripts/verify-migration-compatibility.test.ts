@@ -7,6 +7,7 @@ import {
   verifyMigrationContent,
   verifyMigrations,
   verifyMigrationFiles,
+  verifyScopedMigrationFiles,
   findSqlFiles,
 } from './verify-migration-compatibility';
 import { REQUIRED_MIGRATION_NAMES } from '../src/lib/readinessManifest';
@@ -956,6 +957,46 @@ describe('SQL Migration Backwards Compatibility Linter', () => {
         { cwd: process.cwd(), encoding: 'utf8' }
       );
       expect(cliFail.status).toBe(1);
+
+      // Missing/deleted baseline or readinessManifest migration fails scoped verification and CLI
+      const repoSnapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'migration-del-test-'));
+      try {
+        fs.mkdirSync(path.join(repoSnapshotDir, 'prisma', 'migrations', '20261201000000_custom_req'), {
+          recursive: true,
+        });
+        fs.mkdirSync(path.join(repoSnapshotDir, 'src', 'lib'), { recursive: true });
+        fs.writeFileSync(
+          path.join(repoSnapshotDir, 'src', 'lib', 'readinessManifest.ts'),
+          "export const REQUIRED_MIGRATION_NAMES = ['20261201000000_custom_req'] as const;\n",
+          'utf8'
+        );
+
+        const missingBaselineRes = verifyScopedMigrationFiles(
+          ['prisma/migrations/20250419032914_init/migration.sql'],
+          repoSnapshotDir
+        );
+        expect(missingBaselineRes.valid).toBe(false);
+        expect(missingBaselineRes.errors).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining('prisma/migrations/20250419032914_init/migration.sql'),
+            expect.stringContaining('20261201000000_custom_req'),
+          ])
+        );
+
+        const deletedCliRes = spawnSync(
+          process.execPath,
+          [
+            '--experimental-strip-types',
+            scriptPath,
+            'prisma/migrations/20261201000000_custom_req/migration.sql',
+          ],
+          { cwd: repoSnapshotDir, encoding: 'utf8' }
+        );
+        expect(deletedCliRes.status).toBe(1);
+        expect(deletedCliRes.stderr).toContain('20261201000000_custom_req');
+      } finally {
+        fs.rmSync(repoSnapshotDir, { recursive: true, force: true });
+      }
     });
   });
 });

@@ -2150,13 +2150,156 @@ export function verifyMigrationFiles(sqlFiles: string[]): VerificationResult {
   };
 }
 
+function parseStringArrayExportFromManifest(source: string, exportName: string): string[] {
+  const stripped = source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\r\n]*/g, '');
+  const pattern = new RegExp(
+    `export\\s+const\\s+${exportName}\\s*(?::[^=]+)?=\\s*\\[([\\s\\S]*?)\\]`
+  );
+  const match = stripped.match(pattern);
+  if (!match) {
+    return [];
+  }
+  const items: string[] = [];
+  const literalRegex = /'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"/g;
+  let literalMatch: RegExpExecArray | null;
+  while ((literalMatch = literalRegex.exec(match[1])) !== null) {
+    const val = (literalMatch[1] ?? literalMatch[2] ?? '').trim();
+    if (val) {
+      items.push(val);
+    }
+  }
+  return items;
+}
+
+function loadRequiredMigrationNamesFromManifest(repoRoot: string): Set<string> {
+  const manifestPath = path.resolve(repoRoot, 'src/lib/readinessManifest.ts');
+  if (!fs.existsSync(manifestPath)) {
+    return new Set();
+  }
+  try {
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    return new Set(parseStringArrayExportFromManifest(raw, 'REQUIRED_MIGRATION_NAMES'));
+  } catch {
+    return new Set();
+  }
+}
+
+function extractCanonicalMigrationInfo(
+  filePath: string,
+  cwd: string
+): { relPath: string; migrationName: string | null } {
+  const absPath = path.resolve(cwd, filePath);
+  const normalizedAbs = absPath.replace(/\\/g, '/');
+  const canonicalMatch = normalizedAbs.match(
+    /(?:^|\/)(prisma\/migrations\/([^/]+)\/migration\.sql)$/
+  );
+  if (canonicalMatch) {
+    return {
+      relPath: canonicalMatch[1],
+      migrationName: canonicalMatch[2],
+    };
+  }
+  const relToCwd = path
+    .relative(cwd, absPath)
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '');
+  const relMatch = relToCwd.match(/^prisma\/migrations\/([^/]+)\/migration\.sql$/);
+  return {
+    relPath: relToCwd,
+    migrationName: relMatch ? relMatch[1] : null,
+  };
+}
+
+export function verifyScopedMigrationFiles(
+  sqlArgs: string[],
+  cwd: string = process.cwd()
+): VerificationResult {
+  const requiredMigrationNames = loadRequiredMigrationNamesFromManifest(cwd);
+  const existingFiles: string[] = [];
+  const missingErrors: string[] = [];
+  const seenMissing = new Set<string>();
+
+  for (const arg of sqlArgs) {
+    const absPath = path.resolve(cwd, arg);
+    if (fs.existsSync(absPath)) {
+      existingFiles.push(absPath);
+      continue;
+    }
+
+    const { relPath, migrationName } = extractCanonicalMigrationInfo(arg, cwd);
+    const isBaseline =
+      HISTORICAL_BASELINE_MIGRATION_PATHS.has(relPath) ||
+      matchesMigrationPathSet(absPath, HISTORICAL_BASELINE_MIGRATION_PATHS);
+    const isRequiredByManifest = Boolean(
+      migrationName && requiredMigrationNames.has(migrationName)
+    );
+
+    if ((isBaseline || isRequiredByManifest) && !seenMissing.has(relPath)) {
+      seenMissing.add(relPath);
+      missingErrors.push(
+        `Required or historical baseline migration file was deleted or is missing: ${relPath}`
+      );
+    }
+  }
+
+  const migrationsRoot = path.resolve(cwd, 'prisma/migrations');
+  if (requiredMigrationNames.size > 0 && fs.existsSync(migrationsRoot)) {
+    for (const reqName of requiredMigrationNames) {
+      const reqRelPath = `prisma/migrations/${reqName}/migration.sql`;
+      const reqAbsPath = path.join(migrationsRoot, reqName, 'migration.sql');
+      if (!fs.existsSync(reqAbsPath) && !seenMissing.has(reqRelPath)) {
+        seenMissing.add(reqRelPath);
+        missingErrors.push(
+          `Required migration "${reqName}" in src/lib/readinessManifest.ts is missing ${reqRelPath}`
+        );
+      }
+    }
+  }
+
+  const baseResult = verifyMigrationFiles(existingFiles);
+  const combinedErrors = [...missingErrors, ...baseResult.errors];
+  return {
+    valid: combinedErrors.length === 0,
+    totalFiles: baseResult.totalFiles,
+    violations: baseResult.violations,
+    errors: combinedErrors,
+  };
+}
+
 /**
  * Verifies all SQL migration files in the given directory.
  */
 export function verifyMigrations(targetDir?: string): VerificationResult {
-  const migrationsDir = targetDir || path.join(process.cwd(), 'prisma/migrations');
+  const migrationsDir = path.resolve(targetDir || path.join(process.cwd(), 'prisma/migrations'));
   const sqlFiles = findSqlFiles(migrationsDir);
-  return verifyMigrationFiles(sqlFiles);
+  const baseResult = verifyMigrationFiles(sqlFiles);
+
+  const missingErrors: string[] = [];
+  if (
+    path.basename(migrationsDir) === 'migrations' &&
+    path.basename(path.dirname(migrationsDir)) === 'prisma'
+  ) {
+    const repoRoot = path.resolve(migrationsDir, '..', '..');
+    const requiredMigrationNames = loadRequiredMigrationNamesFromManifest(repoRoot);
+    for (const reqName of requiredMigrationNames) {
+      const reqSqlPath = path.join(migrationsDir, reqName, 'migration.sql');
+      if (!fs.existsSync(reqSqlPath)) {
+        missingErrors.push(
+          `Required migration "${reqName}" in src/lib/readinessManifest.ts is missing prisma/migrations/${reqName}/migration.sql`
+        );
+      }
+    }
+  }
+
+  const combinedErrors = [...missingErrors, ...baseResult.errors];
+  return {
+    valid: combinedErrors.length === 0,
+    totalFiles: baseResult.totalFiles,
+    violations: baseResult.violations,
+    errors: combinedErrors,
+  };
 }
 
 // CLI Execution Entry Point
@@ -2164,10 +2307,7 @@ export function main(): void {
   const cliArgs = process.argv.slice(2);
   let result: VerificationResult;
   if (cliArgs.length > 0 && cliArgs.every((arg) => arg.toLowerCase().endsWith('.sql'))) {
-    const resolvedFiles = cliArgs
-      .map((arg) => path.resolve(process.cwd(), arg))
-      .filter((absPath) => fs.existsSync(absPath));
-    result = verifyMigrationFiles(resolvedFiles);
+    result = verifyScopedMigrationFiles(cliArgs, process.cwd());
   } else {
     const targetDir = cliArgs[0] ? path.resolve(process.cwd(), cliArgs[0]) : undefined;
     result = verifyMigrations(targetDir);
@@ -2175,10 +2315,23 @@ export function main(): void {
 
   if (!result.valid) {
     console.error('\n❌ Migration Compatibility Check Failed!');
-    console.error(`Found ${result.violations.length} destructive DDL or non-backwards-compatible operation(s) without bypass annotations:\n`);
+    if (result.violations.length > 0) {
+      console.error(
+        `Found ${result.violations.length} destructive DDL or non-backwards-compatible operation(s) without bypass annotations:\n`
+      );
 
-    for (const v of result.violations) {
-      console.error(`  - ${v.file}:${v.line} -> [${v.keyword}] ${v.snippet}`);
+      for (const v of result.violations) {
+        console.error(`  - ${v.file}:${v.line} -> [${v.keyword}] ${v.snippet}`);
+      }
+    }
+
+    const standaloneErrors = result.errors.filter(
+      (err) => !err.startsWith('Found destructive operations in ')
+    );
+    if (standaloneErrors.length > 0) {
+      for (const err of standaloneErrors) {
+        console.error(`  - ${err}`);
+      }
     }
 
     console.error('\n💡 Destructive changes and NOT NULL column additions without defaults break zero-downtime deployments and N-1 rollback safety. Follow the expand-and-contract strategy.');

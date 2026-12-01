@@ -71,10 +71,11 @@ describe('eslint-plugin-react-hooks configuration and rule enforcement', () => {
     expect(packageJson.devDependencies?.['typescript-eslint']).toBeDefined();
     expect(packageJson.devDependencies?.['@typescript-eslint/eslint-plugin']).toBeDefined();
     expect(packageJson.scripts?.lint).toMatch(/\beslint\s+\..*--max-warnings[=\s]+0\b/);
-    expect(packageJson['lint-staged']?.['*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}']).toContain(
-      '--max-warnings=0'
-    );
-    expect(packageJson['lint-staged']?.['.githooks/*']).toContain('--max-warnings=0');
+    const unifiedEslintGlob =
+      '{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},.githooks/*}';
+    expect(packageJson['lint-staged']?.[unifiedEslintGlob]).toContain('--max-warnings=0');
+    expect(packageJson['lint-staged']?.['*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}']).toBeUndefined();
+    expect(packageJson['lint-staged']?.['.githooks/*']).toBeUndefined();
   });
 
   it('preserves authentic implementations for all five React 19 react-hooks rules', () => {

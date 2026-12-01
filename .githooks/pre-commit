@@ -134,6 +134,25 @@ function spawnInheritedCommand(command, args, cwd, env) {
   });
 }
 
+function isNormalizedLfTextBuffer(buf) {
+  return !buf.includes(0) && !buf.includes('\r\n');
+}
+
+function isPureCrlfTextBuffer(buf) {
+  if (buf.includes(0) || !buf.includes('\r\n')) {
+    return false;
+  }
+  return !/(?:^|[^\r])\n/.test(buf.toString('utf8'));
+}
+
+function normalizeCrlfBufferToLf(buf) {
+  return Buffer.from(buf.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+}
+
+function restoreLfBufferToCrlf(buf) {
+  return Buffer.from(buf.toString('utf8').replace(/\r?\n/g, '\r\n'), 'utf8');
+}
+
 function mergeFixIntoWorkingTreeFile(liveFilePath, beforeBuf, afterBuf, scratchDir, isolatedEnv) {
   let liveStat;
   try {
@@ -152,7 +171,16 @@ function mergeFixIntoWorkingTreeFile(liveFilePath, beforeBuf, afterBuf, scratchD
     return;
   }
 
-  if (liveBuf.equals(afterBuf)) {
+  const snapshotUsesLfText =
+    isNormalizedLfTextBuffer(beforeBuf) && isNormalizedLfTextBuffer(afterBuf);
+  let useCrlfNormalization = snapshotUsesLfText && isPureCrlfTextBuffer(liveBuf);
+  let comparableLiveBuf = useCrlfNormalization
+    ? normalizeCrlfBufferToLf(liveBuf)
+    : liveBuf;
+  const formatForWorkingTree = (buf) =>
+    useCrlfNormalization ? restoreLfBufferToCrlf(buf) : buf;
+
+  if (comparableLiveBuf.equals(afterBuf)) {
     return;
   }
 
@@ -173,8 +201,8 @@ function mergeFixIntoWorkingTreeFile(liveFilePath, beforeBuf, afterBuf, scratchD
     }
   };
 
-  if (liveBuf.equals(beforeBuf)) {
-    if (writeIfUnchanged(afterBuf)) {
+  if (comparableLiveBuf.equals(beforeBuf)) {
+    if (writeIfUnchanged(formatForWorkingTree(afterBuf))) {
       return;
     }
     try {
@@ -182,7 +210,11 @@ function mergeFixIntoWorkingTreeFile(liveFilePath, beforeBuf, afterBuf, scratchD
     } catch {
       return;
     }
-    if (liveBuf.equals(afterBuf)) {
+    useCrlfNormalization = snapshotUsesLfText && isPureCrlfTextBuffer(liveBuf);
+    comparableLiveBuf = useCrlfNormalization
+      ? normalizeCrlfBufferToLf(liveBuf)
+      : liveBuf;
+    if (comparableLiveBuf.equals(afterBuf)) {
       return;
     }
   }
@@ -195,7 +227,7 @@ function mergeFixIntoWorkingTreeFile(liveFilePath, beforeBuf, afterBuf, scratchD
 
   fs.writeFileSync(baseTmp, beforeBuf);
   fs.writeFileSync(afterTmp, afterBuf);
-  fs.writeFileSync(liveTmp, liveBuf);
+  fs.writeFileSync(liveTmp, comparableLiveBuf);
 
   const mergeRes = runGit(
     ['merge-file', '--stdout', '-q', liveTmp, baseTmp, afterTmp],
@@ -204,7 +236,7 @@ function mergeFixIntoWorkingTreeFile(liveFilePath, beforeBuf, afterBuf, scratchD
     'buffer'
   );
   if (mergeRes.status === 0 && Buffer.isBuffer(mergeRes.stdout)) {
-    writeIfUnchanged(mergeRes.stdout);
+    writeIfUnchanged(formatForWorkingTree(mergeRes.stdout));
     return;
   }
 
@@ -231,7 +263,7 @@ function mergeFixIntoWorkingTreeFile(liveFilePath, beforeBuf, afterBuf, scratchD
   );
   if (applyRes.status === 0) {
     const patchedBuf = fs.readFileSync(liveTmp);
-    writeIfUnchanged(patchedBuf);
+    writeIfUnchanged(formatForWorkingTree(patchedBuf));
   }
 }
 

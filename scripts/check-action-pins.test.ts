@@ -84,6 +84,24 @@ describe('check-action-pins', () => {
 
   it('accepts quoted leading ! conditionals and rejects malformed YAML 1.2 or unpinned actions', () => {
     fs.writeFileSync(
+      path.join(workflowsDir, 'local.yml'),
+      [
+        'name: Local Reusable Workflow',
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  noop:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 5',
+        '    steps:',
+        '      - run: echo "local"',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
       path.join(workflowsDir, 'valid.yml'),
       [
         'name: Valid Conditional',
@@ -901,6 +919,39 @@ describe('check-action-pins', () => {
 
   it('accepts reusable workflow caller jobs without runs-on or timeout-minutes and verifies live workflow timeout budgets', () => {
     fs.writeFileSync(
+      path.join(workflowsDir, 'db-migrate.yml'),
+      [
+        'name: DB Migrate',
+        'on: [workflow_call]',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  migrate:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: echo "migrate"',
+        '',
+      ].join('\n')
+    );
+    fs.writeFileSync(
+      path.join(workflowsDir, 'deploy-provider.yml'),
+      [
+        'name: Deploy Provider',
+        'on: [workflow_call]',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  deploy:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - run: echo "deploy"',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
       path.join(workflowsDir, 'reusable-caller.yml'),
       [
         'name: Reusable Caller Workflow',
@@ -1060,14 +1111,14 @@ describe('check-action-pins', () => {
     expect(scopedPass.status).toBe(0);
     expect(scopedPass.stdout).toContain('All 1 workflow file(s) parse cleanly');
 
-    // Scoped CLI call on a deleted workflow path exits 0 cleanly
-    const deletedPass = spawnSync(
+    // Scoped CLI call on a deleted workflow path falls back to full scan (catching broken-draft.yml)
+    const deletedWithBrokenPeer = spawnSync(
       process.execPath,
       [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/workflows/deleted-workflow.yml'],
       { cwd: tempDir, encoding: 'utf8' }
     );
-    expect(deletedPass.status).toBe(0);
-    expect(deletedPass.stdout).toContain('All 0 workflow file(s) parse cleanly');
+    expect(deletedWithBrokenPeer.status).toBe(1);
+    expect(deletedWithBrokenPeer.stderr).toContain('.github/workflows/broken-draft.yml');
 
     // Scoped CLI call on broken-draft.yml fails
     const scopedFail = spawnSync(
@@ -1085,6 +1136,39 @@ describe('check-action-pins', () => {
     });
     expect(fullScanFail.status).toBe(1);
     expect(fullScanFail.stderr).toContain('.github/workflows/broken-draft.yml');
+
+    // Removing broken-draft.yml: deleting a workflow referenced by a caller fails full scan, while unreferenced deletion passes
+    fs.rmSync(brokenDraftPath);
+    const danglingCallerPath = path.join(workflowsDir, 'dangling-caller.yml');
+    fs.writeFileSync(
+      danglingCallerPath,
+      [
+        'name: Dangling Caller',
+        'on: [push]',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  call-deleted:',
+        '    uses: ./.github/workflows/deleted-workflow.yml',
+        '',
+      ].join('\n')
+    );
+    const deletedCalledFail = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/workflows/deleted-workflow.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(deletedCalledFail.status).toBe(1);
+    expect(deletedCalledFail.stderr).toContain('./.github/workflows/deleted-workflow.yml');
+
+    fs.rmSync(danglingCallerPath);
+    const deletedUnreferencedPass = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/workflows/deleted-workflow.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(deletedUnreferencedPass.status).toBe(0);
+    expect(deletedUnreferencedPass.stdout).toContain('All 1 workflow file(s) parse cleanly');
 
     // Scoped CLI call propagates workflow_run across local workflow_call peers in both directions
     const callerPath = path.join(workflowsDir, 'scoped-caller.yml');

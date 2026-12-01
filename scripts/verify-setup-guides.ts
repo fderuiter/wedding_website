@@ -412,7 +412,171 @@ function parseDockerComposeDbDefaults(
   };
 }
 
-export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
+const UNIFIED_ESLINT_LINT_STAGED_KEY =
+  '{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},.githooks/*}';
+
+type SetupPackageJson = {
+  scripts?: Record<string, string>;
+  engines?: { node?: string; npm?: string };
+  devEngines?: {
+    runtime?: { name?: string; version?: string; onFail?: string };
+    packageManager?: { name?: string; version?: string; onFail?: string };
+  };
+  devDependencies?: Record<string, string>;
+  'lint-staged'?: Record<string, string>;
+};
+
+function validateNodeNpmToolchainParity(
+  nvmrcRaw: string,
+  npmrcRaw: string,
+  pkg: SetupPackageJson,
+  errors: string[],
+  docs: {
+    readmeRaw?: string;
+    devSetupRaw?: string;
+    agentsRaw?: string;
+    versioningRaw?: string;
+  }
+): string {
+  const nvmrcTrimmed = nvmrcRaw.trim();
+  const nvmrcMajorMatch = nvmrcTrimmed.match(/^v?(\d+)(?:\.\d+\.\d+)?$/);
+  const expectedNodeMajor = nvmrcMajorMatch ? nvmrcMajorMatch[1] : '22';
+  if (!nvmrcMajorMatch || expectedNodeMajor !== '22') {
+    errors.push(`.nvmrc: Must pin Node.js 22 LTS major ("22"), found "${nvmrcTrimmed}"`);
+  }
+  if (!/^engine-strict\s*=\s*true\s*$/m.test(npmrcRaw)) {
+    errors.push('.npmrc: Must set "engine-strict=true" at the repository root');
+  }
+  const parseMajorFromRange = (range?: string): string | null => {
+    if (!range) return null;
+    const match = range.trim().match(/^(?:[\^~>=<v\s]*)(\d+)(?:\.\d+|\.x|\b|$)/i);
+    return match ? match[1] : null;
+  };
+  if (parseMajorFromRange(pkg.engines?.node) !== expectedNodeMajor) {
+    errors.push(
+      `package.json: "engines.node" ("${pkg.engines?.node ?? ''}") must target Node.js ${expectedNodeMajor} matching .nvmrc`
+    );
+  }
+  if (parseMajorFromRange(pkg.engines?.npm) !== '10' || !pkg.engines?.npm?.includes('10.9')) {
+    errors.push(
+      `package.json: "engines.npm" ("${pkg.engines?.npm ?? ''}") must target npm ^10.9.0`
+    );
+  }
+  if (
+    pkg.devEngines?.runtime?.name !== 'node' ||
+    parseMajorFromRange(pkg.devEngines?.runtime?.version) !== expectedNodeMajor ||
+    pkg.devEngines?.runtime?.onFail !== 'error'
+  ) {
+    errors.push(
+      `package.json: "devEngines.runtime" must enforce Node.js ${expectedNodeMajor} with onFail: "error"`
+    );
+  }
+  if (
+    pkg.devEngines?.packageManager?.name !== 'npm' ||
+    parseMajorFromRange(pkg.devEngines?.packageManager?.version) !== '10' ||
+    !pkg.devEngines?.packageManager?.version?.includes('10.9') ||
+    pkg.devEngines?.packageManager?.onFail !== 'error'
+  ) {
+    errors.push(
+      'package.json: "devEngines.packageManager" must enforce npm ^10.9.0 with onFail: "error"'
+    );
+  }
+  if (parseMajorFromRange(pkg.devDependencies?.['@types/node']) !== expectedNodeMajor) {
+    errors.push(
+      `package.json: "@types/node" ("${pkg.devDependencies?.['@types/node'] ?? ''}") must target Node.js ${expectedNodeMajor} matching .nvmrc`
+    );
+  }
+
+  for (const [docLabel, docText] of [
+    ['README.md', docs.readmeRaw],
+    ['docs/developer-setup.md', docs.devSetupRaw],
+    ['AGENTS.md', docs.agentsRaw],
+  ] as const) {
+    if (docText === undefined) {
+      continue;
+    }
+    if (!docText.includes('.nvmrc')) {
+      errors.push(`${docLabel}: Must reference ".nvmrc" for Node.js ${expectedNodeMajor} LTS alignment`);
+    }
+    if (!docText.includes('10.9')) {
+      errors.push(`${docLabel}: Must reference "npm@10.9.x" matching package.json devEngines`);
+    }
+    if (!/\bnpm\s+ci\b/.test(docText)) {
+      errors.push(`${docLabel}: Must prescribe deterministic "npm ci" dependency installation`);
+    }
+    if (
+      new RegExp(`\\bNode\\.js\\s+v?(?!${expectedNodeMajor}\\b)\\d+(?:\\.x)?(?:\\s+LTS|\\+)`).test(
+        docText
+      )
+    ) {
+      errors.push(
+        `${docLabel}: Node.js major version does not match .nvmrc (expected Node.js ${expectedNodeMajor} LTS)`
+      );
+    }
+  }
+
+  if (docs.versioningRaw !== undefined) {
+    if (
+      !docs.versioningRaw.includes(`node:${expectedNodeMajor}-bookworm-slim`) ||
+      /\bnode:\d+-alpine\b/.test(docs.versioningRaw) ||
+      new RegExp(`\\bnode:(?!${expectedNodeMajor}-bookworm-slim\\b)\\d+-bookworm-slim\\b`).test(
+        docs.versioningRaw
+      )
+    ) {
+      errors.push(
+        `docs/versioning.md: Must cite "node:${expectedNodeMajor}-bookworm-slim" (not stale alpine or mismatched Node.js major)`
+      );
+    }
+  }
+
+  return expectedNodeMajor;
+}
+
+function verifyScopedToolchainGuides(repoRoot: string): string[] {
+  const errors: string[] = [];
+  for (const relPath of ['.nvmrc', '.npmrc', 'package.json']) {
+    const absPath = path.join(repoRoot, relPath);
+    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+      errors.push(`Required repository file not found: ${relPath}`);
+    }
+  }
+  if (errors.length > 0) {
+    return errors;
+  }
+
+  const nvmrcRaw = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8');
+  const npmrcRaw = fs.readFileSync(path.join(repoRoot, '.npmrc'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as SetupPackageJson;
+  const readOptional = (relPath: string): string | undefined => {
+    const absPath = path.join(repoRoot, relPath);
+    return fs.existsSync(absPath) && fs.statSync(absPath).isFile()
+      ? fs.readFileSync(absPath, 'utf8')
+      : undefined;
+  };
+
+  validateNodeNpmToolchainParity(nvmrcRaw, npmrcRaw, pkg, errors, {
+    readmeRaw: readOptional('README.md'),
+    devSetupRaw: readOptional('docs/developer-setup.md'),
+    agentsRaw: readOptional('AGENTS.md'),
+    versioningRaw: readOptional('docs/versioning.md'),
+  });
+
+  return errors;
+}
+
+export function verifySetupGuides(
+  repoRoot: string = process.cwd(),
+  targetFiles?: string[]
+): string[] {
+  if (targetFiles && targetFiles.length > 0) {
+    const relTargets = targetFiles.map((raw) =>
+      path.relative(repoRoot, path.resolve(repoRoot, raw)).replace(/\\/g, '/')
+    );
+    if (relTargets.every((rel) => rel === '.nvmrc' || rel === '.npmrc')) {
+      return verifyScopedToolchainGuides(repoRoot);
+    }
+  }
+
   const errors: string[] = [];
 
   const requiredFiles = [
@@ -745,54 +909,12 @@ export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
   };
 
   // Validate Node.js 22 LTS & npm@10.9.x toolchain parity across .nvmrc, .npmrc, package.json, pretest.mjs, and setup/versioning docs
-  const nvmrcTrimmed = nvmrcRaw.trim();
-  const nvmrcMajorMatch = nvmrcTrimmed.match(/^v?(\d+)(?:\.\d+\.\d+)?$/);
-  const expectedNodeMajor = nvmrcMajorMatch ? nvmrcMajorMatch[1] : '22';
-  if (!nvmrcMajorMatch || expectedNodeMajor !== '22') {
-    errors.push(`.nvmrc: Must pin Node.js 22 LTS major ("22"), found "${nvmrcTrimmed}"`);
-  }
-  if (!/^engine-strict\s*=\s*true\s*$/m.test(npmrcRaw)) {
-    errors.push('.npmrc: Must set "engine-strict=true" at the repository root');
-  }
-  const parseMajorFromRange = (range?: string): string | null => {
-    if (!range) return null;
-    const match = range.trim().match(/^(?:[\^~>=<v\s]*)(\d+)(?:\.\d+|\.x|\b|$)/i);
-    return match ? match[1] : null;
-  };
-  if (parseMajorFromRange(pkg.engines?.node) !== expectedNodeMajor) {
-    errors.push(
-      `package.json: "engines.node" ("${pkg.engines?.node ?? ''}") must target Node.js ${expectedNodeMajor} matching .nvmrc`
-    );
-  }
-  if (parseMajorFromRange(pkg.engines?.npm) !== '10' || !pkg.engines?.npm?.includes('10.9')) {
-    errors.push(
-      `package.json: "engines.npm" ("${pkg.engines?.npm ?? ''}") must target npm ^10.9.0`
-    );
-  }
-  if (
-    pkg.devEngines?.runtime?.name !== 'node' ||
-    parseMajorFromRange(pkg.devEngines?.runtime?.version) !== expectedNodeMajor ||
-    pkg.devEngines?.runtime?.onFail !== 'error'
-  ) {
-    errors.push(
-      `package.json: "devEngines.runtime" must enforce Node.js ${expectedNodeMajor} with onFail: "error"`
-    );
-  }
-  if (
-    pkg.devEngines?.packageManager?.name !== 'npm' ||
-    parseMajorFromRange(pkg.devEngines?.packageManager?.version) !== '10' ||
-    !pkg.devEngines?.packageManager?.version?.includes('10.9') ||
-    pkg.devEngines?.packageManager?.onFail !== 'error'
-  ) {
-    errors.push(
-      'package.json: "devEngines.packageManager" must enforce npm ^10.9.0 with onFail: "error"'
-    );
-  }
-  if (parseMajorFromRange(pkg.devDependencies?.['@types/node']) !== expectedNodeMajor) {
-    errors.push(
-      `package.json: "@types/node" ("${pkg.devDependencies?.['@types/node'] ?? ''}") must target Node.js ${expectedNodeMajor} matching .nvmrc`
-    );
-  }
+  validateNodeNpmToolchainParity(nvmrcRaw, npmrcRaw, pkg, errors, {
+    readmeRaw,
+    devSetupRaw,
+    agentsRaw,
+    versioningRaw,
+  });
   if (pretestMjsRaw.includes('--legacy-peer-deps')) {
     errors.push('scripts/pretest.mjs: Must run "npm ci" without "--legacy-peer-deps" to match CI');
   }
@@ -827,30 +949,6 @@ export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
   if (agentsRaw.includes('--legacy-peer-deps')) {
     errors.push('AGENTS.md: Must not document "--legacy-peer-deps" for pretest/CI bootstrap');
   }
-  for (const [docLabel, docText] of [
-    ['README.md', readmeRaw],
-    ['docs/developer-setup.md', devSetupRaw],
-    ['AGENTS.md', agentsRaw],
-  ] as const) {
-    if (!docText.includes('.nvmrc')) {
-      errors.push(`${docLabel}: Must reference ".nvmrc" for Node.js ${expectedNodeMajor} LTS alignment`);
-    }
-    if (!docText.includes('10.9')) {
-      errors.push(`${docLabel}: Must reference "npm@10.9.x" matching package.json devEngines`);
-    }
-    if (!/\bnpm\s+ci\b/.test(docText)) {
-      errors.push(`${docLabel}: Must prescribe deterministic "npm ci" dependency installation`);
-    }
-    if (
-      new RegExp(`\\bNode\\.js\\s+v?(?!${expectedNodeMajor}\\b)\\d+(?:\\.x)?(?:\\s+LTS|\\+)`).test(
-        docText
-      )
-    ) {
-      errors.push(
-        `${docLabel}: Node.js major version does not match .nvmrc (expected Node.js ${expectedNodeMajor} LTS)`
-      );
-    }
-  }
   const readmeSetupSection = extractMarkdownSection(
     readmeRaw,
     /^##\s+Setup & Installation\b/,
@@ -872,17 +970,6 @@ export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
   ) {
     errors.push(
       'docs/developer-setup.md: Cloning the Repository & Installing Dependencies section must prescribe "npm ci" rather than "npm install"'
-    );
-  }
-  if (
-    !versioningRaw.includes(`node:${expectedNodeMajor}-bookworm-slim`) ||
-    /\bnode:\d+-alpine\b/.test(versioningRaw) ||
-    new RegExp(`\\bnode:(?!${expectedNodeMajor}-bookworm-slim\\b)\\d+-bookworm-slim\\b`).test(
-      versioningRaw
-    )
-  ) {
-    errors.push(
-      `docs/versioning.md: Must cite "node:${expectedNodeMajor}-bookworm-slim" (not stale alpine or mismatched Node.js major)`
     );
   }
   const scripts = pkg.scripts ?? {};
@@ -1022,6 +1109,15 @@ export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
       'scripts/install-git-hooks.js: Must configure executable 0o755 permissions on both .githooks/pre-commit and .githooks/pre-push'
     );
   }
+  if (
+    !installHooksRaw.includes("'1'") ||
+    !installHooksRaw.includes("'true'") ||
+    !installHooksRaw.includes('process.exit(1)')
+  ) {
+    errors.push(
+      'scripts/install-git-hooks.js: Must treat only "true"/"1" as CI skip flags and exit 1 on hook setup failures'
+    );
+  }
 
   if (!/\blint-staged\b/.test(preCommitRaw)) {
     errors.push('.githooks/pre-commit: Must run "npx lint-staged" on staged files');
@@ -1047,16 +1143,24 @@ export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
     }
   }
   const lintStagedConfig = pkg['lint-staged'] ?? {};
-  const lintStagedJsCmd = lintStagedConfig['*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}'] ?? '';
-  const lintStagedHooksCmd = lintStagedConfig['.githooks/*'] ?? '';
+  const eslintLintStagedEntries = Object.entries(lintStagedConfig).filter(([, cmd]) =>
+    /\beslint\b/.test(cmd)
+  );
+  const unifiedEslintCmd = lintStagedConfig[UNIFIED_ESLINT_LINT_STAGED_KEY] ?? '';
+  if (!unifiedEslintCmd || eslintLintStagedEntries.length !== 1) {
+    errors.push(
+      `package.json: "lint-staged" must consolidate ESLint into a single "${UNIFIED_ESLINT_LINT_STAGED_KEY}" glob`
+    );
+  }
   const hasRequiredEslintStagedFlags = (cmd: string): boolean =>
     cmd.includes('--cache') &&
     cmd.includes('.eslintcache') &&
     cmd.includes('--cache-strategy content') &&
     cmd.includes('--no-warn-ignored') &&
+    cmd.includes('--no-error-on-unmatched-pattern') &&
     cmd.includes('--fix') &&
     cmd.includes('--max-warnings=0');
-  if (!hasRequiredEslintStagedFlags(lintStagedJsCmd) || !hasRequiredEslintStagedFlags(lintStagedHooksCmd)) {
+  if (!hasRequiredEslintStagedFlags(unifiedEslintCmd)) {
     errors.push(
       'package.json: "lint-staged" must pass "--cache --cache-location .eslintcache --cache-strategy content --no-warn-ignored --fix --max-warnings=0"'
     );
@@ -1065,8 +1169,11 @@ export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
   for (const requiredValidator of [
     'check:action-pins',
     'lint:migrations',
+    'check:prisma',
     'check:standalone',
     'check:links',
+    'check:setup-guides',
+    'check:runbooks',
   ]) {
     if (!lintStagedValues.some((cmd) => cmd.includes(requiredValidator))) {
       errors.push(`package.json: "lint-staged" must route staged files to "${requiredValidator}"`);
@@ -1083,6 +1190,64 @@ export function verifySetupGuides(repoRoot: string = process.cwd()): string[] {
     errors.push(
       'package.json: "lint-staged" must route staged "package.json" and "package-lock.json" edits to "check:standalone -- --static-only"'
     );
+  }
+  const hasPrismaSchemaRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) =>
+      pattern.includes('prisma/schema.prisma') &&
+      pattern.includes('src/lib/readinessManifest.ts') &&
+      cmd.includes('check:prisma') &&
+      cmd.includes('--skip-generate')
+  );
+  if (!hasPrismaSchemaRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route staged "prisma/schema.prisma" and "src/lib/readinessManifest.ts" edits to "check:prisma -- --skip-generate"'
+    );
+  }
+  const hasPortalLinksRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) =>
+      pattern.includes('*.md') &&
+      pattern.includes('**/*.md') &&
+      pattern.includes('docs-portal/.vitepress/config.mts') &&
+      cmd.includes('check:links')
+  );
+  if (!hasPortalLinksRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route "{*.md,**/*.md,docs-portal/.vitepress/config.mts}" to "check:links"'
+    );
+  }
+  const hasToolchainGuidesRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) =>
+      pattern.includes('.nvmrc') &&
+      pattern.includes('.npmrc') &&
+      cmd.includes('check:setup-guides')
+  );
+  if (!hasToolchainGuidesRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route "{.nvmrc,.npmrc}" to "check:setup-guides"'
+    );
+  }
+  const hasNextConfigRunbooksRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) => pattern.includes('next.config.ts') && cmd.includes('check:runbooks')
+  );
+  if (!hasNextConfigRunbooksRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route "next.config.ts" to "check:runbooks"'
+    );
+  }
+  for (const [docLabel, docText] of [
+    ['AGENTS.md', agentsRaw],
+    ['.github/CONTRIBUTING.md', contributingRaw],
+  ] as const) {
+    if (
+      !docText.includes(UNIFIED_ESLINT_LINT_STAGED_KEY) ||
+      !docText.includes('docs-portal/.vitepress/config.mts') ||
+      !docText.includes('check:setup-guides') ||
+      !docText.includes('check:runbooks')
+    ) {
+      errors.push(
+        `${docLabel}: Pre-commit hook documentation must cite unified "${UNIFIED_ESLINT_LINT_STAGED_KEY}" glob and expanded validator routes`
+      );
+    }
   }
   if (
     !scripts['docs:sync']?.includes('scripts/generate-openapi.ts') ||
@@ -2200,7 +2365,19 @@ function verifyContributingQualityAndDemoGuides(
 }
 
 function main(): void {
-  const errors = verifySetupGuides(process.cwd());
+  const cliArgs = process.argv.slice(2);
+  const unknownFlags = cliArgs.filter((arg) => arg.startsWith('-'));
+  if (unknownFlags.length > 0) {
+    console.error(
+      `❌ Unknown option(s) passed to verify-setup-guides.ts: ${unknownFlags.join(', ')}`
+    );
+    process.exit(1);
+  }
+
+  const errors = verifySetupGuides(
+    process.cwd(),
+    cliArgs.length > 0 ? cliArgs : undefined
+  );
   if (errors.length > 0) {
     console.error('❌ Setup, contributor, and testing guide contract verification failed:');
     for (const err of errors) {

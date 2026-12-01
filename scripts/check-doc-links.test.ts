@@ -1056,4 +1056,103 @@ describe('check-doc-links', () => {
     expect(deletedCliFail.stderr).toContain('README.md');
     expect(deletedCliFail.stderr).toContain('docs/target.md');
   });
+
+  it('checks incoming #anchor and #L links from peer docs and docs-portal/.vitepress/config.mts on scoped .md edits while ignoring unrelated broken links in peer drafts', async () => {
+    fs.mkdirSync(path.join(tempDir, 'docs-portal', '.vitepress'), { recursive: true });
+    fs.mkdirSync(path.join(tempDir, 'docs'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tempDir, 'DEPLOYMENT.md'),
+      ['# Deployment Guide', '', '## Container Rollout', '', 'Line five content.', ''].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'README.md'),
+      [
+        '# Project',
+        '',
+        'See [Rollout](DEPLOYMENT.md#old-rollout-heading) and [Line](DEPLOYMENT.md#L99).',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'docs', 'unrelated-draft.md'),
+      '# Unstaged Draft\n\n[Dead](./nowhere.md)\n\n```invalidfence\nx\n```\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'docs-portal', '.vitepress', 'config.mts'),
+      [
+        'export default {',
+        '  themeConfig: {',
+        '    sidebar: [',
+        "      { text: 'Deployment', link: '/deployment/deployment#old-portal-anchor' },",
+        '    ],',
+        '  },',
+        '};',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const scopedIncomingFail = await checkDocLinks(tempDir, ['DEPLOYMENT.md']);
+    expect(scopedIncomingFail.passed).toBe(false);
+    expect(scopedIncomingFail.count).toBe(1);
+    expect(scopedIncomingFail.errors.map((e) => e.sourceFile)).toEqual([
+      'README.md',
+      'README.md',
+      'docs-portal/.vitepress/config.mts',
+    ]);
+    expect(
+      scopedIncomingFail.errors.some((e) => e.sourceFile === 'docs/unrelated-draft.md')
+    ).toBe(false);
+
+    // Fix incoming references to DEPLOYMENT.md while keeping unrelated-draft.md broken
+    fs.writeFileSync(
+      path.join(tempDir, 'README.md'),
+      '# Project\n\nSee [Rollout](DEPLOYMENT.md#container-rollout) and `Line five content` in [Line](DEPLOYMENT.md#L5).\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'docs-portal', '.vitepress', 'config.mts'),
+      [
+        'export default {',
+        '  themeConfig: {',
+        '    sidebar: [',
+        "      { text: 'Deployment', link: '/deployment/deployment#container-rollout' },",
+        '    ],',
+        '  },',
+        '};',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const scopedClean = await checkDocLinks(tempDir, ['DEPLOYMENT.md']);
+    expect(scopedClean.passed).toBe(true);
+    expect(scopedClean.errors).toEqual([]);
+
+    // Scoped call targeting docs-portal/.vitepress/config.mts directly catches dead portal routes while ignoring unrelated-draft.md
+    fs.writeFileSync(
+      path.join(tempDir, 'docs-portal', '.vitepress', 'config.mts'),
+      [
+        'export default {',
+        '  themeConfig: {',
+        '    nav: [',
+        "      { text: 'Dead Route', link: '/deployment/missing-page' },",
+        '    ],',
+        '  },',
+        '};',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const portalScopedFail = await checkDocLinks(tempDir, [
+      'docs-portal/.vitepress/config.mts',
+    ]);
+    expect(portalScopedFail.passed).toBe(false);
+    expect(portalScopedFail.errors).toHaveLength(1);
+    expect(portalScopedFail.errors[0].sourceFile).toBe('docs-portal/.vitepress/config.mts');
+  });
 });

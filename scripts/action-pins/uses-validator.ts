@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { isScalar, LineCounter, Pair } from 'yaml';
 import {
   COMMIT_SHA_REGEX,
@@ -14,7 +16,8 @@ export function validateUsesPair(
   lines: string[],
   relPath: string,
   violations: Violation[],
-  pinnedOccurrences: PinnedActionOccurrence[]
+  pinnedOccurrences: PinnedActionOccurrence[],
+  baseDir?: string
 ): string {
   const usesNode: unknown = usesPair.value;
   const locationNode: unknown = usesNode ?? usesPair.key;
@@ -77,8 +80,84 @@ export function validateUsesPair(
     return '';
   }
 
-  // Skip local path references (e.g., ./.github/workflows/publish-artifact.yml)
+  // Validate local path references (e.g., ./.github/workflows/publish-artifact.yml or ./.github/actions/my-action)
   if (actionTarget.startsWith('./')) {
+    if (/\s/.test(actionTarget)) {
+      violations.push({
+        filePath: relPath,
+        lineNumber,
+        lineContent,
+        actionRef: actionTarget,
+        reason: `Invalid whitespace in action target "${actionTarget}".`,
+      });
+      return actionTarget;
+    }
+    if (actionTarget.includes('@')) {
+      violations.push({
+        filePath: relPath,
+        lineNumber,
+        lineContent,
+        actionRef: actionTarget,
+        reason: `Local path reference "${actionTarget}" must not specify "@<ref>".`,
+      });
+      return actionTarget;
+    }
+    if (baseDir) {
+      const resolvedBase = path.resolve(baseDir);
+      const resolvedTarget = path.resolve(resolvedBase, actionTarget);
+      const relToBase = path.relative(resolvedBase, resolvedTarget).replace(/\\/g, '/');
+      if (!relToBase || relToBase.startsWith('..') || path.isAbsolute(relToBase)) {
+        violations.push({
+          filePath: relPath,
+          lineNumber,
+          lineContent,
+          actionRef: actionTarget,
+          reason: `Local path reference "${actionTarget}" resolves outside the repository root.`,
+        });
+        return actionTarget;
+      }
+
+      const isWorkflowFile =
+        actionTarget.endsWith('.yml') || actionTarget.endsWith('.yaml');
+      if (isWorkflowFile) {
+        let existsAsFile = false;
+        try {
+          existsAsFile = fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isFile();
+        } catch {
+          existsAsFile = false;
+        }
+        if (!existsAsFile) {
+          violations.push({
+            filePath: relPath,
+            lineNumber,
+            lineContent,
+            actionRef: actionTarget,
+            reason: `Local reusable workflow "${actionTarget}" does not exist.`,
+          });
+        }
+      } else {
+        let hasActionManifest = false;
+        try {
+          if (fs.existsSync(resolvedTarget) && fs.statSync(resolvedTarget).isDirectory()) {
+            hasActionManifest = ['action.yml', 'action.yaml', 'Dockerfile'].some((manifest) => {
+              const manifestPath = path.join(resolvedTarget, manifest);
+              return fs.existsSync(manifestPath) && fs.statSync(manifestPath).isFile();
+            });
+          }
+        } catch {
+          hasActionManifest = false;
+        }
+        if (!hasActionManifest) {
+          violations.push({
+            filePath: relPath,
+            lineNumber,
+            lineContent,
+            actionRef: actionTarget,
+            reason: `Local action directory "${actionTarget}" does not exist or is missing an action.yml, action.yaml, or Dockerfile manifest.`,
+          });
+        }
+      }
+    }
     return actionTarget;
   }
 

@@ -1431,6 +1431,63 @@ export function validateLinkTarget(
   }
 }
 
+function resolveTargetFileForScopedIncoming(
+  rawTarget: string,
+  sourceAbsPath: string,
+  options: LinkTargetValidationOptions,
+  rootDir: string
+): string | null {
+  const trimmed = rawTarget.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('mailto:') ||
+    trimmed.startsWith('tel:') ||
+    trimmed.startsWith('#')
+  ) {
+    return null;
+  }
+
+  const repoMatch = trimmed.match(REPO_GITHUB_URL_RE);
+  if (repoMatch) {
+    const refKind = repoMatch[1];
+    const repoRel = safeDecodeURIComponent(repoMatch[2]).replace(/\/+$/, '');
+    if (refKind === 'tree' || !repoRel) {
+      return null;
+    }
+    return path.resolve(rootDir, repoRel);
+  }
+
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return null;
+  }
+
+  const hashIdx = trimmed.indexOf('#');
+  const beforeHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+  const cleanTarget = safeDecodeURIComponent(beforeHash.split('?')[0]);
+  if (!cleanTarget) {
+    return null;
+  }
+
+  if (options.portalRouteMode !== 'always') {
+    const fileDir = path.dirname(sourceAbsPath);
+    const resolvedPath = cleanTarget.startsWith('/')
+      ? path.resolve(rootDir, cleanTarget.slice(1))
+      : path.resolve(fileDir, cleanTarget);
+    if (fs.existsSync(resolvedPath)) {
+      return resolvedPath;
+    }
+    if (!(options.portalRouteMode === 'root-fallback' && cleanTarget.startsWith('/'))) {
+      return resolvedPath;
+    }
+  }
+
+  if (isAllowlistedPortalShowcaseRoute(cleanTarget, sourceAbsPath, rootDir)) {
+    return null;
+  }
+
+  return resolvePortalRouteToSourceFile(cleanTarget, sourceAbsPath, rootDir);
+}
+
 function checkFrontmatterLinks(
   frontmatterLines: string[],
   filePath: string,
@@ -1438,7 +1495,8 @@ function checkFrontmatterLinks(
   errors: LinkError[],
   rootDir: string,
   lineCountCache: Map<string, number>,
-  headingSlugCache: Map<string, Set<string>>
+  headingSlugCache: Map<string, Set<string>>,
+  onlyTargetFiles?: ReadonlySet<string>
 ) {
   const fmContent = frontmatterLines.join('\n');
   if (!fmContent.trim()) {
@@ -1491,6 +1549,18 @@ function checkFrontmatterLinks(
               ? String(pair.value.value)
               : '';
 
+          if (onlyTargetFiles) {
+            const targetFile = resolveTargetFileForScopedIncoming(
+              rawVal,
+              filePath,
+              frontmatterOptions,
+              rootDir
+            );
+            if (!targetFile || !onlyTargetFiles.has(path.resolve(targetFile))) {
+              continue;
+            }
+          }
+
           validateLinkTarget(
             rawVal,
             filePath,
@@ -1524,11 +1594,22 @@ export function checkVitePressConfigLinks(
   rootDir: string,
   errors: LinkError[],
   lineCountCache: Map<string, number> = new Map(),
-  headingSlugCache: Map<string, Set<string>> = new Map()
+  headingSlugCache: Map<string, Set<string>> = new Map(),
+  onlyTargetFiles?: ReadonlySet<string>,
+  requireExists: boolean = false
 ) {
   const configRel = 'docs-portal/.vitepress/config.mts';
   const configAbs = path.join(rootDir, configRel);
   if (!fs.existsSync(configAbs) || !fs.statSync(configAbs).isFile()) {
+    if (requireExists) {
+      errors.push({
+        sourceFile: configRel,
+        line: 1,
+        linkText: 'VitePress portal config',
+        targetPath: configRel,
+        resolvedPath: `${configRel} (file not found)`,
+      });
+    }
     return;
   }
 
@@ -1561,6 +1642,17 @@ export function checkVitePressConfigLinks(
         if (ts.isPropertyAssignment(prop) && getTsPropertyKeyName(prop.name) === 'link') {
           const lineNum = sf.getLineAndCharacterOfPosition(prop.initializer.getStart(sf)).line + 1;
           if (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)) {
+            if (onlyTargetFiles) {
+              const targetFile = resolveTargetFileForScopedIncoming(
+                prop.initializer.text,
+                configAbs,
+                configOptions,
+                rootDir
+              );
+              if (!targetFile || !onlyTargetFiles.has(path.resolve(targetFile))) {
+                continue;
+              }
+            }
             validateLinkTarget(
               prop.initializer.text,
               configAbs,
@@ -1573,7 +1665,7 @@ export function checkVitePressConfigLinks(
               lineCountCache,
               headingSlugCache
             );
-          } else {
+          } else if (!onlyTargetFiles) {
             errors.push({
               sourceFile: configRel,
               line: lineNum,
@@ -1600,6 +1692,7 @@ export function checkVitePressConfigLinks(
         return;
       }
       if (
+        !onlyTargetFiles &&
         propName === 'languageAlias' &&
         ts.isObjectLiteralExpression(node.initializer)
       ) {
@@ -1701,7 +1794,8 @@ export function checkLinksInFile(
   lineCountCache: Map<string, number> = new Map(),
   headingSlugCache: Map<string, Set<string>> = new Map(),
   mermaidBlocks: ExtractedMermaidBlock[] = [],
-  sliceCache: Map<string, SourceSliceCacheEntry> = new Map()
+  sliceCache: Map<string, SourceSliceCacheEntry> = new Map(),
+  onlyTargetFiles?: ReadonlySet<string>
 ) {
   const relSource = path.relative(rootDir, filePath).replace(/\\/g, '/');
   let content: string;
@@ -1731,6 +1825,17 @@ export function checkLinksInFile(
       const { links, codeSpans } = scanLinksAndCodeInLine(lineText, lineNum);
 
       for (const link of links) {
+        if (onlyTargetFiles) {
+          const targetFile = resolveTargetFileForScopedIncoming(
+            link.rawTarget,
+            filePath,
+            bodyLinkOptions,
+            rootDir
+          );
+          if (!targetFile || !onlyTargetFiles.has(path.resolve(targetFile))) {
+            continue;
+          }
+        }
         validateLinkTarget(
           link.rawTarget,
           filePath,
@@ -1815,6 +1920,9 @@ export function checkLinksInFile(
           fileDir,
           rootDir
         );
+        if (onlyTargetFiles && !onlyTargetFiles.has(path.resolve(resolvedTarget))) {
+          continue;
+        }
         const relResolved = path.relative(rootDir, resolvedTarget).replace(/\\/g, '/');
 
         if (!fs.existsSync(resolvedTarget) || !fs.statSync(resolvedTarget).isFile()) {
@@ -1882,10 +1990,14 @@ export function checkLinksInFile(
           errors,
           rootDir,
           lineCountCache,
-          headingSlugCache
+          headingSlugCache,
+          onlyTargetFiles
         );
       },
       onFenceOpen: (infoString, marker, lineNum) => {
+        if (onlyTargetFiles) {
+          return;
+        }
         const rawFenceInfo = infoString.trim();
         const infoLang = rawFenceInfo.split(/[\s{[:]/)[0]?.toLowerCase() ?? '';
         if (infoLang && !isSupportedShikiFenceLanguage(infoLang, rootDir)) {
@@ -1902,6 +2014,9 @@ export function checkLinksInFile(
         paragraphCandidates = [];
       },
       onMermaidBlock: ({ fenceStartLine, code }) => {
+        if (onlyTargetFiles) {
+          return;
+        }
         mermaidBlocks.push({
           sourceFile: relSource,
           fenceStartLine,
@@ -1936,10 +2051,11 @@ function hasStagedMarkdownRemoval(rootDir: string): boolean {
 function resolveScopedMarkdownSelection(
   rootDir: string,
   targetFiles?: string[]
-): { mdFiles: string[]; checkPortalConfig: boolean } {
+): { mdFiles: string[]; isFullScan: boolean; checkPortalConfig: boolean } {
   if (!targetFiles || targetFiles.length === 0) {
     return {
       mdFiles: findMarkdownFiles(rootDir),
+      isFullScan: true,
       checkPortalConfig: true,
     };
   }
@@ -1983,12 +2099,14 @@ function resolveScopedMarkdownSelection(
   if (hasMissingMarkdownTarget || hasStagedMarkdownRemoval(rootDir)) {
     return {
       mdFiles: findMarkdownFiles(rootDir),
+      isFullScan: true,
       checkPortalConfig: true,
     };
   }
 
   return {
     mdFiles: scopedMdFiles,
+    isFullScan: false,
     checkPortalConfig: touchesPortalConfig,
   };
 }
@@ -1997,7 +2115,10 @@ export async function checkDocLinks(
   rootDir: string = ROOT_DIR,
   targetFiles?: string[]
 ): Promise<{ passed: boolean; errors: LinkError[]; count: number }> {
-  const { mdFiles, checkPortalConfig } = resolveScopedMarkdownSelection(rootDir, targetFiles);
+  const { mdFiles, isFullScan, checkPortalConfig } = resolveScopedMarkdownSelection(
+    rootDir,
+    targetFiles
+  );
   const errors: LinkError[] = [];
   const lineCountCache = new Map<string, number>();
   const headingSlugCache = new Map<string, Set<string>>();
@@ -2016,8 +2137,47 @@ export async function checkDocLinks(
     );
   }
 
+  const scopedTargetSet =
+    !isFullScan && mdFiles.length > 0
+      ? new Set(mdFiles.map((file) => path.resolve(file)))
+      : null;
+
+  if (scopedTargetSet) {
+    for (const peerFile of findMarkdownFiles(rootDir)) {
+      if (scopedTargetSet.has(path.resolve(peerFile))) {
+        continue;
+      }
+      checkLinksInFile(
+        peerFile,
+        errors,
+        rootDir,
+        lineCountCache,
+        headingSlugCache,
+        mermaidBlocks,
+        sliceCache,
+        scopedTargetSet
+      );
+    }
+  }
+
   if (checkPortalConfig) {
-    checkVitePressConfigLinks(rootDir, errors, lineCountCache, headingSlugCache);
+    checkVitePressConfigLinks(
+      rootDir,
+      errors,
+      lineCountCache,
+      headingSlugCache,
+      undefined,
+      !isFullScan
+    );
+  } else if (scopedTargetSet) {
+    checkVitePressConfigLinks(
+      rootDir,
+      errors,
+      lineCountCache,
+      headingSlugCache,
+      scopedTargetSet,
+      false
+    );
   }
   await validateMermaidBlocks(mermaidBlocks, errors);
 
