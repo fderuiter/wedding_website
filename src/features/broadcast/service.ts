@@ -2,6 +2,19 @@ import { after } from 'next/server';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
+import {
+  claimRecoveryCooldown,
+  clearClaimedRecoveryCooldown,
+  extractSignificantRecoveryNameSearchGroups,
+  findUnambiguousRecoverableInvitation,
+  isEmailProviderActive,
+  isHouseholdOnRecoveryCooldown,
+  isRecoveryIdentifierOnCooldown,
+  isSmsProviderActive,
+  type ClaimedRecoveryCooldown,
+  type ParsedRecoveryIdentifier,
+} from '@/utils/guestSignInRecovery';
+import { isHostAllowed } from '@/utils/hostValidation';
 import { generateSecureUUID } from '@/utils/uuid';
 import { sanitizeUrl } from '@/utils/validationPrimitives';
 import { formatVenueWeddingDate } from '@/utils/venueDateTime';
@@ -41,6 +54,22 @@ function sanitizeBroadcastHttpOrigin(url: string | null | undefined): string {
   return '';
 }
 
+function sanitizeFallbackRequestOrigin(url: string | null | undefined): string {
+  const sanitized = sanitizeBroadcastHttpOrigin(url);
+  if (!sanitized) {
+    return '';
+  }
+  try {
+    const parsed = new URL(sanitized);
+    if (parsed.username || parsed.password || !isHostAllowed(parsed.host)) {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
 function resolveBroadcastBaseUrl(
   configBaseUrl: string | null | undefined,
   requestOrigin?: string
@@ -51,7 +80,7 @@ function resolveBroadcastBaseUrl(
   }
 
   const fallbackOrigin =
-    sanitizeBroadcastHttpOrigin(requestOrigin) || DEFAULT_FALLBACK_ORIGIN;
+    sanitizeFallbackRequestOrigin(requestOrigin) || DEFAULT_FALLBACK_ORIGIN;
 
   const rawConfigured = (configBaseUrl || '').trim();
   const baseUrlWarning = rawConfigured
@@ -228,13 +257,23 @@ export class BroadcastService {
     });
   }
 
+  private static pendingRecoveryDispatches = new Set<Promise<unknown>>();
+
+  /**
+   * Awaits all in-flight background guest sign-in recovery dispatches.
+   * Intended for deterministic synchronization in automated tests.
+   */
+  static async flushPendingRecoveryDispatches(): Promise<void> {
+    while (this.pendingRecoveryDispatches.size > 0) {
+      const pending = Array.from(this.pendingRecoveryDispatches);
+      await Promise.allSettled(pending);
+    }
+  }
+
   private static buildGuestRecoveryCandidateWhere(
-    parsedIdentifier: import('@/utils/guestSignInRecovery').ParsedRecoveryIdentifier,
+    parsedIdentifier: ParsedRecoveryIdentifier,
     extractNameGroups: (
-      parsed: Extract<
-        import('@/utils/guestSignInRecovery').ParsedRecoveryIdentifier,
-        { kind: 'name' }
-      >
+      parsed: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>
     ) => string[][]
   ): Prisma.InvitationCodeWhereInput {
     const baseConditions: Prisma.InvitationCodeWhereInput = {
@@ -314,23 +353,13 @@ export class BroadcastService {
    * on provider failure.
    */
   static async requestGuestSignInRecoveryLink(params: {
-    parsedIdentifier: import('@/utils/guestSignInRecovery').ParsedRecoveryIdentifier;
+    parsedIdentifier: ParsedRecoveryIdentifier;
     config?: Record<string, any> | null;
     requestOrigin?: string;
     nowMs?: number;
     deliveryMode?: 'after' | 'inline';
+    awaitDelivery?: boolean;
   }): Promise<{ dispatched: boolean; channel?: BroadcastChannel }> {
-    const {
-      claimRecoveryCooldown,
-      clearClaimedRecoveryCooldown,
-      extractSignificantRecoveryNameSearchGroups,
-      findUnambiguousRecoverableInvitation,
-      isEmailProviderActive,
-      isHouseholdOnRecoveryCooldown,
-      isRecoveryIdentifierOnCooldown,
-      isSmsProviderActive,
-    } = await import('@/utils/guestSignInRecovery');
-
     const config = params.config ?? (await getAppConfig());
     const emailActive = isEmailProviderActive(config);
     const smsActive = isSmsProviderActive(config);
@@ -404,6 +433,9 @@ export class BroadcastService {
       return { dispatched: false };
     }
 
+    const targetChannel: BroadcastChannel = channel;
+    const targetDestination: string = destination;
+
     const { baseUrl } = resolveBroadcastBaseUrl(config?.baseUrl, params.requestOrigin);
     const emailTemplateBody = [
       'Hello {{guestName}},',
@@ -425,62 +457,83 @@ export class BroadcastService {
       },
       config,
       baseUrl,
-      channel,
-      body: channel === 'EMAIL' ? emailTemplateBody : smsTemplateBody,
-      subject: channel === 'EMAIL' ? 'Your Guest Portal Sign-In Link — {{coupleNames}}' : undefined,
+      channel: targetChannel,
+      body: targetChannel === 'EMAIL' ? emailTemplateBody : smsTemplateBody,
+      subject:
+        targetChannel === 'EMAIL'
+          ? 'Your Guest Portal Sign-In Link — {{coupleNames}}'
+          : undefined,
     });
 
-    const claimedCooldown: import('@/utils/guestSignInRecovery').ClaimedRecoveryCooldown =
-      claimRecoveryCooldown({
-        householdKey: cooldownKey,
-        parsedIdentifier: params.parsedIdentifier,
-        invitation,
-        nowMs,
-      });
+    const claimedCooldown: ClaimedRecoveryCooldown = claimRecoveryCooldown({
+      householdKey: cooldownKey,
+      parsedIdentifier: params.parsedIdentifier,
+      invitation,
+      nowMs,
+    });
 
-    const targetChannel: BroadcastChannel = channel;
-    const targetDestination: string = destination;
     const provider = new MultiChannelMessagingProvider(config);
 
     let deliveryPromise: Promise<boolean> | undefined;
-    const executeDelivery = (): Promise<boolean> =>
-      (deliveryPromise ??= (async () => {
-        try {
-          const result = await this.dispatchChannelMessage(
-            provider,
-            targetChannel,
-            targetDestination,
-            rendered.body,
-            rendered.subject
-          );
-          if (!result.success) {
+    const executeDelivery = (): Promise<boolean> => {
+      if (!deliveryPromise) {
+        const run = (async (): Promise<boolean> => {
+          try {
+            const result = await this.dispatchChannelMessage(
+              provider,
+              targetChannel,
+              targetDestination,
+              rendered.body,
+              rendered.subject
+            );
+            if (!result.success) {
+              clearClaimedRecoveryCooldown(claimedCooldown);
+              console.error(
+                '[BroadcastService] Guest sign-in link recovery dispatch failed:',
+                result.error
+              );
+              return false;
+            }
+            return true;
+          } catch (err: unknown) {
             clearClaimedRecoveryCooldown(claimedCooldown);
             console.error(
-              '[BroadcastService] Guest sign-in link recovery dispatch failed:',
-              result.error
+              '[BroadcastService] Unexpected error during guest sign-in link recovery dispatch:',
+              err
             );
             return false;
           }
-          return true;
-        } catch (err) {
-          clearClaimedRecoveryCooldown(claimedCooldown);
-          console.error(
-            '[BroadcastService] Unexpected error during guest sign-in link recovery dispatch:',
-            err
-          );
-          return false;
-        }
-      })());
-
-    const deliveryMode = params.deliveryMode ?? 'inline';
-    if (deliveryMode === 'after' && typeof after === 'function') {
-      try {
-        after(async () => {
-          await executeDelivery();
+        })();
+        const tracked = run.finally(() => {
+          this.pendingRecoveryDispatches.delete(tracked);
         });
+        this.pendingRecoveryDispatches.add(tracked);
+        deliveryPromise = tracked;
+      }
+      return deliveryPromise;
+    };
+
+    if (params.awaitDelivery === true) {
+      const succeeded = await executeDelivery();
+      return succeeded ? { dispatched: true, channel: targetChannel } : { dispatched: false };
+    }
+
+    const effectiveDeliveryMode =
+      params.deliveryMode ?? (params.awaitDelivery === false ? 'after' : 'inline');
+    if (effectiveDeliveryMode === 'after') {
+      if (typeof after === 'function') {
+        try {
+          after(async () => {
+            await executeDelivery();
+          });
+          return { dispatched: true, channel: targetChannel };
+        } catch {
+          // Called outside an active Next.js request scope
+        }
+      }
+      if (params.awaitDelivery === false) {
+        void executeDelivery();
         return { dispatched: true, channel: targetChannel };
-      } catch {
-        // Fall back to inline execution when called outside an active Next.js request scope
       }
     }
 

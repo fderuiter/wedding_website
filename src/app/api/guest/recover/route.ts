@@ -12,6 +12,7 @@ import {
   parseRecoveryIdentifier,
 } from '@/utils/guestSignInRecovery';
 import { GuestSignInRecoverySchema } from '@/utils/validation';
+import { resolveRequestOrigin } from '@/utils/hostValidation';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
 function toPlainObject(value: unknown): Record<string, unknown> {
@@ -99,11 +100,13 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     );
   }
 
+  const requestOrigin = resolveRequestOrigin(req);
+
   try {
     await BroadcastService.requestGuestSignInRecoveryLink({
       parsedIdentifier: parsedIdentifier.data,
       config,
-      requestOrigin: req.nextUrl?.origin,
+      requestOrigin,
       deliveryMode: 'after',
     });
   } catch (err) {

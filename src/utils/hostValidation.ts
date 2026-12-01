@@ -379,11 +379,25 @@ interface OriginAwareRequest {
  */
 export function resolveRequestOrigin(req: OriginAwareRequest): string {
   const hostHeader = resolveRequestHost(req.headers, req.nextUrl?.host);
-  const protoHeader = resolveRequestProtocol(req.headers, req.nextUrl?.protocol);
+  const nextHostname = req.nextUrl?.hostname?.toLowerCase();
+  const isBindOrLoopbackNextHost =
+    nextHostname === 'localhost' ||
+    nextHostname === '127.0.0.1' ||
+    nextHostname === '0.0.0.0' ||
+    nextHostname === '::1' ||
+    nextHostname === '[::1]';
+  const hasUntrustedForwardedHttps =
+    !env.TRUST_PROXY &&
+    isBindOrLoopbackNextHost &&
+    Boolean(req.headers?.get('x-forwarded-proto')?.toLowerCase().includes('https'));
+  const fallbackProtocol = hasUntrustedForwardedHttps ? 'http:' : req.nextUrl?.protocol;
+  const protoHeader = resolveRequestProtocol(req.headers, fallbackProtocol);
   const safeLocalFallback =
-    (req.nextUrl?.hostname === 'localhost' || req.nextUrl?.hostname === '127.0.0.1') &&
+    (nextHostname === 'localhost' || nextHostname === '127.0.0.1') &&
     req.nextUrl?.origin
-      ? req.nextUrl.origin
+      ? hasUntrustedForwardedHttps
+        ? req.nextUrl.origin.replace(/^https:/i, 'http:')
+        : req.nextUrl.origin
       : undefined;
   return getValidatedCanonicalUrl(hostHeader, protoHeader, safeLocalFallback).replace(/\/+$/, '');
 }

@@ -928,6 +928,7 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
   private resolveSmsTimeoutMs(): number {
     const raw =
       this.config?.smsTimeoutMs ??
+      this.config?.twilioTimeoutMs ??
       this.config?.providerTimeoutMs ??
       this.config?.timeoutMs;
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
@@ -941,7 +942,15 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
       return false;
     }
     const name = 'name' in err ? (err as { name?: unknown }).name : undefined;
-    return name === 'TimeoutError' || name === 'AbortError';
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      return true;
+    }
+    const cause = 'cause' in err ? (err as { cause?: unknown }).cause : undefined;
+    if (cause && typeof cause === 'object') {
+      const causeName = 'name' in cause ? (cause as { name?: unknown }).name : undefined;
+      return causeName === 'TimeoutError' || causeName === 'AbortError';
+    }
+    return false;
   }
 
   private async sendResendEmail(payload: EmailMessagePayload): Promise<DispatchResult> {

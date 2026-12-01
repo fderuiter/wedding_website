@@ -35,7 +35,7 @@ import { middleware } from '@/middleware';
 import { env } from '@/env';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
-import { MultiChannelMessagingProvider } from '@/features/broadcast';
+import { BroadcastService, MultiChannelMessagingProvider } from '@/features/broadcast';
 import { subEventService } from '@/features/sub-events';
 import { signGuestToken, GUEST_COOKIE } from '@/core/auth/guest.server';
 import {
@@ -114,7 +114,8 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
       .mockResolvedValue({ success: true });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await BroadcastService.flushPendingRecoveryDispatches();
     sendEmailSpy.mockRestore();
     sendSmsSpy.mockRestore();
   });
@@ -656,6 +657,370 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           }),
         ])
       );
+    });
+
+    it('decouples HTTP 200 response timing from slow outbound providers while reserving cooldown in flight', async () => {
+      mockFindMany.mockResolvedValue([invitedHousehold]);
+      sendEmailSpy.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve({ success: true }), 400);
+          })
+      );
+
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      const backgroundFlushes: Promise<void>[] = [];
+      const postTimed = async (identifier: string, ip: string) => {
+        const start = performance.now();
+        const scoped = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': ip,
+              },
+              body: JSON.stringify({ identifier }),
+            })
+          )
+        );
+        const elapsedMs = performance.now() - start;
+        backgroundFlushes.push(scoped.flush());
+        const json = await scoped.result.json();
+        return { status: scoped.result.status, elapsedMs, json };
+      };
+
+      mockFindMany.mockResolvedValueOnce([]);
+      const unmatched = await postTimed('nobody.canary@example.org', '198.51.100.61');
+      const matched = await postTimed('eleanor.vance@example.org', '198.51.100.62');
+      // Sent immediately while the 400ms provider call for the same household is still in flight
+      const cooldown = await postTimed('Clara Oswald', '198.51.100.63');
+
+      expect(unmatched.status).toBe(200);
+      expect(matched.status).toBe(200);
+      expect(cooldown.status).toBe(200);
+      expect(matched.json).toEqual({
+        success: true,
+        message: RECOVERY_CONFIRMATION_MESSAGE,
+      });
+
+      expect(matched.elapsedMs).toBeLessThan(200);
+      const hasTimingOracle =
+        matched.elapsedMs - unmatched.elapsedMs >= 250 &&
+        matched.elapsedMs - cooldown.elapsedMs >= 250;
+      expect(hasTimingOracle).toBe(false);
+
+      expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+      await Promise.all(backgroundFlushes);
+      await BroadcastService.flushPendingRecoveryDispatches();
+    });
+
+    it('catches background provider errors and clears household cooldown reservations when delivery fails', async () => {
+      mockFindMany.mockResolvedValue([invitedHousehold]);
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      try {
+        // 1. Provider resolves { success: false } -> cooldown reservation is cleared for retry
+        sendEmailSpy.mockResolvedValueOnce({
+          success: false,
+          error: 'Upstream provider 502 Bad Gateway',
+        });
+
+        const failedAttempt = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.71',
+              },
+              body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+            })
+          )
+        );
+        expect(failedAttempt.result.status).toBe(200);
+        await failedAttempt.flush();
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+
+        // 2. Provider rejects with an exception -> caught internally and cooldown cleared again
+        sendEmailSpy.mockRejectedValueOnce(new Error('TLS socket reset'));
+
+        const thrownAttempt = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.72',
+              },
+              body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+            })
+          )
+        );
+        expect(thrownAttempt.result.status).toBe(200);
+        await thrownAttempt.flush();
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+
+        // 3. Immediate retry succeeds once provider recovers, then enforces cooldown
+        sendEmailSpy.mockResolvedValueOnce({ success: true });
+
+        const retrySuccess = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.73',
+              },
+              body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+            })
+          )
+        );
+        expect(retrySuccess.result.status).toBe(200);
+        await retrySuccess.flush();
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(3);
+
+        const postSuccessCooldown = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.74',
+              },
+              body: JSON.stringify({ identifier: 'Clara Oswald' }),
+            })
+          )
+        );
+        expect(postSuccessCooldown.result.status).toBe(200);
+        await postSuccessCooldown.flush();
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(3);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('resolves canonical allowed Host origins when AppConfig.baseUrl is empty, ignores X-Forwarded-Proto when TRUST_PROXY is false, and rejects unapproved fallback origins', async () => {
+      const originalAllowedHosts = process.env.ALLOWED_HOSTS;
+      const originalTrustProxy = process.env.TRUST_PROXY;
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      try {
+        mockFindMany.mockResolvedValue([invitedHousehold]);
+        mockGetAppConfig.mockResolvedValue({
+          ...ACTIVE_EMAIL_CONFIG,
+          baseUrl: '',
+        });
+
+        process.env.ALLOWED_HOSTS = 'localhost,127.0.0.1,wedding.example.test';
+        process.env.TRUST_PROXY = 'false';
+
+        // Simulate standalone server bind URL tainted by untrusted X-Forwarded-Proto: https
+        const untrustedProxyReq = new NextRequest('https://0.0.0.0:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            host: 'wedding.example.test',
+            'x-forwarded-host': 'attacker.evil.example',
+            'x-forwarded-proto': 'https',
+            origin: 'https://wedding.example.test',
+            'x-forwarded-for': '198.51.100.81',
+          },
+          body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+        });
+
+        const untrustedRes = await recoverPost(untrustedProxyReq);
+        expect(untrustedRes.status).toBe(200);
+        await BroadcastService.flushPendingRecoveryDispatches();
+
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        const dispatchedUntrustedBody = String(sendEmailSpy.mock.calls[0][0].body);
+        expect(dispatchedUntrustedBody).toContain(
+          'http://wedding.example.test/guest?code=VANCE2026'
+        );
+        expect(dispatchedUntrustedBody).not.toContain('0.0.0.0');
+        expect(dispatchedUntrustedBody).not.toContain('attacker.evil.example');
+        expect(dispatchedUntrustedBody).not.toContain('https://wedding.example.test');
+
+        // Enable TRUST_PROXY=1 -> honors trusted X-Forwarded-Host and X-Forwarded-Proto
+        resetHouseholdRecoveryCooldownsForTests();
+        sendEmailSpy.mockClear();
+        process.env.TRUST_PROXY = '1';
+
+        const trustedProxyReq = new NextRequest('http://127.0.0.1:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            host: '127.0.0.1:3000',
+            'x-forwarded-host': 'wedding.example.test',
+            'x-forwarded-proto': 'https',
+            origin: 'https://wedding.example.test',
+            'x-forwarded-for': '198.51.100.82',
+          },
+          body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+        });
+
+        const trustedRes = await recoverPost(trustedProxyReq);
+        expect(trustedRes.status).toBe(200);
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        expect(String(sendEmailSpy.mock.calls[0][0].body)).toContain(
+          'https://wedding.example.test/guest?code=VANCE2026'
+        );
+
+        // Unapproved fallback requestOrigin passed directly to BroadcastService falls back to http://localhost:3000
+        resetHouseholdRecoveryCooldownsForTests();
+        sendEmailSpy.mockClear();
+
+        await BroadcastService.requestGuestSignInRecoveryLink({
+          parsedIdentifier: { kind: 'email', email: 'eleanor.vance@example.org' },
+          config: { ...ACTIVE_EMAIL_CONFIG, baseUrl: '' },
+          requestOrigin: 'https://unapproved.attacker.example',
+          awaitDelivery: true,
+        });
+
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        expect(String(sendEmailSpy.mock.calls[0][0].body)).toContain(
+          'http://localhost:3000/guest?code=VANCE2026'
+        );
+        expect(String(sendEmailSpy.mock.calls[0][0].body)).not.toContain(
+          'unapproved.attacker.example'
+        );
+      } finally {
+        warnSpy.mockRestore();
+        if (originalAllowedHosts === undefined) {
+          delete process.env.ALLOWED_HOSTS;
+        } else {
+          process.env.ALLOWED_HOSTS = originalAllowedHosts;
+        }
+        if (originalTrustProxy === undefined) {
+          delete process.env.TRUST_PROXY;
+        } else {
+          process.env.TRUST_PROXY = originalTrustProxy;
+        }
+      }
+    });
+
+    it('aborts stalled Twilio SMS fetches via AbortSignal.timeout and clears cooldown for retry', async () => {
+      const originalFetch = global.fetch;
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+      sendSmsSpy.mockRestore();
+
+      const smsHousehold = {
+        ...invitedHousehold,
+        id: 'inv-twilio-timeout',
+        code: 'TWILIOTO26',
+        email: null,
+        extraFields: null,
+        guestName: 'Marcus Sterling',
+        members: [
+          {
+            fullName: 'Marcus Sterling',
+            firstName: 'Marcus',
+            lastName: 'Sterling',
+            role: 'PRIMARY',
+            email: null,
+            phone: '+15559876543',
+            displayOrder: 0,
+          },
+        ],
+      };
+
+      try {
+        mockFindMany.mockResolvedValue([smsHousehold]);
+        mockGetAppConfig.mockResolvedValue({
+          ...ACTIVE_SMS_ONLY_CONFIG,
+          smsTimeoutMs: 40,
+        });
+
+        global.fetch = jest.fn((_url: string | URL | Request, init?: RequestInit) => {
+          return new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (signal?.aborted) {
+              reject(signal.reason ?? new DOMException('Timed out', 'TimeoutError'));
+              return;
+            }
+            signal?.addEventListener(
+              'abort',
+              () => {
+                reject(signal.reason ?? new DOMException('Timed out', 'TimeoutError'));
+              },
+              { once: true }
+            );
+          });
+        }) as unknown as typeof fetch;
+
+        const stalledRes = await recoverPost(
+          new NextRequest('http://localhost:3000/api/guest/recover', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-forwarded-for': '198.51.100.91',
+            },
+            body: JSON.stringify({ identifier: 'Marcus Sterling' }),
+          })
+        );
+        expect(stalledRes.status).toBe(200);
+        expect(timeoutSpy).toHaveBeenCalledWith(40);
+
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(errorSpy).toHaveBeenCalledWith(
+          '[BroadcastService] Guest sign-in link recovery dispatch failed:',
+          expect.stringMatching(/Twilio API request timed out after 40ms/i)
+        );
+
+        // Cooldown was cleared on timeout, so retry dispatches once Twilio responds 201
+        const recoveredFetch = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 201,
+          text: async () => '{}',
+        });
+        global.fetch = recoveredFetch as unknown as typeof fetch;
+
+        const retryRes = await recoverPost(
+          new NextRequest('http://localhost:3000/api/guest/recover', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-forwarded-for': '198.51.100.92',
+            },
+            body: JSON.stringify({ identifier: 'Marcus Sterling' }),
+          })
+        );
+        expect(retryRes.status).toBe(200);
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(recoveredFetch).toHaveBeenCalledTimes(1);
+      } finally {
+        global.fetch = originalFetch;
+        timeoutSpy.mockRestore();
+        errorSpy.mockRestore();
+        sendSmsSpy = jest
+          .spyOn(MultiChannelMessagingProvider.prototype, 'sendSms')
+          .mockResolvedValue({ success: true });
+      }
     });
   });
 
