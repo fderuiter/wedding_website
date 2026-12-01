@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { useTheme } from '@/components/ThemeProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import type { PerformanceTier } from './components/HeartScene';
 
 const HeartScene = dynamic(() => import('./components/HeartScene'), {
@@ -65,6 +66,7 @@ function WebGLFallback({
   secondaryColor,
   accentColor,
   isPaused = false,
+  statusNotice,
 }: {
   partner1Name?: string;
   partner2Name?: string;
@@ -74,6 +76,7 @@ function WebGLFallback({
   secondaryColor: string;
   accentColor: string;
   isPaused?: boolean;
+  statusNotice?: string;
 }) {
   const { glowFilter } = useTheme();
   const p1 = partner1Name || brideName || '';
@@ -82,7 +85,7 @@ function WebGLFallback({
   const [isDragging, setIsDragging] = useState(false);
   const dragStart = useRef({ x: 0, y: 0 });
   const positionStart = useRef({ x: 0, y: 0 });
-  const [announcement, setAnnouncement] = useState('');
+  const [announcement, setAnnouncement] = useState(statusNotice || '');
 
   const getEventCoordinates = (e: React.PointerEvent) => {
     if (typeof e.clientX === 'number' && !isNaN(e.clientX)) {
@@ -166,27 +169,33 @@ function WebGLFallback({
         onKeyDown={handleKeyDown}
       >
         <svg
-          width="200"
-          height="200"
+          width="240"
+          height="220"
           viewBox="0 0 24 24"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
           aria-hidden="true"
           role="img"
           className={isPaused ? 'animate-none' : 'animate-pulse motion-reduce:animate-none'}
-          style={{ filter: glowFilter || `drop-shadow(0 0 10px ${accentColor})` }}
+          style={{
+            filter:
+              glowFilter ||
+              `drop-shadow(0 0 25px ${accentColor || 'rgba(244, 63, 94, 0.45)'}) drop-shadow(0 0 50px rgba(225, 29, 72, 0.25))`,
+          }}
         >
           <path
             d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
-            fill={primaryColor || '#ffa0e0'}
-            stroke={secondaryColor || '#ffffff'}
-            strokeWidth="1"
+            fill={primaryColor || '#f43f5e'}
+            stroke={secondaryColor || 'rgba(255, 255, 255, 0.85)'}
+            strokeWidth="0.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none font-bold select-none text-white text-sm">
-          <span>{p1}</span>
-          <span className="text-xs font-normal opacity-80">&amp;</span>
-          <span>{p2}</span>
+        <div className="absolute inset-0 flex flex-col items-center justify-center pb-4 px-8 text-center pointer-events-none select-none text-white">
+          <span className="text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">{p1}</span>
+          <span className="text-xs font-normal opacity-80 leading-none my-0.5">&amp;</span>
+          <span className="text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">{p2}</span>
         </div>
       </div>
     </div>
@@ -230,7 +239,10 @@ export default function HeartClient({
   const [isPaused, setIsPaused] = useState(false);
   const [scale, setScale] = useState(0.6);
   const [resetKey, setResetKey] = useState(0);
+  const [canvasInstanceKey, setCanvasInstanceKey] = useState(0);
   const [sceneReady, setSceneReady] = useState(false);
+  const [isContextLost, setIsContextLost] = useState(false);
+  const [hasSceneError, setHasSceneError] = useState(false);
   const webglSupported = useSyncExternalStore(
     subscribeToWebGLSupport,
     isWebGLAvailable,
@@ -246,11 +258,28 @@ export default function HeartClient({
   const handleTogglePause = useCallback(() => {
     setIsPaused((prev) => !prev);
   }, []);
+  const handleContextLost = useCallback(() => {
+    setIsContextLost(true);
+  }, []);
+  const handleContextRestored = useCallback(() => {
+    setIsContextLost(false);
+    setInteracted(false);
+    setResetKey((prevKey) => prevKey + 1);
+  }, []);
+  const handleSceneError = useCallback(() => {
+    setHasSceneError(true);
+  }, []);
 
   const handleReset = () => {
+    const recoveringFromFailure = isContextLost || hasSceneError;
     setInteracted(false);
     setPerformanceTier('high');
     setResetKey((prevKey) => prevKey + 1);
+    if (recoveringFromFailure) {
+      setIsContextLost(false);
+      setHasSceneError(false);
+      setCanvasInstanceKey((prevKey) => prevKey + 1);
+    }
   };
 
   useEffect(() => {
@@ -266,59 +295,14 @@ export default function HeartClient({
 
   const pageHeading =
     p1 && p2 ? `Interactive 3D Heart — ${p1} & ${p2}` : 'Interactive 3D Heart';
-
-  if (webglSupported === false) {
-    return (
-      <div className="fixed inset-0 bg-black select-none" data-testid="webgl-fallback-container">
-        <h1 className="sr-only">{pageHeading}</h1>
-        <div className="absolute top-0 right-0 z-[60] m-4 flex flex-wrap justify-end gap-2">
-          <Button
-            type="button"
-            variant="inverse"
-            size="sm"
-            pressed={isPaused}
-            onClick={handleTogglePause}
-          >
-            {isPaused ? 'Resume Animation' : 'Pause Animation'}
-          </Button>
-          <Button
-            type="button"
-            variant="inverse"
-            size="sm"
-            onClick={handleReset}
-            aria-label="Reset heart"
-          >
-            Reset
-          </Button>
-          <Link
-            href="/"
-            className={getButtonClassName({ variant: 'inverse', size: 'sm' })}
-            style={BUTTON_DEFAULT_STYLE}
-          >
-            Back Home
-          </Link>
-        </div>
-        <WebGLFallback
-          key={resetKey}
-          partner1Name={p1}
-          partner2Name={p2}
-          primaryColor={themePrimary}
-          secondaryColor={themeSecondary}
-          accentColor={themeAccent}
-          isPaused={isPaused}
-        />
-        <div
-          data-testid="heart-keyboard-hint"
-          className={`pointer-events-none absolute ${hintBottomClass} left-1/2 z-20 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-white/15 bg-stone-900/90 px-4 py-1.5 text-center text-xs tracking-wide text-stone-100 shadow-lg backdrop-blur-md`}
-        >
-          Use arrow keys to move the heart
-        </div>
-      </div>
-    );
-  }
+  const isRuntimeFallback = isContextLost || hasSceneError;
+  const isFallbackActive = webglSupported === false || isRuntimeFallback;
 
   return (
-    <div className="fixed inset-0 bg-black select-none">
+    <div
+      className="fixed inset-0 bg-black select-none"
+      data-testid={isFallbackActive ? 'webgl-fallback-container' : undefined}
+    >
       <h1 className="sr-only">{pageHeading}</h1>
       <div className="absolute top-0 right-0 z-[60] m-4 flex flex-wrap justify-end gap-2">
         <Button
@@ -347,7 +331,7 @@ export default function HeartClient({
           Back Home
         </Link>
       </div>
-      {!sceneReady && (
+      {!isFallbackActive && !sceneReady && (
         <div
           data-testid="heart-loading-overlay"
           className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-sm text-white"
@@ -355,29 +339,56 @@ export default function HeartClient({
           Loading…
         </div>
       )}
-      {webglSupported && (
-        <HeartScene
-          scale={scale}
-          interacted={interacted}
-          onInteract={handleInteract}
-          isPaused={isPaused}
-          performanceTier={performanceTier}
-          onTierChange={setPerformanceTier}
-          resetKey={resetKey}
-          onReady={markSceneReady}
+      {isFallbackActive && (
+        <WebGLFallback
+          key={`fallback-${resetKey}`}
+          partner1Name={p1}
+          partner2Name={p2}
           primaryColor={themePrimary}
           secondaryColor={themeSecondary}
           accentColor={themeAccent}
-          lighting={lighting}
-          partner1Name={p1}
-          partner2Name={p2}
+          isPaused={isPaused}
+          statusNotice={
+            isRuntimeFallback ? 'Switched to 2D heart after 3D graphics reset.' : undefined
+          }
         />
+      )}
+      {webglSupported && !hasSceneError && (
+        <ErrorBoundary
+          key={`canvas-${canvasInstanceKey}`}
+          onError={handleSceneError}
+          fallback={null}
+        >
+          <HeartScene
+            isContextLost={isContextLost}
+            onContextLost={handleContextLost}
+            onContextRestored={handleContextRestored}
+            scale={scale}
+            interacted={interacted}
+            onInteract={handleInteract}
+            isPaused={isPaused}
+            performanceTier={performanceTier}
+            onTierChange={setPerformanceTier}
+            resetKey={resetKey}
+            onReady={markSceneReady}
+            primaryColor={themePrimary}
+            secondaryColor={themeSecondary}
+            accentColor={themeAccent}
+            lighting={lighting}
+            partner1Name={p1}
+            partner2Name={p2}
+          />
+        </ErrorBoundary>
       )}
       <div
         data-testid="heart-keyboard-hint"
         className={`pointer-events-none absolute ${hintBottomClass} left-1/2 z-20 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-white/15 bg-stone-900/90 px-4 py-1.5 text-center text-xs tracking-wide text-stone-100 shadow-lg backdrop-blur-md`}
       >
-        Use arrow keys to move the heart, Space or Enter to break it
+        {isRuntimeFallback
+          ? 'Switched to 2D heart after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D'
+          : webglSupported === false
+            ? 'Use arrow keys to move the heart'
+            : 'Use arrow keys to move the heart, Space or Enter to break it'}
       </div>
     </div>
   );

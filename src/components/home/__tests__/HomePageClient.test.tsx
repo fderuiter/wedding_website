@@ -204,28 +204,28 @@ describe('HomePageClient', () => {
     expect(screen.getByText(/June 20, 2027/)).toBeInTheDocument();
 
     // Google Calendar
-    fireEvent.click(screen.getByRole('button', { name: 'Add to Calendar' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add to Calendar:/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Google' }));
     const googleUrl = new URL(openSpy.mock.calls[0][0] as string);
     expect(googleUrl.searchParams.get('dates')).toBe('20270620T160000/20270620T220000');
     expect(googleUrl.searchParams.get('ctz')).toBe('America/Chicago');
 
     // Outlook Calendar (16:00 CDT = 21:00 UTC)
-    fireEvent.click(screen.getByRole('button', { name: 'Add to Calendar' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add to Calendar:/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Outlook.com' }));
     const outlookUrl = new URL(openSpy.mock.calls[1][0] as string);
     expect(outlookUrl.searchParams.get('startdt')).toBe('2027-06-20T16:00:00-05:00');
     expect(outlookUrl.searchParams.get('enddt')).toBe('2027-06-20T22:00:00-05:00');
 
     // Yahoo Calendar (16:00 CDT = 20270620T210000Z)
-    fireEvent.click(screen.getByRole('button', { name: 'Add to Calendar' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add to Calendar:/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Yahoo' }));
     const yahooUrl = new URL(openSpy.mock.calls[2][0] as string);
     expect(yahooUrl.searchParams.get('st')).toBe('20270620T210000Z');
     expect(yahooUrl.searchParams.get('et')).toBe('20270621T030000Z');
 
     // Apple / .ics download
-    fireEvent.click(screen.getByRole('button', { name: 'Add to Calendar' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add to Calendar:/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: /Apple/i }));
     expect(capturedBlobText).toContain('DTSTART;TZID=America/Chicago:20270620T160000');
     expect(capturedBlobText).toContain('DTEND;TZID=America/Chicago:20270620T220000');
@@ -248,7 +248,7 @@ describe('HomePageClient', () => {
       />
     );
     expect(screen.getByText(/June 20, 2027/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Add to Calendar' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Add to Calendar:/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Google' }));
     const laGoogleUrl = new URL(openSpy.mock.calls[0][0] as string);
     expect(laGoogleUrl.searchParams.get('dates')).toBe('20270620T193000/20270621T013000');

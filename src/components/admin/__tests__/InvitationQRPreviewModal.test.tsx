@@ -84,6 +84,9 @@ describe('InvitationQRPreviewModal Component', () => {
     render(<InvitationQRPreviewModal {...defaultProps} />);
 
     const dialog = screen.getByRole('dialog', { name: 'Guest Invitation QR Preview' });
+    const codeBadge = screen.getByText('PEMBERLEY26');
+    expect(codeBadge).toHaveClass('text-red-700');
+    expect(codeBadge).toHaveClass('dark:text-red-300');
     expect(
       await axe(dialog, { rules: { 'label-content-name-mismatch': { enabled: true } } })
     ).toHaveNoViolations();

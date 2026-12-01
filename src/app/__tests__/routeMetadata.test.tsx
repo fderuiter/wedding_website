@@ -4,7 +4,11 @@ import ts from 'typescript';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
+import { getContrastRatio, hexToRgb } from '@/lib/theme/stylesheet';
 import GlobalError from '../global-error';
+
+expect.extend(toHaveNoViolations);
 import { metadata as notFoundMetadata } from '../not-found';
 
 const APP_DIR = path.resolve(process.cwd(), 'src/app');
@@ -240,12 +244,14 @@ describe('Route and Error Metadata Coverage (WCAG 2.4.2 Page Titled)', () => {
     });
   });
 
-  it('renders <html lang="en"> with <head><title>Critical Application Error</title></head> and syncs document.title in GlobalError', () => {
+  it('renders <html lang="en"> with viewport metadata, <title>, <main>, role="alert", calibrated contrast, and syncs document.title in GlobalError', async () => {
     const globalErrorPath = path.join(APP_DIR, 'global-error.tsx');
     const sf = parseSourceFile(globalErrorPath);
 
     let hasHtmlLangEn = false;
+    let hasViewportMetaInHead = false;
     let hasTitleInHead = false;
+    let hasMainLandmark = false;
     let hasDocumentTitleSync = false;
 
     const visit = (node: ts.Node) => {
@@ -269,7 +275,23 @@ describe('Route and Error Metadata Coverage (WCAG 2.4.2 Page Titled)', () => {
             if (ts.isJsxElement(child) && child.openingElement.tagName.getText(sf) === 'title') {
               hasTitleInHead = child.children.length > 0;
             }
+            if (ts.isJsxSelfClosingElement(child) && child.tagName.getText(sf) === 'meta') {
+              const isViewport = child.attributes.properties.some(
+                (attr) =>
+                  ts.isJsxAttribute(attr) &&
+                  attr.name.getText(sf) === 'name' &&
+                  attr.initializer &&
+                  ts.isStringLiteral(attr.initializer) &&
+                  attr.initializer.text === 'viewport'
+              );
+              if (isViewport) {
+                hasViewportMetaInHead = true;
+              }
+            }
           }
+        }
+        if (tag === 'main') {
+          hasMainLandmark = true;
         }
       }
       if (
@@ -287,8 +309,14 @@ describe('Route and Error Metadata Coverage (WCAG 2.4.2 Page Titled)', () => {
     visit(sf);
 
     expect(hasHtmlLangEn).toBe(true);
+    expect(hasViewportMetaInHead).toBe(true);
     expect(hasTitleInHead).toBe(true);
+    expect(hasMainLandmark).toBe(true);
     expect(hasDocumentTitleSync).toBe(true);
+
+    // Fallback #FCA5A5 against dark #111827 / mixed #1D2432 surface maintains >= 4.5:1 contrast
+    expect(getContrastRatio(hexToRgb('#FCA5A5'), hexToRgb('#111827'))).toBeGreaterThanOrEqual(4.5);
+    expect(getContrastRatio(hexToRgb('#FCA5A5'), hexToRgb('#1D2432'))).toBeGreaterThanOrEqual(4.5);
 
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -297,11 +325,22 @@ describe('Route and Error Metadata Coverage (WCAG 2.4.2 Page Titled)', () => {
 
       const markup = renderToStaticMarkup(<GlobalError error={fatalError} reset={resetMock} />);
       expect(markup).toContain('<html lang="en">');
+      expect(markup).toContain('<meta name="viewport" content="width=device-width, initial-scale=1"/>');
       expect(markup).toMatch(/<head>.*<title>Critical Application Error<\/title>.*<\/head>/);
+      expect(markup).toContain('<main');
+      expect(markup).toContain('role="alert"');
+      expect(markup).toContain('var(--color-primary-text, #FCA5A5)');
 
       document.title = 'Previous Title';
-      render(<GlobalError error={fatalError} reset={resetMock} />);
+      const { container } = render(<GlobalError error={fatalError} reset={resetMock} />);
       expect(document.title).toBe('Critical Application Error');
+      expect(screen.getByRole('main')).toBeInTheDocument();
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: 'Critical Application Error' }).getAttribute('style')
+      ).toContain('var(--color-primary-text, #FCA5A5)');
+
+      expect(await axe(container)).toHaveNoViolations();
 
       fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
       expect(resetMock).toHaveBeenCalledTimes(1);

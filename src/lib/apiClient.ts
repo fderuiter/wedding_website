@@ -8,7 +8,14 @@ export { ApiError };
  */
 interface ApiClientConfig {
   onUnauthorized?: () => void;
+  skipAuthRedirect?: boolean;
 }
+
+interface ApiRequestOptions extends RequestInit {
+  skipAuthRedirect?: boolean;
+}
+
+type ApiMethodOptions = Omit<ApiRequestOptions, 'method' | 'body'>;
 
 export interface ApiPaginationMeta {
   totalCount?: number;
@@ -113,7 +120,10 @@ export class ApiClient {
     this.config = config;
   }
 
-  private async handleResponseWithMeta<T>(res: Response): Promise<ApiResponseWithMeta<T>> {
+  private async handleResponseWithMeta<T>(
+    res: Response,
+    options?: { skipAuthRedirect?: boolean }
+  ): Promise<ApiResponseWithMeta<T>> {
     let isJson = false;
     if (res.headers && typeof res.headers.get === 'function') {
       isJson = res.headers.get('content-type')?.includes('application/json') ?? false;
@@ -135,7 +145,8 @@ export class ApiClient {
     }
 
     if (!res.ok) {
-      if (res.status === 401 && this.config.onUnauthorized) {
+      const skipAuthRedirect = options?.skipAuthRedirect ?? this.config.skipAuthRedirect ?? false;
+      if (res.status === 401 && !skipAuthRedirect && this.config.onUnauthorized) {
         this.config.onUnauthorized();
       }
       const message = (data && data.error) ? data.error : (data && data.message) ? data.message : res.statusText || 'API Error';
@@ -176,13 +187,17 @@ export class ApiClient {
     };
   }
 
-  private async handleResponse<T>(res: Response): Promise<T> {
-    const result = await this.handleResponseWithMeta<T>(res);
+  private async handleResponse<T>(
+    res: Response,
+    options?: { skipAuthRedirect?: boolean }
+  ): Promise<T> {
+    const result = await this.handleResponseWithMeta<T>(res, options);
     return result.data;
   }
 
-  private buildFetchOptions(options: RequestInit = {}): RequestInit {
+  private buildFetchOptions(options: ApiRequestOptions = {}): RequestInit {
     const fetchOptions: RequestInit = { ...options };
+    delete (fetchOptions as ApiRequestOptions).skipAuthRedirect;
 
     if (options.body && !(options.body instanceof FormData)) {
       if (!fetchOptions.headers) {
@@ -208,27 +223,27 @@ export class ApiClient {
     return fetchOptions;
   }
 
-  async requestWithMeta<T = any>(url: string, options: RequestInit = {}): Promise<ApiResponseWithMeta<T>> {
+  async requestWithMeta<T = any>(url: string, options: ApiRequestOptions = {}): Promise<ApiResponseWithMeta<T>> {
     const fetchOptions = this.buildFetchOptions(options);
     const res = await fetch(withBasePath(url), fetchOptions);
-    return this.handleResponseWithMeta<T>(res);
+    return this.handleResponseWithMeta<T>(res, { skipAuthRedirect: options.skipAuthRedirect });
   }
 
-  async request<T = any>(url: string, options: RequestInit = {}): Promise<T> {
+  async request<T = any>(url: string, options: ApiRequestOptions = {}): Promise<T> {
     const fetchOptions = this.buildFetchOptions(options);
     const res = await fetch(withBasePath(url), fetchOptions);
-    return this.handleResponse<T>(res);
+    return this.handleResponse<T>(res, { skipAuthRedirect: options.skipAuthRedirect });
   }
 
-  getWithMeta<T = any>(url: string, options?: Omit<RequestInit, 'method' | 'body'>): Promise<ApiResponseWithMeta<T>> {
+  getWithMeta<T = any>(url: string, options?: ApiMethodOptions): Promise<ApiResponseWithMeta<T>> {
     return this.requestWithMeta<T>(url, { ...options, method: 'GET' });
   }
 
-  get<T = any>(url: string, options?: Omit<RequestInit, 'method' | 'body'>): Promise<T> {
+  get<T = any>(url: string, options?: ApiMethodOptions): Promise<T> {
     return this.request<T>(url, { ...options, method: 'GET' });
   }
 
-  post<T = any>(url: string, data?: any, options?: Omit<RequestInit, 'method' | 'body'>): Promise<T> {
+  post<T = any>(url: string, data?: any, options?: ApiMethodOptions): Promise<T> {
     const isFormData = data instanceof FormData;
     return this.request<T>(url, {
       ...options,
@@ -237,7 +252,7 @@ export class ApiClient {
     });
   }
 
-  put<T = any>(url: string, data?: any, options?: Omit<RequestInit, 'method' | 'body'>): Promise<T> {
+  put<T = any>(url: string, data?: any, options?: ApiMethodOptions): Promise<T> {
     const isFormData = data instanceof FormData;
     return this.request<T>(url, {
       ...options,
@@ -246,7 +261,7 @@ export class ApiClient {
     });
   }
 
-  patch<T = any>(url: string, data?: any, options?: Omit<RequestInit, 'method' | 'body'>): Promise<T> {
+  patch<T = any>(url: string, data?: any, options?: ApiMethodOptions): Promise<T> {
     const isFormData = data instanceof FormData;
     return this.request<T>(url, {
       ...options,
@@ -255,8 +270,8 @@ export class ApiClient {
     });
   }
 
-  delete<T = any>(url: string, data?: any, options?: Omit<RequestInit, 'method' | 'body'>): Promise<T> {
-    if (data && (data.headers || data.signal || data.credentials || data.mode) && !data.ids && !data.data) {
+  delete<T = any>(url: string, data?: any, options?: ApiMethodOptions): Promise<T> {
+    if (data && (data.headers || data.signal || data.credentials || data.mode || data.skipAuthRedirect !== undefined) && !data.ids && !data.data) {
       return this.request<T>(url, { ...data, method: 'DELETE' });
     }
     const isFormData = data instanceof FormData;

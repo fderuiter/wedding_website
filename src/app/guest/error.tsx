@@ -14,7 +14,7 @@ export default function GuestError({
       error={error}
       reset={reset}
       title="Guest Portal Error"
-      message="An unexpected error occurred while loading the guest mailing address portal. Please try again or return home."
+      message="An unexpected error occurred while loading the guest portal. Please try again or return home."
       resetLabel="Try Again"
       secondaryAction={{
         label: 'Return Home',
