@@ -449,17 +449,21 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     }
 
     const releaseOnSection = extractTopLevelSection(releaseWorkflow, 'on');
-    expect(releaseOnSection).toContain('workflow_run:');
-    expect(releaseOnSection).toContain('- Publish Release Artifact');
-    expect(releaseOnSection).toContain('- completed');
+    expect(releaseOnSection).not.toContain('workflow_run:');
+    expect(releaseOnSection).toContain('push:');
+    expect(releaseOnSection).toContain('tags:');
+    expect(releaseOnSection).toContain("- 'v*'");
     expect(releaseOnSection).toContain('workflow_dispatch:');
     const releaseConcurrency = extractTopLevelSection(releaseWorkflow, 'concurrency');
+    expect(releaseConcurrency).toContain('group: github-release-${{ inputs.tag_name || github.ref_name }}');
     expect(releaseConcurrency).toContain('cancel-in-progress: false');
     expect(releaseConcurrency).toContain('queue: max');
 
     const releaseJobs = parseWorkflowJobs(releaseWorkflow);
     const prepareReleaseSection = extractJobSection(releaseWorkflow, 'prepare-release');
     const publishReleaseSection = extractJobSection(releaseWorkflow, 'publish-release');
+    expect(prepareReleaseSection).toContain('timeout-minutes: 55');
+    expect(publishReleaseSection).toContain('timeout-minutes: 10');
     expect(releaseJobs['prepare-release']?.permissions).toEqual({
       contents: 'read',
       actions: 'read',
@@ -467,6 +471,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       attestations: 'read',
     });
     expect(prepareReleaseSection).not.toContain(': write');
+    expect(prepareReleaseSection).toContain('actions/workflows/publish-artifact.yml/runs');
     expect(releaseJobs['publish-release']?.needs).toEqual(['prepare-release']);
     expect(releaseJobs['publish-release']?.permissions).toEqual({
       contents: 'write',
@@ -479,6 +484,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(publishReleaseSection).toContain('sha256sum --check --strict SHA256SUMS');
     expect(publishReleaseSection).toContain('actions/attest-build-provenance@');
     expect(publishReleaseSection).toContain('gh release create');
+    expect(publishReleaseSection).toContain('gh release edit');
+    expect(publishReleaseSection).toContain('--prerelease=${IS_PRERELEASE}');
+    expect(publishReleaseSection).toContain('--draft=false');
+    expect(publishReleaseSection).toContain('--latest=${EFFECTIVE_MAKE_LATEST}');
 
     const preflightJobSection = extractJobSection(publishWorkflow, 'preflight');
     const buildJobSection = extractJobSection(publishWorkflow, 'build');
@@ -955,12 +964,17 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     };
 
     try {
-      fs.mkdirSync(repoDir, { recursive: true });
+      fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true });
+      fs.copyFileSync(
+        path.join(process.cwd(), 'scripts', 'release-integrity.sh'),
+        path.join(repoDir, 'scripts', 'release-integrity.sh')
+      );
+      fs.chmodSync(path.join(repoDir, 'scripts', 'release-integrity.sh'), 0o755);
       execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
       execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir, stdio: 'ignore' });
       execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' });
       fs.writeFileSync(path.join(repoDir, 'README.md'), 'init\n');
-      execFileSync('git', ['add', 'README.md'], { cwd: repoDir, stdio: 'ignore' });
+      execFileSync('git', ['add', 'README.md', 'scripts/release-integrity.sh'], { cwd: repoDir, stdio: 'ignore' });
       execFileSync('git', ['commit', '-m', 'initial'], { cwd: repoDir, stdio: 'ignore' });
 
       for (const computeTagScript of computeTagScripts) {
@@ -1105,9 +1119,526 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           `tags=ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:${sampleSha}`
         );
         expect(shaOutputs).not.toContain(':latest');
+
+        // 7. SemVer +build tags normalize + to _ for OCI tags and strip +build before -prerelease detection
+        for (const t of execFileSync('git', ['tag', '-l'], { cwd: repoDir, encoding: 'utf8' })
+          .split(/\r?\n/)
+          .filter(Boolean)) {
+          execFileSync('git', ['tag', '-d', t], { cwd: repoDir, stdio: 'ignore' });
+        }
+        execFileSync('git', ['tag', 'v0.1.0+20261127'], { cwd: repoDir, stdio: 'ignore' });
+        const build010Outputs = runComputeMeta(computeTagScript, {
+          GITHUB_REF: 'refs/tags/v0.1.0+20261127',
+          GITHUB_REF_NAME: 'v0.1.0+20261127',
+        });
+        expect(build010Outputs).toContain('tag_name=v0.1.0_20261127');
+        expect(build010Outputs).toContain('release_tag=v0.1.0+20261127');
+        expect(build010Outputs).toContain('is_prerelease=false');
+        expect(build010Outputs).toContain(':latest');
+
+        // Hyphen inside +2026-11-27 build metadata MUST NOT trigger pre-release classification
+        execFileSync('git', ['tag', 'v0.2.0+2026-11-27'], { cwd: repoDir, stdio: 'ignore' });
+        const build020Outputs = runComputeMeta(computeTagScript, {
+          GITHUB_REF: 'refs/tags/v0.2.0+2026-11-27',
+          GITHUB_REF_NAME: 'v0.2.0+2026-11-27',
+        });
+        expect(build020Outputs).toContain('tag_name=v0.2.0_2026-11-27');
+        expect(build020Outputs).toContain('release_tag=v0.2.0+2026-11-27');
+        expect(build020Outputs).toContain('is_prerelease=false');
+        expect(build020Outputs).toContain(
+          `tags=ghcr.io/fderuiter/wedding_website:v0.2.0_2026-11-27,ghcr.io/fderuiter/wedding_website:${sampleSha},ghcr.io/fderuiter/wedding_website:latest,fderuiter/wedding-website:v0.2.0_2026-11-27,fderuiter/wedding-website:${sampleSha},fderuiter/wedding-website:latest`
+        );
+
+        execFileSync('git', ['tag', 'v0.2.0-rc.1+build.1'], { cwd: repoDir, stdio: 'ignore' });
+        const buildRcOutputs = runComputeMeta(computeTagScript, {
+          GITHUB_REF: 'refs/tags/v0.2.0-rc.1+build.1',
+          GITHUB_REF_NAME: 'v0.2.0-rc.1+build.1',
+        });
+        expect(buildRcOutputs).toContain('tag_name=v0.2.0-rc.1_build.1');
+        expect(buildRcOutputs).toContain('release_tag=v0.2.0-rc.1+build.1');
+        expect(buildRcOutputs).toContain('is_prerelease=true');
+        expect(buildRcOutputs).not.toContain(':latest');
       }
     } finally {
       fs.rmSync(tempOutDir, { recursive: true, force: true });
+    }
+  });
+
+  it('scopes :latest and MAKE_LATEST to post-epoch 0.1.0 tags, enforces package.json & CHANGELOG parity, polls publish-artifact.yml, and resolves +build/_ OIDC refs', async () => {
+    const parsedPublish = parseDocument(publishWorkflow, { version: '1.2', strict: true }).toJS() as {
+      jobs?: { preflight?: { steps?: Array<{ id?: string; run?: string }> } };
+    };
+    const parsedRelease = parseDocument(releaseWorkflow, { version: '1.2', strict: true }).toJS() as {
+      jobs?: { 'prepare-release'?: { steps?: Array<{ id?: string; run?: string }> } };
+    };
+    const parsedDeployProvider = parseDocument(deployProviderWorkflow, {
+      version: '1.2',
+      strict: true,
+    }).toJS() as {
+      jobs?: { preflight?: { steps?: Array<{ id?: string; run?: string }> } };
+    };
+
+    const publishMetaRun = parsedPublish.jobs?.preflight?.steps?.find((s) => s.id === 'meta')?.run;
+    const publishVerifyVersionRun = parsedPublish.jobs?.preflight?.steps?.find(
+      (s) => s.id === 'verify-version'
+    )?.run;
+    const releaseValidateTagRun = parsedRelease.jobs?.['prepare-release']?.steps?.find(
+      (s) => s.id === 'validate-tag'
+    )?.run;
+    const releaseWaitArtifactRun = parsedRelease.jobs?.['prepare-release']?.steps?.find(
+      (s) => s.id === 'wait-artifact'
+    )?.run;
+    const releaseResolveRun = parsedRelease.jobs?.['prepare-release']?.steps?.find(
+      (s) => s.id === 'resolve'
+    )?.run;
+    const deployProviderProvenanceRun = parsedDeployProvider.jobs?.preflight?.steps?.find(
+      (s) => s.id === 'provenance'
+    )?.run;
+
+    expect(publishMetaRun).toBeDefined();
+    expect(publishVerifyVersionRun).toBeDefined();
+    expect(releaseValidateTagRun).toBeDefined();
+    expect(releaseWaitArtifactRun).toBeDefined();
+    expect(releaseResolveRun).toBeDefined();
+    expect(deployProviderProvenanceRun).toBeDefined();
+
+    // 1. Live repository contains legacy v2.0.2 @ 40404d47 and epoch commit 59039805f0fcd19bbe0c65a6fa1a40f62fe92f02:
+    // candidate tags v0.1.0, v0.2.0, and v1.0.0 MUST evaluate PUBLISH_LATEST=true across publish-artifact.yml
+    const liveHeadSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const legacyV202Sha = execFileSync('git', ['rev-parse', 'refs/tags/v2.0.2^{commit}'], {
+      encoding: 'utf8',
+    }).trim();
+    expect(legacyV202Sha.startsWith('40404d47')).toBe(true);
+
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'semver-epoch-gates-'));
+    const outFile = path.join(tempRoot, 'github_output.txt');
+    const bareOrigin = path.join(tempRoot, 'origin.git');
+    const epochRepo = path.join(tempRoot, 'epoch-repo');
+    const binDir = path.join(tempRoot, 'bin');
+    fs.mkdirSync(binDir, { recursive: true });
+
+    let mockCiRuns: Array<Record<string, unknown>> = [];
+    let mockPublishRuns: Array<Record<string, unknown>> = [];
+    const apiServer = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname.endsWith('/actions/workflows/ci.yml/runs')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ workflow_runs: mockCiRuns }));
+        return;
+      }
+      if (url.pathname.endsWith('/actions/workflows/publish-artifact.yml/runs')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ workflow_runs: mockPublishRuns }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => apiServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = apiServer.address();
+    const apiPort = typeof addr === 'object' && addr ? addr.port : 0;
+    const apiBaseUrl = `http://127.0.0.1:${apiPort}`;
+
+    try {
+      for (const candidateTag of ['v0.1.0', 'v0.2.0', 'v1.0.0']) {
+        fs.writeFileSync(outFile, '');
+        const liveMetaRes = spawnSync('bash', ['-eo', 'pipefail', '-c', publishMetaRun!], {
+          cwd: process.cwd(),
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outFile,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            GITHUB_SHA: liveHeadSha,
+            STEPS_RESOLVED_SHA: liveHeadSha,
+            IS_MAIN_ANCESTOR: 'true',
+            EVENT_NAME: 'push',
+            RAW_INPUT_TAG: '',
+            INPUT_COMMIT_SHA: '',
+            GITHUB_REF: `refs/tags/${candidateTag}`,
+            GITHUB_REF_NAME: candidateTag,
+          },
+        });
+        expect(liveMetaRes.status).toBe(0);
+        expect(fs.readFileSync(outFile, 'utf8')).toContain('ghcr.io/fderuiter/wedding_website:latest');
+      }
+
+      // 2. Build fixture repo with pre-epoch v2.0.2, epoch commit, post-epoch v0.1.0, v0.2.0+2026-11-27, v0.2.0-rc.1+build.1, v2.0.0, and post-epoch v1.4.3
+      execFileSync('git', ['init', '--bare', bareOrigin], { stdio: 'ignore' });
+      execFileSync('git', ['init', '-b', 'main', epochRepo], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'config', 'user.name', 'Test'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'config', 'user.email', 'test@example.com'], {
+        stdio: 'ignore',
+      });
+      execFileSync('git', ['-C', epochRepo, 'remote', 'add', 'origin', bareOrigin], {
+        stdio: 'ignore',
+      });
+      fs.mkdirSync(path.join(epochRepo, 'scripts'), { recursive: true });
+      for (const s of ['release-integrity.sh', 'verify-release-target.sh', 'resolve-oci-provenance.sh']) {
+        fs.copyFileSync(path.join(process.cwd(), 'scripts', s), path.join(epochRepo, 'scripts', s));
+        fs.chmodSync(path.join(epochRepo, 'scripts', s), 0o755);
+      }
+
+      const writeReleaseFiles = (pkgVersion: string, changelogVersions: string[]) => {
+        fs.writeFileSync(
+          path.join(epochRepo, 'package.json'),
+          JSON.stringify({ name: 'wedding_website', version: pkgVersion }, null, 2) + '\n'
+        );
+        const sections = changelogVersions
+          .map(
+            (ver) =>
+              `## [${ver}] - 2026-11-27\n\n> **Adopter Action Required**: No\n\n### 🚀 Application Changes\n- Release ${ver}.\n`
+          )
+          .join('\n');
+        fs.writeFileSync(
+          path.join(epochRepo, 'CHANGELOG.md'),
+          `# Changelog\n\n## [Unreleased]\n\n> **Adopter Action Required**: No\n\n- Pending work.\n\n${sections}`
+        );
+      };
+
+      // Pre-epoch legacy v2.0.2
+      writeReleaseFiles('2.0.2', ['2.0.2']);
+      execFileSync('git', ['-C', epochRepo, 'add', '.'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'commit', '-m', 'legacy v2.0.2'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v2.0.2'], { stdio: 'ignore' });
+
+      // Versioning reset epoch commit (0.1.0)
+      writeReleaseFiles('0.1.0', ['0.1.0']);
+      execFileSync('git', ['-C', epochRepo, 'add', '.'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'commit', '-m', 'epoch reset 0.1.0'], { stdio: 'ignore' });
+      const epochSha = execFileSync('git', ['-C', epochRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v0.1.0'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v0.1.0+20261127'], { stdio: 'ignore' });
+
+      // Post-epoch 0.2.0 commit (with +build and -rc.1+build.1 tags)
+      writeReleaseFiles('0.2.0', ['0.2.0', '0.2.0-rc.1', '0.1.0']);
+      execFileSync('git', ['-C', epochRepo, 'add', '.'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'commit', '-m', 'release 0.2.0'], { stdio: 'ignore' });
+      const v020Sha = execFileSync('git', ['-C', epochRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v0.2.0+2026-11-27'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v0.2.0-rc.1+build.1'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'push', 'origin', 'main', '--tags'], { stdio: 'ignore' });
+
+      mockCiRuns = [epochSha, v020Sha].map((sha, idx) => ({
+        id: 7000 + idx,
+        event: 'push',
+        updated_at: '2026-11-30T12:00:00Z',
+        head_sha: sha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'fderuiter/wedding_website' },
+      }));
+
+      // Verify v0.2.0+2026-11-27 evaluates MAKE_LATEST=true & IS_PRERELEASE=false in release.yml resolve despite legacy v2.0.2
+      fs.writeFileSync(outFile, '');
+      const rel020Build = await runBashAsync(releaseResolveRun!, {
+        cwd: epochRepo,
+        env: {
+          ...process.env,
+          VERSIONING_EPOCH_SHA: epochSha,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          REPO: 'fderuiter/wedding_website',
+          REPO_OWNER: 'fderuiter',
+          GH_TOKEN: 'ghs_test_token',
+          EVENT_NAME: 'push',
+          CURRENT_REF: 'refs/tags/v0.2.0+2026-11-27',
+          CURRENT_REF_NAME: 'v0.2.0+2026-11-27',
+          CURRENT_SHA: v020Sha,
+        },
+      });
+      expect(rel020Build.status).toBe(0);
+      const rel020Out = fs.readFileSync(outFile, 'utf8');
+      expect(rel020Out).toContain('tag_name=v0.2.0+2026-11-27');
+      expect(rel020Out).toContain('oci_tag_name=v0.2.0_2026-11-27');
+      expect(rel020Out).toContain('is_prerelease=false');
+      expect(rel020Out).toContain('make_latest=true');
+
+      // Verify v0.2.0-rc.1+build.1 evaluates IS_PRERELEASE=true & MAKE_LATEST=false on tag-ref workflow_dispatch
+      fs.writeFileSync(outFile, '');
+      const relRcBuild = await runBashAsync(releaseResolveRun!, {
+        cwd: epochRepo,
+        env: {
+          ...process.env,
+          VERSIONING_EPOCH_SHA: epochSha,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          REPO: 'fderuiter/wedding_website',
+          REPO_OWNER: 'fderuiter',
+          GH_TOKEN: 'ghs_test_token',
+          EVENT_NAME: 'workflow_dispatch',
+          INPUT_TAG_NAME: 'v0.2.0-rc.1+build.1',
+          CURRENT_REF: 'refs/tags/v0.2.0-rc.1+build.1',
+          CURRENT_REF_NAME: 'v0.2.0-rc.1+build.1',
+          CURRENT_SHA: v020Sha,
+        },
+      });
+      expect(relRcBuild.status).toBe(0);
+      const relRcOut = fs.readFileSync(outFile, 'utf8');
+      expect(relRcOut).toContain('is_prerelease=true');
+      expect(relRcOut).toContain('make_latest=false');
+
+      // Dispatching release.yml from refs/heads/main instead of refs/tags/<tag> fails closed
+      const wrongRefDispatch = spawnSync('bash', ['-eo', 'pipefail', '-c', releaseValidateTagRun!], {
+        cwd: epochRepo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outFile,
+          EVENT_NAME: 'workflow_dispatch',
+          INPUT_TAG_NAME: 'v0.2.0+2026-11-27',
+          CURRENT_REF: 'refs/heads/main',
+          CURRENT_REF_NAME: 'main',
+          CURRENT_SHA: v020Sha,
+        },
+      });
+      expect(wrongRefDispatch.status).toBe(1);
+      expect(wrongRefDispatch.stdout + wrongRefDispatch.stderr).toContain(
+        "Release workflow must execute on 'refs/tags/v0.2.0+2026-11-27'"
+      );
+
+      // Mismatched package.json version (v0.3.0 on 0.2.0 commit) and unrecorded CHANGELOG version (v0.4.0) exit 1 in both publish-artifact.yml and release.yml
+      execFileSync('git', ['-C', epochRepo, 'checkout', 'main'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v0.3.0', v020Sha], { stdio: 'ignore' });
+      writeReleaseFiles('0.4.0', ['0.2.0', '0.1.0']);
+      execFileSync('git', ['-C', epochRepo, 'add', '.'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'commit', '-m', 'unrecorded 0.4.0'], { stdio: 'ignore' });
+      const unrecorded040Sha = execFileSync('git', ['-C', epochRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v0.4.0', unrecorded040Sha], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'push', 'origin', 'main', '--tags'], { stdio: 'ignore' });
+
+      for (const [badTag, badSha] of [
+        ['v0.3.0', v020Sha],
+        ['v0.4.0', unrecorded040Sha],
+      ] as const) {
+        const pubParityFail = spawnSync('bash', ['-eo', 'pipefail', '-c', publishVerifyVersionRun!], {
+          cwd: epochRepo,
+          encoding: 'utf8',
+          env: { ...process.env, RELEASE_TAG: badTag, RESOLVED_SHA: badSha },
+        });
+        expect(pubParityFail.status).toBe(1);
+
+        const relParityFail = spawnSync('bash', ['-eo', 'pipefail', '-c', releaseValidateTagRun!], {
+          cwd: epochRepo,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outFile,
+            EVENT_NAME: 'push',
+            CURRENT_REF: `refs/tags/${badTag}`,
+            CURRENT_REF_NAME: badTag,
+            CURRENT_SHA: badSha,
+          },
+        });
+        expect(relParityFail.status).toBe(1);
+      }
+
+      // Post-epoch v1.4.3 below post-epoch v2.0.0 evaluates PUBLISH_LATEST=false and MAKE_LATEST=false
+      writeReleaseFiles('2.0.0', ['2.0.0', '1.4.3', '0.2.0', '0.1.0']);
+      execFileSync('git', ['-C', epochRepo, 'add', '.'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'commit', '-m', 'post-epoch v2.0.0'], { stdio: 'ignore' });
+      const postEpochV200Sha = execFileSync('git', ['-C', epochRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v2.0.0', postEpochV200Sha], { stdio: 'ignore' });
+
+      writeReleaseFiles('1.4.3', ['2.0.0', '1.4.3', '0.2.0', '0.1.0']);
+      execFileSync('git', ['-C', epochRepo, 'add', '.'], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'commit', '-m', 'post-epoch v1.4.3'], { stdio: 'ignore' });
+      const postEpochV143Sha = execFileSync('git', ['-C', epochRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).trim();
+      execFileSync('git', ['-C', epochRepo, 'tag', 'v1.4.3', postEpochV143Sha], { stdio: 'ignore' });
+      execFileSync('git', ['-C', epochRepo, 'push', 'origin', 'main', '--tags'], { stdio: 'ignore' });
+      mockCiRuns.push({
+        id: 7099,
+        event: 'push',
+        updated_at: '2026-11-30T12:05:00Z',
+        head_sha: postEpochV143Sha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'fderuiter/wedding_website' },
+      });
+
+      fs.writeFileSync(outFile, '');
+      const postEpochMeta = spawnSync('bash', ['-eo', 'pipefail', '-c', publishMetaRun!], {
+        cwd: epochRepo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          VERSIONING_EPOCH_SHA: epochSha,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          GITHUB_SHA: postEpochV143Sha,
+          STEPS_RESOLVED_SHA: postEpochV143Sha,
+          IS_MAIN_ANCESTOR: 'true',
+          EVENT_NAME: 'push',
+          RAW_INPUT_TAG: '',
+          INPUT_COMMIT_SHA: '',
+          GITHUB_REF: 'refs/tags/v1.4.3',
+          GITHUB_REF_NAME: 'v1.4.3',
+        },
+      });
+      expect(postEpochMeta.status).toBe(0);
+      expect(fs.readFileSync(outFile, 'utf8')).not.toContain(':latest');
+
+      fs.writeFileSync(outFile, '');
+      const postEpochRel = await runBashAsync(releaseResolveRun!, {
+        cwd: epochRepo,
+        env: {
+          ...process.env,
+          VERSIONING_EPOCH_SHA: epochSha,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          REPO: 'fderuiter/wedding_website',
+          REPO_OWNER: 'fderuiter',
+          GH_TOKEN: 'ghs_test_token',
+          EVENT_NAME: 'push',
+          CURRENT_REF: 'refs/tags/v1.4.3',
+          CURRENT_REF_NAME: 'v1.4.3',
+          CURRENT_SHA: postEpochV143Sha,
+        },
+      });
+      expect(postEpochRel.status).toBe(0);
+      expect(fs.readFileSync(outFile, 'utf8')).toContain('make_latest=false');
+
+      // 3. Poll publish-artifact.yml completion in release.yml prepare-release (ignoring main workflow_call runs until tag run completes)
+      mockPublishRuns = [
+        {
+          id: 8100,
+          event: 'workflow_call',
+          head_branch: 'main',
+          head_sha: v020Sha,
+          status: 'completed',
+          conclusion: 'success',
+          updated_at: '2026-11-30T11:55:00Z',
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+        {
+          id: 8101,
+          event: 'push',
+          head_branch: 'v0.2.0+2026-11-27',
+          head_sha: v020Sha,
+          status: 'in_progress',
+          conclusion: null,
+          updated_at: '2026-11-30T12:00:00Z',
+          head_repository: { full_name: 'fderuiter/wedding_website' },
+        },
+      ];
+      setTimeout(() => {
+        mockPublishRuns = [
+          mockPublishRuns[0]!,
+          {
+            ...mockPublishRuns[1]!,
+            status: 'completed',
+            conclusion: 'success',
+            updated_at: '2026-11-30T12:01:00Z',
+          },
+        ];
+      }, 250);
+
+      const pollOk = await runBashAsync(releaseWaitArtifactRun!, {
+        cwd: epochRepo,
+        env: {
+          ...process.env,
+          GH_TOKEN: 'ghs_test_token',
+          GITHUB_API_URL: apiBaseUrl,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          EVENT_NAME: 'push',
+          TAG_NAME: 'v0.2.0+2026-11-27',
+          TARGET_SHA: v020Sha,
+          ARTIFACT_POLL_INTERVAL_SECONDS: '1',
+          ARTIFACT_POLL_TIMEOUT_SECONDS: '5',
+          ARTIFACT_INITIAL_GRACE_SECONDS: '2',
+        },
+      });
+      expect(pollOk.status).toBe(0);
+      expect(pollOk.stdout).toContain('Verified completed successful publish-artifact.yml run (ID: 8101)');
+
+      // 4. deploy-provider.yml provenance step resolves _-normalized OCI tag v0.2.0_2026-11-27 against refs/tags/v0.2.0+2026-11-27 OIDC certificate
+      const sampleImageDigest = `sha256:${'b'.repeat(64)}`;
+      fs.writeFileSync(
+        path.join(binDir, 'gh'),
+        `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'attestation' && args[1] === 'verify') {
+  const refIdx = args.indexOf('--source-ref');
+  const sourceRef = refIdx >= 0 ? args[refIdx + 1] : '';
+  if (sourceRef && sourceRef !== 'refs/tags/v0.2.0+2026-11-27') {
+    process.exit(1);
+  }
+  if (args.includes('--format') && args.includes('json')) {
+    process.stdout.write(JSON.stringify([{
+      verificationResult: {
+        signature: {
+          certificate: {
+            sourceRepositoryRef: 'refs/tags/v0.2.0+2026-11-27',
+            sourceRepositoryDigest: '${v020Sha}'
+          }
+        },
+        statement: {
+          predicate: {
+            buildDefinition: {
+              resolvedDependencies: [{ digest: { gitCommit: '${v020Sha}' } }]
+            }
+          }
+        }
+      }
+    }]));
+  }
+  process.exit(0);
+}
+process.exit(1);
+`,
+        { mode: 0o755 }
+      );
+      fs.writeFileSync(
+        path.join(binDir, 'docker'),
+        `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'login') process.exit(0);
+if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect' && args.includes('--raw')) {
+  process.stdout.write(JSON.stringify({ annotations: { 'org.opencontainers.image.revision': '${v020Sha}' } }));
+  process.exit(0);
+}
+process.exit(1);
+`,
+        { mode: 0o755 }
+      );
+
+      fs.writeFileSync(outFile, '');
+      const provUnderscoreRes = await runBashAsync(deployProviderProvenanceRun!, {
+        cwd: epochRepo,
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          GITHUB_OUTPUT: outFile,
+          GITHUB_API_URL: apiBaseUrl,
+          GH_TOKEN: 'ghs_test_token',
+          GITHUB_ACTOR_LOGIN: 'octocat',
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          IMAGE_URI: `ghcr.io/fderuiter/wedding_website@${sampleImageDigest}`,
+          IMAGE_DIGEST: sampleImageDigest,
+          RAW_TAG: 'v0.2.0_2026-11-27',
+          INPUT_SOURCE_REF: '',
+          REPO_OWNER: 'fderuiter',
+          SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
+        },
+      });
+      expect(provUnderscoreRes.status).toBe(0);
+      expect(fs.readFileSync(outFile, 'utf8')).toContain('source_ref=refs/tags/v0.2.0+2026-11-27');
+    } finally {
+      await new Promise<void>((resolve) => apiServer.close(() => resolve()));
+      fs.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 
@@ -2655,9 +3186,26 @@ process.exit(1);
       execFileSync('git', ['init', '--initial-branch=main'], { cwd: releaseRepoDir });
       execFileSync('git', ['config', 'user.email', 'release@example.com'], { cwd: releaseRepoDir });
       execFileSync('git', ['config', 'user.name', 'Release Bot'], { cwd: releaseRepoDir });
-      fs.copyFileSync(
-        path.join(process.cwd(), 'CHANGELOG.md'),
-        path.join(releaseRepoDir, 'CHANGELOG.md')
+      fs.writeFileSync(
+        path.join(releaseRepoDir, 'CHANGELOG.md'),
+        [
+          '# Changelog',
+          '',
+          '## [Unreleased]',
+          '',
+          '> **Adopter Action Required**: No',
+          '',
+          '- Pending work.',
+          '',
+          '## [0.2.0] - 2026-11-27',
+          '',
+          '> **Adopter Action Required**: No',
+          '',
+          '### 🚀 Application Changes',
+          '- Cut 0.2.0 release.',
+          '',
+          fs.readFileSync(path.join(process.cwd(), 'CHANGELOG.md'), 'utf8').replace(/^# Changelog\s*/, ''),
+        ].join('\n')
       );
       fs.mkdirSync(path.join(releaseRepoDir, 'scripts'), { recursive: true });
       fs.copyFileSync(
@@ -2753,9 +3301,9 @@ const calls = JSON.parse(fs.readFileSync(logFile, 'utf8'));
 calls.push(args);
 fs.writeFileSync(logFile, JSON.stringify(calls, null, 2));
 if (args[0] === 'release' && args[1] === 'view') {
-  process.exit(1);
+  process.exit(process.env.MOCK_EXISTING_RELEASE === 'true' ? 0 : 1);
 }
-if (args[0] === 'release' && args[1] === 'create') {
+if (args[0] === 'release' && (args[1] === 'create' || args[1] === 'upload' || args[1] === 'edit')) {
   process.exit(0);
 }
 process.exit(1);
@@ -2794,6 +3342,39 @@ process.exit(1);
           '/tmp/release-bundle/assets/sbom-amd64.spdx.json',
           '/tmp/release-bundle/assets/sbom-arm64.spdx.json',
           '/tmp/release-bundle/assets/wedding-website-v0.2.0.tar.gz',
+        ])
+      );
+
+      // Existing release rerun passes explicit --prerelease, --draft=false, and --latest flags on gh release edit
+      fs.writeFileSync(ghCallsLog, '[]');
+      const editRes = spawnSync('bash', ['-eo', 'pipefail', '-c', ghReleaseScript!], {
+        cwd: tempDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          MOCK_EXISTING_RELEASE: 'true',
+          GH_TOKEN: 'ghs_release_token',
+          REPO: 'fderuiter/wedding_website',
+          TAG_NAME: 'v0.2.0',
+          TARGET_SHA: targetSha,
+          IS_PRERELEASE: 'false',
+          MAKE_LATEST: 'true',
+          INDEX_DIGEST: indexDigest,
+          GITHUB_STEP_SUMMARY: stepSummary,
+        },
+      });
+      expect(editRes.status).toBe(0);
+      const editCalls = JSON.parse(fs.readFileSync(ghCallsLog, 'utf8')) as string[][];
+      const editCall = editCalls.find((c) => c[0] === 'release' && c[1] === 'edit') ?? [];
+      expect(editCall).toEqual(
+        expect.arrayContaining([
+          'release',
+          'edit',
+          'v0.2.0',
+          '--prerelease=false',
+          '--draft=false',
+          '--latest=true',
         ])
       );
     } finally {
@@ -2993,7 +3574,25 @@ process.exit(1);
       }
 
       // 1. Base v1.0.0 commit on main
-      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v1.0.0\n');
+      const writeMaintFixture = (ver: string, entries: string[]) => {
+        fs.writeFileSync(path.join(workRepo, 'version.txt'), `v${ver}\n`);
+        fs.writeFileSync(
+          path.join(workRepo, 'package.json'),
+          JSON.stringify({ name: 'wedding_website', version: ver }, null, 2) + '\n'
+        );
+        fs.writeFileSync(
+          path.join(workRepo, 'CHANGELOG.md'),
+          '# Changelog\n\n' +
+            entries
+              .map(
+                (e) =>
+                  `## [${e}] - 2026-11-30\n\n> **Adopter Action Required**: No\n\n### 🚀 Application Changes\n- Release ${e}.\n`
+              )
+              .join('\n')
+        );
+      };
+
+      writeMaintFixture('1.0.0', ['1.0.0']);
       spawnSync('git', ['-C', workRepo, 'add', '.'], { stdio: 'pipe' });
       spawnSync('git', ['-C', workRepo, 'commit', '-m', 'release v1.0.0'], { stdio: 'pipe' });
       const v100Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
@@ -3001,8 +3600,8 @@ process.exit(1);
 
       // 2. Maintenance branch release/v1.0 with hotfix commit + tag v1.0.1
       spawnSync('git', ['-C', workRepo, 'checkout', '-b', 'release/v1.0', v100Sha], { stdio: 'pipe' });
-      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v1.0.1\n');
-      spawnSync('git', ['-C', workRepo, 'add', 'version.txt'], { stdio: 'pipe' });
+      writeMaintFixture('1.0.1', ['1.0.1', '1.0.0']);
+      spawnSync('git', ['-C', workRepo, 'add', '.'], { stdio: 'pipe' });
       spawnSync('git', ['-C', workRepo, 'commit', '-m', 'hotfix v1.0.1'], { stdio: 'pipe' });
       const v101Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
       spawnSync('git', ['-C', workRepo, 'tag', 'v1.0.1', v101Sha], { stdio: 'pipe' });
@@ -3226,9 +3825,10 @@ process.exit(1);
           SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
           GH_TOKEN: 'ghs_test_token',
           GITHUB_ACTOR_LOGIN: 'octocat',
-          EVENT_NAME: 'workflow_run',
-          WORKFLOW_RUN_BRANCH: 'v1.0.1',
-          WORKFLOW_RUN_SHA: v101Sha,
+          EVENT_NAME: 'push',
+          CURRENT_REF: 'refs/tags/v1.0.1',
+          CURRENT_REF_NAME: 'v1.0.1',
+          CURRENT_SHA: v101Sha,
           INPUT_TAG_NAME: '',
         },
       });
@@ -3262,9 +3862,10 @@ process.exit(1);
           SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
           GH_TOKEN: 'ghs_test_token',
           GITHUB_ACTOR_LOGIN: 'octocat',
-          EVENT_NAME: 'workflow_run',
-          WORKFLOW_RUN_BRANCH: 'v1.0.1',
-          WORKFLOW_RUN_SHA: v101Sha,
+          EVENT_NAME: 'push',
+          CURRENT_REF: 'refs/tags/v1.0.1',
+          CURRENT_REF_NAME: 'v1.0.1',
+          CURRENT_SHA: v101Sha,
           INPUT_TAG_NAME: '',
         },
       });

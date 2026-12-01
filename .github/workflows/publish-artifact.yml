@@ -69,6 +69,8 @@ jobs:
       dockerhub_repository: ${{ steps.meta.outputs.dockerhub_repository }}
       revision: ${{ steps.meta.outputs.revision }}
       tag_name: ${{ steps.meta.outputs.tag_name }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       primary_uri: ${{ steps.meta.outputs.primary_uri }}
       tags: ${{ steps.meta.outputs.tags }}
     steps:
@@ -144,8 +146,14 @@ jobs:
               CANDIDATE_RELEASE_TAG="${GITHUB_REF#refs/tags/}"
             fi
 
-            SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+            SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
             MAINTENANCE_LINEAGE_VERIFIED="false"
+
+            if [ -n "$CANDIDATE_RELEASE_TAG" ] && [ -f scripts/release-integrity.sh ]; then
+              if ! bash scripts/release-integrity.sh parse-semver --require-v "$CANDIDATE_RELEASE_TAG" >/dev/null 2>&1; then
+                CANDIDATE_RELEASE_TAG=""
+              fi
+            fi
 
             if [[ "$CANDIDATE_RELEASE_TAG" =~ $SEMVER_TAG_PATTERN ]]; then
               RELEASE_SERIES="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
@@ -216,6 +224,7 @@ jobs:
 
       - name: Compute Image Tag & Targets
         id: meta
+        timeout-minutes: 2
         env:
           EVENT_NAME: ${{ github.event_name }}
           RAW_INPUT_TAG: ${{ inputs.tag_name }}
@@ -231,52 +240,29 @@ jobs:
           fi
 
           RESOLVED_SHA="${INPUT_COMMIT_SHA:-${STEPS_RESOLVED_SHA:-${GITHUB_SHA}}}"
+          INTEGRITY_SCRIPT="scripts/release-integrity.sh"
 
+          RELEASE_TAG=""
+          IS_PRERELEASE="false"
           if [ -n "$RAW_INPUT_TAG" ]; then
-            if [[ ! "$RAW_INPUT_TAG" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
-              echo "::error::Invalid image tag '${RAW_INPUT_TAG}'. Must only contain alphanumeric characters, underscores, periods, and hyphens."
+            if [[ "$RAW_INPUT_TAG" == v* ]] && [ -f "$INTEGRITY_SCRIPT" ] && SEMVER_ROW=$(bash "$INTEGRITY_SCRIPT" parse-semver --require-v "$RAW_INPUT_TAG" 2>/dev/null); then
+              IFS='|' read -r RELEASE_TAG TAG_NAME _ _ IS_PRERELEASE _ <<< "$SEMVER_ROW"
+            elif [[ "$RAW_INPUT_TAG" =~ ^[a-zA-Z0-9_.-]+$ ]]; then
+              TAG_NAME="$RAW_INPUT_TAG"
+            else
+              echo "::error::Invalid image tag '${RAW_INPUT_TAG}'. Must be a valid v* SemVer 2.0.0 tag or contain only alphanumeric characters, underscores, periods, and hyphens."
               exit 1
             fi
-            TAG_NAME="$RAW_INPUT_TAG"
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]] && [ -n "${GITHUB_REF_NAME}" ]; then
-            if [[ ! "${GITHUB_REF_NAME}" =~ ^v[a-zA-Z0-9_.-]*$ ]]; then
-              echo "::error::Invalid release tag '${GITHUB_REF_NAME}'. Must start with 'v' and only contain alphanumeric characters, underscores, periods, and hyphens."
+            if ! SEMVER_ROW=$(bash "$INTEGRITY_SCRIPT" parse-semver --require-v "${GITHUB_REF_NAME}"); then
+              echo "::error::Invalid SemVer 2.0.0 release tag '${GITHUB_REF_NAME}'."
               exit 1
             fi
-            TAG_NAME="${GITHUB_REF_NAME}"
+            IFS='|' read -r RELEASE_TAG TAG_NAME _ _ IS_PRERELEASE _ <<< "$SEMVER_ROW"
           else
             TAG_NAME="${RESOLVED_SHA}"
           fi
 
-          semver_lt() {
-            local lhs="${1%%+*}"
-            local rhs="${2%%+*}"
-            local l_maj l_min l_pat r_maj r_min r_pat
-            if [[ ! "$lhs" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              return 1
-            fi
-            l_maj="${BASH_REMATCH[1]}"
-            l_min="${BASH_REMATCH[2]}"
-            l_pat="${BASH_REMATCH[3]}"
-            if [[ ! "$rhs" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              return 1
-            fi
-            r_maj="${BASH_REMATCH[1]}"
-            r_min="${BASH_REMATCH[2]}"
-            r_pat="${BASH_REMATCH[3]}"
-            if (( 10#$l_maj != 10#$r_maj )); then
-              (( 10#$l_maj < 10#$r_maj ))
-              return $?
-            fi
-            if (( 10#$l_min != 10#$r_min )); then
-              (( 10#$l_min < 10#$r_min ))
-              return $?
-            fi
-            (( 10#$l_pat < 10#$r_pat ))
-            return $?
-          }
-
-          STABLE_SEMVER_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+[0-9A-Za-z.-]+)?$'
           PUBLISH_LATEST="false"
           MAIN_ANCESTOR_OK="${IS_MAIN_ANCESTOR:-}"
           if [ -z "$MAIN_ANCESTOR_OK" ]; then
@@ -295,18 +281,9 @@ jobs:
              [ "${EVENT_NAME:-push}" != "workflow_dispatch" ] &&
              [ "${EVENT_NAME:-push}" != "workflow_call" ] &&
              [[ "${GITHUB_REF}" == refs/tags/v* ]] &&
-             [ -n "${GITHUB_REF_NAME}" ] &&
-             [[ "${GITHUB_REF_NAME}" =~ $STABLE_SEMVER_PATTERN ]]; then
-            IS_HIGHEST_STABLE="true"
-            while IFS= read -r existing_tag; do
-              [ -z "$existing_tag" ] && continue
-              if [[ "$existing_tag" =~ $STABLE_SEMVER_PATTERN ]]; then
-                if semver_lt "${GITHUB_REF_NAME}" "$existing_tag"; then
-                  IS_HIGHEST_STABLE="false"
-                  break
-                fi
-              fi
-            done < <(git tag -l 'v*' 2>/dev/null || true)
+             [ -n "${RELEASE_TAG}" ] &&
+             [ "$IS_PRERELEASE" != "true" ]; then
+            IS_HIGHEST_STABLE=$(bash "$INTEGRITY_SCRIPT" is-highest-stable --target-sha "$RESOLVED_SHA" "$RELEASE_TAG")
             if [ "$IS_HIGHEST_STABLE" = "true" ]; then
               PUBLISH_LATEST="true"
             fi
@@ -344,9 +321,21 @@ jobs:
           echo "dockerhub_repository=${DOCKERHUB_REPO}" >> "$GITHUB_OUTPUT"
           echo "revision=${RESOLVED_SHA}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
           echo "resolved_sha=${RESOLVED_SHA}" >> "$GITHUB_OUTPUT"
           echo "primary_uri=${GHCR_PRIMARY}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Release Tag Version & Changelog Parity
+        id: verify-version
+        if: steps.meta.outputs.release_tag != ''
+        timeout-minutes: 2
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          RESOLVED_SHA: ${{ steps.resolve.outputs.resolved_sha }}
+        run: |
+          bash scripts/release-integrity.sh verify-release-version --commit "$RESOLVED_SHA" "$RELEASE_TAG"
 
       - name: Inspect Existing Attested GHCR Release Image
         id: inspect-ghcr
@@ -433,6 +422,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RESOLVED_SHA: ${{ needs.preflight.outputs.resolved_sha }}
           TAG_NAME: ${{ needs.preflight.outputs.tag_name }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
           TRUSTED_SCRIPTS_DIR: ${{ runner.temp }}/trusted-ci-scripts
         run: |
           if [[ ! "$RESOLVED_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
@@ -464,11 +454,11 @@ jobs:
             git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin "$RESOLVED_SHA" || true
           fi
           if ! git merge-base --is-ancestor "$RESOLVED_SHA" refs/remotes/origin/main; then
-            CANDIDATE_RELEASE_TAG="${TAG_NAME:-}"
+            CANDIDATE_RELEASE_TAG="${RELEASE_TAG:-${TAG_NAME:-}}"
             if [ -z "$CANDIDATE_RELEASE_TAG" ] && [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
               CANDIDATE_RELEASE_TAG="${GITHUB_REF_NAME:-${GITHUB_REF#refs/tags/}}"
             fi
-            SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+            SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
             MAINTENANCE_LINEAGE_VERIFIED="false"
 
             if [[ "$CANDIDATE_RELEASE_TAG" =~ $SEMVER_TAG_PATTERN ]]; then

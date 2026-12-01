@@ -361,6 +361,405 @@ cmd_verify_tree_sums() {
   fi
 }
 
+VERSIONING_EPOCH_SHA="${VERSIONING_EPOCH_SHA:-59039805f0fcd19bbe0c65a6fa1a40f62fe92f02}"
+
+compare_uint_strings() {
+  local LC_ALL=C
+  local lhs="$1"
+  local rhs="$2"
+  if [ "${#lhs}" -lt "${#rhs}" ]; then
+    printf '%s' "-1"
+  elif [ "${#lhs}" -gt "${#rhs}" ]; then
+    printf '%s' "1"
+  elif [ "$lhs" = "$rhs" ]; then
+    printf '%s' "0"
+  elif [[ "$lhs" < "$rhs" ]]; then
+    printf '%s' "-1"
+  else
+    printf '%s' "1"
+  fi
+}
+
+parse_semver_internal() {
+  local require_v="$1"
+  local raw="${2:-}"
+
+  if [ -z "$raw" ] || [[ "$raw" =~ [[:space:]] ]]; then
+    return 1
+  fi
+  if [ "$require_v" = "true" ] && [[ "$raw" != v* ]]; then
+    return 1
+  fi
+
+  local ver="$raw"
+  if [[ "$ver" == v* ]]; then
+    ver="${ver#v}"
+  fi
+  if [ -z "$ver" ]; then
+    return 1
+  fi
+
+  # SemVer 2.0.0 Item 10: strip +build metadata BEFORE detecting -prerelease or comparing precedence.
+  local no_build="$ver"
+  local build_meta=""
+  if [[ "$ver" == *+* ]]; then
+    no_build="${ver%%+*}"
+    build_meta="${ver#*+}"
+    if [[ ! "$build_meta" =~ ^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$ ]]; then
+      return 1
+    fi
+  fi
+
+  local core="$no_build"
+  local prerelease=""
+  local is_prerelease="false"
+  if [[ "$no_build" == *-* ]]; then
+    core="${no_build%%-*}"
+    prerelease="${no_build#*-}"
+    if [[ ! "$prerelease" =~ ^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$ ]]; then
+      return 1
+    fi
+    local pre_ids=()
+    local pre_id
+    IFS='.' read -r -a pre_ids <<< "$prerelease"
+    for pre_id in "${pre_ids[@]}"; do
+      if [[ "$pre_id" =~ ^[0-9]+$ ]] && [[ ! "$pre_id" =~ ^(0|[1-9][0-9]*)$ ]]; then
+        return 1
+      fi
+    done
+    is_prerelease="true"
+  fi
+
+  if [[ ! "$core" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    return 1
+  fi
+
+  SEMVER_MAJOR="${BASH_REMATCH[1]}"
+  SEMVER_MINOR="${BASH_REMATCH[2]}"
+  SEMVER_PATCH="${BASH_REMATCH[3]}"
+  SEMVER_CORE="$core"
+  SEMVER_NO_BUILD="$no_build"
+  SEMVER_PRERELEASE="$prerelease"
+  SEMVER_BUILD="$build_meta"
+  SEMVER_IS_PRERELEASE="$is_prerelease"
+  SEMVER_TAG="v${ver}"
+  SEMVER_OCI_TAG="v${ver//+/_}"
+  return 0
+}
+
+compare_semver_internal() {
+  local LC_ALL=C
+  local lhs="$1"
+  local rhs="$2"
+
+  if ! parse_semver_internal "false" "$lhs"; then
+    return 1
+  fi
+  local l_maj="$SEMVER_MAJOR"
+  local l_min="$SEMVER_MINOR"
+  local l_pat="$SEMVER_PATCH"
+  local l_pre="$SEMVER_PRERELEASE"
+
+  if ! parse_semver_internal "false" "$rhs"; then
+    return 1
+  fi
+  local r_maj="$SEMVER_MAJOR"
+  local r_min="$SEMVER_MINOR"
+  local r_pat="$SEMVER_PATCH"
+  local r_pre="$SEMVER_PRERELEASE"
+
+  local cmp
+  cmp=$(compare_uint_strings "$l_maj" "$r_maj")
+  if [ "$cmp" != "0" ]; then
+    SEMVER_CMP="$cmp"
+    return 0
+  fi
+  cmp=$(compare_uint_strings "$l_min" "$r_min")
+  if [ "$cmp" != "0" ]; then
+    SEMVER_CMP="$cmp"
+    return 0
+  fi
+  cmp=$(compare_uint_strings "$l_pat" "$r_pat")
+  if [ "$cmp" != "0" ]; then
+    SEMVER_CMP="$cmp"
+    return 0
+  fi
+
+  if [ -z "$l_pre" ] && [ -z "$r_pre" ]; then
+    SEMVER_CMP="0"
+    return 0
+  elif [ -n "$l_pre" ] && [ -z "$r_pre" ]; then
+    SEMVER_CMP="-1"
+    return 0
+  elif [ -z "$l_pre" ] && [ -n "$r_pre" ]; then
+    SEMVER_CMP="1"
+    return 0
+  fi
+
+  local l_ids=() r_ids=()
+  IFS='.' read -r -a l_ids <<< "$l_pre"
+  IFS='.' read -r -a r_ids <<< "$r_pre"
+  local i=0
+  local max_common="${#l_ids[@]}"
+  if [ "${#r_ids[@]}" -lt "$max_common" ]; then
+    max_common="${#r_ids[@]}"
+  fi
+
+  while [ "$i" -lt "$max_common" ]; do
+    local l_id="${l_ids[$i]}"
+    local r_id="${r_ids[$i]}"
+    if [ "$l_id" != "$r_id" ]; then
+      local l_num="false" r_num="false"
+      [[ "$l_id" =~ ^[0-9]+$ ]] && l_num="true"
+      [[ "$r_id" =~ ^[0-9]+$ ]] && r_num="true"
+      if [ "$l_num" = "true" ] && [ "$r_num" = "true" ]; then
+        SEMVER_CMP=$(compare_uint_strings "$l_id" "$r_id")
+      elif [ "$l_num" = "true" ]; then
+        SEMVER_CMP="-1"
+      elif [ "$r_num" = "true" ]; then
+        SEMVER_CMP="1"
+      elif [[ "$l_id" < "$r_id" ]]; then
+        SEMVER_CMP="-1"
+      else
+        SEMVER_CMP="1"
+      fi
+      return 0
+    fi
+    i=$((i + 1))
+  done
+
+  if [ "${#l_ids[@]}" -lt "${#r_ids[@]}" ]; then
+    SEMVER_CMP="-1"
+  elif [ "${#l_ids[@]}" -gt "${#r_ids[@]}" ]; then
+    SEMVER_CMP="1"
+  else
+    SEMVER_CMP="0"
+  fi
+  return 0
+}
+
+cmd_parse_semver() {
+  local require_v="false"
+  local out_format="pipe"
+  local raw=""
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --require-v)
+        require_v="true"
+        shift
+        ;;
+      --format)
+        out_format="${2:-}"
+        shift 2
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        echo "::error::Unknown option '$1' for parse-semver." >&2
+        exit 1
+        ;;
+      *)
+        raw="$1"
+        shift
+        break
+        ;;
+    esac
+  done
+
+  if [ -z "$raw" ] && [ "$#" -gt 0 ]; then
+    raw="$1"
+    shift
+  fi
+
+  if [ "$#" -gt 0 ] || ! parse_semver_internal "$require_v" "$raw"; then
+    echo "::error::Invalid SemVer 2.0.0 version or tag '${raw}'." >&2
+    exit 1
+  fi
+
+  case "$out_format" in
+    pipe)
+      printf '%s|%s|%s|%s|%s|%s|%s\n' \
+        "$SEMVER_TAG" \
+        "$SEMVER_OCI_TAG" \
+        "$SEMVER_CORE" \
+        "$SEMVER_NO_BUILD" \
+        "$SEMVER_IS_PRERELEASE" \
+        "$SEMVER_PRERELEASE" \
+        "$SEMVER_BUILD"
+      ;;
+    json)
+      jq -nc \
+        --arg tag "$SEMVER_TAG" \
+        --arg oci_tag "$SEMVER_OCI_TAG" \
+        --arg core "$SEMVER_CORE" \
+        --arg version_no_build "$SEMVER_NO_BUILD" \
+        --arg major "$SEMVER_MAJOR" \
+        --arg minor "$SEMVER_MINOR" \
+        --arg patch "$SEMVER_PATCH" \
+        --arg prerelease "$SEMVER_PRERELEASE" \
+        --arg build "$SEMVER_BUILD" \
+        --argjson is_prerelease "$SEMVER_IS_PRERELEASE" \
+        '{
+          tag: $tag,
+          oci_tag: $oci_tag,
+          core: $core,
+          version_no_build: $version_no_build,
+          major: ($major | tonumber),
+          minor: ($minor | tonumber),
+          patch: ($patch | tonumber),
+          prerelease: $prerelease,
+          build: $build,
+          is_prerelease: $is_prerelease
+        }'
+      ;;
+    *)
+      echo "::error::Unsupported --format '${out_format}' for parse-semver (expected pipe or json)." >&2
+      exit 1
+      ;;
+  esac
+}
+
+cmd_compare_semver() {
+  local lhs="${1:-}"
+  local rhs="${2:-}"
+  if [ -z "$lhs" ] || [ -z "$rhs" ] || [ "$#" -ne 2 ]; then
+    echo "::error::Usage: $0 compare-semver <lhs-semver> <rhs-semver>" >&2
+    exit 1
+  fi
+  if ! compare_semver_internal "$lhs" "$rhs"; then
+    echo "::error::Invalid SemVer 2.0.0 version passed to compare-semver ('${lhs}' vs '${rhs}')." >&2
+    exit 1
+  fi
+  printf '%s\n' "$SEMVER_CMP"
+}
+
+cmd_is_highest_stable() {
+  local epoch_sha="$VERSIONING_EPOCH_SHA"
+  local target_sha=""
+  local candidate_tag=""
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --epoch-sha)
+        epoch_sha="${2:-}"
+        shift 2
+        ;;
+      --target-sha)
+        target_sha="${2:-}"
+        shift 2
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        echo "::error::Unknown option '$1' for is-highest-stable." >&2
+        exit 1
+        ;;
+      *)
+        candidate_tag="$1"
+        shift
+        break
+        ;;
+    esac
+  done
+
+  if [ -z "$candidate_tag" ] && [ "$#" -gt 0 ]; then
+    candidate_tag="$1"
+    shift
+  fi
+
+  if [ -z "$candidate_tag" ] || [ "$#" -gt 0 ] || ! parse_semver_internal "true" "$candidate_tag"; then
+    echo "::error::Invalid SemVer 2.0.0 release tag '${candidate_tag}' for is-highest-stable." >&2
+    exit 1
+  fi
+
+  if [ "$SEMVER_IS_PRERELEASE" = "true" ]; then
+    printf 'false\n'
+    return 0
+  fi
+
+  local epoch_exists="false"
+  if [ -n "$epoch_sha" ] && git cat-file -e "${epoch_sha}^{commit}" 2>/dev/null; then
+    epoch_exists="true"
+  fi
+
+  if [ "$epoch_exists" = "true" ] && [ -n "$target_sha" ] && git cat-file -e "${target_sha}^{commit}" 2>/dev/null; then
+    if ! git merge-base --is-ancestor "$epoch_sha" "${target_sha}^{commit}" 2>/dev/null; then
+      printf 'false\n'
+      return 0
+    fi
+  fi
+
+  local existing_tag existing_sha
+  while IFS= read -r existing_tag; do
+    [ -z "$existing_tag" ] && continue
+    if ! parse_semver_internal "true" "$existing_tag"; then
+      continue
+    fi
+    if [ "$SEMVER_IS_PRERELEASE" = "true" ]; then
+      continue
+    fi
+    if [ "$epoch_exists" = "true" ]; then
+      existing_sha=$(git rev-parse --verify "refs/tags/${existing_tag}^{commit}" 2>/dev/null || true)
+      if [ -z "$existing_sha" ] || ! git merge-base --is-ancestor "$epoch_sha" "$existing_sha" 2>/dev/null; then
+        continue
+      fi
+    fi
+    if compare_semver_internal "$candidate_tag" "$existing_tag" && [ "$SEMVER_CMP" = "-1" ]; then
+      printf 'false\n'
+      return 0
+    fi
+  done < <(git tag -l 'v*' 2>/dev/null || true)
+
+  printf 'true\n'
+}
+
+cmd_verify_package_version() {
+  local pkg_file="${1:-}"
+  local raw_tag="${2:-}"
+
+  if [ -z "$pkg_file" ] || [ -z "$raw_tag" ] || [ "$#" -ne 2 ]; then
+    echo "::error::Usage: $0 verify-package-version <package-json-file> <tag-or-version>" >&2
+    exit 1
+  fi
+  if [ -L "$pkg_file" ] || [ ! -f "$pkg_file" ]; then
+    echo "::error::Missing or symlinked package.json file '${pkg_file}'." >&2
+    exit 1
+  fi
+
+  if ! parse_semver_internal "false" "$raw_tag"; then
+    echo "::error::Invalid SemVer 2.0.0 release version '${raw_tag}' for package.json parity verification." >&2
+    exit 1
+  fi
+  local tag_core="$SEMVER_CORE"
+  local tag_no_build="$SEMVER_NO_BUILD"
+  local tag_is_prerelease="$SEMVER_IS_PRERELEASE"
+
+  local pkg_version=""
+  pkg_version=$(jq -r '.version // empty' "$pkg_file" 2>/dev/null || true)
+  if [ -z "$pkg_version" ] || ! parse_semver_internal "false" "$pkg_version"; then
+    echo "::error::Invalid or missing SemVer 2.0.0 'version' field ('${pkg_version}') in '${pkg_file}'." >&2
+    exit 1
+  fi
+  local pkg_no_build="$SEMVER_NO_BUILD"
+
+  if [ "$tag_is_prerelease" = "true" ]; then
+    if [ "$pkg_no_build" != "$tag_no_build" ] && [ "$pkg_no_build" != "$tag_core" ]; then
+      echo "::error::Package version mismatch: tag '${raw_tag}' (core '${tag_core}', version '${tag_no_build}') does not match package.json version '${pkg_version}'." >&2
+      exit 1
+    fi
+  else
+    if [ "$pkg_no_build" != "$tag_core" ]; then
+      echo "::error::Package version mismatch: tag '${raw_tag}' (core '${tag_core}') does not match package.json version '${pkg_version}'." >&2
+      exit 1
+    fi
+  fi
+}
+
 cmd_extract_changelog_notes() {
   local changelog_file="${1:-}"
   local raw_version="${2:-}"
@@ -375,11 +774,11 @@ cmd_extract_changelog_notes() {
     exit 1
   fi
 
-  local normalized_version="${raw_version#v}"
-  if [[ ! "$normalized_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+  if ! parse_semver_internal "false" "$raw_version"; then
     echo "::error::Invalid SemVer release version '${raw_version}' for changelog extraction." >&2
     exit 1
   fi
+  local normalized_version="$SEMVER_NO_BUILD"
 
   local abs_output extracted=""
   abs_output=$(resolve_abs_file_target "$output_file")
@@ -412,11 +811,7 @@ cmd_extract_changelog_notes() {
 
   extracted=$(extract_section_by_heading "$normalized_version")
   if [ -z "$(printf '%s' "$extracted" | tr -d '[:space:]')" ]; then
-    extracted=$(extract_section_by_heading "Unreleased")
-  fi
-
-  if [ -z "$(printf '%s' "$extracted" | tr -d '[:space:]')" ]; then
-    echo "::error::No release notes found for '[${normalized_version}]' or '[Unreleased]' in '${changelog_file}'." >&2
+    echo "::error::No release notes found for '## [${normalized_version}]' in '${changelog_file}'. Refusing to fall back to [Unreleased]." >&2
     exit 1
   fi
 
@@ -427,6 +822,71 @@ cmd_extract_changelog_notes() {
 
   printf '%s\n' "$extracted" > "$abs_output"
   chmod 0644 "$abs_output"
+}
+
+cmd_verify_release_version() {
+  local commit_sha=""
+  local release_tag=""
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --commit)
+        commit_sha="${2:-}"
+        shift 2
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        echo "::error::Unknown option '$1' for verify-release-version." >&2
+        exit 1
+        ;;
+      *)
+        release_tag="$1"
+        shift
+        break
+        ;;
+    esac
+  done
+
+  if [ -z "$release_tag" ] && [ "$#" -gt 0 ]; then
+    release_tag="$1"
+    shift
+  fi
+
+  if [ -z "$release_tag" ] || [ "$#" -gt 0 ]; then
+    echo "::error::Usage: $0 verify-release-version [--commit <sha>] <v-tag>" >&2
+    exit 1
+  fi
+
+  if ! parse_semver_internal "true" "$release_tag"; then
+    echo "::error::Invalid SemVer 2.0.0 release tag '${release_tag}'." >&2
+    exit 1
+  fi
+
+  local tmp_dir=""
+  tmp_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-version-check.XXXXXX")
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tmp_dir'" RETURN
+
+  local pkg_target="package.json"
+  local changelog_target="CHANGELOG.md"
+  if [ -n "$commit_sha" ] && git cat-file -e "${commit_sha}^{commit}" 2>/dev/null; then
+    if ! git show "${commit_sha}:package.json" > "${tmp_dir}/package.json" 2>/dev/null; then
+      echo "::error::Missing package.json at commit '${commit_sha}' for release tag '${release_tag}'." >&2
+      exit 1
+    fi
+    if ! git show "${commit_sha}:CHANGELOG.md" > "${tmp_dir}/CHANGELOG.md" 2>/dev/null; then
+      echo "::error::Missing CHANGELOG.md at commit '${commit_sha}' for release tag '${release_tag}'." >&2
+      exit 1
+    fi
+    pkg_target="${tmp_dir}/package.json"
+    changelog_target="${tmp_dir}/CHANGELOG.md"
+  fi
+
+  cmd_verify_package_version "$pkg_target" "$release_tag"
+  cmd_extract_changelog_notes "$changelog_target" "$release_tag" "${tmp_dir}/release-notes.md"
 }
 
 SUBCOMMAND="${1:-}"
@@ -450,11 +910,26 @@ case "$SUBCOMMAND" in
   verify-tree-sums)
     cmd_verify_tree_sums "$@"
     ;;
+  parse-semver)
+    cmd_parse_semver "$@"
+    ;;
+  compare-semver)
+    cmd_compare_semver "$@"
+    ;;
+  is-highest-stable)
+    cmd_is_highest_stable "$@"
+    ;;
+  verify-package-version)
+    cmd_verify_package_version "$@"
+    ;;
+  verify-release-version)
+    cmd_verify_release_version "$@"
+    ;;
   extract-changelog-notes)
     cmd_extract_changelog_notes "$@"
     ;;
   *)
-    echo "::error::Usage: $0 {verify-spdx|generate-sums|verify-sums|generate-tree-sums|verify-tree-sums|extract-changelog-notes} [args...]" >&2
+    echo "::error::Usage: $0 {verify-spdx|generate-sums|verify-sums|generate-tree-sums|verify-tree-sums|parse-semver|compare-semver|is-highest-stable|verify-package-version|verify-release-version|extract-changelog-notes} [args...]" >&2
     exit 1
     ;;
 esac

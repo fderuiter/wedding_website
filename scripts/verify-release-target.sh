@@ -97,8 +97,8 @@ if [ -n "$RELEASE_TAG" ]; then
     echo "::error::Unpinned 'latest' release tag is forbidden. Provide an immutable v* release tag or 40-character commit SHA." >&2
     exit 1
   fi
-  if [[ ! "$RELEASE_TAG" =~ ^v[0-9][a-zA-Z0-9_.-]*$ ]]; then
-    echo "::error::Invalid release tag '${RELEASE_TAG}'. Must match ^v[0-9][a-zA-Z0-9_.-]*$." >&2
+  if [[ ! "$RELEASE_TAG" =~ ^v[0-9][a-zA-Z0-9_.+-]*$ ]]; then
+    echo "::error::Invalid release tag '${RELEASE_TAG}'. Must match ^v[0-9][a-zA-Z0-9_.+-]*$." >&2
     exit 1
   fi
 fi
@@ -164,6 +164,21 @@ else
 
   if [ -n "$RELEASE_TAG" ]; then
     TAG_COMMIT_SHA=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+    if [[ ! "$TAG_COMMIT_SHA" =~ ^[a-f0-9]{40}$ ]] && [[ "$RELEASE_TAG" == *_* ]]; then
+      MATCHED_PLUS_TAG=""
+      MATCHED_PLUS_COUNT=0
+      while IFS= read -r existing_v_tag; do
+        [ -z "$existing_v_tag" ] && continue
+        if [ "${existing_v_tag//+/_}" = "$RELEASE_TAG" ]; then
+          MATCHED_PLUS_TAG="$existing_v_tag"
+          MATCHED_PLUS_COUNT=$((MATCHED_PLUS_COUNT + 1))
+        fi
+      done < <(git tag --list 'v*' 2>/dev/null || true)
+      if [ "$MATCHED_PLUS_COUNT" -eq 1 ] && [ -n "$MATCHED_PLUS_TAG" ]; then
+        RELEASE_TAG="$MATCHED_PLUS_TAG"
+        TAG_COMMIT_SHA=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+      fi
+    fi
     if [[ ! "$TAG_COMMIT_SHA" =~ ^[a-f0-9]{40}$ ]]; then
       echo "::error::Failed to resolve release tag '${RELEASE_TAG}' to a repository commit SHA." >&2
       exit 1
@@ -201,7 +216,7 @@ else
     else
       while IFS= read -r tag_name; do
         [ -z "$tag_name" ] && continue
-        if [[ "$tag_name" =~ ^v[0-9][a-zA-Z0-9_.-]*$ ]]; then
+        if [[ "$tag_name" =~ ^v[0-9][a-zA-Z0-9_.+-]*$ ]]; then
           CANDIDATE_TAGS+=("$tag_name")
         fi
       done < <(git tag --list 'v*' --points-at "$TARGET_SHA" 2>/dev/null || true)
@@ -240,7 +255,7 @@ else
           ATTEST_URI="ghcr.io/${REPO_LOWER}@${IMAGE_DIGEST}"
         fi
         if [ -z "$ATTEST_URI" ] && [ -n "$REPO_LOWER" ]; then
-          TAG_IMAGE_URI="ghcr.io/${REPO_LOWER}:${candidate_tag}"
+          TAG_IMAGE_URI="ghcr.io/${REPO_LOWER}:${candidate_tag//+/_}"
           if command -v docker >/dev/null 2>&1; then
             RESOLVED_TAG_DIGEST=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$TAG_IMAGE_URI" 2>/dev/null | tr -d '[:space:]' || true)
             if [[ "$RESOLVED_TAG_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then

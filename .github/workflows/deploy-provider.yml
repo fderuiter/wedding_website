@@ -370,14 +370,14 @@ jobs:
           if [ -n "${INPUT_SOURCE_REF:-}" ]; then
             EXPECTED_SOURCE_REF="$INPUT_SOURCE_REF"
             EXPLICIT_REF="true"
-          elif [[ "${RAW_TAG:-}" =~ ^v[0-9][a-zA-Z0-9_.-]*$ ]]; then
+          elif [[ "${RAW_TAG:-}" =~ ^v[0-9][a-zA-Z0-9_.+-]*$ ]]; then
             EXPECTED_SOURCE_REF="refs/tags/${RAW_TAG}"
             EXPLICIT_REF="true"
           else
             EXPECTED_SOURCE_REF="refs/heads/main"
           fi
 
-          if [[ ! "$EXPECTED_SOURCE_REF" =~ ^(refs/heads/main|refs/tags/v[0-9][a-zA-Z0-9_.-]*)$ ]]; then
+          if [[ ! "$EXPECTED_SOURCE_REF" =~ ^(refs/heads/main|refs/tags/v[0-9][a-zA-Z0-9_.+-]*)$ ]]; then
             echo "::error::Unauthorized provenance source_ref '${EXPECTED_SOURCE_REF}'. Must be 'refs/heads/main' or 'refs/tags/v*'."
             exit 1
           fi
@@ -394,7 +394,24 @@ jobs:
                 --signer-workflow "$SIGNER_WORKFLOW" \
                 --format json 2>/dev/null); then
                 CERT_SOURCE_REF=$(printf '%s' "$ATTESTATION_JSON" | jq -r '.[0].verificationResult.signature.certificate.sourceRepositoryRef // empty')
-                if [[ "$CERT_SOURCE_REF" =~ ^refs/tags/v[0-9][a-zA-Z0-9_.-]*$ ]]; then
+                if [[ "$CERT_SOURCE_REF" =~ ^refs/tags/v[0-9][a-zA-Z0-9_.+-]*$ ]]; then
+                  if gh attestation verify "oci://${IMAGE_URI}" \
+                    --owner "$REPO_OWNER" \
+                    --signer-workflow "$SIGNER_WORKFLOW" \
+                    --source-ref "$CERT_SOURCE_REF"; then
+                    EXPECTED_SOURCE_REF="$CERT_SOURCE_REF"
+                    VERIFIED_FALLBACK="true"
+                  fi
+                fi
+              fi
+            elif [ -z "${INPUT_SOURCE_REF:-}" ] && [[ "${RAW_TAG:-}" =~ ^v[0-9][a-zA-Z0-9_.-]*$ ]] && [[ "${RAW_TAG:-}" == *_* ]]; then
+              if ATTESTATION_JSON=$(gh attestation verify "oci://${IMAGE_URI}" \
+                --owner "$REPO_OWNER" \
+                --signer-workflow "$SIGNER_WORKFLOW" \
+                --format json 2>/dev/null); then
+                CERT_SOURCE_REF=$(printf '%s' "$ATTESTATION_JSON" | jq -r '.[0].verificationResult.signature.certificate.sourceRepositoryRef // empty')
+                if [[ "$CERT_SOURCE_REF" =~ ^refs/tags/v[0-9][a-zA-Z0-9_.+-]*$ ]] &&
+                   [ "${CERT_SOURCE_REF//+/_}" = "refs/tags/${RAW_TAG}" ]; then
                   if gh attestation verify "oci://${IMAGE_URI}" \
                     --owner "$REPO_OWNER" \
                     --signer-workflow "$SIGNER_WORKFLOW" \
@@ -522,8 +539,13 @@ jobs:
 
           if [[ "${RAW_TAG:-}" =~ ^[a-fA-F0-9]{40}$ ]]; then
             VERIFY_ARGS+=(--target-sha "$RAW_TAG")
-          elif [[ "${RAW_TAG:-}" =~ ^v[0-9][a-zA-Z0-9_.-]*$ ]]; then
-            VERIFY_ARGS+=(--release-tag "$RAW_TAG")
+          elif [[ "${RAW_TAG:-}" =~ ^v[0-9][a-zA-Z0-9_.+-]*$ ]]; then
+            RESOLVED_RELEASE_TAG="$RAW_TAG"
+            if [[ "${EXPECTED_SOURCE_REF:-}" =~ ^refs/tags/(v[0-9][a-zA-Z0-9_.+-]*)$ ]] &&
+               [ "${BASH_REMATCH[1]//+/_}" = "${RAW_TAG//+/_}" ]; then
+              RESOLVED_RELEASE_TAG="${BASH_REMATCH[1]}"
+            fi
+            VERIFY_ARGS+=(--release-tag "$RESOLVED_RELEASE_TAG")
           elif [ -n "${RAW_TAG:-}" ]; then
             echo "::error::Unable to resolve image_tag '${RAW_TAG}' to an immutable v* release tag or 40-character commit SHA for CI and migration verification."
             exit 1

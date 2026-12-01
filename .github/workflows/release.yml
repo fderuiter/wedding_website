@@ -1,15 +1,13 @@
 name: Publish GitHub Release
 
 on:
-  workflow_run:
-    workflows:
-      - Publish Release Artifact
-    types:
-      - completed
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release version tag to publish (e.g., v0.1.0)'
+        description: 'Release version tag to publish (must be dispatched from refs/tags/<tag_name>, e.g., v0.1.0)'
         required: true
         type: string
 
@@ -17,23 +15,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: github-release-${{ github.event.workflow_run.head_branch || inputs.tag_name || github.ref_name }}
+  group: github-release-${{ inputs.tag_name || github.ref_name }}
   cancel-in-progress: false
   queue: max
 
 jobs:
   prepare-release:
     name: Verify Attested Artifacts & Prepare Release Bundle
-    if: |
-      (
-        github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        startsWith(github.event.workflow_run.head_branch, 'v')
-      ) || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 55
     permissions:
       contents: read
       actions: read
@@ -41,43 +32,48 @@ jobs:
       attestations: read
     outputs:
       tag_name: ${{ steps.resolve.outputs.tag_name }}
+      oci_tag_name: ${{ steps.resolve.outputs.oci_tag_name }}
       target_sha: ${{ steps.resolve.outputs.target_sha }}
       is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
       make_latest: ${{ steps.resolve.outputs.make_latest }}
       index_digest: ${{ steps.sboms.outputs.index_digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Docker Buildx
+        timeout-minutes: 3
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Resolve Release Tag, Verify Main Ancestry & Confirm Passing CI
-        id: resolve
-        timeout-minutes: 5
+      - name: Validate Release Tag Ref, Version & Changelog Parity
+        id: validate-tag
+        timeout-minutes: 3
         env:
           EVENT_NAME: ${{ github.event_name }}
-          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_TAG_NAME: ${{ inputs.tag_name }}
+          CURRENT_REF: ${{ github.ref }}
+          CURRENT_REF_NAME: ${{ github.ref_name }}
+          CURRENT_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
-          GITHUB_ACTOR_LOGIN: ${{ github.actor }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          REPO: ${{ github.repository }}
-          REPO_OWNER: ${{ github.repository_owner }}
-          SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/publish-artifact.yml
         run: |
-          if [ "$EVENT_NAME" = "workflow_run" ]; then
-            TAG_NAME="${WORKFLOW_RUN_BRANCH}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_NAME="${INPUT_TAG_NAME:-${CURRENT_REF_NAME:-}}"
           else
-            TAG_NAME="${INPUT_TAG_NAME}"
+            TAG_NAME="${CURRENT_REF_NAME:-${CURRENT_REF#refs/tags/}}"
           fi
 
-          SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
-          if [[ ! "$TAG_NAME" =~ $SEMVER_TAG_PATTERN ]]; then
-            echo "::error::Invalid release version tag '${TAG_NAME}'. Expected Semantic Versioning tag starting with 'v' (e.g., v0.1.0 or v1.0.0-rc.1)."
+          if ! SEMVER_ROW=$(bash scripts/release-integrity.sh parse-semver --require-v "$TAG_NAME"); then
+            echo "::error::Invalid release version tag '${TAG_NAME}'. Expected SemVer 2.0.0 tag starting with 'v' (e.g., v0.1.0, v0.2.0+2026-11-27, or v0.2.0-rc.1+build.1)."
+            exit 1
+          fi
+          IFS='|' read -r TAG_NAME OCI_TAG_NAME _ _ IS_PRERELEASE _ <<< "$SEMVER_ROW"
+
+          EXPECTED_REF="refs/tags/${TAG_NAME}"
+          if [ "${CURRENT_REF:-}" != "$EXPECTED_REF" ]; then
+            echo "::error::Release workflow must execute on '${EXPECTED_REF}' (got GITHUB_REF='${CURRENT_REF:-}') so OIDC provenance attests the release tag ref."
             exit 1
           fi
 
@@ -89,70 +85,197 @@ jobs:
             GIT_AUTH_ARGS=(-c "http.${ORIGIN_SERVER}/.extraheader=AUTHORIZATION: basic ${BASIC_TOKEN}")
           fi
 
-          git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin \
-            +refs/heads/main:refs/remotes/origin/main \
-            '+refs/tags/v*:refs/tags/v*' \
-            "+refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
+          if git remote get-url origin >/dev/null 2>&1; then
+            git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin \
+              +refs/heads/main:refs/remotes/origin/main \
+              '+refs/heads/release/*:refs/remotes/origin/release/*' \
+              '+refs/tags/v*:refs/tags/v*' \
+              "+refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
+          fi
 
           if ! TARGET_SHA=$(git rev-parse --verify "refs/tags/${TAG_NAME}^{commit}" 2>/dev/null); then
             echo "::error::Release tag '${TAG_NAME}' does not resolve to a valid commit in origin."
             exit 1
           fi
 
-          if [ "$EVENT_NAME" = "workflow_run" ] && [ -n "${WORKFLOW_RUN_SHA:-}" ]; then
-            if [ "${TARGET_SHA,,}" != "${WORKFLOW_RUN_SHA,,}" ]; then
-              echo "::error::Tag '${TAG_NAME}' commit '${TARGET_SHA}' does not match Publish Release Artifact head_sha '${WORKFLOW_RUN_SHA}'."
+          if [ "${CURRENT_SHA,,}" != "${TARGET_SHA,,}" ]; then
+            echo "::error::GITHUB_SHA '${CURRENT_SHA}' does not match release tag '${TAG_NAME}' commit '${TARGET_SHA}'."
+            exit 1
+          fi
+
+          bash scripts/release-integrity.sh verify-release-version --commit "$TARGET_SHA" "$TAG_NAME"
+
+          {
+            echo "tag_name=${TAG_NAME}"
+            echo "oci_tag_name=${OCI_TAG_NAME}"
+            echo "target_sha=${TARGET_SHA}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Poll Publish Release Artifact Workflow Completion
+        id: wait-artifact
+        timeout-minutes: 45
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          TAG_NAME: ${{ steps.validate-tag.outputs.tag_name }}
+          TARGET_SHA: ${{ steps.validate-tag.outputs.target_sha }}
+        run: |
+          API_BASE="${GITHUB_API_URL:-https://api.github.com}"
+          REPO_LOWER=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          SHA_LOWER=$(printf '%s' "$TARGET_SHA" | tr '[:upper:]' '[:lower:]')
+          POLL_INTERVAL="${ARTIFACT_POLL_INTERVAL_SECONDS:-15}"
+          POLL_TIMEOUT="${ARTIFACT_POLL_TIMEOUT_SECONDS:-2520}"
+          INITIAL_GRACE="${ARTIFACT_INITIAL_GRACE_SECONDS:-90}"
+          START_TS=$(date +%s)
+          DEADLINE_TS=$((START_TS + POLL_TIMEOUT))
+          GRACE_TS=$((START_TS + INITIAL_GRACE))
+
+          while true; do
+            ALL_MATCHING="[]"
+            PAGE=1
+            while [ "$PAGE" -le 20 ]; do
+              API_URL="${API_BASE}/repos/${GITHUB_REPOSITORY}/actions/workflows/publish-artifact.yml/runs?exclude_pull_requests=true&head_sha=${SHA_LOWER}&per_page=100&page=${PAGE}"
+              if ! PAGE_JSON=$(curl -fsSL \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "$API_URL"); then
+                echo "::error::Failed to query publish-artifact.yml workflow runs for '${SHA_LOWER}'."
+                exit 1
+              fi
+              RAW_COUNT=$(printf '%s' "$PAGE_JSON" | jq -r '(.workflow_runs // []) | length')
+              FILTERED_PAGE=$(printf '%s' "$PAGE_JSON" | jq -c \
+                --arg repo_lower "$REPO_LOWER" \
+                --arg sha_lower "$SHA_LOWER" \
+                --arg tag_name "$TAG_NAME" '
+                [
+                  .workflow_runs[]?
+                  | select(
+                      .head_repository != null and
+                      ((.head_repository.full_name // "") | ascii_downcase) == $repo_lower and
+                      ((.head_sha // "") | ascii_downcase) == $sha_lower and
+                      (
+                        ((.event // "") == "push" and (.head_branch // "") == $tag_name) or
+                        ((.event // "") == "workflow_dispatch" and ((.head_branch // "") == $tag_name or (.head_branch // "") == "main"))
+                      )
+                    )
+                ]
+              ')
+              ALL_MATCHING=$(jq -nc --argjson a "$ALL_MATCHING" --argjson b "$FILTERED_PAGE" '$a + $b')
+              if [ "$RAW_COUNT" -lt 100 ]; then
+                break
+              fi
+              PAGE=$((PAGE + 1))
+            done
+
+            ACTIVE_COUNT=$(printf '%s' "$ALL_MATCHING" | jq -r '
+              [.[] | select((.status // "") != "completed")] | length
+            ')
+            COMPLETED_LATEST=$(printf '%s' "$ALL_MATCHING" | jq -c '
+              [.[] | select((.status // "") == "completed")]
+              | sort_by(.updated_at // "", .id // 0)
+              | last // empty
+            ')
+
+            NOW_TS=$(date +%s)
+            if [ "$ACTIVE_COUNT" -eq 0 ] && [ -n "$COMPLETED_LATEST" ]; then
+              LATEST_ID=$(printf '%s' "$COMPLETED_LATEST" | jq -r '.id')
+              LATEST_CONCLUSION=$(printf '%s' "$COMPLETED_LATEST" | jq -r '.conclusion // "unknown"')
+              if [ "$LATEST_CONCLUSION" = "success" ]; then
+                echo "Verified completed successful publish-artifact.yml run (ID: ${LATEST_ID}) for ${TAG_NAME} (${SHA_LOWER})."
+                break
+              fi
+              echo "::error::Latest completed publish-artifact.yml workflow run (ID: ${LATEST_ID}, conclusion: ${LATEST_CONCLUSION}) for '${TAG_NAME}' (${SHA_LOWER}) did not succeed."
               exit 1
             fi
+
+            if [ "$ACTIVE_COUNT" -eq 0 ] && [ -z "$COMPLETED_LATEST" ] && [ "$NOW_TS" -ge "$GRACE_TS" ]; then
+              echo "::error::No publish-artifact.yml workflow run found for release tag '${TAG_NAME}' (${SHA_LOWER}) after ${INITIAL_GRACE}s grace window."
+              exit 1
+            fi
+
+            if [ "$NOW_TS" -ge "$DEADLINE_TS" ]; then
+              echo "::error::Timed out after ${POLL_TIMEOUT}s waiting for publish-artifact.yml workflow run on '${TAG_NAME}' (${SHA_LOWER}) to complete."
+              exit 1
+            fi
+
+            echo "Waiting for publish-artifact.yml run on ${TAG_NAME} (${SHA_LOWER}) to complete (active runs: ${ACTIVE_COUNT})..."
+            sleep "$POLL_INTERVAL"
+          done
+
+      - name: Resolve Release Tag, Verify Main Ancestry & Confirm Passing CI
+        id: resolve
+        timeout-minutes: 5
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          STEP_TAG_NAME: ${{ steps.validate-tag.outputs.tag_name }}
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+          CURRENT_REF: ${{ github.ref }}
+          CURRENT_REF_NAME: ${{ github.ref_name }}
+          CURRENT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR_LOGIN: ${{ github.actor }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/publish-artifact.yml
+        run: |
+          if [ -n "${STEP_TAG_NAME:-}" ]; then
+            TAG_NAME="${STEP_TAG_NAME}"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_NAME="${INPUT_TAG_NAME:-${CURRENT_REF_NAME:-}}"
+          else
+            TAG_NAME="${CURRENT_REF_NAME:-${CURRENT_REF#refs/tags/}}"
           fi
+
+          if ! SEMVER_ROW=$(bash ./scripts/release-integrity.sh parse-semver --require-v "$TAG_NAME"); then
+            echo "::error::Invalid release version tag '${TAG_NAME}'. Expected SemVer 2.0.0 tag starting with 'v' (e.g., v0.1.0, v0.2.0+2026-11-27, or v0.2.0-rc.1+build.1)."
+            exit 1
+          fi
+          IFS='|' read -r TAG_NAME OCI_TAG_NAME _ _ IS_PRERELEASE _ <<< "$SEMVER_ROW"
+
+          EXPECTED_REF="refs/tags/${TAG_NAME}"
+          if [ "${CURRENT_REF:-}" != "$EXPECTED_REF" ]; then
+            echo "::error::Release workflow must execute on '${EXPECTED_REF}' (got GITHUB_REF='${CURRENT_REF:-}') so OIDC provenance attests the release tag ref."
+            exit 1
+          fi
+
+          GIT_AUTH_ARGS=()
+          ORIGIN_URL=$(git remote get-url origin 2>/dev/null || true)
+          if [ -n "${GH_TOKEN:-}" ] && [[ "$ORIGIN_URL" =~ ^https?://[^/]+ ]]; then
+            ORIGIN_SERVER="${BASH_REMATCH[0]}"
+            BASIC_TOKEN=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+            GIT_AUTH_ARGS=(-c "http.${ORIGIN_SERVER}/.extraheader=AUTHORIZATION: basic ${BASIC_TOKEN}")
+          fi
+
+          if git remote get-url origin >/dev/null 2>&1; then
+            git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin \
+              +refs/heads/main:refs/remotes/origin/main \
+              '+refs/heads/release/*:refs/remotes/origin/release/*' \
+              '+refs/tags/v*:refs/tags/v*' \
+              "+refs/tags/${TAG_NAME}:refs/tags/${TAG_NAME}"
+          fi
+
+          if ! TARGET_SHA=$(git rev-parse --verify "refs/tags/${TAG_NAME}^{commit}" 2>/dev/null); then
+            echo "::error::Release tag '${TAG_NAME}' does not resolve to a valid commit in origin."
+            exit 1
+          fi
+
+          if [ "${CURRENT_SHA,,}" != "${TARGET_SHA,,}" ]; then
+            echo "::error::GITHUB_SHA '${CURRENT_SHA}' does not match release tag '${TAG_NAME}' commit '${TARGET_SHA}'."
+            exit 1
+          fi
+
+          bash ./scripts/release-integrity.sh verify-release-version --commit "$TARGET_SHA" "$TAG_NAME"
 
           VERIFIED_ROW=$(bash ./scripts/verify-release-target.sh --target-sha "$TARGET_SHA" --release-tag "$TAG_NAME")
           IFS='|' read -r TARGET_SHA VERIFICATION_SOURCE _ VERIFIED_CI_RUN_ID <<< "$VERIFIED_ROW"
 
-          semver_lt() {
-            local lhs="${1%%+*}"
-            local rhs="${2%%+*}"
-            local l_maj l_min l_pat r_maj r_min r_pat
-            if [[ ! "$lhs" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              return 1
-            fi
-            l_maj="${BASH_REMATCH[1]}"
-            l_min="${BASH_REMATCH[2]}"
-            l_pat="${BASH_REMATCH[3]}"
-            if [[ ! "$rhs" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              return 1
-            fi
-            r_maj="${BASH_REMATCH[1]}"
-            r_min="${BASH_REMATCH[2]}"
-            r_pat="${BASH_REMATCH[3]}"
-            if (( 10#$l_maj != 10#$r_maj )); then
-              (( 10#$l_maj < 10#$r_maj ))
-              return $?
-            fi
-            if (( 10#$l_min != 10#$r_min )); then
-              (( 10#$l_min < 10#$r_min ))
-              return $?
-            fi
-            (( 10#$l_pat < 10#$r_pat ))
-            return $?
-          }
-
-          STABLE_SEMVER_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+[0-9A-Za-z.-]+)?$'
-          IS_PRERELEASE="false"
           MAKE_LATEST="false"
-          if [[ "$TAG_NAME" == *-* ]]; then
-            IS_PRERELEASE="true"
-          elif [ "$VERIFICATION_SOURCE" = "origin-main" ] && [[ "$TAG_NAME" =~ $STABLE_SEMVER_PATTERN ]]; then
-            IS_HIGHEST_STABLE="true"
-            while IFS= read -r existing_tag; do
-              [ -z "$existing_tag" ] && continue
-              if [[ "$existing_tag" =~ $STABLE_SEMVER_PATTERN ]]; then
-                if semver_lt "$TAG_NAME" "$existing_tag"; then
-                  IS_HIGHEST_STABLE="false"
-                  break
-                fi
-              fi
-            done < <(git tag -l 'v*' 2>/dev/null || true)
+          if [ "$IS_PRERELEASE" != "true" ] && [ "$VERIFICATION_SOURCE" = "origin-main" ]; then
+            IS_HIGHEST_STABLE=$(bash ./scripts/release-integrity.sh is-highest-stable --target-sha "$TARGET_SHA" "$TAG_NAME")
             if [ "$IS_HIGHEST_STABLE" = "true" ]; then
               MAKE_LATEST="true"
             fi
@@ -165,11 +288,12 @@ jobs:
 
           {
             echo "tag_name=${TAG_NAME}"
+            echo "oci_tag_name=${OCI_TAG_NAME}"
             echo "target_sha=${TARGET_SHA}"
             echo "is_prerelease=${IS_PRERELEASE}"
             echo "make_latest=${MAKE_LATEST}"
           } >> "$GITHUB_OUTPUT"
-          echo "Verified release tag ${TAG_NAME} (${TARGET_SHA}, source: ${VERIFICATION_SOURCE}, CI run: ${VERIFIED_CI_RUN_ID}, make_latest: ${MAKE_LATEST})."
+          echo "Verified release tag ${TAG_NAME} (${TARGET_SHA}, source: ${VERIFICATION_SOURCE}, CI run: ${VERIFIED_CI_RUN_ID}, is_prerelease: ${IS_PRERELEASE}, make_latest: ${MAKE_LATEST})."
 
       - name: Verify GHCR Provenance & Extract Release SPDX SBOMs
         id: sboms
@@ -189,6 +313,7 @@ jobs:
           bash scripts/ghcr-release-promotion.sh extract-release-sboms
 
       - name: Build Track C Source Bundle, Compute SHA256SUMS & Extract Changelog Notes
+        timeout-minutes: 5
         env:
           TAG_NAME: ${{ steps.resolve.outputs.tag_name }}
           TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
@@ -197,6 +322,7 @@ jobs:
         run: |
           ASSETS_DIR="/tmp/release-bundle/assets"
           SOURCE_TARBALL="wedding-website-${TAG_NAME}.tar.gz"
+          OCI_TAG_NAME="${TAG_NAME//+/_}"
           git archive \
             --format=tar.gz \
             --prefix="wedding-website-${TAG_NAME#v}/" \
@@ -226,13 +352,14 @@ jobs:
           {
             echo ""
             echo "### 🔐 Attested Release Artifacts & Verification"
-            echo "- **Multi-Platform Container Image**: \`ghcr.io/${REPO_LOWER}:${TAG_NAME}\` (\`ghcr.io/${REPO_LOWER}@${INDEX_DIGEST}\`)"
+            echo "- **Multi-Platform Container Image**: \`ghcr.io/${REPO_LOWER}:${OCI_TAG_NAME}\` (\`ghcr.io/${REPO_LOWER}@${INDEX_DIGEST}\`)"
             echo "- **Source Revision**: \`${TARGET_SHA}\`"
             echo "- **Track C Host Archive**: \`${SOURCE_TARBALL}\` (verify via \`gh attestation verify\` and \`sha256sum --check --strict SHA256SUMS\`)"
             echo "- **SPDX 2.3 SBOMs**: \`sbom-index.spdx.json\`, \`sbom-amd64.spdx.json\`, \`sbom-arm64.spdx.json\`"
           } >> /tmp/release-bundle/release-notes.md
 
       - name: Upload Prepared Release Bundle
+        timeout-minutes: 3
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-bundle
@@ -251,16 +378,18 @@ jobs:
       attestations: write
     steps:
       - name: Download Prepared Release Bundle
+        timeout-minutes: 2
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-bundle
           path: /tmp/release-bundle
 
       - name: Verify SHA256SUMS & Release Assets Before Signing
+        timeout-minutes: 2
         env:
           TAG_NAME: ${{ needs.prepare-release.outputs.tag_name }}
         run: |
-          SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+          SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
           if [[ ! "$TAG_NAME" =~ $SEMVER_TAG_PATTERN ]]; then
             echo "::error::Invalid release tag '${TAG_NAME}' in publish-release."
             exit 1
@@ -338,20 +467,42 @@ jobs:
           MAKE_LATEST: ${{ needs.prepare-release.outputs.make_latest }}
           INDEX_DIGEST: ${{ needs.prepare-release.outputs.index_digest }}
         run: |
+          if [[ ! "${IS_PRERELEASE:-}" =~ ^(true|false)$ ]]; then
+            echo "::error::Invalid IS_PRERELEASE '${IS_PRERELEASE:-}' in publish-release."
+            exit 1
+          fi
+          if [[ ! "${MAKE_LATEST:-}" =~ ^(true|false)$ ]]; then
+            echo "::error::Invalid MAKE_LATEST '${MAKE_LATEST:-}' in publish-release."
+            exit 1
+          fi
+
           ASSETS_DIR="/tmp/release-bundle/assets"
           NOTES_FILE="/tmp/release-bundle/release-notes.md"
           SOURCE_TARBALL="wedding-website-${TAG_NAME}.tar.gz"
+          EFFECTIVE_MAKE_LATEST="false"
+          if [ "$IS_PRERELEASE" != "true" ] && [ "$MAKE_LATEST" = "true" ]; then
+            EFFECTIVE_MAKE_LATEST="true"
+          fi
 
-          RELEASE_FLAGS=(
+          CREATE_FLAGS=(
             "--repo" "$REPO"
             "--title" "$TAG_NAME"
             "--notes-file" "$NOTES_FILE"
           )
           if [ "$IS_PRERELEASE" = "true" ]; then
-            RELEASE_FLAGS+=("--prerelease")
+            CREATE_FLAGS+=("--prerelease")
           else
-            RELEASE_FLAGS+=("--latest=${MAKE_LATEST}")
+            CREATE_FLAGS+=("--latest=${EFFECTIVE_MAKE_LATEST}")
           fi
+
+          EDIT_FLAGS=(
+            "--repo" "$REPO"
+            "--title" "$TAG_NAME"
+            "--notes-file" "$NOTES_FILE"
+            "--prerelease=${IS_PRERELEASE}"
+            "--draft=false"
+            "--latest=${EFFECTIVE_MAKE_LATEST}"
+          )
 
           if gh release view "$TAG_NAME" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" \
@@ -362,11 +513,11 @@ jobs:
               "${ASSETS_DIR}/sbom-amd64.spdx.json" \
               "${ASSETS_DIR}/sbom-arm64.spdx.json" \
               "${ASSETS_DIR}/${SOURCE_TARBALL}"
-            gh release edit "$TAG_NAME" "${RELEASE_FLAGS[@]}"
+            gh release edit "$TAG_NAME" "${EDIT_FLAGS[@]}"
           else
             gh release create "$TAG_NAME" \
               --verify-tag \
-              "${RELEASE_FLAGS[@]}" \
+              "${CREATE_FLAGS[@]}" \
               "${ASSETS_DIR}/SHA256SUMS" \
               "${ASSETS_DIR}/sbom-index.spdx.json" \
               "${ASSETS_DIR}/sbom-amd64.spdx.json" \

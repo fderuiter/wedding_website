@@ -6,7 +6,7 @@ This document defines the versioning policy, release standards, breaking-change 
 
 ## 1. Semantic Versioning Policy
 
-The project strictly follows [Semantic Versioning 2.0.0](https://semver.org/) (`MAJOR.MINOR.PATCH`) to communicate the impact of releases to downstream adopters:
+The project strictly follows [Semantic Versioning 2.0.0](https://semver.org/) (`MAJOR.MINOR.PATCH`, with optional `-prerelease` and `+build` suffixes validated via [`scripts/release-integrity.sh`](../scripts/release-integrity.sh)) to communicate the impact of releases to downstream adopters. Build metadata (`+build`) is stripped before pre-release detection and precedence comparisons per SemVer 2.0.0 Item 10 and normalized from `+` to `_` on OCI container tags; `:latest` container and GitHub Latest comparisons are scoped to tags descending from the `0.1.0` versioning policy epoch (`59039805f0fcd19bbe0c65a6fa1a40f62fe92f02`, preserving pre-reset `v1.0.0`–`v2.0.2` git refs untouched while ensuring post-epoch `N-1` maintenance tags never overwrite `:latest`), and release tags must match `version` in [`package.json`](../package.json):
 
 | Version Component | Increment Rule | Examples & Impact on Downstream Adopters |
 |---|---|---|
@@ -18,7 +18,7 @@ The project strictly follows [Semantic Versioning 2.0.0](https://semver.org/) (`
 
 ## 2. Release Notes & Changelog Expectations
 
-Every release published to GitHub and logged in `CHANGELOG.md` must clearly categorize changes into standardized sections. Pushing a `v*` version tag runs [`.github/workflows/publish-artifact.yml`](../.github/workflows/publish-artifact.yml) to promote or build multi-platform GHCR images and then triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml) (`Publish GitHub Release`), which extracts the matching version entry (or `## [Unreleased]` prior to section cutover) from `CHANGELOG.md` via [`scripts/release-integrity.sh`](../scripts/release-integrity.sh) and publishes an OIDC-attested GitHub Release containing `SHA256SUMS`, `sbom-index.spdx.json`, `sbom-amd64.spdx.json`, `sbom-arm64.spdx.json`, and the Track C source archive (`wedding-website-<tag>.tar.gz`). This allows maintainers and downstream adopters to quickly assess the impact of an upgrade and verify artifact integrity before deploying.
+Every release published to GitHub and logged in `CHANGELOG.md` must clearly categorize changes into standardized sections. Pushing a `v*` version tag directly triggers both [`.github/workflows/publish-artifact.yml`](../.github/workflows/publish-artifact.yml) (promoting or building multi-platform GHCR images) and [`.github/workflows/release.yml`](../.github/workflows/release.yml) (`Publish GitHub Release`): `release.yml` validates SemVer 2.0.0 tag syntax and `package.json` `version` parity, polls the tag commit's `publish-artifact.yml` run to completion, fails closed unless an exact `## [X.Y.Z]` (or `## [X.Y.Z-prerelease]`, stripping `+build` without falling back to `## [Unreleased]`) section exists in `CHANGELOG.md` via [`scripts/release-integrity.sh`](../scripts/release-integrity.sh), and publishes a tag-bound OIDC-attested GitHub Release (`sourceRepositoryRef: refs/tags/<tag>`, `sourceRepositoryDigest: <target_sha>`) containing `SHA256SUMS`, `sbom-index.spdx.json`, `sbom-amd64.spdx.json`, `sbom-arm64.spdx.json`, and the Track C source archive (`wedding-website-<tag>.tar.gz`). This allows maintainers and downstream adopters to quickly assess the impact of an upgrade and verify artifact integrity before deploying.
 
 ### Categorization Standards
 

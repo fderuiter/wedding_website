@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AUTHORIZED_REF_REGEX='^(refs/heads/main|refs/tags/v[0-9][a-zA-Z0-9_.-]*)$'
+AUTHORIZED_REF_REGEX='^(refs/heads/main|refs/tags/v[0-9][a-zA-Z0-9_.+-]*)$'
 
 verify_subject_provenance() {
   local subject_uri="$1"
@@ -345,11 +345,17 @@ cmd_extract_release_sboms() {
   local sbom_dir="${RELEASE_SBOM_DIR:-/tmp/release-bundle/assets}"
   mkdir -p "$sbom_dir"
 
+  local script_dir
+  script_dir=$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+
   local tag_name="${TAG_NAME:-}"
-  if [[ ! "$tag_name" =~ ^v[0-9][a-zA-Z0-9_.-]*$ ]]; then
-    echo "::error::Invalid or missing release tag '${tag_name}' for GHCR release SBOM extraction."
+  local semver_row=""
+  if [ -z "$tag_name" ] || ! semver_row=$(bash "${script_dir}/release-integrity.sh" parse-semver --require-v "$tag_name" 2>/dev/null); then
+    echo "::error::Invalid or missing SemVer release tag '${tag_name}' for GHCR release SBOM extraction."
     exit 1
   fi
+  local oci_tag=""
+  IFS='|' read -r _ oci_tag _ <<< "$semver_row"
 
   local source_revision
   source_revision=$(printf '%s' "${RESOLVED_SHA:-}" | tr '[:upper:]' '[:lower:]')
@@ -363,12 +369,11 @@ cmd_extract_release_sboms() {
     exit 1
   fi
 
-  local repo_lower image_repo resolved_owner resolved_signer script_dir
+  local repo_lower image_repo resolved_owner resolved_signer
   repo_lower=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
   image_repo="ghcr.io/${repo_lower}"
   resolved_owner="${REPO_OWNER:-${GITHUB_REPOSITORY%%/*}}"
   resolved_signer="${SIGNER_WORKFLOW:-${GITHUB_REPOSITORY}/.github/workflows/publish-artifact.yml}"
-  script_dir=$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
   local scoped_docker_config=""
   if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_ACTOR_LOGIN:-}" ] && command -v docker >/dev/null 2>&1; then
@@ -379,7 +384,7 @@ cmd_extract_release_sboms() {
     printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR_LOGIN" --password-stdin >/dev/null 2>&1 || true
   fi
 
-  local tag_uri="${image_repo}:${tag_name}"
+  local tag_uri="${image_repo}:${oci_tag}"
   local index_digest=""
   index_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag_uri" 2>/dev/null | tr -d '[:space:]' || true)
   if [[ ! "$index_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then

@@ -160,17 +160,28 @@ docker run -d --name wedding-app \
 
 #### Track C: Host Node.js Runtime (Node.js v22.x LTS)
 
-For bare-metal or VM deployments running Node.js directly without Docker, verify the published GitHub Release's OIDC build provenance attestation and `SHA256SUMS` manifest (published by [`.github/workflows/release.yml`](../.github/workflows/release.yml) alongside categorized release notes per [`docs/versioning.md`](./versioning.md)) before applying dependencies and forward-only migrations:
+For bare-metal or VM deployments running Node.js directly without Docker, verify the published GitHub Release's tag-bound OIDC build provenance attestation (`--source-ref` and `--source-digest`), `SHA256SUMS` manifest, and `wedding-website-${RELEASE_TAG}.tar.gz` archive (published directly on `v*` tag pushes by [`.github/workflows/release.yml`](../.github/workflows/release.yml) alongside categorized release notes per [`docs/versioning.md`](./versioning.md)), then extract the verified archive before applying dependencies and forward-only migrations:
 
 ```bash
-# 0. Verify GitHub Release OIDC provenance and strict SHA256SUMS for the target v* release tag
+# 0. Verify GitHub Release tag-bound OIDC provenance, strict SHA256SUMS, and extract the release archive
 RELEASE_TAG="v0.1.0"
-mkdir -p /tmp/wedding-release
+RELEASE_SHA="$(git ls-remote https://github.com/fderuiter/wedding_website.git "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}" | tail -n 1 | cut -f 1)"
+rm -rf /tmp/wedding-release && mkdir -p /tmp/wedding-release
 gh release download "$RELEASE_TAG" --repo fderuiter/wedding_website --dir /tmp/wedding-release --clobber
 gh attestation verify /tmp/wedding-release/SHA256SUMS \
   --repo fderuiter/wedding_website \
-  --signer-workflow fderuiter/wedding_website/.github/workflows/release.yml
+  --signer-workflow fderuiter/wedding_website/.github/workflows/release.yml \
+  --source-ref "refs/tags/${RELEASE_TAG}" \
+  --source-digest "$RELEASE_SHA"
+gh attestation verify "/tmp/wedding-release/wedding-website-${RELEASE_TAG}.tar.gz" \
+  --repo fderuiter/wedding_website \
+  --signer-workflow fderuiter/wedding_website/.github/workflows/release.yml \
+  --source-ref "refs/tags/${RELEASE_TAG}" \
+  --source-digest "$RELEASE_SHA"
 (cd /tmp/wedding-release && sha256sum --check --strict SHA256SUMS)
+tar --no-same-owner --no-same-permissions \
+  -xzf "/tmp/wedding-release/wedding-website-${RELEASE_TAG}.tar.gz" \
+  --strip-components=1
 
 # 1. Install deterministic lockfile dependencies
 npm ci

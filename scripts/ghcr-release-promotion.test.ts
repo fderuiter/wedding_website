@@ -957,6 +957,86 @@ process.exit(0);
         harness.cleanup();
       }
 
+      // Normalize +build Git tags to _ OCI tags while permitting + in AUTHORIZED_REF_REGEX OIDC refs
+      for (const [gitTag, expectedOciTag] of [
+        ['v0.1.0+20261127', 'v0.1.0_20261127'],
+        ['v0.2.0+2026-11-27', 'v0.2.0_2026-11-27'],
+        ['v0.2.0-rc.1+build.1', 'v0.2.0-rc.1_build.1'],
+      ] as const) {
+        const plusState = buildValidState();
+        const plusRef = `refs/tags/${gitTag}`;
+        for (const subject of Object.keys(plusState.provenanceBySubject)) {
+          plusState.provenanceBySubject[subject] = [
+            {
+              verificationResult: {
+                signature: {
+                  certificate: {
+                    sourceRepositoryRef: plusRef,
+                    sourceRepositoryDigest: TARGET_SHA,
+                  },
+                },
+                statement: {
+                  predicate: {
+                    buildDefinition: {
+                      resolvedDependencies: [{ digest: { gitCommit: TARGET_SHA } }],
+                    },
+                  },
+                },
+              },
+            },
+          ];
+        }
+        for (const [subject, entries] of Object.entries(plusState.spdxV23BySubject ?? {})) {
+          const typedEntries = entries as Array<{
+            verificationResult: {
+              signature: { certificate: { sourceRepositoryRef: string } };
+              statement: unknown;
+            };
+          }>;
+          plusState.spdxV23BySubject![subject] = typedEntries.map((entry) => ({
+            verificationResult: {
+              ...entry.verificationResult,
+              signature: { certificate: { sourceRepositoryRef: plusRef } },
+            },
+          }));
+        }
+
+        const plusHarness = setupMockCliHarness(plusState);
+        const plusOutDir = path.join(plusHarness.tmpDir, 'plus-sboms');
+        try {
+          execFileSync('bash', [PROMOTION_SCRIPT, 'extract-release-sboms'], {
+            cwd: REPO_ROOT,
+            env: {
+              ...process.env,
+              PATH: `${plusHarness.binDir}:${process.env.PATH ?? ''}`,
+              MOCK_STATE_FILE: plusHarness.stateFile,
+              GITHUB_OUTPUT: plusHarness.outputFile,
+              GH_TOKEN: 'ghs_test_token',
+              GITHUB_ACTOR_LOGIN: 'fderuiter',
+              TAG_NAME: gitTag,
+              RESOLVED_SHA: TARGET_SHA,
+              GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+              REPO_OWNER: 'fderuiter',
+              SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
+              RELEASE_SBOM_DIR: plusOutDir,
+            },
+            encoding: 'utf8',
+          });
+
+          const recorded = plusHarness.readState();
+          expect(recorded.dockerCalls).toContainEqual([
+            'buildx',
+            'imagetools',
+            'inspect',
+            '--format',
+            '{{.Manifest.Digest}}',
+            `ghcr.io/fderuiter/wedding_website:${expectedOciTag}`,
+          ]);
+        } finally {
+          plusHarness.cleanup();
+        }
+      }
+
       // Reject empty .packages: [] during both inspect-preflight and extract-release-sboms
       const emptyPkgState = buildValidState();
       const arm64Subject = `oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`;
@@ -1142,9 +1222,10 @@ process.exit(0);
           })
         ).toThrow();
 
-        // 4. extract-changelog-notes reads matching version or falls back to [Unreleased]
+        // 4. extract-changelog-notes strips +build and fails closed without falling back to [Unreleased]
         const notes010 = path.join(tmpDir, 'notes-0.1.0.md');
-        const notesNext = path.join(tmpDir, 'notes-0.2.0.md');
+        const notes010Build = path.join(tmpDir, 'notes-0.1.0-build.md');
+        const notesUnrecorded = path.join(tmpDir, 'notes-unrecorded.md');
         execFileSync(
           'bash',
           [
@@ -1166,12 +1247,116 @@ process.exit(0);
             INTEGRITY_SCRIPT,
             'extract-changelog-notes',
             path.join(REPO_ROOT, 'CHANGELOG.md'),
-            'v0.2.0',
-            notesNext,
+            'v0.1.0+20261127',
+            notes010Build,
           ],
           { stdio: 'pipe' }
         );
-        expect(fs.readFileSync(notesNext, 'utf8')).toContain('Adopter Action Required');
+        expect(fs.readFileSync(notes010Build, 'utf8')).toContain(
+          'Adopter Action Required**: Yes (Initial setup and database migration)'
+        );
+
+        expect(() =>
+          execFileSync(
+            'bash',
+            [
+              INTEGRITY_SCRIPT,
+              'extract-changelog-notes',
+              path.join(REPO_ROOT, 'CHANGELOG.md'),
+              'v0.2.0',
+              notesUnrecorded,
+            ],
+            { stdio: 'pipe' }
+          )
+        ).toThrow();
+        expect(fs.existsSync(notesUnrecorded)).toBe(false);
+
+        // 5. parse-semver, compare-semver, is-highest-stable, and verify-package-version enforce SemVer 2.0.0 Item 10 + epoch + package.json parity
+        const parsedStableBuild = JSON.parse(
+          execFileSync(
+            'bash',
+            [INTEGRITY_SCRIPT, 'parse-semver', '--require-v', '--format', 'json', 'v0.2.0+2026-11-27'],
+            { encoding: 'utf8' }
+          )
+        ) as {
+          tag: string;
+          oci_tag: string;
+          core: string;
+          version_no_build: string;
+          is_prerelease: boolean;
+          prerelease: string;
+          build: string;
+        };
+        expect(parsedStableBuild).toEqual(
+          expect.objectContaining({
+            tag: 'v0.2.0+2026-11-27',
+            oci_tag: 'v0.2.0_2026-11-27',
+            core: '0.2.0',
+            version_no_build: '0.2.0',
+            is_prerelease: false,
+            prerelease: '',
+            build: '2026-11-27',
+          })
+        );
+
+        const parsedRcBuild = JSON.parse(
+          execFileSync(
+            'bash',
+            [INTEGRITY_SCRIPT, 'parse-semver', '--require-v', '--format', 'json', 'v0.2.0-rc.1+build.1'],
+            { encoding: 'utf8' }
+          )
+        ) as { oci_tag: string; core: string; version_no_build: string; is_prerelease: boolean };
+        expect(parsedRcBuild).toEqual(
+          expect.objectContaining({
+            oci_tag: 'v0.2.0-rc.1_build.1',
+            core: '0.2.0',
+            version_no_build: '0.2.0-rc.1',
+            is_prerelease: true,
+          })
+        );
+
+        // Build metadata does not affect precedence (Item 10), while pre-release precedes normal version (Item 11)
+        expect(
+          execFileSync('bash', [INTEGRITY_SCRIPT, 'compare-semver', 'v0.2.0+2026-11-27', 'v0.2.0+other'], {
+            encoding: 'utf8',
+          }).trim()
+        ).toBe('0');
+        expect(
+          execFileSync('bash', [INTEGRITY_SCRIPT, 'compare-semver', 'v0.2.0-rc.1+build.1', 'v0.2.0+2026-11-27'], {
+            encoding: 'utf8',
+          }).trim()
+        ).toBe('-1');
+
+        // Live repo has legacy v2.0.2 @ 40404d47 before epoch 59039805f0fcd19bbe0c65a6fa1a40f62fe92f02
+        for (const activeTag of ['v0.1.0', 'v0.2.0', 'v1.0.0', 'v0.2.0+2026-11-27']) {
+          expect(
+            execFileSync('bash', [INTEGRITY_SCRIPT, 'is-highest-stable', activeTag], {
+              cwd: REPO_ROOT,
+              encoding: 'utf8',
+            }).trim()
+          ).toBe('true');
+        }
+        expect(
+          execFileSync('bash', [INTEGRITY_SCRIPT, 'is-highest-stable', 'v0.2.0-rc.1+build.1'], {
+            cwd: REPO_ROOT,
+            encoding: 'utf8',
+          }).trim()
+        ).toBe('false');
+
+        // Package version parity checks
+        const samplePkg = path.join(tmpDir, 'package.json');
+        fs.writeFileSync(samplePkg, JSON.stringify({ name: 'wedding_website', version: '0.2.0' }));
+        execFileSync('bash', [INTEGRITY_SCRIPT, 'verify-package-version', samplePkg, 'v0.2.0+2026-11-27'], {
+          stdio: 'pipe',
+        });
+        execFileSync('bash', [INTEGRITY_SCRIPT, 'verify-package-version', samplePkg, 'v0.2.0-rc.1+build.1'], {
+          stdio: 'pipe',
+        });
+        expect(() =>
+          execFileSync('bash', [INTEGRITY_SCRIPT, 'verify-package-version', samplePkg, 'v0.3.0'], {
+            stdio: 'pipe',
+          })
+        ).toThrow();
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
