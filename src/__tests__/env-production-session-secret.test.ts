@@ -430,12 +430,19 @@ describe('Production Boot Guest Session Secret Validation', () => {
         expect(remoteNonPoolingRes.stderr).not.toContain(dbSecret);
       }
 
-      // Opportunistic/unverified modes on internal `db` host are also blocked in production
-      for (const disallowedComposeMode of ['sslmode=prefer', 'sslmode=allow', 'sslmode=no-verify']) {
+      // Internal `db` host URLs omitting explicit sslmode=disable (or using opportunistic/unverified modes) are blocked in production
+      for (const disallowedComposeUrl of [
+        `postgres://wedding:${dbSecret}@db:5432/wedding`,
+        `postgres://wedding:${dbSecret}@db:5432/wedding?schema=public`,
+        `postgres://wedding:${dbSecret}@db:5432/wedding?ssl=false`,
+        `postgres://wedding:${dbSecret}@db:5432/wedding?sslmode=prefer`,
+        `postgres://wedding:${dbSecret}@db:5432/wedding?sslmode=allow`,
+        `postgres://wedding:${dbSecret}@db:5432/wedding?sslmode=no-verify`,
+      ]) {
         const composePreferRes = runEnvBoot({
           NODE_ENV: 'production',
           ADMIN_PASSWORD: validAdminPassword,
-          DATABASE_URL: `postgres://wedding:${dbSecret}@db:5432/wedding?${disallowedComposeMode}`,
+          DATABASE_URL: disallowedComposeUrl,
           GUEST_PASSCODE: validGuestPasscode,
           GUEST_SESSION_SECRET: valid32Secret,
         });

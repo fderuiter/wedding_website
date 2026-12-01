@@ -3,6 +3,7 @@
 services:
   db:
     image: postgres:15-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
+    profiles: ["${CONTAINER_DATABASE_URL:+bundled-db}"]
     shm_size: "256mb"
     stop_grace_period: 30s
     security_opt:
@@ -16,7 +17,7 @@ services:
         max-file: "3"
     environment:
       POSTGRES_USER: ${DB_USER:-wedding}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      POSTGRES_PASSWORD: ${CONTAINER_DATABASE_URL:-${DB_PASSWORD:?DB_PASSWORD is required}}
       POSTGRES_DB: ${DB_NAME:-wedding}
     volumes:
       - db_data:/var/lib/postgresql/data
@@ -55,6 +56,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        required: false
     restart: "no"
 
   app:
@@ -141,6 +143,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        required: false
       migration:
         condition: service_completed_successfully
     restart: unless-stopped

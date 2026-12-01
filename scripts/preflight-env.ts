@@ -1,7 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { isValidPostgresUrl } from '../src/lib/postgres-url.js';
+import {
+  getProductionPostgresTlsError,
+  isValidPostgresUrl,
+} from '../src/lib/postgres-url.js';
 
 export type PreflightTarget = 'compose' | 'standalone' | 'host';
 export type PreflightMode = 'development' | 'production';
@@ -310,10 +313,15 @@ export function validateOperatorEnv(
     resolveInitialPreflightMode(options.mode) === 'production' || nodeEnv === 'production'
       ? 'production'
       : 'development';
+  const databaseUrl = normalizeOptional(getVal('DATABASE_URL'));
+  const containerDatabaseUrl = normalizeOptional(getVal('CONTAINER_DATABASE_URL'));
 
   // 1. Docker Compose mandatory `:?` secret guards & unescaped `$` interpolation checks
   if (target === 'compose') {
     for (const guardKey of composeRequiredGuards) {
+      if (guardKey === 'DB_PASSWORD' && containerDatabaseUrl) {
+        continue;
+      }
       const val = getVal(guardKey);
       if (!val || val.trim().length === 0) {
         issues.push({
@@ -358,9 +366,6 @@ export function validateOperatorEnv(
   }
 
   // 3. DATABASE_URL, CONTAINER_DATABASE_URL, DB_PASSWORD, POSTGRES_URL_NON_POOLING, & CONTAINER_POSTGRES_URL_NON_POOLING
-  const databaseUrl = normalizeOptional(getVal('DATABASE_URL'));
-  const containerDatabaseUrl = normalizeOptional(getVal('CONTAINER_DATABASE_URL'));
-
   if (databaseUrl) {
     if (DUMMY_DATABASE_URLS.has(databaseUrl)) {
       issues.push({
@@ -376,6 +381,17 @@ export function validateOperatorEnv(
         message: 'DATABASE_URL is not a valid PostgreSQL connection URI.',
         remediation: 'Ensure DATABASE_URL starts with postgres:// or postgresql://, specifies a host (or ?host=/socket), includes a database name, and percent-encodes special password characters.',
       });
+    } else if (effectiveMode === 'production') {
+      const tlsError = getProductionPostgresTlsError(databaseUrl, 'DATABASE_URL');
+      if (tlsError) {
+        issues.push({
+          key: 'DATABASE_URL',
+          rule: 'insecure-production-database-url-tls',
+          message: tlsError,
+          remediation:
+            'Use sslmode=require, sslmode=verify-ca, or sslmode=verify-full (or omit sslmode for verify-full) on remote PostgreSQL hosts, or set sslmode=disable explicitly when targeting the internal Docker Compose @db:5432 service.',
+        });
+      }
     }
   }
 
@@ -394,6 +410,20 @@ export function validateOperatorEnv(
         message: 'CONTAINER_DATABASE_URL is not a valid PostgreSQL connection URI.',
         remediation: 'Ensure CONTAINER_DATABASE_URL starts with postgres:// or postgresql://, specifies a reachable container/external host, includes a database name, and percent-encodes special password characters.',
       });
+    } else if (effectiveMode === 'production') {
+      const tlsError = getProductionPostgresTlsError(
+        containerDatabaseUrl,
+        'CONTAINER_DATABASE_URL'
+      );
+      if (tlsError) {
+        issues.push({
+          key: 'CONTAINER_DATABASE_URL',
+          rule: 'insecure-production-container-database-url-tls',
+          message: tlsError,
+          remediation:
+            'Use sslmode=require, sslmode=verify-ca, or sslmode=verify-full (or omit sslmode for verify-full) on external PostgreSQL hosts, or set sslmode=disable explicitly when targeting the internal Docker Compose @db:5432 service.',
+        });
+      }
     }
   }
 
@@ -453,6 +483,17 @@ export function validateOperatorEnv(
         message: 'POSTGRES_URL_NON_POOLING must be a valid PostgreSQL connection URI when set.',
         remediation: 'Provide a valid direct PostgreSQL URI or comment out POSTGRES_URL_NON_POOLING in .env.',
       });
+    } else if (effectiveMode === 'production') {
+      const tlsError = getProductionPostgresTlsError(nonPoolingUrl, 'POSTGRES_URL_NON_POOLING');
+      if (tlsError) {
+        issues.push({
+          key: 'POSTGRES_URL_NON_POOLING',
+          rule: 'insecure-production-non-pooling-url-tls',
+          message: tlsError,
+          remediation:
+            'Use sslmode=require, sslmode=verify-ca, or sslmode=verify-full (or omit sslmode for verify-full) on remote direct PostgreSQL hosts, or set sslmode=disable explicitly when targeting @db:5432.',
+        });
+      }
     }
   }
 
@@ -472,6 +513,20 @@ export function validateOperatorEnv(
         message: 'CONTAINER_POSTGRES_URL_NON_POOLING must be a valid PostgreSQL connection URI when set.',
         remediation: 'Provide a valid direct PostgreSQL URI reachable from containers or comment out CONTAINER_POSTGRES_URL_NON_POOLING in .env.',
       });
+    } else if (effectiveMode === 'production') {
+      const tlsError = getProductionPostgresTlsError(
+        containerNonPoolingUrl,
+        'CONTAINER_POSTGRES_URL_NON_POOLING'
+      );
+      if (tlsError) {
+        issues.push({
+          key: 'CONTAINER_POSTGRES_URL_NON_POOLING',
+          rule: 'insecure-production-container-non-pooling-url-tls',
+          message: tlsError,
+          remediation:
+            'Use sslmode=require, sslmode=verify-ca, or sslmode=verify-full (or omit sslmode for verify-full) on external direct PostgreSQL hosts, or set sslmode=disable explicitly when targeting @db:5432.',
+        });
+      }
     }
   }
 

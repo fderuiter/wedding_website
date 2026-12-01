@@ -12,6 +12,13 @@ const VALID_SSL_MODES = new Set([
   'no-verify',
 ]);
 
+const DISALLOWED_PRODUCTION_POSTGRES_TLS_MODES = new Set([
+  'disable',
+  'allow',
+  'prefer',
+  'no-verify',
+]);
+
 const VALID_SSL_FLAGS = new Set(['true', 'false', '1', '0', 'no-verify']);
 const VALID_BOOLEAN_FLAGS = new Set(['true', 'false', '1', '0']);
 const POSTGRES_IDENTIFIER_REGEX = /^[A-Za-z_][A-Za-z0-9_$]*$/;
@@ -749,6 +756,42 @@ export function isValidPostgresUrl(rawUrl, options = {}) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Validates production PostgreSQL SSL/TLS policy for a connection URL.
+ * Allows local loopback hosts and Unix domain sockets unconditionally, requires
+ * explicit `sslmode=disable` on internal Docker Compose `@db` containers (which
+ * run `postgres:15-alpine` without TLS), and rejects `disable`, `allow`, `prefer`,
+ * and `no-verify` TLS modes on remote PostgreSQL hosts.
+ *
+ * Returns a credential-free error message when disallowed, or `null` when valid.
+ *
+ * @param {string | undefined} rawUrl
+ * @param {string} [varName]
+ * @returns {string | null}
+ */
+export function getProductionPostgresTlsError(rawUrl, varName = 'DATABASE_URL') {
+  if (!rawUrl || !isValidPostgresUrl(rawUrl)) {
+    return null;
+  }
+  const parsed = parsePostgresUrl(rawUrl);
+  if (parsed.isUnixSocket || isLoopbackPostgresHost(parsed.host)) {
+    return null;
+  }
+  if (parsed.host.toLowerCase() === 'db') {
+    if (parsed.sslmode === 'disable') {
+      return null;
+    }
+    if (DISALLOWED_PRODUCTION_POSTGRES_TLS_MODES.has(parsed.tlsMode)) {
+      return `${varName} targeting internal Docker Compose host "db" must explicitly set sslmode=disable (got "${parsed.tlsMode}"); opportunistic or unverified TLS modes are disallowed in production`;
+    }
+    return `${varName} targeting internal Docker Compose host "db" must explicitly set sslmode=disable because the bundled postgres:15-alpine container does not enable TLS by default`;
+  }
+  if (DISALLOWED_PRODUCTION_POSTGRES_TLS_MODES.has(parsed.tlsMode)) {
+    return `${varName} must not use insecure TLS mode "${parsed.tlsMode}" for remote PostgreSQL hosts in production; omit sslmode (defaults to verify-full) or set sslmode=require, sslmode=verify-ca, or sslmode=verify-full`;
+  }
+  return null;
 }
 
 /**
