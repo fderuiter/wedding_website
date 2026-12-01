@@ -28,6 +28,9 @@ type FpsTestableWindow = Window & {
 };
 
 interface HeartSceneProps {
+  isContextLost?: boolean;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
   scale: number;
   interacted: boolean;
   onInteract: () => void;
@@ -493,6 +496,9 @@ function SceneReadyNotifier({ onReady }: { onReady: () => void }) {
 }
 
 export default function HeartScene({
+  isContextLost = false,
+  onContextLost,
+  onContextRestored,
   scale,
   interacted,
   onInteract,
@@ -510,82 +516,124 @@ export default function HeartScene({
   brideName,
   groomName,
 }: HeartSceneProps) {
+  const onContextLostRef = useRef(onContextLost);
+  const onContextRestoredRef = useRef(onContextRestored);
+  const canvasCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    onContextLostRef.current = onContextLost;
+    onContextRestoredRef.current = onContextRestored;
+  }, [onContextLost, onContextRestored]);
+
+  useEffect(() => {
+    return () => {
+      canvasCleanupRef.current?.();
+      canvasCleanupRef.current = null;
+    };
+  }, []);
+
   return (
     <Canvas
+      className={isContextLost ? 'hidden' : undefined}
+      style={isContextLost ? { display: 'none' } : undefined}
       camera={{ position: [0, 0, 15], fov: 50 }}
       dpr={[1, 2]}
       gl={{ localClippingEnabled: true }}
       onCreated={({ gl }) => {
-        gl?.domElement?.setAttribute?.('aria-hidden', 'true');
+        canvasCleanupRef.current?.();
+        canvasCleanupRef.current = null;
+
+        const domElement = gl?.domElement;
+        domElement?.setAttribute?.('aria-hidden', 'true');
+
+        if (domElement && typeof domElement.addEventListener === 'function') {
+          const handleContextLost = (event: Event) => {
+            event.preventDefault();
+            onContextLostRef.current?.();
+          };
+          const handleContextRestored = () => {
+            onContextRestoredRef.current?.();
+          };
+          domElement.addEventListener('webglcontextlost', handleContextLost);
+          domElement.addEventListener('webglcontextrestored', handleContextRestored);
+          canvasCleanupRef.current = () => {
+            domElement.removeEventListener('webglcontextlost', handleContextLost);
+            domElement.removeEventListener('webglcontextrestored', handleContextRestored);
+          };
+        }
       }}
     >
-      <ambientLight intensity={lighting?.ambientIntensity ?? 0.8} />
-      <directionalLight position={[5, 8, 5]} intensity={lighting?.directionalIntensity ?? 1.6} />
-      <PerformanceTracker currentTier={performanceTier} onTierChange={onTierChange} />
-      <Suspense fallback={null}>
-        <Physics key={resetKey} gravity={[0, 0, 0]}>
-          {performanceTier !== 'low' && <Sparkles isPaused={isPaused} />}
-          {performanceTier !== 'low' && (
-            <Environment frames={1} resolution={256}>
-              <Lightformer
-                form="ring"
-                intensity={2.5}
-                color="#ffd6a5"
-                position={[0, 4, 8]}
-                scale={6}
+      {!isContextLost && (
+        <>
+          <ambientLight intensity={lighting?.ambientIntensity ?? 0.8} />
+          <directionalLight position={[5, 8, 5]} intensity={lighting?.directionalIntensity ?? 1.6} />
+          <PerformanceTracker currentTier={performanceTier} onTierChange={onTierChange} />
+          <Suspense fallback={null}>
+            <Physics key={resetKey} gravity={[0, 0, 0]}>
+              {performanceTier !== 'low' && <Sparkles isPaused={isPaused} />}
+              {performanceTier !== 'low' && (
+                <Environment frames={1} resolution={256}>
+                  <Lightformer
+                    form="ring"
+                    intensity={2.5}
+                    color="#ffd6a5"
+                    position={[0, 4, 8]}
+                    scale={6}
+                  />
+                  <Lightformer
+                    form="rect"
+                    intensity={2}
+                    color="#ff9e6d"
+                    position={[8, 3, 4]}
+                    scale={[10, 6, 1]}
+                  />
+                  <Lightformer
+                    form="rect"
+                    intensity={1.5}
+                    color="#ff758f"
+                    position={[-8, 2, 4]}
+                    scale={[10, 6, 1]}
+                  />
+                  <Lightformer
+                    form="rect"
+                    intensity={1.2}
+                    color="#fff1d0"
+                    position={[0, 8, -4]}
+                    scale={[12, 8, 1]}
+                  />
+                  <Lightformer
+                    form="circle"
+                    intensity={1}
+                    color="#c77dff"
+                    position={[0, -6, -6]}
+                    scale={10}
+                  />
+                </Environment>
+              )}
+              <PhysicsHeart
+                scale={scale}
+                interacted={interacted}
+                onInteract={onInteract}
+                isPaused={isPaused}
+                primaryColor={primaryColor}
+                secondaryColor={secondaryColor}
+                accentColor={accentColor}
+                partner1Name={partner1Name}
+                partner2Name={partner2Name}
+                brideName={brideName}
+                groomName={groomName}
               />
-              <Lightformer
-                form="rect"
-                intensity={2}
-                color="#ff9e6d"
-                position={[8, 3, 4]}
-                scale={[10, 6, 1]}
-              />
-              <Lightformer
-                form="rect"
-                intensity={1.5}
-                color="#ff758f"
-                position={[-8, 2, 4]}
-                scale={[10, 6, 1]}
-              />
-              <Lightformer
-                form="rect"
-                intensity={1.2}
-                color="#fff1d0"
-                position={[0, 8, -4]}
-                scale={[12, 8, 1]}
-              />
-              <Lightformer
-                form="circle"
-                intensity={1}
-                color="#c77dff"
-                position={[0, -6, -6]}
-                scale={10}
-              />
-            </Environment>
-          )}
-          <PhysicsHeart
-            scale={scale}
-            interacted={interacted}
-            onInteract={onInteract}
-            isPaused={isPaused}
-            primaryColor={primaryColor}
-            secondaryColor={secondaryColor}
-            accentColor={accentColor}
-            partner1Name={partner1Name}
-            partner2Name={partner2Name}
-            brideName={brideName}
-            groomName={groomName}
-          />
-          <ScreenBounds />
-        </Physics>
-        {performanceTier === 'high' && (
-          <EffectComposer>
-            <Bloom mipmapBlur intensity={0.5} luminanceThreshold={0.35} luminanceSmoothing={0.9} />
-          </EffectComposer>
-        )}
-        <SceneReadyNotifier onReady={onReady} />
-      </Suspense>
+              <ScreenBounds />
+            </Physics>
+            {performanceTier === 'high' && (
+              <EffectComposer>
+                <Bloom mipmapBlur intensity={0.5} luminanceThreshold={0.35} luminanceSmoothing={0.9} />
+              </EffectComposer>
+            )}
+            <SceneReadyNotifier onReady={onReady} />
+          </Suspense>
+        </>
+      )}
     </Canvas>
   );
 }

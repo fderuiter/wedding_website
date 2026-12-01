@@ -80,6 +80,11 @@ export declare function isValidPostgresUrl(
   _options?: ParsePostgresUrlOptions
 ): boolean;
 
+export declare function getProductionPostgresTlsError(
+  _rawUrl: string | undefined,
+  _varName?: string
+): string | null;
+
 export declare function validatePostgresIdentifier(
   _identifier: string,
   _label?: string

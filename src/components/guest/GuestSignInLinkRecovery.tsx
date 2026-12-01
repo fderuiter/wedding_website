@@ -4,17 +4,42 @@ import React, { useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { withBasePath } from '@/lib/basePath';
 import { cn } from '@/utils/cn';
 import {
   RECOVERY_CONFIRMATION_MESSAGE,
   parseRecoveryIdentifier,
+  type RecoveryLookupMode,
 } from '@/utils/guestSignInRecovery';
 
 export interface GuestSignInLinkRecoveryProps {
   className?: string;
   headingLevel?: 'h2' | 'h3' | 'h4';
 }
+
+const LOOKUP_MODE_CONFIG: Record<
+  RecoveryLookupMode,
+  {
+    label: string;
+    inputType: 'email' | 'text';
+    autoComplete: 'email' | 'name';
+    placeholder: string;
+  }
+> = {
+  email: {
+    label: 'Email Address',
+    inputType: 'email',
+    autoComplete: 'email',
+    placeholder: 'e.g. eleanor.vance@example.org',
+  },
+  name: {
+    label: 'Full Guest Name',
+    inputType: 'text',
+    autoComplete: 'name',
+    placeholder: 'e.g. Eleanor Vance',
+  },
+};
 
 export function GuestSignInLinkRecovery({
   className,
@@ -25,14 +50,25 @@ export function GuestSignInLinkRecovery({
   const errorId = `guest-recovery-error-${uid}`;
   const privacyId = `guest-recovery-privacy-${uid}`;
 
+  const [lookupMode, setLookupMode] = useState<RecoveryLookupMode>('email');
   const [identifier, setIdentifier] = useState('');
   const [honeypot, setHoneypot] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const resetButtonRef = useRef<HTMLButtonElement | null>(null);
+  const { requestFocusHandoff } = useFocusHandoff();
 
   const HeadingTag = headingLevel;
+  const activeModeConfig = LOOKUP_MODE_CONFIG[lookupMode];
+
+  const handleModeChange = (nextMode: RecoveryLookupMode) => {
+    setLookupMode(nextMode);
+    if (error) {
+      setError(null);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -41,10 +77,10 @@ export function GuestSignInLinkRecovery({
     setError(null);
 
     if (!honeypot.trim()) {
-      const parsed = parseRecoveryIdentifier({ identifier });
+      const parsed = parseRecoveryIdentifier({ identifier, mode: lookupMode });
       if (!parsed.ok) {
         setError(parsed.error);
-        inputRef.current?.focus();
+        requestFocusHandoff(() => inputRef.current);
         return;
       }
     }
@@ -72,6 +108,7 @@ export function GuestSignInLinkRecovery({
           (typeof payload?.message === 'string' && payload.message) ||
           'Unable to process your sign-in link request right now. Please try again.';
         setError(apiError);
+        requestFocusHandoff(() => inputRef.current);
         return;
       }
 
@@ -84,21 +121,21 @@ export function GuestSignInLinkRecovery({
         (typeof dataObj?.message === 'string' && dataObj.message) ||
         RECOVERY_CONFIRMATION_MESSAGE;
 
+      requestFocusHandoff(() => resetButtonRef.current);
       setConfirmationMessage(message);
       setIdentifier('');
     } catch {
       setError('Network error while requesting your sign-in link. Please try again.');
+      requestFocusHandoff(() => inputRef.current);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleReset = () => {
+    requestFocusHandoff(() => inputRef.current);
     setConfirmationMessage(null);
     setError(null);
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
   };
 
   return (
@@ -137,6 +174,7 @@ export function GuestSignInLinkRecovery({
           </div>
           <div>
             <button
+              ref={resetButtonRef}
               type="button"
               onClick={handleReset}
               className="text-xs font-semibold underline underline-offset-2 text-emerald-900 dark:text-emerald-200 hover:opacity-80 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary,#B91C1C)]"
@@ -147,25 +185,54 @@ export function GuestSignInLinkRecovery({
         </div>
       ) : (
         <form onSubmit={handleSubmit} noValidate className="space-y-3">
-          <FormGroup state={error ? 'error' : 'default'} busy={isSubmitting} className="space-y-1.5">
+          <div
+            role="group"
+            aria-label="Recovery lookup method"
+            className="grid grid-cols-2 gap-1 rounded-xl bg-gray-200/75 dark:bg-zinc-900/80 p-1 border border-gray-200/80 dark:border-zinc-700"
+          >
+            {(['email', 'name'] as const).map((mode) => {
+              const selected = lookupMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  data-testid={`recovery-mode-${mode}`}
+                  aria-pressed={selected}
+                  disabled={isSubmitting}
+                  onClick={() => handleModeChange(mode)}
+                  className={cn(
+                    'rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring,var(--color-primary,#B91C1C))]',
+                    selected
+                      ? 'bg-white dark:bg-zinc-800 text-gray-900 dark:text-zinc-50 shadow-sm border border-gray-200/80 dark:border-zinc-700'
+                      : 'text-gray-600 dark:text-zinc-300 hover:text-gray-900 dark:hover:text-zinc-100'
+                  )}
+                >
+                  {LOOKUP_MODE_CONFIG[mode].label}
+                </button>
+              );
+            })}
+          </div>
+
+          <FormGroup state={error ? 'error' : 'default'} busy={isSubmitting} className="space-y-2.5">
             <Label
               htmlFor={inputId}
               className="block text-xs font-semibold text-gray-800 dark:text-zinc-200 mb-0"
             >
-              Email Address or Full Guest Name
+              {activeModeConfig.label}
             </Label>
             <Input
               ref={inputRef}
               id={inputId}
+              data-testid="guest-recovery-identifier-input"
               name="identifier"
-              type="text"
+              type={activeModeConfig.inputType}
               value={identifier}
               onChange={(e) => {
                 setIdentifier(e.target.value);
                 if (error) setError(null);
               }}
-              placeholder="eleanor.vance@example.org or Eleanor Vance"
-              autoComplete="email"
+              placeholder={activeModeConfig.placeholder}
+              autoComplete={activeModeConfig.autoComplete}
               busy={isSubmitting}
               aria-invalid={error ? 'true' : undefined}
               aria-describedby={error ? `${errorId} ${privacyId}` : privacyId}

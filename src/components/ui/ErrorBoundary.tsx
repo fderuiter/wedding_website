@@ -11,6 +11,7 @@ export interface ErrorBoundaryProps {
   title?: string;
   headingLevel?: HeadingLevel;
   message?: string;
+  onError?: (error: Error, errorInfo: ErrorInfo) => void;
   onReset?: () => void;
   className?: string;
 }
@@ -38,6 +39,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
+    if (this.props.onError) {
+      try {
+        this.props.onError(error, errorInfo);
+      } catch (err) {
+        console.error('ErrorBoundary onError callback error:', err);
+      }
+    }
   }
 
   public reset = () => {

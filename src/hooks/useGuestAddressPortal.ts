@@ -1064,9 +1064,10 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       sessionType: nextSessionType,
       hasPasscodeSession: nextHasPasscode,
     });
+    requestCodeInputFocus();
     emitSessionChanged();
     addToast('Switched out of household invitation. Enter another invitation code anytime.', 'info');
-  }, [addToast, cancelInFlightValidation, dispatch, emitSessionChanged]);
+  }, [addToast, cancelInFlightValidation, dispatch, emitSessionChanged, requestCodeInputFocus]);
 
   const handleRetry = useCallback(async () => {
     if (

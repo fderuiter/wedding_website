@@ -389,7 +389,7 @@ export function GuestHelpModal({
       className={cn('max-w-lg rounded-2xl', className)}
       contentClassName="p-0"
     >
-      <div className="flex flex-col max-h-[85vh]">
+      <div className="flex flex-col">
         <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4 border-b border-gray-200 dark:border-zinc-800">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
@@ -456,7 +456,7 @@ export function GuestHelpModal({
           })}
         </div>
 
-        <div className="overflow-y-auto px-6 py-5 space-y-4">
+        <div className="px-6 py-5 space-y-4">
           <div
             role="tabpanel"
             id={`${baseId}-panel-${activeTab.id}`}

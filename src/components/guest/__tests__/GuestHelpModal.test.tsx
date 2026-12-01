@@ -478,16 +478,41 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
       expect(
         screen.getByRole('heading', { level: 4, name: /Email or Text Me My Sign-In Link/i })
       ).toBeInTheDocument();
+
+      // Verify single scroll surface inside Dialog [data-scroll-region] with zero nested overflow-y-auto panes
+      const dialog = screen.getByRole('dialog');
+      const scrollRegions = dialog.querySelectorAll('[data-scroll-region]');
+      expect(scrollRegions).toHaveLength(1);
+      const nestedOverflowY = Array.from(
+        scrollRegions[0].querySelectorAll<HTMLElement>('*')
+      ).filter((el) => el.classList.contains('overflow-y-auto'));
+      expect(nestedOverflowY).toHaveLength(0);
+
       expect(await axe(container)).toHaveNoViolations();
 
-      fireEvent.change(screen.getByLabelText(/Email Address or Full Guest Name/i), {
+      // Default mode is Email Address (type="email", autoComplete="email")
+      const emailInput = screen.getByLabelText('Email Address');
+      expect(emailInput).toHaveAttribute('type', 'email');
+      expect(emailInput).toHaveAttribute('autocomplete', 'email');
+
+      // Switch to Full Guest Name mode (type="text", autoComplete="name")
+      fireEvent.click(screen.getByRole('button', { name: 'Full Guest Name' }));
+      const nameInput = screen.getByLabelText('Full Guest Name');
+      expect(nameInput).toHaveAttribute('type', 'text');
+      expect(nameInput).toHaveAttribute('autocomplete', 'name');
+
+      fireEvent.change(nameInput, {
         target: { value: 'Alex Taylor' },
       });
-      fireEvent.click(screen.getByRole('button', { name: /Send Sign-In Link/i }));
+      const sendBtn = screen.getByRole('button', { name: /Send Sign-In Link/i });
+      sendBtn.focus();
+      fireEvent.click(sendBtn);
 
       expect(await screen.findByTestId('guest-recovery-confirmation')).toHaveTextContent(
         /personal one-click sign-in link/i
       );
+      const resetBtn = screen.getByRole('button', { name: /Try another email or guest name/i });
+      expect(document.activeElement).toBe(resetBtn);
       expect(await axe(container)).toHaveNoViolations();
     } finally {
       global.fetch = originalFetch;
