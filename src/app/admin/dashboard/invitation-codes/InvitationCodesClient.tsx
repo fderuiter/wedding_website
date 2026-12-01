@@ -649,7 +649,7 @@ export default function InvitationCodesDashboardPage() {
 
   const fetchSubEventsAndMatrix = async () => {
     try {
-      const res = await fetch(withBasePath('/api/admin/sub-events/access'));
+      const res = await fetch(withBasePath('/api/admin/sub-events/access?grantsOnly=true'));
       if (res.ok) {
         const json = await res.json();
         const data = json.data || json;
@@ -663,6 +663,19 @@ export default function InvitationCodesDashboardPage() {
                 evt.allowedInvitationCodeIds.forEach((invId: string) => {
                   if (!map[invId]) map[invId] = new Set<string>();
                   map[invId].add(evt.id);
+                });
+              }
+            }
+          );
+        }
+
+        if (data.accessMatrix && typeof data.accessMatrix === 'object' && !Array.isArray(data.accessMatrix)) {
+          Object.entries(data.accessMatrix as Record<string, unknown>).forEach(
+            ([invId, eventIds]) => {
+              if (Array.isArray(eventIds)) {
+                if (!map[invId]) map[invId] = new Set<string>();
+                eventIds.forEach((seId) => {
+                  if (typeof seId === 'string') map[invId].add(seId);
                 });
               }
             }

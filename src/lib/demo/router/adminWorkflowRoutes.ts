@@ -1566,12 +1566,77 @@ export async function handleAdminWorkflowRoutes(
   ) {
     if (method === 'GET') {
       const dataset = getActiveArchetypeDataset();
+      const rawGrantsOnly = url.searchParams.get('grantsOnly');
+      const grantsOnly = rawGrantsOnly === 'true' || rawGrantsOnly === '1';
+      const rawIncludeGrants = url.searchParams.get('includeGrants');
+      const includeGrants = rawIncludeGrants === 'true' || rawIncludeGrants === '1';
+
+      const sortedSubEvents = [...dataset.subEvents].sort((a, b) => {
+        const aTime = a.startTime ? new Date(a.startTime).getTime() : NaN;
+        const bTime = b.startTime ? new Date(b.startTime).getTime() : NaN;
+        const aValid = !Number.isNaN(aTime);
+        const bValid = !Number.isNaN(bTime);
+        if (aValid && bValid && aTime !== bTime) return aTime - bTime;
+        if (aValid && !bValid) return -1;
+        if (!aValid && bValid) return 1;
+        return a.id.localeCompare(b.id);
+      });
+
+      const sortedAccess = [...dataset.subEventAccess].sort((a, b) =>
+        a.id.localeCompare(b.id)
+      );
+
+      if (grantsOnly) {
+        const grantsByEventId = new Map<string, string[]>();
+        const accessMatrix: Record<string, string[]> = {};
+        for (const acc of sortedAccess) {
+          let list = grantsByEventId.get(acc.subEventId);
+          if (!list) {
+            list = [];
+            grantsByEventId.set(acc.subEventId, list);
+          }
+          list.push(acc.invitationCodeId);
+        }
+
+        const subEvents = sortedSubEvents.map((ev) => {
+          const allowedInvitationCodeIds = grantsByEventId.get(ev.id) ?? [];
+          for (const invId of allowedInvitationCodeIds) {
+            let list = accessMatrix[invId];
+            if (!list) {
+              list = [];
+              accessMatrix[invId] = list;
+            }
+            if (!list.includes(ev.id)) {
+              list.push(ev.id);
+            }
+          }
+          return {
+            ...ev,
+            allowedInvitationCodeIds,
+          };
+        });
+
+        return jsonResponse({
+          success: true,
+          data: {
+            subEvents,
+            accessMatrix,
+          },
+        });
+      }
+
       const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
-      const limit = Math.max(1, parseInt(url.searchParams.get('limit') || '25', 10) || 25);
+      const limit = Math.min(
+        100,
+        Math.max(1, parseInt(url.searchParams.get('limit') || '25', 10) || 25)
+      );
       const search = (url.searchParams.get('search') || '').trim().toLowerCase();
-      const partyTag = (url.searchParams.get('partyTag') || '').trim().toLowerCase();
-      const partyGroup = (url.searchParams.get('partyGroup') || '').trim().toLowerCase();
-      const householdName = (url.searchParams.get('householdName') || '').trim().toLowerCase();
+      const rawPartyTag = (url.searchParams.get('partyTag') || '').trim().toLowerCase();
+      const partyTag = rawPartyTag && rawPartyTag !== 'all' ? rawPartyTag : '';
+      const rawPartyGroup = (url.searchParams.get('partyGroup') || '').trim().toLowerCase();
+      const partyGroup = rawPartyGroup && rawPartyGroup !== 'all' ? rawPartyGroup : '';
+      const rawHouseholdName = (url.searchParams.get('householdName') || '').trim().toLowerCase();
+      const householdName = rawHouseholdName && rawHouseholdName !== 'all' ? rawHouseholdName : '';
 
       const nonAddressGuests = dataset.guests.filter(
         (g) => !isDemoAddressCollectionOnly(g.partyTags)
@@ -1579,83 +1644,136 @@ export async function handleAdminWorkflowRoutes(
       const filterOptions = {
         partyTags: Array.from(
           new Set(nonAddressGuests.flatMap((g) => g.partyTags || []).filter(Boolean))
-        ),
+        ).sort(),
         partyGroups: Array.from(
           new Set(nonAddressGuests.map((g) => g.partyGroup || '').filter(Boolean))
-        ),
+        ).sort(),
         householdNames: Array.from(
           new Set(nonAddressGuests.map((g) => g.householdName || '').filter(Boolean))
-        ),
+        ).sort(),
       };
 
-      const filteredGuests = nonAddressGuests.filter((g) => {
-        if (
-          search &&
-          !g.guestName.toLowerCase().includes(search) &&
-          !g.code.toLowerCase().includes(search) &&
-          !(g.householdName || '').toLowerCase().includes(search)
-        ) {
-          return false;
-        }
-        if (
-          partyTag &&
-          !(g.partyTags || []).some((t) => t.toLowerCase() === partyTag)
-        ) {
-          return false;
-        }
-        if (partyGroup && (g.partyGroup || '').toLowerCase() !== partyGroup) {
-          return false;
-        }
-        if (householdName && (g.householdName || '').toLowerCase() !== householdName) {
-          return false;
-        }
-        return true;
-      });
+      const filteredGuests = nonAddressGuests
+        .filter((g) => {
+          if (
+            search &&
+            !g.guestName.toLowerCase().includes(search) &&
+            !g.code.toLowerCase().includes(search) &&
+            !(g.householdName || '').toLowerCase().includes(search)
+          ) {
+            return false;
+          }
+          if (
+            partyTag &&
+            !(g.partyTags || []).some((t) => t.toLowerCase() === partyTag)
+          ) {
+            return false;
+          }
+          if (partyGroup && (g.partyGroup || '').toLowerCase() !== partyGroup) {
+            return false;
+          }
+          if (householdName && (g.householdName || '').toLowerCase() !== householdName) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => a.guestName.localeCompare(b.guestName));
 
       const total = filteredGuests.length;
       const totalPages = Math.max(1, Math.ceil(total / limit));
       const pagedGuests = filteredGuests.slice((page - 1) * limit, page * limit);
+      const pageGuestIds = new Set(pagedGuests.map((g) => g.id));
+
+      const grantsByEventId = new Map<string, string[]>();
+      const pageGrantsByGuestId = new Map<string, Set<string>>();
+      for (const acc of sortedAccess) {
+        if (includeGrants) {
+          let list = grantsByEventId.get(acc.subEventId);
+          if (!list) {
+            list = [];
+            grantsByEventId.set(acc.subEventId, list);
+          }
+          list.push(acc.invitationCodeId);
+        }
+        if (pageGuestIds.has(acc.invitationCodeId)) {
+          let set = pageGrantsByGuestId.get(acc.invitationCodeId);
+          if (!set) {
+            set = new Set<string>();
+            pageGrantsByGuestId.set(acc.invitationCodeId, set);
+          }
+          set.add(acc.subEventId);
+        }
+      }
+
+      const pageRsvpsByGuestId = new Map<
+        string,
+        Map<string, (typeof dataset.subEventRsvps)[number]>
+      >();
+      for (const rsvp of dataset.subEventRsvps) {
+        if (!pageGuestIds.has(rsvp.invitationCodeId)) continue;
+        let byEvent = pageRsvpsByGuestId.get(rsvp.invitationCodeId);
+        if (!byEvent) {
+          byEvent = new Map();
+          pageRsvpsByGuestId.set(rsvp.invitationCodeId, byEvent);
+        }
+        byEvent.set(rsvp.subEventId, rsvp);
+      }
+
+      const subEvents = sortedSubEvents.map((ev) => {
+        const rest = { ...ev };
+        delete (rest as { allowedInvitationCodeIds?: string[] }).allowedInvitationCodeIds;
+        return includeGrants
+          ? { ...rest, allowedInvitationCodeIds: grantsByEventId.get(ev.id) ?? [] }
+          : rest;
+      });
 
       const invitationCodes = pagedGuests.map((g) => {
-        const allowedSubEventIds = dataset.subEvents
-          .filter(
-            (ev) =>
-              !ev.isPrivate ||
-              dataset.subEventAccess.some(
-                (a) => a.subEventId === ev.id && a.invitationCodeId === g.id
-              )
-          )
+        const explicitGrantSet = pageGrantsByGuestId.get(g.id);
+        const allowedSubEventIds = sortedSubEvents
+          .filter((ev) => !ev.isPrivate || Boolean(explicitGrantSet?.has(ev.id)))
           .map((ev) => ev.id);
 
         const eventRsvps: Record<string, AccessMatrixGuestEventRsvp> = {};
-        for (const ev of dataset.subEvents) {
-          const rsvp = dataset.subEventRsvps.find(
-            (r) => r.subEventId === ev.id && r.invitationCodeId === g.id
-          );
+        const rsvpByEvent = pageRsvpsByGuestId.get(g.id);
+        for (const ev of sortedSubEvents) {
+          const rsvp = rsvpByEvent?.get(ev.id);
           if (!rsvp) continue;
-          const mealMap = new Map((ev.mealOptions ?? []).map((m) => [m.id, m]));
+          const normalizedStatus = rsvp.status.toLowerCase() as
+            | 'attending'
+            | 'declined'
+            | 'pending';
+          const plusOneCount =
+            normalizedStatus === 'attending'
+              ? Math.max(0, Number(rsvp.plusOneCount ?? 0) || 0)
+              : 0;
+          const plusOneNames =
+            plusOneCount > 0 ? rsvp.plusOneNames.slice(0, plusOneCount).filter(Boolean) : [];
           eventRsvps[ev.id] = {
-            status: rsvp.status.toLowerCase() as 'attending' | 'declined' | 'pending',
-            plusOneCount: rsvp.plusOneCount,
-            plusOneNames: rsvp.plusOneNames,
+            status: normalizedStatus,
+            plusOneCount,
+            plusOneNames,
             dietaryNotes: rsvp.dietaryNotes || null,
-            meals: rsvp.mealSelections.map((optId, idx) => {
-              const meal = mealMap.get(optId);
-              return {
-                attendee: idx === 0 ? g.guestName : rsvp.plusOneNames[idx - 1] || `Guest +${idx}`,
-                optionId: optId,
-                label: meal?.label || optId,
-                dietaryTags: meal?.dietaryTags ?? [],
-              };
-            }),
-            answers: Object.entries(rsvp.customAnswers || {}).map(([qId, ans]) => {
-              const q = (ev.customQuestions ?? []).find((cq) => cq.id === qId);
-              return {
-                questionId: qId,
-                prompt: q?.prompt || qId,
-                answer: ans,
-              };
-            }),
+            meals:
+              normalizedStatus === 'attending'
+                ? rsvp.mealSelections
+                  .filter(Boolean)
+                  .map((optId, idx) => ({
+                    attendee:
+                      idx === 0
+                        ? g.guestName
+                        : plusOneNames[idx - 1] || `Plus-One #${idx}`,
+                    optionId: optId,
+                  }))
+                : [],
+            answers:
+              normalizedStatus !== 'declined'
+                ? Object.entries(rsvp.customAnswers || {})
+                  .filter(([, ans]) => Boolean(ans))
+                  .map(([qId, ans]) => ({
+                    questionId: qId,
+                    answer: ans,
+                  }))
+                : [],
           };
         }
 
@@ -1674,7 +1792,7 @@ export async function handleAdminWorkflowRoutes(
       return jsonResponse({
         success: true,
         data: {
-          subEvents: dataset.subEvents,
+          subEvents,
           invitationCodes,
           pagination: {
             total,

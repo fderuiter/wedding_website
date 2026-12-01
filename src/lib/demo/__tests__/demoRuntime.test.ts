@@ -751,6 +751,21 @@ describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
       expect(rsvpSummaryData.subEvents.length).toBeGreaterThan(0);
       const subEventAccessData = (await (await window.fetch('/api/admin/sub-events/access')).json()).data;
       expect(subEventAccessData.subEvents.length).toBeGreaterThan(0);
+      expect(subEventAccessData.subEvents[0]).not.toHaveProperty('allowedInvitationCodeIds');
+      const subEventGrantsData = (
+        await (await window.fetch('/api/admin/sub-events/access?grantsOnly=true')).json()
+      ).data;
+      expect(subEventGrantsData).toHaveProperty('accessMatrix');
+      expect(subEventGrantsData).not.toHaveProperty('invitationCodes');
+      expect(Array.isArray(subEventGrantsData.subEvents[0]?.allowedInvitationCodeIds)).toBe(
+        true
+      );
+      const subEventIncludeGrantsData = (
+        await (await window.fetch('/api/admin/sub-events/access?includeGrants=true')).json()
+      ).data;
+      expect(
+        Array.isArray(subEventIncludeGrantsData.subEvents[0]?.allowedInvitationCodeIds)
+      ).toBe(true);
       expect((await window.fetch('/api/admin/sub-events/access/batch', { method: 'POST' })).status).toBe(200);
       expect((await (await window.fetch('/api/admin/sub-events')).json()).data.length).toBeGreaterThan(0);
       expect((await (await window.fetch('/api/admin/invitation-codes/rsvps')).json()).data.length).toBeGreaterThan(0);

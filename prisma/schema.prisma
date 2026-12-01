@@ -362,6 +362,7 @@ model SubEventAccess {
   createdAt        DateTime       @default(now())
 
   @@unique([subEventId, invitationCodeId])
+  @@index([invitationCodeId])
 }
 
 model SubEventRsvp {
@@ -382,6 +383,7 @@ model SubEventRsvp {
   memberRsvps SubEventMemberRsvp[]
 
   @@unique([subEventId, invitationCodeId])
+  @@index([invitationCodeId])
 }
 
 model SubEventMemberRsvp {

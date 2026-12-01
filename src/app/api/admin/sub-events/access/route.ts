@@ -14,13 +14,17 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     partyTag: url.searchParams.get('partyTag') || undefined,
     partyGroup: url.searchParams.get('partyGroup') || undefined,
     householdName: url.searchParams.get('householdName') || undefined,
+    includeGrants: url.searchParams.get('includeGrants') || undefined,
+    grantsOnly: url.searchParams.get('grantsOnly') || undefined,
   };
 
   const parsed = GetAccessMatrixQuerySchema.parse(rawParams);
-  const matrix = await subEventService.getAccessMatrix(parsed);
+  const data = parsed.grantsOnly
+    ? await subEventService.getGrantCatalog()
+    : await subEventService.getAccessMatrix(parsed);
   return NextResponse.json({
     success: true,
-    data: matrix,
+    data,
   });
 });
 

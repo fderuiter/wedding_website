@@ -749,8 +749,26 @@ describe('Custom PostgreSQL schema & TLS migration/runtime parity integration', 
         const matrix = await subEventSvc.getAccessMatrix({ page: 1, limit: 25 });
         expect(matrix.pagination.total).toBe(2);
         expect(matrix.subEvents).toHaveLength(1);
-        expect(matrix.subEvents[0]?.allowedInvitationCodeIds).toEqual([
+        expect(matrix.subEvents[0]).not.toHaveProperty('allowedInvitationCodeIds');
+        expect(
+          matrix.invitationCodes.find((c) => c.id === persistedInvites[0]!.id)?.allowedSubEventIds
+        ).toEqual([welcomeSubEvent.id]);
+
+        const matrixWithGrants = await subEventSvc.getAccessMatrix({
+          page: 1,
+          limit: 25,
+          includeGrants: true,
+        });
+        expect(matrixWithGrants.subEvents[0]?.allowedInvitationCodeIds).toEqual([
           persistedInvites[0]!.id,
+        ]);
+
+        const grantCatalog = await subEventSvc.getGrantCatalog();
+        expect(grantCatalog.subEvents[0]?.allowedInvitationCodeIds).toEqual([
+          persistedInvites[0]!.id,
+        ]);
+        expect(grantCatalog.accessMatrix[persistedInvites[0]!.id]).toEqual([
+          welcomeSubEvent.id,
         ]);
 
         // Raw SQL #11: SeatingTableAdminService.assignSeatsBatch -> applyBatchSeatUpdates

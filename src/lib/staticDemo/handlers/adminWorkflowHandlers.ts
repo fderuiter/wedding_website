@@ -53,6 +53,7 @@ import {
   toRegistryItemDto,
 } from '../dtoMappers';
 import { splitMemberFullName } from '@/utils/invitationValidation';
+import type { AccessMatrixGuestEventRsvp } from '@/features/sub-events';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
 import {
   sanitizeDemoVersionData,
@@ -2286,24 +2287,270 @@ export async function handleAdminWorkflowRoutes(
   ) {
     if (method === 'GET') {
       const snapshot = store.getSnapshot();
-      const subEvents = snapshot.subEvent.map((ev) => ({
-        ...ev,
-        accesses: snapshot.subEventAccess.filter((a) => a.subEventId === ev.id),
+      const rawGrantsOnly = searchParams.get('grantsOnly');
+      const grantsOnly = rawGrantsOnly === 'true' || rawGrantsOnly === '1';
+      const rawIncludeGrants = searchParams.get('includeGrants');
+      const includeGrants = rawIncludeGrants === 'true' || rawIncludeGrants === '1';
+
+      const sortedSubEvents = [...snapshot.subEvent].sort((a, b) => {
+        const aTime = a.startTime ? new Date(a.startTime).getTime() : NaN;
+        const bTime = b.startTime ? new Date(b.startTime).getTime() : NaN;
+        const aValid = !Number.isNaN(aTime);
+        const bValid = !Number.isNaN(bTime);
+        if (aValid && bValid && aTime !== bTime) return aTime - bTime;
+        if (aValid && !bValid) return -1;
+        if (!aValid && bValid) return 1;
+        return a.id.localeCompare(b.id);
+      });
+
+      const sortedAccesses = [...snapshot.subEventAccess].sort((a, b) =>
+        a.id.localeCompare(b.id),
+      );
+
+      if (grantsOnly) {
+        const grantsByEventId = new Map<string, string[]>();
+        const accessMatrix: Record<string, string[]> = {};
+        for (const acc of sortedAccesses) {
+          let eventList = grantsByEventId.get(acc.subEventId);
+          if (!eventList) {
+            eventList = [];
+            grantsByEventId.set(acc.subEventId, eventList);
+          }
+          eventList.push(acc.invitationCodeId);
+        }
+
+        const subEvents = sortedSubEvents.map((ev) => {
+          const allowedInvitationCodeIds = grantsByEventId.get(ev.id) ?? [];
+          for (const invId of allowedInvitationCodeIds) {
+            let list = accessMatrix[invId];
+            if (!list) {
+              list = [];
+              accessMatrix[invId] = list;
+            }
+            if (!list.includes(ev.id)) {
+              list.push(ev.id);
+            }
+          }
+          return {
+            id: ev.id,
+            title: ev.title,
+            description: ev.description || '',
+            startTime: ev.startTime || null,
+            endTime: ev.endTime || null,
+            locationName: ev.locationName || '',
+            location: ev.location || '',
+            category: ev.category || '',
+            isPrivate: ev.isPrivate,
+            mealOptions: ev.mealOptions ?? [],
+            customQuestions: ev.customQuestions ?? [],
+            allowedInvitationCodeIds,
+          };
+        });
+
+        return wrapMiddlewareJson({
+          subEvents,
+          accessMatrix,
+        });
+      }
+
+      const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+      const limit = Math.min(
+        100,
+        Math.max(1, parseInt(searchParams.get('limit') || '25', 10) || 25),
+      );
+      const skip = (page - 1) * limit;
+      const search = (searchParams.get('search') || '').trim().toLowerCase();
+      const rawPartyTag = (searchParams.get('partyTag') || '').trim();
+      const partyTag = rawPartyTag && rawPartyTag !== 'all' ? rawPartyTag : '';
+      const rawPartyGroup = (searchParams.get('partyGroup') || '').trim();
+      const partyGroup = rawPartyGroup && rawPartyGroup !== 'all' ? rawPartyGroup : '';
+      const rawHouseholdName = (searchParams.get('householdName') || '').trim();
+      const householdName =
+        rawHouseholdName && rawHouseholdName !== 'all' ? rawHouseholdName : '';
+
+      const filterOptions = {
+        partyTags: Array.from(
+          new Set(
+            snapshot.invitationCode
+              .flatMap((inv) => inv.partyTags || [])
+              .map((tag) => tag.trim())
+              .filter(Boolean),
+          ),
+        ).sort(),
+        partyGroups: Array.from(
+          new Set(
+            snapshot.invitationCode
+              .map((inv) => (inv.partyGroup || '').trim())
+              .filter(Boolean),
+          ),
+        ).sort(),
+        householdNames: Array.from(
+          new Set(
+            snapshot.invitationCode
+              .map((inv) => (inv.householdName || '').trim())
+              .filter(Boolean),
+          ),
+        ).sort(),
+      };
+
+      const filteredInvitations = snapshot.invitationCode
+        .filter((inv) => {
+          if (search) {
+            const matchesGuest = inv.guestName.toLowerCase().includes(search);
+            const matchesCode = inv.code.toLowerCase().includes(search);
+            const matchesHousehold = (inv.householdName || '').toLowerCase().includes(search);
+            if (!matchesGuest && !matchesCode && !matchesHousehold) {
+              return false;
+            }
+          }
+          if (partyTag && !(inv.partyTags || []).includes(partyTag)) {
+            return false;
+          }
+          if (partyGroup && (inv.partyGroup || '') !== partyGroup) {
+            return false;
+          }
+          if (householdName && (inv.householdName || '') !== householdName) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => a.guestName.localeCompare(b.guestName));
+
+      const total = filteredInvitations.length;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const pagedInvitations = filteredInvitations.slice(skip, skip + limit);
+      const pageCodeIdSet = new Set(pagedInvitations.map((inv) => inv.id));
+
+      const subEventOrderMap = new Map<string, number>(
+        sortedSubEvents.map((ev, idx) => [ev.id, idx]),
+      );
+
+      const grantsByEventId = new Map<string, string[]>();
+      const pageGrantsByCodeId = new Map<string, string[]>();
+      for (const acc of sortedAccesses) {
+        if (includeGrants) {
+          let eventGrants = grantsByEventId.get(acc.subEventId);
+          if (!eventGrants) {
+            eventGrants = [];
+            grantsByEventId.set(acc.subEventId, eventGrants);
+          }
+          eventGrants.push(acc.invitationCodeId);
+        }
+        if (pageCodeIdSet.has(acc.invitationCodeId)) {
+          let codeGrants = pageGrantsByCodeId.get(acc.invitationCodeId);
+          if (!codeGrants) {
+            codeGrants = [];
+            pageGrantsByCodeId.set(acc.invitationCodeId, codeGrants);
+          }
+          if (!codeGrants.includes(acc.subEventId)) {
+            codeGrants.push(acc.subEventId);
+          }
+        }
+      }
+
+      const pageRsvpsByCodeId = new Map<string, DemoSubEventRsvpRecord[]>();
+      for (const rsvp of snapshot.subEventRsvp) {
+        if (!pageCodeIdSet.has(rsvp.invitationCodeId)) continue;
+        let list = pageRsvpsByCodeId.get(rsvp.invitationCodeId);
+        if (!list) {
+          list = [];
+          pageRsvpsByCodeId.set(rsvp.invitationCodeId, list);
+        }
+        list.push(rsvp);
+      }
+
+      const subEvents = sortedSubEvents.map((ev) => ({
+        id: ev.id,
+        title: ev.title,
+        description: ev.description || '',
+        startTime: ev.startTime || null,
+        endTime: ev.endTime || null,
+        locationName: ev.locationName || '',
+        location: ev.location || '',
+        category: ev.category || '',
+        isPrivate: ev.isPrivate,
+        mealOptions: ev.mealOptions ?? [],
+        customQuestions: ev.customQuestions ?? [],
+        ...(includeGrants
+          ? { allowedInvitationCodeIds: grantsByEventId.get(ev.id) ?? [] }
+          : {}),
       }));
-      const invitationCodes = snapshot.invitationCode.map((inv) => {
-        const subEventAccesses = snapshot.subEventAccess.filter(
-          (a) => a.invitationCodeId === inv.id,
+
+      const invitationCodes = pagedInvitations.map((inv) => {
+        const allowedSubEventIds = [...(pageGrantsByCodeId.get(inv.id) ?? [])].sort(
+          (a, b) => {
+            const idxA = subEventOrderMap.get(a);
+            const idxB = subEventOrderMap.get(b);
+            if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+            if (idxA !== undefined) return -1;
+            if (idxB !== undefined) return 1;
+            return 0;
+          },
         );
+
+        const eventRsvps: Record<string, AccessMatrixGuestEventRsvp> = {};
+        const guestRsvps = pageRsvpsByCodeId.get(inv.id) ?? [];
+        for (const r of guestRsvps) {
+          const plusOneCount =
+            r.status === 'attending' ? Math.max(0, Number(r.plusOneCount ?? 0) || 0) : 0;
+          const plusOneNames =
+            plusOneCount > 0 ? (r.plusOneNames ?? []).slice(0, plusOneCount).filter(Boolean) : [];
+          const meals: AccessMatrixGuestEventRsvp['meals'] = [];
+          if (r.status === 'attending') {
+            (r.mealSelections ?? []).forEach((optId, idx) => {
+              if (!optId) return;
+              const attendee =
+                idx === 0
+                  ? inv.guestName || 'Primary Guest'
+                  : plusOneNames[idx - 1] || `Plus-One #${idx}`;
+              meals.push({ attendee, optionId: optId });
+            });
+          }
+
+          const answers: AccessMatrixGuestEventRsvp['answers'] = [];
+          if (r.status !== 'declined' && r.customAnswers && typeof r.customAnswers === 'object') {
+            for (const [qId, rawAns] of Object.entries(r.customAnswers)) {
+              const ans = typeof rawAns === 'string' ? rawAns.trim() : '';
+              if (!ans) continue;
+              answers.push({ questionId: qId, answer: ans });
+            }
+          }
+
+          eventRsvps[r.subEventId] = {
+            status: r.status,
+            plusOneCount,
+            plusOneNames,
+            dietaryNotes:
+              typeof r.dietaryNotes === 'string' && r.dietaryNotes.trim()
+                ? r.dietaryNotes.trim()
+                : null,
+            meals,
+            answers,
+          };
+        }
+
         return {
-          ...inv,
-          allowedSubEventIds: subEventAccesses.map((a) => a.subEventId),
-          subEventAccesses,
+          id: inv.id,
+          code: inv.code,
+          guestName: inv.guestName,
+          householdName: inv.householdName ?? null,
+          partyGroup: inv.partyGroup ?? null,
+          partyTags: inv.partyTags ?? [],
+          allowedSubEventIds,
+          eventRsvps,
         };
       });
+
       return wrapMiddlewareJson({
         subEvents,
         invitationCodes,
-        accesses: snapshot.subEventAccess,
+        pagination: {
+          total,
+          page,
+          limit,
+          totalPages,
+        },
+        filterOptions,
       });
     }
 

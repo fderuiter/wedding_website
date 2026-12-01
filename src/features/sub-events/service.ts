@@ -302,6 +302,8 @@ export interface AccessMatrixQueryParams {
   partyTag?: string;
   partyGroup?: string;
   householdName?: string;
+  includeGrants?: boolean;
+  grantsOnly?: boolean;
 }
 
 export class SubEventService {
@@ -1973,6 +1975,147 @@ export class SubEventService {
   }
 
   /**
+   * Retrieves the lightweight sub-event catalog and permission grant map
+   * without running guest pagination, filter aggregations, or RSVP queries.
+   */
+  async getGrantCatalog() {
+    let rawSubEvents: any = [];
+
+    if (isStaticExportBuild()) {
+      rawSubEvents = buildArchetypeSeedData('classic').subEvents;
+    } else if (typeof this.client.$queryRaw === 'function') {
+      const subEventAccessTable = Prisma.raw(qualifyPostgresTable('SubEventAccess'));
+      const subEventTable = Prisma.raw(qualifyPostgresTable('SubEvent'));
+      const rows = await this.client.$queryRaw(Prisma.sql`
+        WITH sub_event_grants AS (
+          SELECT
+            sa."subEventId",
+            ARRAY_AGG(sa."invitationCodeId" ORDER BY sa."id" ASC) AS "allowedInvitationCodeIds"
+          FROM ${subEventAccessTable} sa
+          GROUP BY sa."subEventId"
+        )
+        SELECT
+          COALESCE(
+            (
+              SELECT json_agg(
+                json_build_object(
+                  'id', s."id",
+                  'title', s."title",
+                  'description', s."description",
+                  'startTime', CASE
+                    WHEN s."startTime" IS NULL THEN NULL
+                    ELSE to_char(s."startTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                  END,
+                  'endTime', CASE
+                    WHEN s."endTime" IS NULL THEN NULL
+                    ELSE to_char(s."endTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                  END,
+                  'locationName', s."locationName",
+                  'location', s."location",
+                  'category', s."category",
+                  'isPrivate', s."isPrivate",
+                  'mealOptions', s."mealOptions",
+                  'customQuestions', s."customQuestions",
+                  'allowedInvitationCodeIds', COALESCE(seg."allowedInvitationCodeIds", ARRAY[]::text[])
+                )
+                ORDER BY s."startTime" ASC, s."id" ASC
+              )
+              FROM ${subEventTable} s
+              LEFT JOIN sub_event_grants seg ON seg."subEventId" = s."id"
+            ),
+            '[]'::json
+          ) AS "subEvents"
+      `);
+
+      const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      if (row) {
+        if (Array.isArray(row.subEvents)) {
+          rawSubEvents = row.subEvents;
+        } else if (typeof row.subEvents === 'string') {
+          try {
+            const parsed = JSON.parse(row.subEvents);
+            if (Array.isArray(parsed)) rawSubEvents = parsed;
+          } catch {
+            rawSubEvents = [];
+          }
+        }
+      }
+    } else {
+      rawSubEvents =
+        (await this.client.subEvent.findMany({
+          include: {
+            accesses: {
+              select: {
+                invitationCodeId: true,
+              },
+              orderBy: {
+                id: 'asc',
+              },
+            },
+          },
+          orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
+        })) || [];
+    }
+
+    const subEvents: Array<{
+      id: string;
+      title: string;
+      description?: string;
+      startTime?: string | null;
+      endTime?: string | null;
+      locationName?: string;
+      location?: string;
+      category?: string;
+      isPrivate: boolean;
+      mealOptions?: MealOptionDTO[];
+      customQuestions?: CustomRsvpQuestionDTO[];
+      allowedInvitationCodeIds: string[];
+    }> = (rawSubEvents || []).map((e: any) => {
+      const allowedInvitationCodeIds: string[] = Array.isArray(e.allowedInvitationCodeIds)
+        ? e.allowedInvitationCodeIds
+        : e.accesses
+          ? e.accesses.map((a: any) => a.invitationCodeId)
+          : [];
+
+      return {
+        id: e.id,
+        title: e.title,
+        description: e.description || '',
+        startTime: e.startTime instanceof Date ? e.startTime.toISOString() : (e.startTime || null),
+        endTime: e.endTime instanceof Date ? e.endTime.toISOString() : (e.endTime || null),
+        locationName: e.locationName || '',
+        location: e.location || '',
+        category: e.category || '',
+        isPrivate: e.isPrivate,
+        ...(e.mealOptions !== undefined ? { mealOptions: normalizeMealOptions(e.mealOptions) } : {}),
+        ...(e.customQuestions !== undefined
+          ? { customQuestions: normalizeCustomQuestions(e.customQuestions) }
+          : {}),
+        allowedInvitationCodeIds,
+      };
+    });
+
+    const accessMatrix: Record<string, string[]> = {};
+    for (const evt of subEvents) {
+      for (const invId of evt.allowedInvitationCodeIds) {
+        let list = accessMatrix[invId];
+        if (!list) {
+          list = [];
+          accessMatrix[invId] = list;
+        }
+        if (!list.includes(evt.id)) {
+          list.push(evt.id);
+        }
+      }
+    }
+
+    return {
+      subEvents,
+      accessMatrix,
+    };
+  }
+
+  /**
    * Retrieves the access matrix mapping between sub-events and invitation codes.
    */
   async getAccessMatrix(params?: AccessMatrixQueryParams) {
@@ -1980,6 +2123,7 @@ export class SubEventService {
     const rawLimit = params?.limit ?? 25;
     const limit = Math.min(100, Math.max(1, rawLimit));
     const skip = (page - 1) * limit;
+    const includeGrants = Boolean(params?.includeGrants);
 
     let rawSubEvents: any = [];
     let invitationCodes: any = [];
@@ -1987,6 +2131,7 @@ export class SubEventService {
     let rawHouseholdNames: string[] = [];
     let rawPartyTags: string[] = [];
     let rawRsvpsByInvitationCodeId: Record<string, any[]> = {};
+    let rawGrantsByInvitationCodeId: Record<string, string[]> = {};
     let total = 0;
 
     if (isStaticExportBuild()) {
@@ -2018,12 +2163,25 @@ export class SubEventService {
       filteredGuests.sort((a, b) => a.guestName.localeCompare(b.guestName));
       total = filteredGuests.length;
       invitationCodes = filteredGuests.slice(skip, skip + limit);
+      const pageCodeIdSet = new Set<string>(invitationCodes.map((c: any) => c.id));
       rawSubEvents = seed.subEvents;
       rawPartyGroups = seed.guests.map((g) => g.partyGroup || '');
       rawHouseholdNames = seed.guests.map((g) => g.householdName || '');
       rawPartyTags = seed.guests.flatMap((g) => g.partyTags || []);
       for (const se of seed.subEvents) {
+        const seAccessIds: string[] = Array.isArray((se as any).allowedInvitationCodeIds)
+          ? (se as any).allowedInvitationCodeIds
+          : Array.isArray(se.accesses)
+            ? se.accesses.map((a) => a.invitationCodeId)
+            : [];
+        for (const invId of seAccessIds) {
+          if (!pageCodeIdSet.has(invId)) continue;
+          const existingGrants = rawGrantsByInvitationCodeId[invId] ?? [];
+          existingGrants.push(se.id);
+          rawGrantsByInvitationCodeId[invId] = existingGrants;
+        }
         for (const r of se.rsvps) {
+          if (!pageCodeIdSet.has(r.invitationCodeId)) continue;
           const existing = rawRsvpsByInvitationCodeId[r.invitationCodeId] ?? [];
           existing.push(r);
           rawRsvpsByInvitationCodeId[r.invitationCodeId] = existing;
@@ -2056,100 +2214,8 @@ export class SubEventService {
       const countPromise: Promise<number> = this.client.invitationCode.count
         ? this.client.invitationCode.count({ where })
         : this.client.invitationCode.findMany({ where }).then((rows: unknown[]) => rows.length);
-      const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
-      const subEventAccessTable = Prisma.raw(qualifyPostgresTable('SubEventAccess'));
-      const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
-      const subEventTable = Prisma.raw(qualifyPostgresTable('SubEvent'));
-      const metadataPromise = this.client.$queryRaw(Prisma.sql`
-        WITH code_filters AS MATERIALIZED (
-          SELECT "partyGroup", "householdName", "partyTags"
-          FROM ${invitationCodeTable}
-        ),
-        distinct_groups AS (
-          SELECT DISTINCT "partyGroup" AS val
-          FROM code_filters
-          WHERE "partyGroup" IS NOT NULL AND "partyGroup" <> ''
-        ),
-        distinct_households AS (
-          SELECT DISTINCT "householdName" AS val
-          FROM code_filters
-          WHERE "householdName" IS NOT NULL AND "householdName" <> ''
-        ),
-        distinct_tags AS (
-          SELECT DISTINCT btrim(tag) AS val
-          FROM code_filters,
-          LATERAL unnest("partyTags") AS tag
-          WHERE tag IS NOT NULL AND btrim(tag) <> ''
-        ),
-        sub_event_grants AS (
-          SELECT
-            sa."subEventId",
-            ARRAY_AGG(sa."invitationCodeId" ORDER BY sa."id" ASC) AS "allowedInvitationCodeIds"
-          FROM ${subEventAccessTable} sa
-          GROUP BY sa."subEventId"
-        ),
-        sub_event_rsvps AS (
-          SELECT
-            sr."invitationCodeId",
-            json_agg(
-              json_build_object(
-                'subEventId', sr."subEventId",
-                'status', sr."status",
-                'plusOneCount', sr."plusOneCount",
-                'plusOneNames', sr."plusOneNames",
-                'mealSelections', sr."mealSelections",
-                'customAnswers', sr."customAnswers",
-                'dietaryNotes', sr."dietaryNotes"
-              )
-              ORDER BY sr."createdAt" ASC, sr."id" ASC
-            ) AS "rsvps"
-          FROM ${subEventRsvpTable} sr
-          GROUP BY sr."invitationCodeId"
-        )
-        SELECT
-          COALESCE(
-            (
-              SELECT json_agg(
-                json_build_object(
-                  'id', s."id",
-                  'title', s."title",
-                  'description', s."description",
-                  'startTime', CASE
-                    WHEN s."startTime" IS NULL THEN NULL
-                    ELSE to_char(s."startTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-                  END,
-                  'endTime', CASE
-                    WHEN s."endTime" IS NULL THEN NULL
-                    ELSE to_char(s."endTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-                  END,
-                  'locationName', s."locationName",
-                  'location', s."location",
-                  'category', s."category",
-                  'isPrivate', s."isPrivate",
-                  'mealOptions', s."mealOptions",
-                  'customQuestions', s."customQuestions",
-                  'allowedInvitationCodeIds', COALESCE(seg."allowedInvitationCodeIds", ARRAY[]::text[])
-                )
-                ORDER BY s."startTime" ASC, s."id" ASC
-              )
-              FROM ${subEventTable} s
-              LEFT JOIN sub_event_grants seg ON seg."subEventId" = s."id"
-            ),
-            '[]'::json
-          ) AS "subEvents",
-          COALESCE((SELECT ARRAY_AGG(val) FROM distinct_groups), ARRAY[]::text[]) AS "partyGroups",
-          COALESCE((SELECT ARRAY_AGG(val) FROM distinct_households), ARRAY[]::text[]) AS "householdNames",
-          COALESCE((SELECT ARRAY_AGG(val) FROM distinct_tags), ARRAY[]::text[]) AS "partyTags",
-          COALESCE(
-            (
-              SELECT json_object_agg(ser."invitationCodeId", ser."rsvps")
-              FROM sub_event_rsvps ser
-            ),
-            '{}'::json
-          ) AS "rsvpsByInvitationCodeId"
-      `);
 
-      const [resolvedTotal, resolvedCodes, metadataRows] = await Promise.all([
+      const [resolvedTotal, resolvedCodes] = await Promise.all([
         countPromise,
         this.client.invitationCode.findMany({
           where,
@@ -2172,11 +2238,212 @@ export class SubEventService {
             guestName: 'asc',
           },
         }),
-        metadataPromise,
       ]);
 
       total = Number(resolvedTotal ?? 0);
       invitationCodes = resolvedCodes || [];
+      const pageCodeIds: string[] = invitationCodes
+        .map((c: any) => (typeof c?.id === 'string' ? c.id : ''))
+        .filter(Boolean);
+
+      const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
+      const subEventAccessTable = Prisma.raw(qualifyPostgresTable('SubEventAccess'));
+      const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+      const subEventTable = Prisma.raw(qualifyPostgresTable('SubEvent'));
+      const pageAccessWhereSql =
+        pageCodeIds.length > 0
+          ? Prisma.sql`WHERE sa."invitationCodeId" IN (${Prisma.join(pageCodeIds)})`
+          : Prisma.sql`WHERE FALSE`;
+      const pageRsvpWhereSql =
+        pageCodeIds.length > 0
+          ? Prisma.sql`WHERE sr."invitationCodeId" IN (${Prisma.join(pageCodeIds)})`
+          : Prisma.sql`WHERE FALSE`;
+
+      const metadataRows = includeGrants
+        ? await this.client.$queryRaw(Prisma.sql`
+            WITH code_filters AS MATERIALIZED (
+              SELECT "partyGroup", "householdName", "partyTags"
+              FROM ${invitationCodeTable}
+            ),
+            distinct_groups AS (
+              SELECT DISTINCT "partyGroup" AS val
+              FROM code_filters
+              WHERE "partyGroup" IS NOT NULL AND "partyGroup" <> ''
+            ),
+            distinct_households AS (
+              SELECT DISTINCT "householdName" AS val
+              FROM code_filters
+              WHERE "householdName" IS NOT NULL AND "householdName" <> ''
+            ),
+            distinct_tags AS (
+              SELECT DISTINCT btrim(tag) AS val
+              FROM code_filters,
+              LATERAL unnest("partyTags") AS tag
+              WHERE tag IS NOT NULL AND btrim(tag) <> ''
+            ),
+            sub_event_grants AS (
+              SELECT
+                sa."subEventId",
+                ARRAY_AGG(sa."invitationCodeId" ORDER BY sa."id" ASC) AS "allowedInvitationCodeIds"
+              FROM ${subEventAccessTable} sa
+              GROUP BY sa."subEventId"
+            ),
+            sub_event_rsvps AS (
+              SELECT
+                sr."invitationCodeId",
+                json_agg(
+                  json_build_object(
+                    'subEventId', sr."subEventId",
+                    'status', sr."status",
+                    'plusOneCount', sr."plusOneCount",
+                    'plusOneNames', sr."plusOneNames",
+                    'mealSelections', sr."mealSelections",
+                    'customAnswers', sr."customAnswers",
+                    'dietaryNotes', sr."dietaryNotes"
+                  )
+                  ORDER BY sr."createdAt" ASC, sr."id" ASC
+                ) AS "rsvps"
+              FROM ${subEventRsvpTable} sr
+              ${pageRsvpWhereSql}
+              GROUP BY sr."invitationCodeId"
+            )
+            SELECT
+              COALESCE(
+                (
+                  SELECT json_agg(
+                    json_build_object(
+                      'id', s."id",
+                      'title', s."title",
+                      'description', s."description",
+                      'startTime', CASE
+                        WHEN s."startTime" IS NULL THEN NULL
+                        ELSE to_char(s."startTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                      END,
+                      'endTime', CASE
+                        WHEN s."endTime" IS NULL THEN NULL
+                        ELSE to_char(s."endTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                      END,
+                      'locationName', s."locationName",
+                      'location', s."location",
+                      'category', s."category",
+                      'isPrivate', s."isPrivate",
+                      'mealOptions', s."mealOptions",
+                      'customQuestions', s."customQuestions",
+                      'allowedInvitationCodeIds', COALESCE(seg."allowedInvitationCodeIds", ARRAY[]::text[])
+                    )
+                    ORDER BY s."startTime" ASC, s."id" ASC
+                  )
+                  FROM ${subEventTable} s
+                  LEFT JOIN sub_event_grants seg ON seg."subEventId" = s."id"
+                ),
+                '[]'::json
+              ) AS "subEvents",
+              COALESCE((SELECT ARRAY_AGG(val) FROM distinct_groups), ARRAY[]::text[]) AS "partyGroups",
+              COALESCE((SELECT ARRAY_AGG(val) FROM distinct_households), ARRAY[]::text[]) AS "householdNames",
+              COALESCE((SELECT ARRAY_AGG(val) FROM distinct_tags), ARRAY[]::text[]) AS "partyTags",
+              COALESCE(
+                (
+                  SELECT json_object_agg(ser."invitationCodeId", ser."rsvps")
+                  FROM sub_event_rsvps ser
+                ),
+                '{}'::json
+              ) AS "rsvpsByInvitationCodeId"
+          `)
+        : await this.client.$queryRaw(Prisma.sql`
+            WITH code_filters AS MATERIALIZED (
+              SELECT "partyGroup", "householdName", "partyTags"
+              FROM ${invitationCodeTable}
+            ),
+            distinct_groups AS (
+              SELECT DISTINCT "partyGroup" AS val
+              FROM code_filters
+              WHERE "partyGroup" IS NOT NULL AND "partyGroup" <> ''
+            ),
+            distinct_households AS (
+              SELECT DISTINCT "householdName" AS val
+              FROM code_filters
+              WHERE "householdName" IS NOT NULL AND "householdName" <> ''
+            ),
+            distinct_tags AS (
+              SELECT DISTINCT btrim(tag) AS val
+              FROM code_filters,
+              LATERAL unnest("partyTags") AS tag
+              WHERE tag IS NOT NULL AND btrim(tag) <> ''
+            ),
+            page_code_grants AS (
+              SELECT
+                sa."invitationCodeId",
+                ARRAY_AGG(sa."subEventId" ORDER BY sa."id" ASC) AS "allowedSubEventIds"
+              FROM ${subEventAccessTable} sa
+              ${pageAccessWhereSql}
+              GROUP BY sa."invitationCodeId"
+            ),
+            sub_event_rsvps AS (
+              SELECT
+                sr."invitationCodeId",
+                json_agg(
+                  json_build_object(
+                    'subEventId', sr."subEventId",
+                    'status', sr."status",
+                    'plusOneCount', sr."plusOneCount",
+                    'plusOneNames', sr."plusOneNames",
+                    'mealSelections', sr."mealSelections",
+                    'customAnswers', sr."customAnswers",
+                    'dietaryNotes', sr."dietaryNotes"
+                  )
+                  ORDER BY sr."createdAt" ASC, sr."id" ASC
+                ) AS "rsvps"
+              FROM ${subEventRsvpTable} sr
+              ${pageRsvpWhereSql}
+              GROUP BY sr."invitationCodeId"
+            )
+            SELECT
+              COALESCE(
+                (
+                  SELECT json_agg(
+                    json_build_object(
+                      'id', s."id",
+                      'title', s."title",
+                      'description', s."description",
+                      'startTime', CASE
+                        WHEN s."startTime" IS NULL THEN NULL
+                        ELSE to_char(s."startTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                      END,
+                      'endTime', CASE
+                        WHEN s."endTime" IS NULL THEN NULL
+                        ELSE to_char(s."endTime", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                      END,
+                      'locationName', s."locationName",
+                      'location', s."location",
+                      'category', s."category",
+                      'isPrivate', s."isPrivate",
+                      'mealOptions', s."mealOptions",
+                      'customQuestions', s."customQuestions"
+                    )
+                    ORDER BY s."startTime" ASC, s."id" ASC
+                  )
+                  FROM ${subEventTable} s
+                ),
+                '[]'::json
+              ) AS "subEvents",
+              COALESCE((SELECT ARRAY_AGG(val) FROM distinct_groups), ARRAY[]::text[]) AS "partyGroups",
+              COALESCE((SELECT ARRAY_AGG(val) FROM distinct_households), ARRAY[]::text[]) AS "householdNames",
+              COALESCE((SELECT ARRAY_AGG(val) FROM distinct_tags), ARRAY[]::text[]) AS "partyTags",
+              COALESCE(
+                (
+                  SELECT json_object_agg(pcg."invitationCodeId", pcg."allowedSubEventIds")
+                  FROM page_code_grants pcg
+                ),
+                '{}'::json
+              ) AS "grantsByInvitationCodeId",
+              COALESCE(
+                (
+                  SELECT json_object_agg(ser."invitationCodeId", ser."rsvps")
+                  FROM sub_event_rsvps ser
+                ),
+                '{}'::json
+              ) AS "rsvpsByInvitationCodeId"
+          `);
 
       const metaRow = Array.isArray(metadataRows) && metadataRows.length > 0 ? metadataRows[0] : null;
       if (metaRow) {
@@ -2193,6 +2460,22 @@ export class SubEventService {
         rawPartyGroups = Array.isArray(metaRow.partyGroups) ? metaRow.partyGroups : [];
         rawHouseholdNames = Array.isArray(metaRow.householdNames) ? metaRow.householdNames : [];
         rawPartyTags = Array.isArray(metaRow.partyTags) ? metaRow.partyTags : [];
+        if (
+          metaRow.grantsByInvitationCodeId &&
+          typeof metaRow.grantsByInvitationCodeId === 'object' &&
+          !Array.isArray(metaRow.grantsByInvitationCodeId)
+        ) {
+          rawGrantsByInvitationCodeId = metaRow.grantsByInvitationCodeId as Record<string, string[]>;
+        } else if (typeof metaRow.grantsByInvitationCodeId === 'string') {
+          try {
+            const parsed = JSON.parse(metaRow.grantsByInvitationCodeId);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              rawGrantsByInvitationCodeId = parsed as Record<string, string[]>;
+            }
+          } catch {
+            rawGrantsByInvitationCodeId = {};
+          }
+        }
         if (
           metaRow.rsvpsByInvitationCodeId &&
           typeof metaRow.rsvpsByInvitationCodeId === 'object' &&
@@ -2247,19 +2530,23 @@ export class SubEventService {
         householdsRaw,
         tagsRaw,
       ] = await Promise.all([
-        this.client.subEvent.findMany({
-          include: {
-            accesses: {
-              select: {
-                invitationCodeId: true,
-              },
-              orderBy: {
-                id: 'asc',
+        includeGrants
+          ? this.client.subEvent.findMany({
+            include: {
+              accesses: {
+                select: {
+                  invitationCodeId: true,
+                },
+                orderBy: {
+                  id: 'asc',
+                },
               },
             },
-          },
-          orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
-        }),
+            orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
+          })
+          : this.client.subEvent.findMany({
+            orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
+          }),
         countPromise,
         this.client.invitationCode.findMany({
           where,
@@ -2348,6 +2635,21 @@ export class SubEventService {
       )
     ).sort();
 
+    const allowedSubEventsByCodeId = new Map<string, string[]>();
+    for (const [codeId, eventIds] of Object.entries(rawGrantsByInvitationCodeId)) {
+      if (!Array.isArray(eventIds)) continue;
+      let list = allowedSubEventsByCodeId.get(codeId);
+      if (!list) {
+        list = [];
+        allowedSubEventsByCodeId.set(codeId, list);
+      }
+      for (const seId of eventIds) {
+        if (typeof seId === 'string' && seId) {
+          list.push(seId);
+        }
+      }
+    }
+
     const normalizedSubEvents: Array<{
       id: string;
       title: string;
@@ -2360,13 +2662,22 @@ export class SubEventService {
       isPrivate: boolean;
       mealOptions?: MealOptionDTO[];
       customQuestions?: CustomRsvpQuestionDTO[];
-      allowedInvitationCodeIds: string[];
+      allowedInvitationCodeIds?: string[];
     }> = (rawSubEvents || []).map((e: any) => {
-      const allowedInvitationCodeIds: string[] = Array.isArray(e.allowedInvitationCodeIds)
+      const eventGrantIds: string[] = Array.isArray(e.allowedInvitationCodeIds)
         ? e.allowedInvitationCodeIds
         : e.accesses
           ? e.accesses.map((a: any) => a.invitationCodeId)
           : [];
+
+      for (const codeId of eventGrantIds) {
+        let list = allowedSubEventsByCodeId.get(codeId);
+        if (!list) {
+          list = [];
+          allowedSubEventsByCodeId.set(codeId, list);
+        }
+        list.push(e.id);
+      }
 
       return {
         id: e.id,
@@ -2382,25 +2693,16 @@ export class SubEventService {
         ...(e.customQuestions !== undefined
           ? { customQuestions: normalizeCustomQuestions(e.customQuestions) }
           : {}),
-        allowedInvitationCodeIds,
+        ...(includeGrants ? { allowedInvitationCodeIds: eventGrantIds } : {}),
       };
     });
 
     const subEventById = new Map<string, (typeof normalizedSubEvents)[number]>(
       normalizedSubEvents.map((se) => [se.id, se])
     );
-
-    const allowedSubEventsByCodeId = new Map<string, string[]>();
-    for (const evt of normalizedSubEvents) {
-      for (const codeId of evt.allowedInvitationCodeIds) {
-        let list = allowedSubEventsByCodeId.get(codeId);
-        if (!list) {
-          list = [];
-          allowedSubEventsByCodeId.set(codeId, list);
-        }
-        list.push(evt.id);
-      }
-    }
+    const subEventOrderMap = new Map<string, number>(
+      normalizedSubEvents.map((se, idx) => [se.id, idx])
+    );
 
     const totalPages = Math.max(1, Math.ceil(total / limit));
 
@@ -2414,17 +2716,22 @@ export class SubEventService {
       allowedSubEventIds: string[];
       eventRsvps?: Record<string, AccessMatrixGuestEventRsvp>;
     }> = (invitationCodes || []).map((c: any) => {
-      const mappedFromEvents = allowedSubEventsByCodeId.get(c.id) ?? [];
-      let allowedSubEventIds = mappedFromEvents;
+      const mergedAllowed = new Set<string>(allowedSubEventsByCodeId.get(c.id) ?? []);
       if (Array.isArray(c.subEventAccesses) && c.subEventAccesses.length > 0) {
-        const merged = new Set<string>(mappedFromEvents);
         for (const a of c.subEventAccesses) {
           if (a?.subEventId) {
-            merged.add(a.subEventId);
+            mergedAllowed.add(a.subEventId);
           }
         }
-        allowedSubEventIds = Array.from(merged);
       }
+      const allowedSubEventIds = Array.from(mergedAllowed).sort((a, b) => {
+        const idxA = subEventOrderMap.get(a);
+        const idxB = subEventOrderMap.get(b);
+        if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+        if (idxA !== undefined) return -1;
+        if (idxB !== undefined) return 1;
+        return 0;
+      });
 
       const eventRsvps: Record<string, AccessMatrixGuestEventRsvp> = {};
       const fallbackLegacyPlusOne = [c.plusOneFirstName, c.plusOneLastName]
@@ -2446,11 +2753,6 @@ export class SubEventService {
       if (Array.isArray(guestRsvps)) {
         for (const r of guestRsvps) {
           if (!r || !r.subEventId) continue;
-          const se = subEventById.get(r.subEventId);
-          const mealOpts = normalizeMealOptions(se?.mealOptions);
-          const optMap = new Map(mealOpts.map((o) => [o.id, o]));
-          const questions = normalizeCustomQuestions(se?.customQuestions);
-          const qMap = new Map(questions.map((q) => [q.id, q]));
 
           const plusOneCount =
             r.status === 'attending' ? Math.max(0, Number(r.plusOneCount ?? 0) || 0) : 0;
@@ -2473,7 +2775,6 @@ export class SubEventService {
             const rawMeals = normalizeMealSelections(r.mealSelections);
             rawMeals.forEach((optId, idx) => {
               if (!optId) return;
-              const opt = optMap.get(optId);
               const attendee =
                 idx === 0
                   ? c.guestName || 'Primary Guest'
@@ -2481,8 +2782,6 @@ export class SubEventService {
               meals.push({
                 attendee,
                 optionId: optId,
-                label: opt?.label || optId,
-                dietaryTags: opt?.dietaryTags ?? [],
               });
             });
           }
@@ -2494,7 +2793,6 @@ export class SubEventService {
               if (!ans) continue;
               answers.push({
                 questionId: qId,
-                prompt: qMap.get(qId)?.prompt || qId,
                 answer: ans,
               });
             }
@@ -2520,6 +2818,11 @@ export class SubEventService {
           const erObj = er as Record<string, unknown>;
           const seId = typeof erObj.subEventId === 'string' ? erObj.subEventId : '';
           if (!seId || eventRsvps[seId]) continue;
+          const se = subEventById.get(seId);
+          const mealOpts = normalizeMealOptions(se?.mealOptions);
+          const mealIdByLabel = new Map(mealOpts.map((o) => [o.label, o.id]));
+          const questions = normalizeCustomQuestions(se?.customQuestions);
+          const questionIdByPrompt = new Map(questions.map((q) => [q.prompt, q.id]));
           const status =
             erObj.status === 'attending' || erObj.status === 'declined'
               ? erObj.status
@@ -2541,15 +2844,23 @@ export class SubEventService {
             : undefined;
           const meals: AccessMatrixGuestEventRsvp['meals'] = Array.isArray(mealEntry?.selections)
             ? (mealEntry!.selections as Array<Record<string, unknown>>)
-              .filter((s) => s && typeof s.label === 'string' && s.label.trim())
-              .map((s) => ({
-                attendee: typeof s.attendee === 'string' ? s.attendee : c.guestName || 'Guest',
-                optionId: typeof s.optionId === 'string' ? s.optionId : String(s.label),
-                label: String(s.label),
-                dietaryTags: Array.isArray(s.dietaryTags)
-                  ? s.dietaryTags.filter((t): t is string => typeof t === 'string')
-                  : [],
-              }))
+              .filter(
+                (s) =>
+                  s &&
+                  ((typeof s.optionId === 'string' && s.optionId.trim()) ||
+                    (typeof s.label === 'string' && s.label.trim()))
+              )
+              .map((s) => {
+                const rawLabel = typeof s.label === 'string' ? s.label.trim() : '';
+                const resolvedOptionId =
+                  typeof s.optionId === 'string' && s.optionId.trim()
+                    ? s.optionId.trim()
+                    : mealIdByLabel.get(rawLabel) || rawLabel;
+                return {
+                  attendee: typeof s.attendee === 'string' ? s.attendee : c.guestName || 'Guest',
+                  optionId: resolvedOptionId,
+                };
+              })
             : [];
           const answerEntry = Array.isArray(extra.customAnswers)
             ? (extra.customAnswers as Array<Record<string, unknown>>).find(
@@ -2561,11 +2872,17 @@ export class SubEventService {
           )
             ? (answerEntry!.answers as Array<Record<string, unknown>>)
               .filter((a) => a && typeof a.answer === 'string' && a.answer.trim())
-              .map((a) => ({
-                questionId: typeof a.questionId === 'string' ? a.questionId : '',
-                prompt: typeof a.prompt === 'string' ? a.prompt : '',
-                answer: String(a.answer),
-              }))
+              .map((a) => {
+                const rawPrompt = typeof a.prompt === 'string' ? a.prompt.trim() : '';
+                const resolvedQuestionId =
+                  typeof a.questionId === 'string' && a.questionId.trim()
+                    ? a.questionId.trim()
+                    : questionIdByPrompt.get(rawPrompt) || rawPrompt;
+                return {
+                  questionId: resolvedQuestionId,
+                  answer: String(a.answer),
+                };
+              })
             : [];
 
           eventRsvps[seId] = {
@@ -4500,6 +4817,7 @@ export class SubEventService {
                     mealSelections: [],
                     customAnswers: {},
                     dietaryNotes: '',
+                    createdAt: new Date(target.createdAtIso),
                   },
                   update: {
                     status: input.status,

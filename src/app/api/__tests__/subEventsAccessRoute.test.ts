@@ -10,6 +10,7 @@ jest.mock('@/core/auth/auth.server', () => ({
 
 describe('Admin Sub-Event Access Matrix Routes', () => {
   const mockGetAccessMatrix = subEventService.getAccessMatrix as jest.MockedFunction<typeof subEventService.getAccessMatrix>;
+  const mockGetGrantCatalog = subEventService.getGrantCatalog as jest.MockedFunction<typeof subEventService.getGrantCatalog>;
   const mockUpdateInvitationSubEventAccess = subEventService.updateInvitationSubEventAccess as jest.MockedFunction<typeof subEventService.updateInvitationSubEventAccess>;
   const mockIsAdminRequest = isAdminRequest as jest.MockedFunction<typeof isAdminRequest>;
 
@@ -33,6 +34,7 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
     const json = await res.json();
 
     expect(json.success).toBe(true);
+    expect(mockGetGrantCatalog).not.toHaveBeenCalled();
     expect(mockGetAccessMatrix).toHaveBeenCalledWith({
       page: 1,
       limit: 25,
@@ -40,10 +42,12 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
       partyTag: undefined,
       partyGroup: undefined,
       householdName: undefined,
+      includeGrants: undefined,
+      grantsOnly: undefined,
     });
   });
 
-  it('GET returns sub-events access matrix with parsed query parameters', async () => {
+  it('GET returns sub-events access matrix with parsed query parameters including includeGrants', async () => {
     mockGetAccessMatrix.mockResolvedValue({
       subEvents: [{ id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: ['inv-1'] }],
       invitationCodes: [{ id: 'inv-1', code: 'VIP1', guestName: 'Alice', allowedSubEventIds: ['se-1'] }],
@@ -52,7 +56,7 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
     });
 
     const res = await GET(
-      new NextRequest('http://localhost:3000/api/admin/sub-events/access?page=2&limit=50&search=Alice&partyTag=VIP'),
+      new NextRequest('http://localhost:3000/api/admin/sub-events/access?page=2&limit=50&search=Alice&partyTag=VIP&includeGrants=true'),
       {}
     );
     const json = await res.json();
@@ -67,6 +71,29 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
       partyTag: 'VIP',
       partyGroup: undefined,
       householdName: undefined,
+      includeGrants: true,
+      grantsOnly: undefined,
+    });
+  });
+
+  it('GET dispatches lightweight getGrantCatalog when grantsOnly=true is requested', async () => {
+    mockGetGrantCatalog.mockResolvedValue({
+      subEvents: [{ id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: ['inv-105'] }],
+      accessMatrix: { 'inv-105': ['se-1'] },
+    });
+
+    const res = await GET(
+      new NextRequest('http://localhost:3000/api/admin/sub-events/access?grantsOnly=true'),
+      {}
+    );
+    const json = await res.json();
+
+    expect(json.success).toBe(true);
+    expect(mockGetGrantCatalog).toHaveBeenCalledTimes(1);
+    expect(mockGetAccessMatrix).not.toHaveBeenCalled();
+    expect(json.data).toEqual({
+      subEvents: [{ id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: ['inv-105'] }],
+      accessMatrix: { 'inv-105': ['se-1'] },
     });
   });
 

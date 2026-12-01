@@ -19661,6 +19661,48 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "includeGrants",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "0",
+                    "1",
+                    "true",
+                    "false"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "grantsOnly",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "0",
+                    "1",
+                    "true",
+                    "false"
+                  ]
+                }
+              ]
+            }
           }
         ],
         "responses": {
@@ -19679,36 +19721,7 @@
                     },
                     "data": {
                       "type": "object",
-                      "properties": {
-                        "subEvents": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "additionalProperties": true
-                          }
-                        },
-                        "invitationCodes": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "additionalProperties": true
-                          }
-                        },
-                        "pagination": {
-                          "type": "object",
-                          "additionalProperties": true
-                        },
-                        "filterOptions": {
-                          "type": "object",
-                          "additionalProperties": true
-                        }
-                      },
-                      "required": [
-                        "subEvents",
-                        "invitationCodes",
-                        "pagination",
-                        "filterOptions"
-                      ]
+                      "additionalProperties": true
                     }
                   },
                   "required": [

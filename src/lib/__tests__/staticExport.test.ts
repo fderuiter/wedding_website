@@ -277,6 +277,20 @@ describe('Dual-mode static export mock adapter', () => {
     expect(accessMatrix.subEvents.length).toBe(
       ARCHETYPE_PRESETS.classic.subEvents.length
     );
+    expect(accessMatrix.subEvents[0]).not.toHaveProperty('allowedInvitationCodeIds');
+    const accessMatrixWithGrants = await subEventService.getAccessMatrix({
+      page: 1,
+      limit: 10,
+      includeGrants: true,
+    });
+    expect(
+      Array.isArray(accessMatrixWithGrants.subEvents[0]?.allowedInvitationCodeIds)
+    ).toBe(true);
+    const grantCatalog = await subEventService.getGrantCatalog();
+    expect(grantCatalog.subEvents.length).toBe(
+      ARCHETYPE_PRESETS.classic.subEvents.length
+    );
+    expect(typeof grantCatalog.accessMatrix).toBe('object');
     const johnsonMatrixRow = accessMatrix.invitationCodes.find(
       (row) => row.code === 'JOHNSON2026'
     );
@@ -286,8 +300,11 @@ describe('Dual-mode static export mock adapter', () => {
       plusOneNames: ['Daniel Kim'],
     });
     expect(
-      johnsonMatrixRow?.eventRsvps?.['sample-subevent-classic-reception']?.meals.length
-    ).toBe(2);
+      johnsonMatrixRow?.eventRsvps?.['sample-subevent-classic-reception']?.meals
+    ).toEqual([
+      { attendee: 'Sarah Johnson', optionId: 'classic-salmon' },
+      { attendee: 'Daniel Kim', optionId: 'classic-risotto' },
+    ]);
 
     const classicSeedJohnson = buildArchetypeSeedData('classic').guests.find(
       (g) => g.code === 'JOHNSON2026'

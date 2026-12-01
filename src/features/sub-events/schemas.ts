@@ -155,6 +155,11 @@ export const BatchUpdateSubEventAccessSchema = z.object({
 
 export type BatchUpdateSubEventAccessDTO = z.infer<typeof BatchUpdateSubEventAccessSchema>;
 
+const OptionalBooleanQueryParamSchema = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((val) => val === true || val === 'true' || val === '1')
+  .optional();
+
 export const GetAccessMatrixQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -162,6 +167,8 @@ export const GetAccessMatrixQuerySchema = z.object({
   partyTag: z.string().optional(),
   partyGroup: z.string().optional(),
   householdName: z.string().optional(),
+  includeGrants: OptionalBooleanQueryParamSchema,
+  grantsOnly: OptionalBooleanQueryParamSchema,
 });
 
 export interface AccessMatrixGuestEventRsvp {
@@ -172,12 +179,9 @@ export interface AccessMatrixGuestEventRsvp {
   meals: Array<{
     attendee: string;
     optionId: string;
-    label: string;
-    dietaryTags: string[];
   }>;
   answers: Array<{
     questionId: string;
-    prompt: string;
     answer: string;
   }>;
 }

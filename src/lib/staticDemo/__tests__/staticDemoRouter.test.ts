@@ -652,6 +652,25 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     const accessRes = await router('http://localhost:3000/api/admin/sub-events/access');
     const accessJson = await accessRes!.json();
     expect(Array.isArray(accessJson.data.invitationCodes[0]?.allowedSubEventIds)).toBe(true);
+    expect(accessJson.data.subEvents[0]).not.toHaveProperty('allowedInvitationCodeIds');
+
+    const accessWithGrantsRes = await router(
+      'http://localhost:3000/api/admin/sub-events/access?includeGrants=true',
+    );
+    const accessWithGrantsJson = await accessWithGrantsRes!.json();
+    expect(
+      Array.isArray(accessWithGrantsJson.data.subEvents[0]?.allowedInvitationCodeIds),
+    ).toBe(true);
+
+    const grantsOnlyRes = await router(
+      'http://localhost:3000/api/admin/sub-events/access?grantsOnly=true',
+    );
+    const grantsOnlyJson = await grantsOnlyRes!.json();
+    expect(Array.isArray(grantsOnlyJson.data.subEvents[0]?.allowedInvitationCodeIds)).toBe(
+      true,
+    );
+    expect(grantsOnlyJson.data).toHaveProperty('accessMatrix');
+    expect(grantsOnlyJson.data).not.toHaveProperty('invitationCodes');
 
     // 2. Registry contribution -> magic-link confirm -> thank-you ledger -> admin void recalculation
     const targetItem = store.getSnapshot().registryItem[0]!;

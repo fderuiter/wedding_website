@@ -1263,9 +1263,11 @@ describe('InvitationCodesDashboardPage', () => {
       });
 
       global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
-        if (url === '/api/admin/sub-events/access' && (!options?.method || options.method === 'GET')) {
-          // Simulate backend returning paginated invitationCodes (first 25 only, NOT including code-105),
-          // while subEvents carry uncapped allowedInvitationCodeIds including code-105!
+        if (
+          url === '/api/admin/sub-events/access?grantsOnly=true' &&
+          (!options?.method || options.method === 'GET')
+        ) {
+          // Simulate lightweight grant catalog returning subEvents and accessMatrix without paginated guest rows
           return Promise.resolve({
             ok: true,
             json: () =>
@@ -1286,15 +1288,10 @@ describe('InvitationCodesDashboardPage', () => {
                       allowedInvitationCodeIds: ['code-105'],
                     },
                   ],
-                  invitationCodes: [
-                    {
-                      id: 'code-001',
-                      code: 'CODE001',
-                      guestName: 'Guest 001',
-                      allowedSubEventIds: ['se-rehearsal'],
-                    },
-                  ],
-                  pagination: { total: 105, page: 1, limit: 25, totalPages: 5 },
+                  accessMatrix: {
+                    'code-001': ['se-rehearsal'],
+                    'code-105': ['se-rehearsal', 'se-welcome'],
+                  },
                 },
               }),
           });
@@ -1309,6 +1306,8 @@ describe('InvitationCodesDashboardPage', () => {
       }) as any;
 
       renderComponent();
+
+      expect(global.fetch).toHaveBeenCalledWith('/api/admin/sub-events/access?grantsOnly=true');
 
       // Navigate to last page (page 3 of 3) to inspect the 105th alphabetical guest (Zoe Zimmerman)
       fireEvent.click(screen.getByRole('button', { name: 'Last page' }));
@@ -1447,7 +1446,10 @@ describe('InvitationCodesDashboardPage', () => {
 
     it('Batch Sub-Event Access modal exposes accessible Dialog semantics, traps Tab focus, passes jest-axe, submits batch update, and supports Escape/backdrop dismissal', async () => {
       global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
-        if (url === '/api/admin/sub-events/access' && (!options?.method || options.method === 'GET')) {
+        if (
+          url === '/api/admin/sub-events/access?grantsOnly=true' &&
+          (!options?.method || options.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () =>
@@ -1457,7 +1459,7 @@ describe('InvitationCodesDashboardPage', () => {
                   subEvents: [
                     { id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: [] },
                   ],
-                  invitationCodes: [],
+                  accessMatrix: {},
                 },
               }),
           });

@@ -810,7 +810,7 @@ describe('SubEventsMatrixPage', () => {
     expect(within(dialog).getByText(/Existing Sub-Events/i)).toBeInTheDocument();
   });
 
-  test('renders per-guest eventRsvps status, companions, meals, answers, and dietary notes inside matrix cells', async () => {
+  test('renders per-guest eventRsvps status, companions, meals, answers, and dietary notes inside matrix cells by resolving optionId and questionId from subEvents', async () => {
     global.fetch = jest.fn().mockImplementation((url: string) => {
       if (url.startsWith('/api/admin/sub-events/access')) {
         return Promise.resolve({
@@ -819,7 +819,19 @@ describe('SubEventsMatrixPage', () => {
             Promise.resolve({
               success: true,
               data: {
-                subEvents: mockMatrixData.subEvents,
+                subEvents: [
+                  {
+                    ...mockMatrixData.subEvents[0],
+                    mealOptions: [
+                      { id: 'm-salmon', label: 'Herb Salmon', dietaryTags: ['gluten-free'] },
+                      { id: 'm-kids', label: 'Kids Pasta', dietaryTags: ['kids'] },
+                    ],
+                    customQuestions: [
+                      { id: 'q-shuttle', prompt: 'Need shuttle?', type: 'text' },
+                    ],
+                  },
+                  mockMatrixData.subEvents[1],
+                ],
                 invitationCodes: [
                   {
                     ...mockMatrixData.invitationCodes[0],
@@ -833,17 +845,13 @@ describe('SubEventsMatrixPage', () => {
                           {
                             attendee: 'Alice Smith',
                             optionId: 'm-salmon',
-                            label: 'Herb Salmon',
-                            dietaryTags: ['gluten-free'],
                           },
                           {
                             attendee: 'Jordan Smith',
                             optionId: 'm-kids',
-                            label: 'Kids Pasta',
-                            dietaryTags: ['kids'],
                           },
                         ],
-                        answers: [{ prompt: 'Need shuttle?', answer: 'Yes' }],
+                        answers: [{ questionId: 'q-shuttle', answer: 'Yes' }],
                       },
                     },
                   },
@@ -866,5 +874,171 @@ describe('SubEventsMatrixPage', () => {
     expect(cellRsvp).toHaveTextContent('Jordan Smith: Kids Pasta (kids)');
     expect(cellRsvp).toHaveTextContent('Need shuttle?: Yes');
     expect(cellRsvp).toHaveTextContent('Dietary: No peanuts');
+  });
+
+  test('fetches rsvp-summary once on mount, sends zero summary requests on page or filter changes, and refreshes summary after mutations', async () => {
+    const thirtyGuests = Array.from({ length: 30 }, (_, idx) => {
+      const num = String(idx + 1).padStart(2, '0');
+      return {
+        id: `inv-${num}`,
+        code: `CODE${num}`,
+        guestName: `Guest ${num}`,
+        householdName: idx % 2 === 0 ? 'Smith Family' : 'Jones Household',
+        partyGroup: idx % 2 === 0 ? 'Bridal Party' : 'Friends',
+        partyTags: idx % 2 === 0 ? ['VIP'] : ['Friends'],
+        allowedSubEventIds: idx === 0 ? ['se-rehearsal'] : [],
+      };
+    });
+
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url === '/api/admin/sub-events/rsvp-summary') {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                global: {
+                  totalInvitations: 30,
+                  attendingHouseholds: 5,
+                  declinedHouseholds: 1,
+                  pendingHouseholds: 24,
+                  attendingHeadcount: 5,
+                  attendingPlusOnes: 0,
+                  declinedHeadcount: 1,
+                  pendingHeadcount: 24,
+                  dietary: {
+                    totalWithRestrictions: 0,
+                    glutenFree: 0,
+                    vegetarian: 0,
+                    vegan: 0,
+                    dairyFree: 0,
+                    nutFree: 0,
+                    halal: 0,
+                    kosher: 0,
+                    other: 0,
+                    kids: 0,
+                  },
+                  mealTotals: [],
+                  questionBreakdowns: [],
+                },
+                subEvents: [
+                  {
+                    subEventId: 'se-rehearsal',
+                    title: 'Rehearsal Dinner',
+                    isPrivate: true,
+                    invitedCount: 1,
+                    attendingCount: 1,
+                    attendingHeadcount: 1,
+                    attendingPlusOnes: 0,
+                    declinedCount: 0,
+                    pendingCount: 0,
+                    kidsCount: 0,
+                    mealCounts: [],
+                    dietaryCounts: {},
+                    questionBreakdowns: [],
+                  },
+                ],
+              },
+            }),
+        });
+      }
+      if (
+        url.startsWith('/api/admin/sub-events/access') &&
+        (!options || !options.method || options.method === 'GET')
+      ) {
+        const parsedUrl = new URL(url, 'http://localhost:3000');
+        const page = Number(parsedUrl.searchParams.get('page') || '1');
+        const limit = Number(parsedUrl.searchParams.get('limit') || '25');
+        const partyTag = parsedUrl.searchParams.get('partyTag') || '';
+        const filtered =
+          partyTag && partyTag !== 'all'
+            ? thirtyGuests.filter((g) => g.partyTags.includes(partyTag))
+            : thirtyGuests;
+        const paged = filtered.slice((page - 1) * limit, page * limit);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: mockMatrixData.subEvents,
+                invitationCodes: paged,
+                pagination: {
+                  total: filtered.length,
+                  page,
+                  limit,
+                  totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+                },
+                filterOptions: {
+                  partyTags: ['VIP', 'Friends'],
+                  partyGroups: ['Bridal Party', 'Friends'],
+                  householdNames: ['Smith Family', 'Jones Household'],
+                },
+              },
+            }),
+        });
+      }
+      if (url === '/api/admin/sub-events/access' && options?.method === 'PUT') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true }),
+        });
+      }
+      if (url === '/api/admin/sub-events/access/batch' && options?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: { count: 1 } }),
+        });
+      }
+      return Promise.resolve({ ok: false });
+    }) as any;
+
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Guest 01')).toBeInTheDocument();
+      expect(screen.getByTestId('sub-event-rsvp-badges-se-rehearsal')).toBeInTheDocument();
+    });
+
+    const countSummaryCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(
+        ([url]) => url === '/api/admin/sub-events/rsvp-summary'
+      ).length;
+
+    expect(countSummaryCalls()).toBe(1);
+
+    // Pagination Next -> Page 2
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(screen.getByText('Guest 26')).toBeInTheDocument();
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // Filter by Party Tag
+    fireEvent.change(screen.getByLabelText('Filter by Party Tag'), {
+      target: { value: 'VIP' },
+    });
+    await waitFor(() => {
+      expect(screen.getByText('Guest 01')).toBeInTheDocument();
+      expect(screen.queryByText('Guest 02')).not.toBeInTheDocument();
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // Clear Filters
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Filters' }));
+    await waitFor(() => {
+      expect(screen.getByText('Guest 02')).toBeInTheDocument();
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // Single-cell access mutation -> refreshes rsvp-summary
+    const guest02Checkbox = screen.getByLabelText(
+      'Toggle access for Rehearsal Dinner on Guest 02'
+    );
+    fireEvent.click(guest02Checkbox);
+    await waitFor(() => {
+      expect(countSummaryCalls()).toBe(2);
+    });
   });
 });

@@ -1167,7 +1167,7 @@ describe('SubEventService', () => {
       );
     });
 
-    it('returns full sub-event schedule metadata and uncapped allowedInvitationCodeIds across >100 guests', async () => {
+    it('omits allowedInvitationCodeIds by default and returns uncapped allowedInvitationCodeIds when includeGrants is true', async () => {
       const uncappedAccesses = Array.from({ length: 135 }, (_, idx) => ({
         invitationCodeId: `inv-${idx + 1}`,
       }));
@@ -1189,13 +1189,24 @@ describe('SubEventService', () => {
       mockPrisma.invitationCode.count.mockResolvedValue(135);
       mockPrisma.invitationCode.findMany.mockImplementation((args: any) => {
         if (args?.distinct) return Promise.resolve([]);
-        if (args?.select?.partyTags) return Promise.resolve([]);
+        if (args?.select?.partyTags && Object.keys(args.select).length === 1) {
+          return Promise.resolve([]);
+        }
         return Promise.resolve([]);
       });
 
-      const matrix = await service.getAccessMatrix({ page: 1, limit: 25 });
+      const defaultMatrix = await service.getAccessMatrix({ page: 1, limit: 25 });
+      expect(defaultMatrix.subEvents[0]).not.toHaveProperty('allowedInvitationCodeIds');
+      expect(mockPrisma.subEvent.findMany).toHaveBeenCalledWith({
+        orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
+      });
 
-      expect(matrix.subEvents).toEqual([
+      const optInMatrix = await service.getAccessMatrix({
+        page: 1,
+        limit: 25,
+        includeGrants: true,
+      });
+      expect(optInMatrix.subEvents).toEqual([
         {
           id: 'se-vip',
           title: 'Rehearsal Dinner',
@@ -1209,11 +1220,75 @@ describe('SubEventService', () => {
           allowedInvitationCodeIds: uncappedAccesses.map((a) => a.invitationCodeId),
         },
       ]);
-      expect(matrix.subEvents[0].allowedInvitationCodeIds).toHaveLength(135);
-      expect(matrix.subEvents[0].allowedInvitationCodeIds).toContain('inv-135');
+      expect(optInMatrix.subEvents[0].allowedInvitationCodeIds).toHaveLength(135);
+      expect(optInMatrix.subEvents[0].allowedInvitationCodeIds).toContain('inv-135');
     });
 
-    it('runs count, scalar findMany, and one $queryRaw metadata query concurrently and matches fallback output', async () => {
+    it('retrieves lightweight grant catalog via getGrantCatalog without querying InvitationCode or SubEventRsvp', async () => {
+      const rawClient: any = {
+        invitationCode: {
+          count: jest.fn(),
+          findMany: jest.fn(),
+        },
+        subEvent: {
+          findMany: jest.fn(),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            subEvents: [
+              {
+                id: 'se-1',
+                title: 'Rehearsal Dinner',
+                description: 'Private dinner',
+                startTime: '2026-09-18T18:00:00.000Z',
+                endTime: '2026-09-18T21:00:00.000Z',
+                locationName: 'Oak Room',
+                location: '100 Main St',
+                category: 'Dining',
+                isPrivate: true,
+                mealOptions: [],
+                customQuestions: [],
+                allowedInvitationCodeIds: ['inv-1', 'inv-105'],
+              },
+            ],
+          },
+        ]),
+      };
+
+      const rawService = new SubEventService(rawClient);
+      const rawCatalog = await rawService.getGrantCatalog();
+
+      expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(rawClient.invitationCode.count).not.toHaveBeenCalled();
+      expect(rawClient.invitationCode.findMany).not.toHaveBeenCalled();
+      expect(rawClient.subEvent.findMany).not.toHaveBeenCalled();
+      expect(rawCatalog.accessMatrix).toEqual({
+        'inv-1': ['se-1'],
+        'inv-105': ['se-1'],
+      });
+
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-1',
+          title: 'Rehearsal Dinner',
+          description: 'Private dinner',
+          startTime: new Date('2026-09-18T18:00:00.000Z'),
+          endTime: new Date('2026-09-18T21:00:00.000Z'),
+          locationName: 'Oak Room',
+          location: '100 Main St',
+          category: 'Dining',
+          isPrivate: true,
+          mealOptions: [],
+          customQuestions: [],
+          accesses: [{ invitationCodeId: 'inv-1' }, { invitationCodeId: 'inv-105' }],
+        },
+      ]);
+      const fallbackCatalog = await service.getGrantCatalog();
+      expect(rawCatalog).toEqual(fallbackCatalog);
+      expect(mockPrisma.invitationCode.findMany).not.toHaveBeenCalled();
+    });
+
+    it('resolves page codes first, runs one scoped $queryRaw metadata query, omits grants by default, and matches fallback output', async () => {
       const startTime = new Date('2026-09-18T18:00:00.000Z');
       const endTime = new Date('2026-09-18T21:00:00.000Z');
 
@@ -1257,7 +1332,6 @@ describe('SubEventService', () => {
                 isPrivate: true,
                 mealOptions: [{ id: 'm-1', label: 'Salmon', dietaryTags: ['gluten-free'] }],
                 customQuestions: [],
-                allowedInvitationCodeIds: ['inv-1', 'inv-99'],
               },
               {
                 id: 'se-2',
@@ -1271,12 +1345,14 @@ describe('SubEventService', () => {
                 isPrivate: true,
                 mealOptions: [],
                 customQuestions: [],
-                allowedInvitationCodeIds: ['inv-1'],
               },
             ],
             partyGroups: ['Friends', 'Bridal Party'],
             householdNames: ['Smith Family', 'Jones Family'],
             partyTags: [' VIP ', 'Friends', 'Bridal Party'],
+            grantsByInvitationCodeId: {
+              'inv-1': ['se-2', 'se-1'],
+            },
           },
         ]),
       };
@@ -1294,7 +1370,7 @@ describe('SubEventService', () => {
 
       expect(rawMatrix.invitationCodes[0].allowedSubEventIds).toEqual(['se-1', 'se-2']);
       expect(rawMatrix.invitationCodes[1].allowedSubEventIds).toEqual([]);
-      expect(rawMatrix.subEvents[0].allowedInvitationCodeIds).toEqual(['inv-1', 'inv-99']);
+      expect(rawMatrix.subEvents[0]).not.toHaveProperty('allowedInvitationCodeIds');
       expect(rawMatrix.filterOptions).toEqual({
         partyTags: ['Bridal Party', 'Friends', 'VIP'],
         partyGroups: ['Bridal Party', 'Friends'],
@@ -1315,7 +1391,6 @@ describe('SubEventService', () => {
           isPrivate: true,
           mealOptions: [{ id: 'm-1', label: 'Salmon', dietaryTags: ['gluten-free'] }],
           customQuestions: [],
-          accesses: [{ invitationCodeId: 'inv-1' }, { invitationCodeId: 'inv-99' }],
         },
         {
           id: 'se-2',
@@ -1329,7 +1404,6 @@ describe('SubEventService', () => {
           isPrivate: true,
           mealOptions: [],
           customQuestions: [],
-          accesses: [{ invitationCodeId: 'inv-1' }],
         },
       ]);
       mockPrisma.invitationCode.count.mockResolvedValue(2);
@@ -2076,11 +2150,11 @@ describe('SubEventService', () => {
         plusOneNames: ['Child One', 'Child Two'],
         dietaryNotes: 'No peanuts',
         meals: [
-          { attendee: 'Parent Guest', optionId: 'm-adult', label: 'Filet', dietaryTags: [] },
-          { attendee: 'Child One', optionId: 'm-kids', label: 'Kids Chicken Tenders', dietaryTags: ['kids'] },
-          { attendee: 'Child Two', optionId: 'm-kids', label: 'Kids Chicken Tenders', dietaryTags: ['kids'] },
+          { attendee: 'Parent Guest', optionId: 'm-adult' },
+          { attendee: 'Child One', optionId: 'm-kids' },
+          { attendee: 'Child Two', optionId: 'm-kids' },
         ],
-        answers: [{ questionId: 'q-chair', prompt: 'High chair?', answer: 'Yes' }],
+        answers: [{ questionId: 'q-chair', answer: 'Yes' }],
       });
     });
 
@@ -2125,7 +2199,6 @@ describe('SubEventService', () => {
                   { id: 'm-kids', label: 'Kids Chicken Tenders', dietaryTags: ['kids'] },
                 ],
                 customQuestions: [{ id: 'q-chair', prompt: 'High chair?', type: 'text' }],
-                allowedInvitationCodeIds: [],
               },
             ],
             partyGroups: ['Family'],
@@ -2160,11 +2233,11 @@ describe('SubEventService', () => {
         plusOneNames: ['Child One', 'Child Two'],
         dietaryNotes: 'No peanuts',
         meals: [
-          { attendee: 'Parent Guest', optionId: 'm-adult', label: 'Filet', dietaryTags: [] },
-          { attendee: 'Child One', optionId: 'm-kids', label: 'Kids Chicken Tenders', dietaryTags: ['kids'] },
-          { attendee: 'Child Two', optionId: 'm-kids', label: 'Kids Chicken Tenders', dietaryTags: ['kids'] },
+          { attendee: 'Parent Guest', optionId: 'm-adult' },
+          { attendee: 'Child One', optionId: 'm-kids' },
+          { attendee: 'Child Two', optionId: 'm-kids' },
         ],
-        answers: [{ questionId: 'q-chair', prompt: 'High chair?', answer: 'Yes' }],
+        answers: [{ questionId: 'q-chair', answer: 'Yes' }],
       });
     });
 

@@ -197,24 +197,15 @@ async function requestSubEventsRsvpSummary(): Promise<Record<string, SubEventRsv
 async function executeAccessMatrixFetch(params: {
   query: AccessMatrixQuery;
   setters: AccessMatrixSetters;
-  setRsvpSummaryByEvent: React.Dispatch<
-    React.SetStateAction<Record<string, SubEventRsvpSummaryItem>>
-  >;
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   addToast: ReturnType<typeof useToast>['addToast'];
   isCancelled?: () => boolean;
 }): Promise<void> {
-  const { query, setters, setRsvpSummaryByEvent, setIsLoading, addToast, isCancelled } = params;
+  const { query, setters, setIsLoading, addToast, isCancelled } = params;
   try {
-    const [snapshot, summaryMap] = await Promise.all([
-      requestAccessMatrix(query),
-      requestSubEventsRsvpSummary(),
-    ]);
+    const snapshot = await requestAccessMatrix(query);
     if (isCancelled?.()) return;
     applyAccessMatrixSnapshot(snapshot, setters);
-    if (summaryMap) {
-      setRsvpSummaryByEvent(summaryMap);
-    }
   } catch (err: unknown) {
     if (!isCancelled?.()) {
       notifyAccessMatrixError(err, addToast);
@@ -280,6 +271,19 @@ function SubEventsMatrixPageContent() {
     }
   }, []);
 
+  // Load global column header RSVP totals once on mount
+  useEffect(() => {
+    let cancelled = false;
+    void requestSubEventsRsvpSummary().then((summaryMap) => {
+      if (!cancelled && summaryMap) {
+        setRsvpSummaryByEvent(summaryMap);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     if (searchQuery === debouncedSearchQuery) {
       return;
@@ -321,7 +325,6 @@ function SubEventsMatrixPageContent() {
           selectedHouseholdFilter: overrides?.selectedHouseholdFilter ?? selectedHouseholdFilter,
         },
         setters: matrixSetters,
-        setRsvpSummaryByEvent,
         setIsLoading,
         addToast,
         isCancelled: () => latestRequestIdRef.current !== requestId,
@@ -352,7 +355,6 @@ function SubEventsMatrixPageContent() {
         selectedHouseholdFilter,
       },
       setters: matrixSetters,
-      setRsvpSummaryByEvent,
       setIsLoading,
       addToast,
       isCancelled: () => latestRequestIdRef.current !== requestId,
@@ -401,6 +403,35 @@ function SubEventsMatrixPageContent() {
 
   const privateSubEvents = useMemo(() => {
     return subEvents.filter((s) => s.isPrivate);
+  }, [subEvents]);
+
+  const subEventPromptLookups = useMemo(() => {
+    const byEventId = new Map<
+      string,
+      {
+        mealsById: Map<string, { label: string; dietaryTags: string[] }>;
+        questionsById: Map<string, string>;
+      }
+    >();
+    for (const evt of subEvents) {
+      const mealsById = new Map<string, { label: string; dietaryTags: string[] }>();
+      for (const opt of evt.mealOptions ?? []) {
+        if (opt?.id) {
+          mealsById.set(opt.id, {
+            label: opt.label || opt.id,
+            dietaryTags: opt.dietaryTags ?? [],
+          });
+        }
+      }
+      const questionsById = new Map<string, string>();
+      for (const q of evt.customQuestions ?? []) {
+        if (q?.id) {
+          questionsById.set(q.id, q.prompt || q.id);
+        }
+      }
+      byEventId.set(evt.id, { mealsById, questionsById });
+    }
+    return byEventId;
   }, [subEvents]);
 
   // Paginated Codes are directly returned from the API
@@ -462,6 +493,7 @@ function SubEventsMatrixPageContent() {
         `Access ${action === 'grant' ? 'granted' : 'revoked'} for column across matching guests.`,
         'success'
       );
+      void refreshRsvpSummary();
       if (debouncedSearchQuery !== searchQuery) {
         setIsLoading(true);
         setDebouncedSearchQuery(searchQuery);
@@ -507,6 +539,7 @@ function SubEventsMatrixPageContent() {
         throw new Error(errJson.error || 'Batch row update failed');
       }
       addToast(`Row permissions ${action === 'grant' ? 'granted' : 'revoked'}.`, 'success');
+      void refreshRsvpSummary();
     } catch (e: unknown) {
       setAccessMatrix(previousMatrix);
       addToast(getErrorMessage(e, 'Failed to update row access. Reverted changes.'), 'error');
@@ -549,6 +582,7 @@ function SubEventsMatrixPageContent() {
       }
 
       addToast(`Batch ${action} completed for ${selectedRowIds.length} selected guests.`, 'success');
+      void refreshRsvpSummary();
     } catch (e: unknown) {
       setAccessMatrix(previousMatrix);
       addToast(getErrorMessage(e, 'Batch update failed. Reverted changes.'), 'error');
@@ -576,6 +610,7 @@ function SubEventsMatrixPageContent() {
         );
         setEditingSubEvent(null);
         addToast('Sub-event updated successfully.', 'success');
+        void refreshRsvpSummary();
       } else {
         const created = await createSubEvent(payload);
         addToast('Sub-event created successfully!', 'success');
@@ -594,6 +629,7 @@ function SubEventsMatrixPageContent() {
               ])
           );
         }
+        void refreshRsvpSummary();
       }
     } catch (err: unknown) {
       addToast(
@@ -625,6 +661,7 @@ function SubEventsMatrixPageContent() {
         setEditingSubEvent(null);
       }
       addToast('Sub-event deleted successfully.', 'success');
+      void refreshRsvpSummary();
     } catch (err: unknown) {
       addToast(
         err instanceof Error && err.message ? err.message : 'Error deleting sub-event',
@@ -1072,6 +1109,7 @@ function SubEventsMatrixPageContent() {
                     {subEvents.map((evt) => {
                       const isAllowed = allowedIds.includes(evt.id);
                       const guestEventRsvp = code.eventRsvps?.[evt.id];
+                      const eventLookup = subEventPromptLookups.get(evt.id);
                       const rsvpStatusBadgeClasses =
                         guestEventRsvp?.status === 'attending'
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800'
@@ -1104,11 +1142,14 @@ function SubEventsMatrixPageContent() {
                             <div className="text-indigo-800 dark:text-indigo-200 bg-indigo-50/70 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded border border-indigo-200 dark:border-indigo-800/60">
                               {guestEventRsvp.meals
                                 .map((sel) => {
+                                  const resolvedMeal = eventLookup?.mealsById.get(sel.optionId);
+                                  const label = resolvedMeal?.label || sel.optionId;
+                                  const dietaryTags = resolvedMeal?.dietaryTags ?? [];
                                   const tags =
-                                    sel.dietaryTags.length > 0
-                                      ? ` (${sel.dietaryTags.join(', ')})`
+                                    dietaryTags.length > 0
+                                      ? ` (${dietaryTags.join(', ')})`
                                       : '';
-                                  return `${sel.attendee}: ${sel.label}${tags}`;
+                                  return `${sel.attendee}: ${label}${tags}`;
                                 })
                                 .join('; ')}
                             </div>
@@ -1116,7 +1157,12 @@ function SubEventsMatrixPageContent() {
                           {guestEventRsvp.answers.length > 0 && (
                             <div className="text-sky-800 dark:text-sky-200 bg-sky-50/70 dark:bg-sky-950/40 px-1.5 py-0.5 rounded border border-sky-200 dark:border-sky-800/60">
                               {guestEventRsvp.answers
-                                .map((ans) => `${ans.prompt}: ${ans.answer}`)
+                                .map((ans) => {
+                                  const prompt =
+                                    eventLookup?.questionsById.get(ans.questionId) ||
+                                    ans.questionId;
+                                  return `${prompt}: ${ans.answer}`;
+                                })
                                 .join('; ')}
                             </div>
                           )}
