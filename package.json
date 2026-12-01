@@ -246,11 +246,13 @@
       "msw": "$msw"
     },
     "sharp": "$sharp",
+    "terser@>=5.0.0 <6.0.0": "^5.51.4",
     "vite": "^6.4.6",
     "vitepress-plugin-mermaid": {
       "mermaid": "$mermaid"
     },
-    "webpack-dev-middleware": "^7.4.6"
+    "webpack-dev-middleware": "^7.4.6",
+    "ws@>=8.0.0 <9.0.0": "^8.23.1"
   },
   "lint-staged": {
     "{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},.githooks/*}": "eslint --cache --cache-location .eslintcache --cache-strategy content --no-warn-ignored --no-error-on-unmatched-pattern --fix --max-warnings=0",
