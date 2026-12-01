@@ -1418,5 +1418,136 @@ describe('InteractiveTimeline Component', () => {
 
       expect(await within(card1).findByText('RSVP submitted successfully!')).toBeInTheDocument();
     });
+
+    it('pads desynchronized householdMembers to 1 + plusOneAllocations (0 of 3), supports inline companion naming & dietary notes, and passes jest-axe', async () => {
+      let submittedRsvpBody: any = null;
+      (global.fetch as jest.Mock).mockImplementation(async (input: any, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        if (url.includes('/api/schedule')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              isGuest: true,
+              guestName: 'Eleanor Vance',
+              plusOneAllocations: 2,
+              rsvpOpen: true,
+              timezone: 'UTC',
+              householdMembers: [
+                {
+                  id: 'inv-vance-member-0',
+                  fullName: 'Eleanor Vance',
+                  role: 'PRIMARY',
+                },
+              ],
+              data: [
+                {
+                  id: 'se-rel-1',
+                  title: 'Reception Dinner',
+                  startTime: '2026-09-12T18:00:00.000Z',
+                  endTime: '2026-09-12T22:00:00.000Z',
+                  mealOptions: [
+                    { id: 'meal-halibut', label: 'Halibut', dietaryTags: ['gluten-free'] },
+                    { id: 'meal-risotto', label: 'Risotto', dietaryTags: ['vegetarian'] },
+                  ],
+                  customQuestions: [],
+                  userRsvp: null,
+                },
+              ],
+            }),
+          };
+        }
+        if (url.includes('/api/rsvp') && init?.method === 'POST') {
+          submittedRsvpBody = JSON.parse(String(init.body || '{}'));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'rsvp-rel-saved',
+                  subEventId: 'se-rel-1',
+                  status: 'attending',
+                  plusOneCount: 1,
+                  plusOneNames: ['Julian Vance'],
+                  mealSelections: ['meal-halibut', 'meal-risotto'],
+                  dietaryNotes: '',
+                  memberRsvps: submittedRsvpBody.memberRsvps,
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+      });
+
+      const { container } = render(<InteractiveTimeline events={[]} />);
+
+      const counter = await screen.findByTestId('rsvp-attending-counter-se-rel-1');
+      expect(counter).toHaveTextContent('0 of 3 household guests attending');
+
+      const card = screen.getByTestId('rsvp-card-se-rel-1');
+
+      // Select Attending + meal for primary, Attending + inline name + dietary + meal for Plus-One #1, Declined for Plus-One #2
+      const allRadiogroups = within(card).getAllByRole('radiogroup');
+      expect(allRadiogroups).toHaveLength(3);
+      fireEvent.click(within(allRadiogroups[0]).getByRole('radio', { name: 'Attending' }));
+      fireEvent.click(within(allRadiogroups[1]).getByRole('radio', { name: 'Attending' }));
+      fireEvent.click(within(allRadiogroups[2]).getByRole('radio', { name: 'Declined' }));
+
+      const p1NameInput = within(card).getByTestId(
+        'rsvp-member-name-input-se-rel-1-inv-vance-member-1'
+      );
+      fireEvent.change(p1NameInput, { target: { value: 'Julian Vance' } });
+
+      const p1DietaryInput = within(card).getByTestId(
+        'rsvp-member-dietary-input-se-rel-1-inv-vance-member-1'
+      );
+      fireEvent.change(p1DietaryInput, { target: { value: 'Shellfish allergy' } });
+
+      fireEvent.change(
+        within(card).getByLabelText(/Entrée selection for Eleanor Vance at Reception Dinner/i),
+        { target: { value: 'meal-halibut' } }
+      );
+      fireEvent.change(
+        within(card).getByLabelText(/Entrée selection for Plus-One #1 at Reception Dinner/i),
+        { target: { value: 'meal-risotto' } }
+      );
+
+      expect(counter).toHaveTextContent('2 of 3 household guests attending');
+      expect(await axe(container)).toHaveNoViolations();
+
+      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP' }));
+
+      await waitFor(() => {
+        expect(submittedRsvpBody).toMatchObject({
+          subEventId: 'se-rel-1',
+          status: 'attending',
+          plusOneCount: 1,
+          plusOneNames: ['Julian Vance'],
+          mealSelections: ['meal-halibut', 'meal-risotto'],
+          memberRsvps: [
+            expect.objectContaining({
+              householdMemberId: 'inv-vance-member-0',
+              status: 'attending',
+              mealOptionId: 'meal-halibut',
+            }),
+            expect.objectContaining({
+              householdMemberId: 'inv-vance-member-1',
+              status: 'attending',
+              mealOptionId: 'meal-risotto',
+              dietaryNotes: 'Shellfish allergy',
+              fullName: 'Julian Vance',
+            }),
+            expect.objectContaining({
+              householdMemberId: 'inv-vance-member-2',
+              status: 'declined',
+            }),
+          ],
+        });
+      });
+    });
   });
 });

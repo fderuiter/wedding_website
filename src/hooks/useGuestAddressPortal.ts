@@ -39,6 +39,7 @@ export interface GuestHouseholdMemberItem {
 export interface GuestPartyRosterMemberInput {
   id: string;
   fullName: string;
+  role?: 'PRIMARY' | 'PARTNER' | 'CHILD' | 'PLUS_ONE';
   email?: string | null;
   phone?: string | null;
   dietaryNotes?: string | null;
@@ -53,6 +54,7 @@ export interface GuestAddressPortalState {
   code: string;
   guestName: string;
   householdName: string;
+  plusOneAllocations: number;
   members: GuestHouseholdMemberItem[];
   form: AddressFormData;
   baseline: AddressFormData;
@@ -73,6 +75,7 @@ export type GuestAddressPortalAction =
     guestName: string;
     code: string;
     householdName?: string | null;
+    plusOneAllocations?: number;
     members?: GuestHouseholdMemberItem[];
     address?: Partial<AddressFormData>;
     hasPasscodeSession?: boolean;
@@ -90,12 +93,14 @@ export type GuestAddressPortalAction =
     address: AddressFormData;
     guestName?: string;
     householdName?: string | null;
+    plusOneAllocations?: number;
     members?: GuestHouseholdMemberItem[];
   }
   | {
     type: 'SAVE_ROSTER_SUCCESS';
     guestName?: string;
     householdName?: string | null;
+    plusOneAllocations?: number;
     members: GuestHouseholdMemberItem[];
   }
   | { type: 'SAVE_FAILURE'; error: string; isAuthError: boolean }
@@ -120,6 +125,7 @@ export const initialGuestPortalState: GuestAddressPortalState = {
   code: '',
   guestName: '',
   householdName: '',
+  plusOneAllocations: 0,
   members: [],
   form: { ...initialAddressData },
   baseline: { ...initialAddressData },
@@ -166,6 +172,7 @@ export function guestAddressPortalReducer(
             code: '',
             guestName: '',
             householdName: '',
+            plusOneAllocations: 0,
             members: [],
             form: { ...initialAddressData },
             baseline: { ...initialAddressData },
@@ -204,6 +211,7 @@ export function guestAddressPortalReducer(
         guestName: action.guestName,
         code: action.code,
         householdName: action.householdName ?? '',
+        plusOneAllocations: Math.max(0, action.plusOneAllocations ?? 0),
         members: Array.isArray(action.members) ? action.members : [],
         form: nextAddress,
         baseline: nextAddress,
@@ -255,6 +263,7 @@ export function guestAddressPortalReducer(
         code: '',
         guestName: '',
         householdName: '',
+        plusOneAllocations: 0,
         members: [],
         form: { ...initialAddressData },
         baseline: { ...initialAddressData },
@@ -276,6 +285,10 @@ export function guestAddressPortalReducer(
         guestName: action.guestName ?? state.guestName,
         householdName:
           action.householdName !== undefined ? (action.householdName ?? '') : state.householdName,
+        plusOneAllocations:
+          action.plusOneAllocations !== undefined
+            ? Math.max(0, action.plusOneAllocations)
+            : state.plusOneAllocations,
         members: Array.isArray(action.members) ? action.members : state.members,
         baseline: { ...action.address },
         form: { ...action.address },
@@ -289,6 +302,10 @@ export function guestAddressPortalReducer(
         guestName: action.guestName ?? state.guestName,
         householdName:
           action.householdName !== undefined ? (action.householdName ?? '') : state.householdName,
+        plusOneAllocations:
+          action.plusOneAllocations !== undefined
+            ? Math.max(0, action.plusOneAllocations)
+            : state.plusOneAllocations,
         members: action.members,
         error: null,
       };
@@ -345,6 +362,7 @@ interface GuestAddressApiResponse {
   guestName?: string;
   code?: string;
   householdName?: string | null;
+  plusOneAllocations?: number;
   members?: GuestHouseholdMemberItem[];
   addressLine1?: string;
   addressLine2?: string;
@@ -479,6 +497,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         guestName: string;
         code: string;
         householdName?: string | null;
+        plusOneAllocations?: number;
         members?: GuestHouseholdMemberItem[];
         address: Partial<AddressFormData>;
         hasPasscodeSession: boolean;
@@ -519,6 +538,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
                 guestName: addrResult.data.guestName || payload.guestName || '',
                 code: addrResult.data.code || payload.invitationCode || payload.code || '',
                 householdName: addrResult.data.householdName ?? null,
+                plusOneAllocations: addrResult.data.plusOneAllocations,
                 members: addrResult.data.members,
                 address: addrResult.data,
                 hasPasscodeSession,
@@ -585,6 +605,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
           guestName: result.guestName,
           code: result.code,
           householdName: result.householdName,
+          plusOneAllocations: result.plusOneAllocations,
           members: result.members,
           address: result.address,
           hasPasscodeSession: result.hasPasscodeSession,
@@ -672,6 +693,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
                 guestName: fallback.guestName,
                 code: fallback.code,
                 householdName: fallback.householdName,
+                plusOneAllocations: fallback.plusOneAllocations,
                 members: fallback.members,
                 address: fallback.address,
                 hasPasscodeSession: fallback.hasPasscodeSession,
@@ -712,6 +734,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
             guestName: addrResult.data.guestName || guest,
             code: addrResult.data.code || trimmedCode,
             householdName: addrResult.data.householdName ?? null,
+            plusOneAllocations: addrResult.data.plusOneAllocations,
             members: addrResult.data.members,
             address: addrResult.data,
           });
@@ -760,6 +783,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
               guestName: fallback.guestName,
               code: fallback.code,
               householdName: fallback.householdName,
+              plusOneAllocations: fallback.plusOneAllocations,
               members: fallback.members,
               address: fallback.address,
               hasPasscodeSession: fallback.hasPasscodeSession,
@@ -920,6 +944,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
           address: updatedAddress,
           guestName: data.data?.guestName,
           householdName: data.data?.householdName,
+          plusOneAllocations: data.data?.plusOneAllocations,
           members: data.data?.members,
         });
 
@@ -996,6 +1021,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
           type: 'SAVE_ROSTER_SUCCESS',
           guestName: data.data?.guestName ?? stateRef.current.guestName,
           householdName: data.data?.householdName ?? stateRef.current.householdName,
+          plusOneAllocations: data.data?.plusOneAllocations,
           members: updatedMembers,
         });
 

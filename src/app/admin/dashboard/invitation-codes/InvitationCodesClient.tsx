@@ -2463,10 +2463,14 @@ export default function InvitationCodesDashboardPage() {
                   </div>
                   <div>
                     <span className="font-semibold">Companion / Plus-Ones:</span>{' '}
-                    {[mergePreview.plusOneFirstName, mergePreview.plusOneLastName]
-                      .filter(Boolean)
-                      .join(' ') || 'Unnamed'}{' '}
-                    ({mergePreview.plusOneAllocations} allocation{mergePreview.plusOneAllocations === 1 ? '' : 's'})
+                    {(mergePreview.consolidatedCompanions &&
+                    mergePreview.consolidatedCompanions.length > 0
+                      ? mergePreview.consolidatedCompanions.join(', ')
+                      : [mergePreview.plusOneFirstName, mergePreview.plusOneLastName]
+                        .filter(Boolean)
+                        .join(' ')) || 'Unnamed'}{' '}
+                    ({mergePreview.plusOneAllocations} allocation
+                    {mergePreview.plusOneAllocations === 1 ? '' : 's'})
                   </div>
                   <div>
                     <span className="font-semibold">Party Group:</span> {mergePreview.partyGroup || 'None'}
@@ -2504,7 +2508,18 @@ export default function InvitationCodesDashboardPage() {
                   <div className="sm:col-span-2">
                     <span className="font-semibold">Seating:</span>{' '}
                     {mergePreview.tableId
-                      ? `Assigned${mergePreview.seatNumber ? ` (Seat ${mergePreview.seatNumber})` : ''}`
+                      ? `Assigned${
+                        mergePreview.seatNumber
+                          ? ` (Seat ${[
+                            mergePreview.seatNumber,
+                            ...(mergePreview.plusOneSeatNumbers ?? []),
+                          ].join(', ')})`
+                          : ''
+                      }${
+                        mergePreview.clearedCrossTableSeats
+                          ? ' — colliding or cross-table companion seat numbers cleared'
+                          : ''
+                      }`
                       : 'Unassigned'}
                   </div>
                 </div>

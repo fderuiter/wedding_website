@@ -202,5 +202,121 @@ describe('Guest Postal Address API (/api/guest/address)', () => {
       });
       expect(mockPrisma.invitationCode.update).not.toHaveBeenCalled();
     });
+
+    test('hydrates open plus-one slots on GET and strictly caps guest-added companions at plusOneAllocations plus existing PARTNER/CHILD on PUT', async () => {
+      const mockMemberDelegate = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'mem-primary',
+            invitationCodeId: 'code-p1',
+            fullName: 'Alice Summers',
+            firstName: 'Alice',
+            lastName: 'Summers',
+            role: 'PRIMARY',
+            email: 'alice@example.com',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: null,
+          },
+        ]),
+        update: jest.fn().mockImplementation(async ({ where, data }) => ({
+          id: where.id,
+          ...data,
+        })),
+        create: jest.fn().mockImplementation(async ({ data }) => ({
+          id: 'mem-created-p1',
+          ...data,
+        })),
+      };
+      (mockPrisma as unknown as Record<string, unknown>).householdMember = mockMemberDelegate;
+
+      try {
+        mockGetGuestInviteSession.mockResolvedValue({
+          code: 'PLUSONE1',
+          guestName: 'Alice Summers',
+        });
+        (mockPrisma.invitationCode.findUnique as jest.Mock).mockResolvedValue({
+          id: 'code-p1',
+          code: 'PLUSONE1',
+          guestName: 'Alice Summers',
+          householdName: 'Summers Party',
+          plusOneAllocations: 1,
+          isSample: false,
+        });
+
+        // GET pads [PRIMARY] to [PRIMARY, PLUS_ONE]
+        const getRes = await GET(new NextRequest('http://localhost/api/guest/address'));
+        expect(getRes.status).toBe(200);
+        const getBody = await getRes.json();
+        expect(getBody.data.plusOneAllocations).toBe(1);
+        expect(getBody.data.members).toHaveLength(2);
+        expect(getBody.data.members[1]).toMatchObject({
+          role: 'PLUS_ONE',
+          fullName: 'Plus-One #1',
+        });
+
+        // PUT exceeding allocated limit (2 plus-ones when plusOneAllocations = 1) returns 400
+        const overCapReq = new NextRequest('http://localhost/api/guest/address', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            members: [
+              { id: 'mem-primary', fullName: 'Alice Summers', role: 'PRIMARY' },
+              { id: 'new-plus-one-1', fullName: 'Jordan Taylor', role: 'PLUS_ONE' },
+              { id: 'new-plus-one-2', fullName: 'Morgan Reed', role: 'PLUS_ONE' },
+            ],
+          }),
+        });
+        const overCapRes = await PUT(overCapReq);
+        expect(overCapRes.status).toBe(400);
+        const overCapBody = await overCapRes.json();
+        expect(overCapBody.error).toContain('exceeds your allocated plus-one limit of 1');
+
+        // PUT within allocated limit claims & materializes the plus-one slot
+        (mockPrisma.invitationCode.update as jest.Mock).mockResolvedValue({
+          id: 'code-p1',
+          code: 'PLUSONE1',
+          guestName: 'Alice Summers',
+          householdName: 'Summers Party',
+          plusOneAllocations: 1,
+          plusOneFirstName: 'Jordan',
+          plusOneLastName: 'Taylor',
+        });
+        const validClaimReq = new NextRequest('http://localhost/api/guest/address', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            members: [
+              { id: 'mem-primary', fullName: 'Alice Summers', role: 'PRIMARY' },
+              {
+                id: 'new-plus-one-1',
+                fullName: 'Jordan Taylor',
+                role: 'PLUS_ONE',
+                dietaryNotes: 'Gluten-Free',
+              },
+            ],
+          }),
+        });
+        const validClaimRes = await PUT(validClaimReq);
+        expect(validClaimRes.status).toBe(200);
+        const validClaimBody = await validClaimRes.json();
+        expect(mockMemberDelegate.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              invitationCodeId: 'code-p1',
+              fullName: 'Jordan Taylor',
+              role: 'PLUS_ONE',
+              dietaryNotes: 'Gluten-Free',
+            }),
+          })
+        );
+        expect(validClaimBody.data.members).toHaveLength(2);
+        expect(validClaimBody.data.members[1].fullName).toBe('Jordan Taylor');
+      } finally {
+        delete (mockPrisma as unknown as Record<string, unknown>).householdMember;
+      }
+    });
   });
 });

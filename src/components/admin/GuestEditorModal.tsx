@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { EnsureToastProvider } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
@@ -9,6 +9,7 @@ import {
   getAttendanceStatus,
   formatGuestPlusOneNames,
   deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
   type InvitationCodeDTO,
   type HouseholdMemberDTO,
   type HouseholdMemberInputDTO,
@@ -178,6 +179,10 @@ type GuestEditorFormProps =
     onSave: (_id: string, _payload: Partial<InvitationCodeDTO>) => Promise<unknown>;
     householdMembersSlot?: React.ReactNode;
     membersDirty?: boolean;
+    syncedPartyMemberCount?: number;
+    onRegisterFormSync?: (_fn: ((_patch: Partial<GuestFormState>) => void) | null) => void;
+    onPlusOneAllocationsChange?: (_rawValue: string, _currentForm: GuestFormState) => boolean | void;
+    onGuestNameChange?: (_guestName: string) => void;
     rsvpOverrideSlot?: React.ReactNode;
     rsvpDirty?: boolean;
     onSaveRsvpOverrides?: (_profileContext?: {
@@ -195,10 +200,24 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
   const membersDirty = isEditMode ? Boolean(props.membersDirty) : false;
   const rsvpDirty = isEditMode ? Boolean(props.rsvpDirty) : false;
 
+  const plusOneAllocationsInputId = useId();
   const initialFormState = useMemo(() => createInitialGuestFormState(guest), [guest]);
   const [formState, setFormState] = useState<GuestFormState>(() => initialFormState);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  const onRegisterFormSync = props.mode === 'edit' ? props.onRegisterFormSync : undefined;
+  useEffect(() => {
+    if (!onRegisterFormSync) return;
+    onRegisterFormSync((patch: Partial<GuestFormState>) => {
+      const next = { ...formState, ...patch };
+      setFormState(next);
+      onDirtyChange?.(isGuestFormDirty(next, initialFormState) || membersDirty || rsvpDirty);
+    });
+    return () => {
+      onRegisterFormSync(null);
+    };
+  }, [onRegisterFormSync, formState, initialFormState, membersDirty, onDirtyChange, rsvpDirty]);
 
   const isProfileDirty = isGuestFormDirty(formState, initialFormState);
   const isDirty = isProfileDirty || membersDirty || rsvpDirty;
@@ -210,14 +229,25 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
     isEditMode && Boolean(originalCodeNormalized) && enteredCodeNormalized !== originalCodeNormalized;
 
   const updateField = <K extends keyof GuestFormState>(field: K, value: GuestFormState[K]) => {
+    if (
+      props.mode === 'edit' &&
+      field === 'plusOneAllocations' &&
+      props.onPlusOneAllocationsChange
+    ) {
+      const allowed = props.onPlusOneAllocationsChange(String(value), formState);
+      if (allowed === false) {
+        return;
+      }
+    }
     const next = { ...formState, [field]: value };
     setFormState(next);
     onDirtyChange?.(isGuestFormDirty(next, initialFormState) || membersDirty || rsvpDirty);
-    if (
-      props.mode === 'edit' &&
-      (field === 'plusOneFirstName' || field === 'plusOneLastName')
-    ) {
-      props.onProfileCompanionChange?.(next.plusOneFirstName, next.plusOneLastName);
+    if (props.mode === 'edit') {
+      if (field === 'plusOneFirstName' || field === 'plusOneLastName') {
+        props.onProfileCompanionChange?.(next.plusOneFirstName, next.plusOneLastName);
+      } else if (field === 'guestName') {
+        props.onGuestNameChange?.(next.guestName);
+      }
     }
     if (validationError) setValidationError(null);
   };
@@ -468,8 +498,19 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
           </FormGroup>
 
           <FormGroup className="sm:col-span-2">
-            <Label>Plus-One Allocations</Label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor={plusOneAllocationsInputId}>Plus-One Allocations</Label>
+              {props.mode === 'edit' && typeof props.syncedPartyMemberCount === 'number' && (
+                <span
+                  data-testid="plus-one-synced-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800"
+                >
+                  {`Synced with ${props.syncedPartyMemberCount} Party ${props.syncedPartyMemberCount === 1 ? 'Member' : 'Members'}`}
+                </span>
+              )}
+            </div>
             <Input
+              id={plusOneAllocationsInputId}
               type="number"
               min={0}
               step={1}
@@ -748,6 +789,37 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
   const [membersDirty, setMembersDirty] = useState(false);
   const membersDirtyRef = useRef(false);
   const nextMemberSeqRef = useRef(1);
+  const syncFormFieldsRef = useRef<((_patch: Partial<GuestFormState>) => void) | null>(null);
+  const registerFormSync = useCallback(
+    (fn: ((_patch: Partial<GuestFormState>) => void) | null) => {
+      syncFormFieldsRef.current = fn;
+    },
+    []
+  );
+  const confirmedPruneRef = useRef(false);
+  const [respondedMemberIds, setRespondedMemberIds] = useState<Set<string>>(() => {
+    const ids = new Set<string>();
+    if (Array.isArray(guest.subEventRsvps)) {
+      for (const r of guest.subEventRsvps) {
+        if (Array.isArray(r.memberRsvps)) {
+          for (const mr of r.memberRsvps) {
+            if (
+              mr?.householdMemberId &&
+              (mr.status === 'attending' || mr.status === 'declined')
+            ) {
+              ids.add(mr.householdMemberId);
+            }
+          }
+        }
+      }
+    }
+    return ids;
+  });
+  const [pendingPruneAction, setPendingPruneAction] = useState<
+    | { type: 'remove-member'; memberId: string; memberName: string }
+    | { type: 'allocations'; targetAllocations: number; affectedNames: string[] }
+    | null
+  >(null);
   const [membersDraft, setMembersDraft] = useState<AdminHouseholdMemberDraft[]>(() =>
     deriveHouseholdMembersFromInvitation(guest).map(mapMemberDtoToAdminDraft)
   );
@@ -833,6 +905,23 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
 
         if (!membersDirtyRef.current && Array.isArray(detail.members) && detail.members.length > 0) {
           setMembersDraft(detail.members.map(mapMemberDtoToAdminDraft));
+        }
+
+        const fetchedRespondedIds = new Set<string>();
+        for (const r of rsvpList) {
+          if (Array.isArray(r.memberRsvps)) {
+            for (const mr of r.memberRsvps) {
+              if (
+                mr?.householdMemberId &&
+                (mr.status === 'attending' || mr.status === 'declined')
+              ) {
+                fetchedRespondedIds.add(mr.householdMemberId);
+              }
+            }
+          }
+        }
+        if (fetchedRespondedIds.size > 0) {
+          setRespondedMemberIds((prev) => new Set([...prev, ...fetchedRespondedIds]));
         }
 
         const initialDrafts: Record<string, EventRsvpDraft> = {};
@@ -933,12 +1022,38 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
     );
   };
 
+  const syncScalarFieldsFromMembers = (nextMembers: AdminHouseholdMemberDraft[]) => {
+    const primaryMember = nextMembers.find((m) => m.role === 'PRIMARY') ?? nextMembers[0];
+    const companions = nextMembers.filter((m) => m.id !== primaryMember?.id);
+    const firstCompanion = companions[0];
+    let plusOneFirstName = '';
+    let plusOneLastName = '';
+    if (
+      firstCompanion &&
+      firstCompanion.fullName.trim() &&
+      !isPlaceholderPlusOneName(firstCompanion.fullName)
+    ) {
+      const parts = firstCompanion.fullName.trim().split(/\s+/);
+      plusOneFirstName = parts[0] || '';
+      plusOneLastName = parts.slice(1).join(' ');
+    }
+    const patch: Partial<GuestFormState> = {
+      plusOneAllocations: String(companions.length),
+      plusOneFirstName,
+      plusOneLastName,
+    };
+    if (primaryMember && primaryMember.fullName.trim()) {
+      patch.guestName = primaryMember.fullName;
+    }
+    syncFormFieldsRef.current?.(patch);
+  };
+
   const handleAddHouseholdMember = () => {
     const newId = `new-member-${nextMemberSeqRef.current++}`;
     const hasPartnerAlready = membersDraft.some((m) => m.role === 'PARTNER');
-    const defaultRole: HouseholdMemberRole = hasPartnerAlready ? 'CHILD' : 'PARTNER';
-    setMembersDraft((prev) => [
-      ...prev,
+    const defaultRole: HouseholdMemberRole = hasPartnerAlready ? 'PLUS_ONE' : 'PARTNER';
+    const nextMembers: AdminHouseholdMemberDraft[] = [
+      ...membersDraft,
       {
         id: newId,
         fullName: '',
@@ -949,38 +1064,178 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
         tagsText: '',
         seatNumber: null,
       },
-    ]);
+    ];
+    setMembersDraft(nextMembers);
     setExpandedMemberIds((prev) => [...prev, newId]);
+    syncScalarFieldsFromMembers(nextMembers);
     markMembersDirty(true);
   };
 
   const handleMoveHouseholdMember = (index: number, direction: -1 | 1) => {
     const targetIndex = index + direction;
     if (targetIndex < 0 || targetIndex >= membersDraft.length) return;
-    setMembersDraft((prev) => {
-      const next = [...prev];
-      const [moved] = next.splice(index, 1);
-      next.splice(targetIndex, 0, moved);
-      return next;
-    });
+    const next = [...membersDraft];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIndex, 0, moved);
+    setMembersDraft(next);
+    syncScalarFieldsFromMembers(next);
+    markMembersDirty(true);
+  };
+
+  const executeRemoveHouseholdMember = (memberId: string) => {
+    if (membersDraft.length <= 1) return;
+    const next = membersDraft.filter((m) => m.id !== memberId);
+    setMembersDraft(next);
+    setExpandedMemberIds((prev) => prev.filter((id) => id !== memberId));
+    syncScalarFieldsFromMembers(next);
     markMembersDirty(true);
   };
 
   const handleRemoveHouseholdMember = (memberId: string) => {
     if (membersDraft.length <= 1) return;
-    setMembersDraft((prev) => prev.filter((m) => m.id !== memberId));
-    setExpandedMemberIds((prev) => prev.filter((id) => id !== memberId));
-    markMembersDirty(true);
+    const target = membersDraft.find((m) => m.id === memberId);
+    if (
+      target &&
+      respondedMemberIds.has(target.id) &&
+      !confirmedPruneRef.current
+    ) {
+      setPendingPruneAction({
+        type: 'remove-member',
+        memberId,
+        memberName: target.fullName.trim() || 'Household Member',
+      });
+      return;
+    }
+    executeRemoveHouseholdMember(memberId);
   };
 
   const handleUpdateHouseholdMember = (
     memberId: string,
     patch: Partial<Omit<AdminHouseholdMemberDraft, 'id'>>
   ) => {
-    setMembersDraft((prev) =>
-      prev.map((m) => (m.id === memberId ? { ...m, ...patch } : m))
-    );
+    const next = membersDraft.map((m) => (m.id === memberId ? { ...m, ...patch } : m));
+    setMembersDraft(next);
+    syncScalarFieldsFromMembers(next);
     markMembersDirty(true);
+  };
+
+  const applyAllocationsToMembersDraft = (
+    targetAllocations: number,
+    currentForm?: GuestFormState,
+    allowPruneResponded: boolean = false
+  ): boolean => {
+    const primary = membersDraft.find((m) => m.role === 'PRIMARY') ?? membersDraft[0];
+    const companions = membersDraft.filter((m) => m.id !== primary?.id);
+
+    if (targetAllocations === companions.length) {
+      return true;
+    }
+
+    if (targetAllocations > companions.length) {
+      const nextCompanions = [...companions];
+      while (nextCompanions.length < targetAllocations) {
+        const slotIdx = nextCompanions.length;
+        const formSlot0Name =
+          slotIdx === 0 && currentForm
+            ? [currentForm.plusOneFirstName.trim(), currentForm.plusOneLastName.trim()]
+              .filter(Boolean)
+              .join(' ')
+              .trim()
+            : '';
+        const sharedName = (sharedCompanionNames[slotIdx] ?? '').trim();
+        const defaultName = formSlot0Name || sharedName || `Plus-One #${slotIdx + 1}`;
+        nextCompanions.push({
+          id: `new-member-${nextMemberSeqRef.current++}`,
+          fullName: defaultName,
+          role: 'PLUS_ONE',
+          email: '',
+          phone: '',
+          dietaryNotes: '',
+          tagsText: '',
+          seatNumber: null,
+        });
+      }
+      const nextMembers = primary ? [primary, ...nextCompanions] : nextCompanions;
+      setMembersDraft(nextMembers);
+      markMembersDirty(true);
+      return true;
+    }
+
+    // Reducing allocations: identify trailing PLUS_ONE rows to prune
+    const candidatePrunedResponded: string[] = [];
+    const nextCompanions = [...companions];
+    for (let i = nextCompanions.length - 1; i >= 0 && nextCompanions.length > targetAllocations; i--) {
+      const comp = nextCompanions[i];
+      if (comp.role !== 'PLUS_ONE') continue;
+      if (respondedMemberIds.has(comp.id) && !allowPruneResponded && !confirmedPruneRef.current) {
+        candidatePrunedResponded.push(comp.fullName.trim() || `Plus-One #${i + 1}`);
+      } else {
+        nextCompanions.splice(i, 1);
+      }
+    }
+
+    if (candidatePrunedResponded.length > 0) {
+      setPendingPruneAction({
+        type: 'allocations',
+        targetAllocations,
+        affectedNames: candidatePrunedResponded.reverse(),
+      });
+      return false;
+    }
+
+    const nextMembers = primary ? [primary, ...nextCompanions] : nextCompanions;
+    setMembersDraft(nextMembers);
+    if (nextCompanions.length === 0) {
+      syncFormFieldsRef.current?.({
+        plusOneFirstName: '',
+        plusOneLastName: '',
+      });
+    }
+    markMembersDirty(true);
+    return true;
+  };
+
+  const handlePlusOneAllocationsChange = (
+    rawValue: string,
+    currentForm: GuestFormState
+  ): boolean => {
+    const trimmed = rawValue.trim();
+    if (trimmed === '') {
+      return applyAllocationsToMembersDraft(0, currentForm);
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 24) {
+      return true;
+    }
+    return applyAllocationsToMembersDraft(parsed, currentForm);
+  };
+
+  const handleGuestNameChange = (nextGuestName: string) => {
+    if (!nextGuestName.trim()) return;
+    setMembersDraft((prev) => {
+      const primaryIdx = prev.findIndex((m) => m.role === 'PRIMARY');
+      const targetIdx = primaryIdx >= 0 ? primaryIdx : 0;
+      if (!prev[targetIdx] || prev[targetIdx].fullName === nextGuestName) return prev;
+      const next = [...prev];
+      next[targetIdx] = { ...next[targetIdx], fullName: nextGuestName };
+      return next;
+    });
+  };
+
+  const handleConfirmPruneAction = () => {
+    if (!pendingPruneAction) return;
+    confirmedPruneRef.current = true;
+    if (pendingPruneAction.type === 'remove-member') {
+      executeRemoveHouseholdMember(pendingPruneAction.memberId);
+    } else if (pendingPruneAction.type === 'allocations') {
+      const target = pendingPruneAction.targetAllocations;
+      applyAllocationsToMembersDraft(target, undefined, true);
+      syncFormFieldsRef.current?.({
+        plusOneAllocations: String(target),
+        ...(target === 0 ? { plusOneFirstName: '', plusOneLastName: '' } : {}),
+      });
+    }
+    setPendingPruneAction(null);
   };
 
   const handleSaveWithMembers = async (
@@ -988,14 +1243,32 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
     basePayload: Partial<InvitationCodeDTO>
   ): Promise<unknown> => {
     if (!membersDirtyRef.current) {
-      return onSave(id, basePayload);
+      return onSave(id, {
+        ...basePayload,
+        ...(confirmedPruneRef.current
+          ? ({ confirmPruneSubmittedRsvps: true } as Partial<InvitationCodeDTO>)
+          : {}),
+      });
     }
 
-    for (let idx = 0; idx < membersDraft.length; idx++) {
-      const member = membersDraft[idx];
+    let plusOneCounter = 0;
+    const resolvedDrafts = membersDraft.map((member, idx) => {
+      if (member.role !== 'PRIMARY') {
+        plusOneCounter++;
+      }
+      if (!member.fullName.trim() && member.role === 'PLUS_ONE') {
+        return {
+          ...member,
+          fullName: `Plus-One #${plusOneCounter}`,
+        };
+      }
       if (!member.fullName.trim()) {
         throw new Error(`Please enter a full name for Household Member #${idx + 1}.`);
       }
+      return member;
+    });
+
+    for (const member of resolvedDrafts) {
       if (member.phone.trim()) {
         const phoneErr = validateGuestPhone(member.phone);
         if (phoneErr) {
@@ -1004,7 +1277,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       }
     }
 
-    const normalizedMembers: HouseholdMemberInputDTO[] = membersDraft.map((member, idx) => {
+    const normalizedMembers: HouseholdMemberInputDTO[] = resolvedDrafts.map((member, idx) => {
       const isExistingDbRow =
         !member.id.startsWith('synthetic-') && !member.id.startsWith('new-member-');
       const fullName = member.fullName.trim();
@@ -1026,22 +1299,59 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       };
     });
 
-    const nonPrimaryCount = normalizedMembers.filter((m) => m.role !== 'PRIMARY').length;
-    const mergedAllocations = Math.max(
-      Number(basePayload.plusOneAllocations ?? 0),
-      nonPrimaryCount
-    );
+    const companions = normalizedMembers.filter((m) => m.role !== 'PRIMARY');
+    const nonPrimaryCount = companions.length;
+    const firstNamedCompanion =
+      companions[0] && !isPlaceholderPlusOneName(companions[0].fullName)
+        ? companions[0]
+        : null;
 
     return onSave(id, {
       ...basePayload,
-      plusOneAllocations: mergedAllocations,
+      plusOneAllocations: nonPrimaryCount,
+      plusOneFirstName: firstNamedCompanion ? (firstNamedCompanion.firstName ?? null) : null,
+      plusOneLastName: firstNamedCompanion ? (firstNamedCompanion.lastName ?? null) : null,
       members: normalizedMembers as unknown as HouseholdMemberDTO[],
+      ...(confirmedPruneRef.current
+        ? ({ confirmPruneSubmittedRsvps: true } as Partial<InvitationCodeDTO>)
+        : {}),
     });
   };
 
   const handleProfileCompanionChange = (firstName: string, lastName: string) => {
     const nextSlot0 = [firstName.trim(), lastName.trim()].filter(Boolean).join(' ').trim();
     const prevSlot0 = sharedCompanionNames[0] ?? '';
+
+    const primary = membersDraft.find((m) => m.role === 'PRIMARY') ?? membersDraft[0];
+    const firstCompanionIdx = membersDraft.findIndex((m) => m.id !== primary?.id);
+    if (firstCompanionIdx >= 0) {
+      const currentComp = membersDraft[firstCompanionIdx];
+      const nextName =
+        nextSlot0 || (currentComp.role === 'PLUS_ONE' ? 'Plus-One #1' : currentComp.fullName);
+      if (nextName !== currentComp.fullName) {
+        const next = [...membersDraft];
+        next[firstCompanionIdx] = { ...currentComp, fullName: nextName };
+        setMembersDraft(next);
+        markMembersDirty(true);
+      }
+    } else if (nextSlot0) {
+      const next: AdminHouseholdMemberDraft[] = [
+        ...membersDraft,
+        {
+          id: `new-member-${nextMemberSeqRef.current++}`,
+          fullName: nextSlot0,
+          role: 'PLUS_ONE',
+          email: '',
+          phone: '',
+          dietaryNotes: '',
+          tagsText: '',
+          seatNumber: null,
+        },
+      ];
+      setMembersDraft(next);
+      syncFormFieldsRef.current?.({ plusOneAllocations: '1' });
+      markMembersDirty(true);
+    }
 
     setSharedCompanionNames((prev) => {
       const next = [...prev];
@@ -1851,7 +2161,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
             Household Party Members
           </h3>
           <p className="text-xs text-gray-600 dark:text-zinc-300 mt-0.5">
-            Manage individual adults, partners, children, and standing dietary profiles for seating and RSVPs.
+            Companion counts and names stay synchronized with guest schedule RSVPs.
           </p>
         </div>
         <Button
@@ -1868,6 +2178,9 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       <div className="space-y-2.5">
         {membersDraft.map((member, idx) => {
           const isExpanded = expandedMemberIds.includes(member.id);
+          const isOpenPlusOneSlot =
+            member.role === 'PLUS_ONE' &&
+            (!member.fullName.trim() || isPlaceholderPlusOneName(member.fullName));
           return (
             <div
               key={member.id}
@@ -1879,12 +2192,26 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                   <span className="text-xs font-mono font-bold text-gray-600 dark:text-zinc-300">
                     #{idx + 1}
                   </span>
-                  <span className="text-sm font-semibold text-gray-900 dark:text-zinc-100 truncate">
-                    {member.fullName.trim() || 'Unnamed Member'}
+                  <span
+                    className={cn(
+                      'text-sm font-semibold truncate',
+                      isOpenPlusOneSlot
+                        ? 'italic text-gray-600 dark:text-zinc-300'
+                        : 'text-gray-900 dark:text-zinc-100'
+                    )}
+                  >
+                    {isOpenPlusOneSlot
+                      ? 'Open Plus-One Slot'
+                      : member.fullName.trim() || 'Unnamed Member'}
                   </span>
                   <span className="inline-flex items-center rounded bg-gray-200/80 dark:bg-zinc-700 px-2 py-0.5 text-[10px] font-bold uppercase text-gray-800 dark:text-zinc-100">
                     {formatAdminMemberRoleLabel(member.role)}
                   </span>
+                  {isOpenPlusOneSlot && (
+                    <span className="inline-flex items-center rounded bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                      Guest Can Name on Portal
+                    </span>
+                  )}
                   {member.dietaryNotes.trim() && (
                     <span className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
                       {member.dietaryNotes.trim()}
@@ -2047,19 +2374,58 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
   );
 
   return (
-    <GuestEditorForm
-      mode="edit"
-      guest={guest}
-      onClose={onClose}
-      onSave={handleSaveWithMembers}
-      householdMembersSlot={householdMembersSection}
-      membersDirty={membersDirty}
-      rsvpOverrideSlot={rsvpOverrideSection}
-      rsvpDirty={rsvpDirty}
-      onSaveRsvpOverrides={handleSaveRsvpOverrides}
-      onProfileCompanionChange={handleProfileCompanionChange}
-      onDirtyChange={handleProfileDirtyChange}
-    />
+    <>
+      <GuestEditorForm
+        mode="edit"
+        guest={guest}
+        onClose={onClose}
+        onSave={handleSaveWithMembers}
+        householdMembersSlot={householdMembersSection}
+        membersDirty={membersDirty}
+        syncedPartyMemberCount={membersDraft.length}
+        onRegisterFormSync={registerFormSync}
+        onPlusOneAllocationsChange={handlePlusOneAllocationsChange}
+        onGuestNameChange={handleGuestNameChange}
+        rsvpOverrideSlot={rsvpOverrideSection}
+        rsvpDirty={rsvpDirty}
+        onSaveRsvpOverrides={handleSaveRsvpOverrides}
+        onProfileCompanionChange={handleProfileCompanionChange}
+        onDirtyChange={handleProfileDirtyChange}
+      />
+
+      {pendingPruneAction && (
+        <Dialog
+          isOpen={true}
+          onClose={() => setPendingPruneAction(null)}
+          role="alertdialog"
+          title="Remove Household Member with Submitted RSVP?"
+          description={
+            pendingPruneAction.type === 'remove-member'
+              ? `"${pendingPruneAction.memberName}" already has a submitted schedule RSVP. Removing this member will also delete their event RSVP and meal selection when you save.`
+              : `${pendingPruneAction.affectedNames.join(', ')} already submitted schedule RSVP responses. Reducing Plus-One Allocations will remove their member rows and meal selections when you save.`
+          }
+          className="max-w-md"
+        >
+          <div className="flex justify-end gap-2 pt-3">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setPendingPruneAction(null)}
+            >
+              Keep Member
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              data-testid="confirm-prune-submitted-rsvp-btn"
+              onClick={handleConfirmPruneAction}
+            >
+              Remove Member &amp; RSVP
+            </Button>
+          </div>
+        </Dialog>
+      )}
+    </>
   );
 };
 

@@ -1821,6 +1821,9 @@
                       "isSample": {
                         "default": false,
                         "type": "boolean"
+                      },
+                      "confirmPruneSubmittedRsvps": {
+                        "type": "boolean"
                       }
                     }
                   },
@@ -22630,8 +22633,16 @@
                         },
                         "fullName": {
                           "type": "string",
-                          "minLength": 1,
                           "maxLength": 100
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "PRIMARY",
+                            "PARTNER",
+                            "CHILD",
+                            "PLUS_ONE"
+                          ]
                         },
                         "email": {
                           "nullable": true,
@@ -29828,6 +29839,11 @@
                                     "nullable": true,
                                     "type": "string",
                                     "maxLength": 500
+                                  },
+                                  "fullName": {
+                                    "nullable": true,
+                                    "type": "string",
+                                    "maxLength": 120
                                   }
                                 },
                                 "required": [
@@ -29924,6 +29940,11 @@
                               "nullable": true,
                               "type": "string",
                               "maxLength": 500
+                            },
+                            "fullName": {
+                              "nullable": true,
+                              "type": "string",
+                              "maxLength": 120
                             }
                           },
                           "required": [

@@ -967,6 +967,7 @@ export const InvitationCodeUpdateInputSchema = deriveAdminInputSchema(
   true,
 ).extend({
   members: z.array(HouseholdMemberInputSchema).max(25).optional(),
+  confirmPruneSubmittedRsvps: z.boolean().optional(),
 });
 
 const BatchImportInvitationCodeItemSchema = z.object({
@@ -1128,7 +1129,14 @@ export interface DryRunValidationResponse {
 
 const GuestPartyMemberUpdateSchema = z.object({
   id: z.string().trim().min(1, 'Household member ID is required.'),
-  fullName: requiredGuestNameField,
+  fullName: z
+    .string({ message: 'Guest name is required.' })
+    .trim()
+    .max(
+      GUEST_NAME_MAX_LENGTH,
+      `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+    ),
+  role: HouseholdMemberRoleSchema.optional(),
   email: optionalNullableEmailField,
   phone: optionalMemberPhoneField,
   dietaryNotes: z

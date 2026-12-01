@@ -11,9 +11,14 @@ import {
 import {
   GuestAddressUpdateSchema,
   deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
   type HouseholdMemberDTO,
 } from '@/features/registry';
-import { mergeDietaryNotes, splitMemberFullName } from '@/utils/invitationValidation';
+import {
+  GUEST_NAME_MAX_LENGTH,
+  mergeDietaryNotes,
+  splitMemberFullName,
+} from '@/utils/invitationValidation';
 
 interface HouseholdMemberDelegate {
   findMany?: (args: {
@@ -111,6 +116,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
       ...(membersPayload !== undefined
         ? {
           householdName: record.householdName || '',
+          plusOneAllocations: Math.max(0, record.plusOneAllocations ?? 0),
           members: membersPayload,
         }
         : {}),
@@ -186,6 +192,17 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
   let resolvedMembers: HouseholdMemberDTO[] | undefined;
 
   if (submittedMembers && submittedMembers.length > 0) {
+    const seenSubmittedIds = new Set<string>();
+    for (const item of submittedMembers) {
+      if (seenSubmittedIds.has(item.id)) {
+        return NextResponse.json(
+          { success: false, error: 'Duplicate household member IDs are not allowed.' },
+          { status: 400 }
+        );
+      }
+      seenSubmittedIds.add(item.id);
+    }
+
     const dbMembers =
       memberDelegate && existing.id
         ? await memberDelegate.findMany!({
@@ -198,30 +215,136 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
       members: Array.isArray(dbMembers) && dbMembers.length > 0 ? dbMembers : undefined,
     });
     const dbIds = new Set((dbMembers ?? []).map((m) => m.id));
-    const submittedById = new Map(submittedMembers.map((m) => [m.id, m]));
 
-    const nextMembers: HouseholdMemberDTO[] = [];
-    for (const member of baselineMembers) {
-      const incoming = submittedById.get(member.id);
-      if (!incoming) {
-        nextMembers.push(member);
-        continue;
+    const baselinePrimary =
+      baselineMembers.find((m) => m.role === 'PRIMARY') ?? baselineMembers[0];
+    const existingPartnerChildMembers = baselineMembers.filter(
+      (m) => m.id !== baselinePrimary?.id && (m.role === 'PARTNER' || m.role === 'CHILD')
+    );
+    const existingPartnerChildIds = new Set(existingPartnerChildMembers.map((m) => m.id));
+    const persistedPlusOneMembers = (dbMembers ?? []).filter(
+      (m) => m.id !== baselinePrimary?.id && m.role === 'PLUS_ONE'
+    );
+
+    const submittedPrimary =
+      (baselinePrimary
+        ? submittedMembers.find((m) => m.id === baselinePrimary.id)
+        : undefined) ?? submittedMembers.find((m) => m.role === 'PRIMARY');
+
+    if (submittedPrimary && !submittedPrimary.fullName.trim()) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const submittedCompanions = submittedMembers.filter((m) => m !== submittedPrimary);
+    for (const comp of submittedCompanions) {
+      if (existingPartnerChildIds.has(comp.id) && !comp.fullName.trim()) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+          },
+          { status: 400 }
+        );
       }
-      const nextFullName = incoming.fullName.trim();
+    }
+
+    const submittedPlusOnes = submittedCompanions.filter(
+      (m) => !existingPartnerChildIds.has(m.id)
+    );
+    const allocations = Math.max(0, existing.plusOneAllocations ?? 0);
+    const maxPlusOneCompanions = Math.max(allocations, persistedPlusOneMembers.length);
+
+    if (submittedPlusOnes.length > maxPlusOneCompanions) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            maxPlusOneCompanions === 0
+              ? 'Plus-one guests are not allocated for your invitation.'
+              : `Companion count (${submittedPlusOnes.length}) exceeds your allocated plus-one limit of ${maxPlusOneCompanions}.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const submittedById = new Map(submittedMembers.map((m) => [m.id, m]));
+    const persistMemberRecord = async (
+      candidate: HouseholdMemberDTO
+    ): Promise<HouseholdMemberDTO> => {
+      const copy: HouseholdMemberDTO = { ...candidate };
+      if (memberDelegate && existing.id) {
+        if (dbIds.has(copy.id) && typeof memberDelegate.update === 'function') {
+          await memberDelegate.update({
+            where: { id: copy.id },
+            data: {
+              fullName: copy.fullName,
+              firstName: copy.firstName,
+              lastName: copy.lastName,
+              email: copy.email,
+              phone: copy.phone,
+              dietaryNotes: copy.dietaryNotes,
+            },
+          });
+        } else if (!dbIds.has(copy.id) && typeof memberDelegate.create === 'function') {
+          const created = await memberDelegate.create({
+            data: {
+              invitationCodeId: existing.id,
+              fullName: copy.fullName,
+              firstName: copy.firstName,
+              lastName: copy.lastName,
+              role: copy.role,
+              email: copy.email,
+              phone: copy.phone,
+              dietaryNotes: copy.dietaryNotes,
+              tags: copy.tags,
+              displayOrder: copy.displayOrder,
+              seatNumber: copy.seatNumber,
+            },
+          });
+          copy.id = created.id;
+          dbIds.add(created.id);
+        }
+      }
+      return copy;
+    };
+
+    const applyIncomingPatch = (
+      base: HouseholdMemberDTO,
+      incoming: (typeof submittedMembers)[number] | undefined,
+      fallbackFullName: string
+    ): HouseholdMemberDTO => {
+      if (!incoming) {
+        return { ...base };
+      }
+      const nextFullName = incoming.fullName.trim() || fallbackFullName;
       const split = splitMemberFullName(nextFullName);
       const nextEmail =
-        incoming.email !== undefined ? (incoming.email ? incoming.email.trim() : null) : member.email;
+        incoming.email !== undefined
+          ? incoming.email
+            ? incoming.email.trim()
+            : null
+          : base.email;
       const nextPhone =
-        incoming.phone !== undefined ? (incoming.phone ? incoming.phone.trim() : null) : member.phone;
+        incoming.phone !== undefined
+          ? incoming.phone
+            ? incoming.phone.trim()
+            : null
+          : base.phone;
       const nextDietary =
         incoming.dietaryNotes !== undefined
           ? incoming.dietaryNotes && incoming.dietaryNotes.trim()
             ? incoming.dietaryNotes.trim()
             : null
-          : member.dietaryNotes;
+          : base.dietaryNotes;
 
-      const updatedMember: HouseholdMemberDTO = {
-        ...member,
+      return {
+        ...base,
         fullName: nextFullName,
         firstName: split.firstName,
         lastName: split.lastName,
@@ -229,41 +352,136 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
         phone: nextPhone,
         dietaryNotes: nextDietary,
       };
+    };
 
-      if (memberDelegate && existing.id) {
-        if (dbIds.has(member.id) && typeof memberDelegate.update === 'function') {
-          await memberDelegate.update({
-            where: { id: member.id },
-            data: {
-              fullName: updatedMember.fullName,
-              firstName: updatedMember.firstName,
-              lastName: updatedMember.lastName,
-              email: updatedMember.email,
-              phone: updatedMember.phone,
-              dietaryNotes: updatedMember.dietaryNotes,
-            },
-          });
-        } else if (!dbIds.has(member.id) && typeof memberDelegate.create === 'function') {
-          const created = await memberDelegate.create({
-            data: {
-              invitationCodeId: existing.id,
-              fullName: updatedMember.fullName,
-              firstName: updatedMember.firstName,
-              lastName: updatedMember.lastName,
-              role: updatedMember.role,
-              email: updatedMember.email,
-              phone: updatedMember.phone,
-              dietaryNotes: updatedMember.dietaryNotes,
-              tags: updatedMember.tags,
-              displayOrder: updatedMember.displayOrder,
-              seatNumber: updatedMember.seatNumber,
-            },
-          });
-          updatedMember.id = created.id;
-        }
+    const nextMembers: HouseholdMemberDTO[] = [];
+
+    // 1. Primary member
+    if (baselinePrimary) {
+      const patchedPrimary = applyIncomingPatch(
+        { ...baselinePrimary, displayOrder: 0 },
+        submittedPrimary,
+        baselinePrimary.fullName
+      );
+      nextMembers.push(await persistMemberRecord(patchedPrimary));
+    }
+
+    // 2. Existing PARTNER and CHILD household members
+    for (const pcMember of existingPartnerChildMembers) {
+      const incoming = submittedById.get(pcMember.id);
+      const patched = applyIncomingPatch(
+        { ...pcMember, displayOrder: nextMembers.length },
+        incoming,
+        pcMember.fullName
+      );
+      nextMembers.push(await persistMemberRecord(patched));
+    }
+
+    // 3. Bounded PLUS_ONE slots (matched by ID first, then remaining baseline PLUS_ONE pool, then synthetic slots)
+    const baselinePlusOnePool = baselineMembers.filter(
+      (m) => m.id !== baselinePrimary?.id && m.role === 'PLUS_ONE'
+    );
+    const usedPoolIds = new Set<string>();
+    const matchedPlusOnePairs: Array<{
+      base: HouseholdMemberDTO;
+      incoming?: (typeof submittedMembers)[number];
+    }> = [];
+
+    const unmatchedIncoming: Array<(typeof submittedMembers)[number]> = [];
+    for (const incoming of submittedPlusOnes) {
+      const exactMatch = baselinePlusOnePool.find(
+        (m) => m.id === incoming.id && !usedPoolIds.has(m.id)
+      );
+      if (exactMatch) {
+        usedPoolIds.add(exactMatch.id);
+        matchedPlusOnePairs.push({ base: exactMatch, incoming });
+      } else {
+        unmatchedIncoming.push(incoming);
       }
+    }
 
-      nextMembers.push(updatedMember);
+    for (const incoming of unmatchedIncoming) {
+      const nextAvailable = baselinePlusOnePool.find((m) => !usedPoolIds.has(m.id));
+      if (nextAvailable) {
+        usedPoolIds.add(nextAvailable.id);
+        matchedPlusOnePairs.push({ base: nextAvailable, incoming });
+      } else {
+        const slotNum = matchedPlusOnePairs.length + 1;
+        const placeholder = `Plus-One #${slotNum}`;
+        matchedPlusOnePairs.push({
+          base: {
+            id: `${existing.id}-plus-one-${slotNum}`,
+            invitationCodeId: existing.id,
+            fullName: placeholder,
+            firstName: 'Plus-One',
+            lastName: `#${slotNum}`,
+            role: 'PLUS_ONE',
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: nextMembers.length + matchedPlusOnePairs.length,
+            seatNumber: null,
+          },
+          incoming,
+        });
+      }
+    }
+
+    // Preserve any remaining baseline PLUS_ONE slots (resetting unclaimed ones if guest omitted them, unless responded)
+    const respondedMemberIds = new Set<string>();
+    const rsvpDelegate = (
+      prisma as unknown as {
+        subEventMemberRsvp?: {
+          findMany?: (args: {
+            where: { householdMemberId: { in: string[] } };
+            select: { householdMemberId: true };
+          }) => Promise<Array<{ householdMemberId: string }>>;
+        };
+      }
+    )?.subEventMemberRsvp;
+    const remainingPool = baselinePlusOnePool.filter((m) => !usedPoolIds.has(m.id));
+    const remainingDbIds = remainingPool.map((m) => m.id).filter((id) => dbIds.has(id));
+    if (remainingDbIds.length > 0 && rsvpDelegate && typeof rsvpDelegate.findMany === 'function') {
+      const rsvps = await rsvpDelegate.findMany({
+        where: { householdMemberId: { in: remainingDbIds } },
+        select: { householdMemberId: true },
+      });
+      for (const r of rsvps ?? []) {
+        respondedMemberIds.add(r.householdMemberId);
+      }
+    }
+
+    for (const leftover of remainingPool) {
+      usedPoolIds.add(leftover.id);
+      if (respondedMemberIds.has(leftover.id)) {
+        matchedPlusOnePairs.push({ base: leftover, incoming: undefined });
+      } else {
+        const slotNum = matchedPlusOnePairs.length + 1;
+        const placeholder = `Plus-One #${slotNum}`;
+        matchedPlusOnePairs.push({
+          base: leftover,
+          incoming: {
+            id: leftover.id,
+            fullName: placeholder,
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+          },
+        });
+      }
+    }
+
+    let plusOneOrdinal = 0;
+    for (const pair of matchedPlusOnePairs) {
+      plusOneOrdinal += 1;
+      const placeholderName = `Plus-One #${plusOneOrdinal}`;
+      const patched = applyIncomingPatch(
+        { ...pair.base, role: 'PLUS_ONE', displayOrder: nextMembers.length },
+        pair.incoming,
+        placeholderName
+      );
+      nextMembers.push(await persistMemberRecord(patched));
     }
 
     resolvedMembers = nextMembers;
@@ -277,10 +495,19 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     const companions = nextMembers.filter((m) => m.id !== primary?.id);
     if (companions.length > 0) {
       const firstCompanion = companions[0];
-      updateData.plusOneFirstName = firstCompanion.firstName;
-      updateData.plusOneLastName = firstCompanion.lastName;
+      const firstIsPlaceholder =
+        firstCompanion.role === 'PLUS_ONE' && isPlaceholderPlusOneName(firstCompanion.fullName);
+      updateData.plusOneFirstName = firstIsPlaceholder ? null : firstCompanion.firstName;
+      updateData.plusOneLastName = firstIsPlaceholder ? null : firstCompanion.lastName;
       const nextExtra = parseExtraObject(existing.extraFields);
-      nextExtra.plusOneNames = companions.map((c) => c.fullName);
+      const namedCompanions = companions
+        .filter((c) => !(c.role === 'PLUS_ONE' && isPlaceholderPlusOneName(c.fullName)))
+        .map((c) => c.fullName);
+      if (namedCompanions.length > 0) {
+        nextExtra.plusOneNames = namedCompanions;
+      } else {
+        delete nextExtra.plusOneNames;
+      }
       if (primary?.phone) {
         nextExtra.phone = primary.phone;
       }
@@ -349,6 +576,10 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
       ...(isRosterUpdate || resolvedMembers
         ? {
           householdName: updated.householdName || '',
+          plusOneAllocations: Math.max(
+            0,
+            updated.plusOneAllocations ?? existing.plusOneAllocations ?? 0
+          ),
           members:
             resolvedMembers ??
             deriveHouseholdMembersFromInvitation({

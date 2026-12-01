@@ -8,6 +8,8 @@ import {
   formatGuestCustomAnswers,
   isAddressComplete,
   generateRandomCode,
+  deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
   AttendanceStatus,
   AttendanceStatusItem,
   AddressItem,
@@ -375,6 +377,77 @@ describe('invitation utils', () => {
       expect(
         formatGuestPlusOneNames({ plusOneFirstName: 'Legacy', plusOneLastName: 'Guest', extraFields: null })
       ).toBe('Legacy Guest');
+    });
+  });
+
+  describe('deriveHouseholdMembersFromInvitation & isPlaceholderPlusOneName', () => {
+    it('pads persisted non-empty members up to 1 + plusOneAllocations with PLUS_ONE slots', () => {
+      const members = deriveHouseholdMembersFromInvitation({
+        id: 'inv-pad-1',
+        guestName: 'Eleanor Vance',
+        plusOneAllocations: 2,
+        plusOneFirstName: 'Julian',
+        plusOneLastName: 'Vance',
+        members: [
+          {
+            id: 'mem-primary',
+            invitationCodeId: 'inv-pad-1',
+            fullName: 'Eleanor Vance',
+            firstName: 'Eleanor',
+            lastName: 'Vance',
+            role: 'PRIMARY',
+            email: 'eleanor@example.com',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: 1,
+          },
+        ],
+      });
+
+      expect(members).toHaveLength(3);
+      expect(members.map((m) => `${m.role}:${m.fullName}`)).toEqual([
+        'PRIMARY:Eleanor Vance',
+        'PLUS_ONE:Julian Vance',
+        'PLUS_ONE:Plus-One #2',
+      ]);
+      expect(isPlaceholderPlusOneName('Plus-One #2')).toBe(true);
+      expect(isPlaceholderPlusOneName('Julian Vance')).toBe(false);
+    });
+
+    it('preserves existing PARTNER and CHILD members when persisted count already meets or exceeds 1 + plusOneAllocations', () => {
+      const members = deriveHouseholdMembersFromInvitation({
+        id: 'inv-fam-1',
+        guestName: 'Maya Lin',
+        plusOneAllocations: 0,
+        members: [
+          {
+            id: 'm1',
+            fullName: 'Maya Lin',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+          },
+          {
+            id: 'm2',
+            fullName: 'Daniel Choi',
+            role: 'PARTNER',
+            tags: [],
+            displayOrder: 1,
+          },
+          {
+            id: 'm3',
+            fullName: 'Theo Choi',
+            role: 'CHILD',
+            tags: ['kids'],
+            displayOrder: 2,
+          },
+        ],
+      });
+
+      expect(members).toHaveLength(3);
+      expect(members.map((m) => m.role)).toEqual(['PRIMARY', 'PARTNER', 'CHILD']);
     });
   });
 });

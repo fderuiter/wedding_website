@@ -1093,4 +1093,211 @@ describe('GuestAddressPage (/guest)', () => {
     );
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('renders open plus-one slots and 0 of 3 household counter on /guest, supports bounded claiming and naming, and passes jest-axe', async () => {
+    let rosterPutPayload: unknown = null;
+    globalFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              isVerified: true,
+              code: 'VANCE2026',
+              guestName: 'Eleanor Vance',
+              hasPasscodeSession: false,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address') && init?.method === 'PUT') {
+        rosterPutPayload = JSON.parse(String(init.body || '{}'));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              guestName: 'Eleanor Vance',
+              code: 'VANCE2026',
+              householdName: 'Vance Party',
+              plusOneAllocations: 2,
+              members: [
+                {
+                  id: 'mem-1',
+                  fullName: 'Eleanor Vance',
+                  firstName: 'Eleanor',
+                  lastName: 'Vance',
+                  role: 'PRIMARY',
+                  email: 'eleanor@example.com',
+                  phone: null,
+                  dietaryNotes: null,
+                  tags: [],
+                  displayOrder: 0,
+                  seatNumber: null,
+                },
+                {
+                  id: 'mem-2',
+                  fullName: 'Julian Vance',
+                  firstName: 'Julian',
+                  lastName: 'Vance',
+                  role: 'PLUS_ONE',
+                  email: null,
+                  phone: null,
+                  dietaryNotes: 'Nut allergy',
+                  tags: [],
+                  displayOrder: 1,
+                  seatNumber: null,
+                },
+                {
+                  id: 'mem-3',
+                  fullName: 'Plus-One #2',
+                  firstName: 'Plus-One',
+                  lastName: '#2',
+                  role: 'PLUS_ONE',
+                  email: null,
+                  phone: null,
+                  dietaryNotes: null,
+                  tags: [],
+                  displayOrder: 2,
+                  seatNumber: null,
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              guestName: 'Eleanor Vance',
+              code: 'VANCE2026',
+              householdName: 'Vance Party',
+              plusOneAllocations: 2,
+              members: [
+                {
+                  id: 'mem-1',
+                  fullName: 'Eleanor Vance',
+                  firstName: 'Eleanor',
+                  lastName: 'Vance',
+                  role: 'PRIMARY',
+                  email: 'eleanor@example.com',
+                  phone: null,
+                  dietaryNotes: null,
+                  tags: [],
+                  displayOrder: 0,
+                  seatNumber: null,
+                },
+                {
+                  id: 'mem-2',
+                  fullName: 'Plus-One #1',
+                  firstName: 'Plus-One',
+                  lastName: '#1',
+                  role: 'PLUS_ONE',
+                  email: null,
+                  phone: null,
+                  dietaryNotes: null,
+                  tags: [],
+                  displayOrder: 1,
+                  seatNumber: null,
+                },
+                {
+                  id: 'mem-3',
+                  fullName: 'Plus-One #2',
+                  firstName: 'Plus-One',
+                  lastName: '#2',
+                  role: 'PLUS_ONE',
+                  email: null,
+                  phone: null,
+                  dietaryNotes: null,
+                  tags: [],
+                  displayOrder: 2,
+                  seatNumber: null,
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: true,
+            guestName: 'Eleanor Vance',
+            plusOneAllocations: 2,
+            rsvpOpen: true,
+            timezone: 'UTC',
+            householdMembers: [
+              {
+                id: 'mem-1',
+                fullName: 'Eleanor Vance',
+                role: 'PRIMARY',
+              },
+            ],
+            data: [
+              {
+                id: 'se-dinner',
+                title: 'Reception Dinner',
+                startTime: '2026-09-12T18:00:00.000Z',
+                endTime: '2026-09-12T22:00:00.000Z',
+                mealOptions: [{ id: 'm-1', label: 'Herb Salmon', dietaryTags: [] }],
+                customQuestions: [],
+                userRsvp: null,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+
+    const { container } = render(<GuestAddressPage />);
+
+    expect(await screen.findByTestId('household-party-roster-card')).toBeInTheDocument();
+    expect(screen.getByTestId('open-plus-one-badge-mem-2')).toHaveTextContent('Open Plus-One Slot');
+    expect(await screen.findByTestId('rsvp-attending-counter-se-dinner')).toHaveTextContent(
+      '0 of 3 household guests attending'
+    );
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Open Edit Party Roster, verify bounded controls (Remove -> + Add Plus-One), and name companion
+    fireEvent.click(screen.getByTestId('edit-party-roster-button'));
+    expect(screen.queryByTestId('add-plus-one-member-button')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('remove-plus-one-draft-mem-3'));
+    const addPlusOneBtn = screen.getByTestId('add-plus-one-member-button');
+    expect(addPlusOneBtn).toBeInTheDocument();
+    fireEvent.click(addPlusOneBtn);
+    expect(screen.queryByTestId('add-plus-one-member-button')).not.toBeInTheDocument();
+
+    const p1NameInput = screen.getByLabelText('Plus-One Full Name', {
+      selector: '#roster-member-name-mem-2',
+    }) as HTMLInputElement;
+    expect(p1NameInput.value).toBe('');
+    fireEvent.change(p1NameInput, { target: { value: 'Julian Vance' } });
+
+    expect(await axe(container)).toHaveNoViolations();
+    fireEvent.click(screen.getByTestId('save-party-roster-button'));
+
+    await waitFor(() => {
+      expect(rosterPutPayload).toEqual({
+        members: [
+          expect.objectContaining({ id: 'mem-1', role: 'PRIMARY', fullName: 'Eleanor Vance' }),
+          expect.objectContaining({ id: 'mem-2', role: 'PLUS_ONE', fullName: 'Julian Vance' }),
+          expect.objectContaining({ role: 'PLUS_ONE', fullName: 'Plus-One #2' }),
+        ],
+      });
+    });
+  });
 });

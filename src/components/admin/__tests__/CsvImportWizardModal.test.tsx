@@ -1343,9 +1343,9 @@ describe('CsvImportWizardModal Component', () => {
     });
 
     const toggle = screen.getByLabelText(
-      /Consolidate rows sharing a Household Name onto one invitation/i
+      /Group rows by Household Name/i
     );
-    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
 
     fireEvent.click(screen.getByText(/Continue to Review/i));
 
@@ -1365,6 +1365,60 @@ describe('CsvImportWizardModal Component', () => {
     expect(screen.getByLabelText('Party Tags for row 1')).toHaveValue(
       'VIP, Bride, College, Kids'
     );
+  });
+
+  test('checks Group rows by Household Name by default when Household Name header is present while allowing manual opt-out', async () => {
+    window.sessionStorage.clear();
+    const csvData = [
+      'Guest Name,Household Name,Email',
+      'Jane Doe,The Doe Family,jane@example.com',
+      'John Doe,The Doe Family,john@example.com',
+      'Solo Guest,,solo@example.com',
+    ].join('\n');
+    const file = new File([csvData], 'household-opt-out.csv', { type: 'text/csv' });
+    (file as any)._content = csvData;
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        summary: {
+          total: 3,
+          validCount: 3,
+          invalidCount: 0,
+          duplicateCount: 0,
+          updatedCount: 0,
+          skippedCount: 0,
+          createdCount: 3,
+        },
+        rows: [
+          { rowIndex: 1, guestName: 'Jane Doe', code: '', isValid: true, errors: [], warnings: [] },
+          { rowIndex: 2, guestName: 'John Doe', code: '', isValid: true, errors: [], warnings: [] },
+          { rowIndex: 3, guestName: 'Solo Guest', code: '', isValid: true, errors: [], warnings: [] },
+        ],
+      }),
+    });
+
+    renderModal(true);
+
+    const fileInput = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    const toggle = (await screen.findByLabelText(
+      /Group rows by Household Name/i
+    )) as HTMLInputElement;
+    expect(toggle).toBeChecked();
+
+    // Manual opt-out unchecks grouping and sends all 3 individual rows to dry-run
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+
+    fireEvent.click(screen.getByText(/Continue to Review/i));
+
+    await waitFor(() => {
+      expect(screen.getByText('3. Review & Validate')).toBeInTheDocument();
+      expect(screen.getByText(/Total: 3/i)).toBeInTheDocument();
+    });
   });
 
   test('displays matched blank-code guest indicator and Update/Skip badge in Step 3', async () => {

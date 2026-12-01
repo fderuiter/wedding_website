@@ -53,8 +53,18 @@ export default function GuestAddressPage() {
     [theme.contactPhone]
   );
 
-  const { form, code, guestName, householdName, members, error, codeGuidance, status, sessionType } =
-    state;
+  const {
+    form,
+    code,
+    guestName,
+    householdName,
+    plusOneAllocations,
+    members,
+    error,
+    codeGuidance,
+    status,
+    sessionType,
+  } = state;
   const hasActiveErrorToast = Boolean(
     error &&
       Array.isArray(toastContext?.toasts) &&
@@ -385,6 +395,7 @@ export default function GuestAddressPage() {
           <HouseholdPartyRosterCard
             members={members}
             householdName={householdName || undefined}
+            plusOneAllocations={plusOneAllocations}
             isSaving={isSaving}
             onSaveRoster={handleSaveRoster}
           />

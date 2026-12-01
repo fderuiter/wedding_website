@@ -899,6 +899,16 @@ export function mergeDietaryNotes(notesList: ReadonlyArray<string | null | undef
   return collected.join('; ');
 }
 
+interface MergeableMemberSummary {
+  id?: string;
+  fullName?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  role?: string | null;
+  seatNumber?: number | null;
+  displayOrder?: number | null;
+}
+
 interface MergeableGuestProfile {
   id: string;
   code: string;
@@ -922,6 +932,17 @@ interface MergeableGuestProfile {
   usedAt?: string | Date | null;
   tableId?: string | null;
   seatNumber?: number | null;
+  plusOneSeatNumbers?: ReadonlyArray<number> | null;
+  members?: ReadonlyArray<MergeableMemberSummary> | null;
+}
+
+function isMergePlaceholderCompanionName(name: string | null | undefined): boolean {
+  if (!name) return true;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  return /^(plus[- ]?one(?:\s*#?\d+)?|guest\s*\+\d+|open\s+plus[- ]?one(?:\s+slot)?(?:\s*\(#?\d+\))?)$/i.test(
+    trimmed
+  );
 }
 
 /**
@@ -1022,6 +1043,152 @@ export function computeMergedInvitationPreview(
     }
   }
 
+  // Consolidate relational HouseholdMember roster and seating across primary + secondaries when present
+  const hasAnyPersistedMembers = all.some((rec) => Array.isArray(rec.members) && rec.members.length > 0);
+  const consolidatedCompanions: string[] = [];
+  const plusOneSeatNumbers: number[] = [];
+  let clearedCrossTableSeats = false;
+
+  for (const sec of secondaries) {
+    if (
+      sec.tableId &&
+      tableId &&
+      sec.tableId !== tableId &&
+      (typeof sec.seatNumber === 'number' ||
+        (Array.isArray(sec.plusOneSeatNumbers) && sec.plusOneSeatNumbers.length > 0) ||
+        (Array.isArray(sec.members) && sec.members.some((m) => typeof m.seatNumber === 'number')))
+    ) {
+      clearedCrossTableSeats = true;
+    }
+  }
+
+  if (hasAnyPersistedMembers) {
+    const seenNamesLower = new Set<string>();
+    const resolvedGuestName =
+      primary.guestName.trim() || pickFirstString((r) => r.guestName) || primary.guestName;
+    if (resolvedGuestName.trim()) {
+      seenNamesLower.add(resolvedGuestName.trim().toLowerCase());
+    }
+
+    const occupiedSeats = new Set<number>();
+    if (isEligibleForSeating && tableId && typeof seatNumber === 'number' && seatNumber > 0) {
+      occupiedSeats.add(seatNumber);
+    }
+
+    for (let recIdx = 0; recIdx < all.length; recIdx++) {
+      const rec = all[recIdx];
+      const isPrimaryRecord = recIdx === 0;
+      const recMembers =
+        Array.isArray(rec.members) && rec.members.length > 0
+          ? [...rec.members].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+          : [
+            {
+              fullName: rec.guestName,
+              role: 'PRIMARY',
+              seatNumber: rec.seatNumber ?? null,
+              displayOrder: 0,
+            },
+          ];
+
+      for (let idx = 0; idx < recMembers.length; idx++) {
+        const m = recMembers[idx];
+        const rawName = (m.fullName || '').trim();
+        const isPlaceholder = isMergePlaceholderCompanionName(rawName);
+        const normKey = !isPlaceholder && rawName ? rawName.toLowerCase() : '';
+
+        if (isPrimaryRecord && idx === 0 && (m.role === 'PRIMARY' || !m.role)) {
+          if (normKey) seenNamesLower.add(normKey);
+          continue;
+        }
+
+        if (normKey && seenNamesLower.has(normKey)) {
+          if (
+            rec.tableId &&
+            tableId &&
+            rec.tableId === tableId &&
+            typeof m.seatNumber === 'number' &&
+            m.seatNumber > 0 &&
+            occupiedSeats.has(m.seatNumber) &&
+            !isPrimaryRecord
+          ) {
+            clearedCrossTableSeats = true;
+          }
+          continue;
+        }
+
+        if (hasAddressCollectionPartyTag(rec.partyTags) && idx === 0 && !isPrimaryRecord) {
+          continue;
+        }
+
+        if (normKey) {
+          seenNamesLower.add(normKey);
+        }
+        if (rawName && !isPlaceholder) {
+          consolidatedCompanions.push(rawName);
+        } else {
+          consolidatedCompanions.push(`Plus-One #${consolidatedCompanions.length + 1}`);
+        }
+
+        if (isEligibleForSeating && tableId && rec.tableId === tableId) {
+          const candidateSeat =
+            m.seatNumber ??
+            (idx === 0
+              ? rec.seatNumber
+              : Array.isArray(rec.plusOneSeatNumbers)
+                ? rec.plusOneSeatNumbers[idx - 1]
+                : null);
+          if (typeof candidateSeat === 'number' && candidateSeat > 0) {
+            if (!occupiedSeats.has(candidateSeat)) {
+              occupiedSeats.add(candidateSeat);
+              plusOneSeatNumbers.push(candidateSeat);
+            } else {
+              clearedCrossTableSeats = true;
+            }
+          }
+        }
+      }
+    }
+  } else if (isEligibleForSeating && tableId) {
+    const occupiedSeats = new Set<number>();
+    if (typeof seatNumber === 'number' && seatNumber > 0) {
+      occupiedSeats.add(seatNumber);
+    }
+    for (const rec of all) {
+      if (rec.tableId !== tableId) continue;
+      if (rec.id !== primary.id && typeof rec.seatNumber === 'number' && rec.seatNumber > 0) {
+        if (occupiedSeats.has(rec.seatNumber)) {
+          clearedCrossTableSeats = true;
+        }
+      }
+      if (Array.isArray(rec.plusOneSeatNumbers)) {
+        for (const s of rec.plusOneSeatNumbers) {
+          if (typeof s === 'number' && s > 0) {
+            if (!occupiedSeats.has(s)) {
+              occupiedSeats.add(s);
+              plusOneSeatNumbers.push(s);
+            } else {
+              clearedCrossTableSeats = true;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const resolvedPlusOneAllocations = Math.max(maxPlusOnes, consolidatedCompanions.length);
+  let resolvedPlusOneFirstName = pickFirstString((r) => r.plusOneFirstName);
+  let resolvedPlusOneLastName = pickFirstString((r) => r.plusOneLastName);
+  if (!resolvedPlusOneFirstName && !resolvedPlusOneLastName && consolidatedCompanions.length > 0) {
+    const firstNamedCompanion = consolidatedCompanions.find(
+      (name) => !isMergePlaceholderCompanionName(name)
+    );
+    if (firstNamedCompanion) {
+      const split = splitMemberFullName(firstNamedCompanion);
+      resolvedPlusOneFirstName = split.firstName;
+      resolvedPlusOneLastName = split.lastName;
+    }
+  }
+
   return {
     id: primary.id,
     code: primary.code,
@@ -1034,9 +1201,9 @@ export function computeMergedInvitationPreview(
     zipCode: pickFirstString((r) => r.zipCode),
     country: pickFirstString((r) => r.country),
     dietaryNotes: mergedDietary,
-    plusOneAllocations: maxPlusOnes,
-    plusOneFirstName: pickFirstString((r) => r.plusOneFirstName),
-    plusOneLastName: pickFirstString((r) => r.plusOneLastName),
+    plusOneAllocations: resolvedPlusOneAllocations,
+    plusOneFirstName: resolvedPlusOneFirstName,
+    plusOneLastName: resolvedPlusOneLastName,
     householdName: pickFirstString((r) => r.householdName),
     partyGroup: pickFirstString((r) => r.partyGroup),
     partyTags: mergedTags,
@@ -1045,6 +1212,9 @@ export function computeMergedInvitationPreview(
     usedAt,
     tableId,
     seatNumber,
+    plusOneSeatNumbers: plusOneSeatNumbers.slice(0, resolvedPlusOneAllocations),
+    consolidatedCompanions,
+    clearedCrossTableSeats,
   };
 }
 

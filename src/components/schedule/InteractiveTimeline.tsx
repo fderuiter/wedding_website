@@ -371,15 +371,62 @@ export default function InteractiveTimeline({
     setHasResolvedRsvpStatus(true);
   }, []);
 
-  const effectiveHouseholdMembers = useMemo(
-    () =>
-      Array.isArray(apiHouseholdMembers)
-        ? apiHouseholdMembers
-        : Array.isArray(householdMembersProp)
-          ? householdMembersProp
-          : [],
-    [apiHouseholdMembers, householdMembersProp]
+  const padScheduleHouseholdMembers = useCallback(
+    (
+      base: ScheduleHouseholdMember[],
+      maxPlusOnesCount: number | null | undefined,
+      savedNames: string[] | null | undefined
+    ): ScheduleHouseholdMember[] => {
+      if (base.length === 0) {
+        return base;
+      }
+      const targetSize = 1 + Math.max(0, maxPlusOnesCount ?? 0);
+      if (base.length >= targetSize) {
+        return base;
+      }
+      const padded = [...base];
+      const primaryId = base[0]?.id ?? 'inv';
+      const idPrefix = primaryId.endsWith('-member-0')
+        ? primaryId.slice(0, -'-member-0'.length)
+        : primaryId;
+      while (padded.length < targetSize) {
+        const idx = padded.length;
+        const plusOneNum = padded.filter((m) => m.role !== 'PRIMARY').length + 1;
+        const savedCandidate =
+          Array.isArray(savedNames) && savedNames[plusOneNum - 1]
+            ? savedNames[plusOneNum - 1]!.trim()
+            : '';
+        const resolvedFullName = savedCandidate || `Plus-One #${plusOneNum}`;
+        padded.push({
+          id: `${idPrefix}-member-${idx}`,
+          fullName: resolvedFullName,
+          role: 'PLUS_ONE',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: idx,
+        });
+      }
+      return padded;
+    },
+    []
   );
+
+  const effectiveHouseholdMembers = useMemo(() => {
+    const base = Array.isArray(apiHouseholdMembers)
+      ? apiHouseholdMembers
+      : Array.isArray(householdMembersProp)
+        ? householdMembersProp
+        : [];
+    return padScheduleHouseholdMembers(base, resolvedMaxPlusOnes, apiSavedPlusOneNames);
+  }, [
+    apiHouseholdMembers,
+    householdMembersProp,
+    resolvedMaxPlusOnes,
+    apiSavedPlusOneNames,
+    padScheduleHouseholdMembers,
+  ]);
 
   const rsvpManager = useScheduleRsvpManager({
     initialEvents,
@@ -507,7 +554,19 @@ export default function InteractiveTimeline({
             userRsvp: item.userRsvp !== undefined ? item.userRsvp : null,
           }));
           setSubEventsFromApi(mapped);
-          initializeEvents(mapped, resolvedSavedNames, resolvedHouseholdMembers ?? undefined);
+          const nextMaxPlusOnes =
+            typeof json.plusOneAllocations === 'number'
+              ? Math.max(0, json.plusOneAllocations)
+              : resolvedMaxPlusOnes;
+          const paddedFetchedMembers =
+            resolvedHouseholdMembers !== null
+              ? padScheduleHouseholdMembers(
+                resolvedHouseholdMembers,
+                nextMaxPlusOnes,
+                resolvedSavedNames
+              )
+              : undefined;
+          initializeEvents(mapped, resolvedSavedNames, paddedFetchedMembers);
         }
         setScheduleLoadError(null);
       } else if (res.status >= 500 && initialNodes.length === 0 && emptyStateMessage) {
@@ -531,7 +590,13 @@ export default function InteractiveTimeline({
         setIsLoadingSchedule(false);
       }
     }
-  }, [emptyStateMessage, initialNodes.length, initializeEvents]);
+  }, [
+    emptyStateMessage,
+    initialNodes.length,
+    initializeEvents,
+    padScheduleHouseholdMembers,
+    resolvedMaxPlusOnes,
+  ]);
 
   const loadSchedule = useCallback(async () => {
     if (initialNodes.length === 0 && emptyStateMessage) {
@@ -1301,6 +1366,13 @@ export default function InteractiveTimeline({
                                     const mr = memberRsvpById.get(member.id);
                                     const memberStatus = mr?.status ?? 'pending';
                                     const memberMealId = mr?.mealOptionId ?? '';
+                                    const memberDietaryValue = mr?.dietaryNotes ?? '';
+                                    const inlinePlusOneName =
+                                      member.role === 'PLUS_ONE' ? (mr?.fullName ?? '') : '';
+                                    const resolvedDisplayName =
+                                      member.role === 'PLUS_ONE' && inlinePlusOneName.trim()
+                                        ? inlinePlusOneName.trim()
+                                        : member.fullName;
                                     const memberStatusError =
                                       itemState.fieldErrors[`memberStatus.${member.id}`];
                                     const memberMealError =
@@ -1309,6 +1381,8 @@ export default function InteractiveTimeline({
                                       (m) => m.id === memberMealId
                                     );
                                     const mealSelectId = `rsvp-member-meal-${event.id}-${member.id}`;
+                                    const plusOneNameInputId = `rsvp-member-name-${event.id}-${member.id}`;
+                                    const memberDietaryInputId = `rsvp-member-dietary-${event.id}-${member.id}`;
 
                                     return (
                                       <tr
@@ -1318,7 +1392,7 @@ export default function InteractiveTimeline({
                                       >
                                         <td className="py-3 px-3 sm:px-4">
                                           <div className="font-semibold text-xs sm:text-sm text-gray-900 dark:text-zinc-100">
-                                            {member.fullName}
+                                            {resolvedDisplayName}
                                           </div>
                                           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-zinc-300">
                                             <span className="font-medium">
@@ -1335,6 +1409,64 @@ export default function InteractiveTimeline({
                                               </span>
                                             )}
                                           </div>
+                                          {member.role === 'PLUS_ONE' && (
+                                            <FormGroup
+                                              busy={isControlDisabled}
+                                              className="mt-2 mb-0 max-w-[230px]"
+                                            >
+                                              <Label htmlFor={plusOneNameInputId} className="sr-only">
+                                                {`Plus-one full name for ${member.fullName} at ${event.title}`}
+                                              </Label>
+                                              <Input
+                                                id={plusOneNameInputId}
+                                                type="text"
+                                                sizeVariant="compact"
+                                                maxLength={120}
+                                                busy={isControlDisabled}
+                                                value={inlinePlusOneName}
+                                                onChange={(e) => {
+                                                  if (isControlDisabled) return;
+                                                  rsvpManager.updateMemberRsvp(
+                                                    event.id,
+                                                    member.id,
+                                                    { fullName: e.target.value }
+                                                  );
+                                                }}
+                                                placeholder="Enter plus-one full name"
+                                                data-testid={`rsvp-member-name-input-${event.id}-${member.id}`}
+                                                className="text-xs py-1 px-2.5 h-auto"
+                                              />
+                                            </FormGroup>
+                                          )}
+                                          {memberStatus === 'attending' && (
+                                            <FormGroup
+                                              busy={isControlDisabled}
+                                              className="mt-2 mb-0 max-w-[230px]"
+                                            >
+                                              <Label htmlFor={memberDietaryInputId} className="sr-only">
+                                                {`Dietary notes for ${resolvedDisplayName} at ${event.title}`}
+                                              </Label>
+                                              <Input
+                                                id={memberDietaryInputId}
+                                                type="text"
+                                                sizeVariant="compact"
+                                                maxLength={500}
+                                                busy={isControlDisabled}
+                                                value={memberDietaryValue}
+                                                onChange={(e) => {
+                                                  if (isControlDisabled) return;
+                                                  rsvpManager.updateMemberRsvp(
+                                                    event.id,
+                                                    member.id,
+                                                    { dietaryNotes: e.target.value }
+                                                  );
+                                                }}
+                                                placeholder="Dietary notes (optional)"
+                                                data-testid={`rsvp-member-dietary-input-${event.id}-${member.id}`}
+                                                className="text-xs py-1 px-2.5 h-auto"
+                                              />
+                                            </FormGroup>
+                                          )}
                                         </td>
 
                                         <td className="py-3 px-3 sm:px-4">

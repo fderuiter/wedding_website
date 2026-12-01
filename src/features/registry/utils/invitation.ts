@@ -220,12 +220,15 @@ export function isPlaceholderPlusOneName(name: string | null | undefined): boole
   if (!name) return true;
   const trimmed = name.trim();
   if (!trimmed) return true;
-  return /^(plus[- ]?one\s*#?\d+|guest\s*\+\d+)$/i.test(trimmed);
+  return /^(plus[- ]?one(?:\s*#?\d+)?|guest\s*\+\d+|open\s+plus[- ]?one(?:\s+slot)?(?:\s*\(#?\d+\))?)$/i.test(
+    trimmed
+  );
 }
 
 /**
  * Derives an ordered list of relational HouseholdMemberDTO objects from an InvitationCode-like record.
- * Prefers persisted `item.members` (sorted by `displayOrder`), and falls back deterministically to
+ * Prefers persisted `item.members` (sorted by `displayOrder`), pads missing `PLUS_ONE` companion slots up to
+ * `plusOneAllocations` when persisted rows are desynchronized, and falls back deterministically to
  * legacy scalar/JSONB fields when `members` is absent (such as in isolated unit test mocks).
  */
 export function deriveHouseholdMembersFromInvitation(item: {
@@ -243,9 +246,21 @@ export function deriveHouseholdMembersFromInvitation(item: {
   members?: ReadonlyArray<Partial<HouseholdMemberDTO>> | null;
 }): HouseholdMemberDTO[] {
   const inviteId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : 'inv';
+  const extra = parseExtraFieldsObject(item.extraFields);
+  const extraNames =
+    extra && Array.isArray(extra.plusOneNames)
+      ? extra.plusOneNames
+        .filter((v): v is string => typeof v === 'string')
+        .map((v) => v.trim())
+      : [];
+  const legacyFirstComp = [item.plusOneFirstName, item.plusOneLastName]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.trim())
+    .join(' ');
+  const seatNumbers = Array.isArray(item.plusOneSeatNumbers) ? item.plusOneSeatNumbers : [];
 
   if (Array.isArray(item.members) && item.members.length > 0) {
-    return [...item.members]
+    const persisted = [...item.members]
       .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
       .map((m, idx) => {
         const fullName = (m.fullName || (idx === 0 ? item.guestName : '') || `Member #${idx + 1}`).trim();
@@ -273,9 +288,85 @@ export function deriveHouseholdMembersFromInvitation(item: {
           seatNumber: typeof m.seatNumber === 'number' && m.seatNumber > 0 ? m.seatNumber : null,
         };
       });
+
+    const allocations =
+      typeof item.plusOneAllocations === 'number' && item.plusOneAllocations > 0
+        ? item.plusOneAllocations
+        : 0;
+    const hasPrimary = persisted.some((m) => m.role === 'PRIMARY');
+    const nonPrimaryCount = hasPrimary
+      ? persisted.filter((m) => m.role !== 'PRIMARY').length
+      : Math.max(0, persisted.length - 1);
+
+    if (nonPrimaryCount < allocations) {
+      const existingIds = new Set(persisted.map((m) => m.id));
+      const existingNonPrimaryNamesLower = new Set(
+        persisted
+          .filter((m) => m.role !== 'PRIMARY')
+          .map((m) => m.fullName.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const occupiedSeats = new Set(
+        persisted
+          .map((m) => m.seatNumber)
+          .filter((s): s is number => typeof s === 'number' && s > 0)
+      );
+      const baseDisplayOrder = persisted.reduce(
+        (max, m, idx) => Math.max(max, typeof m.displayOrder === 'number' ? m.displayOrder : idx),
+        -1
+      );
+
+      for (let slotIdx = nonPrimaryCount; slotIdx < allocations; slotIdx++) {
+        const candidateName =
+          extraNames[slotIdx] || (slotIdx === 0 ? legacyFirstComp : '') || '';
+        const usableCandidate =
+          candidateName && !existingNonPrimaryNamesLower.has(candidateName.toLowerCase())
+            ? candidateName
+            : '';
+        const fullName = usableCandidate || `Plus-One #${slotIdx + 1}`;
+        if (usableCandidate) {
+          existingNonPrimaryNamesLower.add(usableCandidate.toLowerCase());
+        }
+        const split = usableCandidate
+          ? splitMemberFullName(usableCandidate)
+          : { firstName: null, lastName: null };
+        const rawSeat = seatNumbers[slotIdx];
+        const seatNumber =
+          typeof rawSeat === 'number' && rawSeat > 0 && !occupiedSeats.has(rawSeat)
+            ? rawSeat
+            : null;
+        if (seatNumber !== null) {
+          occupiedSeats.add(seatNumber);
+        }
+
+        let syntheticIdx = persisted.length;
+        let syntheticId = `${inviteId}-member-${syntheticIdx}`;
+        while (existingIds.has(syntheticId)) {
+          syntheticIdx++;
+          syntheticId = `${inviteId}-member-${syntheticIdx}`;
+        }
+        existingIds.add(syntheticId);
+
+        persisted.push({
+          id: syntheticId,
+          invitationCodeId: inviteId,
+          fullName,
+          firstName: split.firstName,
+          lastName: split.lastName,
+          role: 'PLUS_ONE',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: baseDisplayOrder + 1 + (slotIdx - nonPrimaryCount),
+          seatNumber,
+        });
+      }
+    }
+
+    return persisted;
   }
 
-  const extra = parseExtraFieldsObject(item.extraFields);
   const primaryName = (item.guestName || '').trim() || 'Primary Guest';
   const primarySplit = splitMemberFullName(primaryName);
   const primaryPhone =
@@ -298,17 +389,6 @@ export function deriveHouseholdMembersFromInvitation(item: {
     },
   ];
 
-  const extraNames =
-    extra && Array.isArray(extra.plusOneNames)
-      ? extra.plusOneNames
-        .filter((v): v is string => typeof v === 'string')
-        .map((v) => v.trim())
-      : [];
-  const legacyFirstComp = [item.plusOneFirstName, item.plusOneLastName]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .map((v) => v.trim())
-    .join(' ');
-  const seatNumbers = Array.isArray(item.plusOneSeatNumbers) ? item.plusOneSeatNumbers : [];
   const companionCount = Math.max(
     item.plusOneAllocations ?? 0,
     extraNames.filter(Boolean).length,

@@ -22,6 +22,7 @@ import {
   extractDietaryTags,
   hasAddressCollectionTag,
   deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
   type HouseholdMemberDTO,
 } from '@/features/registry';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
@@ -455,59 +456,93 @@ export class SubEventService {
       return null;
     }
 
-    let dbMembers: HouseholdMemberDTO[] | undefined =
+    const prefetchedMembers: HouseholdMemberDTO[] | undefined =
       Array.isArray((invite as { members?: HouseholdMemberDTO[] }).members) &&
       (invite as { members?: HouseholdMemberDTO[] }).members!.length > 0
         ? (invite as { members?: HouseholdMemberDTO[] }).members
         : undefined;
 
-    if (
-      !dbMembers &&
-      invite.id &&
-      typeof this.client?.householdMember?.findMany === 'function'
-    ) {
-      dbMembers = await this.client.householdMember.findMany({
-        where: { invitationCodeId: invite.id },
-        orderBy: { displayOrder: 'asc' },
-      });
-
-      if (
-        Array.isArray(dbMembers) &&
-        dbMembers.length === 0 &&
-        typeof this.client?.householdMember?.createMany === 'function'
-      ) {
-        const synthesized = deriveHouseholdMembersFromInvitation(invite);
-        await this.client.householdMember.createMany({
-          data: synthesized.map((m, idx) => ({
-            invitationCodeId: invite.id,
-            fullName: m.fullName,
-            firstName: m.firstName,
-            lastName: m.lastName,
-            role: m.role,
-            email: m.email,
-            phone: m.phone,
-            dietaryNotes: m.dietaryNotes,
-            tags: m.tags,
-            displayOrder: idx,
-            seatNumber: m.seatNumber,
-          })),
-        });
-        dbMembers = await this.client.householdMember.findMany({
-          where: { invitationCodeId: invite.id },
-          orderBy: { displayOrder: 'asc' },
-        });
-      }
-    }
-
-    const resolvedMembers = deriveHouseholdMembersFromInvitation({
-      ...invite,
-      members: Array.isArray(dbMembers) && dbMembers.length > 0 ? dbMembers : undefined,
-    });
+    const resolvedMembers = await this.ensureMaterializedHouseholdMembers(invite, prefetchedMembers);
 
     return {
       householdName: typeof invite.householdName === 'string' ? invite.householdName : null,
       members: resolvedMembers,
     };
+  }
+
+  /**
+   * Ensures persisted HouseholdMember rows cover both primary and allocated plus-one slots,
+   * materializing missing synthetic rows into the database when householdMember delegates exist.
+   */
+  private async ensureMaterializedHouseholdMembers(
+    invite: any,
+    prefetchedDbMembers?: HouseholdMemberDTO[]
+  ): Promise<HouseholdMemberDTO[]> {
+    let dbMembers: HouseholdMemberDTO[] | undefined =
+      Array.isArray(prefetchedDbMembers) && prefetchedDbMembers.length > 0
+        ? prefetchedDbMembers
+        : undefined;
+
+    if (
+      !dbMembers &&
+      invite?.id &&
+      typeof this.client?.householdMember?.findMany === 'function'
+    ) {
+      const fetched = await this.client.householdMember.findMany({
+        where: { invitationCodeId: invite.id },
+        orderBy: { displayOrder: 'asc' },
+      });
+      if (Array.isArray(fetched)) {
+        dbMembers = fetched;
+      }
+    }
+
+    const derived = deriveHouseholdMembersFromInvitation({
+      ...invite,
+      members: Array.isArray(dbMembers) && dbMembers.length > 0 ? dbMembers : undefined,
+    });
+
+    const existingCount = Array.isArray(dbMembers) ? dbMembers.length : 0;
+    if (
+      invite?.id &&
+      Array.isArray(dbMembers) &&
+      derived.length > existingCount &&
+      typeof this.client?.householdMember?.createMany === 'function' &&
+      typeof this.client?.householdMember?.findMany === 'function'
+    ) {
+      const startDisplayOrder = dbMembers.reduce(
+        (max, m, idx) => Math.max(max, (m.displayOrder ?? idx) + 1),
+        0
+      );
+      const missing = derived.slice(existingCount);
+      await this.client.householdMember.createMany({
+        data: missing.map((m, offset) => ({
+          invitationCodeId: invite.id,
+          fullName: m.fullName,
+          firstName: m.firstName ?? null,
+          lastName: m.lastName ?? null,
+          role: m.role,
+          email: m.email ?? null,
+          phone: m.phone ?? null,
+          dietaryNotes: m.dietaryNotes ?? null,
+          tags: m.tags ?? [],
+          displayOrder: startDisplayOrder + offset,
+          seatNumber: m.seatNumber ?? null,
+        })),
+      });
+      const reloaded = await this.client.householdMember.findMany({
+        where: { invitationCodeId: invite.id },
+        orderBy: { displayOrder: 'asc' },
+      });
+      if (Array.isArray(reloaded) && reloaded.length >= derived.length) {
+        return deriveHouseholdMembersFromInvitation({
+          ...invite,
+          members: reloaded,
+        });
+      }
+    }
+
+    return derived;
   }
 
   /**
@@ -973,61 +1008,39 @@ export class SubEventService {
     const maxPlusOnes = Math.max(0, invite.plusOneAllocations ?? 0);
 
     let householdMembers: HouseholdMemberDTO[] = [];
+    const hasRelationalSubmissionInput = submissions.some(
+      (s) => Array.isArray(s.memberRsvps) && s.memberRsvps.length > 0
+    );
     if (typeof this.client?.householdMember?.findMany === 'function') {
       const dbMembers = await this.client.householdMember.findMany({
         where: { invitationCodeId: invite.id },
         orderBy: { displayOrder: 'asc' },
       });
-      if (Array.isArray(dbMembers) && dbMembers.length > 0) {
-        householdMembers = deriveHouseholdMembersFromInvitation({
-          ...invite,
-          members: dbMembers,
-        });
-      } else if (
-        submissions.some((s) => Array.isArray(s.memberRsvps) && s.memberRsvps.length > 0)
-      ) {
+      if (hasRelationalSubmissionInput) {
         const fullInvite =
           hydrated && hydrated.id === invite.id
             ? hydrated
-            : await this.client.invitationCode.findUnique({ where: { id: invite.id } });
-        const synthesized = deriveHouseholdMembersFromInvitation(fullInvite ?? invite);
-        if (typeof this.client?.householdMember?.createMany === 'function') {
-          await this.client.householdMember.createMany({
-            data: synthesized.map((m, idx) => ({
-              invitationCodeId: invite.id,
-              fullName: m.fullName,
-              firstName: m.firstName,
-              lastName: m.lastName,
-              role: m.role,
-              email: m.email,
-              phone: m.phone,
-              dietaryNotes: m.dietaryNotes,
-              tags: m.tags,
-              displayOrder: idx,
-              seatNumber: m.seatNumber,
-            })),
-          });
-          const reloaded = await this.client.householdMember.findMany({
-            where: { invitationCodeId: invite.id },
-            orderBy: { displayOrder: 'asc' },
-          });
-          householdMembers = deriveHouseholdMembersFromInvitation({
-            ...(fullInvite ?? invite),
-            members: reloaded,
-          });
-        } else {
-          householdMembers = synthesized;
-        }
+            : (typeof this.client?.invitationCode?.findUnique === 'function'
+              ? await this.client.invitationCode.findUnique({ where: { id: invite.id } })
+              : null);
+        householdMembers = await this.ensureMaterializedHouseholdMembers(
+          fullInvite ?? invite,
+          Array.isArray(dbMembers) ? dbMembers : undefined
+        );
+      } else if (Array.isArray(dbMembers) && dbMembers.length > 0) {
+        householdMembers = await this.ensureMaterializedHouseholdMembers(invite, dbMembers);
       }
-    } else if (
-      submissions.some((s) => Array.isArray(s.memberRsvps) && s.memberRsvps.length > 0)
-    ) {
+    } else if (hasRelationalSubmissionInput) {
       householdMembers = deriveHouseholdMembersFromInvitation(hydrated ?? invite);
     }
 
     const memberById = new Map<string, HouseholdMemberDTO>(
       householdMembers.map((m) => [m.id, m])
     );
+    const pendingMemberNameUpdates = new Map<
+      string,
+      { fullName: string; firstName: string; lastName: string | null }
+    >();
 
     // Collect all unique identifiers from the submissions array before query execution
     const subEventIds = Array.from(new Set(submissions.map((s) => s.subEventId)));
@@ -1122,9 +1135,21 @@ export class SubEventService {
 
       if (hasMemberRsvps) {
         const submittedMap = new Map<string, SubEventMemberRsvpItem>();
+        const synthPrefix = `${invite.id}-member-`;
         for (const item of sub.memberRsvps!) {
-          const memberId = item.householdMemberId.trim();
-          if (!memberById.has(memberId)) {
+          let memberId = item.householdMemberId.trim();
+          if (!memberById.has(memberId) && memberId.startsWith(synthPrefix)) {
+            const parsedIdx = Number.parseInt(memberId.slice(synthPrefix.length), 10);
+            if (
+              Number.isInteger(parsedIdx) &&
+              parsedIdx >= 0 &&
+              parsedIdx < householdMembers.length
+            ) {
+              memberId = householdMembers[parsedIdx].id;
+            }
+          }
+          const matchedMember = memberById.get(memberId);
+          if (!matchedMember) {
             throw new ApiError(
               400,
               `Household member "${memberId}" does not belong to your invitation.`
@@ -1135,6 +1160,25 @@ export class SubEventService {
               400,
               'Please select Attending or Declined for each household member.'
             );
+          }
+          if (
+            matchedMember.role === 'PLUS_ONE' &&
+            typeof item.fullName === 'string' &&
+            item.fullName.trim() &&
+            !isPlaceholderPlusOneName(item.fullName)
+          ) {
+            const cleanedFullName = item.fullName.trim();
+            if (cleanedFullName !== matchedMember.fullName) {
+              const split = splitFullName(cleanedFullName);
+              matchedMember.fullName = cleanedFullName;
+              matchedMember.firstName = split.firstName;
+              matchedMember.lastName = split.lastName;
+              pendingMemberNameUpdates.set(matchedMember.id, {
+                fullName: cleanedFullName,
+                firstName: split.firstName ?? cleanedFullName,
+                lastName: split.lastName,
+              });
+            }
           }
           submittedMap.set(memberId, item);
         }
@@ -1383,6 +1427,20 @@ export class SubEventService {
     // Execute all upsert operations and InvitationCode sync within a single Prisma transaction
     const hasRelationalSubmission = normalizedSubmissions.some((s) => Array.isArray(s.memberRsvps));
     const results = await this.client.$transaction(async (tx: any) => {
+      if (
+        pendingMemberNameUpdates.size > 0 &&
+        typeof tx.householdMember?.update === 'function'
+      ) {
+        for (const [memberId, namePatch] of pendingMemberNameUpdates.entries()) {
+          if (!memberId.startsWith(`${invite.id}-member-`)) {
+            await tx.householdMember.update({
+              where: { id: memberId },
+              data: namePatch,
+            });
+          }
+        }
+      }
+
       const priorRsvpRows =
         typeof tx.subEventRsvp?.findMany === 'function'
           ? await tx.subEventRsvp.findMany({
@@ -1441,17 +1499,22 @@ export class SubEventService {
           ) {
             let memberWrites = item.memberRsvps;
             if (!memberWrites && householdMembers.length > 0) {
-              memberWrites = householdMembers.map((m, idx) => {
-                const isAttending =
-                  item.status === 'attending' && idx <= item.plusOneCount;
-                return {
-                  householdMemberId: m.id,
-                  status: isAttending ? 'attending' : 'declined',
-                  mealOptionId:
-                    isAttending && item.mealSelections[idx] ? item.mealSelections[idx] : null,
-                  dietaryNotes: null,
-                };
-              });
+              const persistedMembers = householdMembers.filter(
+                (m) => !m.id.startsWith(`${invite.id}-member-`)
+              );
+              if (persistedMembers.length > 0) {
+                memberWrites = persistedMembers.map((m, idx) => {
+                  const isAttending =
+                    item.status === 'attending' && idx <= item.plusOneCount;
+                  return {
+                    householdMemberId: m.id,
+                    status: isAttending ? 'attending' : 'declined',
+                    mealOptionId:
+                      isAttending && item.mealSelections[idx] ? item.mealSelections[idx] : null,
+                    dietaryNotes: null,
+                  };
+                });
+              }
             }
             if (memberWrites && memberWrites.length > 0) {
               await tx.subEventMemberRsvp.deleteMany({
@@ -3359,6 +3422,11 @@ export class SubEventService {
         : Promise.resolve(undefined),
     ]);
 
+    const resolvedAdminMembers = await this.ensureMaterializedHouseholdMembers(
+      invite,
+      Array.isArray(dbMembers) ? dbMembers : undefined
+    );
+
     return {
       invitationCode: {
         id: invite.id,
@@ -3371,10 +3439,7 @@ export class SubEventService {
         dietaryNotes: invite.dietaryNotes ?? null,
         extraFields: parseExtraFieldsObject(invite.extraFields),
       },
-      members: deriveHouseholdMembersFromInvitation({
-        ...invite,
-        members: Array.isArray(dbMembers) && dbMembers.length > 0 ? dbMembers : undefined,
-      }),
+      members: resolvedAdminMembers,
       subEvents: (subEvents || []).map((se: any) => ({
         id: se.id,
         title: se.title,
@@ -3635,10 +3700,17 @@ export class SubEventService {
           const label = opt?.label || optId;
           const tags = opt?.dietaryTags ?? [];
           tags.forEach((tag) => dietaryTagSet.add(tag));
+          const explicitAttendee =
+            Array.isArray((r as { _attendeeNames?: unknown })._attendeeNames) &&
+            typeof (r as { _attendeeNames?: string[] })._attendeeNames![idx] === 'string' &&
+            (r as { _attendeeNames?: string[] })._attendeeNames![idx].trim()
+              ? (r as { _attendeeNames?: string[] })._attendeeNames![idx].trim()
+              : null;
           const attendee =
-            idx === 0
+            explicitAttendee ||
+            (idx === 0
               ? invite.guestName || 'Primary Guest'
-              : rNames[idx - 1] || syncedPlusOneNames[idx - 1] || `Plus-One #${idx}`;
+              : rNames[idx - 1] || syncedPlusOneNames[idx - 1] || `Plus-One #${idx}`);
           resolvedSelections.push({
             attendee,
             optionId: optId,
@@ -3871,7 +3943,11 @@ export class SubEventService {
    * for a set of invitation IDs inside an active Prisma transaction after SubEvent menu/question
    * updates or SubEvent deletion.
    */
-  async resyncInvitationCodesByIds(invitationCodeIds: string[], author: string = 'Admin') {
+  async resyncInvitationCodesByIds(
+    invitationCodeIds: string[],
+    author: string = 'Admin',
+    options?: { skipAudit?: boolean }
+  ) {
     const uniqueIds = Array.from(new Set(invitationCodeIds.filter(Boolean)));
     const hasRawProjectionSupport =
       typeof this.client?.$executeRaw === 'function' &&
@@ -3899,6 +3975,8 @@ export class SubEventService {
     if (hasRawProjectionSupport) {
       const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
       const subEventTable = Prisma.raw(qualifyPostgresTable('SubEvent'));
+      const subEventMemberRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventMemberRsvp'));
+      const householdMemberTable = Prisma.raw(qualifyPostgresTable('HouseholdMember'));
       const joinedRows = await this.client.$queryRaw(Prisma.sql`
         SELECT
           r."id",
@@ -3913,7 +3991,29 @@ export class SubEventService {
           r."createdAt",
           s."title" AS "subEventTitle",
           s."mealOptions" AS "subEventMealOptions",
-          s."customQuestions" AS "subEventCustomQuestions"
+          s."customQuestions" AS "subEventCustomQuestions",
+          (
+            SELECT COALESCE(
+              jsonb_agg(
+                jsonb_build_object(
+                  'id', mr."id",
+                  'subEventRsvpId', mr."subEventRsvpId",
+                  'householdMemberId', mr."householdMemberId",
+                  'status', mr."status",
+                  'mealOptionId', mr."mealOptionId",
+                  'dietaryNotes', mr."dietaryNotes",
+                  'memberFullName', hm."fullName",
+                  'memberRole', hm."role",
+                  'memberOrder', hm."displayOrder"
+                )
+                ORDER BY COALESCE(hm."displayOrder", 9999) ASC, mr."id" ASC
+              ),
+              '[]'::jsonb
+            )
+            FROM ${subEventMemberRsvpTable} mr
+            LEFT JOIN ${householdMemberTable} hm ON hm."id" = mr."householdMemberId"
+            WHERE mr."subEventRsvpId" = r."id"
+          ) AS "memberRsvpsJson"
         FROM ${subEventRsvpTable} r
         LEFT JOIN ${subEventTable} s ON s."id" = r."subEventId"
         WHERE r."invitationCodeId" = ANY(${uniqueIds}::text[])
@@ -3945,6 +4045,7 @@ export class SubEventService {
           plusOneNames: row.plusOneNames,
           createdAt: row.createdAt,
           subEvent: subEventRef,
+          _rawMemberRsvps: Array.isArray(row.memberRsvpsJson) ? row.memberRsvpsJson : [],
         });
         rsvpsByInviteId.set(row.invitationCodeId, list);
       }
@@ -3965,6 +4066,173 @@ export class SubEventService {
       }
     }
 
+    // Reconcile SubEventRsvp aggregates (status, plusOneCount, mealSelections, plusOneNames, dietaryNotes)
+    // from relational SubEventMemberRsvp + HouseholdMember rows when available (e.g. after duplicate merges).
+    const allLoadedRsvps = Array.from(rsvpsByInviteId.values()).flat();
+    const allRsvpIds = allLoadedRsvps
+      .map((r) => (typeof r?.id === 'string' ? r.id : ''))
+      .filter(Boolean);
+
+    interface ResolvedMemberRsvpEntry {
+      householdMemberId: string;
+      status?: string | null;
+      mealOptionId?: string | null;
+      dietaryNotes?: string | null;
+      memberFullName?: string | null;
+      memberRole?: string | null;
+      memberOrder: number;
+    }
+
+    const resolvedMemberRsvpsByRsvpId = new Map<string, ResolvedMemberRsvpEntry[]>();
+
+    if (hasRawProjectionSupport) {
+      for (const rsvp of allLoadedRsvps) {
+        const rawList = Array.isArray(rsvp._rawMemberRsvps) ? rsvp._rawMemberRsvps : [];
+        if (rawList.length === 0) continue;
+        resolvedMemberRsvpsByRsvpId.set(
+          rsvp.id,
+          rawList.map((mr: any, idx: number) => ({
+            householdMemberId: String(mr.householdMemberId ?? ''),
+            status: mr.status ?? null,
+            mealOptionId: mr.mealOptionId ?? null,
+            dietaryNotes: mr.dietaryNotes ?? null,
+            memberFullName: mr.memberFullName ?? null,
+            memberRole: mr.memberRole ?? null,
+            memberOrder: typeof mr.memberOrder === 'number' ? mr.memberOrder : idx,
+          }))
+        );
+      }
+    } else if (
+      allRsvpIds.length > 0 &&
+      typeof this.client?.householdMember?.findMany === 'function' &&
+      typeof this.client?.subEventMemberRsvp?.findMany === 'function'
+    ) {
+      const [dbMembers, dbMemberRsvps] = await Promise.all([
+        this.client.householdMember.findMany({
+          where: { invitationCodeId: { in: uniqueIds } },
+          orderBy: { displayOrder: 'asc' },
+        }),
+        this.client.subEventMemberRsvp.findMany({
+          where: { subEventRsvpId: { in: allRsvpIds } },
+        }),
+      ]);
+
+      if (
+        Array.isArray(dbMembers) &&
+        dbMembers.length > 0 &&
+        Array.isArray(dbMemberRsvps) &&
+        dbMemberRsvps.length > 0
+      ) {
+        const memberById = new Map<string, any>();
+        dbMembers.forEach((m: any, idx: number) => {
+          if (m?.id) {
+            memberById.set(m.id, { ...m, _order: m.displayOrder ?? idx });
+          }
+        });
+
+        for (const mr of dbMemberRsvps) {
+          if (!mr?.subEventRsvpId) continue;
+          const member = memberById.get(mr.householdMemberId);
+          const list = resolvedMemberRsvpsByRsvpId.get(mr.subEventRsvpId) ?? [];
+          list.push({
+            householdMemberId: String(mr.householdMemberId ?? ''),
+            status: mr.status ?? null,
+            mealOptionId: mr.mealOptionId ?? null,
+            dietaryNotes: mr.dietaryNotes ?? null,
+            memberFullName: member?.fullName ?? null,
+            memberRole: member?.role ?? null,
+            memberOrder: member?._order ?? 9999,
+          });
+          resolvedMemberRsvpsByRsvpId.set(mr.subEventRsvpId, list);
+        }
+      }
+    }
+
+    if (resolvedMemberRsvpsByRsvpId.size > 0) {
+      for (const rsvp of allLoadedRsvps) {
+        const mrs = resolvedMemberRsvpsByRsvpId.get(rsvp.id);
+        if (!mrs || mrs.length === 0) continue;
+
+        const sortedMrs = [...mrs].sort((a, b) => a.memberOrder - b.memberOrder);
+
+        const attendingMrs = sortedMrs.filter((mr) => mr.status === 'attending');
+        const allDeclined =
+          sortedMrs.length > 0 && sortedMrs.every((mr) => mr.status === 'declined');
+        const nextStatus: 'attending' | 'declined' | 'pending' =
+          attendingMrs.length > 0
+            ? 'attending'
+            : allDeclined
+              ? 'declined'
+              : rsvp.status;
+        const nextPlusOneCount =
+          attendingMrs.length > 0 ? Math.max(0, attendingMrs.length - 1) : 0;
+
+        const activeMeals = normalizeMealOptions(rsvp.subEvent?.mealOptions);
+        const activeMealIds = new Set(activeMeals.map((m) => m.id));
+        const mealCapableAttending =
+          activeMeals.length > 0
+            ? attendingMrs.filter((mr) => {
+              const optId = mr.mealOptionId ? String(mr.mealOptionId).trim() : '';
+              return Boolean(optId && activeMealIds.has(optId));
+            })
+            : [];
+        const nextMeals = mealCapableAttending.map((mr) => String(mr.mealOptionId).trim());
+        const attendeeNamesForMeals = mealCapableAttending.map((mr) =>
+          String(mr.memberFullName || '').trim()
+        );
+
+        const nextPlusOneNames = attendingMrs
+          .filter((mr) => Boolean(mr.memberRole !== 'PRIMARY' && mr.memberFullName))
+          .map((mr) => String(mr.memberFullName).trim());
+
+        const combinedNotes: string[] = [];
+        const seenNotes = new Set<string>();
+        for (const rawNote of [
+          rsvp.dietaryNotes,
+          ...attendingMrs.map((mr) => mr.dietaryNotes),
+        ]) {
+          if (typeof rawNote !== 'string') continue;
+          for (const part of rawNote.split(';')) {
+            const trimmed = part.trim();
+            if (trimmed && !seenNotes.has(trimmed.toLowerCase())) {
+              seenNotes.add(trimmed.toLowerCase());
+              combinedNotes.push(trimmed);
+            }
+          }
+        }
+        const nextDietaryNotes = combinedNotes.join('; ');
+
+        const prevMeals = normalizeMealSelections(rsvp.mealSelections);
+        const prevNames = normalizePlusOneNames(rsvp.plusOneNames);
+        const changed =
+          nextStatus !== rsvp.status ||
+          nextPlusOneCount !== (rsvp.plusOneCount ?? 0) ||
+          nextDietaryNotes !== (rsvp.dietaryNotes ?? '') ||
+          JSON.stringify(nextMeals) !== JSON.stringify(prevMeals) ||
+          JSON.stringify(nextPlusOneNames) !== JSON.stringify(prevNames);
+
+        rsvp.status = nextStatus;
+        rsvp.plusOneCount = nextPlusOneCount;
+        rsvp.dietaryNotes = nextDietaryNotes;
+        rsvp.mealSelections = nextMeals;
+        rsvp.plusOneNames = nextPlusOneNames;
+        rsvp._attendeeNames = attendeeNamesForMeals;
+
+        if (changed && typeof this.client?.subEventRsvp?.update === 'function') {
+          await this.client.subEventRsvp.update({
+            where: { id: rsvp.id },
+            data: {
+              status: nextStatus,
+              plusOneCount: nextPlusOneCount,
+              dietaryNotes: nextDietaryNotes,
+              mealSelections: nextMeals,
+              plusOneNames: nextPlusOneNames,
+            },
+          });
+        }
+      }
+    }
+
     const now = new Date();
     const planned = invites.map((invite: any) =>
       this.computeInvitationCodeProjection(
@@ -3981,7 +4249,7 @@ export class SubEventService {
       now
     );
 
-    if (updatedRecords.length > 0) {
+    if (!options?.skipAudit && updatedRecords.length > 0) {
       if (typeof this.client?.snapshotVersion?.createMany === 'function') {
         await createBatchAuditSnapshots('InvitationCode', updatedRecords, author, this.client);
       } else if (typeof this.client?.snapshotVersion?.create === 'function') {
@@ -4027,10 +4295,10 @@ export class SubEventService {
           orderBy: { displayOrder: 'asc' },
         })
         : undefined;
-    const householdMembers = deriveHouseholdMembersFromInvitation({
-      ...invite,
-      members: Array.isArray(dbMembers) && dbMembers.length > 0 ? dbMembers : undefined,
-    });
+    const householdMembers = await this.ensureMaterializedHouseholdMembers(
+      invite,
+      Array.isArray(dbMembers) ? dbMembers : undefined
+    );
     const memberById = new Map<string, HouseholdMemberDTO>(
       householdMembers.map((m) => [m.id, m])
     );

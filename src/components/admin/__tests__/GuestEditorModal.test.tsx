@@ -750,4 +750,175 @@ describe('GuestEditorForm', () => {
 
     unmount();
   });
+
+  it('bidirectionally syncs Plus-One Allocations and companion names with Household Party Members and saves reconciled members payload', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+    const soloGuest: InvitationCodeDTO = {
+      ...sampleGuest,
+      id: 'guest-solo',
+      code: 'SOLOSYNC',
+      guestName: 'Eleanor Vance',
+      plusOneAllocations: 0,
+      plusOneFirstName: null,
+      plusOneLastName: null,
+      members: [
+        {
+          id: 'mem-eleanor',
+          invitationCodeId: 'guest-solo',
+          fullName: 'Eleanor Vance',
+          firstName: 'Eleanor',
+          lastName: 'Vance',
+          role: 'PRIMARY',
+          email: 'eleanor@example.com',
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 0,
+          seatNumber: 1,
+        },
+      ],
+    };
+
+    const { baseElement } = render(
+      <GuestEditorModal
+        isOpen={true}
+        onClose={jest.fn()}
+        guest={soloGuest}
+        onSave={onSave}
+      />
+    );
+
+    expect(screen.getByTestId('plus-one-synced-badge')).toHaveTextContent(
+      'Synced with 1 Party Member'
+    );
+
+    const allocInput = screen.getByLabelText('Plus-One Allocations') as HTMLInputElement;
+    fireEvent.change(allocInput, { target: { value: '2' } });
+
+    expect(screen.getByTestId('plus-one-synced-badge')).toHaveTextContent(
+      'Synced with 3 Party Members'
+    );
+
+    fireEvent.change(screen.getByLabelText('Plus-One First Name'), {
+      target: { value: 'Julian' },
+    });
+    fireEvent.change(screen.getByLabelText('Plus-One Last Name'), {
+      target: { value: 'Vance' },
+    });
+
+    expect(await axe(baseElement)).toHaveNoViolations();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Guest Changes' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        'guest-solo',
+        expect.objectContaining({
+          plusOneAllocations: 2,
+          plusOneFirstName: 'Julian',
+          plusOneLastName: 'Vance',
+          members: [
+            expect.objectContaining({ id: 'mem-eleanor', role: 'PRIMARY', fullName: 'Eleanor Vance' }),
+            expect.objectContaining({ role: 'PLUS_ONE', fullName: 'Julian Vance' }),
+            expect.objectContaining({ role: 'PLUS_ONE', fullName: 'Plus-One #2' }),
+          ],
+        })
+      );
+    });
+  });
+
+  it('guards pruning of responded PLUS_ONE members with a WCAG 2.2 SC 3.3.4 confirmation alertdialog', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+    const respondedGuest: InvitationCodeDTO = {
+      ...sampleGuest,
+      id: 'guest-resp',
+      code: 'RESPGUARD',
+      guestName: 'Hannah Park',
+      plusOneAllocations: 1,
+      plusOneFirstName: 'David',
+      plusOneLastName: 'Park',
+      members: [
+        {
+          id: 'mem-hannah',
+          invitationCodeId: 'guest-resp',
+          fullName: 'Hannah Park',
+          role: 'PRIMARY',
+          tags: [],
+          displayOrder: 0,
+        },
+        {
+          id: 'mem-david-p1',
+          invitationCodeId: 'guest-resp',
+          fullName: 'David Park',
+          role: 'PLUS_ONE',
+          tags: [],
+          displayOrder: 1,
+        },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-1',
+          subEventId: 'se-1',
+          subEventTitle: 'Reception',
+          status: 'attending',
+          plusOneCount: 1,
+          plusOneNames: ['David Park'],
+          mealSelections: ['m1', 'm2'],
+          dietaryNotes: null,
+          customAnswers: {},
+          memberRsvps: [
+            { householdMemberId: 'mem-hannah', status: 'attending', mealOptionId: 'm1' },
+            { householdMemberId: 'mem-david-p1', status: 'attending', mealOptionId: 'm2' },
+          ],
+        },
+      ],
+    };
+
+    const { baseElement } = render(
+      <GuestEditorModal
+        isOpen={true}
+        onClose={jest.fn()}
+        guest={respondedGuest}
+        onSave={onSave}
+      />
+    );
+
+    const allocInput = screen.getByLabelText('Plus-One Allocations') as HTMLInputElement;
+    fireEvent.change(allocInput, { target: { value: '0' } });
+
+    const pruneDialog = await screen.findByRole('alertdialog');
+    expect(pruneDialog).toHaveTextContent(/Remove Household Member with Submitted RSVP\?/i);
+    expect(pruneDialog).toHaveTextContent(/David Park/i);
+    expect(await axe(baseElement)).toHaveNoViolations();
+
+    // Cancel keeps allocation at 1 and preserves responded companion
+    fireEvent.click(screen.getByRole('button', { name: 'Keep Member' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(allocInput.value).toBe('1');
+
+    // Reduce again and explicitly confirm pruning
+    fireEvent.change(allocInput, { target: { value: '0' } });
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Member & RSVP' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(allocInput.value).toBe('0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Guest Changes' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        'guest-resp',
+        expect.objectContaining({
+          plusOneAllocations: 0,
+          confirmPruneSubmittedRsvps: true,
+          members: [expect.objectContaining({ id: 'mem-hannah', role: 'PRIMARY' })],
+        })
+      );
+    });
+  });
 });

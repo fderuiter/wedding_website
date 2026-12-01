@@ -827,6 +827,7 @@ const EditableTableRow = React.memo(function EditableTableRow({
 });
 
 interface WizardState extends CsvImportPersistedState {
+  hasManualGroupByHouseholdOverride?: boolean;
   isValidating: boolean;
   validationSeq: number;
   serverSummary: DryRunValidationSummary | null;
@@ -1058,15 +1059,22 @@ function wizardReducer(
         plusOneFirstNameCol: action.suggestedPlusOneFirstNameCol,
         plusOneLastNameCol: action.suggestedPlusOneLastNameCol,
         householdNameCol: action.suggestedHouseholdNameCol,
+        groupByHousehold: Boolean(action.suggestedHouseholdNameCol),
+        hasManualGroupByHouseholdOverride: false,
         partyGroupCol: action.suggestedPartyGroupCol,
         partyTagsCol: action.suggestedPartyTagsCol,
         selectedExtraCols: action.selectedExtraCols,
       };
     }
     case 'SET_COLUMN_MAPPING': {
+      const autoGroupPatch =
+        action.field === 'householdNameCol' && !state.hasManualGroupByHouseholdOverride
+          ? { groupByHousehold: Boolean(action.value) }
+          : {};
       return {
         ...state,
         [action.field]: action.value,
+        ...autoGroupPatch,
       };
     }
     case 'TOGGLE_EXTRA_COL': {
@@ -1081,6 +1089,7 @@ function wizardReducer(
       return {
         ...state,
         groupByHousehold: action.enabled,
+        hasManualGroupByHouseholdOverride: true,
       };
     }
     case 'SET_COLLISION_STRATEGY': {
@@ -2320,12 +2329,12 @@ export function CsvImportWizardModal({
                 />
                 <span className="space-y-0.5">
                   <span className="block text-xs font-bold text-gray-900 dark:text-zinc-100">
-                    Consolidate rows sharing a Household Name onto one invitation
+                    Group rows by Household Name
                   </span>
                   <span className="block text-xs text-gray-600 dark:text-zinc-300">
                     {householdNameCol
-                      ? `Rows sharing the same "${householdNameCol}" value will be grouped into one invitation with companion names, combined plus-one allocations, dietary notes, and tags.`
-                      : 'Select a Household Name column above to consolidate multi-row households onto one invitation.'}
+                      ? `Consolidate rows sharing a Household Name onto one invitation ("${householdNameCol}") with companion names, combined plus-one allocations, dietary notes, and tags.`
+                      : 'Consolidate rows sharing a Household Name onto one invitation. Select a Household Name column above to group multi-row households.'}
                   </span>
                 </span>
               </label>

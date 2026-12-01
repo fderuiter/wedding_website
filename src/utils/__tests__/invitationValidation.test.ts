@@ -845,4 +845,70 @@ describe('invitationValidation shared helpers', () => {
       expect(result.ambiguityBySubmissionId.get('addr-unmatched')).toBeUndefined();
     });
   });
+
+  describe('computeMergedInvitationPreview companion & seating reconciliation', () => {
+    it('promotes distinct secondary primary guests into consolidatedCompanions and clears cross-table seat collisions', () => {
+      const preview = computeMergedInvitationPreview(
+        {
+          id: 'inv-alex',
+          code: 'ALEX26',
+          guestName: 'Alex Rivera',
+          tableId: 'table-a',
+          seatNumber: 1,
+          plusOneAllocations: 0,
+          members: [{ fullName: 'Alex Rivera', role: 'PRIMARY', seatNumber: 1, displayOrder: 0 }],
+        },
+        [
+          {
+            id: 'inv-sam',
+            code: 'SAM26',
+            guestName: 'Sam Patel',
+            tableId: 'table-b',
+            seatNumber: 1,
+            plusOneAllocations: 0,
+            members: [{ fullName: 'Sam Patel', role: 'PRIMARY', seatNumber: 1, displayOrder: 0 }],
+          },
+        ]
+      );
+
+      expect(preview.plusOneAllocations).toBe(1);
+      expect(preview.consolidatedCompanions).toEqual(['Sam Patel']);
+      expect(preview.tableId).toBe('table-a');
+      expect(preview.seatNumber).toBe(1);
+      expect(preview.plusOneSeatNumbers).toEqual([]);
+      expect(preview.clearedCrossTableSeats).toBe(true);
+    });
+
+    it('remaps distinct same-table secondary seats into plusOneSeatNumbers without collisions', () => {
+      const preview = computeMergedInvitationPreview(
+        {
+          id: 'inv-alex',
+          code: 'ALEX26',
+          guestName: 'Alex Rivera',
+          tableId: 'table-a',
+          seatNumber: 2,
+          plusOneAllocations: 0,
+          members: [{ fullName: 'Alex Rivera', role: 'PRIMARY', seatNumber: 2, displayOrder: 0 }],
+        },
+        [
+          {
+            id: 'inv-sam',
+            code: 'SAM26',
+            guestName: 'Sam Patel',
+            tableId: 'table-a',
+            seatNumber: 3,
+            plusOneAllocations: 0,
+            members: [{ fullName: 'Sam Patel', role: 'PRIMARY', seatNumber: 3, displayOrder: 0 }],
+          },
+        ]
+      );
+
+      expect(preview.plusOneAllocations).toBe(1);
+      expect(preview.consolidatedCompanions).toEqual(['Sam Patel']);
+      expect(preview.tableId).toBe('table-a');
+      expect(preview.seatNumber).toBe(2);
+      expect(preview.plusOneSeatNumbers).toEqual([3]);
+      expect(preview.clearedCrossTableSeats).toBe(false);
+    });
+  });
 });
