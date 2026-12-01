@@ -1776,6 +1776,34 @@ export async function handleAdminWorkflowRoutes(
       return errorJson(400, 'Primary invitation ID is required');
     }
 
+    if (body.dryRun === true) {
+      const snapshot = store.getSnapshot();
+      const primary = snapshot.invitationCode.find((i) => i.id === primaryId);
+      const distinctSecondaries = secondaryIds.filter((id) => id !== primaryId);
+      const resolvedTableId =
+        body.targetTableId !== undefined
+          ? (typeof body.targetTableId === 'string' ? body.targetTableId : null)
+          : (primary?.tableId ?? null);
+      const availableTables = snapshot.seatingTable.map((t) => ({
+        id: t.id,
+        name: t.name,
+        capacity: t.capacity,
+      }));
+      const resolvedTable = availableTables.find((t) => t.id === resolvedTableId) ?? null;
+      return wrapMiddlewareJson({
+        success: true,
+        dryRun: true,
+        primaryId,
+        secondaryIds: distinctSecondaries,
+        resolvedTableId,
+        resolvedTableName: resolvedTable?.name ?? null,
+        resolvedTableCapacity: resolvedTable?.capacity ?? null,
+        availableTables,
+        members: [],
+        rsvpConflicts: [],
+      });
+    }
+
     const merged = store.mutate((draft) => {
       const primary = draft.invitationCode.find((i) => i.id === primaryId);
       if (!primary) {

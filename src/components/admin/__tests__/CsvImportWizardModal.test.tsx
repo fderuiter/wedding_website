@@ -1345,7 +1345,7 @@ describe('CsvImportWizardModal Component', () => {
     const toggle = screen.getByLabelText(
       /Consolidate rows sharing a Household Name onto one invitation/i
     );
-    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
 
     fireEvent.click(screen.getByText(/Continue to Review/i));
 
@@ -1365,6 +1365,31 @@ describe('CsvImportWizardModal Component', () => {
     expect(screen.getByLabelText('Party Tags for row 1')).toHaveValue(
       'VIP, Bride, College, Kids'
     );
+  });
+
+  test('auto-enables groupByHousehold when user manually maps a column to Household Name', async () => {
+    const csvData = 'Full Name,Family Unit\nJane Doe,Doe Family\nJohn Doe,Doe Family';
+    const file = new File([csvData], 'manual-household.csv', { type: 'text/csv' });
+    (file as any)._content = csvData;
+
+    renderModal(true);
+
+    const fileInput = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Guest Name Column \(Required\)/i)).toBeInTheDocument();
+    });
+
+    const toggle = screen.getByLabelText(
+      /Consolidate rows sharing a Household Name onto one invitation/i
+    ) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+
+    const householdSelect = screen.getByRole('combobox', { name: /Household Name Column/i });
+    fireEvent.change(householdSelect, { target: { value: 'Family Unit' } });
+
+    expect(toggle.checked).toBe(true);
   });
 
   test('displays matched blank-code guest indicator and Update/Skip badge in Step 3', async () => {

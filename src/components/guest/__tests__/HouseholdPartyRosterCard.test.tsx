@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { axe } from 'jest-axe';
 import { HouseholdPartyRosterCard } from '../HouseholdPartyRosterCard';
+import { OPEN_PLUS_ONE_PLACEHOLDER } from '@/features/registry';
 import type { GuestHouseholdMemberItem } from '@/hooks/useGuestAddressPortal';
 
 const sampleMembers: GuestHouseholdMemberItem[] = [
@@ -83,6 +84,81 @@ describe('HouseholdPartyRosterCard focus handoff and accessibility', () => {
     await waitFor(() => {
       expect(onSaveRoster).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('edit-party-roster-button')).toHaveFocus();
+    });
+  });
+
+  it('allows inline claiming and clearing of an open PLUS_ONE slot without offering any add-member button', async () => {
+    const onSaveRoster = jest.fn().mockResolvedValue(true);
+    const membersWithOpenPlusOne: GuestHouseholdMemberItem[] = [
+      sampleMembers[0]!,
+      {
+        id: 'mem-plus-1',
+        fullName: OPEN_PLUS_ONE_PLACEHOLDER,
+        firstName: '',
+        lastName: '',
+        role: 'PLUS_ONE',
+        email: '',
+        phone: '',
+        dietaryNotes: '',
+        tags: [],
+        displayOrder: 1,
+        seatNumber: null,
+      },
+    ];
+
+    const { container } = render(
+      <HouseholdPartyRosterCard
+        members={membersWithOpenPlusOne}
+        householdName="The Vance Household"
+        onSaveRoster={onSaveRoster}
+      />
+    );
+
+    expect(await axe(container)).toHaveNoViolations();
+    expect(screen.getByText('Ready to name')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /add .*guest|add .*member/i })).not.toBeInTheDocument();
+
+    const claimBtn = screen.getByTestId('claim-plus-one-button-mem-plus-1');
+    claimBtn.focus();
+    fireEvent.click(claimBtn);
+
+    const plusOneEditInput = document.getElementById(
+      'roster-member-name-mem-plus-1'
+    ) as HTMLInputElement;
+    expect(plusOneEditInput).toBeInTheDocument();
+    expect(document.activeElement).toBe(plusOneEditInput);
+    expect(plusOneEditInput.value).toBe('');
+
+    fireEvent.change(plusOneEditInput, { target: { value: 'Riley Morgan' } });
+    fireEvent.click(screen.getByTestId('save-party-roster-button'));
+
+    await waitFor(() => {
+      expect(onSaveRoster).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'mem-1', fullName: 'Eleanor Vance' }),
+        expect.objectContaining({
+          id: 'mem-plus-1',
+          fullName: 'Riley Morgan',
+        }),
+      ]);
+    });
+
+    // In full edit mode, clearing an open PLUS_ONE name reverts cleanly to OPEN_PLUS_ONE_PLACEHOLDER instead of blocking
+    fireEvent.click(screen.getByTestId('edit-party-roster-button'));
+    const reopenedPlusOneInput = document.getElementById(
+      'roster-member-name-mem-plus-1'
+    ) as HTMLInputElement;
+    expect(reopenedPlusOneInput.value).toBe('');
+    fireEvent.click(screen.getByTestId('save-party-roster-button'));
+
+    await waitFor(() => {
+      expect(onSaveRoster).toHaveBeenCalledTimes(2);
+      expect(onSaveRoster).toHaveBeenLastCalledWith([
+        expect.objectContaining({ id: 'mem-1', fullName: 'Eleanor Vance' }),
+        expect.objectContaining({
+          id: 'mem-plus-1',
+          fullName: OPEN_PLUS_ONE_PLACEHOLDER,
+        }),
+      ]);
     });
   });
 });

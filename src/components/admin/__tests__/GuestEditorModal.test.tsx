@@ -11,7 +11,6 @@ import {
   INVITATION_CODE_MAX_LENGTH,
   PARTY_GROUP_MAX_LENGTH,
   PHONE_MAX_LENGTH,
-  PLUS_ONE_NAME_MAX_LENGTH,
   STATE_MAX_LENGTH,
   ZIP_CODE_MAX_LENGTH,
 } from '@/utils/invitationValidation';
@@ -467,9 +466,10 @@ describe('GuestEditorModal', () => {
         })
       ).toBeInTheDocument();
 
-      // Editing profile Plus-One First Name syncs untouched RSVP slot 0 across sub-events
-      fireEvent.change(screen.getByLabelText('Plus-One First Name'), {
-        target: { value: 'Rupert' },
+      // Editing canonical roster Member #2 Full Name syncs untouched RSVP slot 0 across sub-events
+      fireEvent.click(screen.getByTestId('admin-edit-member-btn-1'));
+      fireEvent.change(screen.getByLabelText('Member #2 Full Name'), {
+        target: { value: 'Rupert Pink' },
       });
       expect(welcomePoInput.value).toBe('Rupert Pink');
       expect(dinnerPoInput.value).toBe('Rupert Pink');
@@ -498,8 +498,6 @@ describe('GuestEditorForm', () => {
   const expectedMaxLengths: Array<[string, number]> = [
     ['Guest Name *', GUEST_NAME_MAX_LENGTH],
     ['Phone', PHONE_MAX_LENGTH],
-    ['Plus-One First Name', PLUS_ONE_NAME_MAX_LENGTH],
-    ['Plus-One Last Name', PLUS_ONE_NAME_MAX_LENGTH],
     ['Household Name', HOUSEHOLD_NAME_MAX_LENGTH],
     ['Party Group', PARTY_GROUP_MAX_LENGTH],
     ['Address Line 1', ADDRESS_LINE_MAX_LENGTH],
@@ -510,7 +508,7 @@ describe('GuestEditorForm', () => {
     ['Country', COUNTRY_MAX_LENGTH],
   ];
 
-  it('enforces all 18 controls, all 14 maxLength attributes, and zero jest-axe violations in both create and edit modes', async () => {
+  it('renders two-column workspace without standalone scalar plus-one inputs, enforces all 15 profile controls and 12 maxLength attributes, and passes jest-axe in create and edit modes', async () => {
     const { container: createContainer, unmount: unmountCreate } = render(
       <GuestEditorForm
         mode="create"
@@ -519,6 +517,16 @@ describe('GuestEditorForm', () => {
         onCreate={jest.fn().mockResolvedValue({})}
       />
     );
+
+    expect(screen.getByTestId('guest-editor-two-column-workspace')).toHaveClass(
+      'grid-cols-1',
+      'md:grid-cols-2'
+    );
+    expect(screen.queryByLabelText('Plus-One Allocations')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Plus-One First Name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Plus-One Last Name')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+ Add Named Guest' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '+ Grant Open Plus-One' })).toBeInTheDocument();
 
     expect(
       screen.getByLabelText('Invitation Code (Optional - auto-generated if blank)')
@@ -530,16 +538,15 @@ describe('GuestEditorForm', () => {
       expect(screen.getByLabelText(label)).toHaveAttribute('maxLength', String(max));
     }
     expect(screen.getByLabelText('Email')).toBeInTheDocument();
-    expect(screen.getByLabelText('Plus-One Allocations')).toBeInTheDocument();
     expect(screen.getByLabelText('Party Tags (Comma-Separated)')).toBeInTheDocument();
     expect(screen.getByLabelText('Dietary Notes')).toBeInTheDocument();
     expect(screen.getByLabelText('Household Notes')).toHaveAttribute('maxLength', '1000');
     expect(screen.queryByTestId('code-change-warning')).not.toBeInTheDocument();
 
     const createControls = createContainer.querySelectorAll('input, textarea');
-    expect(createControls).toHaveLength(18);
+    expect(createControls).toHaveLength(15);
     const createMaxLengthControls = createContainer.querySelectorAll('[maxlength]');
-    expect(createMaxLengthControls).toHaveLength(14);
+    expect(createMaxLengthControls).toHaveLength(12);
 
     const createAxe = await axe(createContainer);
     expect(createAxe).toHaveNoViolations();
@@ -554,6 +561,13 @@ describe('GuestEditorForm', () => {
       />
     );
 
+    expect(screen.getByTestId('guest-editor-two-column-workspace')).toHaveClass(
+      'grid-cols-1',
+      'md:grid-cols-2'
+    );
+    expect(screen.queryByLabelText('Plus-One Allocations')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Plus-One First Name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Plus-One Last Name')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Invitation Code *')).toHaveAttribute(
       'maxLength',
       String(INVITATION_CODE_MAX_LENGTH)
@@ -562,8 +576,8 @@ describe('GuestEditorForm', () => {
     for (const [label, max] of expectedMaxLengths) {
       expect(screen.getByLabelText(label)).toHaveAttribute('maxLength', String(max));
     }
-    expect(editContainer.querySelectorAll('input, textarea')).toHaveLength(18);
-    expect(editContainer.querySelectorAll('[maxlength]')).toHaveLength(14);
+    expect(editContainer.querySelectorAll('input, textarea')).toHaveLength(15);
+    expect(editContainer.querySelectorAll('[maxlength]')).toHaveLength(12);
 
     const editAxe = await axe(editContainer);
     expect(editAxe).toHaveNoViolations();
@@ -588,22 +602,18 @@ describe('GuestEditorForm', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Guest name is required.');
 
-    // Invalid plusOneAllocations
+    // Blank named companion validation in canonical roster
     fireEvent.change(screen.getByLabelText('Guest Name *'), {
       target: { value: 'Martha Jones' },
     });
-    fireEvent.change(screen.getByLabelText('Plus-One Allocations'), {
-      target: { value: '-1' },
-    });
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Named Guest' }));
     fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Plus-one allocations must be a non-negative whole number.'
+      'Please enter a full name for Household Member #2.'
     );
+    fireEvent.click(screen.getByRole('button', { name: 'Remove member 2' }));
 
     // Invalid email via validateInvitationGuestFields in row mode
-    fireEvent.change(screen.getByLabelText('Plus-One Allocations'), {
-      target: { value: '0' },
-    });
     fireEvent.change(screen.getByLabelText('Email'), {
       target: { value: 'not-an-email' },
     });
@@ -637,6 +647,60 @@ describe('GuestEditorForm', () => {
         used: false,
         partyTags: ['UNIT', 'Doctor'],
       });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('adds named family members and open PLUS_ONE slots in edit mode and saves normalized members plus derived scalars', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+    const onClose = jest.fn();
+
+    render(
+      <GuestEditorModal
+        isOpen={true}
+        onClose={onClose}
+        guest={{
+          ...sampleGuest,
+          plusOneAllocations: 0,
+          plusOneFirstName: null,
+          plusOneLastName: null,
+        }}
+        onSave={onSave}
+      />
+    );
+
+    expect(screen.getByText('Canonical Party Roster (1 Seat)')).toBeInTheDocument();
+
+    // Add a named partner and an open plus-one slot
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Named Guest' }));
+    fireEvent.change(screen.getByLabelText('Member #2 Full Name'), {
+      target: { value: 'Danny Pink' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '+ Grant Open Plus-One' }));
+
+    expect(screen.getByText('Canonical Party Roster (3 Seats)')).toBeInTheDocument();
+    expect(screen.getByText('Open Slot')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Guest Changes' }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        'guest-1',
+        expect.objectContaining({
+          plusOneAllocations: 2,
+          plusOneFirstName: 'Danny',
+          plusOneLastName: 'Pink',
+          members: [
+            expect.objectContaining({ fullName: 'Clara Oswald', role: 'PRIMARY', displayOrder: 0 }),
+            expect.objectContaining({ fullName: 'Danny Pink', role: 'PARTNER', displayOrder: 1 }),
+            expect.objectContaining({
+              fullName: 'Open Plus-One Slot',
+              role: 'PLUS_ONE',
+              displayOrder: 2,
+            }),
+          ],
+        })
+      );
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });

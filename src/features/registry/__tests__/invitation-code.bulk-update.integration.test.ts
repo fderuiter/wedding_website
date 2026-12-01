@@ -800,6 +800,28 @@ describe('InvitationCodeAdminService Bulk SQL Update Integration', () => {
       expect(reloadedPrimary!.extraFields).toEqual({
         phone: '+13055550199',
         note: 'from-knot',
+        attendanceStatus: 'attending',
+        plusOneCount: 1,
+        plusOneNames: ['Lucas Martinez'],
+        dietaryTags: [],
+        mealSelections: [],
+        mealSummary: '',
+        customAnswers: [],
+        customAnswersSummary: '',
+        eventRsvps: expect.arrayContaining([
+          {
+            subEventId: rehearsalEvent.id,
+            subEventTitle: 'Rehearsal Dinner',
+            status: 'attending',
+            plusOneCount: 1,
+          },
+          {
+            subEventId: brunchEvent.id,
+            subEventTitle: 'Farewell Brunch',
+            status: 'attending',
+            plusOneCount: 1,
+          },
+        ]),
       });
 
       // Child relations transferred without orphaned records or unique violations

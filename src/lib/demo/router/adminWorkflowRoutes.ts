@@ -997,6 +997,101 @@ export async function handleAdminWorkflowRoutes(
     }
 
     const secSet = new Set(secondaryIds);
+
+    if (body.dryRun === true) {
+      const snapshot = getActiveArchetypeDataset();
+      const primary = snapshot.guests.find((g) => g.id === primaryId);
+      if (!primary) {
+        return jsonResponse({ success: false, error: 'Primary guest record not found.' }, 404);
+      }
+      const secondaries = snapshot.guests.filter((g) => secSet.has(g.id));
+      const primaryMembers = buildDemoHouseholdMembersForGuest(primary);
+      const resolvedTableId =
+        body.targetTableId !== undefined
+          ? (typeof body.targetTableId === 'string' ? body.targetTableId : null)
+          : (primary.tableId ?? secondaries.find((s) => Boolean(s.tableId))?.tableId ?? null);
+      const availableTables = (snapshot.seatingTables ?? []).map((t) => ({
+        id: t.id,
+        name: t.name,
+        capacity: t.capacity,
+      }));
+      const resolvedTable = availableTables.find((t) => t.id === resolvedTableId) ?? null;
+
+      const previewMembers = [
+        ...primaryMembers.map((pm) => ({
+          id: pm.id,
+          invitationCodeId: primary.id,
+          invitationCode: primary.code || primary.id,
+          isFromPrimary: true,
+          fullName: pm.fullName,
+          firstName: pm.firstName ?? null,
+          lastName: pm.lastName ?? null,
+          role: pm.role,
+          suggestedAction: 'keep' as const,
+          suggestedTargetMemberId: null,
+          suggestedRole: pm.role,
+          email: pm.email ?? null,
+          phone: pm.phone ?? null,
+          dietaryNotes: pm.dietaryNotes ?? null,
+          sourceTableId: primary.tableId ?? null,
+          sourceTableName:
+            availableTables.find((t) => t.id === primary.tableId)?.name ?? null,
+          sourceSeatNumber: pm.seatNumber ?? null,
+          resolvedSeatNumber: primary.tableId === resolvedTableId ? (pm.seatNumber ?? null) : null,
+          seatRemapped: false,
+          crossTableCleared: Boolean(primary.tableId && primary.tableId !== resolvedTableId),
+          rsvps: [],
+        })),
+        ...secondaries.flatMap((sec) =>
+          buildDemoHouseholdMembersForGuest(sec).map((sm) => {
+            const matchedPrimary = primaryMembers.find(
+              (pm) => pm.fullName.trim().toLowerCase() === sm.fullName.trim().toLowerCase()
+            );
+            return {
+              id: sm.id,
+              invitationCodeId: sec.id,
+              invitationCode: sec.code || sec.id,
+              isFromPrimary: false,
+              fullName: sm.fullName,
+              firstName: sm.firstName ?? null,
+              lastName: sm.lastName ?? null,
+              role: sm.role,
+              suggestedAction: matchedPrimary ? ('pair' as const) : ('keep' as const),
+              suggestedTargetMemberId: matchedPrimary?.id ?? null,
+              suggestedRole: sm.role === 'PRIMARY' ? ('PARTNER' as const) : sm.role,
+              email: sm.email ?? null,
+              phone: sm.phone ?? null,
+              dietaryNotes: sm.dietaryNotes ?? null,
+              sourceTableId: sec.tableId ?? null,
+              sourceTableName:
+                availableTables.find((t) => t.id === sec.tableId)?.name ?? null,
+              sourceSeatNumber: sm.seatNumber ?? null,
+              resolvedSeatNumber:
+                sec.tableId === resolvedTableId ? (sm.seatNumber ?? null) : null,
+              seatRemapped: false,
+              crossTableCleared: Boolean(sec.tableId && sec.tableId !== resolvedTableId),
+              rsvps: [],
+            };
+          })
+        ),
+      ];
+
+      return jsonResponse({
+        success: true,
+        data: {
+          success: true,
+          dryRun: true,
+          primaryId,
+          secondaryIds,
+          resolvedTableId,
+          resolvedTableName: resolvedTable?.name ?? null,
+          resolvedTableCapacity: resolvedTable?.capacity ?? null,
+          availableTables,
+          members: previewMembers,
+          rsvpConflicts: [],
+        },
+      });
+    }
     let mergedPrimary: InvitationCodeDTO | null = null;
     let mergedCount = 0;
     const transferredCounts = {

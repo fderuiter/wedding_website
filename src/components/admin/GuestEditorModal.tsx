@@ -6,13 +6,15 @@ import { EnsureToastProvider } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Label, Input, Textarea } from '@/components/ui/forms';
 import {
-  getAttendanceStatus,
-  formatGuestPlusOneNames,
+  OPEN_PLUS_ONE_PLACEHOLDER,
   deriveHouseholdMembersFromInvitation,
-  type InvitationCodeDTO,
+  formatGuestPlusOneNames,
+  getAttendanceStatus,
+  isPlaceholderPlusOneName,
   type HouseholdMemberDTO,
   type HouseholdMemberInputDTO,
   type HouseholdMemberRole,
+  type InvitationCodeDTO,
 } from '@/features/registry';
 import type {
   AdminInvitationRsvpsDetail,
@@ -29,7 +31,6 @@ import {
   INVITATION_CODE_MAX_LENGTH,
   PARTY_GROUP_MAX_LENGTH,
   PHONE_MAX_LENGTH,
-  PLUS_ONE_NAME_MAX_LENGTH,
   STATE_MAX_LENGTH,
   ZIP_CODE_MAX_LENGTH,
   normalizeGuestPhone,
@@ -56,9 +57,6 @@ interface GuestFormState {
   householdName: string;
   partyGroup: string;
   partyTags: string;
-  plusOneAllocations: string;
-  plusOneFirstName: string;
-  plusOneLastName: string;
   dietaryNotes: string;
   householdNotes: string;
   addressLine1: string;
@@ -67,6 +65,23 @@ interface GuestFormState {
   state: string;
   zipCode: string;
   country: string;
+}
+
+interface AdminHouseholdMemberDraft {
+  id: string;
+  fullName: string;
+  role: HouseholdMemberRole;
+  email: string;
+  phone: string;
+  dietaryNotes: string;
+  tagsText: string;
+  seatNumber: number | null;
+}
+
+interface MemberLiveRsvpSummary {
+  statusLabel: string;
+  tone: 'attending' | 'declined' | 'pending';
+  mealLabel?: string;
 }
 
 function getInitialExtraFieldsObject(extraFields: unknown): Record<string, unknown> {
@@ -117,9 +132,6 @@ function createInitialGuestFormState(guest?: InvitationCodeDTO | null): GuestFor
       householdName: '',
       partyGroup: '',
       partyTags: '',
-      plusOneAllocations: '0',
-      plusOneFirstName: '',
-      plusOneLastName: '',
       dietaryNotes: '',
       householdNotes: '',
       addressLine1: '',
@@ -139,9 +151,6 @@ function createInitialGuestFormState(guest?: InvitationCodeDTO | null): GuestFor
     householdName: guest.householdName ?? '',
     partyGroup: guest.partyGroup ?? '',
     partyTags: Array.isArray(guest.partyTags) ? guest.partyTags.join(', ') : '',
-    plusOneAllocations: String(guest.plusOneAllocations ?? 0),
-    plusOneFirstName: guest.plusOneFirstName ?? '',
-    plusOneLastName: guest.plusOneLastName ?? '',
     dietaryNotes: guest.dietaryNotes ?? '',
     householdNotes: getInitialHouseholdNotes(guest),
     addressLine1: guest.addressLine1 ?? '',
@@ -158,6 +167,102 @@ function isGuestFormDirty(current: GuestFormState, initial: GuestFormState): boo
     (key) => current[key] !== initial[key]
   );
 }
+
+function mapMemberDtoToAdminDraft(member: HouseholdMemberDTO): AdminHouseholdMemberDraft {
+  return {
+    id: member.id,
+    fullName: member.fullName || '',
+    role: member.role || 'PLUS_ONE',
+    email: member.email || '',
+    phone: member.phone || '',
+    dietaryNotes: member.dietaryNotes || '',
+    tagsText: Array.isArray(member.tags) ? member.tags.join(', ') : '',
+    seatNumber: member.seatNumber ?? null,
+  };
+}
+
+function createInitialAdminMembersDraft(
+  guest?: InvitationCodeDTO | null
+): AdminHouseholdMemberDraft[] {
+  if (!guest) {
+    return [
+      {
+        id: 'new-member-primary',
+        fullName: '',
+        role: 'PRIMARY',
+        email: '',
+        phone: '',
+        dietaryNotes: '',
+        tagsText: '',
+        seatNumber: null,
+      },
+    ];
+  }
+  return deriveHouseholdMembersFromInvitation(guest).map(mapMemberDtoToAdminDraft);
+}
+
+function normalizeDraftMemberNameForCompare(member: AdminHouseholdMemberDraft): string {
+  const trimmed = member.fullName.trim();
+  if (member.role === 'PLUS_ONE' && (!trimmed || isPlaceholderPlusOneName(trimmed))) {
+    return OPEN_PLUS_ONE_PLACEHOLDER;
+  }
+  return trimmed;
+}
+
+function areAdminMemberDraftListsEqual(
+  current: AdminHouseholdMemberDraft[],
+  baseline: AdminHouseholdMemberDraft[]
+): boolean {
+  if (current.length !== baseline.length) return false;
+  for (let i = 0; i < current.length; i++) {
+    const a = current[i];
+    const b = baseline[i];
+    if (
+      a.id !== b.id ||
+      a.role !== b.role ||
+      normalizeDraftMemberNameForCompare(a) !== normalizeDraftMemberNameForCompare(b) ||
+      (normalizeNullableString(a.email) ?? '') !== (normalizeNullableString(b.email) ?? '') ||
+      (normalizeGuestPhone(a.phone) ?? '') !== (normalizeGuestPhone(b.phone) ?? '') ||
+      (normalizeNullableString(a.dietaryNotes) ?? '') !==
+        (normalizeNullableString(b.dietaryNotes) ?? '') ||
+      normalizePartyTags(a.tagsText, { dedupe: true }).join('|') !==
+        normalizePartyTags(b.tagsText, { dedupe: true }).join('|') ||
+      (a.seatNumber ?? null) !== (b.seatNumber ?? null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function splitMemberFullName(fullName: string): { firstName: string; lastName: string } {
+  const trimmed = fullName.trim();
+  if (!trimmed || isPlaceholderPlusOneName(trimmed)) {
+    return { firstName: '', lastName: '' };
+  }
+  const parts = trimmed.split(/\s+/);
+  return {
+    firstName: parts[0] || '',
+    lastName: parts.slice(1).join(' '),
+  };
+}
+
+function formatAdminMemberRoleLabel(role: HouseholdMemberRole): string {
+  switch (role) {
+    case 'PRIMARY':
+      return 'Primary';
+    case 'PARTNER':
+      return 'Partner';
+    case 'CHILD':
+      return 'Child';
+    case 'PLUS_ONE':
+    default:
+      return 'Plus-One';
+  }
+}
+
+const selectControlClassName =
+  'w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/30';
 
 interface GuestEditorFormBaseProps {
   onClose: () => void;
@@ -176,8 +281,8 @@ type GuestEditorFormProps =
     mode: 'edit';
     guest: InvitationCodeDTO;
     onSave: (_id: string, _payload: Partial<InvitationCodeDTO>) => Promise<unknown>;
-    householdMembersSlot?: React.ReactNode;
-    membersDirty?: boolean;
+    externalMembers?: HouseholdMemberDTO[] | null;
+    memberLiveRsvpSummaries?: Record<string, MemberLiveRsvpSummary>;
     rsvpOverrideSlot?: React.ReactNode;
     rsvpDirty?: boolean;
     onSaveRsvpOverrides?: (_profileContext?: {
@@ -186,23 +291,70 @@ type GuestEditorFormProps =
       plusOneLastName: string | null;
     }) => Promise<void>;
     onProfileCompanionChange?: (_firstName: string, _lastName: string) => void;
+    onMembersDraftChange?: (_members: AdminHouseholdMemberDraft[]) => void;
   });
 
 function GuestEditorFormInner(props: GuestEditorFormProps) {
   const { onClose, onDirtyChange, actionsAlign = 'end', className, ref } = props;
   const isEditMode = props.mode === 'edit';
   const guest = isEditMode ? props.guest : null;
-  const membersDirty = isEditMode ? Boolean(props.membersDirty) : false;
   const rsvpDirty = isEditMode ? Boolean(props.rsvpDirty) : false;
+  const externalMembers = isEditMode ? props.externalMembers : null;
+  const memberLiveRsvpSummaries = isEditMode ? props.memberLiveRsvpSummaries : undefined;
 
   const initialFormState = useMemo(() => createInitialGuestFormState(guest), [guest]);
   const [formState, setFormState] = useState<GuestFormState>(() => initialFormState);
+
+  const [baselineMembers, setBaselineMembers] = useState<AdminHouseholdMemberDraft[]>(() =>
+    createInitialAdminMembersDraft(guest)
+  );
+  const [membersDraft, setMembersDraft] = useState<AdminHouseholdMemberDraft[]>(() =>
+    createInitialAdminMembersDraft(guest)
+  );
+  const [expandedMemberIds, setExpandedMemberIds] = useState<string[]>([]);
+  const nextMemberSeqRef = useRef(1);
+  const hasUserEditedRosterRef = useRef(false);
+
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
+  useEffect(() => {
+    if (!isEditMode || !Array.isArray(externalMembers) || externalMembers.length === 0) {
+      return;
+    }
+    if (hasUserEditedRosterRef.current) {
+      return;
+    }
+    const mapped = externalMembers.map(mapMemberDtoToAdminDraft);
+    setBaselineMembers(mapped);
+    setMembersDraft(mapped);
+    props.onMembersDraftChange?.(mapped);
+  }, [externalMembers, isEditMode, props]);
+
   const isProfileDirty = isGuestFormDirty(formState, initialFormState);
-  const isDirty = isProfileDirty || membersDirty || rsvpDirty;
+  const isRosterDirty = !areAdminMemberDraftListsEqual(membersDraft, baselineMembers);
+  const isDirty = isProfileDirty || isRosterDirty || rsvpDirty;
   const handleRequestClose = useDirtyConfirmClose(isDirty, onClose);
+
+  const notifyDirtyIfNeeded = (nextForm: GuestFormState, nextRoster: AdminHouseholdMemberDraft[]) => {
+    const nextDirty =
+      isGuestFormDirty(nextForm, initialFormState) ||
+      !areAdminMemberDraftListsEqual(nextRoster, baselineMembers) ||
+      rsvpDirty;
+    onDirtyChange?.(nextDirty);
+  };
+
+  const syncCompanionToParent = (nextRoster: AdminHouseholdMemberDraft[]) => {
+    if (props.mode !== 'edit') return;
+    props.onMembersDraftChange?.(nextRoster);
+    const firstCompanion = nextRoster.find((m) => m.role !== 'PRIMARY');
+    if (!firstCompanion || isPlaceholderPlusOneName(firstCompanion.fullName)) {
+      props.onProfileCompanionChange?.('', '');
+      return;
+    }
+    const { firstName, lastName } = splitMemberFullName(firstCompanion.fullName);
+    props.onProfileCompanionChange?.(firstName, lastName);
+  };
 
   const originalCodeNormalized = guest ? normalizeInvitationCode(guest.code) : '';
   const enteredCodeNormalized = normalizeInvitationCode(formState.code);
@@ -210,15 +362,164 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
     isEditMode && Boolean(originalCodeNormalized) && enteredCodeNormalized !== originalCodeNormalized;
 
   const updateField = <K extends keyof GuestFormState>(field: K, value: GuestFormState[K]) => {
+    const prevValue = formState[field];
     const next = { ...formState, [field]: value };
-    setFormState(next);
-    onDirtyChange?.(isGuestFormDirty(next, initialFormState) || membersDirty || rsvpDirty);
-    if (
-      props.mode === 'edit' &&
-      (field === 'plusOneFirstName' || field === 'plusOneLastName')
-    ) {
-      props.onProfileCompanionChange?.(next.plusOneFirstName, next.plusOneLastName);
+    let nextRoster = membersDraft;
+
+    if (field === 'guestName' || field === 'email' || field === 'phone') {
+      const primaryIdx = membersDraft.findIndex((m) => m.role === 'PRIMARY');
+      if (primaryIdx >= 0) {
+        const primaryMember = membersDraft[primaryIdx];
+        if (
+          field === 'guestName' &&
+          (!primaryMember.fullName.trim() ||
+            primaryMember.fullName === prevValue ||
+            primaryMember.fullName === 'Primary Guest')
+        ) {
+          const syncedName = String(value).trim()
+            ? String(value)
+            : isEditMode && guest
+              ? guest.guestName
+              : 'Primary Guest';
+          nextRoster = membersDraft.map((m, i) =>
+            i === primaryIdx ? { ...m, fullName: syncedName } : m
+          );
+          setMembersDraft(nextRoster);
+        } else if (
+          field === 'email' &&
+          (!primaryMember.email.trim() || primaryMember.email === prevValue)
+        ) {
+          nextRoster = membersDraft.map((m, i) =>
+            i === primaryIdx ? { ...m, email: String(value) } : m
+          );
+          setMembersDraft(nextRoster);
+        } else if (
+          field === 'phone' &&
+          (!primaryMember.phone.trim() || primaryMember.phone === prevValue)
+        ) {
+          nextRoster = membersDraft.map((m, i) =>
+            i === primaryIdx ? { ...m, phone: String(value) } : m
+          );
+          setMembersDraft(nextRoster);
+        }
+      }
     }
+
+    setFormState(next);
+    notifyDirtyIfNeeded(next, nextRoster);
+    if (validationError) setValidationError(null);
+  };
+
+  const toggleMemberExpanded = (memberId: string) => {
+    setExpandedMemberIds((prev) =>
+      prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId]
+    );
+  };
+
+  const handleAddNamedGuest = () => {
+    hasUserEditedRosterRef.current = true;
+    const newId = `new-member-${nextMemberSeqRef.current++}`;
+    const hasPartnerAlready = membersDraft.some((m) => m.role === 'PARTNER');
+    const defaultRole: HouseholdMemberRole = hasPartnerAlready ? 'CHILD' : 'PARTNER';
+    const nextRoster: AdminHouseholdMemberDraft[] = [
+      ...membersDraft,
+      {
+        id: newId,
+        fullName: '',
+        role: defaultRole,
+        email: '',
+        phone: '',
+        dietaryNotes: '',
+        tagsText: '',
+        seatNumber: null,
+      },
+    ];
+    setMembersDraft(nextRoster);
+    setExpandedMemberIds((prev) => [...prev, newId]);
+    notifyDirtyIfNeeded(formState, nextRoster);
+    syncCompanionToParent(nextRoster);
+    if (validationError) setValidationError(null);
+  };
+
+  const handleGrantOpenPlusOne = () => {
+    hasUserEditedRosterRef.current = true;
+    const newId = `new-member-${nextMemberSeqRef.current++}`;
+    const nextRoster: AdminHouseholdMemberDraft[] = [
+      ...membersDraft,
+      {
+        id: newId,
+        fullName: OPEN_PLUS_ONE_PLACEHOLDER,
+        role: 'PLUS_ONE',
+        email: '',
+        phone: '',
+        dietaryNotes: '',
+        tagsText: '',
+        seatNumber: null,
+      },
+    ];
+    setMembersDraft(nextRoster);
+    notifyDirtyIfNeeded(formState, nextRoster);
+    syncCompanionToParent(nextRoster);
+    if (validationError) setValidationError(null);
+  };
+
+  const handleMoveHouseholdMember = (index: number, direction: -1 | 1) => {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= membersDraft.length) return;
+    hasUserEditedRosterRef.current = true;
+    const nextRoster = [...membersDraft];
+    const [moved] = nextRoster.splice(index, 1);
+    nextRoster.splice(targetIndex, 0, moved);
+    setMembersDraft(nextRoster);
+    notifyDirtyIfNeeded(formState, nextRoster);
+    syncCompanionToParent(nextRoster);
+  };
+
+  const handleRemoveHouseholdMember = (memberId: string) => {
+    if (membersDraft.length <= 1) return;
+    const target = membersDraft.find((m) => m.id === memberId);
+    if (!target) return;
+    const primaryCount = membersDraft.filter((m) => m.role === 'PRIMARY').length;
+    if (target.role === 'PRIMARY' && primaryCount <= 1) return;
+
+    hasUserEditedRosterRef.current = true;
+    const nextRoster = membersDraft.filter((m) => m.id !== memberId);
+    setMembersDraft(nextRoster);
+    setExpandedMemberIds((prev) => prev.filter((id) => id !== memberId));
+    notifyDirtyIfNeeded(formState, nextRoster);
+    syncCompanionToParent(nextRoster);
+    if (validationError) setValidationError(null);
+  };
+
+  const handleUpdateHouseholdMember = (
+    memberId: string,
+    patch: Partial<Omit<AdminHouseholdMemberDraft, 'id'>>
+  ) => {
+    hasUserEditedRosterRef.current = true;
+    let nextForm = formState;
+    const nextRoster = membersDraft.map((m) => {
+      if (m.id !== memberId) return m;
+      const updated: AdminHouseholdMemberDraft = { ...m, ...patch };
+      if (updated.role === 'PRIMARY') {
+        if (patch.fullName !== undefined) {
+          nextForm = { ...nextForm, guestName: patch.fullName };
+        }
+        if (patch.email !== undefined) {
+          nextForm = { ...nextForm, email: patch.email };
+        }
+        if (patch.phone !== undefined) {
+          nextForm = { ...nextForm, phone: patch.phone };
+        }
+      }
+      return updated;
+    });
+
+    if (nextForm !== formState) {
+      setFormState(nextForm);
+    }
+    setMembersDraft(nextRoster);
+    notifyDirtyIfNeeded(nextForm, nextRoster);
+    syncCompanionToParent(nextRoster);
     if (validationError) setValidationError(null);
   };
 
@@ -245,26 +546,84 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
       return;
     }
 
-    const parsedAllocations =
-      formState.plusOneAllocations.trim() === '' ? 0 : Number(formState.plusOneAllocations);
-    if (!Number.isInteger(parsedAllocations) || parsedAllocations < 0) {
-      setValidationError('Plus-one allocations must be a non-negative whole number.');
-      return;
-    }
-
     const phoneError = validateGuestPhone(formState.phone);
     if (phoneError) {
       setValidationError(phoneError);
       return;
     }
 
+    const effectiveDraft = membersDraft.map((member, idx) => {
+      if (idx === 0 && member.role === 'PRIMARY' && !member.fullName.trim()) {
+        return { ...member, fullName: trimmedName };
+      }
+      return member;
+    });
+
+    for (let idx = 0; idx < effectiveDraft.length; idx++) {
+      const member = effectiveDraft[idx];
+      const memberTrimmedName = member.fullName.trim();
+      if (member.role !== 'PLUS_ONE' && !memberTrimmedName) {
+        setValidationError(`Please enter a full name for Household Member #${idx + 1}.`);
+        return;
+      }
+      if (member.phone.trim()) {
+        const mPhoneErr = validateGuestPhone(member.phone);
+        if (mPhoneErr) {
+          setValidationError(
+            `Member "${memberTrimmedName || `Member #${idx + 1}`}": ${mPhoneErr}`
+          );
+          return;
+        }
+      }
+    }
+
+    const normalizedMembers: HouseholdMemberInputDTO[] = effectiveDraft.map((member, idx) => {
+      const isExistingDbRow =
+        !member.id.startsWith('synthetic-') && !member.id.startsWith('new-member-');
+      const rawTrimmed = member.fullName.trim();
+      const resolvedFullName =
+        member.role === 'PLUS_ONE' && (!rawTrimmed || isPlaceholderPlusOneName(rawTrimmed))
+          ? OPEN_PLUS_ONE_PLACEHOLDER
+          : member.role === 'PRIMARY' && idx === 0
+            ? trimmedName
+            : rawTrimmed;
+      const { firstName, lastName } = splitMemberFullName(resolvedFullName);
+
+      return {
+        ...(isExistingDbRow ? { id: member.id } : {}),
+        fullName: resolvedFullName,
+        firstName,
+        lastName,
+        role: member.role,
+        email:
+          member.role === 'PRIMARY' && idx === 0
+            ? normalizeNullableString(formState.email)
+            : normalizeNullableString(member.email),
+        phone:
+          member.role === 'PRIMARY' && idx === 0
+            ? normalizeGuestPhone(formState.phone)
+            : normalizeGuestPhone(member.phone),
+        dietaryNotes: normalizeNullableString(member.dietaryNotes),
+        tags: normalizePartyTags(member.tagsText, { dedupe: true }),
+        displayOrder: idx,
+        seatNumber: member.seatNumber,
+      };
+    });
+
+    const companions = normalizedMembers.filter((m) => m.role !== 'PRIMARY');
+    const derivedAllocations = companions.length;
+    const firstNamedCompanion = companions.find((c) => !isPlaceholderPlusOneName(c.fullName));
+    const derivedCompanionNames = firstNamedCompanion
+      ? splitMemberFullName(firstNamedCompanion.fullName)
+      : { firstName: '', lastName: '' };
+    const normalizedPlusOneFirstName = normalizeNullableString(derivedCompanionNames.firstName);
+    const normalizedPlusOneLastName = normalizeNullableString(derivedCompanionNames.lastName);
+
     const normalizedPhone = normalizeGuestPhone(formState.phone);
     const normalizedEmail = normalizeNullableString(formState.email);
     const normalizedHouseholdName = normalizeNullableString(formState.householdName);
     const normalizedPartyGroup = normalizeNullableString(formState.partyGroup);
     const normalizedPartyTags = normalizePartyTags(formState.partyTags, { dedupe: true });
-    const normalizedPlusOneFirstName = normalizeNullableString(formState.plusOneFirstName);
-    const normalizedPlusOneLastName = normalizeNullableString(formState.plusOneLastName);
     const normalizedDietaryNotes = normalizeNullableString(formState.dietaryNotes);
     const normalizedHouseholdNotes = normalizeNullableString(formState.householdNotes);
     const normalizedAddressLine1 = normalizeNullableString(formState.addressLine1);
@@ -286,7 +645,7 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
         householdName: normalizedHouseholdName,
         partyGroup: normalizedPartyGroup,
         partyTags: normalizedPartyTags,
-        plusOneAllocations: parsedAllocations,
+        plusOneAllocations: derivedAllocations,
         plusOneFirstName: normalizedPlusOneFirstName,
         plusOneLastName: normalizedPlusOneLastName,
         dietaryNotes: normalizedDietaryNotes,
@@ -296,6 +655,7 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
         state: normalizedState,
         zipCode: normalizedZipCode,
         country: normalizedCountry,
+        members: normalizedMembers as unknown as HouseholdMemberDTO[],
       };
 
       if (normalizedPhone !== originalPhone || normalizedHouseholdNotes !== originalHouseholdNotes) {
@@ -331,7 +691,7 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
       if (normalizedHouseholdName) payload.householdName = normalizedHouseholdName;
       if (normalizedPartyGroup) payload.partyGroup = normalizedPartyGroup;
       if (normalizedPartyTags.length > 0) payload.partyTags = normalizedPartyTags;
-      if (parsedAllocations > 0) payload.plusOneAllocations = parsedAllocations;
+      if (derivedAllocations > 0) payload.plusOneAllocations = derivedAllocations;
       if (normalizedPlusOneFirstName) payload.plusOneFirstName = normalizedPlusOneFirstName;
       if (normalizedPlusOneLastName) payload.plusOneLastName = normalizedPlusOneLastName;
       if (normalizedDietaryNotes) payload.dietaryNotes = normalizedDietaryNotes;
@@ -341,6 +701,14 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
       if (normalizedState) payload.state = normalizedState;
       if (normalizedZipCode) payload.zipCode = normalizedZipCode;
       if (normalizedCountry) payload.country = normalizedCountry;
+      const primaryMemberOverrides =
+        normalizedMembers[0] &&
+        (Boolean(normalizedMembers[0].dietaryNotes) ||
+          (normalizedMembers[0].tags?.length ?? 0) > 0 ||
+          normalizedMembers[0].seatNumber != null);
+      if (companions.length > 0 || primaryMemberOverrides) {
+        payload.members = normalizedMembers as unknown as HouseholdMemberDTO[];
+      }
       const extraFields: Record<string, unknown> = {};
       if (normalizedPhone) extraFields.phone = normalizedPhone;
       if (normalizedHouseholdNotes) extraFields.householdNotes = normalizedHouseholdNotes;
@@ -389,8 +757,11 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
       ? 'Generating...'
       : 'Generate';
 
+  const seatCount = membersDraft.length;
+  const primaryCount = membersDraft.filter((m) => m.role === 'PRIMARY').length;
+
   return (
-    <form ref={ref} noValidate onSubmit={handleSubmit} className={cn('space-y-5', className)}>
+    <form ref={ref} noValidate onSubmit={handleSubmit} className={cn('space-y-6', className)}>
       {validationError && (
         <div
           role="alert"
@@ -412,249 +783,538 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
         </div>
       )}
 
-      <div>
-        <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">
-          Guest Profile &amp; Invitation
-        </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FormGroup>
-            <Label>Guest Name *</Label>
-            <Input
-              type="text"
-              required
-              maxLength={GUEST_NAME_MAX_LENGTH}
-              value={formState.guestName}
-              onChange={(e) => updateField('guestName', e.target.value)}
-              placeholder={isEditMode ? 'e.g. Alice Smith' : 'e.g. John Doe'}
-            />
-          </FormGroup>
+      <div
+        className="grid grid-cols-1 md:grid-cols-2 gap-8 items-start"
+        data-testid="guest-editor-two-column-workspace"
+      >
+        {/* Left Column: Household Profile, Notes & Mailing Address */}
+        <div className="space-y-5">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-zinc-300 mb-3">
+              Household Profile &amp; Invitation
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormGroup>
+                <Label>Guest Name *</Label>
+                <Input
+                  type="text"
+                  required
+                  maxLength={GUEST_NAME_MAX_LENGTH}
+                  value={formState.guestName}
+                  onChange={(e) => updateField('guestName', e.target.value)}
+                  placeholder={isEditMode ? 'e.g. Alice Smith' : 'e.g. John Doe'}
+                />
+              </FormGroup>
 
-          <FormGroup state={hasCodeChanged ? 'warning' : 'default'}>
-            <Label>
-              {isEditMode
-                ? 'Invitation Code *'
-                : 'Invitation Code (Optional - auto-generated if blank)'}
-            </Label>
-            <Input
-              type="text"
-              required={isEditMode}
-              maxLength={INVITATION_CODE_MAX_LENGTH}
-              value={formState.code}
-              onChange={(e) => updateField('code', e.target.value)}
-              className="font-mono uppercase"
-              placeholder={isEditMode ? 'e.g. ALICE123' : 'e.g. JOHN123'}
-            />
-          </FormGroup>
+              <FormGroup state={hasCodeChanged ? 'warning' : 'default'}>
+                <Label>
+                  {isEditMode
+                    ? 'Invitation Code *'
+                    : 'Invitation Code (Optional - auto-generated if blank)'}
+                </Label>
+                <Input
+                  type="text"
+                  required={isEditMode}
+                  maxLength={INVITATION_CODE_MAX_LENGTH}
+                  value={formState.code}
+                  onChange={(e) => updateField('code', e.target.value)}
+                  className="font-mono uppercase"
+                  placeholder={isEditMode ? 'e.g. ALICE123' : 'e.g. JOHN123'}
+                />
+              </FormGroup>
 
-          <FormGroup>
-            <Label>Email</Label>
-            <Input
-              type="email"
-              value={formState.email}
-              onChange={(e) => updateField('email', e.target.value)}
-              placeholder="guest@example.com"
-            />
-          </FormGroup>
+              <FormGroup>
+                <Label>Email</Label>
+                <Input
+                  type="email"
+                  value={formState.email}
+                  onChange={(e) => updateField('email', e.target.value)}
+                  placeholder="guest@example.com"
+                />
+              </FormGroup>
 
-          <FormGroup>
-            <Label>Phone</Label>
-            <Input
-              type="tel"
-              maxLength={PHONE_MAX_LENGTH}
-              value={formState.phone}
-              onChange={(e) => updateField('phone', e.target.value)}
-              placeholder="e.g. +15551234567"
-            />
-          </FormGroup>
+              <FormGroup>
+                <Label>Phone</Label>
+                <Input
+                  type="tel"
+                  maxLength={PHONE_MAX_LENGTH}
+                  value={formState.phone}
+                  onChange={(e) => updateField('phone', e.target.value)}
+                  placeholder="e.g. +15551234567"
+                />
+              </FormGroup>
 
-          <FormGroup className="sm:col-span-2">
-            <Label>Plus-One Allocations</Label>
-            <Input
-              type="number"
-              min={0}
-              step={1}
-              value={formState.plusOneAllocations}
-              onChange={(e) => updateField('plusOneAllocations', e.target.value)}
-            />
-          </FormGroup>
+              <FormGroup>
+                <Label>Household Name</Label>
+                <Input
+                  type="text"
+                  maxLength={HOUSEHOLD_NAME_MAX_LENGTH}
+                  value={formState.householdName}
+                  onChange={(e) => updateField('householdName', e.target.value)}
+                  placeholder="e.g. The Smith Family"
+                />
+              </FormGroup>
 
-          <FormGroup>
-            <Label>Plus-One First Name</Label>
-            <Input
-              type="text"
-              maxLength={PLUS_ONE_NAME_MAX_LENGTH}
-              value={formState.plusOneFirstName}
-              onChange={(e) => updateField('plusOneFirstName', e.target.value)}
-              placeholder="e.g. Jordan"
-            />
-          </FormGroup>
+              <FormGroup>
+                <Label>Party Group</Label>
+                <Input
+                  type="text"
+                  maxLength={PARTY_GROUP_MAX_LENGTH}
+                  value={formState.partyGroup}
+                  onChange={(e) => updateField('partyGroup', e.target.value)}
+                  placeholder="e.g. Bridal Party"
+                />
+              </FormGroup>
 
-          <FormGroup>
-            <Label>Plus-One Last Name</Label>
-            <Input
-              type="text"
-              maxLength={PLUS_ONE_NAME_MAX_LENGTH}
-              value={formState.plusOneLastName}
-              onChange={(e) => updateField('plusOneLastName', e.target.value)}
-              placeholder="e.g. Smith"
-            />
-          </FormGroup>
+              <FormGroup className="sm:col-span-2">
+                <Label>Party Tags (Comma-Separated)</Label>
+                <Input
+                  type="text"
+                  value={formState.partyTags}
+                  onChange={(e) => updateField('partyTags', e.target.value)}
+                  placeholder="e.g. VIP, Out of Town"
+                />
+              </FormGroup>
+            </div>
+          </div>
+
+          <div className="border-t border-gray-100 dark:border-zinc-800 pt-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-zinc-300 mb-3">
+              Household &amp; Dietary Notes
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormGroup className="sm:col-span-2">
+                <Label>Household Notes</Label>
+                <Textarea
+                  rows={2}
+                  maxLength={1000}
+                  value={formState.householdNotes}
+                  onChange={(e) => updateField('householdNotes', e.target.value)}
+                  placeholder="e.g. Family of 4, special mailing instructions"
+                />
+              </FormGroup>
+
+              <FormGroup className="sm:col-span-2">
+                <Label>Dietary Notes</Label>
+                <Textarea
+                  rows={2}
+                  value={formState.dietaryNotes}
+                  onChange={(e) => updateField('dietaryNotes', e.target.value)}
+                  placeholder="e.g. Gluten-free, nut allergy"
+                />
+              </FormGroup>
+            </div>
+          </div>
+
+          <div className="border-t border-gray-100 dark:border-zinc-800 pt-4">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-zinc-300 mb-3">
+              Mailing Address
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <FormGroup className="sm:col-span-2">
+                <Label>Address Line 1</Label>
+                <Input
+                  type="text"
+                  maxLength={ADDRESS_LINE_MAX_LENGTH}
+                  value={formState.addressLine1}
+                  onChange={(e) => updateField('addressLine1', e.target.value)}
+                  placeholder="123 Main St"
+                />
+              </FormGroup>
+
+              <FormGroup className="sm:col-span-2">
+                <Label>Address Line 2</Label>
+                <Input
+                  type="text"
+                  maxLength={ADDRESS_LINE_MAX_LENGTH}
+                  value={formState.addressLine2}
+                  onChange={(e) => updateField('addressLine2', e.target.value)}
+                  placeholder="Apt 4B"
+                />
+              </FormGroup>
+
+              <FormGroup>
+                <Label>City</Label>
+                <Input
+                  type="text"
+                  maxLength={CITY_MAX_LENGTH}
+                  value={formState.city}
+                  onChange={(e) => updateField('city', e.target.value)}
+                  placeholder="Seattle"
+                />
+              </FormGroup>
+
+              <FormGroup>
+                <Label>State / Province</Label>
+                <Input
+                  type="text"
+                  maxLength={STATE_MAX_LENGTH}
+                  value={formState.state}
+                  onChange={(e) => updateField('state', e.target.value)}
+                  placeholder="WA"
+                />
+              </FormGroup>
+
+              <FormGroup>
+                <Label>Zip / Postal Code</Label>
+                <Input
+                  type="text"
+                  maxLength={ZIP_CODE_MAX_LENGTH}
+                  value={formState.zipCode}
+                  onChange={(e) => updateField('zipCode', e.target.value)}
+                  placeholder="98101"
+                />
+              </FormGroup>
+
+              <FormGroup>
+                <Label>Country</Label>
+                <Input
+                  type="text"
+                  maxLength={COUNTRY_MAX_LENGTH}
+                  value={formState.country}
+                  onChange={(e) => updateField('country', e.target.value)}
+                  placeholder="USA"
+                />
+              </FormGroup>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Canonical Party Roster */}
+        <div
+          className="space-y-4 rounded-2xl border border-gray-200 dark:border-zinc-700 bg-gray-50/70 dark:bg-zinc-900/50 p-4 sm:p-5"
+          data-testid="admin-household-members-section"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-200">
+                {`Canonical Party Roster (${seatCount} ${seatCount === 1 ? 'Seat' : 'Seats'})`}
+              </h3>
+              <p className="text-xs text-gray-600 dark:text-zinc-300 mt-0.5">
+                Every named guest and open plus-one slot maps directly to RSVPs, meals, and table seats.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="admin-add-household-member-btn"
+                onClick={handleAddNamedGuest}
+              >
+                + Add Named Guest
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                data-testid="admin-grant-open-plus-one-btn"
+                onClick={handleGrantOpenPlusOne}
+              >
+                + Grant Open Plus-One
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {membersDraft.map((member, idx) => {
+              const isExpanded = expandedMemberIds.includes(member.id);
+              const isOpenPlusOne =
+                member.role === 'PLUS_ONE' &&
+                (!member.fullName.trim() || isPlaceholderPlusOneName(member.fullName));
+              const displayMemberName = isOpenPlusOne
+                ? OPEN_PLUS_ONE_PLACEHOLDER
+                : member.fullName.trim() ||
+                  (member.role === 'PRIMARY'
+                    ? formState.guestName.trim() || 'Primary Guest'
+                    : 'Unnamed Guest');
+              const liveSummary = memberLiveRsvpSummaries?.[member.id];
+              const effectiveSeatNumber =
+                member.seatNumber ??
+                (idx === 0 && guest?.seatNumber ? guest.seatNumber : null);
+              const seatBadgeText =
+                guest?.tableId && effectiveSeatNumber
+                  ? `Seated • Seat ${effectiveSeatNumber}`
+                  : effectiveSeatNumber
+                    ? `Seat ${effectiveSeatNumber}`
+                    : guest?.tableId
+                      ? 'Table Assigned • Seat Unassigned'
+                      : 'Seat Unassigned';
+              const canRemove =
+                membersDraft.length > 1 && !(member.role === 'PRIMARY' && primaryCount <= 1);
+              const editableNameValue =
+                member.role === 'PLUS_ONE' && isPlaceholderPlusOneName(member.fullName)
+                  ? ''
+                  : member.fullName;
+
+              return (
+                <div
+                  key={member.id}
+                  data-testid={`admin-member-row-${idx}`}
+                  className={cn(
+                    'rounded-xl border p-3.5 space-y-3 transition-colors',
+                    isOpenPlusOne
+                      ? 'border-dashed border-amber-300 dark:border-amber-700 bg-amber-50/40 dark:bg-amber-950/20'
+                      : 'border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900'
+                  )}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-mono font-bold text-gray-600 dark:text-zinc-300">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-sm font-semibold text-gray-900 dark:text-zinc-100 truncate">
+                          {displayMemberName}
+                        </span>
+                        <span className="inline-flex items-center rounded bg-gray-200/90 dark:bg-zinc-700 px-2 py-0.5 text-[10px] font-bold uppercase text-gray-800 dark:text-zinc-100">
+                          {formatAdminMemberRoleLabel(member.role)}
+                        </span>
+                        {isOpenPlusOne && (
+                          <span className="inline-flex items-center rounded bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                            Open Slot
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {isOpenPlusOne && (
+                          <span className="text-amber-900 dark:text-amber-200 font-medium">
+                            Unclaimed companion seat (guest can name in portal)
+                          </span>
+                        )}
+                        {liveSummary && (
+                          <span
+                            className={cn(
+                              'inline-flex items-center rounded px-2 py-0.5 font-semibold border',
+                              liveSummary.tone === 'attending'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                                : liveSummary.tone === 'declined'
+                                  ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
+                                  : 'bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 border-gray-200 dark:border-zinc-700'
+                            )}
+                          >
+                            {liveSummary.mealLabel
+                              ? `${liveSummary.statusLabel} • ${liveSummary.mealLabel}`
+                              : liveSummary.statusLabel}
+                          </span>
+                        )}
+                        {member.dietaryNotes.trim() && (
+                          <span className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
+                            {member.dietaryNotes.trim()}
+                          </span>
+                        )}
+                        <span className="inline-flex items-center rounded bg-gray-100 dark:bg-zinc-800 px-2 py-0.5 font-medium text-gray-700 dark:text-zinc-200 border border-gray-200 dark:border-zinc-700">
+                          {seatBadgeText}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Move member ${idx + 1} up`}
+                        disabled={idx === 0}
+                        onClick={() => handleMoveHouseholdMember(idx, -1)}
+                      >
+                        ↑
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Move member ${idx + 1} down`}
+                        disabled={idx === membersDraft.length - 1}
+                        onClick={() => handleMoveHouseholdMember(idx, 1)}
+                      >
+                        ↓
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid={`admin-edit-member-btn-${idx}`}
+                        onClick={() => toggleMemberExpanded(member.id)}
+                      >
+                        {isExpanded ? 'Done' : 'Edit'}
+                      </Button>
+                      {canRemove && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-testid={`admin-remove-member-btn-${idx}`}
+                          aria-label={`Remove member ${idx + 1}`}
+                          onClick={() => handleRemoveHouseholdMember(member.id)}
+                        >
+                          Remove
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-gray-200/80 dark:border-zinc-700/80">
+                      <FormGroup>
+                        <Label htmlFor={`admin-member-name-${idx}`}>
+                          {`Member #${idx + 1} Full Name`}
+                        </Label>
+                        <Input
+                          id={`admin-member-name-${idx}`}
+                          type="text"
+                          maxLength={120}
+                          value={editableNameValue}
+                          onChange={(e) =>
+                            handleUpdateHouseholdMember(member.id, {
+                              fullName:
+                                member.role === 'PLUS_ONE' && !e.target.value.trim()
+                                  ? OPEN_PLUS_ONE_PLACEHOLDER
+                                  : e.target.value,
+                            })
+                          }
+                          placeholder={
+                            member.role === 'PLUS_ONE'
+                              ? 'Leave blank for open slot, or enter companion name'
+                              : 'e.g. Sam Oswald'
+                          }
+                        />
+                      </FormGroup>
+
+                      <FormGroup>
+                        <Label htmlFor={`admin-member-role-${idx}`}>
+                          {`Member #${idx + 1} Role`}
+                        </Label>
+                        <select
+                          id={`admin-member-role-${idx}`}
+                          value={member.role}
+                          onChange={(e) =>
+                            handleUpdateHouseholdMember(member.id, {
+                              role: e.target.value as HouseholdMemberRole,
+                            })
+                          }
+                          className={selectControlClassName}
+                        >
+                          <option value="PRIMARY">Primary Adult</option>
+                          <option value="PARTNER">Partner / Spouse</option>
+                          <option value="CHILD">Child</option>
+                          <option value="PLUS_ONE">Plus-One</option>
+                        </select>
+                      </FormGroup>
+
+                      <FormGroup>
+                        <Label htmlFor={`admin-member-email-${idx}`}>
+                          {`Member #${idx + 1} Email`}
+                        </Label>
+                        <Input
+                          id={`admin-member-email-${idx}`}
+                          type="email"
+                          value={member.email}
+                          onChange={(e) =>
+                            handleUpdateHouseholdMember(member.id, { email: e.target.value })
+                          }
+                          placeholder="companion@example.com"
+                        />
+                      </FormGroup>
+
+                      <FormGroup>
+                        <Label htmlFor={`admin-member-phone-${idx}`}>
+                          {`Member #${idx + 1} Phone`}
+                        </Label>
+                        <Input
+                          id={`admin-member-phone-${idx}`}
+                          type="tel"
+                          maxLength={PHONE_MAX_LENGTH}
+                          value={member.phone}
+                          onChange={(e) =>
+                            handleUpdateHouseholdMember(member.id, { phone: e.target.value })
+                          }
+                          placeholder="+15551234567"
+                        />
+                      </FormGroup>
+
+                      <FormGroup>
+                        <Label htmlFor={`admin-member-dietary-${idx}`}>
+                          {`Member #${idx + 1} Standing Allergies`}
+                        </Label>
+                        <Input
+                          id={`admin-member-dietary-${idx}`}
+                          type="text"
+                          maxLength={500}
+                          value={member.dietaryNotes}
+                          onChange={(e) =>
+                            handleUpdateHouseholdMember(member.id, {
+                              dietaryNotes: e.target.value,
+                            })
+                          }
+                          placeholder="e.g. Nut-Free, Kids Meal"
+                        />
+                      </FormGroup>
+
+                      <FormGroup>
+                        <Label htmlFor={`admin-member-tags-${idx}`}>
+                          {`Member #${idx + 1} Tags`}
+                        </Label>
+                        <Input
+                          id={`admin-member-tags-${idx}`}
+                          type="text"
+                          value={member.tagsText}
+                          onChange={(e) =>
+                            handleUpdateHouseholdMember(member.id, { tagsText: e.target.value })
+                          }
+                          placeholder="e.g. Bridal Party, Kids"
+                        />
+                      </FormGroup>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      <div className="border-t border-gray-100 dark:border-zinc-800 pt-4">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">
-          Household, Party &amp; Dietary Notes
-        </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FormGroup>
-            <Label>Household Name</Label>
-            <Input
-              type="text"
-              maxLength={HOUSEHOLD_NAME_MAX_LENGTH}
-              value={formState.householdName}
-              onChange={(e) => updateField('householdName', e.target.value)}
-              placeholder="e.g. The Smith Family"
-            />
-          </FormGroup>
-
-          <FormGroup>
-            <Label>Party Group</Label>
-            <Input
-              type="text"
-              maxLength={PARTY_GROUP_MAX_LENGTH}
-              value={formState.partyGroup}
-              onChange={(e) => updateField('partyGroup', e.target.value)}
-              placeholder="e.g. Bridal Party"
-            />
-          </FormGroup>
-
-          <FormGroup className="sm:col-span-2">
-            <Label>Party Tags (Comma-Separated)</Label>
-            <Input
-              type="text"
-              value={formState.partyTags}
-              onChange={(e) => updateField('partyTags', e.target.value)}
-              placeholder="e.g. VIP, Out of Town"
-            />
-          </FormGroup>
-
-          <FormGroup className="sm:col-span-2">
-            <Label>Household Notes</Label>
-            <Textarea
-              rows={2}
-              maxLength={1000}
-              value={formState.householdNotes}
-              onChange={(e) => updateField('householdNotes', e.target.value)}
-              placeholder="e.g. Family of 4, special mailing instructions"
-            />
-          </FormGroup>
-
-          <FormGroup className="sm:col-span-2">
-            <Label>Dietary Notes</Label>
-            <Textarea
-              rows={2}
-              value={formState.dietaryNotes}
-              onChange={(e) => updateField('dietaryNotes', e.target.value)}
-              placeholder="e.g. Gluten-free, nut allergy"
-            />
-          </FormGroup>
-        </div>
-      </div>
-
-      <div className="border-t border-gray-100 dark:border-zinc-800 pt-4">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-3">
-          Mailing Address
-        </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FormGroup className="sm:col-span-2">
-            <Label>Address Line 1</Label>
-            <Input
-              type="text"
-              maxLength={ADDRESS_LINE_MAX_LENGTH}
-              value={formState.addressLine1}
-              onChange={(e) => updateField('addressLine1', e.target.value)}
-              placeholder="123 Main St"
-            />
-          </FormGroup>
-
-          <FormGroup className="sm:col-span-2">
-            <Label>Address Line 2</Label>
-            <Input
-              type="text"
-              maxLength={ADDRESS_LINE_MAX_LENGTH}
-              value={formState.addressLine2}
-              onChange={(e) => updateField('addressLine2', e.target.value)}
-              placeholder="Apt 4B"
-            />
-          </FormGroup>
-
-          <FormGroup>
-            <Label>City</Label>
-            <Input
-              type="text"
-              maxLength={CITY_MAX_LENGTH}
-              value={formState.city}
-              onChange={(e) => updateField('city', e.target.value)}
-              placeholder="Seattle"
-            />
-          </FormGroup>
-
-          <FormGroup>
-            <Label>State / Province</Label>
-            <Input
-              type="text"
-              maxLength={STATE_MAX_LENGTH}
-              value={formState.state}
-              onChange={(e) => updateField('state', e.target.value)}
-              placeholder="WA"
-            />
-          </FormGroup>
-
-          <FormGroup>
-            <Label>Zip / Postal Code</Label>
-            <Input
-              type="text"
-              maxLength={ZIP_CODE_MAX_LENGTH}
-              value={formState.zipCode}
-              onChange={(e) => updateField('zipCode', e.target.value)}
-              placeholder="98101"
-            />
-          </FormGroup>
-
-          <FormGroup>
-            <Label>Country</Label>
-            <Input
-              type="text"
-              maxLength={COUNTRY_MAX_LENGTH}
-              value={formState.country}
-              onChange={(e) => updateField('country', e.target.value)}
-              placeholder="USA"
-            />
-          </FormGroup>
-        </div>
-      </div>
-
-      {isEditMode && props.householdMembersSlot}
       {isEditMode && props.rsvpOverrideSlot}
 
       {actionsAlign === 'start' ? (
-        <div className="flex gap-4 pt-3 border-t border-gray-100 dark:border-zinc-800">
-          <Button type="submit" variant="primary" disabled={isSaving}>
-            {submitButtonLabel}
-          </Button>
-          <Button type="button" variant="secondary" onClick={handleRequestClose} disabled={isSaving}>
-            Cancel
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-gray-100 dark:border-zinc-800">
+          <div className="flex gap-4">
+            <Button type="submit" variant="primary" disabled={isSaving}>
+              {submitButtonLabel}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleRequestClose}
+              disabled={isSaving}
+            >
+              Cancel
+            </Button>
+          </div>
+          <p className="text-xs text-gray-600 dark:text-zinc-300">
+            Merged RSVPs and table seats sync from this roster.
+          </p>
         </div>
       ) : (
-        <div className="flex justify-end gap-3 pt-3 border-t border-gray-100 dark:border-zinc-800">
-          <Button type="button" variant="secondary" onClick={handleRequestClose} disabled={isSaving}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={isSaving}>
-            {submitButtonLabel}
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-gray-100 dark:border-zinc-800">
+          <p className="text-xs text-gray-600 dark:text-zinc-300">
+            Merged RSVPs and table seats sync from this roster.
+          </p>
+          <div className="flex gap-3">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleRequestClose}
+              disabled={isSaving}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={isSaving}>
+              {submitButtonLabel}
+            </Button>
+          </div>
         </div>
       )}
     </form>
@@ -687,47 +1347,6 @@ interface EventRsvpDraft {
   memberRsvps?: AdminMemberRsvpDraftItem[];
 }
 
-interface AdminHouseholdMemberDraft {
-  id: string;
-  fullName: string;
-  role: HouseholdMemberRole;
-  email: string;
-  phone: string;
-  dietaryNotes: string;
-  tagsText: string;
-  seatNumber: number | null;
-}
-
-function mapMemberDtoToAdminDraft(member: HouseholdMemberDTO): AdminHouseholdMemberDraft {
-  return {
-    id: member.id,
-    fullName: member.fullName || '',
-    role: member.role || 'PLUS_ONE',
-    email: member.email || '',
-    phone: member.phone || '',
-    dietaryNotes: member.dietaryNotes || '',
-    tagsText: Array.isArray(member.tags) ? member.tags.join(', ') : '',
-    seatNumber: member.seatNumber ?? null,
-  };
-}
-
-function formatAdminMemberRoleLabel(role: HouseholdMemberRole): string {
-  switch (role) {
-    case 'PRIMARY':
-      return 'Primary';
-    case 'PARTNER':
-      return 'Partner';
-    case 'CHILD':
-      return 'Child';
-    case 'PLUS_ONE':
-    default:
-      return 'Plus-One';
-  }
-}
-
-const selectControlClassName =
-  'w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/30';
-
 interface GuestEditorModalBodyProps {
   guest: InvitationCodeDTO;
   onClose: () => void;
@@ -744,14 +1363,11 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
   onCombinedDirtyChange,
 }) => {
   const initialExtra = useMemo(() => getInitialExtraFieldsObject(guest.extraFields), [guest]);
-  const [profileDirty, setProfileDirty] = useState(false);
-  const [membersDirty, setMembersDirty] = useState(false);
-  const membersDirtyRef = useRef(false);
-  const nextMemberSeqRef = useRef(1);
-  const [membersDraft, setMembersDraft] = useState<AdminHouseholdMemberDraft[]>(() =>
-    deriveHouseholdMembersFromInvitation(guest).map(mapMemberDtoToAdminDraft)
+  const [formAndRosterDirty, setFormAndRosterDirty] = useState(false);
+  const [externalMembers, setExternalMembers] = useState<HouseholdMemberDTO[] | null>(null);
+  const [membersDraftSnapshot, setMembersDraftSnapshot] = useState<AdminHouseholdMemberDraft[]>(
+    () => createInitialAdminMembersDraft(guest)
   );
-  const [expandedMemberIds, setExpandedMemberIds] = useState<string[]>([]);
   const [rsvpDirty, setRsvpDirty] = useState(false);
   const [clearAllPending, setClearAllPending] = useState(false);
   const [overallStatus, setOverallStatus] = useState<'attending' | 'declined' | 'pending'>(() =>
@@ -831,8 +1447,8 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
             ? detail.members
             : deriveHouseholdMembersFromInvitation(guest);
 
-        if (!membersDirtyRef.current && Array.isArray(detail.members) && detail.members.length > 0) {
-          setMembersDraft(detail.members.map(mapMemberDtoToAdminDraft));
+        if (Array.isArray(detail.members) && detail.members.length > 0) {
+          setExternalMembers(detail.members);
         }
 
         const initialDrafts: Record<string, EventRsvpDraft> = {};
@@ -913,131 +1529,100 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
 
   const markRsvpDirty = (nextRsvpDirty: boolean) => {
     setRsvpDirty(nextRsvpDirty);
-    onCombinedDirtyChange(profileDirty || membersDirtyRef.current || nextRsvpDirty);
+    onCombinedDirtyChange(formAndRosterDirty || nextRsvpDirty);
   };
 
-  const markMembersDirty = (nextMembersDirty: boolean) => {
-    membersDirtyRef.current = nextMembersDirty;
-    setMembersDirty(nextMembersDirty);
-    onCombinedDirtyChange(profileDirty || nextMembersDirty || rsvpDirty);
+  const handleFormAndRosterDirtyChange = (nextDirty: boolean) => {
+    setFormAndRosterDirty(nextDirty);
+    onCombinedDirtyChange(nextDirty || rsvpDirty);
   };
 
-  const handleProfileDirtyChange = (nextProfileDirty: boolean) => {
-    setProfileDirty(nextProfileDirty);
-    onCombinedDirtyChange(nextProfileDirty || membersDirtyRef.current || rsvpDirty);
-  };
-
-  const toggleMemberExpanded = (memberId: string) => {
-    setExpandedMemberIds((prev) =>
-      prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId]
-    );
-  };
-
-  const handleAddHouseholdMember = () => {
-    const newId = `new-member-${nextMemberSeqRef.current++}`;
-    const hasPartnerAlready = membersDraft.some((m) => m.role === 'PARTNER');
-    const defaultRole: HouseholdMemberRole = hasPartnerAlready ? 'CHILD' : 'PARTNER';
-    setMembersDraft((prev) => [
-      ...prev,
-      {
-        id: newId,
-        fullName: '',
-        role: defaultRole,
-        email: '',
-        phone: '',
-        dietaryNotes: '',
-        tagsText: '',
-        seatNumber: null,
-      },
-    ]);
-    setExpandedMemberIds((prev) => [...prev, newId]);
-    markMembersDirty(true);
-  };
-
-  const handleMoveHouseholdMember = (index: number, direction: -1 | 1) => {
-    const targetIndex = index + direction;
-    if (targetIndex < 0 || targetIndex >= membersDraft.length) return;
-    setMembersDraft((prev) => {
-      const next = [...prev];
-      const [moved] = next.splice(index, 1);
-      next.splice(targetIndex, 0, moved);
-      return next;
-    });
-    markMembersDirty(true);
-  };
-
-  const handleRemoveHouseholdMember = (memberId: string) => {
-    if (membersDraft.length <= 1) return;
-    setMembersDraft((prev) => prev.filter((m) => m.id !== memberId));
-    setExpandedMemberIds((prev) => prev.filter((id) => id !== memberId));
-    markMembersDirty(true);
-  };
-
-  const handleUpdateHouseholdMember = (
-    memberId: string,
-    patch: Partial<Omit<AdminHouseholdMemberDraft, 'id'>>
-  ) => {
-    setMembersDraft((prev) =>
-      prev.map((m) => (m.id === memberId ? { ...m, ...patch } : m))
-    );
-    markMembersDirty(true);
-  };
-
-  const handleSaveWithMembers = async (
-    id: string,
-    basePayload: Partial<InvitationCodeDTO>
-  ): Promise<unknown> => {
-    if (!membersDirtyRef.current) {
-      return onSave(id, basePayload);
+  const memberLiveRsvpSummaries = useMemo(() => {
+    const summaries: Record<string, MemberLiveRsvpSummary> = {};
+    if (clearAllPending) {
+      return summaries;
     }
 
-    for (let idx = 0; idx < membersDraft.length; idx++) {
-      const member = membersDraft[idx];
-      if (!member.fullName.trim()) {
-        throw new Error(`Please enter a full name for Household Member #${idx + 1}.`);
+    if (subEvents.length === 0) {
+      membersDraftSnapshot.forEach((member, idx) => {
+        const parsedCount = Math.max(0, parseInt(directPlusOneCount, 10) || 0);
+        const isAtt = overallStatus === 'attending' && idx < 1 + parsedCount;
+        summaries[member.id] = {
+          statusLabel:
+            overallStatus === 'declined'
+              ? 'Declined'
+              : isAtt
+                ? 'Attending'
+                : overallStatus === 'attending'
+                  ? 'Not Attending'
+                  : 'Pending RSVP',
+          tone:
+            overallStatus === 'declined'
+              ? 'declined'
+              : isAtt
+                ? 'attending'
+                : 'pending',
+        };
+      });
+      return summaries;
+    }
+
+    const mealLookup = new Map<string, string>();
+    for (const se of subEvents) {
+      for (const opt of se.mealOptions) {
+        mealLookup.set(opt.id, opt.label);
       }
-      if (member.phone.trim()) {
-        const phoneErr = validateGuestPhone(member.phone);
-        if (phoneErr) {
-          throw new Error(`Member "${member.fullName.trim()}": ${phoneErr}`);
+    }
+
+    membersDraftSnapshot.forEach((member, idx) => {
+      let attendingCount = 0;
+      let declinedCount = 0;
+      let firstMealLabel: string | undefined;
+
+      for (const se of subEvents) {
+        const draft = eventDrafts[se.id];
+        if (!draft || draft.status === 'unresponded' || draft.status === 'clear') continue;
+        if (draft.useMemberRsvps && Array.isArray(draft.memberRsvps)) {
+          const mr = draft.memberRsvps.find((r) => r.householdMemberId === member.id);
+          if (mr?.status === 'attending') {
+            attendingCount++;
+            if (!firstMealLabel && mr.mealOptionId) {
+              firstMealLabel = mealLookup.get(mr.mealOptionId) || mr.mealOptionId;
+            }
+          } else if (mr?.status === 'declined') {
+            declinedCount++;
+          }
+        } else if (draft.status === 'attending') {
+          if (idx < 1 + Math.max(0, draft.plusOneCount)) {
+            attendingCount++;
+            const mealId = draft.mealSelections[idx];
+            if (!firstMealLabel && mealId) {
+              firstMealLabel = mealLookup.get(mealId) || mealId;
+            }
+          } else {
+            declinedCount++;
+          }
+        } else if (draft.status === 'declined') {
+          declinedCount++;
         }
       }
-    }
 
-    const normalizedMembers: HouseholdMemberInputDTO[] = membersDraft.map((member, idx) => {
-      const isExistingDbRow =
-        !member.id.startsWith('synthetic-') && !member.id.startsWith('new-member-');
-      const fullName = member.fullName.trim();
-      const parts = fullName.split(/\s+/);
-      const firstName = parts[0] || '';
-      const lastName = parts.slice(1).join(' ');
-      return {
-        ...(isExistingDbRow ? { id: member.id } : {}),
-        fullName,
-        firstName,
-        lastName,
-        role: member.role,
-        email: normalizeNullableString(member.email),
-        phone: normalizeGuestPhone(member.phone),
-        dietaryNotes: normalizeNullableString(member.dietaryNotes),
-        tags: normalizePartyTags(member.tagsText, { dedupe: true }),
-        displayOrder: idx,
-        seatNumber: member.seatNumber,
-      };
+      if (attendingCount > 0) {
+        summaries[member.id] = {
+          statusLabel: 'Attending',
+          tone: 'attending',
+          mealLabel: firstMealLabel,
+        };
+      } else if (declinedCount > 0) {
+        summaries[member.id] = {
+          statusLabel: 'Declined',
+          tone: 'declined',
+        };
+      }
     });
 
-    const nonPrimaryCount = normalizedMembers.filter((m) => m.role !== 'PRIMARY').length;
-    const mergedAllocations = Math.max(
-      Number(basePayload.plusOneAllocations ?? 0),
-      nonPrimaryCount
-    );
-
-    return onSave(id, {
-      ...basePayload,
-      plusOneAllocations: mergedAllocations,
-      members: normalizedMembers as unknown as HouseholdMemberDTO[],
-    });
-  };
+    return summaries;
+  }, [clearAllPending, directPlusOneCount, eventDrafts, membersDraftSnapshot, overallStatus, subEvents]);
 
   const handleProfileCompanionChange = (firstName: string, lastName: string) => {
     const nextSlot0 = [firstName.trim(), lastName.trim()].filter(Boolean).join(' ').trim();
@@ -1182,7 +1767,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
 
         if (draft.useMemberRsvps && Array.isArray(draft.memberRsvps) && draft.memberRsvps.length > 0) {
           const validMemberIds = new Set(
-            membersDraft
+            membersDraftSnapshot
               .filter(
                 (m) => !m.id.startsWith('synthetic-') && !m.id.startsWith('new-member-')
               )
@@ -1205,8 +1790,11 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
             attendingRows.length > 0 ? Math.max(0, attendingRows.length - 1) : 0;
           const derivedMeals = attendingRows.map((mr) => mr.mealOptionId).filter(Boolean);
           const derivedPoNames = attendingRows
-            .map((mr) => membersDraft.find((m) => m.id === mr.householdMemberId))
-            .filter((m): m is AdminHouseholdMemberDraft => Boolean(m && m.role !== 'PRIMARY'))
+            .map((mr) => membersDraftSnapshot.find((m) => m.id === mr.householdMemberId))
+            .filter(
+              (m): m is AdminHouseholdMemberDraft =>
+                Boolean(m && m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName))
+            )
             .map((m) => m.fullName.trim())
             .filter(Boolean);
 
@@ -1290,15 +1878,15 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
 
   const rsvpOverrideSection = (
     <div
-      className="pt-3 border-t border-gray-100 dark:border-zinc-800 space-y-4"
+      className="pt-4 border-t border-gray-100 dark:border-zinc-800 space-y-4"
       data-testid="guest-rsvp-overrides-section"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-zinc-400">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-zinc-300">
             RSVP &amp; Meal Overrides (Admin)
           </h3>
-          <p className="text-xs text-gray-500 dark:text-zinc-400 mt-0.5">
+          <p className="text-xs text-gray-600 dark:text-zinc-300 mt-0.5">
             Record or adjust RSVPs, plus-ones, meal choices, and custom answers even after the public deadline.
           </p>
         </div>
@@ -1463,7 +2051,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                             if (!nextUse) {
                               return { ...prev, useMemberRsvps: false };
                             }
-                            const seeded: AdminMemberRsvpDraftItem[] = membersDraft.map(
+                            const seeded: AdminMemberRsvpDraftItem[] = membersDraftSnapshot.map(
                               (member, idx) => {
                                 const existingRow = prev.memberRsvps?.find(
                                   (r) => r.householdMemberId === member.id
@@ -1499,7 +2087,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                         data-testid={`admin-member-rsvps-${se.id}`}
                         className="space-y-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-3"
                       >
-                        {membersDraft.map((member, mIdx) => {
+                        {membersDraftSnapshot.map((member, mIdx) => {
                           const mr = draft.memberRsvps?.find(
                             (r) => r.householdMemberId === member.id
                           ) ?? {
@@ -1510,6 +2098,10 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                           };
                           const statusSelectId = `admin-member-status-${se.id}-${mIdx}`;
                           const mealSelectId = `admin-member-meal-${se.id}-${mIdx}`;
+                          const memberDisplayLabel =
+                            member.fullName && !isPlaceholderPlusOneName(member.fullName)
+                              ? member.fullName
+                              : `Member #${mIdx + 1}`;
 
                           return (
                             <div
@@ -1518,7 +2110,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                             >
                               <div>
                                 <div className="text-xs font-semibold text-gray-900 dark:text-zinc-100">
-                                  {member.fullName || `Member #${mIdx + 1}`}
+                                  {memberDisplayLabel}
                                 </div>
                                 <div className="text-[11px] text-gray-600 dark:text-zinc-300">
                                   {formatAdminMemberRoleLabel(member.role)}
@@ -1528,11 +2120,11 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
 
                               <FormGroup className="mb-0">
                                 <Label htmlFor={statusSelectId} className="sr-only">
-                                  {`Member status for ${member.fullName || `Member #${mIdx + 1}`} (${se.title})`}
+                                  {`Member status for ${memberDisplayLabel} (${se.title})`}
                                 </Label>
                                 <select
                                   id={statusSelectId}
-                                  aria-label={`Member status for ${member.fullName || `Member #${mIdx + 1}`} (${se.title})`}
+                                  aria-label={`Member status for ${memberDisplayLabel} (${se.title})`}
                                   value={mr.status}
                                   onChange={(e) => {
                                     const nextMemberStatus = e.target.value as
@@ -1542,7 +2134,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                     updateEventDraft(se.id, (prev) => {
                                       const baseList =
                                         prev.memberRsvps ??
-                                        membersDraft.map((m) => ({
+                                        membersDraftSnapshot.map((m) => ({
                                           householdMemberId: m.id,
                                           status: 'pending' as const,
                                           mealOptionId: '',
@@ -1574,11 +2166,11 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                               {se.mealOptions.length > 0 && (
                                 <FormGroup className="mb-0">
                                   <Label htmlFor={mealSelectId} className="sr-only">
-                                    {`Member meal for ${member.fullName || `Member #${mIdx + 1}`} (${se.title})`}
+                                    {`Member meal for ${memberDisplayLabel} (${se.title})`}
                                   </Label>
                                   <select
                                     id={mealSelectId}
-                                    aria-label={`Member meal for ${member.fullName || `Member #${mIdx + 1}`} (${se.title})`}
+                                    aria-label={`Member meal for ${memberDisplayLabel} (${se.title})`}
                                     disabled={mr.status !== 'attending'}
                                     value={mr.status === 'attending' ? mr.mealOptionId : ''}
                                     onChange={(e) => {
@@ -1586,7 +2178,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                       updateEventDraft(se.id, (prev) => {
                                         const baseList =
                                           prev.memberRsvps ??
-                                          membersDraft.map((m) => ({
+                                          membersDraftSnapshot.map((m) => ({
                                             householdMemberId: m.id,
                                             status: 'pending' as const,
                                             mealOptionId: '',
@@ -1840,225 +2432,20 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
     </div>
   );
 
-  const householdMembersSection = (
-    <div
-      className="pt-3 border-t border-gray-100 dark:border-zinc-800 space-y-3"
-      data-testid="admin-household-members-section"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-zinc-300">
-            Household Party Members
-          </h3>
-          <p className="text-xs text-gray-600 dark:text-zinc-300 mt-0.5">
-            Manage individual adults, partners, children, and standing dietary profiles for seating and RSVPs.
-          </p>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-testid="admin-add-household-member-btn"
-          onClick={handleAddHouseholdMember}
-        >
-          + Add Member
-        </Button>
-      </div>
-
-      <div className="space-y-2.5">
-        {membersDraft.map((member, idx) => {
-          const isExpanded = expandedMemberIds.includes(member.id);
-          return (
-            <div
-              key={member.id}
-              data-testid={`admin-member-row-${idx}`}
-              className="rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-900/60 p-3 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="text-xs font-mono font-bold text-gray-600 dark:text-zinc-300">
-                    #{idx + 1}
-                  </span>
-                  <span className="text-sm font-semibold text-gray-900 dark:text-zinc-100 truncate">
-                    {member.fullName.trim() || 'Unnamed Member'}
-                  </span>
-                  <span className="inline-flex items-center rounded bg-gray-200/80 dark:bg-zinc-700 px-2 py-0.5 text-[10px] font-bold uppercase text-gray-800 dark:text-zinc-100">
-                    {formatAdminMemberRoleLabel(member.role)}
-                  </span>
-                  {member.dietaryNotes.trim() && (
-                    <span className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
-                      {member.dietaryNotes.trim()}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Move member ${idx + 1} up`}
-                    disabled={idx === 0}
-                    onClick={() => handleMoveHouseholdMember(idx, -1)}
-                  >
-                    ↑
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Move member ${idx + 1} down`}
-                    disabled={idx === membersDraft.length - 1}
-                    onClick={() => handleMoveHouseholdMember(idx, 1)}
-                  >
-                    ↓
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid={`admin-edit-member-btn-${idx}`}
-                    onClick={() => toggleMemberExpanded(member.id)}
-                  >
-                    {isExpanded ? 'Done' : 'Edit'}
-                  </Button>
-                  {membersDraft.length > 1 && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      data-testid={`admin-remove-member-btn-${idx}`}
-                      aria-label={`Remove member ${idx + 1}`}
-                      onClick={() => handleRemoveHouseholdMember(member.id)}
-                    >
-                      Remove
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              {isExpanded && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-gray-200/80 dark:border-zinc-700/80">
-                  <FormGroup>
-                    <Label htmlFor={`admin-member-name-${idx}`}>
-                      {`Member #${idx + 1} Full Name`}
-                    </Label>
-                    <Input
-                      id={`admin-member-name-${idx}`}
-                      type="text"
-                      maxLength={120}
-                      value={member.fullName}
-                      onChange={(e) =>
-                        handleUpdateHouseholdMember(member.id, { fullName: e.target.value })
-                      }
-                      placeholder="e.g. Sam Oswald"
-                    />
-                  </FormGroup>
-
-                  <FormGroup>
-                    <Label htmlFor={`admin-member-role-${idx}`}>
-                      {`Member #${idx + 1} Role`}
-                    </Label>
-                    <select
-                      id={`admin-member-role-${idx}`}
-                      value={member.role}
-                      onChange={(e) =>
-                        handleUpdateHouseholdMember(member.id, {
-                          role: e.target.value as HouseholdMemberRole,
-                        })
-                      }
-                      className={selectControlClassName}
-                    >
-                      <option value="PRIMARY">Primary Adult</option>
-                      <option value="PARTNER">Partner / Spouse</option>
-                      <option value="CHILD">Child</option>
-                      <option value="PLUS_ONE">Plus-One</option>
-                    </select>
-                  </FormGroup>
-
-                  <FormGroup>
-                    <Label htmlFor={`admin-member-email-${idx}`}>
-                      {`Member #${idx + 1} Email`}
-                    </Label>
-                    <Input
-                      id={`admin-member-email-${idx}`}
-                      type="email"
-                      value={member.email}
-                      onChange={(e) =>
-                        handleUpdateHouseholdMember(member.id, { email: e.target.value })
-                      }
-                      placeholder="companion@example.com"
-                    />
-                  </FormGroup>
-
-                  <FormGroup>
-                    <Label htmlFor={`admin-member-phone-${idx}`}>
-                      {`Member #${idx + 1} Phone`}
-                    </Label>
-                    <Input
-                      id={`admin-member-phone-${idx}`}
-                      type="tel"
-                      maxLength={PHONE_MAX_LENGTH}
-                      value={member.phone}
-                      onChange={(e) =>
-                        handleUpdateHouseholdMember(member.id, { phone: e.target.value })
-                      }
-                      placeholder="+15551234567"
-                    />
-                  </FormGroup>
-
-                  <FormGroup>
-                    <Label htmlFor={`admin-member-dietary-${idx}`}>
-                      {`Member #${idx + 1} Standing Allergies`}
-                    </Label>
-                    <Input
-                      id={`admin-member-dietary-${idx}`}
-                      type="text"
-                      maxLength={500}
-                      value={member.dietaryNotes}
-                      onChange={(e) =>
-                        handleUpdateHouseholdMember(member.id, { dietaryNotes: e.target.value })
-                      }
-                      placeholder="e.g. Nut-Free, Kids Meal"
-                    />
-                  </FormGroup>
-
-                  <FormGroup>
-                    <Label htmlFor={`admin-member-tags-${idx}`}>
-                      {`Member #${idx + 1} Tags`}
-                    </Label>
-                    <Input
-                      id={`admin-member-tags-${idx}`}
-                      type="text"
-                      value={member.tagsText}
-                      onChange={(e) =>
-                        handleUpdateHouseholdMember(member.id, { tagsText: e.target.value })
-                      }
-                      placeholder="e.g. Bridal Party, Kids"
-                    />
-                  </FormGroup>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-
   return (
     <GuestEditorForm
       mode="edit"
       guest={guest}
       onClose={onClose}
-      onSave={handleSaveWithMembers}
-      householdMembersSlot={householdMembersSection}
-      membersDirty={membersDirty}
+      onSave={onSave}
+      externalMembers={externalMembers}
+      memberLiveRsvpSummaries={memberLiveRsvpSummaries}
       rsvpOverrideSlot={rsvpOverrideSection}
       rsvpDirty={rsvpDirty}
       onSaveRsvpOverrides={handleSaveRsvpOverrides}
       onProfileCompanionChange={handleProfileCompanionChange}
-      onDirtyChange={handleProfileDirtyChange}
+      onMembersDraftChange={setMembersDraftSnapshot}
+      onDirtyChange={handleFormAndRosterDirtyChange}
     />
   );
 };
@@ -2085,8 +2472,8 @@ export const GuestEditorModal: React.FC<GuestEditorModalProps> = ({
       onClose={onClose}
       isDirty={isDirty}
       title="Edit Guest Details"
-      description="Update guest profile, party grouping, dietary notes, mailing address, or admin RSVP and meal overrides. Existing seating assignments are preserved."
-      className="max-w-2xl"
+      description="Update household profile, canonical party roster, standing dietary notes, mailing address, or admin RSVP overrides."
+      className="max-w-5xl"
     >
       <GuestEditorModalBody
         key={guest.id}
@@ -2094,7 +2481,9 @@ export const GuestEditorModal: React.FC<GuestEditorModalProps> = ({
         onClose={onClose}
         onSave={onSave}
         onRsvpUpdated={onRsvpUpdated}
-        onCombinedDirtyChange={(nextDirty) => setDirtyEntry({ guestId: guest.id, isDirty: nextDirty })}
+        onCombinedDirtyChange={(nextDirty) =>
+          setDirtyEntry({ guestId: guest.id, isDirty: nextDirty })
+        }
       />
     </Dialog>
   );

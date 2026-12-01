@@ -1700,7 +1700,6 @@
                             },
                             "fullName": {
                               "type": "string",
-                              "minLength": 1,
                               "maxLength": 100
                             },
                             "firstName": {
@@ -4542,7 +4541,6 @@
                             },
                             "fullName": {
                               "type": "string",
-                              "minLength": 1,
                               "maxLength": 100
                             },
                             "firstName": {
@@ -8155,7 +8153,6 @@
                                   },
                                   "fullName": {
                                     "type": "string",
-                                    "minLength": 1,
                                     "maxLength": 100
                                   },
                                   "firstName": {
@@ -9277,7 +9274,6 @@
                               },
                               "fullName": {
                                 "type": "string",
-                                "minLength": 1,
                                 "maxLength": 100
                               },
                               "firstName": {
@@ -9935,13 +9931,76 @@
                       "minLength": 1
                     },
                     "description": "Deduplicated list of 1-100 secondary invitation record IDs to merge into primaryId; must include at least one ID distinct from primaryId."
+                  },
+                  "dryRun": {
+                    "description": "When true, computes a non-destructive member, RSVP, and chair resolution preview without committing database mutations.",
+                    "type": "boolean"
+                  },
+                  "targetTableId": {
+                    "description": "Optional explicit target SeatingTable ID for the merged household (null clears table assignment).",
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "memberResolutions": {
+                    "description": "Optional interactive member-by-member pairing, role, RSVP winner, and chair resolution overrides.",
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "sourceMemberId": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "action": {
+                          "type": "string",
+                          "enum": [
+                            "keep",
+                            "pair",
+                            "drop"
+                          ]
+                        },
+                        "targetMemberId": {
+                          "nullable": true,
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "role": {
+                          "type": "string",
+                          "enum": [
+                            "PRIMARY",
+                            "PARTNER",
+                            "CHILD",
+                            "PLUS_ONE"
+                          ]
+                        },
+                        "seatNumber": {
+                          "nullable": true,
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "rsvpWinners": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      "required": [
+                        "sourceMemberId",
+                        "action"
+                      ]
+                    }
                   }
                 },
                 "required": [
                   "primaryId",
                   "secondaryIds"
                 ],
-                "description": "Merges duplicate guest invitation records into primaryId. Precondition: secondaryIds must contain at least one guest record ID distinct from primaryId (entries matching primaryId are filtered out before merging)."
+                "description": "Merges duplicate guest invitation records into primaryId (or previews member/RSVP/seat resolutions when dryRun is true). Precondition: secondaryIds must contain at least one guest record ID distinct from primaryId (entries matching primaryId are filtered out before merging)."
               }
             }
           }
@@ -9953,71 +10012,141 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean"
-                    },
-                    "record": {
-                      "nullable": true,
-                      "anyOf": [
-                        {
-                          "type": "object",
-                          "additionalProperties": true
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "success": {
+                          "type": "boolean"
                         },
-                        {
+                        "dryRun": {
+                          "type": "boolean"
+                        },
+                        "primaryId": {
+                          "type": "string"
+                        },
+                        "secondaryIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "resolvedTableId": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "resolvedTableName": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "resolvedTableCapacity": {
+                          "type": "number",
+                          "nullable": true
+                        },
+                        "availableTables": {
                           "type": "array",
                           "items": {
                             "type": "object",
                             "additionalProperties": true
                           }
                         },
-                        {
-                          "type": "string"
+                        "members": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
                         },
-                        {
-                          "type": "number"
-                        },
-                        {
-                          "type": "boolean"
-                        }
-                      ]
-                    },
-                    "mergedCount": {
-                      "type": "number"
-                    },
-                    "transferredCounts": {
-                      "type": "object",
-                      "properties": {
-                        "contributors": {
-                          "type": "number"
-                        },
-                        "subEventAccesses": {
-                          "type": "number"
-                        },
-                        "subEventRsvps": {
-                          "type": "number"
-                        },
-                        "broadcastRecipients": {
-                          "type": "number"
-                        },
-                        "seatTransferred": {
-                          "type": "boolean"
+                        "rsvpConflicts": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
                         }
                       },
                       "required": [
-                        "contributors",
-                        "subEventAccesses",
-                        "subEventRsvps",
-                        "broadcastRecipients",
-                        "seatTransferred"
+                        "success",
+                        "dryRun",
+                        "primaryId",
+                        "secondaryIds",
+                        "resolvedTableId",
+                        "resolvedTableName",
+                        "resolvedTableCapacity",
+                        "availableTables",
+                        "members",
+                        "rsvpConflicts"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "success": {
+                          "type": "boolean"
+                        },
+                        "record": {
+                          "nullable": true,
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "additionalProperties": true
+                            },
+                            {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": true
+                              }
+                            },
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            }
+                          ]
+                        },
+                        "mergedCount": {
+                          "type": "number"
+                        },
+                        "transferredCounts": {
+                          "type": "object",
+                          "properties": {
+                            "contributors": {
+                              "type": "number"
+                            },
+                            "subEventAccesses": {
+                              "type": "number"
+                            },
+                            "subEventRsvps": {
+                              "type": "number"
+                            },
+                            "broadcastRecipients": {
+                              "type": "number"
+                            },
+                            "seatTransferred": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "contributors",
+                            "subEventAccesses",
+                            "subEventRsvps",
+                            "broadcastRecipients",
+                            "seatTransferred"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "record",
+                        "mergedCount",
+                        "transferredCounts"
                       ]
                     }
-                  },
-                  "required": [
-                    "success",
-                    "record",
-                    "mergedCount",
-                    "transferredCounts"
                   ]
                 }
               }
@@ -10803,7 +10932,6 @@
                               },
                               "fullName": {
                                 "type": "string",
-                                "minLength": 1,
                                 "maxLength": 100
                               },
                               "firstName": {
@@ -22630,7 +22758,6 @@
                         },
                         "fullName": {
                           "type": "string",
-                          "minLength": 1,
                           "maxLength": 100
                         },
                         "email": {
@@ -29828,6 +29955,11 @@
                                     "nullable": true,
                                     "type": "string",
                                     "maxLength": 500
+                                  },
+                                  "fullName": {
+                                    "nullable": true,
+                                    "type": "string",
+                                    "maxLength": 120
                                   }
                                 },
                                 "required": [
@@ -29924,6 +30056,11 @@
                               "nullable": true,
                               "type": "string",
                               "maxLength": 500
+                            },
+                            "fullName": {
+                              "nullable": true,
+                              "type": "string",
+                              "maxLength": 120
                             }
                           },
                           "required": [

@@ -3,6 +3,10 @@
 import React, { useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Input, Label } from '@/components/ui/forms';
+import {
+  OPEN_PLUS_ONE_PLACEHOLDER,
+  isPlaceholderPlusOneName,
+} from '@/features/registry';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import type {
   GuestHouseholdMemberItem,
@@ -90,11 +94,18 @@ function formatRoleLabel(role: GuestHouseholdMemberItem['role']): string {
   }
 }
 
+function isOpenPlusOneSlot(
+  role: GuestHouseholdMemberItem['role'],
+  fullName: string | null | undefined
+): boolean {
+  return role === 'PLUS_ONE' && isPlaceholderPlusOneName(fullName);
+}
+
 function buildDrafts(members: GuestHouseholdMemberItem[]): MemberDraft[] {
   return members.map((member) => ({
     id: member.id,
     role: member.role,
-    fullName: member.fullName || '',
+    fullName: isOpenPlusOneSlot(member.role, member.fullName) ? '' : member.fullName || '',
     email: member.email || '',
     phone: member.phone || '',
     dietaryNotes: member.dietaryNotes || '',
@@ -116,14 +127,14 @@ export function HouseholdPartyRosterCard({
     return null;
   }
 
-  const handleStartEdit = () => {
+  const handleStartEdit = (focusMemberId?: string) => {
     const nextDrafts = buildDrafts(members);
-    const firstDraftId = nextDrafts[0]?.id;
+    const targetDraftId = focusMemberId || nextDrafts[0]?.id;
     setDrafts(nextDrafts);
     setValidationError(null);
     setIsEditing(true);
-    if (firstDraftId) {
-      requestFocusHandoff(`#roster-member-name-${firstDraftId}`);
+    if (targetDraftId) {
+      requestFocusHandoff(`#roster-member-name-${targetDraftId}`);
     }
   };
 
@@ -149,20 +160,34 @@ export function HouseholdPartyRosterCard({
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     for (const draft of drafts) {
-      if (!draft.fullName.trim()) {
+      const trimmedName = draft.fullName.trim();
+      if (draft.role !== 'PLUS_ONE' && (!trimmedName || isPlaceholderPlusOneName(trimmedName))) {
         setValidationError('Please enter a full name for every household member.');
+        requestFocusHandoff(`#roster-member-name-${draft.id}`);
+        return;
+      }
+      if (draft.role === 'PLUS_ONE' && trimmedName && isPlaceholderPlusOneName(trimmedName)) {
+        setValidationError(
+          'Please enter your plus-one guest’s real full name, or leave the field blank to keep the slot open.'
+        );
         requestFocusHandoff(`#roster-member-name-${draft.id}`);
         return;
       }
     }
 
-    const payload: GuestPartyRosterMemberInput[] = drafts.map((draft) => ({
-      id: draft.id,
-      fullName: draft.fullName.trim(),
-      email: draft.role === 'CHILD' ? null : draft.email.trim() || null,
-      phone: draft.role === 'CHILD' ? null : draft.phone.trim() || null,
-      dietaryNotes: draft.dietaryNotes.trim() || null,
-    }));
+    const payload: GuestPartyRosterMemberInput[] = drafts.map((draft) => {
+      const trimmedName = draft.fullName.trim();
+      return {
+        id: draft.id,
+        fullName:
+          draft.role === 'PLUS_ONE' && !trimmedName
+            ? OPEN_PLUS_ONE_PLACEHOLDER
+            : trimmedName,
+        email: draft.role === 'CHILD' ? null : draft.email.trim() || null,
+        phone: draft.role === 'CHILD' ? null : draft.phone.trim() || null,
+        dietaryNotes: draft.dietaryNotes.trim() || null,
+      };
+    });
 
     const ok = await onSaveRoster(payload);
     if (ok) {
@@ -202,7 +227,7 @@ export function HouseholdPartyRosterCard({
             type="button"
             variant="outline"
             size="sm"
-            onClick={handleStartEdit}
+            onClick={() => handleStartEdit()}
             data-testid="edit-party-roster-button"
             className="self-start sm:self-center shrink-0"
           >
@@ -223,84 +248,101 @@ export function HouseholdPartyRosterCard({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {drafts.map((draft, idx) => (
-              <div
-                key={draft.id}
-                data-testid={`household-member-edit-${draft.id}`}
-                className="rounded-2xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-900/60 p-4 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-200">
-                    Member #{idx + 1}
-                  </span>
-                  <span className="inline-flex items-center rounded-md bg-gray-200/80 dark:bg-zinc-700 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-gray-800 dark:text-zinc-100">
-                    {formatRoleLabel(draft.role)}
-                  </span>
-                </div>
-
-                <FormGroup busy={isSaving}>
-                  <Label htmlFor={`roster-member-name-${draft.id}`}>Full Name</Label>
-                  <Input
-                    id={`roster-member-name-${draft.id}`}
-                    type="text"
-                    sizeVariant="compact"
-                    required
-                    maxLength={120}
-                    busy={isSaving}
-                    value={draft.fullName}
-                    onChange={(e) => updateDraftField(draft.id, 'fullName', e.target.value)}
-                    placeholder="e.g. Jordan Taylor"
-                  />
-                </FormGroup>
-
-                {draft.role !== 'CHILD' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <FormGroup busy={isSaving}>
-                      <Label htmlFor={`roster-member-email-${draft.id}`}>Email (Optional)</Label>
-                      <Input
-                        id={`roster-member-email-${draft.id}`}
-                        type="email"
-                        sizeVariant="compact"
-                        busy={isSaving}
-                        value={draft.email}
-                        onChange={(e) => updateDraftField(draft.id, 'email', e.target.value)}
-                        placeholder="guest@example.com"
-                      />
-                    </FormGroup>
-
-                    <FormGroup busy={isSaving}>
-                      <Label htmlFor={`roster-member-phone-${draft.id}`}>Phone (Optional)</Label>
-                      <Input
-                        id={`roster-member-phone-${draft.id}`}
-                        type="tel"
-                        sizeVariant="compact"
-                        maxLength={30}
-                        busy={isSaving}
-                        value={draft.phone}
-                        onChange={(e) => updateDraftField(draft.id, 'phone', e.target.value)}
-                        placeholder="+1 555-0100"
-                      />
-                    </FormGroup>
+            {drafts.map((draft, idx) => {
+              const isDraftPlusOne = draft.role === 'PLUS_ONE';
+              const isOpenDraft = isDraftPlusOne && !draft.fullName.trim();
+              return (
+                <div
+                  key={draft.id}
+                  data-testid={`household-member-edit-${draft.id}`}
+                  className="rounded-2xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-900/60 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-200">
+                      Member #{idx + 1}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isOpenDraft && (
+                        <span className="inline-flex items-center rounded-md bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                          Open Plus-One Slot
+                        </span>
+                      )}
+                      <span className="inline-flex items-center rounded-md bg-gray-200/80 dark:bg-zinc-700 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-gray-800 dark:text-zinc-100">
+                        {formatRoleLabel(draft.role)}
+                      </span>
+                    </div>
                   </div>
-                )}
 
-                <FormGroup busy={isSaving}>
-                  <Label htmlFor={`roster-member-dietary-${draft.id}`}>
-                    Standing Allergies &amp; Dietary Notes
-                  </Label>
-                  <Input
-                    id={`roster-member-dietary-${draft.id}`}
-                    type="text"
-                    sizeVariant="compact"
-                    maxLength={500}
-                    busy={isSaving}
-                    value={draft.dietaryNotes}
-                    onChange={(e) => updateDraftField(draft.id, 'dietaryNotes', e.target.value)}
-                    placeholder="e.g. Severe tree nut allergy, Gluten-Free"
-                  />
-                </FormGroup>
-              </div>
-            ))}
+                  <FormGroup busy={isSaving}>
+                    <Label htmlFor={`roster-member-name-${draft.id}`}>
+                      {isDraftPlusOne ? 'Plus-One Full Name' : 'Full Name'}
+                    </Label>
+                    <Input
+                      id={`roster-member-name-${draft.id}`}
+                      type="text"
+                      sizeVariant="compact"
+                      required={!isDraftPlusOne}
+                      maxLength={120}
+                      busy={isSaving}
+                      value={draft.fullName}
+                      onChange={(e) => updateDraftField(draft.id, 'fullName', e.target.value)}
+                      placeholder={
+                        isDraftPlusOne
+                          ? 'Enter guest full name (or leave blank for later)'
+                          : 'e.g. Jordan Taylor'
+                      }
+                    />
+                  </FormGroup>
+
+                  {draft.role !== 'CHILD' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <FormGroup busy={isSaving}>
+                        <Label htmlFor={`roster-member-email-${draft.id}`}>Email (Optional)</Label>
+                        <Input
+                          id={`roster-member-email-${draft.id}`}
+                          type="email"
+                          sizeVariant="compact"
+                          busy={isSaving}
+                          value={draft.email}
+                          onChange={(e) => updateDraftField(draft.id, 'email', e.target.value)}
+                          placeholder="guest@example.com"
+                        />
+                      </FormGroup>
+
+                      <FormGroup busy={isSaving}>
+                        <Label htmlFor={`roster-member-phone-${draft.id}`}>Phone (Optional)</Label>
+                        <Input
+                          id={`roster-member-phone-${draft.id}`}
+                          type="tel"
+                          sizeVariant="compact"
+                          maxLength={30}
+                          busy={isSaving}
+                          value={draft.phone}
+                          onChange={(e) => updateDraftField(draft.id, 'phone', e.target.value)}
+                          placeholder="+1 555-0100"
+                        />
+                      </FormGroup>
+                    </div>
+                  )}
+
+                  <FormGroup busy={isSaving}>
+                    <Label htmlFor={`roster-member-dietary-${draft.id}`}>
+                      Standing Allergies &amp; Dietary Notes
+                    </Label>
+                    <Input
+                      id={`roster-member-dietary-${draft.id}`}
+                      type="text"
+                      sizeVariant="compact"
+                      maxLength={500}
+                      busy={isSaving}
+                      value={draft.dietaryNotes}
+                      onChange={(e) => updateDraftField(draft.id, 'dietaryNotes', e.target.value)}
+                      placeholder="e.g. Severe tree nut allergy, Gluten-Free"
+                    />
+                  </FormGroup>
+                </div>
+              );
+            })}
           </div>
 
           <div className="flex items-center justify-end gap-3 pt-2">
@@ -327,13 +369,15 @@ export function HouseholdPartyRosterCard({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {members.map((member) => {
+            const isOpenSlot = isOpenPlusOneSlot(member.role, member.fullName);
             const dietaryBadges = deriveMemberDietaryBadges(
               member.tags,
               member.dietaryNotes,
               member.role
             );
-            const subtitle =
-              member.role === 'CHILD'
+            const subtitle = isOpenSlot
+              ? 'Reserved companion seat — ready to claim'
+              : member.role === 'CHILD'
                 ? 'Household Dependent'
                 : member.email || member.phone || 'Household Member';
             const hasStandingNote = Boolean(member.dietaryNotes && member.dietaryNotes.trim());
@@ -346,8 +390,12 @@ export function HouseholdPartyRosterCard({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="font-bold text-gray-900 dark:text-zinc-100 truncate">
-                      {member.fullName}
+                    <p
+                      className={`font-bold text-gray-900 dark:text-zinc-100 truncate ${
+                        isOpenSlot ? 'italic' : ''
+                      }`}
+                    >
+                      {isOpenSlot ? OPEN_PLUS_ONE_PLACEHOLDER : member.fullName}
                     </p>
                     <p className="text-xs text-gray-600 dark:text-zinc-300 mt-0.5 truncate">
                       {subtitle}
@@ -355,6 +403,11 @@ export function HouseholdPartyRosterCard({
                   </div>
 
                   <div className="flex flex-wrap justify-end gap-1.5 shrink-0">
+                    {isOpenSlot && (
+                      <span className="inline-flex items-center rounded-md bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                        Ready to name
+                      </span>
+                    )}
                     <span className="inline-flex items-center rounded-md bg-gray-100 dark:bg-zinc-700 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-gray-800 dark:text-zinc-100 border border-gray-200 dark:border-zinc-600">
                       {formatRoleLabel(member.role)}
                     </span>
@@ -374,19 +427,34 @@ export function HouseholdPartyRosterCard({
                   </div>
                 </div>
 
-                <div className="border-t border-gray-200/80 dark:border-zinc-700/80 pt-2.5 text-xs">
-                  <span className="font-semibold text-gray-700 dark:text-zinc-200">
-                    Standing Note:{' '}
-                  </span>
-                  <span
-                    className={
-                      hasStandingNote
-                        ? 'font-medium text-rose-800 dark:text-rose-200'
-                        : 'text-gray-600 dark:text-zinc-300'
-                    }
-                  >
-                    {hasStandingNote ? member.dietaryNotes : 'No dietary restrictions'}
-                  </span>
+                <div className="border-t border-gray-200/80 dark:border-zinc-700/80 pt-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-gray-700 dark:text-zinc-200">
+                      Standing Note:{' '}
+                    </span>
+                    <span
+                      className={
+                        hasStandingNote
+                          ? 'font-medium text-rose-800 dark:text-rose-200'
+                          : 'text-gray-600 dark:text-zinc-300'
+                      }
+                    >
+                      {hasStandingNote ? member.dietaryNotes : 'No dietary restrictions'}
+                    </span>
+                  </div>
+
+                  {isOpenSlot && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleStartEdit(member.id)}
+                      data-testid={`claim-plus-one-button-${member.id}`}
+                      className="shrink-0"
+                    >
+                      Claim Plus-One
+                    </Button>
+                  )}
                 </div>
               </div>
             );

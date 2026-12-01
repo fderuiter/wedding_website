@@ -24,7 +24,7 @@ import {
   STATE_MAX_LENGTH,
   ZIP_CODE_MAX_LENGTH,
 } from '@/utils/invitationValidation';
-import type { HouseholdMemberDTO, HouseholdMemberRole, InvitationCodeDTO } from '@/features/registry';
+import type { HouseholdMemberDTO, InvitationCodeDTO } from '@/features/registry';
 import {
   buildDemoHouseholdMembersForGuest,
   type DemoSubEventMemberRsvpRecord,
@@ -793,31 +793,62 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     }
     if (method === 'PUT' || method === 'POST') {
       const body = await parseJsonBody(init, rawInput);
+      const existingMembers = buildDemoHouseholdMembersForGuest(guest);
+      const existingById = new Map(existingMembers.map((m) => [m.id, m]));
+      if (Array.isArray(body.members)) {
+        if (body.members.length > existingMembers.length) {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'Cannot add household members beyond your allocated invitation slots.',
+            },
+            400
+          );
+        }
+        const unknownMember = body.members.some(
+          (m) =>
+            !m ||
+            typeof m !== 'object' ||
+            typeof (m as Record<string, unknown>).id !== 'string' ||
+            !existingById.has(String((m as Record<string, unknown>).id))
+        );
+        if (unknownMember) {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'Cannot add household members beyond your allocated invitation slots.',
+            },
+            400
+          );
+        }
+      }
       const rawMembers = Array.isArray(body.members)
         ? body.members
           .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-          .map((m) => ({
-            ...(typeof m.id === 'string' ? { id: m.id } : {}),
-            fullName: String(m.fullName ?? '').trim(),
-            ...(typeof m.firstName === 'string' || m.firstName === null
-              ? { firstName: m.firstName }
-              : {}),
-            ...(typeof m.lastName === 'string' || m.lastName === null
-              ? { lastName: m.lastName }
-              : {}),
-            ...(m.role === 'PRIMARY' ||
-              m.role === 'PARTNER' ||
-              m.role === 'CHILD' ||
-              m.role === 'PLUS_ONE'
-              ? { role: m.role as HouseholdMemberRole }
-              : {}),
-            ...(typeof m.email === 'string' || m.email === null ? { email: m.email } : {}),
-            ...(typeof m.phone === 'string' || m.phone === null ? { phone: m.phone } : {}),
-            ...(typeof m.dietaryNotes === 'string' || m.dietaryNotes === null
-              ? { dietaryNotes: m.dietaryNotes }
-              : {}),
-            ...(Array.isArray(m.tags) ? { tags: m.tags.map(String) } : {}),
-          }))
+          .map((m) => {
+            const existing = typeof m.id === 'string' ? existingById.get(m.id) : undefined;
+            const role = existing?.role ?? 'PLUS_ONE';
+            const trimmedName = String(m.fullName ?? '').trim();
+            const resolvedFullName =
+              role === 'PLUS_ONE' && !trimmedName ? 'Open Plus-One Slot' : trimmedName;
+            return {
+              ...(typeof m.id === 'string' ? { id: m.id } : {}),
+              fullName: resolvedFullName,
+              ...(typeof m.firstName === 'string' || m.firstName === null
+                ? { firstName: m.firstName }
+                : {}),
+              ...(typeof m.lastName === 'string' || m.lastName === null
+                ? { lastName: m.lastName }
+                : {}),
+              role,
+              ...(typeof m.email === 'string' || m.email === null ? { email: m.email } : {}),
+              ...(typeof m.phone === 'string' || m.phone === null ? { phone: m.phone } : {}),
+              ...(typeof m.dietaryNotes === 'string' || m.dietaryNotes === null
+                ? { dietaryNotes: m.dietaryNotes }
+                : {}),
+              ...(Array.isArray(m.tags) ? { tags: m.tags.map(String) } : {}),
+            };
+          })
           .filter((m) => m.fullName.length > 0)
         : undefined;
       if (Array.isArray(body.members) && (!rawMembers || rawMembers.length === 0)) {

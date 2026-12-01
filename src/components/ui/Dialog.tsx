@@ -92,6 +92,7 @@ function DialogInner({
 
   const finalLabelId = ariaLabelledby || (title ? `dialog-title-${defaultId}` : undefined);
   const finalDescId = ariaDescribedby || (description ? `dialog-desc-${defaultId}` : undefined);
+  const hasCustomMaxWidth = Boolean(className && /(?:^|\s)max-w-/.test(className));
 
   return (
     <Overlay
@@ -102,7 +103,8 @@ function DialogInner({
       allowToastInteraction={role !== 'alertdialog'}
       layoutClassName={layoutClassName}
       className={cn(
-        'bg-white dark:bg-zinc-900 rounded-lg shadow-[var(--shadow-overlay)] w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col print:max-h-none print:overflow-visible overflow-hidden text-gray-900 dark:text-zinc-50 border',
+        'bg-white dark:bg-zinc-900 rounded-lg shadow-[var(--shadow-overlay)] w-full max-h-[calc(100vh-2rem)] flex flex-col print:max-h-none print:overflow-visible overflow-hidden text-gray-900 dark:text-zinc-50 border',
+        !hasCustomMaxWidth && 'max-w-md',
         className
       )}
       style={{

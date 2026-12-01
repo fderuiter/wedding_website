@@ -1156,6 +1156,29 @@ export async function handlePublicRoutes(
     }
 
     const body = await readJsonBody(request);
+    if (Array.isArray(body.members)) {
+      const snap = store.getSnapshot();
+      const currentInvite = resolveActiveInvitation(snap);
+      if (currentInvite) {
+        const existingMembers = getOrderedDemoHouseholdMembers(snap, currentInvite);
+        const existingIds = new Set(existingMembers.map((m) => m.id));
+        const hasExtraOrUnknown =
+          body.members.length > existingMembers.length ||
+          body.members.some(
+            (raw) =>
+              !raw ||
+              typeof raw !== 'object' ||
+              typeof (raw as Record<string, unknown>).id !== 'string' ||
+              !existingIds.has(String((raw as Record<string, unknown>).id))
+          );
+        if (hasExtraOrUnknown) {
+          return errorJson(
+            400,
+            'Cannot add household members beyond your allocated invitation slots.'
+          );
+        }
+      }
+    }
     const updated = store.mutate((draft) => {
       const invite = resolveActiveInvitation(draft);
       if (!invite) return null;

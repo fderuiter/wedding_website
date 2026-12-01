@@ -216,17 +216,21 @@ export function formatAttendanceLabel(item: AttendanceStatusItem): string {
   return 'Pending';
 }
 
+export const OPEN_PLUS_ONE_PLACEHOLDER = 'Open Plus-One Slot';
+
 export function isPlaceholderPlusOneName(name: string | null | undefined): boolean {
   if (!name) return true;
   const trimmed = name.trim();
   if (!trimmed) return true;
-  return /^(plus[- ]?one\s*#?\d+|guest\s*\+\d+)$/i.test(trimmed);
+  return /^(open\s+plus[- ]?one(?:\s+slot)?|unnamed\s+plus[- ]?one|plus[- ]?one(?:\s*#?\s*\d+)?|guest(?:\s*[+#]?\s*\d+)?)$/i.test(
+    trimmed
+  );
 }
 
 /**
  * Derives an ordered list of relational HouseholdMemberDTO objects from an InvitationCode-like record.
- * Prefers persisted `item.members` (sorted by `displayOrder`), and falls back deterministically to
- * legacy scalar/JSONB fields when `members` is absent (such as in isolated unit test mocks).
+ * Reconciles persisted `item.members` (sorted by `displayOrder`) with `plusOneAllocations` and legacy
+ * companion fields so households with open or scalar-allocated plus-ones are never locked into 1-member mode.
  */
 export function deriveHouseholdMembersFromInvitation(item: {
   id?: string | null;
@@ -243,39 +247,93 @@ export function deriveHouseholdMembersFromInvitation(item: {
   members?: ReadonlyArray<Partial<HouseholdMemberDTO>> | null;
 }): HouseholdMemberDTO[] {
   const inviteId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : 'inv';
+  const extra = parseExtraFieldsObject(item.extraFields);
+  const extraNames =
+    extra && Array.isArray(extra.plusOneNames)
+      ? extra.plusOneNames
+        .filter((v): v is string => typeof v === 'string')
+        .map((v) => v.trim())
+      : [];
+  const legacyFirstComp = [item.plusOneFirstName, item.plusOneLastName]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.trim())
+    .join(' ');
+  const seatNumbers = Array.isArray(item.plusOneSeatNumbers) ? item.plusOneSeatNumbers : [];
 
   if (Array.isArray(item.members) && item.members.length > 0) {
-    return [...item.members]
-      .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
-      .map((m, idx) => {
-        const fullName = (m.fullName || (idx === 0 ? item.guestName : '') || `Member #${idx + 1}`).trim();
-        const split = splitMemberFullName(fullName);
-        const role: HouseholdMemberRole =
-          m.role === 'PRIMARY' || m.role === 'PARTNER' || m.role === 'CHILD' || m.role === 'PLUS_ONE'
+    const sorted = [...item.members].sort((a, b) => {
+      const aPrimary = a.role === 'PRIMARY' ? 0 : 1;
+      const bPrimary = b.role === 'PRIMARY' ? 0 : 1;
+      if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+      return (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+    });
+
+    const normalized: HouseholdMemberDTO[] = sorted.map((m, idx) => {
+      const rawName = (m.fullName || '').trim();
+      const fullName =
+        rawName ||
+        (idx === 0 ? (item.guestName || '').trim() || 'Primary Guest' : OPEN_PLUS_ONE_PLACEHOLDER);
+      const isPlaceholder = idx > 0 && isPlaceholderPlusOneName(fullName);
+      const split = isPlaceholder
+        ? { firstName: null, lastName: null }
+        : splitMemberFullName(fullName);
+      const role: HouseholdMemberRole =
+        idx === 0
+          ? 'PRIMARY'
+          : m.role === 'PARTNER' || m.role === 'CHILD' || m.role === 'PLUS_ONE'
             ? m.role
-            : idx === 0
-              ? 'PRIMARY'
+            : isPlaceholder
+              ? 'PLUS_ONE'
               : 'PARTNER';
-        return {
-          id: m.id && m.id.trim() ? m.id.trim() : `${inviteId}-member-${idx}`,
-          invitationCodeId: m.invitationCodeId ?? inviteId,
-          fullName,
-          firstName: m.firstName ?? split.firstName,
-          lastName: m.lastName ?? split.lastName,
-          role,
-          email: m.email ?? null,
-          phone: m.phone ?? null,
-          dietaryNotes: m.dietaryNotes ?? null,
-          tags: Array.isArray(m.tags)
-            ? m.tags.filter((t: unknown): t is string => typeof t === 'string')
-            : [],
-          displayOrder: typeof m.displayOrder === 'number' ? m.displayOrder : idx,
-          seatNumber: typeof m.seatNumber === 'number' && m.seatNumber > 0 ? m.seatNumber : null,
-        };
+      return {
+        id: m.id && m.id.trim() ? m.id.trim() : `${inviteId}-member-${idx}`,
+        invitationCodeId: m.invitationCodeId ?? inviteId,
+        fullName,
+        firstName: m.firstName !== undefined ? m.firstName : split.firstName,
+        lastName: m.lastName !== undefined ? m.lastName : split.lastName,
+        role,
+        email: m.email ?? null,
+        phone: m.phone ?? null,
+        dietaryNotes: m.dietaryNotes ?? null,
+        tags: Array.isArray(m.tags)
+          ? m.tags.filter((t: unknown): t is string => typeof t === 'string')
+          : [],
+        displayOrder: idx,
+        seatNumber: typeof m.seatNumber === 'number' && m.seatNumber > 0 ? m.seatNumber : null,
+      };
+    });
+
+    const existingCompanions = Math.max(0, normalized.length - 1);
+    const targetCompanions = Math.max(existingCompanions, item.plusOneAllocations ?? 0);
+
+    const usedIds = new Set(normalized.map((m) => m.id));
+    for (let c = existingCompanions; c < targetCompanions; c++) {
+      let syntheticId = `${inviteId}-member-${c + 1}`;
+      let suffix = 1;
+      while (usedIds.has(syntheticId)) {
+        syntheticId = `${inviteId}-member-${c + 1}-${suffix++}`;
+      }
+      usedIds.add(syntheticId);
+
+      normalized.push({
+        id: syntheticId,
+        invitationCodeId: inviteId,
+        fullName: OPEN_PLUS_ONE_PLACEHOLDER,
+        firstName: null,
+        lastName: null,
+        role: 'PLUS_ONE',
+        email: null,
+        phone: null,
+        dietaryNotes: null,
+        tags: [],
+        displayOrder: c + 1,
+        seatNumber: null,
       });
+    }
+
+    return normalized;
   }
 
-  const extra = parseExtraFieldsObject(item.extraFields);
   const primaryName = (item.guestName || '').trim() || 'Primary Guest';
   const primarySplit = splitMemberFullName(primaryName);
   const primaryPhone =
@@ -298,17 +356,6 @@ export function deriveHouseholdMembersFromInvitation(item: {
     },
   ];
 
-  const extraNames =
-    extra && Array.isArray(extra.plusOneNames)
-      ? extra.plusOneNames
-        .filter((v): v is string => typeof v === 'string')
-        .map((v) => v.trim())
-      : [];
-  const legacyFirstComp = [item.plusOneFirstName, item.plusOneLastName]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .map((v) => v.trim())
-    .join(' ');
-  const seatNumbers = Array.isArray(item.plusOneSeatNumbers) ? item.plusOneSeatNumbers : [];
   const companionCount = Math.max(
     item.plusOneAllocations ?? 0,
     extraNames.filter(Boolean).length,
@@ -317,8 +364,9 @@ export function deriveHouseholdMembersFromInvitation(item: {
   );
 
   for (let c = 0; c < companionCount; c++) {
-    const explicitName = extraNames[c] || (c === 0 ? legacyFirstComp : '') || '';
-    const fullName = explicitName || `Plus-One #${c + 1}`;
+    const rawCandidate = extraNames[c] || (c === 0 ? legacyFirstComp : '') || '';
+    const explicitName = isPlaceholderPlusOneName(rawCandidate) ? '' : rawCandidate;
+    const fullName = explicitName || OPEN_PLUS_ONE_PLACEHOLDER;
     const split = explicitName ? splitMemberFullName(explicitName) : { firstName: null, lastName: null };
     const isChild = Boolean(explicitName && /\b(kid|kids|child|children|infant|toddler)\b/i.test(explicitName));
     const role: HouseholdMemberRole = isChild

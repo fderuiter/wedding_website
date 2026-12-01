@@ -28,7 +28,28 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   const service = new InvitationCodeAdminService();
 
   try {
-    const result = await service.mergeDuplicates(payload.primaryId, payload.secondaryIds, 'Admin');
+    const mergeOptions =
+      payload.targetTableId !== undefined || payload.memberResolutions !== undefined
+        ? {
+          ...(payload.targetTableId !== undefined ? { targetTableId: payload.targetTableId } : {}),
+          ...(payload.memberResolutions !== undefined
+            ? { memberResolutions: payload.memberResolutions }
+            : {}),
+        }
+        : undefined;
+
+    if (payload.dryRun) {
+      const preview = await service.previewMergeDuplicates(
+        payload.primaryId,
+        payload.secondaryIds,
+        mergeOptions
+      );
+      return NextResponse.json(preview, { status: 200 });
+    }
+
+    const result = mergeOptions
+      ? await service.mergeDuplicates(payload.primaryId, payload.secondaryIds, 'Admin', mergeOptions)
+      : await service.mergeDuplicates(payload.primaryId, payload.secondaryIds, 'Admin');
     return NextResponse.json(result, { status: 200 });
   } catch (error: unknown) {
     if (error instanceof ApiError) throw error;

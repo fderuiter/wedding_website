@@ -10,7 +10,9 @@ import {
 } from '@/lib/requestContext';
 import {
   GuestAddressUpdateSchema,
+  OPEN_PLUS_ONE_PLACEHOLDER,
   deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
   type HouseholdMemberDTO,
 } from '@/features/registry';
 import { mergeDietaryNotes, splitMemberFullName } from '@/utils/invitationValidation';
@@ -89,6 +91,39 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
           orderBy: { displayOrder: 'asc' },
         })
         : undefined;
+    const expectedMinCount = 1 + Math.max(0, record.plusOneAllocations ?? 0);
+    if (
+      memberDelegate &&
+      typeof memberDelegate.create === 'function' &&
+      record.id &&
+      Array.isArray(dbMembers) &&
+      dbMembers.length < expectedMinCount
+    ) {
+      const synthesized = deriveHouseholdMembersFromInvitation({
+        ...record,
+        members: dbMembers.length > 0 ? dbMembers : undefined,
+      });
+      const existingIds = new Set(dbMembers.map((m) => m.id));
+      for (const sm of synthesized) {
+        if (existingIds.has(sm.id)) continue;
+        const created = await memberDelegate.create({
+          data: {
+            invitationCodeId: record.id,
+            fullName: sm.fullName,
+            firstName: sm.firstName,
+            lastName: sm.lastName,
+            role: sm.role,
+            email: sm.email,
+            phone: sm.phone,
+            dietaryNotes: sm.dietaryNotes,
+            tags: sm.tags,
+            displayOrder: sm.displayOrder,
+            seatNumber: sm.seatNumber,
+          },
+        });
+        dbMembers.push(created);
+      }
+    }
     if (includeRoster || Array.isArray(dbMembers)) {
       membersPayload = deriveHouseholdMembersFromInvitation({
         ...record,
@@ -197,6 +232,33 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
       ...existing,
       members: Array.isArray(dbMembers) && dbMembers.length > 0 ? dbMembers : undefined,
     });
+
+    if (submittedMembers.length > baselineMembers.length) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Cannot add household members beyond your allocated invitation slots.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const baselineById = new Map(baselineMembers.map((m) => [m.id, m]));
+    const seenSubmittedIds = new Set<string>();
+    for (const sm of submittedMembers) {
+      if (!baselineById.has(sm.id) || seenSubmittedIds.has(sm.id)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              'Household member does not belong to your invitation or exceeds your plus-one allocation.',
+          },
+          { status: 400 }
+        );
+      }
+      seenSubmittedIds.add(sm.id);
+    }
+
     const dbIds = new Set((dbMembers ?? []).map((m) => m.id));
     const submittedById = new Map(submittedMembers.map((m) => [m.id, m]));
 
@@ -204,11 +266,51 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     for (const member of baselineMembers) {
       const incoming = submittedById.get(member.id);
       if (!incoming) {
-        nextMembers.push(member);
+        if (
+          memberDelegate &&
+          existing.id &&
+          !dbIds.has(member.id) &&
+          typeof memberDelegate.create === 'function'
+        ) {
+          const created = await memberDelegate.create({
+            data: {
+              invitationCodeId: existing.id,
+              fullName: member.fullName,
+              firstName: member.firstName,
+              lastName: member.lastName,
+              role: member.role,
+              email: member.email,
+              phone: member.phone,
+              dietaryNotes: member.dietaryNotes,
+              tags: member.tags,
+              displayOrder: member.displayOrder,
+              seatNumber: member.seatNumber,
+            },
+          });
+          nextMembers.push({ ...member, id: created.id });
+        } else {
+          nextMembers.push(member);
+        }
         continue;
       }
-      const nextFullName = incoming.fullName.trim();
-      const split = splitMemberFullName(nextFullName);
+
+      const rawTrimmedName = incoming.fullName.trim();
+      const isUnclaimedOpenPlusOne =
+        member.role === 'PLUS_ONE' && (!rawTrimmedName || isPlaceholderPlusOneName(rawTrimmedName));
+      if (!rawTrimmedName && !isUnclaimedOpenPlusOne) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Guest name is required and must be under 100 characters.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const nextFullName = isUnclaimedOpenPlusOne ? OPEN_PLUS_ONE_PLACEHOLDER : rawTrimmedName;
+      const split = isUnclaimedOpenPlusOne
+        ? { firstName: null, lastName: null }
+        : splitMemberFullName(nextFullName);
       const nextEmail =
         incoming.email !== undefined ? (incoming.email ? incoming.email.trim() : null) : member.email;
       const nextPhone =
@@ -275,12 +377,13 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     updateData.dietaryNotes = mergeDietaryNotes(nextMembers.map((m) => m.dietaryNotes));
 
     const companions = nextMembers.filter((m) => m.id !== primary?.id);
+    const namedCompanions = companions.filter((c) => !isPlaceholderPlusOneName(c.fullName));
     if (companions.length > 0) {
-      const firstCompanion = companions[0];
-      updateData.plusOneFirstName = firstCompanion.firstName;
-      updateData.plusOneLastName = firstCompanion.lastName;
+      const firstNamedCompanion = namedCompanions[0] ?? null;
+      updateData.plusOneFirstName = firstNamedCompanion?.firstName ?? null;
+      updateData.plusOneLastName = firstNamedCompanion?.lastName ?? null;
       const nextExtra = parseExtraObject(existing.extraFields);
-      nextExtra.plusOneNames = companions.map((c) => c.fullName);
+      nextExtra.plusOneNames = namedCompanions.map((c) => c.fullName);
       if (primary?.phone) {
         nextExtra.phone = primary.phone;
       }

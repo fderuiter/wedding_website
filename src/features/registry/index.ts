@@ -26,6 +26,23 @@ export {
   AdminDeleteContributorSchema,
   InvitationCatalogQuerySchema,
 } from './schemas';
+export {
+  extractDietaryTags,
+  matchDietaryCategory,
+  getAttendanceStatus,
+  formatAttendanceLabel,
+  formatGuestPlusOneNames,
+  formatGuestMealSelections,
+  formatGuestCustomAnswers,
+  hasAddressCollectionTag,
+  extractHouseholdNotes,
+  isAddressComplete,
+  generateRandomCode,
+  deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
+  OPEN_PLUS_ONE_PLACEHOLDER,
+} from './utils/invitation';
+export type { AttendanceStatus } from './utils/invitation';
 export { registryService } from './service';
 export { registryRepository } from './repository';
 export { thankYouService, ThankYouService } from './thank-you.service';
@@ -55,6 +72,10 @@ export type {
   DryRunValidationResponse,
   MergeInvitationCodesDTO,
   MergeInvitationCodesResult,
+  MergeInvitationCodesPreviewResult,
+  MergePreviewMemberItem,
+  MergeMemberResolutionInput,
+  MergeDuplicatesOptions,
   PublicAddressCollectDTO,
   ContributorStatus,
   AdminUpdateContributorInput,
@@ -66,7 +87,10 @@ export {
   dispatchPoliteReminderNotification,
 } from './notifications';
 export { GET as registryClaimGET, POST as registryClaimPOST } from './api/claim';
-export { InvitationCodeAdminService } from './invitation-code.admin.service';
+export {
+  InvitationCodeAdminService,
+  projectHouseholdScalarsInTx,
+} from './invitation-code.admin.service';
 export { RegistryItemAdminService } from './admin.service';
 export { useRegistryCapabilities } from './hooks/useRegistryCapabilities';
 export { default as RegistryPage } from './pages/index';
@@ -89,19 +113,3 @@ export { POST as registryScrapePOST } from './api/scrape';
 export { POST as registryBatchScrapePOST } from './api/batch-scrape';
 export { ContributorLifecycleBadge } from './components/ContributorLifecycleBadge';
 export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';
-export {
-  extractDietaryTags,
-  matchDietaryCategory,
-  getAttendanceStatus,
-  formatAttendanceLabel,
-  formatGuestPlusOneNames,
-  formatGuestMealSelections,
-  formatGuestCustomAnswers,
-  hasAddressCollectionTag,
-  extractHouseholdNotes,
-  isAddressComplete,
-  generateRandomCode,
-  deriveHouseholdMembersFromInvitation,
-  isPlaceholderPlusOneName,
-} from './utils/invitation';
-export type { AttendanceStatus } from './utils/invitation';
