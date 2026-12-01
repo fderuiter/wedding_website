@@ -60,6 +60,7 @@ jobs:
       attestations: read
     outputs:
       resolved_sha: ${{ steps.resolve.outputs.resolved_sha }}
+      is_main_ancestor: ${{ steps.resolve.outputs.is_main_ancestor }}
       promote_existing: ${{ steps.inspect-ghcr.outputs.promote_existing }}
       amd64_digest: ${{ steps.inspect-ghcr.outputs.amd64_digest }}
       arm64_digest: ${{ steps.inspect-ghcr.outputs.arm64_digest }}
@@ -82,6 +83,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+          RAW_INPUT_TAG: ${{ inputs.tag_name }}
           CURRENT_SHA: ${{ github.sha }}
         run: |
           if [ -n "$INPUT_COMMIT_SHA" ] && [[ ! "$INPUT_COMMIT_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
@@ -94,6 +96,7 @@ jobs:
             echo "::error::Resolved target SHA '${RESOLVED_SHA}' is not a valid 40-character commit SHA."
             exit 1
           fi
+          RESOLVED_SHA_LOWER=$(printf '%s' "$RESOLVED_SHA" | tr '[:upper:]' '[:lower:]')
 
           GIT_AUTH_ARGS=()
           ORIGIN_URL=$(git remote get-url origin 2>/dev/null || true)
@@ -105,7 +108,10 @@ jobs:
           fi
 
           if git remote get-url origin >/dev/null 2>&1; then
-            git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin \
+              +refs/heads/main:refs/remotes/origin/main \
+              '+refs/heads/release/*:refs/remotes/origin/release/*' \
+              '+refs/tags/v*:refs/tags/v*'
           fi
 
           if ! git show-ref --verify --quiet refs/remotes/origin/main; then
@@ -124,169 +130,89 @@ jobs:
             exit 1
           fi
 
-          if ! git merge-base --is-ancestor "$RESOLVED_SHA" refs/remotes/origin/main; then
-            echo "::error::Target commit '${RESOLVED_SHA}' is not an ancestor of origin/main. Refusing to build or sign unmerged artifact."
-            exit 1
+          IS_MAIN_ANCESTOR="false"
+          if git merge-base --is-ancestor "$RESOLVED_SHA" refs/remotes/origin/main; then
+            IS_MAIN_ANCESTOR="true"
+            echo "Verified target commit ${RESOLVED_SHA} is an ancestor of origin/main."
+          else
+            CANDIDATE_RELEASE_TAG=""
+            if [ -n "${RAW_INPUT_TAG:-}" ]; then
+              CANDIDATE_RELEASE_TAG="$RAW_INPUT_TAG"
+            elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+              CANDIDATE_RELEASE_TAG="$GITHUB_REF_NAME"
+            elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+              CANDIDATE_RELEASE_TAG="${GITHUB_REF#refs/tags/}"
+            fi
+
+            SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+            MAINTENANCE_LINEAGE_VERIFIED="false"
+
+            if [[ "$CANDIDATE_RELEASE_TAG" =~ $SEMVER_TAG_PATTERN ]]; then
+              RELEASE_SERIES="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+              TAG_COMMIT_SHA=$(git rev-parse --verify "refs/tags/${CANDIDATE_RELEASE_TAG}^{commit}" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+              if [ "$TAG_COMMIT_SHA" = "$RESOLVED_SHA_LOWER" ]; then
+                ON_RELEASE_BRANCH="false"
+                while IFS= read -r rel_ref; do
+                  [ -z "$rel_ref" ] && continue
+                  if git merge-base --is-ancestor "$RESOLVED_SHA" "$rel_ref" 2>/dev/null; then
+                    ON_RELEASE_BRANCH="true"
+                    break
+                  fi
+                done < <(git for-each-ref --format='%(refname)' 'refs/remotes/origin/release/*' 2>/dev/null || true)
+
+                if [ "$ON_RELEASE_BRANCH" = "true" ]; then
+                  MAIN_HEAD_SHA=$(git rev-parse refs/remotes/origin/main | tr '[:upper:]' '[:lower:]')
+                  while IFS= read -r base_tag; do
+                    [ -z "$base_tag" ] && continue
+                    [ "$base_tag" = "$CANDIDATE_RELEASE_TAG" ] && continue
+                    if [[ "$base_tag" =~ $SEMVER_TAG_PATTERN ]] && [ "v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" = "$RELEASE_SERIES" ]; then
+                      BASE_TAG_SHA=$(git rev-parse --verify "refs/tags/${base_tag}^{commit}" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+                      if [[ "$BASE_TAG_SHA" =~ ^[a-f0-9]{40}$ ]] &&
+                         [ "$BASE_TAG_SHA" != "$MAIN_HEAD_SHA" ] &&
+                         git merge-base --is-ancestor "$BASE_TAG_SHA" refs/remotes/origin/main 2>/dev/null &&
+                         git merge-base --is-ancestor "$BASE_TAG_SHA" "$RESOLVED_SHA" 2>/dev/null; then
+                        MAINTENANCE_LINEAGE_VERIFIED="true"
+                        echo "Verified N-1 maintenance tag ${CANDIDATE_RELEASE_TAG} (${RESOLVED_SHA}) on origin/release/* descending from ${base_tag} (${BASE_TAG_SHA}) on origin/main."
+                        break
+                      fi
+                    fi
+                  done < <(git for-each-ref --format='%(refname:short)' "refs/tags/${RELEASE_SERIES}.*" 2>/dev/null || true)
+                fi
+              fi
+            fi
+
+            if [ "$MAINTENANCE_LINEAGE_VERIFIED" != "true" ]; then
+              echo "::error::Target commit '${RESOLVED_SHA}' is not an ancestor of origin/main and does not qualify as an N-1 v* tag on origin/release/* descending from a matching vMAJOR.MINOR.* tag on an advanced origin/main. Refusing to build or sign unmerged artifact."
+              exit 1
+            fi
           fi
 
           echo "resolved_sha=${RESOLVED_SHA}" >> "$GITHUB_OUTPUT"
-          echo "Verified target commit ${RESOLVED_SHA} is an ancestor of origin/main."
+          echo "is_main_ancestor=${IS_MAIN_ANCESTOR}" >> "$GITHUB_OUTPUT"
 
       - name: Poll Active CI Runs & Verify Passing CI Status
         id: verify-ci
         timeout-minutes: 42
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           RESOLVED_SHA: ${{ steps.resolve.outputs.resolved_sha }}
         run: |
-          if [[ ! "$RESOLVED_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
-            echo "::error::Invalid target commit SHA '${RESOLVED_SHA}'."
-            exit 1
-          fi
-
-          API_BASE="${GITHUB_API_URL:-https://api.github.com}"
-          MAX_TIMEOUT="${CI_POLL_TIMEOUT_SECONDS:-2400}"
-          POLL_INTERVAL="${CI_POLL_INTERVAL_SECONDS:-15}"
-          if [ "${EVENT_NAME:-}" = "push" ]; then
-            INITIAL_GRACE="${CI_INITIAL_GRACE_SECONDS:-30}"
-          else
-            INITIAL_GRACE="${CI_INITIAL_GRACE_SECONDS:-0}"
-          fi
-
-          AUTH_ARGS=()
-          if [ -n "${GH_TOKEN:-}" ]; then
-            AUTH_ARGS=(-H "Authorization: Bearer ${GH_TOKEN}")
-          fi
-
-          START_TIME=$(date +%s)
-          OBSERVED_ACTIVE_IDS=""
-
-          while true; do
-            NOW=$(date +%s)
-            ELAPSED=$((NOW - START_TIME))
-
-            if ! RUNS_JSON=$(curl -fsSL \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "${AUTH_ARGS[@]}" \
-              "${API_BASE}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${RESOLVED_SHA}&per_page=100"); then
-              echo "::error::Failed to query ci.yml workflow runs for commit '${RESOLVED_SHA}' in '${GITHUB_REPOSITORY}'."
-              exit 1
-            fi
-
-            MATCHED_RUNS=$(printf '%s' "$RUNS_JSON" | jq -c \
-              --arg sha "$RESOLVED_SHA" \
-              --arg repo "$GITHUB_REPOSITORY" '
-              [
-                .workflow_runs[]?
-                | select((.head_sha // "" | ascii_downcase) == ($sha | ascii_downcase))
-                | select((.head_repository == null) or ((.head_repository.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)))
-              ]
-            ')
-
-            TOTAL_COUNT=$(printf '%s' "$MATCHED_RUNS" | jq 'length')
-            ACTIVE_IDS=$(printf '%s' "$MATCHED_RUNS" | jq -r '[.[] | select(.status != "completed") | (.id | tostring)] | join(",")')
-
-            if [ -n "$ACTIVE_IDS" ]; then
-              IFS=',' read -r -a CURRENT_ACTIVE <<< "$ACTIVE_IDS"
-              for run_id in "${CURRENT_ACTIVE[@]}"; do
-                [ -z "$run_id" ] && continue
-                case ",${OBSERVED_ACTIVE_IDS}," in
-                  *",${run_id},"*) ;;
-                  *) OBSERVED_ACTIVE_IDS="${OBSERVED_ACTIVE_IDS:+${OBSERVED_ACTIVE_IDS},}${run_id}" ;;
-                esac
-              done
-
-              if [ "$ELAPSED" -ge "$MAX_TIMEOUT" ]; then
-                echo "::error::Timed out after ${MAX_TIMEOUT}s waiting for active ci.yml run(s) [${ACTIVE_IDS}] for commit '${RESOLVED_SHA}'."
-                exit 1
-              fi
-
-              echo "Waiting for active ci.yml run(s) [${ACTIVE_IDS}] on commit ${RESOLVED_SHA} (elapsed: ${ELAPSED}s)..."
-              sleep "$POLL_INTERVAL"
-              continue
-            fi
-
-            if [ "$TOTAL_COUNT" -eq 0 ] && [ "$ELAPSED" -lt "$INITIAL_GRACE" ]; then
-              echo "No ci.yml workflow runs registered yet for pushed commit ${RESOLVED_SHA}; retrying in ${POLL_INTERVAL}s (elapsed: ${ELAPSED}s)..."
-              sleep "$POLL_INTERVAL"
-              continue
-            fi
-
-            if [ -n "$OBSERVED_ACTIVE_IDS" ]; then
-              WAITED_SUCCESS_ID=$(printf '%s' "$MATCHED_RUNS" | jq -r \
-                --arg ids ",${OBSERVED_ACTIVE_IDS}," '
-                [
-                  .[]
-                  | select(.status == "completed" and .conclusion == "success")
-                  | ("," + (.id | tostring) + ",") as $needle
-                  | select($ids | contains($needle))
-                  | (.id | tostring)
-                ][0] // empty
-              ')
-              if [ -z "$WAITED_SUCCESS_ID" ]; then
-                echo "::error::Active ci.yml workflow run(s) [${OBSERVED_ACTIVE_IDS}] for commit '${RESOLVED_SHA}' completed without success. Blocking artifact build and provenance signing."
-                exit 1
-              fi
-              VERIFIED_RUN_ID="$WAITED_SUCCESS_ID"
-            else
-              VERIFIED_RUN_ID=$(printf '%s' "$MATCHED_RUNS" | jq -r '
-                [.[] | select(.status == "completed" and .conclusion == "success") | (.id | tostring)][0] // empty
-              ')
-            fi
-
-            if [ -z "$VERIFIED_RUN_ID" ]; then
-              echo "::error::No completed successful ci.yml workflow run found for commit '${RESOLVED_SHA}' in '${GITHUB_REPOSITORY}'. Blocking artifact build and provenance signing."
-              exit 1
-            fi
-
-            echo "Verified passing ci.yml run (ID: ${VERIFIED_RUN_ID}) for commit ${RESOLVED_SHA}."
-            echo "### 🟢 Pre-Publish CI Verification Gate" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **Target Commit SHA:** \`${RESOLVED_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **Verified CI Run ID:** \`${VERIFIED_RUN_ID}\`" >> "$GITHUB_STEP_SUMMARY"
-            echo "- **CI Status:** \`VERIFIED\`" >> "$GITHUB_STEP_SUMMARY"
-            break
-          done
+          VERIFIED_ROW=$(bash ./scripts/verify-release-target.sh --target-sha "$RESOLVED_SHA" --poll-ci)
+          IFS='|' read -r _ _ _ VERIFIED_RUN_ID <<< "$VERIFIED_ROW"
+          echo "Verified passing ci.yml run (ID: ${VERIFIED_RUN_ID}) for commit ${RESOLVED_SHA}."
 
       - name: Verify Successful CI Run for Commit
         timeout-minutes: 3
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           TARGET_SHA: ${{ steps.resolve.outputs.resolved_sha }}
-        with:
-          script: |
-            const targetSha = process.env.TARGET_SHA;
-            const fullRepo = `${context.repo.owner}/${context.repo.repo}`;
-            const runs = await github.paginate(
-              github.rest.actions.listWorkflowRuns,
-              {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: 'ci.yml',
-                head_sha: targetSha,
-                status: 'completed',
-                per_page: 100,
-              }
-            );
-
-            const successfulRun = runs.find(
-              (run) =>
-                run.conclusion === 'success' &&
-                run.head_sha === targetSha &&
-                (!run.head_repository || run.head_repository.full_name === fullRepo)
-            );
-
-            if (!successfulRun) {
-              core.setFailed(
-                `No completed successful CI workflow run found for commit ${targetSha} in ${fullRepo}. Artifact publication aborted.`
-              );
-              return;
-            }
-
-            core.info(
-              `Verified successful CI run #${successfulRun.run_number} (ID: ${successfulRun.id}) for commit ${targetSha}.`
-            );
+        run: |
+          VERIFIED_ROW=$(bash ./scripts/verify-release-target.sh --target-sha "$TARGET_SHA" --ci-only)
+          IFS='|' read -r _ _ _ VERIFIED_RUN_ID <<< "$VERIFIED_ROW"
+          echo "Verified successful CI run (ID: ${VERIFIED_RUN_ID}) for commit ${TARGET_SHA}."
 
       - name: Compute Image Tag & Targets
         id: meta
@@ -295,6 +221,7 @@ jobs:
           RAW_INPUT_TAG: ${{ inputs.tag_name }}
           INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
           STEPS_RESOLVED_SHA: ${{ steps.resolve.outputs.resolved_sha }}
+          IS_MAIN_ANCESTOR: ${{ steps.resolve.outputs.is_main_ancestor }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' && 'configured' || '' }}
         run: |
@@ -351,7 +278,19 @@ jobs:
 
           STABLE_SEMVER_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+[0-9A-Za-z.-]+)?$'
           PUBLISH_LATEST="false"
-          if [ -z "$RAW_INPUT_TAG" ] &&
+          MAIN_ANCESTOR_OK="${IS_MAIN_ANCESTOR:-}"
+          if [ -z "$MAIN_ANCESTOR_OK" ]; then
+            if git show-ref --verify --quiet refs/remotes/origin/main &&
+               git merge-base --is-ancestor "$RESOLVED_SHA" refs/remotes/origin/main 2>/dev/null; then
+              MAIN_ANCESTOR_OK="true"
+            elif ! git show-ref --verify --quiet refs/remotes/origin/main; then
+              MAIN_ANCESTOR_OK="true"
+            else
+              MAIN_ANCESTOR_OK="false"
+            fi
+          fi
+          if [ "$MAIN_ANCESTOR_OK" = "true" ] &&
+             [ -z "$RAW_INPUT_TAG" ] &&
              [ -z "$INPUT_COMMIT_SHA" ] &&
              [ "${EVENT_NAME:-push}" != "workflow_dispatch" ] &&
              [ "${EVENT_NAME:-push}" != "workflow_call" ] &&
@@ -371,6 +310,9 @@ jobs:
             if [ "$IS_HIGHEST_STABLE" = "true" ]; then
               PUBLISH_LATEST="true"
             fi
+          fi
+          if [ "$MAIN_ANCESTOR_OK" != "true" ]; then
+            PUBLISH_LATEST="false"
           fi
 
           REPO_LOWER=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
@@ -490,12 +432,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESOLVED_SHA: ${{ needs.preflight.outputs.resolved_sha }}
+          TAG_NAME: ${{ needs.preflight.outputs.tag_name }}
           TRUSTED_SCRIPTS_DIR: ${{ runner.temp }}/trusted-ci-scripts
         run: |
           if [[ ! "$RESOLVED_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
             echo "::error::Invalid resolved_sha '${RESOLVED_SHA}'. Must be a 40-character hexadecimal commit SHA."
             exit 1
           fi
+          RESOLVED_SHA_LOWER=$(printf '%s' "$RESOLVED_SHA" | tr '[:upper:]' '[:lower:]')
 
           rm -rf "$TRUSTED_SCRIPTS_DIR"
           mkdir -p "$TRUSTED_SCRIPTS_DIR"
@@ -511,14 +455,59 @@ jobs:
           fi
 
           if git remote get-url origin >/dev/null 2>&1; then
-            git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin \
+              +refs/heads/main:refs/remotes/origin/main \
+              '+refs/heads/release/*:refs/remotes/origin/release/*' \
+              '+refs/tags/v*:refs/tags/v*'
           fi
           if ! git cat-file -e "${RESOLVED_SHA}^{commit}" 2>/dev/null && git remote get-url origin >/dev/null 2>&1; then
             git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin "$RESOLVED_SHA" || true
           fi
           if ! git merge-base --is-ancestor "$RESOLVED_SHA" refs/remotes/origin/main; then
-            echo "::error::Target commit '${RESOLVED_SHA}' is not an ancestor of origin/main."
-            exit 1
+            CANDIDATE_RELEASE_TAG="${TAG_NAME:-}"
+            if [ -z "$CANDIDATE_RELEASE_TAG" ] && [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+              CANDIDATE_RELEASE_TAG="${GITHUB_REF_NAME:-${GITHUB_REF#refs/tags/}}"
+            fi
+            SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+            MAINTENANCE_LINEAGE_VERIFIED="false"
+
+            if [[ "$CANDIDATE_RELEASE_TAG" =~ $SEMVER_TAG_PATTERN ]]; then
+              RELEASE_SERIES="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+              TAG_COMMIT_SHA=$(git rev-parse --verify "refs/tags/${CANDIDATE_RELEASE_TAG}^{commit}" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+              if [ "$TAG_COMMIT_SHA" = "$RESOLVED_SHA_LOWER" ]; then
+                ON_RELEASE_BRANCH="false"
+                while IFS= read -r rel_ref; do
+                  [ -z "$rel_ref" ] && continue
+                  if git merge-base --is-ancestor "$RESOLVED_SHA" "$rel_ref" 2>/dev/null; then
+                    ON_RELEASE_BRANCH="true"
+                    break
+                  fi
+                done < <(git for-each-ref --format='%(refname)' 'refs/remotes/origin/release/*' 2>/dev/null || true)
+
+                if [ "$ON_RELEASE_BRANCH" = "true" ]; then
+                  MAIN_HEAD_SHA=$(git rev-parse refs/remotes/origin/main | tr '[:upper:]' '[:lower:]')
+                  while IFS= read -r base_tag; do
+                    [ -z "$base_tag" ] && continue
+                    [ "$base_tag" = "$CANDIDATE_RELEASE_TAG" ] && continue
+                    if [[ "$base_tag" =~ $SEMVER_TAG_PATTERN ]] && [ "v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" = "$RELEASE_SERIES" ]; then
+                      BASE_TAG_SHA=$(git rev-parse --verify "refs/tags/${base_tag}^{commit}" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)
+                      if [[ "$BASE_TAG_SHA" =~ ^[a-f0-9]{40}$ ]] &&
+                         [ "$BASE_TAG_SHA" != "$MAIN_HEAD_SHA" ] &&
+                         git merge-base --is-ancestor "$BASE_TAG_SHA" refs/remotes/origin/main 2>/dev/null &&
+                         git merge-base --is-ancestor "$BASE_TAG_SHA" "$RESOLVED_SHA" 2>/dev/null; then
+                        MAINTENANCE_LINEAGE_VERIFIED="true"
+                        break
+                      fi
+                    fi
+                  done < <(git for-each-ref --format='%(refname:short)' "refs/tags/${RELEASE_SERIES}.*" 2>/dev/null || true)
+                fi
+              fi
+            fi
+
+            if [ "$MAINTENANCE_LINEAGE_VERIFIED" != "true" ]; then
+              echo "::error::Target commit '${RESOLVED_SHA}' is not an ancestor of origin/main and does not qualify as an N-1 v* tag on origin/release/*."
+              exit 1
+            fi
           fi
 
           git checkout --detach "$RESOLVED_SHA"

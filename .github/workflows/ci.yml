@@ -5,9 +5,10 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
   pull_request:
   merge_group:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}

@@ -377,44 +377,14 @@ jobs:
       - name: Verify Successful CI Run for Commit
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
         timeout-minutes: 3
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           TARGET_SHA: ${{ steps.resolve-sha.outputs.target_sha }}
-        with:
-          script: |
-            const targetSha = process.env.TARGET_SHA;
-            const normalizedTargetSha = (targetSha || '').toLowerCase();
-            const fullRepo = `${context.repo.owner}/${context.repo.repo}`;
-            const normalizedFullRepo = fullRepo.toLowerCase();
-            const runs = await github.paginate(
-              github.rest.actions.listWorkflowRuns,
-              {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: 'ci.yml',
-                head_sha: targetSha,
-                status: 'completed',
-                per_page: 100,
-              }
-            );
-
-            const successfulRun = runs.find(
-              (run) =>
-                run.conclusion === 'success' &&
-                (run.head_sha || '').toLowerCase() === normalizedTargetSha &&
-                (!run.head_repository || (run.head_repository.full_name || '').toLowerCase() === normalizedFullRepo)
-            );
-
-            if (!successfulRun) {
-              core.setFailed(
-                `No completed successful CI workflow run found for commit ${targetSha} in ${fullRepo}. Release aborted.`
-              );
-              return;
-            }
-
-            core.info(
-              `Verified successful CI run #${successfulRun.run_number} (ID: ${successfulRun.id}) for commit ${targetSha}.`
-            );
+        run: |
+          VERIFIED_ROW=$(bash ./scripts/verify-release-target.sh --target-sha "$TARGET_SHA" --ci-only)
+          IFS='|' read -r _ _ _ VERIFIED_RUN_ID <<< "$VERIFIED_ROW"
+          echo "Verified successful CI run (ID: ${VERIFIED_RUN_ID}) for commit ${TARGET_SHA}."
 
       - name: Write CI Gate Summary
         env:
@@ -432,6 +402,7 @@ jobs:
       contents: read
       packages: read
       attestations: read
+      deployments: read
     needs: [ci-gate]
     if: |
       (
@@ -453,6 +424,7 @@ jobs:
           persist-credentials: false
 
       - name: Align Workspace to Verified Commit SHA
+        id: align-sha
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
@@ -486,6 +458,9 @@ jobs:
           VERIFIED_ROW=$(bash ./scripts/verify-release-target.sh "${VERIFY_ARGS[@]}")
           IFS='|' read -r RESOLVED_TARGET_SHA _ _ _ <<< "$VERIFIED_ROW"
           git checkout --detach "$RESOLVED_TARGET_SHA"
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "resolved_target_sha=${RESOLVED_TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -504,14 +479,113 @@ jobs:
 
       - name: Generate Pre-Flight Schema Migration & SQL DDL Summary
         env:
-          TARGET_ENVIRONMENT: ${{ inputs.environment || 'production' }}
-          BEFORE_SHA: ${{ github.event.before || '' }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          INPUT_ENVIRONMENT: ${{ inputs.environment }}
+          RESOLVED_TARGET_SHA: ${{ steps.align-sha.outputs.resolved_target_sha }}
         run: |
           echo "Generating pre-flight schema migration and SQL DDL summary for release review..."
-          if [[ "${BEFORE_SHA:-}" =~ ^[a-fA-F0-9]{40}$ ]] && [[ ! "${BEFORE_SHA}" =~ ^0+$ ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            node --experimental-strip-types scripts/preflight-migration-summary.ts --offline --base-ref "$BEFORE_SHA"
+          if [ "${INPUT_ENVIRONMENT:-}" = "staging" ]; then
+            SUMMARY_ENV="staging"
           else
-            node --experimental-strip-types scripts/preflight-migration-summary.ts --offline
+            SUMMARY_ENV="production"
+          fi
+
+          EFFECTIVE_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+          API_BASE="${GITHUB_API_URL:-https://api.github.com}"
+          EFFECTIVE_TARGET_SHA="${RESOLVED_TARGET_SHA:-$(git rev-parse HEAD 2>/dev/null || true)}"
+          BASE_SHA=""
+          BASE_SOURCE=""
+
+          if [ -n "$EFFECTIVE_TOKEN" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+            DEPLOYMENTS_JSON=$(curl -fsSL --connect-timeout 5 --max-time 10 \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "Authorization: Bearer ${EFFECTIVE_TOKEN}" \
+              "${API_BASE}/repos/${GITHUB_REPOSITORY}/deployments?environment=${SUMMARY_ENV}&per_page=20" 2>/dev/null || true)
+            if [[ "${DEPLOYMENTS_JSON#"${DEPLOYMENTS_JSON%%[![:space:]]*}"}" == \[* ]]; then
+              while IFS='|' read -r DEP_ID DEP_SHA DEP_PAYLOAD_SHA DEP_DRY_RUN; do
+                [ -z "$DEP_ID" ] && continue
+                if [ "$DEP_DRY_RUN" = "true" ]; then
+                  continue
+                fi
+                CANDIDATE_SHA=""
+                if [[ "${DEP_PAYLOAD_SHA:-}" =~ ^[a-fA-F0-9]{40}$ ]] && [[ ! "${DEP_PAYLOAD_SHA}" =~ ^0+$ ]]; then
+                  CANDIDATE_SHA=$(printf '%s' "$DEP_PAYLOAD_SHA" | tr '[:upper:]' '[:lower:]')
+                elif [[ "${DEP_SHA:-}" =~ ^[a-fA-F0-9]{40}$ ]] && [[ ! "${DEP_SHA}" =~ ^0+$ ]]; then
+                  CANDIDATE_SHA=$(printf '%s' "$DEP_SHA" | tr '[:upper:]' '[:lower:]')
+                fi
+                if [ -z "$CANDIDATE_SHA" ]; then
+                  continue
+                fi
+                STATUSES_JSON=$(curl -fsSL --connect-timeout 5 --max-time 10 \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "X-GitHub-Api-Version: 2022-11-28" \
+                  -H "Authorization: Bearer ${EFFECTIVE_TOKEN}" \
+                  "${API_BASE}/repos/${GITHUB_REPOSITORY}/deployments/${DEP_ID}/statuses?per_page=10" 2>/dev/null || true)
+                ACTIVE_STATE=""
+                if [[ "${STATUSES_JSON#"${STATUSES_JSON%%[![:space:]]*}"}" == \[* ]]; then
+                  ACTIVE_STATE=$(printf '%s' "$STATUSES_JSON" | jq -r '[.[]? | select(.state != null and .state != "inactive") | .state] | .[0] // empty' 2>/dev/null || true)
+                fi
+                if [ "$ACTIVE_STATE" = "success" ]; then
+                  BASE_SHA="$CANDIDATE_SHA"
+                  BASE_SOURCE="deployments:${SUMMARY_ENV}"
+                  break
+                fi
+              done < <(printf '%s' "$DEPLOYMENTS_JSON" | jq -r --arg env "$SUMMARY_ENV" '
+                .[]?
+                | select((.environment // $env) == $env and .id != null)
+                | (.payload | if type == "string" then (fromjson? // {}) elif type == "object" then . else {} end) as $p
+                | [
+                    (.id | tostring),
+                    (.sha // ""),
+                    (($p.commit_sha // "") | tostring),
+                    (($p.dry_run // false) | tostring)
+                  ]
+                | join("|")
+              ' 2>/dev/null || true)
+            fi
+
+            if [ -z "$BASE_SHA" ] && [[ "${EFFECTIVE_TARGET_SHA:-}" =~ ^[a-fA-F0-9]{40}$ ]]; then
+              ACTIVITY_JSON=$(curl -fsSL --connect-timeout 5 --max-time 10 \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                -H "Authorization: Bearer ${EFFECTIVE_TOKEN}" \
+                "${API_BASE}/repos/${GITHUB_REPOSITORY}/activity?ref=refs/heads/main&activity_type=push&per_page=30" 2>/dev/null || true)
+              if [[ "${ACTIVITY_JSON#"${ACTIVITY_JSON%%[![:space:]]*}"}" == \[* ]]; then
+                ACTIVITY_BEFORE_SHA=$(printf '%s' "$ACTIVITY_JSON" | jq -r --arg sha "$EFFECTIVE_TARGET_SHA" '
+                  [
+                    .[]?
+                    | select((.after // "" | ascii_downcase) == ($sha | ascii_downcase))
+                    | (.before // "")
+                  ][0] // empty
+                ' 2>/dev/null || true)
+                if [[ "${ACTIVITY_BEFORE_SHA:-}" =~ ^[a-fA-F0-9]{40}$ ]] && [[ ! "${ACTIVITY_BEFORE_SHA}" =~ ^0+$ ]]; then
+                  BASE_SHA=$(printf '%s' "$ACTIVITY_BEFORE_SHA" | tr '[:upper:]' '[:lower:]')
+                  BASE_SOURCE="activity:push"
+                fi
+              fi
+            fi
+          fi
+
+          if [[ "${BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]] && [[ ! "${BASE_SHA}" =~ ^0+$ ]]; then
+            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null && git remote get-url origin >/dev/null 2>&1; then
+              GIT_AUTH_ARGS=()
+              ORIGIN_URL=$(git remote get-url origin 2>/dev/null || true)
+              if [ -n "$EFFECTIVE_TOKEN" ] && [[ "$ORIGIN_URL" =~ ^https?://[^/]+ ]]; then
+                ORIGIN_SERVER="${BASH_REMATCH[0]}"
+                BASIC_TOKEN=$(printf 'x-access-token:%s' "$EFFECTIVE_TOKEN" | base64 | tr -d '\r\n')
+                GIT_AUTH_ARGS=(-c "http.${ORIGIN_SERVER}/.extraheader=AUTHORIZATION: basic ${BASIC_TOKEN}")
+              fi
+              git "${GIT_AUTH_ARGS[@]}" fetch --no-tags origin "$BASE_SHA" 2>/dev/null || true
+            fi
+          fi
+
+          if [[ "${BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]] && [[ ! "${BASE_SHA}" =~ ^0+$ ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Resolved offline migration diff base commit ${BASE_SHA} (source: ${BASE_SOURCE:-resolved})."
+            TARGET_ENVIRONMENT="$SUMMARY_ENV" node --experimental-strip-types scripts/preflight-migration-summary.ts --offline --base-ref "$BASE_SHA"
+          else
+            TARGET_ENVIRONMENT="$SUMMARY_ENV" node --experimental-strip-types scripts/preflight-migration-summary.ts --offline
           fi
 
   publish-artifact:

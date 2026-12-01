@@ -74,6 +74,9 @@ describe('Release & Provider Deployment Workflow Digest Pinning and Provenance C
   let summaryFile: string;
   let callLogFile: string;
   let mockCiRunsFile: string;
+  let mockDeploymentsFile: string;
+  let mockActivityFile: string;
+  let mockApiRequestsFile: string;
   let apiServerProc: ReturnType<typeof spawn>;
   let apiBaseUrl: string;
 
@@ -82,6 +85,14 @@ describe('Release & Provider Deployment Workflow Digest Pinning and Provenance C
 
   function setMockCiRuns(runs: Array<Record<string, unknown>>) {
     fs.writeFileSync(mockCiRunsFile, JSON.stringify({ workflow_runs: runs }));
+  }
+
+  function setMockDeployments(deployments: Array<Record<string, unknown>>) {
+    fs.writeFileSync(mockDeploymentsFile, JSON.stringify(deployments));
+  }
+
+  function setMockActivity(activities: Array<Record<string, unknown>>) {
+    fs.writeFileSync(mockActivityFile, JSON.stringify(activities));
   }
 
   function copyReleaseGateScripts(targetRepoDir: string) {
@@ -101,16 +112,24 @@ describe('Release & Provider Deployment Workflow Digest Pinning and Provenance C
     summaryFile = path.join(tempDir, 'github_summary.md');
     callLogFile = path.join(tempDir, 'cli_calls.log');
     mockCiRunsFile = path.join(tempDir, 'mock_ci_runs.json');
+    mockDeploymentsFile = path.join(tempDir, 'mock_deployments.json');
+    mockActivityFile = path.join(tempDir, 'mock_activity.json');
+    mockApiRequestsFile = path.join(tempDir, 'mock_api_requests.log');
 
     fs.mkdirSync(binDir, { recursive: true });
     copyReleaseGateScripts(tempDir);
     fs.writeFileSync(outputFile, '');
     fs.writeFileSync(summaryFile, '');
     fs.writeFileSync(callLogFile, '');
+    fs.writeFileSync(mockDeploymentsFile, '[]');
+    fs.writeFileSync(mockActivityFile, '[]');
+    fs.writeFileSync(mockApiRequestsFile, '');
 
     setMockCiRuns([
       {
         id: 7001,
+        event: 'push',
+        updated_at: '2026-11-30T10:00:00Z',
         head_sha: VALID_REVISION,
         status: 'completed',
         conclusion: 'success',
@@ -126,10 +145,44 @@ describe('Release & Provider Deployment Workflow Digest Pinning and Provenance C
 const fs = require('fs');
 const http = require('http');
 const runsFile = process.argv[1];
+const deploymentsFile = process.argv[2];
+const activityFile = process.argv[3];
+const reqLogFile = process.argv[4];
 const server = http.createServer((req, res) => {
-  if (req.url && req.url.includes('/actions/workflows/ci.yml/runs')) {
+  const parsed = new URL(req.url || '/', 'http://127.0.0.1');
+  fs.appendFileSync(reqLogFile, String(req.url || '') + '\\n');
+  if (parsed.pathname.endsWith('/actions/workflows/ci.yml/runs')) {
+    const payload = JSON.parse(fs.readFileSync(runsFile, 'utf8'));
+    const headSha = (parsed.searchParams.get('head_sha') || '').toLowerCase();
+    const perPage = Number(parsed.searchParams.get('per_page') || '100');
+    const page = Number(parsed.searchParams.get('page') || '1');
+    const matching = (payload.workflow_runs || []).filter(
+      (r) => !headSha || String(r.head_sha || '').toLowerCase() === headSha
+    );
+    const paged = matching.slice((page - 1) * perPage, page * perPage);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(fs.readFileSync(runsFile, 'utf8'));
+    res.end(JSON.stringify({ workflow_runs: paged }));
+    return;
+  }
+  const statusMatch = parsed.pathname.match(/\\/deployments\\/(\\d+)\\/statuses$/);
+  if (statusMatch) {
+    const deployments = JSON.parse(fs.readFileSync(deploymentsFile, 'utf8'));
+    const dep = deployments.find((d) => String(d.id) === statusMatch[1]);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(dep && Array.isArray(dep.statuses) ? dep.statuses : []));
+    return;
+  }
+  if (parsed.pathname.endsWith('/deployments')) {
+    const envFilter = parsed.searchParams.get('environment') || '';
+    const deployments = JSON.parse(fs.readFileSync(deploymentsFile, 'utf8'));
+    const filtered = envFilter ? deployments.filter((d) => d.environment === envFilter) : deployments;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(filtered));
+    return;
+  }
+  if (parsed.pathname.endsWith('/activity')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(fs.readFileSync(activityFile, 'utf8'));
     return;
   }
   res.writeHead(404);
@@ -140,6 +193,9 @@ server.listen(0, '127.0.0.1', () => {
 });
 `,
         mockCiRunsFile,
+        mockDeploymentsFile,
+        mockActivityFile,
+        mockApiRequestsFile,
       ],
       { stdio: ['ignore', 'pipe', 'ignore'] }
     );
@@ -811,6 +867,8 @@ process.exit(1);
     setMockCiRuns([
       {
         id: 8101,
+        event: 'push',
+        updated_at: '2026-11-30T10:00:00Z',
         head_sha: slsaFallbackSha,
         status: 'completed',
         conclusion: 'success',
@@ -850,6 +908,8 @@ process.exit(1);
     setMockCiRuns([
       {
         id: 8102,
+        event: 'push',
+        updated_at: '2026-11-30T10:00:00Z',
         head_sha: VALID_REVISION,
         status: 'completed',
         conclusion: 'failure',
@@ -866,9 +926,98 @@ process.exit(1);
     });
     expect(failedCiRes.status).not.toBe(0);
     expect(failedCiRes.stdout + failedCiRes.stderr).toContain(
-      'No completed successful ci.yml workflow run found for signed source revision'
+      'Latest completed trusted ci.yml workflow run'
     );
     expect(fs.readFileSync(outputFile, 'utf8')).not.toContain('attestation_status=verified');
+
+    // 3b. Provenance CI check rejects pull_request, null head_repository, and failed latest re-run, and paginates >100 runs
+    for (const untrustedRuns of [
+      [
+        {
+          id: 8110,
+          event: 'pull_request',
+          updated_at: '2026-11-30T11:00:00Z',
+          head_sha: VALID_REVISION,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+        },
+      ],
+      [
+        {
+          id: 8111,
+          event: 'push',
+          updated_at: '2026-11-30T11:00:00Z',
+          head_sha: VALID_REVISION,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: null,
+        },
+      ],
+      [
+        {
+          id: 8112,
+          event: 'push',
+          updated_at: '2026-11-30T10:00:00Z',
+          head_sha: VALID_REVISION,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+        },
+        {
+          id: 8113,
+          event: 'workflow_dispatch',
+          updated_at: '2026-11-30T12:00:00Z',
+          head_sha: VALID_REVISION,
+          status: 'completed',
+          conclusion: 'failure',
+          head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+        },
+      ],
+    ]) {
+      setMockCiRuns(untrustedRuns);
+      fs.writeFileSync(outputFile, '');
+      const untrustedRes = runBashStep(provenanceScript, {
+        GH_TOKEN: 'ghs_test_token',
+        IMAGE_URI: expectedUri,
+        IMAGE_DIGEST: VALID_DIGEST,
+        REPO_OWNER: 'OwnerOrg',
+        SIGNER_WORKFLOW: 'OwnerOrg/Wedding_Website/.github/workflows/publish-artifact.yml',
+      });
+      expect(untrustedRes.status).not.toBe(0);
+      expect(fs.readFileSync(outputFile, 'utf8')).not.toContain('attestation_status=verified');
+    }
+
+    setMockCiRuns([
+      ...Array.from({ length: 105 }, (_, idx) => ({
+        id: 8200 + idx,
+        event: 'pull_request',
+        updated_at: '2026-11-30T09:00:00Z',
+        head_sha: VALID_REVISION,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: null,
+      })),
+      {
+        id: 8399,
+        event: 'workflow_dispatch',
+        updated_at: '2026-11-30T13:00:00Z',
+        head_sha: VALID_REVISION,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+    ]);
+    fs.writeFileSync(outputFile, '');
+    const pagedProvenanceRes = runBashStep(provenanceScript, {
+      GH_TOKEN: 'ghs_test_token',
+      IMAGE_URI: expectedUri,
+      IMAGE_DIGEST: VALID_DIGEST,
+      REPO_OWNER: 'OwnerOrg',
+      SIGNER_WORKFLOW: 'OwnerOrg/Wedding_Website/.github/workflows/publish-artifact.yml',
+    });
+    expect(pagedProvenanceRes.status).toBe(0);
+    expect(fs.readFileSync(outputFile, 'utf8')).toContain('attestation_status=verified');
 
     // 4. Blocks rollout when neither OCI index metadata nor SLSA provenance contains a 40-char revision
     fs.writeFileSync(outputFile, '');
@@ -937,6 +1086,7 @@ process.exit(1);
     setMockCiRuns([
       {
         id: 7101,
+        event: 'push',
         head_sha: pinnedDigestSha,
         status: 'completed',
         conclusion: 'success',
@@ -944,6 +1094,7 @@ process.exit(1);
       },
       {
         id: 7102,
+        event: 'push',
         head_sha: maintenanceSha,
         status: 'completed',
         conclusion: 'success',
@@ -951,6 +1102,7 @@ process.exit(1);
       },
       {
         id: 7103,
+        event: 'push',
         head_sha: headMainSha,
         status: 'completed',
         conclusion: 'success',
@@ -1572,6 +1724,7 @@ process.exit(1);
       setMockCiRuns([
         {
           id: 7201,
+          event: 'push',
           head_sha: attestedSha,
           status: 'completed',
           conclusion: 'success',
@@ -1579,6 +1732,7 @@ process.exit(1);
         },
         {
           id: 7202,
+          event: 'push',
           head_sha: headSha,
           status: 'completed',
           conclusion: 'success',
@@ -2110,6 +2264,7 @@ process.exit(0);
     setMockCiRuns([
       {
         id: 7301,
+        event: 'push',
         head_sha: taggedSha,
         status: 'completed',
         conclusion: 'success',
@@ -2117,6 +2272,7 @@ process.exit(0);
       },
       {
         id: 7302,
+        event: 'push',
         head_sha: unmergedSha,
         status: 'completed',
         conclusion: 'success',
@@ -2258,13 +2414,44 @@ process.exit(0);
     spawnSync('git', ['-C', workRepo, 'add', 'app.txt'], { stdio: 'pipe' });
     spawnSync('git', ['-C', workRepo, 'commit', '-m', 'main release'], { stdio: 'pipe' });
     const mainSha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['-C', workRepo, 'tag', 'v0.1.0', mainSha], { stdio: 'pipe' });
     spawnSync('git', ['-C', workRepo, 'tag', 'v1.0.0', mainSha], { stdio: 'pipe' });
+
+    fs.writeFileSync(path.join(workRepo, 'app.txt'), 'main-head-unmigrated\n');
+    spawnSync('git', ['-C', workRepo, 'add', 'app.txt'], { stdio: 'pipe' });
+    spawnSync('git', ['-C', workRepo, 'commit', '-m', 'advance main to shaB'], { stdio: 'pipe' });
+    const shaB = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
     spawnSync('git', ['-C', workRepo, 'push', 'origin', 'main', '--tags'], { stdio: 'pipe' });
+
+    // Verify db-migrate.yml Record Migrated Commit step script directly
+    const recordMigratedCommitScript = extractStepRunScript(
+      dbMigrateYml,
+      'Record Migrated Commit (${{ needs.preflight.outputs.target_sha }})'
+    );
+    spawnSync('git', ['-C', workRepo, 'checkout', '--detach', mainSha], { stdio: 'pipe' });
+    expect(
+      runBashStep(recordMigratedCommitScript, { TARGET_SHA: mainSha }, workRepo).status
+    ).toBe(0);
+    expect(
+      runBashStep(recordMigratedCommitScript, { TARGET_SHA: shaB }, workRepo).status
+    ).toBe(1);
+    spawnSync('git', ['-C', workRepo, 'checkout', 'main'], { stdio: 'pipe' });
 
     setMockCiRuns([
       {
         id: 7401,
+        event: 'push',
+        updated_at: '2026-11-30T10:00:00Z',
         head_sha: mainSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 7402,
+        event: 'push',
+        updated_at: '2026-11-30T10:05:00Z',
+        head_sha: shaB,
         status: 'completed',
         conclusion: 'success',
         head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
@@ -2279,6 +2466,7 @@ process.exit(0);
       env: {
         ...process.env,
         PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+        RUNNER_TEMP: tempDir,
         GITHUB_API_URL: apiBaseUrl,
         GITHUB_REPOSITORY: 'OwnerOrg/Wedding_Website',
         GITHUB_OUTPUT: outputFile,
@@ -2293,36 +2481,130 @@ process.exit(0);
       },
     });
     expect(digestOnlyRes.status).toBe(0);
-    expect(fs.readFileSync(outputFile, 'utf8')).toContain(`target_sha=${mainSha}`);
+    const standaloneTargetOut = fs.readFileSync(outputFile, 'utf8');
+    expect(standaloneTargetOut).toContain(`target_sha=${mainSha}`);
+    expect(standaloneTargetOut).toContain(
+      `verify_script_path=${path.join(tempDir, 'trusted-verify-release-target.sh')}`
+    );
 
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
       ...args: string[]
-    ) => (github: unknown, context: unknown, core: unknown) => Promise<void>;
-    const runStandaloneGate = new AsyncFunction('github', 'context', 'core', gateStep!.with!.script!);
+    ) => (github: unknown, context: unknown, core: unknown, req: NodeRequire) => Promise<void>;
+    const runStandaloneGateFn = new AsyncFunction(
+      'github',
+      'context',
+      'core',
+      'require',
+      gateStep!.with!.script!
+    );
+    const runStandaloneGate = (github: unknown, context: unknown, core: unknown) =>
+      runStandaloneGateFn(github, context, core, require);
 
     const prevSha = process.env.TARGET_SHA;
     const prevEnv = process.env.TARGET_ENV;
+    const prevApiUrl = process.env.GITHUB_API_URL;
+    const prevToken = process.env.GH_TOKEN;
+    const prevVerifyPath = process.env.VERIFY_SCRIPT_PATH;
     process.env.TARGET_SHA = mainSha;
     process.env.TARGET_ENV = 'production';
+    process.env.GITHUB_API_URL = apiBaseUrl;
+    process.env.GH_TOKEN = 'ghs_test_token';
+    process.env.VERIFY_SCRIPT_PATH = path.join(tempDir, 'trusted-verify-release-target.sh');
     try {
-      // 1. Fails closed when ci.yml was bypassed
-      const ciFailures: string[] = [];
-      await runStandaloneGate(
-        {
-          rest: { actions: { listWorkflowRuns: 'listWorkflowRuns' } },
-          paginate: async (_fn: unknown, opts: { workflow_id: string }) =>
-            opts.workflow_id === 'ci.yml'
-              ? []
-              : [{ id: 2, run_number: 8, conclusion: 'success', head_sha: mainSha }],
-        },
-        { repo: { owner: 'OwnerOrg', repo: 'Wedding_Website' } },
-        { setFailed: (msg: string) => ciFailures.push(msg), info: () => undefined }
-      );
-      expect(ciFailures).toHaveLength(1);
-      expect(ciFailures[0]).toContain('no completed successful ci.yml workflow run found');
+      // 1. Fails closed when ci.yml was bypassed, pull_request-only, null head_repository, or latest re-run failed
+      for (const badCiRuns of [
+        [],
+        [
+          {
+            id: 7410,
+            event: 'pull_request',
+            updated_at: '2026-11-30T11:00:00Z',
+            head_sha: mainSha,
+            status: 'completed',
+            conclusion: 'success',
+            head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+          },
+        ],
+        [
+          {
+            id: 7411,
+            event: 'push',
+            updated_at: '2026-11-30T11:00:00Z',
+            head_sha: mainSha,
+            status: 'completed',
+            conclusion: 'success',
+            head_repository: null,
+          },
+        ],
+        [
+          {
+            id: 7412,
+            event: 'push',
+            updated_at: '2026-11-30T10:00:00Z',
+            head_sha: mainSha,
+            status: 'completed',
+            conclusion: 'success',
+            head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+          },
+          {
+            id: 7413,
+            event: 'workflow_dispatch',
+            updated_at: '2026-11-30T12:00:00Z',
+            head_sha: mainSha,
+            status: 'completed',
+            conclusion: 'failure',
+            head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+          },
+        ],
+      ]) {
+        setMockCiRuns(badCiRuns);
+        const ciFailures: string[] = [];
+        await runStandaloneGate(
+          {
+            rest: { actions: { listWorkflowRuns: 'listWorkflowRuns' } },
+            paginate: async () => [],
+          },
+          { repo: { owner: 'OwnerOrg', repo: 'Wedding_Website' } },
+          { setFailed: (msg: string) => ciFailures.push(msg), info: () => undefined }
+        );
+        expect(ciFailures).toHaveLength(1);
+        expect(ciFailures[0]).toContain('no completed successful ci.yml workflow run found');
+      }
 
-      // 2. Fails closed when ci.yml passed but db-migrate.yml was bypassed
+      // Restore passing paginated (>100) CI runs for mainSha (v0.1.0) and shaB (main HEAD)
+      setMockCiRuns([
+        ...Array.from({ length: 102 }, (_, idx) => ({
+          id: 7420 + idx,
+          event: 'pull_request',
+          updated_at: '2026-11-30T09:00:00Z',
+          head_sha: mainSha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: null,
+        })),
+        {
+          id: 7491,
+          event: 'push',
+          updated_at: '2026-11-30T10:00:00Z',
+          head_sha: mainSha,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+        },
+        {
+          id: 7492,
+          event: 'push',
+          updated_at: '2026-11-30T10:05:00Z',
+          head_sha: shaB,
+          status: 'completed',
+          conclusion: 'success',
+          head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+        },
+      ]);
+
+      // 2. Fails closed when ci.yml passed but db-migrate.yml was bypassed, and omits head_sha while setting exclude_pull_requests: true
       const migrateFailures: string[] = [];
+      const observedRunOpts: Array<Record<string, unknown>> = [];
       await runStandaloneGate(
         {
           rest: {
@@ -2331,18 +2613,25 @@ process.exit(0);
               listJobsForWorkflowRun: 'listJobsForWorkflowRun',
             },
           },
-          paginate: async (_fn: unknown, opts: { workflow_id?: string }) =>
-            opts.workflow_id === 'ci.yml'
-              ? [{ id: 1, run_number: 7, conclusion: 'success', head_sha: mainSha }]
-              : [],
+          paginate: async (fn: unknown, opts: Record<string, unknown>) => {
+            if (fn === 'listWorkflowRuns') {
+              observedRunOpts.push(opts);
+            }
+            return [];
+          },
         },
         { repo: { owner: 'OwnerOrg', repo: 'Wedding_Website' } },
         { setFailed: (msg: string) => migrateFailures.push(msg), info: () => undefined }
       );
       expect(migrateFailures).toHaveLength(1);
       expect(migrateFailures[0]).toContain('no completed successful db-migrate.yml workflow run found');
+      expect(observedRunOpts.map((o) => o.workflow_id)).toEqual(['db-migrate.yml', 'deploy.yml']);
+      for (const opts of observedRunOpts) {
+        expect(opts.exclude_pull_requests).toBe(true);
+        expect(opts.head_sha).toBeUndefined();
+      }
 
-      // 2b. Fails closed when db-migrate.yml only succeeded for staging while TARGET_ENV is production
+      // 2b. Fails closed when db-migrate.yml only succeeded for staging or untrusted head_repository
       const wrongEnvFailures: string[] = [];
       await runStandaloneGate(
         {
@@ -2362,10 +2651,26 @@ process.exit(0);
                   steps: [
                     { name: 'Verify Manual Migration Confirmation', conclusion: 'success' },
                     { name: 'Record Target Environment (staging)', conclusion: 'success' },
+                    { name: `Record Migrated Commit (${mainSha})`, conclusion: 'success' },
                   ],
                 },
               ]
-              : [{ id: 10, run_number: 14, conclusion: 'success', head_sha: mainSha }],
+              : [
+                {
+                  id: 10,
+                  run_number: 14,
+                  conclusion: 'success',
+                  head_sha: shaB,
+                  head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+                },
+                {
+                  id: 11,
+                  run_number: 15,
+                  conclusion: 'success',
+                  head_sha: shaB,
+                  head_repository: null,
+                },
+              ],
         },
         { repo: { owner: 'OwnerOrg', repo: 'Wedding_Website' } },
         { setFailed: (msg: string) => wrongEnvFailures.push(msg), info: () => undefined }
@@ -2375,42 +2680,79 @@ process.exit(0);
         `no completed successful db-migrate.yml workflow run found for commit ${mainSha} (production)`
       );
 
-      // 3. Succeeds when both ci.yml and db-migrate.yml succeeded for targetSha and TARGET_ENV
+      // 3. Approves workflow_dispatch migration of shaA (v0.1.0) when main HEAD (run.head_sha) is shaB, while blocking unmigrated shaB
+      const dispatchMigrateMock = {
+        rest: {
+          actions: {
+            listWorkflowRuns: 'listWorkflowRuns',
+            listJobsForWorkflowRun: 'listJobsForWorkflowRun',
+          },
+        },
+        paginate: async (fn: unknown, opts: { workflow_id?: string }) => {
+          if (fn === 'listJobsForWorkflowRun') {
+            return [
+              {
+                id: 20,
+                name: 'Execute Database Migrations',
+                conclusion: 'success',
+                steps: [
+                  { name: 'Verify Manual Migration Confirmation', conclusion: 'success' },
+                  { name: 'Record Target Environment (production)', conclusion: 'success' },
+                  { name: `Record Migrated Commit (${mainSha})`, conclusion: 'success' },
+                ],
+              },
+            ];
+          }
+          if (opts.workflow_id === 'db-migrate.yml') {
+            return [
+              {
+                id: 10,
+                run_number: 15,
+                event: 'workflow_dispatch',
+                conclusion: 'success',
+                head_sha: shaB,
+                head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+              },
+            ];
+          }
+          return [];
+        },
+      };
+
       const bothFailures: string[] = [];
       const bothInfos: string[] = [];
+      process.env.TARGET_SHA = mainSha;
       await runStandaloneGate(
-        {
-          rest: {
-            actions: {
-              listWorkflowRuns: 'listWorkflowRuns',
-              listJobsForWorkflowRun: 'listJobsForWorkflowRun',
-            },
-          },
-          paginate: async (fn: unknown) =>
-            fn === 'listJobsForWorkflowRun'
-              ? [
-                {
-                  id: 20,
-                  name: 'Execute Database Migrations',
-                  conclusion: 'success',
-                  steps: [
-                    { name: 'Verify Manual Migration Confirmation', conclusion: 'success' },
-                    { name: 'Record Target Environment (production)', conclusion: 'success' },
-                  ],
-                },
-              ]
-              : [{ id: 10, run_number: 15, conclusion: 'success', head_sha: mainSha }],
-        },
+        dispatchMigrateMock,
         { repo: { owner: 'OwnerOrg', repo: 'Wedding_Website' } },
         { setFailed: (msg: string) => bothFailures.push(msg), info: (msg: string) => bothInfos.push(msg) }
       );
       expect(bothFailures).toHaveLength(0);
-      expect(bothInfos[0]).toContain('Verified CI run #15 and database migration run #15 (production)');
+      expect(bothInfos[0]).toContain('Verified CI run (ID: 7491) and database migration run #15 (production)');
+
+      // Promoting unmigrated shaB (even though run.head_sha === shaB!) is blocked fail-closed
+      const unmigratedHeadFailures: string[] = [];
+      process.env.TARGET_SHA = shaB;
+      await runStandaloneGate(
+        dispatchMigrateMock,
+        { repo: { owner: 'OwnerOrg', repo: 'Wedding_Website' } },
+        { setFailed: (msg: string) => unmigratedHeadFailures.push(msg), info: () => undefined }
+      );
+      expect(unmigratedHeadFailures).toHaveLength(1);
+      expect(unmigratedHeadFailures[0]).toContain(
+        `no completed successful db-migrate.yml workflow run found for commit ${shaB} (production)`
+      );
     } finally {
       if (prevSha === undefined) delete process.env.TARGET_SHA;
       else process.env.TARGET_SHA = prevSha;
       if (prevEnv === undefined) delete process.env.TARGET_ENV;
       else process.env.TARGET_ENV = prevEnv;
+      if (prevApiUrl === undefined) delete process.env.GITHUB_API_URL;
+      else process.env.GITHUB_API_URL = prevApiUrl;
+      if (prevToken === undefined) delete process.env.GH_TOKEN;
+      else process.env.GH_TOKEN = prevToken;
+      if (prevVerifyPath === undefined) delete process.env.VERIFY_SCRIPT_PATH;
+      else process.env.VERIFY_SCRIPT_PATH = prevVerifyPath;
     }
   });
 
@@ -2436,6 +2778,11 @@ process.exit(0);
     );
     const schemaCompatSection =
       (deployYml.split(/\n  schema-compatibility:\n/)[1] ?? '').split(/\n  publish-artifact:\n/)[0] ?? '';
+    expect(schemaCompatSection).toContain('deployments: read');
+    expect(schemaCompatSection).not.toContain('deployments: write');
+    expect(schemaCompatSection).not.toContain('actions: read');
+    expect(schemaCompatSection).not.toContain('DATABASE_URL');
+    expect(schemaCompatSection).not.toContain('github.event.before');
     expect(schemaCompatSection).not.toContain('npm ci');
     expect(schemaCompatSection).not.toContain("cache: 'npm'");
     expect(statusCheckScript).not.toContain('${{');
@@ -2572,6 +2919,10 @@ process.exit(1);
     }
     spawnSync('git', ['add', '.'], { cwd: offlineRepo, env: gitEnv });
     spawnSync('git', ['commit', '-m', 'Baseline'], { cwd: offlineRepo, env: gitEnv });
+    const baselineCommitSha = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: offlineRepo,
+      encoding: 'utf8',
+    }).stdout.trim();
 
     const newMig = '20261121000000_new_release_ddl';
     const newDir = path.join(offlineMigrations, newMig);
@@ -2579,10 +2930,16 @@ process.exit(1);
     fs.writeFileSync(path.join(newDir, 'migration.sql'), 'ALTER TABLE "Rsvp" ADD COLUMN "notes" TEXT;');
     spawnSync('git', ['add', '.'], { cwd: offlineRepo, env: gitEnv });
     spawnSync('git', ['commit', '-m', 'Add new release migration'], { cwd: offlineRepo, env: gitEnv });
+    const firstPushCommitSha = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: offlineRepo,
+      encoding: 'utf8',
+    }).stdout.trim();
 
     fs.writeFileSync(summaryFile, '');
     const offlineRes = runWorkflowScriptInCwd(offlineRepo, offlineSummaryScript, {
       DATABASE_URL: '',
+      GH_TOKEN: '',
+      GITHUB_TOKEN: '',
     });
     expect(offlineRes.status).toBe(0);
     const offlineSummary = fs.readFileSync(summaryFile, 'utf8');
@@ -2591,6 +2948,113 @@ process.exit(1);
     expect(offlineSummary).toContain('ALTER TABLE "Rsvp" ADD COLUMN "notes" TEXT');
     expect(offlineSummary).not.toContain('PENDING MIGRATIONS DETECTED');
     expect(offlineSummary).not.toContain('20261120020000_old_four');
+
+    // 5. Multi-commit push diffs against active production (or staging) deployment SHA, with /activity before fallback
+    const secondMig = '20261122000000_second_commit_ddl';
+    const secondDir = path.join(offlineMigrations, secondMig);
+    fs.mkdirSync(secondDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(secondDir, 'migration.sql'),
+      'ALTER TABLE "Guest" ADD COLUMN "dietary_notes" TEXT;'
+    );
+    spawnSync('git', ['add', '.'], { cwd: offlineRepo, env: gitEnv });
+    spawnSync('git', ['commit', '-m', 'Add second migration in multi-commit push'], {
+      cwd: offlineRepo,
+      env: gitEnv,
+    });
+    const secondPushCommitSha = spawnSync('git', ['rev-parse', 'HEAD'], {
+      cwd: offlineRepo,
+      encoding: 'utf8',
+    }).stdout.trim();
+
+    setMockDeployments([
+      {
+        id: 501,
+        environment: 'production',
+        sha: secondPushCommitSha,
+        payload: { commit_sha: secondPushCommitSha, dry_run: true },
+        statuses: [{ state: 'success' }],
+      },
+      {
+        id: 502,
+        environment: 'production',
+        sha: firstPushCommitSha,
+        payload: { commit_sha: firstPushCommitSha, dry_run: false },
+        statuses: [{ state: 'failure' }],
+      },
+      {
+        id: 503,
+        environment: 'production',
+        sha: baselineCommitSha,
+        payload: { commit_sha: baselineCommitSha, dry_run: false },
+        statuses: [{ state: 'success' }],
+      },
+      {
+        id: 504,
+        environment: 'staging',
+        sha: firstPushCommitSha,
+        payload: { commit_sha: firstPushCommitSha, dry_run: false },
+        statuses: [{ state: 'success' }],
+      },
+    ]);
+
+    // 5a. Production deployment base (baselineCommitSha) surfaces BOTH migrations in a 2-commit push
+    fs.writeFileSync(summaryFile, '');
+    const prodDeployBaseRes = runWorkflowScriptInCwd(offlineRepo, offlineSummaryScript, {
+      DATABASE_URL: '',
+      GH_TOKEN: 'ghs_test_token',
+      GITHUB_API_URL: apiBaseUrl,
+      GITHUB_REPOSITORY: 'OwnerOrg/Wedding_Website',
+      INPUT_ENVIRONMENT: '',
+      RESOLVED_TARGET_SHA: secondPushCommitSha,
+    });
+    expect(prodDeployBaseRes.status).toBe(0);
+    const prodDeploySummary = fs.readFileSync(summaryFile, 'utf8');
+    expect(prodDeploySummary).toContain(`\`${newMig}\``);
+    expect(prodDeploySummary).toContain('ALTER TABLE "Rsvp" ADD COLUMN "notes" TEXT');
+    expect(prodDeploySummary).toContain(`\`${secondMig}\``);
+    expect(prodDeploySummary).toContain('ALTER TABLE "Guest" ADD COLUMN "dietary_notes" TEXT');
+    expect(prodDeploySummary).not.toContain('20261120020000_old_four');
+
+    // 5b. Staging deployment base (firstPushCommitSha) surfaces ONLY the unpromoted second migration
+    fs.writeFileSync(summaryFile, '');
+    const stagingDeployBaseRes = runWorkflowScriptInCwd(offlineRepo, offlineSummaryScript, {
+      DATABASE_URL: '',
+      GH_TOKEN: 'ghs_test_token',
+      GITHUB_API_URL: apiBaseUrl,
+      GITHUB_REPOSITORY: 'OwnerOrg/Wedding_Website',
+      INPUT_ENVIRONMENT: 'staging',
+      RESOLVED_TARGET_SHA: secondPushCommitSha,
+    });
+    expect(stagingDeployBaseRes.status).toBe(0);
+    const stagingDeploySummary = fs.readFileSync(summaryFile, 'utf8');
+    expect(stagingDeploySummary).not.toContain(`\`${newMig}\``);
+    expect(stagingDeploySummary).toContain(`\`${secondMig}\``);
+
+    // 5c. Initial deploy (no active deployments) falls back to /activity push record .before SHA
+    setMockDeployments([]);
+    setMockActivity([
+      {
+        activity_type: 'push',
+        ref: 'refs/heads/main',
+        before: baselineCommitSha,
+        after: secondPushCommitSha,
+      },
+    ]);
+    fs.writeFileSync(summaryFile, '');
+    const activityFallbackRes = runWorkflowScriptInCwd(offlineRepo, offlineSummaryScript, {
+      DATABASE_URL: '',
+      GH_TOKEN: 'ghs_test_token',
+      GITHUB_API_URL: apiBaseUrl,
+      GITHUB_REPOSITORY: 'OwnerOrg/Wedding_Website',
+      INPUT_ENVIRONMENT: 'production',
+      RESOLVED_TARGET_SHA: secondPushCommitSha,
+    });
+    expect(activityFallbackRes.status).toBe(0);
+    const activitySummary = fs.readFileSync(summaryFile, 'utf8');
+    expect(activitySummary).toContain(`\`${newMig}\``);
+    expect(activitySummary).toContain(`\`${secondMig}\``);
+    expect(activitySummary).not.toContain('20261120020000_old_four');
   });
 
   it('removes rollback_environment from workflow_dispatch in deploy.yml and deploy-provider.yml, binds deploy environment only on workflow_call, and preserves explicit GH_TOKEN auth on git fetch with persist-credentials: false', () => {
@@ -3200,6 +3664,7 @@ exit 0
     setMockCiRuns([
       {
         id: 7501,
+        event: 'push',
         head_sha: c1Sha,
         status: 'completed',
         conclusion: 'success',
@@ -3207,6 +3672,7 @@ exit 0
       },
       {
         id: 7502,
+        event: 'push',
         head_sha: c2Sha,
         status: 'completed',
         conclusion: 'success',
@@ -3475,6 +3941,7 @@ exit 0
     setMockCiRuns([
       {
         id: 7601,
+        event: 'push',
         head_sha: c1Sha,
         status: 'completed',
         conclusion: 'success',
@@ -3482,6 +3949,7 @@ exit 0
       },
       {
         id: 7602,
+        event: 'push',
         head_sha: c2Sha,
         status: 'completed',
         conclusion: 'success',
@@ -3489,6 +3957,7 @@ exit 0
       },
       {
         id: 7603,
+        event: 'push',
         head_sha: unmergedSha,
         status: 'completed',
         conclusion: 'success',
