@@ -151,11 +151,14 @@ function countSignificantNameWords(raw: string): number {
     .filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
 }
 
+export type RecoveryLookupMode = 'email' | 'name';
+
 export function parseRecoveryIdentifier(input: {
   identifier?: string;
   query?: string;
   email?: string;
   name?: string;
+  mode?: RecoveryLookupMode;
 }): { ok: true; data: ParsedRecoveryIdentifier } | { ok: false; error: string } {
   const rawEmail = typeof input.email === 'string' ? input.email.trim() : '';
   const rawName = typeof input.name === 'string' ? input.name.trim() : '';
@@ -166,7 +169,8 @@ export function parseRecoveryIdentifier(input: {
         ? input.query.trim()
         : '';
 
-  if (rawEmail || rawUnified.includes('@')) {
+  const prefersEmailLookup = input.mode === 'email' && Boolean(rawEmail || rawUnified.includes('@'));
+  if (prefersEmailLookup || rawEmail || rawUnified.includes('@')) {
     const candidateEmail = (rawEmail || rawUnified).trim().toLowerCase();
     if (candidateEmail.length > 254 || !z.email().safeParse(candidateEmail).success) {
       return {
