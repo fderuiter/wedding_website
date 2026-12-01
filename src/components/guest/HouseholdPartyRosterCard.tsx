@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Input, Label } from '@/components/ui/forms';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import type {
   GuestHouseholdMemberItem,
   GuestPartyRosterMemberInput,
@@ -109,20 +110,27 @@ export function HouseholdPartyRosterCard({
   const [isEditing, setIsEditing] = useState(false);
   const [drafts, setDrafts] = useState<MemberDraft[]>(() => buildDrafts(members));
   const [validationError, setValidationError] = useState<string | null>(null);
+  const { requestFocusHandoff } = useFocusHandoff();
 
   if (members.length === 0) {
     return null;
   }
 
   const handleStartEdit = () => {
-    setDrafts(buildDrafts(members));
+    const nextDrafts = buildDrafts(members);
+    const firstDraftId = nextDrafts[0]?.id;
+    setDrafts(nextDrafts);
     setValidationError(null);
     setIsEditing(true);
+    if (firstDraftId) {
+      requestFocusHandoff(`#roster-member-name-${firstDraftId}`);
+    }
   };
 
   const handleCancelEdit = () => {
     setValidationError(null);
     setIsEditing(false);
+    requestFocusHandoff('[data-testid="edit-party-roster-button"]');
   };
 
   const updateDraftField = (
@@ -143,6 +151,7 @@ export function HouseholdPartyRosterCard({
     for (const draft of drafts) {
       if (!draft.fullName.trim()) {
         setValidationError('Please enter a full name for every household member.');
+        requestFocusHandoff(`#roster-member-name-${draft.id}`);
         return;
       }
     }
@@ -158,6 +167,7 @@ export function HouseholdPartyRosterCard({
     const ok = await onSaveRoster(payload);
     if (ok) {
       setIsEditing(false);
+      requestFocusHandoff('[data-testid="edit-party-roster-button"]');
     }
   };
 

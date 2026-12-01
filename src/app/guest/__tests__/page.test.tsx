@@ -1083,14 +1083,21 @@ describe('GuestAddressPage (/guest)', () => {
     ).toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
 
-    fireEvent.change(screen.getByLabelText(/Email Address or Full Guest Name/i), {
+    fireEvent.click(screen.getByRole('button', { name: 'Full Guest Name' }));
+    const nameInput = screen.getByLabelText('Full Guest Name');
+    expect(nameInput).toHaveAttribute('type', 'text');
+    expect(nameInput).toHaveAttribute('autocomplete', 'name');
+    fireEvent.change(nameInput, {
       target: { value: 'Marianne Dashwood' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Send Sign-In Link/i }));
+    const sendBtn = screen.getByRole('button', { name: /Send Sign-In Link/i });
+    sendBtn.focus();
+    fireEvent.click(sendBtn);
 
     expect(await screen.findByTestId('guest-recovery-confirmation')).toHaveTextContent(
       /personal one-click sign-in link/i
     );
+    expect(screen.getByRole('button', { name: /Try another email or guest name/i })).toHaveFocus();
     expect(await axe(container)).toHaveNoViolations();
   });
 });
