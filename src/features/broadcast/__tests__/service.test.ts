@@ -1538,6 +1538,8 @@ describe('BroadcastService', () => {
     });
 
     it('resolves {{rsvpUrl}} across retryFailedRecipients and falls back to requestOrigin with baseUrlWarning when AppConfig.baseUrl is empty', async () => {
+      const originalAllowedHosts = process.env.ALLOWED_HOSTS;
+      process.env.ALLOWED_HOSTS = `${originalAllowedHosts || 'localhost'},wedding.host.example`;
       (getAppConfig as jest.Mock).mockResolvedValueOnce({
         baseUrl: '',
         weddingDate: new Date('2026-10-25'),
@@ -1584,22 +1586,29 @@ describe('BroadcastService', () => {
         failedCount: 0,
       });
 
-      const result = await BroadcastService.retryFailedRecipients(
-        'b-retry-url',
-        undefined,
-        'https://wedding.host.example'
-      );
+      try {
+        const result = await BroadcastService.retryFailedRecipients(
+          'b-retry-url',
+          undefined,
+          'https://wedding.host.example'
+        );
 
-      expect(sendEmailSpy).toHaveBeenCalledWith({
-        to: 'jordan@example.com',
-        subject: 'RSVP for Jordan Lee',
-        body: 'Hi Jordan Lee, RSVP here: https://wedding.host.example/guest?code=JORDAN%202026',
-      });
-      expect((result as any).baseUrlWarning).toContain('https://wedding.host.example');
-      expect(warnSpy).toHaveBeenCalled();
-
-      sendEmailSpy.mockRestore();
-      warnSpy.mockRestore();
+        expect(sendEmailSpy).toHaveBeenCalledWith({
+          to: 'jordan@example.com',
+          subject: 'RSVP for Jordan Lee',
+          body: 'Hi Jordan Lee, RSVP here: https://wedding.host.example/guest?code=JORDAN%202026',
+        });
+        expect((result as any).baseUrlWarning).toContain('https://wedding.host.example');
+        expect(warnSpy).toHaveBeenCalled();
+      } finally {
+        sendEmailSpy.mockRestore();
+        warnSpy.mockRestore();
+        if (originalAllowedHosts === undefined) {
+          delete process.env.ALLOWED_HOSTS;
+        } else {
+          process.env.ALLOWED_HOSTS = originalAllowedHosts;
+        }
+      }
     });
   });
 
@@ -1805,75 +1814,104 @@ describe('BroadcastService', () => {
       expect(preview.recipientCount).toBe(1);
       expect(preview.baseUrlWarning).toBeUndefined();
 
-      // 2. Empty AppConfig.baseUrl in sendTestBroadcast -> falls back to requestOrigin with warning
+      // 2. Empty AppConfig.baseUrl in sendTestBroadcast -> falls back to allowed requestOrigin with warning
+      const originalAllowedHosts = process.env.ALLOWED_HOSTS;
+      process.env.ALLOWED_HOSTS = `${originalAllowedHosts || 'localhost'},selfhosted.wedding.local`;
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      (getAppConfig as jest.Mock).mockResolvedValueOnce({
-        baseUrl: '   ',
-        contactEmail: 'host@example.com',
-        weddingDate: new Date('2026-10-25'),
-        venueName: 'Grand Hall',
-        emailProvider: 'smtp',
-      });
       const sendEmailSpy = jest
         .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
         .mockResolvedValue({ success: true });
 
-      const testRes = await BroadcastService.sendTestBroadcast({
-        channel: 'EMAIL',
-        subject: 'Test for {{guestName}}',
-        body: 'Tap {{rsvpUrl}}',
-        requestOrigin: 'https://selfhosted.wedding.local',
-      });
+      try {
+        (getAppConfig as jest.Mock).mockResolvedValueOnce({
+          baseUrl: '   ',
+          contactEmail: 'host@example.com',
+          weddingDate: new Date('2026-10-25'),
+          venueName: 'Grand Hall',
+          emailProvider: 'smtp',
+        });
 
-      expect(testRes.body).toBe('Tap https://selfhosted.wedding.local/guest?code=SAMPLE2026');
-      expect(testRes.baseUrlWarning).toContain('https://selfhosted.wedding.local');
+        const testRes = await BroadcastService.sendTestBroadcast({
+          channel: 'EMAIL',
+          subject: 'Test for {{guestName}}',
+          body: 'Tap {{rsvpUrl}}',
+          requestOrigin: 'https://selfhosted.wedding.local',
+        });
 
-      // 3. Dispatch via sendBroadcast resolves personalized {{rsvpUrl}} per recipient
-      (getAppConfig as jest.Mock).mockResolvedValueOnce({
-        baseUrl: 'https://celebrate.example.com',
-        weddingDate: new Date('2026-10-25'),
-        venueName: 'Grand Hall',
-        emailProvider: 'smtp',
-        broadcastBatchSize: 10,
-        broadcastBatchDelayMs: 0,
-      });
-      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
-        {
-          id: 'g-disp-1',
-          guestName: 'Rory Williams',
-          code: 'RORY2026',
-          email: 'rory@example.com',
-        },
-      ]);
-      (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
-        id: 'bm-url-1',
-        status: 'SENDING',
-      });
-      (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValueOnce({
-        id: 'br-url-1',
-      });
-      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValueOnce({});
-      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
-        id: 'bm-url-1',
-        status: 'SENT',
-        sentCount: 1,
-        failedCount: 0,
-      });
+        expect(testRes.body).toBe('Tap https://selfhosted.wedding.local/guest?code=SAMPLE2026');
+        expect(testRes.baseUrlWarning).toContain('https://selfhosted.wedding.local');
 
-      await BroadcastService.sendBroadcast({
-        channel: 'EMAIL',
-        subject: 'Reminder for {{guestName}}',
-        body: 'Confirm at {{rsvpUrl}}',
-      });
+        // 2b. Unapproved requestOrigin (not in ALLOWED_HOSTS) falls back safely to http://localhost:3000
+        (getAppConfig as jest.Mock).mockResolvedValueOnce({
+          baseUrl: '',
+          contactEmail: 'host@example.com',
+          weddingDate: new Date('2026-10-25'),
+          venueName: 'Grand Hall',
+          emailProvider: 'smtp',
+        });
 
-      expect(sendEmailSpy).toHaveBeenLastCalledWith({
-        to: 'rory@example.com',
-        subject: 'Reminder for Rory Williams',
-        body: 'Confirm at https://celebrate.example.com/guest?code=RORY2026',
-      });
+        const unapprovedRes = await BroadcastService.sendTestBroadcast({
+          channel: 'EMAIL',
+          subject: 'Test for {{guestName}}',
+          body: 'Tap {{rsvpUrl}}',
+          requestOrigin: 'https://untrusted.attacker.example',
+        });
 
-      sendEmailSpy.mockRestore();
-      warnSpy.mockRestore();
+        expect(unapprovedRes.body).toBe('Tap http://localhost:3000/guest?code=SAMPLE2026');
+        expect(unapprovedRes.baseUrlWarning).toContain('http://localhost:3000');
+
+        // 3. Dispatch via sendBroadcast resolves personalized {{rsvpUrl}} per recipient
+        (getAppConfig as jest.Mock).mockResolvedValueOnce({
+          baseUrl: 'https://celebrate.example.com',
+          weddingDate: new Date('2026-10-25'),
+          venueName: 'Grand Hall',
+          emailProvider: 'smtp',
+          broadcastBatchSize: 10,
+          broadcastBatchDelayMs: 0,
+        });
+        (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
+          {
+            id: 'g-disp-1',
+            guestName: 'Rory Williams',
+            code: 'RORY2026',
+            email: 'rory@example.com',
+          },
+        ]);
+        (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-url-1',
+          status: 'SENDING',
+        });
+        (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValueOnce({
+          id: 'br-url-1',
+        });
+        (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValueOnce({});
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-url-1',
+          status: 'SENT',
+          sentCount: 1,
+          failedCount: 0,
+        });
+
+        await BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: 'Reminder for {{guestName}}',
+          body: 'Confirm at {{rsvpUrl}}',
+        });
+
+        expect(sendEmailSpy).toHaveBeenLastCalledWith({
+          to: 'rory@example.com',
+          subject: 'Reminder for Rory Williams',
+          body: 'Confirm at https://celebrate.example.com/guest?code=RORY2026',
+        });
+      } finally {
+        sendEmailSpy.mockRestore();
+        warnSpy.mockRestore();
+        if (originalAllowedHosts === undefined) {
+          delete process.env.ALLOWED_HOSTS;
+        } else {
+          process.env.ALLOWED_HOSTS = originalAllowedHosts;
+        }
+      }
     });
 
     it('renders themed htmlBody in EMAIL renderPreview for stationery cards and strips [CARD:...] directive on SMS', async () => {
