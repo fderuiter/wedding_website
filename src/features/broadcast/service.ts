@@ -1,12 +1,17 @@
+import { after } from 'next/server';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import {
-  clearHouseholdRecoveryCooldown,
+  claimRecoveryCooldown,
+  clearClaimedRecoveryCooldown,
+  extractSignificantRecoveryNameSearchGroups,
   findUnambiguousRecoverableInvitation,
   isEmailProviderActive,
   isHouseholdOnRecoveryCooldown,
+  isRecoveryIdentifierOnCooldown,
   isSmsProviderActive,
-  markHouseholdRecoverySent,
+  type ClaimedRecoveryCooldown,
   type ParsedRecoveryIdentifier,
 } from '@/utils/guestSignInRecovery';
 import { isHostAllowed } from '@/utils/hostValidation';
@@ -265,16 +270,94 @@ export class BroadcastService {
     }
   }
 
+  private static buildGuestRecoveryCandidateWhere(
+    parsedIdentifier: ParsedRecoveryIdentifier,
+    extractNameGroups: (
+      parsed: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>
+    ) => string[][]
+  ): Prisma.InvitationCodeWhereInput {
+    const baseConditions: Prisma.InvitationCodeWhereInput = {
+      isSample: false,
+      NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+    };
+
+    if (parsedIdentifier.kind === 'email') {
+      const targetEmail = parsedIdentifier.email;
+      return {
+        ...baseConditions,
+        OR: [
+          { email: { equals: targetEmail, mode: 'insensitive' } },
+          {
+            members: {
+              some: {
+                role: { not: 'CHILD' },
+                email: { equals: targetEmail, mode: 'insensitive' },
+              },
+            },
+          },
+          { extraFields: { path: ['email'], string_contains: targetEmail, mode: 'insensitive' } },
+          { extraFields: { path: ['Email'], string_contains: targetEmail, mode: 'insensitive' } },
+          {
+            extraFields: {
+              path: ['guestEmail'],
+              string_contains: targetEmail,
+              mode: 'insensitive',
+            },
+          },
+          {
+            extraFields: {
+              path: ['contactEmail'],
+              string_contains: targetEmail,
+              mode: 'insensitive',
+            },
+          },
+        ],
+      };
+    }
+
+    const nameGroups = extractNameGroups(parsedIdentifier);
+    const groupPredicates: Prisma.InvitationCodeWhereInput[] = nameGroups.map((variants) => ({
+      OR: variants.flatMap((term): Prisma.InvitationCodeWhereInput[] => [
+        { guestName: { contains: term, mode: 'insensitive' } },
+        { plusOneFirstName: { contains: term, mode: 'insensitive' } },
+        { plusOneLastName: { contains: term, mode: 'insensitive' } },
+        {
+          members: {
+            some: {
+              role: { not: 'CHILD' },
+              OR: [
+                { fullName: { contains: term, mode: 'insensitive' } },
+                { firstName: { contains: term, mode: 'insensitive' } },
+                { lastName: { contains: term, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
+      ]),
+    }));
+
+    return {
+      ...baseConditions,
+      OR: [
+        { guestName: { equals: parsedIdentifier.fullName, mode: 'insensitive' } },
+        ...(groupPredicates.length > 0 ? [{ AND: groupPredicates }] : []),
+      ],
+    };
+  }
+
   /**
    * Dispatches a personalized one-click `/guest?code=` sign-in link to a matched
-   * invited household via the active email or SMS provider, enforcing per-household
-   * send cooldowns and skipping sample / address-collection records.
+   * invited household via the active email or SMS provider, enforcing early identifier
+   * and per-household send cooldowns, targeted PostgreSQL filtering, narrow column
+   * projections, and optional post-response `after()` delivery with cooldown rollback
+   * on provider failure.
    */
   static async requestGuestSignInRecoveryLink(params: {
     parsedIdentifier: ParsedRecoveryIdentifier;
     config?: Record<string, any> | null;
     requestOrigin?: string;
     nowMs?: number;
+    deliveryMode?: 'after' | 'inline';
     awaitDelivery?: boolean;
   }): Promise<{ dispatched: boolean; channel?: BroadcastChannel }> {
     const config = params.config ?? (await getAppConfig());
@@ -284,13 +367,39 @@ export class BroadcastService {
       return { dispatched: false };
     }
 
+    const nowMs = params.nowMs ?? Date.now();
+    if (isRecoveryIdentifierOnCooldown(params.parsedIdentifier, nowMs)) {
+      return { dispatched: false };
+    }
+
     const candidates = await prisma.invitationCode.findMany({
-      where: {
-        isSample: false,
-      },
-      include: {
+      where: this.buildGuestRecoveryCandidateWhere(
+        params.parsedIdentifier,
+        extractSignificantRecoveryNameSearchGroups
+      ),
+      select: {
+        id: true,
+        code: true,
+        guestName: true,
+        householdName: true,
+        email: true,
+        plusOneFirstName: true,
+        plusOneLastName: true,
+        partyTags: true,
+        extraFields: true,
+        isSample: true,
         members: {
+          where: { role: { not: 'CHILD' } },
           orderBy: { displayOrder: 'asc' },
+          select: {
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            email: true,
+            phone: true,
+            displayOrder: true,
+          },
         },
       },
     });
@@ -302,7 +411,6 @@ export class BroadcastService {
 
     const { invitation, preferredEmail } = matched;
     const cooldownKey = invitation.id || invitation.code.trim().toUpperCase();
-    const nowMs = params.nowMs ?? Date.now();
     if (isHouseholdOnRecoveryCooldown(cooldownKey, nowMs)) {
       return { dispatched: false };
     }
@@ -325,9 +433,8 @@ export class BroadcastService {
       return { dispatched: false };
     }
 
-    const selectedChannel = channel;
-    const selectedDestination = destination;
-    const reservationExpiresAt = markHouseholdRecoverySent(cooldownKey, undefined, nowMs);
+    const targetChannel: BroadcastChannel = channel;
+    const targetDestination: string = destination;
 
     const { baseUrl } = resolveBroadcastBaseUrl(config?.baseUrl, params.requestOrigin);
     const emailTemplateBody = [
@@ -350,58 +457,92 @@ export class BroadcastService {
       },
       config,
       baseUrl,
-      channel: selectedChannel,
-      body: selectedChannel === 'EMAIL' ? emailTemplateBody : smsTemplateBody,
+      channel: targetChannel,
+      body: targetChannel === 'EMAIL' ? emailTemplateBody : smsTemplateBody,
       subject:
-        selectedChannel === 'EMAIL'
+        targetChannel === 'EMAIL'
           ? 'Your Guest Portal Sign-In Link — {{coupleNames}}'
           : undefined,
     });
 
-    const deliveryTask = (async (): Promise<{
-      dispatched: boolean;
-      channel?: BroadcastChannel;
-    }> => {
-      try {
-        const provider = new MultiChannelMessagingProvider(config);
-        const result = await this.dispatchChannelMessage(
-          provider,
-          selectedChannel,
-          selectedDestination,
-          rendered.body,
-          rendered.subject
-        );
-
-        if (!result.success) {
-          clearHouseholdRecoveryCooldown(cooldownKey, reservationExpiresAt);
-          console.error(
-            '[BroadcastService] Guest sign-in link recovery dispatch failed:',
-            result.error
-          );
-          return { dispatched: false };
-        }
-
-        return { dispatched: true, channel: selectedChannel };
-      } catch (err: unknown) {
-        clearHouseholdRecoveryCooldown(cooldownKey, reservationExpiresAt);
-        console.error(
-          '[BroadcastService] Unexpected error during guest sign-in recovery dispatch:',
-          err
-        );
-        return { dispatched: false };
-      }
-    })();
-
-    const trackedTask = deliveryTask.finally(() => {
-      this.pendingRecoveryDispatches.delete(trackedTask);
+    const claimedCooldown: ClaimedRecoveryCooldown = claimRecoveryCooldown({
+      householdKey: cooldownKey,
+      parsedIdentifier: params.parsedIdentifier,
+      invitation,
+      nowMs,
     });
-    this.pendingRecoveryDispatches.add(trackedTask);
 
-    if (params.awaitDelivery) {
-      return trackedTask;
+    const provider = new MultiChannelMessagingProvider(config);
+
+    let deliveryPromise: Promise<boolean> | undefined;
+    const executeDelivery = (): Promise<boolean> => {
+      if (!deliveryPromise) {
+        const run = (async (): Promise<boolean> => {
+          try {
+            const result = await this.dispatchChannelMessage(
+              provider,
+              targetChannel,
+              targetDestination,
+              rendered.body,
+              rendered.subject
+            );
+            if (!result.success) {
+              clearClaimedRecoveryCooldown(claimedCooldown);
+              console.error(
+                '[BroadcastService] Guest sign-in link recovery dispatch failed:',
+                result.error
+              );
+              return false;
+            }
+            return true;
+          } catch (err: unknown) {
+            clearClaimedRecoveryCooldown(claimedCooldown);
+            console.error(
+              '[BroadcastService] Unexpected error during guest sign-in link recovery dispatch:',
+              err
+            );
+            return false;
+          }
+        })();
+        const tracked = run.finally(() => {
+          this.pendingRecoveryDispatches.delete(tracked);
+        });
+        this.pendingRecoveryDispatches.add(tracked);
+        deliveryPromise = tracked;
+      }
+      return deliveryPromise;
+    };
+
+    if (params.awaitDelivery === true) {
+      const succeeded = await executeDelivery();
+      return succeeded ? { dispatched: true, channel: targetChannel } : { dispatched: false };
     }
 
-    return { dispatched: true, channel: selectedChannel };
+    const effectiveDeliveryMode =
+      params.deliveryMode ?? (params.awaitDelivery === false ? 'after' : 'inline');
+    if (effectiveDeliveryMode === 'after') {
+      if (typeof after === 'function') {
+        try {
+          after(async () => {
+            await executeDelivery();
+          });
+          return { dispatched: true, channel: targetChannel };
+        } catch {
+          // Called outside an active Next.js request scope
+        }
+      }
+      if (params.awaitDelivery === false) {
+        void executeDelivery();
+        return { dispatched: true, channel: targetChannel };
+      }
+    }
+
+    const succeeded = await executeDelivery();
+    if (!succeeded) {
+      return { dispatched: false };
+    }
+
+    return { dispatched: true, channel: targetChannel };
   }
 
   private static deriveBroadcastStatus(

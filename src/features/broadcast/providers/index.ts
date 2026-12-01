@@ -12,7 +12,8 @@ import {
 } from '../template';
 import { DispatchResult, TestConnectionInput } from '../types';
 
-const DEFAULT_SMTP_TIMEOUT_MS = 10_000;
+const DEFAULT_SMTP_TIMEOUT_MS = 5_000;
+const DEFAULT_PROVIDER_HTTP_TIMEOUT_MS = 5_000;
 const HTML_ENTITY_OR_SPECIAL_REGEX = /&(?:amp|lt|gt|quot|#39|#x27);|[&<>"']/g;
 
 const HTML_CHAR_MAP: Record<string, string> = {
@@ -529,26 +530,32 @@ async function authenticateSmtpSession(
   user: string,
   pass: string,
   authMechanisms: Set<string>,
-  timeoutMs: number
+  getTimeoutMs: () => number
 ): Promise<void> {
   const cleanUser = user.replace(/[\r\n]+/g, '');
   const cleanPass = pass.replace(/[\r\n]+/g, '');
 
   const runAuthLogin = async () => {
-    await session.writeCommand('AUTH LOGIN\r\n', timeoutMs);
-    const step1 = await session.readResponse(timeoutMs);
+    await session.writeCommand('AUTH LOGIN\r\n', getTimeoutMs());
+    const step1 = await session.readResponse(getTimeoutMs());
     if (step1.code !== 334) {
       throw new Error(`SMTP AUTH LOGIN rejected (${step1.code})`);
     }
 
-    await session.writeCommand(`${Buffer.from(cleanUser, 'utf8').toString('base64')}\r\n`, timeoutMs);
-    const step2 = await session.readResponse(timeoutMs);
+    await session.writeCommand(
+      `${Buffer.from(cleanUser, 'utf8').toString('base64')}\r\n`,
+      getTimeoutMs()
+    );
+    const step2 = await session.readResponse(getTimeoutMs());
     if (step2.code !== 334) {
       throw new Error(`SMTP AUTH LOGIN username rejected (${step2.code})`);
     }
 
-    await session.writeCommand(`${Buffer.from(cleanPass, 'utf8').toString('base64')}\r\n`, timeoutMs);
-    const step3 = await session.readResponse(timeoutMs);
+    await session.writeCommand(
+      `${Buffer.from(cleanPass, 'utf8').toString('base64')}\r\n`,
+      getTimeoutMs()
+    );
+    const step3 = await session.readResponse(getTimeoutMs());
     if (step3.code !== 235) {
       throw new Error(`SMTP authentication failed (${step3.code})`);
     }
@@ -571,12 +578,12 @@ async function authenticateSmtpSession(
   }
 
   const plainToken = Buffer.from(`\0${cleanUser}\0${cleanPass}`, 'utf8').toString('base64');
-  await session.writeCommand(`AUTH PLAIN ${plainToken}\r\n`, timeoutMs);
-  let authResp = await session.readResponse(timeoutMs);
+  await session.writeCommand(`AUTH PLAIN ${plainToken}\r\n`, getTimeoutMs());
+  let authResp = await session.readResponse(getTimeoutMs());
 
   if (authResp.code === 334) {
-    await session.writeCommand(`${plainToken}\r\n`, timeoutMs);
-    authResp = await session.readResponse(timeoutMs);
+    await session.writeCommand(`${plainToken}\r\n`, getTimeoutMs());
+    authResp = await session.readResponse(getTimeoutMs());
   }
 
   if (authResp.code === 235) {
@@ -627,6 +634,14 @@ async function executeSmtpTransaction(params: {
   const ehloHost =
     sanitizeSmtpHeaderValue(params.ehloHost || 'wedding.local').replace(/[^a-zA-Z0-9.-]/g, '') ||
     'wedding.local';
+  const deadlineMs = Date.now() + timeoutMs;
+  const getRemainingTimeoutMs = (): number => {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) {
+      throw new Error(`SMTP transaction timed out after ${timeoutMs}ms`);
+    }
+    return remaining;
+  };
 
   let session: SmtpSocketSession | null = null;
   try {
@@ -635,10 +650,10 @@ async function executeSmtpTransaction(params: {
       port,
       secure,
       rejectUnauthorized,
-      timeoutMs,
+      timeoutMs: getRemainingTimeoutMs(),
     });
 
-    const greeting = await session.readResponse(timeoutMs);
+    const greeting = await session.readResponse(getRemainingTimeoutMs());
     if (greeting.code !== 220) {
       return {
         success: false,
@@ -646,11 +661,11 @@ async function executeSmtpTransaction(params: {
       };
     }
 
-    await session.writeCommand(`EHLO ${ehloHost}\r\n`, timeoutMs);
-    let ehloResp = await session.readResponse(timeoutMs);
+    await session.writeCommand(`EHLO ${ehloHost}\r\n`, getRemainingTimeoutMs());
+    let ehloResp = await session.readResponse(getRemainingTimeoutMs());
     if (ehloResp.code === 500 || ehloResp.code === 502) {
-      await session.writeCommand(`HELO ${ehloHost}\r\n`, timeoutMs);
-      ehloResp = await session.readResponse(timeoutMs);
+      await session.writeCommand(`HELO ${ehloHost}\r\n`, getRemainingTimeoutMs());
+      ehloResp = await session.readResponse(getRemainingTimeoutMs());
     }
     if (ehloResp.code !== 250) {
       return {
@@ -670,8 +685,8 @@ async function executeSmtpTransaction(params: {
         };
       }
 
-      await session.writeCommand('STARTTLS\r\n', timeoutMs);
-      const startTlsResp = await session.readResponse(timeoutMs);
+      await session.writeCommand('STARTTLS\r\n', getRemainingTimeoutMs());
+      const startTlsResp = await session.readResponse(getRemainingTimeoutMs());
       if (startTlsResp.code !== 220) {
         return {
           success: false,
@@ -679,11 +694,11 @@ async function executeSmtpTransaction(params: {
         };
       }
 
-      await session.upgradeToTls(cleanHost, rejectUnauthorized, timeoutMs);
+      await session.upgradeToTls(cleanHost, rejectUnauthorized, getRemainingTimeoutMs());
       isTlsEncrypted = true;
 
-      await session.writeCommand(`EHLO ${ehloHost}\r\n`, timeoutMs);
-      const postTlsEhlo = await session.readResponse(timeoutMs);
+      await session.writeCommand(`EHLO ${ehloHost}\r\n`, getRemainingTimeoutMs());
+      const postTlsEhlo = await session.readResponse(getRemainingTimeoutMs());
       if (postTlsEhlo.code !== 250) {
         return {
           success: false,
@@ -715,7 +730,7 @@ async function executeSmtpTransaction(params: {
         cleanUser,
         pass,
         capabilities.authMechanisms,
-        timeoutMs
+        getRemainingTimeoutMs
       );
     }
 
@@ -723,8 +738,8 @@ async function executeSmtpTransaction(params: {
       const fromEnvelope = extractSafeEnvelopeAddress(message.from);
       const toEnvelope = extractSafeEnvelopeAddress(message.to);
 
-      await session.writeCommand(`MAIL FROM:<${fromEnvelope}>\r\n`, timeoutMs);
-      const mailFromResp = await session.readResponse(timeoutMs);
+      await session.writeCommand(`MAIL FROM:<${fromEnvelope}>\r\n`, getRemainingTimeoutMs());
+      const mailFromResp = await session.readResponse(getRemainingTimeoutMs());
       if (mailFromResp.code !== 250) {
         return {
           success: false,
@@ -732,8 +747,8 @@ async function executeSmtpTransaction(params: {
         };
       }
 
-      await session.writeCommand(`RCPT TO:<${toEnvelope}>\r\n`, timeoutMs);
-      const rcptResp = await session.readResponse(timeoutMs);
+      await session.writeCommand(`RCPT TO:<${toEnvelope}>\r\n`, getRemainingTimeoutMs());
+      const rcptResp = await session.readResponse(getRemainingTimeoutMs());
       if (rcptResp.code !== 250 && rcptResp.code !== 251) {
         return {
           success: false,
@@ -741,8 +756,8 @@ async function executeSmtpTransaction(params: {
         };
       }
 
-      await session.writeCommand('DATA\r\n', timeoutMs);
-      const dataResp = await session.readResponse(timeoutMs);
+      await session.writeCommand('DATA\r\n', getRemainingTimeoutMs());
+      const dataResp = await session.readResponse(getRemainingTimeoutMs());
       if (dataResp.code !== 354) {
         return {
           success: false,
@@ -759,8 +774,8 @@ async function executeSmtpTransaction(params: {
         ehloHost,
       });
 
-      await session.writeCommand(`${mimePayload}\r\n.\r\n`, timeoutMs);
-      const queuedResp = await session.readResponse(timeoutMs);
+      await session.writeCommand(`${mimePayload}\r\n.\r\n`, getRemainingTimeoutMs());
+      const queuedResp = await session.readResponse(getRemainingTimeoutMs());
       if (queuedResp.code !== 250) {
         return {
           success: false,
@@ -770,8 +785,9 @@ async function executeSmtpTransaction(params: {
     }
 
     try {
-      await session.writeCommand('QUIT\r\n', Math.min(2_000, timeoutMs));
-      await session.readResponse(Math.min(2_000, timeoutMs));
+      const quitTimeoutMs = Math.min(1_000, Math.max(50, deadlineMs - Date.now()));
+      await session.writeCommand('QUIT\r\n', quitTimeoutMs);
+      await session.readResponse(quitTimeoutMs);
     } catch {
       // Ignore graceful QUIT close race once transaction or auth check succeeded
     }
@@ -906,7 +922,7 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
       return raw;
     }
-    return 5_000;
+    return DEFAULT_PROVIDER_HTTP_TIMEOUT_MS;
   }
 
   private resolveSmsTimeoutMs(): number {
@@ -918,7 +934,7 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
       return raw;
     }
-    return 5_000;
+    return DEFAULT_PROVIDER_HTTP_TIMEOUT_MS;
   }
 
   private isAbortOrTimeoutError(err: unknown): boolean {
@@ -1044,9 +1060,14 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
       return { success: false, error: 'SMTP Password is missing in settings' };
     }
 
+    const rawSmtpTimeout =
+      this.config?.smtpTimeoutMs ??
+      this.config?.emailTimeoutMs ??
+      this.config?.providerTimeoutMs ??
+      this.config?.timeoutMs;
     const timeoutMs =
-      typeof this.config.smtpTimeoutMs === 'number' && this.config.smtpTimeoutMs > 0
-        ? this.config.smtpTimeoutMs
+      typeof rawSmtpTimeout === 'number' && Number.isFinite(rawSmtpTimeout) && rawSmtpTimeout > 0
+        ? rawSmtpTimeout
         : DEFAULT_SMTP_TIMEOUT_MS;
     const rejectUnauthorized = true;
 

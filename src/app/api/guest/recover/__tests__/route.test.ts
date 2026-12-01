@@ -28,9 +28,11 @@ jest.mock('@/features/sub-events', () => {
 
 import { NextRequest } from 'next/server';
 import { GET as recoverGet, POST as recoverPost } from '../route';
+import { POST as guestLoginPost } from '@/app/api/guest/login/route';
 import { POST as validateCodePost } from '@/app/api/registry/validate-code/route';
 import { POST as rsvpPost } from '@/app/api/rsvp/route';
 import { middleware } from '@/middleware';
+import { env } from '@/env';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import { BroadcastService, MultiChannelMessagingProvider } from '@/features/broadcast';
@@ -48,6 +50,7 @@ import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import {
   HOUSEHOLD_RECOVERY_COOLDOWN_MS,
   RECOVERY_CONFIRMATION_MESSAGE,
+  markHouseholdRecoverySent,
   resetHouseholdRecoveryCooldownsForTests,
 } from '@/utils/guestSignInRecovery';
 
@@ -665,23 +668,38 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           })
       );
 
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      const backgroundFlushes: Promise<void>[] = [];
       const postTimed = async (identifier: string, ip: string) => {
         const start = performance.now();
-        const res = await recoverPost(
-          new NextRequest('http://localhost:3000/api/guest/recover', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-forwarded-for': ip,
-            },
-            body: JSON.stringify({ identifier }),
-          })
+        const scoped = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': ip,
+              },
+              body: JSON.stringify({ identifier }),
+            })
+          )
         );
         const elapsedMs = performance.now() - start;
-        const json = await res.json();
-        return { status: res.status, elapsedMs, json };
+        backgroundFlushes.push(scoped.flush());
+        const json = await scoped.result.json();
+        return { status: scoped.result.status, elapsedMs, json };
       };
 
+      mockFindMany.mockResolvedValueOnce([]);
       const unmatched = await postTimed('nobody.canary@example.org', '198.51.100.61');
       const matched = await postTimed('eleanor.vance@example.org', '198.51.100.62');
       // Sent immediately while the 400ms provider call for the same household is still in flight
@@ -702,12 +720,22 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
       expect(hasTimingOracle).toBe(false);
 
       expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+      await Promise.all(backgroundFlushes);
       await BroadcastService.flushPendingRecoveryDispatches();
     });
 
     it('catches background provider errors and clears household cooldown reservations when delivery fails', async () => {
       mockFindMany.mockResolvedValue([invitedHousehold]);
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+          }>;
+        }
+      ).__runWithAfterScope;
 
       try {
         // 1. Provider resolves { success: false } -> cooldown reservation is cleared for retry
@@ -716,65 +744,77 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           error: 'Upstream provider 502 Bad Gateway',
         });
 
-        const failedAttemptRes = await recoverPost(
-          new NextRequest('http://localhost:3000/api/guest/recover', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-forwarded-for': '198.51.100.71',
-            },
-            body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
-          })
+        const failedAttempt = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.71',
+              },
+              body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+            })
+          )
         );
-        expect(failedAttemptRes.status).toBe(200);
+        expect(failedAttempt.result.status).toBe(200);
+        await failedAttempt.flush();
         await BroadcastService.flushPendingRecoveryDispatches();
         expect(sendEmailSpy).toHaveBeenCalledTimes(1);
 
         // 2. Provider rejects with an exception -> caught internally and cooldown cleared again
         sendEmailSpy.mockRejectedValueOnce(new Error('TLS socket reset'));
 
-        const thrownAttemptRes = await recoverPost(
-          new NextRequest('http://localhost:3000/api/guest/recover', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-forwarded-for': '198.51.100.72',
-            },
-            body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
-          })
+        const thrownAttempt = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.72',
+              },
+              body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+            })
+          )
         );
-        expect(thrownAttemptRes.status).toBe(200);
+        expect(thrownAttempt.result.status).toBe(200);
+        await thrownAttempt.flush();
         await BroadcastService.flushPendingRecoveryDispatches();
         expect(sendEmailSpy).toHaveBeenCalledTimes(2);
 
         // 3. Immediate retry succeeds once provider recovers, then enforces cooldown
         sendEmailSpy.mockResolvedValueOnce({ success: true });
 
-        const retrySuccessRes = await recoverPost(
-          new NextRequest('http://localhost:3000/api/guest/recover', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-forwarded-for': '198.51.100.73',
-            },
-            body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
-          })
+        const retrySuccess = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.73',
+              },
+              body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+            })
+          )
         );
-        expect(retrySuccessRes.status).toBe(200);
+        expect(retrySuccess.result.status).toBe(200);
+        await retrySuccess.flush();
         await BroadcastService.flushPendingRecoveryDispatches();
         expect(sendEmailSpy).toHaveBeenCalledTimes(3);
 
-        const postSuccessCooldownRes = await recoverPost(
-          new NextRequest('http://localhost:3000/api/guest/recover', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-forwarded-for': '198.51.100.74',
-            },
-            body: JSON.stringify({ identifier: 'Clara Oswald' }),
-          })
+        const postSuccessCooldown = await runWithAfterScope(() =>
+          recoverPost(
+            new NextRequest('http://localhost:3000/api/guest/recover', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-forwarded-for': '198.51.100.74',
+              },
+              body: JSON.stringify({ identifier: 'Clara Oswald' }),
+            })
+          )
         );
-        expect(postSuccessCooldownRes.status).toBe(200);
+        expect(postSuccessCooldown.result.status).toBe(200);
+        await postSuccessCooldown.flush();
         await BroadcastService.flushPendingRecoveryDispatches();
         expect(sendEmailSpy).toHaveBeenCalledTimes(3);
       } finally {
@@ -981,6 +1021,392 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           .spyOn(MultiChannelMessagingProvider.prototype, 'sendSms')
           .mockResolvedValue({ success: true });
       }
+    });
+  });
+
+  describe('Per-IP Lock Isolation, Early Cooldowns, Targeted Projections & Post-Response after() Dispatch', () => {
+    const vanceHousehold = {
+      id: 'inv-vance-lock',
+      code: 'VANCE2026',
+      guestName: 'John & Eleanor Vance',
+      householdName: 'The Vance Household',
+      email: 'eleanor.vance@example.org',
+      plusOneFirstName: 'Clara',
+      plusOneLastName: 'Oswald',
+      partyTags: ['VIP'],
+      extraFields: { phone: '+15552345678' },
+      isSample: false,
+      members: [
+        {
+          fullName: 'Eleanor Vance',
+          firstName: 'Eleanor',
+          lastName: 'Vance',
+          role: 'PRIMARY',
+          email: 'eleanor.vance@example.org',
+          phone: '+15552345678',
+          displayOrder: 0,
+        },
+        {
+          fullName: 'Clara Oswald',
+          firstName: 'Clara',
+          lastName: 'Oswald',
+          role: 'PARTNER',
+          email: 'clara.oswald@example.org',
+          phone: null,
+          displayOrder: 1,
+        },
+      ],
+    };
+
+    it('lets 10 concurrent POST /api/guest/login and POST /api/registry/validate-code calls on the same IP succeed without waiting on a slow POST /api/guest/recover request', async () => {
+      let releaseSlowRecoveryLookup!: () => void;
+      const slowLookupGate = new Promise<void>((resolve) => {
+        releaseSlowRecoveryLookup = resolve;
+      });
+
+      let recoveryEnteredLookup!: () => void;
+      const recoveryStarted = new Promise<void>((resolve) => {
+        recoveryEnteredLookup = resolve;
+      });
+
+      mockFindMany.mockImplementationOnce(async () => {
+        recoveryEnteredLookup();
+        await slowLookupGate;
+        return [vanceHousehold];
+      });
+      mockFindUnique.mockResolvedValue(vanceHousehold);
+
+      const sharedVenueIp = '198.51.100.42';
+      const slowRecoverPromise = recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            host: 'localhost:3000',
+            origin: 'http://localhost:3000',
+            'x-forwarded-for': sharedVenueIp,
+          },
+          body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+        })
+      );
+
+      await recoveryStarted;
+
+      let slowRecoveryFinished = false;
+      void slowRecoverPromise.then(() => {
+        slowRecoveryFinished = true;
+      });
+
+      mockFindMany.mockResolvedValue([vanceHousehold]);
+      (prisma.invitationCode.findFirst as jest.Mock).mockResolvedValue(vanceHousehold);
+
+      // 10 concurrent POST /api/guest/login requests on the same IP succeed while recovery is still blocked
+      const concurrentLoginPromises = Array.from({ length: 10 }, (_, idx) =>
+        guestLoginPost(
+          new NextRequest('http://localhost:3000/api/guest/login', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              host: 'localhost:3000',
+              origin: 'http://localhost:3000',
+              'x-forwarded-for': sharedVenueIp,
+            },
+            body: JSON.stringify({
+              passcode: idx % 2 === 0 ? env.GUEST_PASSCODE : 'VANCE2026',
+            }),
+          })
+        )
+      );
+
+      const loginResponses = await Promise.all(concurrentLoginPromises);
+      expect(slowRecoveryFinished).toBe(false);
+      for (const res of loginResponses) {
+        expect(res.status).toBe(200);
+      }
+
+      // Concurrent POST /api/registry/validate-code requests on the same IP also succeed without waiting on recovery
+      const validateCodePromises = Array.from({ length: 10 }, () =>
+        validateCodePost(
+          new NextRequest('http://localhost:3000/api/registry/validate-code', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              host: 'localhost:3000',
+              origin: 'http://localhost:3000',
+              'x-forwarded-for': sharedVenueIp,
+            },
+            body: JSON.stringify({ code: 'VANCE2026' }),
+          })
+        )
+      );
+
+      const validateResponses = await Promise.all(validateCodePromises);
+      expect(slowRecoveryFinished).toBe(false);
+      for (const res of validateResponses) {
+        expect(res.status).toBe(200);
+      }
+
+      releaseSlowRecoveryLookup();
+      const recoverRes = await slowRecoverPromise;
+      expect(recoverRes.status).toBe(200);
+    });
+
+    it('preserves TRUST_PROXY=false socket IP anti-spoofing on POST /api/guest/recover without locking out guest logins', async () => {
+      const originalTrustProxy = env.TRUST_PROXY;
+      (env as { TRUST_PROXY: boolean | number }).TRUST_PROXY = false;
+      try {
+        for (let attempt = 1; attempt <= 5; attempt += 1) {
+          const spoofedReq = new NextRequest('http://localhost:3000/api/guest/recover', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              host: 'localhost:3000',
+              origin: 'http://localhost:3000',
+              'x-forwarded-for': `203.0.113.${attempt}`,
+            },
+            body: JSON.stringify({ identifier: `Spoofed Attempt${attempt}` }),
+          });
+          const res = await recoverPost(spoofedReq);
+          expect(res.status).toBe(200);
+        }
+
+        // 6th attempt with a fresh spoofed X-Forwarded-For is still blocked on unspoofable loopback socket IP
+        const sixthSpoofedReq = new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            host: 'localhost:3000',
+            origin: 'http://localhost:3000',
+            'x-forwarded-for': '203.0.113.250',
+          },
+          body: JSON.stringify({ identifier: 'Spoofed AttemptSix' }),
+        });
+        expect((await recoverPost(sixthSpoofedReq)).status).toBe(429);
+
+        // Meanwhile POST /api/guest/login on the same socket IP still succeeds with 200
+        const loginRes = await guestLoginPost(
+          new NextRequest('http://localhost:3000/api/guest/login', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              host: 'localhost:3000',
+              origin: 'http://localhost:3000',
+            },
+            body: JSON.stringify({ passcode: env.GUEST_PASSCODE }),
+          })
+        );
+        expect(loginRes.status).toBe(200);
+      } finally {
+        (env as { TRUST_PROXY: boolean | number }).TRUST_PROXY = originalTrustProxy;
+      }
+    });
+
+    it('checks identifier and household cooldowns before querying contact data or calling providers', async () => {
+      mockFindMany.mockResolvedValue([vanceHousehold]);
+
+      const firstRes = await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.80',
+          },
+          body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+        })
+      );
+      expect(firstRes.status).toBe(200);
+      expect(mockFindMany).toHaveBeenCalledTimes(1);
+      expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+
+      mockFindMany.mockClear();
+      sendEmailSpy.mockClear();
+
+      // Repeat submissions for the same email, honorific/normalized adult name, couple split name, and partner email skip BOTH DB and provider calls
+      for (const [idx, repeatIdentifier] of [
+        'ELEANOR.VANCE@example.org',
+        'Eleanor Vance',
+        'Dr. Eleanor Vance',
+        'John Vance',
+        'clara.oswald@example.org',
+      ].entries()) {
+        resetRateLimitsForTesting();
+        const repeatRes = await recoverPost(
+          new NextRequest('http://localhost:3000/api/guest/recover', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-forwarded-for': `198.51.100.${81 + idx}`,
+            },
+            body: JSON.stringify({ identifier: repeatIdentifier }),
+          })
+        );
+        expect(repeatRes.status).toBe(200);
+        expect(await repeatRes.json()).toEqual({
+          success: true,
+          message: RECOVERY_CONFIRMATION_MESSAGE,
+        });
+      }
+
+      expect(mockFindMany).not.toHaveBeenCalled();
+      expect(sendEmailSpy).not.toHaveBeenCalled();
+      expect(sendSmsSpy).not.toHaveBeenCalled();
+
+      // Direct household cooldown mark also suppresses outbound provider calls
+      resetRateLimitsForTesting();
+      resetHouseholdRecoveryCooldownsForTests();
+      markHouseholdRecoverySent(vanceHousehold.id);
+      const householdCooldownRes = await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.90',
+          },
+          body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+        })
+      );
+      expect(householdCooldownRes.status).toBe(200);
+      expect(sendEmailSpy).not.toHaveBeenCalled();
+    });
+
+    it('schedules post-response delivery via Next.js after() and clears claimed cooldowns if background delivery fails', async () => {
+      mockFindMany.mockResolvedValue([vanceHousehold]);
+
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      let resolveProviderCall!: (res: { success: boolean; error?: string }) => void;
+      sendEmailSpy.mockImplementationOnce(
+        () =>
+          new Promise<{ success: boolean; error?: string }>((resolve) => {
+            resolveProviderCall = resolve;
+          })
+      );
+
+      // 1. Response returns HTTP 200 immediately before slow SMTP/API call completes
+      const scoped = await runWithAfterScope(() =>
+        recoverPost(
+          new NextRequest('http://localhost:3000/api/guest/recover', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-forwarded-for': '198.51.100.101',
+            },
+            body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+          })
+        )
+      );
+
+      expect(scoped.result.status).toBe(200);
+      expect(scoped.result.headers.get('set-cookie')).toBeNull();
+      expect(await scoped.result.json()).toEqual({
+        success: true,
+        message: RECOVERY_CONFIRMATION_MESSAGE,
+      });
+      expect(scoped.pendingCount()).toBe(1);
+      expect(sendEmailSpy).not.toHaveBeenCalled();
+
+      // While background task is still queued, duplicate request is already suppressed by claimed cooldown
+      mockFindMany.mockClear();
+      const duplicateWhilePending = await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.102',
+          },
+          body: JSON.stringify({ identifier: 'Eleanor Vance' }),
+        })
+      );
+      expect(duplicateWhilePending.status).toBe(200);
+      expect(mockFindMany).not.toHaveBeenCalled();
+
+      // 2. Simulate background provider failure -> cooldown is rolled back so guest can retry immediately
+      const flushPromise = scoped.flush();
+      resolveProviderCall({ success: false, error: 'SMTP transaction timed out after 5000ms' });
+      await flushPromise;
+      expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+
+      sendEmailSpy.mockResolvedValueOnce({ success: true });
+      const retryAfterFailure = await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.103',
+          },
+          body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+        })
+      );
+      expect(retryAfterFailure.status).toBe(200);
+      expect(mockFindMany).toHaveBeenCalledTimes(1);
+      expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('uses narrow column select projections and targeted PostgreSQL where filters on email and adult names', async () => {
+      mockFindMany.mockResolvedValue([]);
+
+      await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.120',
+          },
+          body: JSON.stringify({ identifier: 'eleanor.vance@example.org' }),
+        })
+      );
+
+      expect(mockFindMany).toHaveBeenCalledTimes(1);
+      const emailQueryArg = mockFindMany.mock.calls[0][0] as Record<string, unknown>;
+      expect(emailQueryArg.include).toBeUndefined();
+      expect(emailQueryArg.select).toMatchObject({
+        id: true,
+        code: true,
+        guestName: true,
+        householdName: true,
+        email: true,
+        plusOneFirstName: true,
+        plusOneLastName: true,
+        partyTags: true,
+        extraFields: true,
+        isSample: true,
+        members: {
+          where: { role: { not: 'CHILD' } },
+        },
+      });
+      expect(emailQueryArg.where).toMatchObject({
+        isSample: false,
+        NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+      });
+
+      mockFindMany.mockClear();
+      await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.121',
+          },
+          body: JSON.stringify({ identifier: "Dr. Sean O'Connor" }),
+        })
+      );
+
+      expect(mockFindMany).toHaveBeenCalledTimes(1);
+      const nameQueryArg = mockFindMany.mock.calls[0][0] as {
+        where: { OR?: Array<{ AND?: unknown[] }> };
+      };
+      const andClause = nameQueryArg.where.OR?.find((entry) => Array.isArray(entry.AND));
+      expect(andClause?.AND).toHaveLength(2);
+      expect(JSON.stringify(andClause?.AND)).toContain('"sean"');
+      expect(JSON.stringify(andClause?.AND)).toContain('"connor"');
     });
   });
 });

@@ -118,6 +118,7 @@ export default function AddToCalendar({ event, className, downloadUrl, eventId }
           type="button"
           className="btn-primary w-full rounded-full px-8 py-3"
           id={triggerId}
+          aria-label={event.name.trim() ? `Add to Calendar: ${event.name.trim()}` : undefined}
           aria-haspopup="true"
           aria-expanded={isOpen}
           aria-controls={isOpen ? menuId : undefined}

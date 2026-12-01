@@ -15,6 +15,7 @@ import {
   DEFAULT_POSTGRES_POOL_MAX,
   DEFAULT_POSTGRES_SCHEMA,
   PostgresUrlValidationError,
+  getProductionPostgresTlsError,
   isLoopbackPostgresHost,
   isPooledPostgresUrl,
   isValidPostgresUrl,
@@ -650,6 +651,58 @@ describe('Shared PostgreSQL URI parser, normalizer, and libpq TLS runtime pool',
       expect(isLoopbackPostgresHost('localhost.evil.example')).toBe(false);
       expect(isLoopbackPostgresHost('10.0.0.1')).toBe(false);
       expect(isLoopbackPostgresHost('db')).toBe(false);
+
+      const prodCanary = 'PROD_TLS_CANARY_8822';
+      expect(
+        getProductionPostgresTlsError(
+          `postgresql://wedding:${prodCanary}@localhost:5432/wedding?sslmode=disable`,
+          'DATABASE_URL'
+        )
+      ).toBeNull();
+      expect(
+        getProductionPostgresTlsError(
+          `postgresql://wedding:${prodCanary}@localhost/wedding?host=/cloudsql/proj:us-central1:db`,
+          'DATABASE_URL'
+        )
+      ).toBeNull();
+      expect(
+        getProductionPostgresTlsError(
+          `postgresql://wedding:${prodCanary}@db:5432/wedding?sslmode=disable`,
+          'DATABASE_URL'
+        )
+      ).toBeNull();
+      expect(
+        getProductionPostgresTlsError(
+          `postgresql://wedding:${prodCanary}@db.example.com:5432/wedding?sslmode=require`,
+          'CONTAINER_DATABASE_URL'
+        )
+      ).toBeNull();
+
+      for (const badDbUrl of [
+        `postgresql://wedding:${prodCanary}@db:5432/wedding`,
+        `postgresql://wedding:${prodCanary}@db:5432/wedding?ssl=false`,
+        `postgresql://wedding:${prodCanary}@db:5432/wedding?sslmode=prefer`,
+        `postgresql://wedding:${prodCanary}@db:5432/wedding?sslmode=require`,
+      ]) {
+        const err = getProductionPostgresTlsError(badDbUrl, 'DATABASE_URL');
+        expect(err).toContain('sslmode=disable');
+        expect(err).not.toContain(prodCanary);
+      }
+
+      for (const badRemoteMode of [
+        'sslmode=disable',
+        'ssl=false',
+        'sslmode=allow',
+        'sslmode=prefer',
+        'sslmode=no-verify',
+      ]) {
+        const err = getProductionPostgresTlsError(
+          `postgresql://wedding:${prodCanary}@db.example.com:5432/wedding?${badRemoteMode}`,
+          'CONTAINER_DATABASE_URL'
+        );
+        expect(err).toContain('CONTAINER_DATABASE_URL must not use insecure TLS mode');
+        expect(err).not.toContain(prodCanary);
+      }
 
       const customParsed = parsePostgresUrl(
         'postgresql://u:p@localhost:5432/wedding?schema=ceremony&connection_limit=3&connect_timeout=15&socket_timeout=25&statement_timeout=12000'

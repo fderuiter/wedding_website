@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 
 import Link from 'next/link';
@@ -38,7 +38,21 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [failureCount, setFailureCount] = useState(0);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
+
+  useEffect(() => {
+    if (failureCount === 0 || loading) {
+      return;
+    }
+    const target =
+      passwordInputRef.current ??
+      (typeof document !== 'undefined'
+        ? (document.getElementById('password') as HTMLInputElement | null)
+        : null);
+    target?.focus();
+  }, [failureCount, loading]);
 
   const handleLogin = async (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -47,12 +61,14 @@ export default function LoginPage() {
     try {
       const loginResult = await apiClient.post<{ success?: boolean; requiresSetup?: boolean }>(
         '/api/admin/login',
-        { password }
+        { password },
+        { skipAuthRedirect: true }
       );
       localStorage.setItem('isAdminLoggedIn', 'true');
       window.dispatchEvent(new Event('storage'));
       router.push(loginResult?.requiresSetup === true ? '/admin/setup' : '/admin/dashboard');
-    } catch (err: any) {
+    } catch (err: unknown) {
+      setFailureCount((count) => count + 1);
       if (err instanceof ApiError) {
         setError(err.message || 'Login failed.');
       } else {
@@ -101,7 +117,7 @@ export default function LoginPage() {
               animate={{ opacity: 1, height: 'auto' }}
               id="login-error"
               role="alert"
-              className="text-red-600 dark:text-primary-text text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/30 p-3 rounded-xl text-center"
+              className="text-red-700 dark:text-red-200 text-sm font-medium bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800/50 p-3 rounded-xl text-center"
             >
               {error}
             </motion.p>
@@ -113,11 +129,12 @@ export default function LoginPage() {
             </label>
             <div className="relative group">
               <input
+                ref={passwordInputRef}
                 type={showPassword ? 'text' : 'password'}
                 id="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="border border-gray-200 dark:border-gray-400 p-4 rounded-2xl w-full focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-offset-2 bg-gray-50/50 dark:bg-gray-700/50 text-lg text-gray-800 dark:text-gray-100 pr-12 transition-all hover:bg-gray-100 dark:hover:bg-gray-700"
+                className={`border ${error ? 'border-red-500 dark:border-red-400 ring-2 ring-red-500/20 focus:ring-red-600 dark:focus:ring-red-400 focus-visible:ring-red-600 dark:focus-visible:ring-red-400' : 'border-gray-200 dark:border-gray-400 focus:ring-primary focus-visible:ring-primary'} p-4 rounded-2xl w-full focus:ring-2 focus-visible:ring-2 focus:outline-none focus-visible:outline-none focus:ring-offset-2 focus-visible:ring-offset-2 bg-gray-50/50 dark:bg-gray-700/50 text-lg text-gray-800 dark:text-gray-100 pr-12 transition-all hover:bg-gray-100 dark:hover:bg-gray-700`}
                 required
                 autoComplete="current-password"
                 placeholder="••••••••"

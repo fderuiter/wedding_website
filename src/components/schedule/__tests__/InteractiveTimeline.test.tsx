@@ -556,7 +556,9 @@ describe('InteractiveTimeline Component', () => {
       const attendingBtn = within(event1Card).getByRole('radio', { name: /attending/i }) as HTMLButtonElement;
       fireEvent.click(attendingBtn);
 
-      const saveBtn = within(event1Card).getByRole('button', { name: 'Save RSVP' });
+      const saveBtn = within(event1Card).getByRole('button', {
+        name: 'Save RSVP for Rehearsal Dinner',
+      });
       fireEvent.click(saveBtn);
 
       // Confirmation banner appears
@@ -686,12 +688,12 @@ describe('InteractiveTimeline Component', () => {
 
       // Submit valid plusOneCount = 2
       fireEvent.change(plusOneInput, { target: { value: '2' } });
-      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP' }));
+      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP for Welcome Party' }));
       expect(await screen.findByText('RSVP submitted successfully!')).toBeInTheDocument();
 
       // Exceed limit with plusOneCount = 3
       fireEvent.change(plusOneInput, { target: { value: '3' } });
-      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP' }));
+      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP for Welcome Party' }));
 
       const errorAlert = await within(card).findByRole('alert');
       expect(errorAlert).toHaveTextContent('Plus-one count (3) exceeds your allocated limit of 2.');
@@ -954,7 +956,9 @@ describe('InteractiveTimeline Component', () => {
       ) as HTMLSelectElement;
       const songInput = within(card).getByLabelText('Song request') as HTMLInputElement;
 
-      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP' }));
+      fireEvent.click(
+        within(card).getByRole('button', { name: 'Save RSVP for Plated Reception' })
+      );
       expect(await within(card).findByRole('alert')).toHaveTextContent(
         'Please select an entrée option for all 2 attending guests.'
       );
@@ -967,7 +971,9 @@ describe('InteractiveTimeline Component', () => {
 
       expect(await axe(container)).toHaveNoViolations();
 
-      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP' }));
+      fireEvent.click(
+        within(card).getByRole('button', { name: 'Save RSVP for Plated Reception' })
+      );
       expect(await screen.findByText('RSVP submitted successfully!')).toBeInTheDocument();
       expect(submittedPayload).toEqual({
         subEventId: 'se-plated',
@@ -1189,7 +1195,9 @@ describe('InteractiveTimeline Component', () => {
 
       // Saving meal event with blank companion name is blocked
       fireEvent.change(primaryMealSelect, { target: { value: 'm-active' } });
-      fireEvent.click(within(dinnerCard).getByRole('button', { name: 'Save RSVP' }));
+      fireEvent.click(
+        within(dinnerCard).getByRole('button', { name: 'Save RSVP for Reception Dinner' })
+      );
       expect(await within(dinnerCard).findByRole('alert')).toHaveTextContent(/companion|plus-one/i);
 
       // Typing companion name on Welcome Cocktails shares it into Reception Dinner
@@ -1342,7 +1350,9 @@ describe('InteractiveTimeline Component', () => {
       });
 
       // Attempting to save a pending card marks the RSVP radiogroup aria-invalid and focuses Attending radio
-      const saveCard2PendingBtn = within(card2).getByRole('button', { name: 'Save RSVP' });
+      const saveCard2PendingBtn = within(card2).getByRole('button', {
+        name: 'Save RSVP for Farewell Brunch',
+      });
       const card2AttendingRadio = within(card2).getByRole('radio', { name: /^attending$/i });
       saveCard2PendingBtn.focus();
       fireEvent.click(saveCard2PendingBtn);
@@ -1388,7 +1398,9 @@ describe('InteractiveTimeline Component', () => {
         target: { value: 'm-2' },
       });
 
-      const saveCard1Btn = within(card1).getByRole('button', { name: 'Save RSVP' });
+      const saveCard1Btn = within(card1).getByRole('button', {
+        name: 'Save RSVP for Plated Dinner',
+      });
       saveCard1Btn.focus();
       fireEvent.click(saveCard1Btn);
 
@@ -1396,6 +1408,7 @@ describe('InteractiveTimeline Component', () => {
       expect(saveCard1Btn).not.toBeDisabled();
       expect(saveCard1Btn).toHaveAttribute('aria-busy', 'true');
       expect(saveCard1Btn).toHaveAttribute('aria-disabled', 'true');
+      expect(saveCard1Btn).toHaveAttribute('aria-label', 'Submitting... Save RSVP for Plated Dinner');
 
       saveDeferred.resolve?.({
         ok: true,
@@ -1417,6 +1430,121 @@ describe('InteractiveTimeline Component', () => {
       });
 
       expect(await within(card1).findByText('RSVP submitted successfully!')).toBeInTheDocument();
+    });
+
+    it('renders household attendee cells as <th scope="row"> rowheaders and moves focus to rsvp-batch-bar status summary when Save All unmounts', async () => {
+      (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+        if (url === '/api/schedule') {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              isGuest: true,
+              guestName: 'Eleanor Vance',
+              rsvpOpen: true,
+              timezone: 'UTC',
+              householdMembers: [
+                {
+                  id: 'hm-1',
+                  fullName: 'Eleanor Vance',
+                  role: 'PRIMARY',
+                  dietaryNotes: 'Nut-Free',
+                },
+                {
+                  id: 'hm-2',
+                  fullName: 'Leo Vance',
+                  role: 'CHILD',
+                  dietaryNotes: null,
+                },
+              ],
+              data: [
+                {
+                  id: 'se-hh-1',
+                  title: 'Garden Ceremony',
+                  startTime: '2026-06-20T15:00:00Z',
+                  isPrivate: false,
+                  isReadOnly: false,
+                  mealOptions: [],
+                  customQuestions: [],
+                  userRsvp: {
+                    status: 'pending',
+                    plusOneCount: 0,
+                    dietaryNotes: '',
+                    memberRsvps: [
+                      { memberId: 'hm-1', status: 'pending', mealOptionId: null },
+                      { memberId: 'hm-2', status: 'pending', mealOptionId: null },
+                    ],
+                  },
+                },
+              ],
+            }),
+          };
+        }
+        if (url === '/api/rsvp') {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'r-hh-1',
+                  subEventId: 'se-hh-1',
+                  status: 'attending',
+                  plusOneCount: 0,
+                  dietaryNotes: '',
+                  memberRsvps: [
+                    { memberId: 'hm-1', status: 'attending', mealOptionId: null },
+                    { memberId: 'hm-2', status: 'declined', mealOptionId: null },
+                  ],
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: false, json: async () => ({}) };
+      });
+
+      const { container } = render(
+        <InteractiveTimeline events={[]} timezone="UTC" emptyStateMessage="No events" />
+      );
+
+      const card = await screen.findByTestId('rsvp-card-se-hh-1');
+      const rowHeaders = within(card).getAllByRole('rowheader');
+      expect(rowHeaders).toHaveLength(2);
+      expect(rowHeaders[0].tagName).toBe('TH');
+      expect(rowHeaders[0]).toHaveAttribute('scope', 'row');
+      expect(rowHeaders[0]).toHaveTextContent('Eleanor Vance');
+      expect(rowHeaders[1]).toHaveAttribute('scope', 'row');
+      expect(rowHeaders[1]).toHaveTextContent('Leo Vance');
+
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for Eleanor Vance at Garden Ceremony',
+          })
+        ).getByRole('radio', { name: /^attending$/i })
+      );
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for Leo Vance at Garden Ceremony',
+          })
+        ).getByRole('radio', { name: /^declined$/i })
+      );
+
+      expect(
+        await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
+      ).toHaveNoViolations();
+
+      const saveAllBtn = screen.getByTestId('rsvp-save-all-button');
+      saveAllBtn.focus();
+      fireEvent.click(saveAllBtn);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('rsvp-save-all-button')).not.toBeInTheDocument();
+        expect(screen.getByTestId('rsvp-batch-status-summary')).toHaveFocus();
+      });
+      expect(document.activeElement).not.toBe(document.body);
     });
   });
 });

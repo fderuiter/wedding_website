@@ -7,6 +7,7 @@ import type { VenueMapPin } from './ThingsToDoMap';
 import type { AttractionDTO } from '@/features/attractions';
 import { useFilter } from '@/hooks/useFilter';
 import { CategoryFilter } from '@/components/ui/CategoryFilter';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import EmptyState from '@/components/EmptyState';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
@@ -112,9 +113,21 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
       ? { latitude: effectiveCenter[0], longitude: effectiveCenter[1] }
       : undefined;
 
+  const filterStatusMessage =
+    selectedCategories.length > 0
+      ? `Showing ${filteredAttractions.length} ${
+        filteredAttractions.length === 1 ? 'attraction' : 'attractions'
+      } for ${selectedCategories.join(', ')}.`
+      : `Showing all ${filteredAttractions.length} ${
+        filteredAttractions.length === 1 ? 'attraction' : 'attractions'
+      }.`;
+
   return (
     <div>
       <h2 className="sr-only">Local Attractions &amp; Recommendations</h2>
+      <LiveStatusRegion data-testid="things-to-do-filter-status">
+        {filterStatusMessage}
+      </LiveStatusRegion>
       <div className="flex justify-center gap-2 mb-8 flex-wrap print:hidden">
         <CategoryFilter
           categories={categories}

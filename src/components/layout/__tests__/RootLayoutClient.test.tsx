@@ -141,6 +141,62 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
     expect(main).toHaveAttribute('tabindex', '-1');
   });
 
+  it('restores Navbar on /heart when RouteErrorFallback is mounted and hides it again when cleared', () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { RouteErrorFallback } = jest.requireActual('@/components/ui/RouteErrorFallback');
+    mockPathname = '/heart';
+
+    try {
+      const { rerender } = render(
+        <RootLayoutClient config={mockConfig}>
+          <RouteErrorFallback
+            error={new Error('Heart page failed')}
+            reset={jest.fn()}
+            title="Interactive Heart Error"
+          />
+        </RootLayoutClient>
+      );
+
+      expect(screen.getByTestId('navbar')).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { level: 1, name: 'Interactive Heart Error' })
+      ).toBeInTheDocument();
+
+      rerender(
+        <RootLayoutClient config={mockConfig}>
+          <div>Recovered heart route child</div>
+        </RootLayoutClient>
+      );
+
+      expect(screen.queryByTestId('navbar')).not.toBeInTheDocument();
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('keeps Navbar hidden on /admin/setup even when RouteErrorFallback is mounted', () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { RouteErrorFallback } = jest.requireActual('@/components/ui/RouteErrorFallback');
+    mockPathname = '/admin/setup';
+
+    try {
+      render(
+        <RootLayoutClient config={mockConfig}>
+          <RouteErrorFallback
+            error={new Error('Setup route failed')}
+            reset={jest.fn()}
+            title="Setup Error"
+          />
+        </RootLayoutClient>
+      );
+
+      expect(screen.queryByTestId('navbar')).not.toBeInTheDocument();
+      expect(screen.getByRole('heading', { level: 1, name: 'Setup Error' })).toBeInTheDocument();
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
   it('provides GuestHelpProvider so child route triggers open the shared modal with config contactEmail', () => {
     mockPathname = '/guest';
     const { GuestHelpTrigger } = jest.requireActual('@/components/guest/GuestHelpModal');
