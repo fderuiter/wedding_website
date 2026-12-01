@@ -4500,6 +4500,7 @@ export class SubEventService {
                     mealSelections: [],
                     customAnswers: {},
                     dietaryNotes: '',
+                    createdAt: new Date(target.createdAtIso),
                   },
                   update: {
                     status: input.status,

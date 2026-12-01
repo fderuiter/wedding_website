@@ -2309,6 +2309,14 @@ describe('SubEventService', () => {
           mealOptions: [],
           customQuestions: [],
         },
+        {
+          id: 'se-pub',
+          title: 'Public Ceremony',
+          isPrivate: false,
+          accesses: [],
+          mealOptions: [],
+          customQuestions: [],
+        },
       ]);
       mockPrisma.subEventAccess.createMany.mockResolvedValue({ count: 1 });
       mockPrisma.subEventRsvp.upsert.mockResolvedValue({});
@@ -2316,6 +2324,17 @@ describe('SubEventService', () => {
         {
           id: 'r-1',
           subEventId: 'se-priv',
+          invitationCodeId: 'inv-1',
+          status: 'attending',
+          plusOneCount: 0,
+          plusOneNames: [],
+          mealSelections: [],
+          customAnswers: {},
+          dietaryNotes: '',
+        },
+        {
+          id: 'r-1b',
+          subEventId: 'se-pub',
           invitationCodeId: 'inv-1',
           status: 'attending',
           plusOneCount: 0,
@@ -2335,6 +2354,17 @@ describe('SubEventService', () => {
           customAnswers: {},
           dietaryNotes: '',
         },
+        {
+          id: 'r-2b',
+          subEventId: 'se-pub',
+          invitationCodeId: 'inv-2',
+          status: 'attending',
+          plusOneCount: 0,
+          plusOneNames: [],
+          mealSelections: [],
+          customAnswers: {},
+          dietaryNotes: '',
+        },
       ]);
       mockPrisma.invitationCode.update.mockImplementation(({ where, data }: any) =>
         Promise.resolve({ id: where.id, ...data })
@@ -2343,14 +2373,23 @@ describe('SubEventService', () => {
       const result = await service.adminBatchUpdateAttendance({
         invitationCodeIds: ['inv-1', 'inv-2'],
         status: 'attending',
-        subEventIds: ['se-priv'],
+        subEventIds: ['se-priv', 'se-pub'],
       });
 
       expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledWith({
         data: [{ subEventId: 'se-priv', invitationCodeId: 'inv-2' }],
         skipDuplicates: true,
       });
-      expect(mockPrisma.subEventRsvp.upsert).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.subEventRsvp.upsert).toHaveBeenCalledTimes(4);
+      const firstGuestFirstEventCreatedAt =
+        mockPrisma.subEventRsvp.upsert.mock.calls[0][0].create.createdAt;
+      const firstGuestSecondEventCreatedAt =
+        mockPrisma.subEventRsvp.upsert.mock.calls[1][0].create.createdAt;
+      expect(firstGuestFirstEventCreatedAt).toBeInstanceOf(Date);
+      expect(firstGuestSecondEventCreatedAt).toBeInstanceOf(Date);
+      expect(firstGuestSecondEventCreatedAt.getTime()).toBe(
+        firstGuestFirstEventCreatedAt.getTime() + 1
+      );
       expect(mockPrisma.invitationCode.update).toHaveBeenCalledTimes(2);
       expect(result.updatedCount).toBe(2);
     });
