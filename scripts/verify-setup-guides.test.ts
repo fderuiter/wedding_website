@@ -861,4 +861,82 @@ describe('verify-setup-guides contract check', () => {
       ])
     );
   });
+
+  it('enforces unified ESLint lint-staged glob, expanded validator routes, install-git-hooks exit-1 semantics, and isolated scoped .nvmrc/.npmrc checks', () => {
+    const pkgPath = path.join(tempDir, 'package.json');
+    const parsedPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      'lint-staged': Record<string, string>;
+      engines: Record<string, string>;
+      devEngines: Record<string, unknown>;
+      devDependencies: Record<string, string>;
+    };
+    const originalLintStaged = { ...parsedPkg['lint-staged'] };
+    const unifiedKey =
+      '{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},.githooks/*}';
+    const eslintCmd = originalLintStaged[unifiedKey];
+    delete parsedPkg['lint-staged'][unifiedKey];
+    parsedPkg['lint-staged']['*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}'] = eslintCmd;
+    parsedPkg['lint-staged']['.githooks/*'] = eslintCmd;
+    delete parsedPkg['lint-staged']['{prisma/schema.prisma,src/lib/readinessManifest.ts}'];
+    delete parsedPkg['lint-staged']['{.nvmrc,.npmrc}'];
+    delete parsedPkg['lint-staged']['next.config.ts'];
+    parsedPkg['lint-staged']['*.md'] = 'npm run check:links';
+    delete parsedPkg['lint-staged']['{*.md,**/*.md,docs-portal/.vitepress/config.mts}'];
+    fs.writeFileSync(pkgPath, JSON.stringify(parsedPkg, null, 2) + '\n', 'utf8');
+
+    const installHooksPath = path.join(tempDir, 'scripts/install-git-hooks.js');
+    fs.writeFileSync(
+      installHooksPath,
+      fs.readFileSync(installHooksPath, 'utf8').replace('process.exit(1)', 'process.exit(0)'),
+      'utf8'
+    );
+
+    const errors = verifySetupGuides(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        `package.json: "lint-staged" must consolidate ESLint into a single "${unifiedKey}" glob`,
+        'package.json: "lint-staged" must route staged files to "check:prisma"',
+        'package.json: "lint-staged" must route staged files to "check:setup-guides"',
+        'package.json: "lint-staged" must route staged files to "check:runbooks"',
+        'package.json: "lint-staged" must route "{*.md,**/*.md,docs-portal/.vitepress/config.mts}" to "check:links"',
+        'scripts/install-git-hooks.js: Must treat only "true"/"1" as CI skip flags and exit 1 on hook setup failures',
+      ])
+    );
+
+    // Scoped .nvmrc / .npmrc validation runs fast and isolated in minimal snapshots
+    const minimalDir = fs.mkdtempSync(path.join(path.dirname(tempDir), 'scoped-toolchain-'));
+    try {
+      fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '22\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.npmrc'), 'engine-strict=true\n', 'utf8');
+      fs.writeFileSync(
+        path.join(minimalDir, 'package.json'),
+        JSON.stringify(
+          {
+            engines: parsedPkg.engines,
+            devEngines: parsedPkg.devEngines,
+            devDependencies: { '@types/node': parsedPkg.devDependencies['@types/node'] },
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
+      );
+
+      expect(verifySetupGuides(minimalDir, ['.nvmrc'])).toEqual([]);
+      expect(verifySetupGuides(minimalDir, ['.npmrc'])).toEqual([]);
+
+      fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '20\n', 'utf8');
+      expect(verifySetupGuides(minimalDir, ['.nvmrc'])).toEqual(
+        expect.arrayContaining(['.nvmrc: Must pin Node.js 22 LTS major ("22"), found "20"'])
+      );
+
+      fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '22\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.npmrc'), 'engine-strict=false\n', 'utf8');
+      expect(verifySetupGuides(minimalDir, ['.npmrc'])).toEqual([
+        '.npmrc: Must set "engine-strict=true" at the repository root',
+      ]);
+    } finally {
+      fs.rmSync(minimalDir, { recursive: true, force: true });
+    }
+  });
 });
