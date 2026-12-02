@@ -511,4 +511,113 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       setItemSpy.mockRestore();
     }
   });
+
+  it('hands off focus to the first party rail input and preserves unsaved event RSVP selections when Save Party Details unmounts', async () => {
+    let scheduleFetchCount = 0;
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/guest/session') && (!init?.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              code: 'RIVERA26',
+              guestName: 'Alex Rivera',
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address') && (!init?.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              code: 'RIVERA26',
+              guestName: 'Alex Rivera',
+              householdName: 'The Rivera Household',
+              addressLine1: '100 Lake Shore Dr',
+              addressLine2: '',
+              city: 'Chicago',
+              state: 'IL',
+              zipCode: '60611',
+              country: 'United States',
+              members: BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address') && init?.method === 'PUT') {
+        const payload = JSON.parse(String(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              code: 'RIVERA26',
+              guestName: 'Alex Rivera',
+              householdName: 'The Rivera Household',
+              members: payload.members ?? BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        scheduleFetchCount += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    render(
+      <ToastProvider>
+        <GuestPortalClient />
+      </ToastProvider>
+    );
+
+    expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+    expect(scheduleFetchCount).toBe(1);
+
+    // Toggle an unsaved event RSVP in the right column before saving party details
+    const welcomeAlexRow = screen.getByTestId('rsvp-member-row-se-welcome-m-primary');
+    fireEvent.click(within(welcomeAlexRow).getByRole('radio', { name: 'Attending' }));
+
+    // Edit primary guest standing allergies in the party rail
+    const partyRail = screen.getByTestId('household-party-rail');
+    const firstDietaryInput = within(partyRail).getAllByLabelText(
+      /Standing Allergies & Dietary Notes/i
+    )[0];
+    fireEvent.change(firstDietaryInput, { target: { value: 'Vegetarian, Nut-Free' } });
+
+    const saveRosterBtn = await screen.findByTestId('save-party-roster-button');
+    saveRosterBtn.focus();
+    expect(document.activeElement).toBe(saveRosterBtn);
+
+    fireEvent.click(saveRosterBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('save-party-roster-button')).not.toBeInTheDocument();
+    });
+
+    // Focus deterministically transfers to the first party rail input instead of falling to document.body
+    expect(document.activeElement).toBe(firstDietaryInput);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Self-triggered notifyGuestSessionChanged did not refetch /api/schedule or wipe unsaved event RSVP toggles
+    expect(scheduleFetchCount).toBe(1);
+    expect(within(welcomeAlexRow).getByRole('radio', { name: 'Attending' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+  });
 });

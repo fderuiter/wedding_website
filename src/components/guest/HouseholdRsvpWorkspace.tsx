@@ -26,6 +26,7 @@ import type {
   MealOptionDTO,
   SubEventRsvpPartyMemberUpdate,
 } from '@/features/sub-events';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { useFormPersist } from '@/hooks/useFormPersist';
 import type {
   GuestHouseholdMemberItem,
@@ -208,6 +209,9 @@ export function HouseholdRsvpWorkspace({
   const surfaceId = useId();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
+  const isInternalRosterSaveRef = useRef(false);
+  const hasLoadedScheduleOnceRef = useRef(false);
+  const { requestFocusHandoff } = useFocusHandoff();
 
   const [events, setEvents] = useState<WorkspaceEventItem[]>([]);
   const [isLoadingSchedule, setIsLoadingSchedule] = useState(true);
@@ -395,7 +399,9 @@ export function HouseholdRsvpWorkspace({
   }, [initialDraft]);
 
   const fetchSchedule = useCallback(async () => {
-    setIsLoadingSchedule(true);
+    if (!hasLoadedScheduleOnceRef.current) {
+      setIsLoadingSchedule(true);
+    }
     setScheduleLoadError(null);
     try {
       const res = await fetch(withBasePath('/api/schedule'));
@@ -606,6 +612,7 @@ export function HouseholdRsvpWorkspace({
         }
       }
 
+      hasLoadedScheduleOnceRef.current = true;
       setPartyDrafts(finalPartyDrafts);
     } catch (err) {
       if (isMountedRef.current) {
@@ -630,6 +637,9 @@ export function HouseholdRsvpWorkspace({
       }
     });
     const unsubscribe = subscribeGuestSessionChanged(() => {
+      if (isInternalRosterSaveRef.current) {
+        return;
+      }
       void fetchSchedule();
     });
     return () => {
@@ -857,32 +867,47 @@ export function HouseholdRsvpWorkspace({
       }));
 
     setIsSavingRosterOnly(true);
+    isInternalRosterSaveRef.current = true;
+    let savedOk = false;
     try {
-      const ok = await onSaveRoster(rosterPayload);
-      if (ok && isMountedRef.current) {
-        setPartyDrafts((prev) =>
-          prev.map((m) => ({
-            ...m,
-            baselineFullName: m.fullName.trim(),
-            baselineEmail: m.email.trim(),
-            baselinePhone: m.phone.trim(),
-            baselineDietaryNotes: m.dietaryNotes,
-          }))
-        );
-        setExpandedMemberIds({});
-        requestAnimationFrame(() => {
-          const firstPartyInput = workspaceRef.current?.querySelector<HTMLElement>(
-            '[data-testid="household-party-rail"] input:not([disabled])'
-          );
-          firstPartyInput?.focus();
-        });
-      }
+      savedOk = await onSaveRoster(rosterPayload);
     } finally {
+      isInternalRosterSaveRef.current = false;
       if (isMountedRef.current) {
         setIsSavingRosterOnly(false);
+        if (savedOk) {
+          lastServerSyncedJsonRef.current = '';
+          if (rsvpManager.dirtyCount === 0) {
+            setDraftSyncStatus(null);
+            onDraftStatusChangeRef.current?.(null);
+          }
+          setPartyDrafts((prev) =>
+            prev.map((m) => ({
+              ...m,
+              baselineFullName: m.fullName.trim(),
+              baselineEmail: m.email.trim(),
+              baselinePhone: m.phone.trim(),
+              baselineDietaryNotes: m.dietaryNotes,
+            }))
+          );
+          setExpandedMemberIds({});
+          requestFocusHandoff(
+            () =>
+              workspaceRef.current?.querySelector<HTMLElement>(
+                '[data-testid="household-party-rail"] input:not([disabled])'
+              ) ?? null
+          );
+        }
       }
     }
-  }, [isRelationalMode, isSavingRosterOnly, onSaveRoster, partyDrafts]);
+  }, [
+    isRelationalMode,
+    isSavingRosterOnly,
+    onSaveRoster,
+    partyDrafts,
+    requestFocusHandoff,
+    rsvpManager.dirtyCount,
+  ]);
 
   const handleSubmitAll = useCallback(async () => {
     if (!effectiveRsvpOpen || rsvpManager.isAnySubmitting) return;
