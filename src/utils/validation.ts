@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import { ModuleConfigSchema } from '@/lib/modules';
-import { MAX_PASSWORD_LENGTH } from './password';
 import {
   ACCEPTED_IMAGE_TYPES,
   ALLOWED_EXTENSIONS,
   FeatureSchema,
   GUEST_PHOTO_ACCEPTED_TYPES,
   GUEST_PHOTO_ALLOWED_EXTENSIONS,
+  type GuestPhotoFileValidationFailure,
+  type GuestPhotoFileValidationResult,
+  type GuestPhotoValidationCode,
   HEIC_EXTENSIONS,
   MAX_GUEST_PHOTO_SIZE,
+  MAX_PASSWORD_LENGTH,
   MAX_UPLOAD_SIZE,
   MIME_TO_EXTENSIONS,
   coordinateSchema,
@@ -20,6 +23,7 @@ import {
   isSafeMediaOrPhotoUrl,
   safeUrlSchema,
   sanitizeUrl,
+  validateSingleGuestPhotoFile,
 } from './validationPrimitives';
 
 export {
@@ -27,6 +31,9 @@ export {
   ALLOWED_EXTENSIONS,
   GUEST_PHOTO_ACCEPTED_TYPES,
   GUEST_PHOTO_ALLOWED_EXTENSIONS,
+  type GuestPhotoFileValidationFailure,
+  type GuestPhotoFileValidationResult,
+  type GuestPhotoValidationCode,
   HEIC_EXTENSIONS,
   MAX_GUEST_PHOTO_SIZE,
   MAX_UPLOAD_SIZE,
@@ -39,6 +46,7 @@ export {
   isSafeMediaOrPhotoUrl,
   safeUrlSchema,
   sanitizeUrl,
+  validateSingleGuestPhotoFile,
 };
 
 export const AdminLoginSchema = z.object({
@@ -185,101 +193,6 @@ const SingleGuestPhotoSchema = z.any()
     const allowedExts = MIME_TO_EXTENSIONS[mime] || [];
     return allowedExts.includes(ext);
   }, { message: 'File extension does not match the declared MIME type' });
-
-export type GuestPhotoValidationCode =
-  | 'MISSING_FILE'
-  | 'FILE_TOO_LARGE'
-  | 'UNSUPPORTED_FORMAT'
-  | 'UNSUPPORTED_EXTENSION'
-  | 'MIME_EXTENSION_MISMATCH';
-
-export interface GuestPhotoFileValidationFailure {
-  ok: false;
-  code: GuestPhotoValidationCode;
-  filename: string;
-  canonicalError: string;
-  error: string;
-  recoveryHint: string;
-}
-
-export type GuestPhotoFileValidationResult =
-  | { ok: true; filename: string }
-  | GuestPhotoFileValidationFailure;
-
-export function validateSingleGuestPhotoFile(file: unknown, index = 0): GuestPhotoFileValidationResult {
-  const candidate = file as { name?: unknown; size?: unknown; type?: unknown } | null | undefined;
-  const rawName = typeof candidate?.name === 'string' && candidate.name.trim()
-    ? candidate.name.trim()
-    : `photo-${index + 1}`;
-
-  if (candidate === null || candidate === undefined || typeof candidate !== 'object') {
-    return {
-      ok: false,
-      code: 'MISSING_FILE',
-      filename: rawName,
-      canonicalError: 'No file provided',
-      error: `${rawName} could not be uploaded because no file data was received.`,
-      recoveryHint: 'Select a JPEG, PNG, WebP, or HEIC photo under 10 MB and try again.',
-    };
-  }
-
-  if (typeof candidate.size !== 'number' || candidate.size > MAX_GUEST_PHOTO_SIZE) {
-    const sizeMb =
-      typeof candidate.size === 'number'
-        ? ` (${(candidate.size / (1024 * 1024)).toFixed(1)} MB)`
-        : '';
-    return {
-      ok: false,
-      code: 'FILE_TOO_LARGE',
-      filename: rawName,
-      canonicalError: 'File size exceeds 10MB limit',
-      error: `${rawName} exceeds the 10 MB limit${sizeMb}.`,
-      recoveryHint: 'Export or resize the photo under 10 MB, or choose another JPEG, PNG, WebP, or HEIC image.',
-    };
-  }
-
-  const ext = getFileExtension(typeof candidate.name === 'string' ? candidate.name : '');
-  const mime = typeof candidate.type === 'string' ? candidate.type.toLowerCase() : '';
-  const isHeicFallback = isHeicExtension(ext) && (mime === '' || mime === 'application/octet-stream');
-
-  if (!isHeicFallback && !GUEST_PHOTO_ACCEPTED_TYPES.includes(mime)) {
-    return {
-      ok: false,
-      code: 'UNSUPPORTED_FORMAT',
-      filename: rawName,
-      canonicalError: 'Invalid file format. Only JPEG, PNG, WebP, and HEIC images are allowed',
-      error: `${rawName} uses an unsupported file format.`,
-      recoveryHint: 'Convert or choose a JPEG, PNG, WebP, or HEIC photo under 10 MB.',
-    };
-  }
-
-  if (!GUEST_PHOTO_ALLOWED_EXTENSIONS.includes(ext)) {
-    return {
-      ok: false,
-      code: 'UNSUPPORTED_EXTENSION',
-      filename: rawName,
-      canonicalError: 'Invalid file extension. Only JPEG, PNG, WebP, and HEIC images are allowed',
-      error: `${rawName} has an unsupported file extension.`,
-      recoveryHint: 'Rename or export the image as .jpg, .png, .webp, or .heic under 10 MB.',
-    };
-  }
-
-  if (!isHeicFallback) {
-    const allowedExts = MIME_TO_EXTENSIONS[mime] || [];
-    if (!allowedExts.includes(ext)) {
-      return {
-        ok: false,
-        code: 'MIME_EXTENSION_MISMATCH',
-        filename: rawName,
-        canonicalError: 'File extension does not match the declared MIME type',
-        error: `${rawName} has a file extension that does not match its image format.`,
-        recoveryHint: 'Re-save the photo as a standard JPEG, PNG, WebP, or HEIC file and retry.',
-      };
-    }
-  }
-
-  return { ok: true, filename: rawName };
-}
 
 function normalizeOptionalGuestText(raw: unknown): unknown {
   if (raw === null || raw === undefined) return undefined;

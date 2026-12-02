@@ -23,7 +23,6 @@ import {
 } from './guestInviteToken';
 import {
   GUEST_PHOTO_COOKIE,
-  PHOTO_QR_EXCHANGE_HEADER,
   PHOTO_QR_QUERY_PARAM,
   type PhotoUploadSessionPayload,
   clearPhotoUploadSessionCookie,
@@ -394,9 +393,8 @@ async function resolveActivePhotoTokenVersion(
 export async function maybeHandleNodePhotoQrExchange(
   request: NextRequest
 ): Promise<NextResponse | null> {
-  const isRewriteExchange = request.headers.get(PHOTO_QR_EXCHANGE_HEADER) === '1';
   const hasQrParam = request.nextUrl?.searchParams?.has(PHOTO_QR_QUERY_PARAM) ?? false;
-  if (!isRewriteExchange && !hasQrParam) {
+  if (!hasQrParam) {
     return null;
   }
 

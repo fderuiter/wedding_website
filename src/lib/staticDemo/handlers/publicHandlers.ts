@@ -28,7 +28,7 @@ import { buildSubEventIcs } from '../exporters';
 import { synthesizeDemoHouseholdMembersFromInvitations } from '../seeds';
 import { createCompactUploadThumbnail, createDemoSvgDataUrl } from '../svgAssets';
 import { withBasePath } from '@/lib/basePath';
-import { validateSingleGuestPhotoFile } from '@/utils/validation';
+import { validateSingleGuestPhotoFile } from '@/utils/validationPrimitives';
 import { normalizePartyTags, splitMemberFullName } from '@/utils/invitationValidation';
 import {
   extractVenueDateAndTime,

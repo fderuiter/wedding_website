@@ -150,6 +150,38 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
       const clearedHeader = rotatedRes.headers.get('set-cookie') ?? '';
       expect(clearedHeader).toContain(`${GUEST_PHOTO_COOKIE}=;`);
       expect(clearedHeader).toContain('Max-Age=0');
+
+      // 4. Next.js production rewrite preserves pathname === '/photos' on GET /api/guest/session:
+      // re-scanning with an existing active or stale guest_photo_session cookie must not 401 in withApiMiddleware
+      const activeSessionCookie = await signPhotoUploadSessionToken({ v: 2 });
+      const rewrittenRepeatReq = new NextRequest(
+        `http://localhost:3000/photos?qr=${encodeURIComponent(activeQrToken)}`,
+        {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${GUEST_PHOTO_COOKIE}=${activeSessionCookie}`,
+            [PHOTO_QR_EXCHANGE_HEADER]: '1',
+          },
+        }
+      );
+      const repeatRes = await getGuestSession(rewrittenRepeatReq);
+      expect(repeatRes.status).toBe(303);
+      expect(repeatRes.headers.get('location')).toBe('http://localhost:3000/photos?tab=guest');
+
+      const rewrittenUpgradeFromStaleReq = new NextRequest(
+        `http://localhost:3000/photos?qr=${encodeURIComponent(activeQrToken)}`,
+        {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${GUEST_PHOTO_COOKIE}=${staleSessionCookie}`,
+            [PHOTO_QR_EXCHANGE_HEADER]: '1',
+          },
+        }
+      );
+      const upgradeRes = await getGuestSession(rewrittenUpgradeFromStaleReq);
+      expect(upgradeRes.status).toBe(303);
+      expect(upgradeRes.headers.get('location')).toBe('http://localhost:3000/photos?tab=guest');
+      expect(upgradeRes.headers.get('set-cookie') ?? '').toContain(`${GUEST_PHOTO_COOKIE}=`);
     });
 
     it('rejects invalid or expired QR tokens by 303 redirecting unauthenticated visitors to /guest/login without setting a cookie', async () => {

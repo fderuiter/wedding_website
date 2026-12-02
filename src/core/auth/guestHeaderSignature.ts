@@ -49,7 +49,8 @@ function buildGuestHeaderSigningPayload(gatedPage: '0' | '1', callbackUrl: strin
 export function stripClientGuestHeaders(headers: Headers): void {
   const keysToDelete: string[] = [];
   headers.forEach((_value, key) => {
-    if (key.toLowerCase().startsWith('x-guest-')) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith('x-guest-') || lower === 'x-photo-qr-exchange') {
       keysToDelete.push(key);
     }
   });

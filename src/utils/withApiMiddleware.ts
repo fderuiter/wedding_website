@@ -11,6 +11,7 @@ import { clearSessionCookie } from '@/core/auth/tokenCookieHelpers';
 import { validateMutatingRequestOrigin } from './hostValidation';
 import {
   GUEST_PHOTO_COOKIE,
+  PHOTO_QR_QUERY_PARAM,
   getRawSignedPhotoUploadSession,
   isPhotoScopedApiRoute,
 } from '@/core/auth/photoUploadToken';
@@ -77,6 +78,24 @@ function shouldRecordAuthLockoutAttempt(
   );
 }
 
+function isPhotoQrExchangeRewriteRequest(
+  normalizedPathname: string,
+  method: string,
+  req: NextRequest
+): boolean {
+  const upperMethod = method.toUpperCase();
+  if (normalizedPathname !== '/photos' || (upperMethod !== 'GET' && upperMethod !== 'HEAD')) {
+    return false;
+  }
+  if (req.nextUrl?.searchParams?.has(PHOTO_QR_QUERY_PARAM)) {
+    return true;
+  }
+  try {
+    return req.url ? new URL(req.url, 'http://localhost').searchParams.has(PHOTO_QR_QUERY_PARAM) : false;
+  } catch {
+    return false;
+  }
+}
 function isInviteRevocationExcludedApiPath(normalizedPathname: string): boolean {
   return (
     normalizedPathname === '/api/cron' ||
@@ -242,7 +261,11 @@ export function withApiMiddleware(
         if (!isAdmin) {
           throw new ApiError(401, 'Unauthorized');
         }
-      } else if (req && !isInviteRevocationExcludedApiPath(normalizedPathname)) {
+      } else if (
+        req &&
+        !isInviteRevocationExcludedApiPath(normalizedPathname) &&
+        !isPhotoQrExchangeRewriteRequest(normalizedPathname, method, req)
+      ) {
         const signedInvite = await getRawSignedGuestInviteSession(req);
         const signedPhoto = await getRawSignedPhotoUploadSession(req);
         if (signedInvite || signedPhoto) {

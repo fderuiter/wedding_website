@@ -1,6 +1,6 @@
 import type { MediaDTO } from '@/features/media';
 import { withBasePath } from '@/lib/basePath';
-import { validateSingleGuestPhotoFile } from '@/utils/validation';
+import { validateSingleGuestPhotoFile } from '@/utils/validationPrimitives';
 import type { DemoPhotoRecord } from '../demoSeed';
 import {
   encodeDemoUploadedFile,
