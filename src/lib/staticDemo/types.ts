@@ -1,4 +1,5 @@
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { ExternalRegistryProvider } from '@/utils/externalRegistryPresets';
 import type { ModuleConfig } from '@/lib/modules';
 import type { CustomRsvpQuestionDTO, MealOptionDTO } from '@/utils/rsvpPrompts';
 
@@ -241,6 +242,19 @@ export interface DemoRegistryItemRecord {
   updatedAt: string;
 }
 
+export interface DemoExternalRegistryRecord {
+  id: string;
+  name: string;
+  provider: ExternalRegistryProvider;
+  url: string;
+  note: string | null;
+  displayOrder: number;
+  isVisible: boolean;
+  isSample: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DemoContributorRecord {
   id: string;
   name: string;
@@ -407,6 +421,7 @@ export interface StaticDemoSnapshot {
   weddingPartyMember: DemoWeddingPartyMemberRecord[];
   attraction: DemoAttractionRecord[];
   registryItem: DemoRegistryItemRecord[];
+  externalRegistry: DemoExternalRegistryRecord[];
   contributor: DemoContributorRecord[];
   subEvent: DemoSubEventRecord[];
   subEventAccess: DemoSubEventAccessRecord[];

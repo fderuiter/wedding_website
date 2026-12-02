@@ -3,6 +3,7 @@ import { THEME_PRESET_KEYS, type ThemePreset } from '@/lib/theme/presets';
 import type { PublicAppConfig } from '@/lib/config';
 import type {
   ContributorRecord,
+  ExternalRegistry,
   GuestClaimActions,
   HouseholdMemberDTO,
   HouseholdMemberRole,
@@ -296,6 +297,9 @@ function reviveDatasetDates(
     registryItems: Array.isArray(rawDataset.registryItems)
       ? rawDataset.registryItems
       : fallbackDataset.registryItems,
+    externalRegistries: Array.isArray(rawDataset.externalRegistries)
+      ? rawDataset.externalRegistries
+      : fallbackDataset.externalRegistries,
     offlineContributors: Array.isArray(rawDataset.offlineContributors)
       ? rawDataset.offlineContributors
       : fallbackDataset.offlineContributors,
@@ -403,6 +407,7 @@ interface StaticDemoStoreBridge {
       } | null;
       appConfig: Array<Record<string, unknown>>;
       registryItem: Array<{ isSample?: boolean }>;
+      externalRegistry?: Array<{ isSample?: boolean }>;
       invitationCode: Array<{ isSample?: boolean }>;
       seatingTable: Array<{ isSample?: boolean }>;
       weddingPartyMember: Array<{ isSample?: boolean }>;
@@ -838,6 +843,7 @@ export function purgeDemoSampleData(): void {
       datasets: withUpdatedDataset(prev.datasets, prev.archetype, {
         ...current,
         registryItems: current.registryItems.filter((i) => !i.isSample),
+        externalRegistries: (current.externalRegistries ?? []).filter((s) => !s.isSample),
         offlineContributors: current.offlineContributors.filter(
           (c) => !(c.id ?? '').startsWith(`demo-${prev.archetype}-offline-contrib-`)
         ),
@@ -862,6 +868,9 @@ export function purgeDemoSampleData(): void {
   });
   getStaticDemoStoreBridge()?.mutate((draft) => {
     draft.registryItem = draft.registryItem.filter((i) => !i.isSample);
+    if (Array.isArray(draft.externalRegistry)) {
+      draft.externalRegistry = draft.externalRegistry.filter((s) => !s.isSample);
+    }
     draft.invitationCode = draft.invitationCode.filter((g) => !g.isSample);
     draft.seatingTable = draft.seatingTable.filter((t) => !t.isSample);
     draft.weddingPartyMember = draft.weddingPartyMember.filter((m) => !m.isSample);
@@ -911,6 +920,9 @@ export function getActiveArchetypeDataset(
     registryItems: activeSet.has('registry')
       ? current.registryItems
       : current.registryItems.filter((i) => !i.isSample),
+    externalRegistries: activeSet.has('registry')
+      ? (current.externalRegistries ?? [])
+      : (current.externalRegistries ?? []).filter((s) => !s.isSample),
     offlineContributors: activeSet.has('registry')
       ? current.offlineContributors
       : current.offlineContributors.filter(
@@ -1926,6 +1938,21 @@ export function buildDemoDatabaseBackup(): Record<string, unknown> {
       createdAt: '2026-01-15T12:00:00.000Z',
       updatedAt: nowIso,
     })),
+    externalRegistry: (ds.externalRegistries ?? []).map((s, idx) => ({
+      id: s.id,
+      name: s.name,
+      provider: s.provider,
+      url: s.url,
+      note: s.note ?? null,
+      displayOrder: s.displayOrder ?? idx,
+      isVisible: s.isVisible !== false,
+      isSample: Boolean(s.isSample),
+      createdAt:
+        typeof s.createdAt === 'string'
+          ? s.createdAt
+          : '2026-01-15T12:00:00.000Z',
+      updatedAt: nowIso,
+    })),
     contributor: allContributors,
     weddingPartyMember: ds.weddingParty.map((m) => ({
       id: m.id,
@@ -2169,6 +2196,31 @@ export function importDemoDatabaseBackup(rawPayload: Record<string, unknown>): {
           contributors: itemContribs,
         };
       });
+    }
+
+    if (Array.isArray(rawPayload.externalRegistry)) {
+      const storesArr = rawPayload.externalRegistry as Array<Record<string, unknown>>;
+      importedCounts.externalRegistry = storesArr.length;
+      next.externalRegistries = storesArr.map((raw, idx) => ({
+        id: String(raw.id ?? `demo-store-${idx + 1}`),
+        name: String(raw.name ?? 'Store Registry'),
+        provider: (typeof raw.provider === 'string'
+          ? raw.provider
+          : 'custom') as ExternalRegistry['provider'],
+        url: String(raw.url ?? 'https://example.com/registry'),
+        note: typeof raw.note === 'string' ? raw.note.trim() : '',
+        displayOrder: typeof raw.displayOrder === 'number' ? raw.displayOrder : idx,
+        isVisible: raw.isVisible !== false,
+        isSample: Boolean(raw.isSample),
+        createdAt:
+          typeof raw.createdAt === 'string'
+            ? raw.createdAt
+            : '2026-01-15T12:00:00.000Z',
+        updatedAt:
+          typeof raw.updatedAt === 'string'
+            ? raw.updatedAt
+            : new Date().toISOString(),
+      }));
     }
 
     if (contributorsArr) {

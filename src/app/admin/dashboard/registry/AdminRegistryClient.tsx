@@ -12,6 +12,7 @@ import {
 import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminRegistry } from '@/hooks/admin/useAdminRegistry';
 import {
+  AdminLinkedStoreRegistries,
   ContributorLifecycleBadge,
   useRegistryCapabilities,
   type ContributorStatus,
@@ -374,9 +375,14 @@ export default function AdminRegistryPage() {
   const router = useRouter();
   const {
     data: items,
+    externalStores = [],
     isLoading,
     error,
     remove,
+    createStoreRegistry,
+    updateStoreRegistry,
+    deleteStoreRegistry,
+    reorderStoreRegistries,
     reorderItems,
     toggleMostWanted,
     performContributorAction,
@@ -755,7 +761,7 @@ export default function AdminRegistryPage() {
               Gift Registry
             </h1>
             <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
-              Manage gifts, cash funds, priority ordering, and verified guest contributions.
+              Manage gifts, cash funds, linked store registries, priority ordering, and verified guest contributions.
             </p>
           </div>
           <Button onClick={() => router.push('/registry/add-item')}>
@@ -790,6 +796,16 @@ export default function AdminRegistryPage() {
             </p>
           </div>
         )}
+
+        {/* Linked Partner Store Registries */}
+        <AdminLinkedStoreRegistries
+          stores={externalStores}
+          onCreateStore={createStoreRegistry}
+          onUpdateStore={updateStoreRegistry}
+          onDeleteStore={deleteStoreRegistry}
+          onReorderStores={reorderStoreRegistries}
+          onAnnounce={setAnnouncement}
+        />
 
         {/* Responsive Table for Desktop, Cards for Mobile */}
         <div className="hidden md:block">

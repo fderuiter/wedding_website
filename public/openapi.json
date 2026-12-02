@@ -176,6 +176,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -304,6 +305,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -1457,6 +1459,47 @@
                   {
                     "type": "object",
                     "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "provider": {
+                        "type": "string",
+                        "enum": [
+                          "amazon",
+                          "target",
+                          "crate_and_barrel",
+                          "williams_sonoma",
+                          "custom"
+                        ]
+                      },
+                      "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000
+                      },
+                      "note": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "displayOrder": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "isVisible": {
+                        "type": "boolean"
+                      },
+                      "isSample": {
+                        "type": "boolean"
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
                       "code": {
                         "type": "string",
                         "minLength": 1,
@@ -2157,6 +2200,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -2287,6 +2331,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -2494,6 +2539,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -2701,6 +2747,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -2908,6 +2955,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -3109,6 +3157,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -3343,6 +3392,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -4289,6 +4339,73 @@
                   {
                     "type": "object",
                     "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 255
+                      },
+                      "provider": {
+                        "default": "custom",
+                        "type": "string",
+                        "enum": [
+                          "amazon",
+                          "target",
+                          "crate_and_barrel",
+                          "williams_sonoma",
+                          "custom"
+                        ]
+                      },
+                      "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000
+                      },
+                      "note": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "displayOrder": {
+                        "default": 0,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "isVisible": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "on"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "off"
+                            ]
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "isSample": {
+                        "default": false,
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "url"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
                       "code": {
                         "anyOf": [
                           {
@@ -4998,6 +5115,7 @@
                 "wedding-party",
                 "attractions",
                 "registry-items",
+                "external-registries",
                 "invitation-codes",
                 "seating-tables",
                 "sub-events"
@@ -12442,6 +12560,67 @@
                         ]
                       }
                     },
+                    "externalRegistry": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
+                          "provider": {
+                            "type": "string",
+                            "enum": [
+                              "amazon",
+                              "target",
+                              "crate_and_barrel",
+                              "williams_sonoma",
+                              "custom"
+                            ]
+                          },
+                          "url": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2000
+                          },
+                          "note": {
+                            "type": "string",
+                            "maxLength": 500
+                          },
+                          "displayOrder": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "isVisible": {
+                            "type": "boolean"
+                          },
+                          "isSample": {
+                            "type": "boolean"
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "updatedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "url"
+                        ]
+                      }
+                    },
                     "contributor": {
                       "type": "array",
                       "items": {
@@ -14291,6 +14470,67 @@
                         "category",
                         "price",
                         "imageId"
+                      ]
+                    }
+                  },
+                  "externalRegistry": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "amazon",
+                            "target",
+                            "crate_and_barrel",
+                            "williams_sonoma",
+                            "custom"
+                          ]
+                        },
+                        "url": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2000
+                        },
+                        "note": {
+                          "type": "string",
+                          "maxLength": 500
+                        },
+                        "displayOrder": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "isVisible": {
+                          "type": "boolean"
+                        },
+                        "isSample": {
+                          "type": "boolean"
+                        },
+                        "createdAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "updatedAt": {
+                          "type": "string",
+                          "format": "date-time"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "url"
                       ]
                     }
                   },
@@ -16834,6 +17074,9 @@
                         "registry": {
                           "type": "number"
                         },
+                        "externalRegistries": {
+                          "type": "number"
+                        },
                         "guests": {
                           "type": "number"
                         },
@@ -16858,6 +17101,7 @@
                       },
                       "required": [
                         "registry",
+                        "externalRegistries",
                         "guests",
                         "seating",
                         "weddingParty",
@@ -16957,6 +17201,9 @@
                         "registry": {
                           "type": "number"
                         },
+                        "externalRegistries": {
+                          "type": "number"
+                        },
                         "guests": {
                           "type": "number"
                         },
@@ -16981,6 +17228,7 @@
                       },
                       "required": [
                         "registry",
+                        "externalRegistries",
                         "guests",
                         "seating",
                         "weddingParty",
@@ -29262,6 +29510,393 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/registry/stores": {
+      "get": {
+        "tags": [
+          "Registry"
+        ],
+        "summary": "GET /api/registry/stores",
+        "description": "Endpoint for /api/registry/stores",
+        "security": [
+          {
+            "guestCookieAuth": []
+          },
+          {
+            "guestInviteCookieAuth": []
+          },
+          {
+            "adminCookieAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "includeHidden",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "stores": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "required": [
+                        "stores"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Registry"
+        ],
+        "summary": "POST /api/registry/stores",
+        "description": "Endpoint for /api/registry/stores",
+        "security": [
+          {
+            "adminCookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "provider": {
+                    "default": "custom",
+                    "type": "string",
+                    "enum": [
+                      "amazon",
+                      "target",
+                      "crate_and_barrel",
+                      "williams_sonoma",
+                      "custom"
+                    ]
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "note": {
+                    "nullable": true,
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  "displayOrder": {
+                    "default": 0,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "isVisible": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "on"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "off"
+                        ]
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "isSample": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "url"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "store": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string"
+                            },
+                            "provider": {
+                              "type": "string",
+                              "enum": [
+                                "custom",
+                                "target",
+                                "amazon",
+                                "crate_and_barrel",
+                                "williams_sonoma"
+                              ]
+                            },
+                            "url": {
+                              "type": "string"
+                            },
+                            "note": {
+                              "type": "string"
+                            },
+                            "displayOrder": {
+                              "type": "number"
+                            },
+                            "isVisible": {
+                              "type": "boolean"
+                            },
+                            "isSample": {
+                              "type": "boolean"
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "createdAt": {
+                              "nullable": true,
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                  }
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            },
+                            "updatedAt": {
+                              "nullable": true,
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                  }
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "provider",
+                            "url",
+                            "note",
+                            "displayOrder",
+                            "isVisible",
+                            "isSample",
+                            "id"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "message",
+                        "store"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {

@@ -92,6 +92,7 @@ describe('useAdminMaintenance Hook Unit Tests', () => {
         appConfig: 1,
         media: 1,
         registryItem: 1,
+        externalRegistry: 0,
         contributor: 1,
         weddingPartyMember: 0,
         attraction: 0,

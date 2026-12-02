@@ -1,9 +1,15 @@
+import {
+  EXTERNAL_REGISTRY_PROVIDERS,
+  sanitizeExternalRegistryHref,
+  type ExternalRegistryProvider,
+} from '@/utils/externalRegistryPresets';
 import { ARCHETYPE_PRESETS } from '@/lib/sampleData/archetypes';
 import { findSeededRegistryItemById } from '@/lib/sampleData/builder';
 import { timingSafeEqualJS } from '@/utils/crypto';
 import { formatCurrency } from '@/utils/intl';
 import type {
   ContributorRecord,
+  ExternalRegistry,
   InvitationCodeDTO,
   RegistryItem,
   ThankYouTemplateTokens,
@@ -352,7 +358,84 @@ export async function handleRegistryAndThankYouRoutes(
     });
   }
 
-  // 2. Public Registry Items List & Create
+  // 2. Public Registry Stores & Items List & Create
+  if (path === '/api/registry/stores') {
+    if (method === 'GET') {
+      const demoState = getDemoState();
+      const includeHidden =
+        url.searchParams.get('includeHidden') === 'true' &&
+        (demoState.persona === 'admin' ||
+          (demoState.persona === 'setup' && demoState.setupAuthenticated));
+      const stores = [...(getActiveArchetypeDataset().externalRegistries ?? [])]
+        .filter((s) => includeHidden || s.isVisible)
+        .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+      return jsonResponse({ stores });
+    }
+    if (method === 'POST') {
+      const demoState = getDemoState();
+      const isAdmin =
+        demoState.persona === 'admin' ||
+        (demoState.persona === 'setup' && demoState.setupAuthenticated);
+      if (!isAdmin) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      const body = await parseJsonBody(init, rawInput);
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name) {
+        return jsonResponse({ error: 'Store title is required.' }, 400);
+      }
+      const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+      const safeUrl = sanitizeExternalRegistryHref(rawUrl);
+      if (!safeUrl) {
+        return jsonResponse(
+          { error: 'Registry URL must use http:// or https:// with a valid domain' },
+          400
+        );
+      }
+      const providerRaw = typeof body.provider === 'string' ? body.provider : 'custom';
+      const provider: ExternalRegistryProvider = (
+        EXTERNAL_REGISTRY_PROVIDERS as readonly string[]
+      ).includes(providerRaw)
+        ? (providerRaw as ExternalRegistryProvider)
+        : 'custom';
+      const nowIso = new Date().toISOString();
+      const currentStores = getActiveArchetypeDataset().externalRegistries ?? [];
+      const createdStore: ExternalRegistry = {
+        id: nextDemoId('demo-store'),
+        name,
+        provider,
+        url: safeUrl,
+        note: typeof body.note === 'string' ? body.note.trim() : '',
+        displayOrder:
+          typeof body.displayOrder === 'number' && Number.isFinite(body.displayOrder)
+            ? Math.max(0, Math.trunc(body.displayOrder))
+            : currentStores.length,
+        isVisible: body.isVisible !== false,
+        isSample: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      mutateActiveDataset((current) => ({
+        ...current,
+        externalRegistries: [...(current.externalRegistries ?? []), createdStore],
+      }));
+      recordDemoAuditVersion(
+        'ExternalRegistry',
+        createdStore.id,
+        'CREATE',
+        `Linked external store registry "${createdStore.name}"`,
+        createdStore as unknown as Record<string, unknown>
+      );
+      return jsonResponse(
+        {
+          message: 'External store registry linked successfully',
+          store: createdStore,
+        },
+        201
+      );
+    }
+  }
+
   if (path === '/api/registry/items') {
     if (method === 'GET') {
       const items = getActiveArchetypeDataset().registryItems;

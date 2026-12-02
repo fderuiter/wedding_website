@@ -4,6 +4,7 @@ import type { AppConfigDTO, ContentNodeDTO } from '@/features/content';
 import type { MediaDTO } from '@/features/media';
 import type {
   ContributorRecord,
+  ExternalRegistry,
   HouseholdMemberDTO,
   HouseholdMemberRole,
   InvitationCodeDTO,
@@ -95,6 +96,7 @@ export interface ArchetypeSeedData {
   media: MediaDTO[];
   boundMediaIds: string[];
   registryItems: RegistryItem[];
+  externalRegistries: ExternalRegistry[];
   contributors: ContributorRecord[];
   seatingTables: SeatingTableDTO[];
   guests: SeededGuestRecord[];
@@ -569,6 +571,24 @@ function createSeedDataForArchetype(archetypeId: ArchetypeId): ArchetypeSeedData
       amountContributed,
       isSample: true,
       contributors: itemContributors,
+    };
+  });
+
+  const externalRegistries: ExternalRegistry[] = (
+    preset.externalRegistries ?? []
+  ).map((store, idx) => {
+    const storeStamp = deterministicDate(45 + idx);
+    return {
+      id: store.id,
+      name: store.name,
+      provider: store.provider,
+      url: store.url,
+      note: store.note ?? '',
+      displayOrder: idx,
+      isVisible: store.isVisible ?? true,
+      isSample: true,
+      createdAt: storeStamp,
+      updatedAt: storeStamp,
     };
   });
 
@@ -1104,6 +1124,7 @@ function createSeedDataForArchetype(archetypeId: ArchetypeId): ArchetypeSeedData
     media: sortedMediaDesc,
     boundMediaIds: Array.from(boundMediaIdSet),
     registryItems,
+    externalRegistries,
     contributors,
     seatingTables,
     guests,

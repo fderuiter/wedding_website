@@ -46,40 +46,49 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   const config = await getAppConfig();
   const registryEnabled = isFeatureEnabled('registry', config?.modules);
 
-  const [guestCount, registryCount, seatingCount, publicSubEventCount, candidateContentNodes] =
-    await Promise.all([
-      prisma.invitationCode.count({
-        where: {
-          isSample: false,
-          NOT: {
-            partyTags: {
-              has: 'address-collection',
-            },
+  const [
+    guestCount,
+    registryItemCount,
+    externalRegistryCount,
+    seatingCount,
+    publicSubEventCount,
+    candidateContentNodes,
+  ] = await Promise.all([
+    prisma.invitationCode.count({
+      where: {
+        isSample: false,
+        NOT: {
+          partyTags: {
+            has: 'address-collection',
           },
         },
-      }),
-      registryEnabled
-        ? prisma.registryItem.count({ where: { isSample: false } })
-        : Promise.resolve(0),
-      prisma.seatingTable.count({ where: { isSample: false } }),
-      prisma.subEvent?.count
-        ? prisma.subEvent.count({ where: { isPrivate: false } })
-        : Promise.resolve(0),
-      prisma.contentNode?.findMany
-        ? prisma.contentNode.findMany({
-          where: {
-            OR: [
-              { type: 'FAQ' },
-              { type: 'Schedule' },
-              { type: 'Logistics' },
-              { tags: { has: 'Schedule' } },
-              { tags: { has: 'schedule' } },
-            ],
-          },
-          select: { type: true, tags: true, data: true },
-        })
-        : Promise.resolve([]),
-    ]);
+      },
+    }),
+    registryEnabled
+      ? prisma.registryItem.count({ where: { isSample: false } })
+      : Promise.resolve(0),
+    registryEnabled && typeof prisma.externalRegistry?.count === 'function'
+      ? prisma.externalRegistry.count({ where: { isSample: false } })
+      : Promise.resolve(0),
+    prisma.seatingTable.count({ where: { isSample: false } }),
+    prisma.subEvent?.count
+      ? prisma.subEvent.count({ where: { isPrivate: false } })
+      : Promise.resolve(0),
+    prisma.contentNode?.findMany
+      ? prisma.contentNode.findMany({
+        where: {
+          OR: [
+            { type: 'FAQ' },
+            { type: 'Schedule' },
+            { type: 'Logistics' },
+            { tags: { has: 'Schedule' } },
+            { tags: { has: 'schedule' } },
+          ],
+        },
+        select: { type: true, tags: true, data: true },
+      })
+      : Promise.resolve([]),
+  ]);
 
   const nonSampleVisibleFaqCount = Array.isArray(candidateContentNodes)
     ? candidateContentNodes.filter((node) => {
@@ -118,7 +127,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   const storyAndScheduleCompleted = customStoryConfigured && hasPublicScheduleEvent;
 
   const guestListCompleted = guestCount > 0;
-  const registryCompleted = registryCount > 0;
+  const registryCompleted = registryItemCount + externalRegistryCount > 0;
   const seatingCompleted = seatingCount > 0;
   const faqCompleted = nonSampleVisibleFaqCount > 0;
 

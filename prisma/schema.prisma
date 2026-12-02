@@ -185,6 +185,21 @@ model RegistryItem {
   @@index([category, price])
 }
 
+model ExternalRegistry {
+  id           String   @id @default(uuid())
+  name         String
+  provider     String   @default("custom")
+  url          String
+  note         String   @default("")
+  displayOrder Int      @default(0)
+  isVisible    Boolean  @default(true)
+  isSample     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([isVisible, displayOrder])
+}
+
 model Contributor {
   id             String        @id @default(uuid())
   name           String

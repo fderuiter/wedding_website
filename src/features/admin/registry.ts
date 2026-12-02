@@ -18,6 +18,9 @@ async function getServiceMap(): Promise<Record<string, AdminEntityRegistration>>
         RegistryItemAdminService,
         RegistryItemCreateInputSchema,
         RegistryItemInputSchema,
+        ExternalRegistryAdminService,
+        ExternalRegistryCreateInputSchema,
+        ExternalRegistryUpdateInputSchema,
         InvitationCodeAdminService,
         InvitationCodeInputSchema,
         InvitationCodeUpdateInputSchema,
@@ -53,6 +56,11 @@ async function getServiceMap(): Promise<Record<string, AdminEntityRegistration>>
         service: new RegistryItemAdminService(),
         createSchema: RegistryItemCreateInputSchema,
         updateSchema: RegistryItemInputSchema,
+      },
+      [ExternalRegistryAdminService.ENTITY_KEY]: {
+        service: new ExternalRegistryAdminService(),
+        createSchema: ExternalRegistryCreateInputSchema,
+        updateSchema: ExternalRegistryUpdateInputSchema,
       },
       [InvitationCodeAdminService.ENTITY_KEY]: {
         service: new InvitationCodeAdminService(),

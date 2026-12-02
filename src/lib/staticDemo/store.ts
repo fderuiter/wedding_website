@@ -108,6 +108,11 @@ function hydrateSnapshotRelations(snapshot: StaticDemoSnapshot): StaticDemoSnaps
       snapshot.updatedAt,
     );
   }
+  if (!Array.isArray(snapshot.externalRegistry)) {
+    snapshot.externalRegistry = buildArchetypeSeedSnapshot(
+      snapshot.activeArchetype,
+    ).externalRegistry;
+  }
   return snapshot;
 }
 

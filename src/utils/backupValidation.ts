@@ -14,6 +14,8 @@ import { AttractionSchema } from '@/features/attractions';
 import {
   RegistryItemSchema,
   RegistryItemBaseSchema,
+  ExternalRegistryProviderEnum,
+  ExternalRegistryUrlSchema,
   ContributorSchema,
 } from '@/features/registry';
 
@@ -320,6 +322,20 @@ const BackupRegistryItemSchema = z.object({
   amountContributed: z.number().min(0).optional(),
 });
 
+// ExternalRegistry database-aligned schema
+export const BackupExternalRegistrySchema = z.object({
+  id: z.string().min(1).max(255),
+  name: z.string().trim().min(1).max(255),
+  provider: ExternalRegistryProviderEnum.optional(),
+  url: ExternalRegistryUrlSchema,
+  note: z.string().max(500).optional(),
+  displayOrder: z.number().int().min(0).optional(),
+  isVisible: z.boolean().optional(),
+  isSample: z.boolean().optional(),
+  createdAt: z.date().optional(),
+  updatedAt: z.date().optional(),
+});
+
 // Contributor database-aligned schema
 export const BackupContributorSchema = z.object({
   // System-level metadata fields (Required)
@@ -572,7 +588,7 @@ export const BackupSubEventMemberRsvpSchema = z.object({
   updatedAt: z.date().optional(),
 });
 
-// Full database backup structure schema across the 17 domain Prisma models (excludes ephemeral AuthLockout rows)
+// Full database backup structure schema across the 18 domain Prisma models (excludes ephemeral AuthLockout rows)
 export const DatabaseBackupSchema = z.object({
   version: z.string().optional(),
   schemaVersion: z.string().optional(),
@@ -586,6 +602,7 @@ export const DatabaseBackupSchema = z.object({
   weddingPartyMember: z.array(BackupWeddingPartyMemberSchema).optional(),
   attraction: z.array(BackupAttractionSchema).optional(),
   registryItem: z.array(BackupRegistryItemSchema),
+  externalRegistry: z.array(BackupExternalRegistrySchema).optional(),
   contributor: z.array(BackupContributorSchema).optional(),
   subEvent: z.array(BackupSubEventSchema).optional(),
   subEventAccess: z.array(BackupSubEventAccessSchema).optional(),

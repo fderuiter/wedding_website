@@ -14,6 +14,8 @@ import {
 import {
   RegistryItemCreateInputSchema,
   RegistryItemInputSchema,
+  ExternalRegistryCreateInputSchema,
+  ExternalRegistryUpdateInputSchema,
   InvitationCodeInputSchema,
   InvitationCodeUpdateInputSchema,
 } from '@/features/registry';
@@ -31,6 +33,7 @@ export const AdminEntityCreateSchema = z.union([
   WeddingPartyInputSchema,
   AttractionCreateInputSchema,
   RegistryItemCreateInputSchema,
+  ExternalRegistryCreateInputSchema,
   InvitationCodeInputSchema,
   SeatingTableInputSchema,
   SubEventInputSchema,
@@ -41,6 +44,7 @@ export const AdminEntityUpdateSchema = z.union([
   WeddingPartyUpdateInputSchema,
   AttractionInputSchema,
   RegistryItemInputSchema,
+  ExternalRegistryUpdateInputSchema,
   InvitationCodeUpdateInputSchema,
   SeatingTableUpdateInputSchema,
   SubEventUpdateInputSchema,

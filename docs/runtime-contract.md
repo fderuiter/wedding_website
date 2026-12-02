@@ -43,10 +43,10 @@ This document defines the authoritative, provider-neutral runtime contract for t
   - **Guest Access, Events & RSVPs**: `InvitationCode`, `SubEvent`, `SubEventAccess`, `SubEventRsvp`
   - `HouseholdMember` — Relational individual household member profile (`PRIMARY`, `PARTNER`, `CHILD`, `PLUS_ONE`) linked to `InvitationCode` and optional `SeatingTable`.
   - `SubEventMemberRsvp` — Per-member sub-event RSVP attendance, meal option, and dietary notes linked to `SubEventRsvp` and `HouseholdMember`.
-  - **Gift Registry & Contributions**: `RegistryItem`, `Contributor`
+  - **Gift Registry & Contributions**: `RegistryItem`, `ExternalRegistry`, `Contributor`
   - **Communications**: `BroadcastMessage`, `BroadcastRecipient`
   - **Security & Rate Limiting**: `AuthLockout` (ephemeral HMAC-SHA256 hashed IP brute-force lockout counters)
-- **Full-Site Backup & Restore Coverage**: Administrative maintenance backups (`/api/admin/maintenance/export` and `/api/admin/maintenance/import`) export and restore all 15 domain `prisma/schema.prisma` models (excluding ephemeral `AuthLockout` counters) so operators can migrate or snapshot an entire wedding deployment without vendor lock-in.
+- **Full-Site Backup & Restore Coverage**: Administrative maintenance backups (`/api/admin/maintenance/export` and `/api/admin/maintenance/import`) export and restore all 18 domain `prisma/schema.prisma` models (excluding ephemeral `AuthLockout` counters) so operators can migrate or snapshot an entire wedding deployment without vendor lock-in.
 - **Multi-Site Subdomain Scope (`MULTISITE_ENABLED`)**: Enabling `MULTISITE_ENABLED=true` routes subdomain requests (`X-Forwarded-Host` checked before `Host` in `src/lib/config.ts`) to subdomain-specific `AppConfig` branding/profile rows only. All other persisted models in `prisma/schema.prisma` are shared across subdomains without tenant row isolation.
 
 ---

@@ -1,16 +1,24 @@
+import { useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/features/admin';
+import { ADMIN_ONBOARDING_MILESTONES_QUERY_KEY } from '@/lib/adminCacheSync';
 import { REGISTRY_MAX_CATALOG_LIMIT } from '@/utils/registryPagination';
 import { useAdminEntityOrchestration, type AdminHookOptions } from './useAdminEntityOrchestration';
 import type {
   AdminUpdateContributorInput,
   ContributorStatus,
+  ExternalRegistry,
+  ExternalRegistryCreateInput,
+  ExternalRegistryUpdateInput,
   RegistryItem,
 } from '@/features/registry';
 
 const ADMIN_REGISTRY_QUERY_KEY = ['admin-registry'] as const;
 const ADMIN_REGISTRY_ENTITY_ENDPOINT = '/api/admin/registry-items';
 const REGISTRY_INVALIDATE_QUERY_KEYS = [['registry-items'], ['admin-registry-item']] as const;
+const ADMIN_EXTERNAL_STORES_QUERY_KEY = ['admin-external-registries'] as const;
+const ADMIN_EXTERNAL_STORES_ENDPOINT = '/api/admin/external-registries';
+const EXTERNAL_STORES_INVALIDATE_QUERY_KEYS = [['external-registries']] as const;
 
 function sortByPriorityAndOrder(items: RegistryItem[]): RegistryItem[] {
   return items
@@ -43,6 +51,91 @@ export function useAdminRegistry(options?: AdminHookOptions) {
     entityName: 'registry item',
     options,
   });
+
+  const storesEnabled =
+    (options?.enabled ?? true) && !orchestration.isLoading && !orchestration.error;
+
+  const storesOrchestration = useAdminEntityOrchestration<ExternalRegistry>({
+    queryKey: ADMIN_EXTERNAL_STORES_QUERY_KEY,
+    endpoint: ADMIN_EXTERNAL_STORES_ENDPOINT,
+    fetchEndpoint: `${ADMIN_EXTERNAL_STORES_ENDPOINT}?orderBy=displayOrder&orderDir=asc&limit=100`,
+    invalidateQueryKeys: EXTERNAL_STORES_INVALIDATE_QUERY_KEYS,
+    entityName: 'store registry',
+    enabled: storesEnabled,
+  });
+
+  const externalStores = useMemo<ExternalRegistry[]>(() => {
+    const raw = storesOrchestration.data ?? [];
+    return [...raw].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+  }, [storesOrchestration.data]);
+
+  const invalidateExternalStoreQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ADMIN_EXTERNAL_STORES_QUERY_KEY });
+    for (const key of EXTERNAL_STORES_INVALIDATE_QUERY_KEYS) {
+      queryClient.invalidateQueries({ queryKey: key });
+    }
+    queryClient.invalidateQueries({ queryKey: ADMIN_ONBOARDING_MILESTONES_QUERY_KEY });
+  };
+
+  const { mutateAsync: mutateCreateStoreRegistry, isPending: isCreateStorePending } =
+    useMutation({
+      mutationFn: async (input: ExternalRegistryCreateInput) =>
+        apiClient.post<ExternalRegistry>('/api/registry/stores', input),
+      onSuccess: () => {
+        invalidateExternalStoreQueries();
+      },
+    });
+
+  const { mutateAsync: mutateReorderStoreRegistries, isPending: isReorderStoresPending } =
+    useMutation({
+      mutationFn: async (orderedIds: string[]) =>
+        apiClient.put(ADMIN_EXTERNAL_STORES_ENDPOINT, {
+          action: 'reorder',
+          orderedIds,
+        }),
+      onMutate: async (orderedIds) => {
+        await queryClient.cancelQueries({ queryKey: ADMIN_EXTERNAL_STORES_QUERY_KEY });
+        const previousStores = queryClient.getQueryData<ExternalRegistry[]>(
+          ADMIN_EXTERNAL_STORES_QUERY_KEY
+        );
+        if (Array.isArray(previousStores)) {
+          const storeMap = new Map<string, ExternalRegistry>(
+            previousStores.map((store) => [store.id, store])
+          );
+          const reordered: ExternalRegistry[] = [];
+          for (const id of orderedIds) {
+            const match = storeMap.get(id);
+            if (match) {
+              reordered.push({ ...match, displayOrder: reordered.length });
+              storeMap.delete(id);
+            }
+          }
+          for (const remaining of storeMap.values()) {
+            reordered.push({ ...remaining, displayOrder: reordered.length });
+          }
+          queryClient.setQueryData<ExternalRegistry[]>(
+            ADMIN_EXTERNAL_STORES_QUERY_KEY,
+            reordered
+          );
+        }
+        return { previousStores };
+      },
+      onError: (_err, _orderedIds, context) => {
+        if (context && context.previousStores !== undefined) {
+          queryClient.setQueryData(
+            ADMIN_EXTERNAL_STORES_QUERY_KEY,
+            context.previousStores
+          );
+        }
+      },
+      onSuccess: () => {
+        invalidateExternalStoreQueries();
+      },
+      meta: {
+        successMessage: 'Reordered linked store registries.',
+        errorMessage: 'Failed to reorder linked store registries.',
+      },
+    });
 
   const invalidateRelatedRegistryQueries = () => {
     for (const key of REGISTRY_INVALIDATE_QUERY_KEYS) {
@@ -300,6 +393,23 @@ export function useAdminRegistry(options?: AdminHookOptions) {
 
   return {
     ...orchestration,
+    externalStores,
+    isLoadingStores: storesOrchestration.isLoading,
+    createStoreRegistry: (input: ExternalRegistryCreateInput) =>
+      mutateCreateStoreRegistry(input),
+    updateStoreRegistry: (id: string, input: ExternalRegistryUpdateInput) => {
+      const { note, displayOrder, ...rest } = input;
+      return storesOrchestration.update(id, {
+        ...rest,
+        ...(note !== undefined ? { note: note ?? '' } : {}),
+        ...(typeof displayOrder === 'number' ? { displayOrder } : {}),
+      });
+    },
+    deleteStoreRegistry: (id: string) => storesOrchestration.remove(id),
+    reorderStoreRegistries: (orderedIds: string[]) =>
+      mutateReorderStoreRegistries(orderedIds),
+    isCreateStorePending,
+    isReorderStoresPending,
     reorderItems: (orderedIds: string[]) => mutateReorderItems(orderedIds),
     toggleMostWanted: (id: string, isMostWanted: boolean) =>
       mutateToggleMostWanted({ id, isMostWanted }),
