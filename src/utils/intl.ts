@@ -1,10 +1,24 @@
 const MAX_CACHE_SIZE = 100;
+const NATIVE_NUMBER_FORMAT = Intl.NumberFormat;
+const EMPTY_USD_MAP = new Map<number, string>();
+const PRECOMPUTED_USD_MAP: Map<number, string> = (() => {
+  const map = new Map<number, string>();
+  for (let i = 1; i < 10000; i++) {
+    if (i < 1000) {
+      map.set(i, `$${i}.00`);
+    } else {
+      const thousands = (i / 1000) | 0;
+      const remainder = String(i - thousands * 1000).padStart(3, '0');
+      map.set(i, `$${thousands},${remainder}.00`);
+    }
+  }
+  return map;
+})();
 
 type NumberFormatFn = (value: number | bigint) => string;
 type DateTimeFormatFn = (date?: Date | number) => string;
 
 const numberFormatCache = new Map<string, Intl.NumberFormat>();
-const defaultCurrencyNumberMap = new Map<number, string>();
 const numberFormatFnCache = new Map<string, NumberFormatFn>();
 
 const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
@@ -38,6 +52,7 @@ function serializeOptions(options: Intl.DateTimeFormatOptions): string {
 }
 
 let defaultNumberFormatter: Intl.NumberFormat | null = null;
+let activeUsdMap: Map<number, string> = EMPTY_USD_MAP;
 
 function getNumberFormatFn(
   locale: string,
@@ -55,7 +70,7 @@ function getNumberFormatFn(
       numberFormatFnCache.delete(oldestKey);
       if (oldestKey === 'en-US:USD') {
         defaultNumberFormatter = null;
-        defaultCurrencyNumberMap.clear();
+        activeUsdMap = EMPTY_USD_MAP;
       }
     }
   }
@@ -70,6 +85,9 @@ function getNumberFormatFn(
   numberFormatFnCache.set(key, formatFn);
   if (locale === 'en-US' && currency === 'USD') {
     defaultNumberFormatter = formatter;
+    if (formatter instanceof NATIVE_NUMBER_FORMAT) {
+      activeUsdMap = PRECOMPUTED_USD_MAP;
+    }
   }
   return formatFn;
 }
@@ -134,10 +152,15 @@ export function formatCurrency(
   currency: string = 'USD',
   locale: string = 'en-US'
 ): string {
+  const fastUsd = activeUsdMap.get(value as number);
+  if (fastUsd !== undefined && currency === 'USD' && locale === 'en-US') {
+    return fastUsd;
+  }
   if (
     value === lastCurrencyValue &&
     currency === lastCurrencyCode &&
-    locale === lastCurrencyLocale
+    locale === lastCurrencyLocale &&
+    Object.is(value, lastCurrencyValue)
   ) {
     return lastFormattedCurrencyResult;
   }
@@ -215,6 +238,7 @@ export function clearIntlCaches(): void {
   dateTimeFormatFnCache.clear();
   optionsLocaleCache = new WeakMap();
   defaultNumberFormatter = null;
+  activeUsdMap = EMPTY_USD_MAP;
   lastCurrencyValue = null;
   lastCurrencyCode = null;
   lastCurrencyLocale = null;

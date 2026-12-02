@@ -363,6 +363,7 @@ export async function handleAdminWorkflowRoutes(
       const dataset = getActiveArchetypeDataset();
       const counts = {
         registry: dataset.registryItems.filter((i) => i.isSample).length,
+        externalRegistries: (dataset.externalRegistries ?? []).filter((s) => s.isSample).length,
         guests: dataset.guests.filter((g) => g.isSample).length,
         seating: dataset.seatingTables.filter((t) => t.isSample).length,
         weddingParty: dataset.weddingParty.filter((m) => m.isSample).length,
@@ -371,6 +372,7 @@ export async function handleAdminWorkflowRoutes(
       };
       const total =
         counts.registry +
+        counts.externalRegistries +
         counts.guests +
         counts.seating +
         counts.weddingParty +
@@ -432,7 +434,9 @@ export async function handleAdminWorkflowRoutes(
     const guestListCompleted = dataset.guests.some(
       (g) => !g.isSample && !isDemoAddressCollectionOnly(g.partyTags)
     );
-    const registryCompleted = dataset.registryItems.some((i) => !i.isSample);
+    const registryCompleted =
+      dataset.registryItems.some((i) => !i.isSample) ||
+      (dataset.externalRegistries ?? []).some((s) => !s.isSample);
     const seatingCompleted = dataset.seatingTables.some((t) => !t.isSample);
     const faqCompleted = dataset.faqs.some((n) => n.type === 'FAQ' && !n.data.isSample);
     const milestones = [

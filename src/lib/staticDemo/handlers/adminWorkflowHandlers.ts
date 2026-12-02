@@ -114,6 +114,7 @@ function computeSampleDataCounts(snapshot: StaticDemoSnapshot) {
   ).length;
   const counts = {
     registry: snapshot.registryItem.filter((r) => r.isSample).length,
+    externalRegistries: (snapshot.externalRegistry ?? []).filter((s) => s.isSample).length,
     guests: snapshot.invitationCode.filter((i) => i.isSample).length,
     seating: snapshot.seatingTable.filter((t) => t.isSample).length,
     weddingParty: snapshot.weddingPartyMember.filter((m) => m.isSample).length,
@@ -534,7 +535,9 @@ export async function handleAdminWorkflowRoutes(
           (tag) => tag.trim().toLowerCase() === 'address-collection',
         ),
     );
-    const registryCompleted = snapshot.registryItem.some((r) => !r.isSample);
+    const registryCompleted =
+      snapshot.registryItem.some((r) => !r.isSample) ||
+      (snapshot.externalRegistry ?? []).some((s) => !s.isSample);
     const seatingCompleted = snapshot.seatingTable.some((t) => !t.isSample);
     const faqCompleted = snapshot.contentNode.some(
       (n) =>
@@ -651,6 +654,7 @@ export async function handleAdminWorkflowRoutes(
         const suffix = Date.now().toString(36).slice(-4);
         const counts = {
           registry: 0,
+          externalRegistries: 0,
           guests: 0,
           seating: 0,
           weddingParty: 0,
@@ -674,6 +678,17 @@ export async function handleAdminWorkflowRoutes(
               purchased: false,
             });
             counts.registry += 1;
+          }
+          if (!Array.isArray(draft.externalRegistry)) {
+            draft.externalRegistry = [];
+          }
+          for (const ext of (seed.externalRegistry ?? []).slice(0, 2)) {
+            draft.externalRegistry.push({
+              ...ext,
+              id: `sample-store-${suffix}-${counts.externalRegistries + 1}`,
+              isSample: true,
+            });
+            counts.externalRegistries += 1;
           }
         }
 
@@ -795,6 +810,9 @@ export async function handleAdminWorkflowRoutes(
           (m) => !sampleInviteIds.has(m.invitationCodeId),
         );
         draft.registryItem = draft.registryItem.filter((r) => !r.isSample);
+        draft.externalRegistry = (draft.externalRegistry ?? []).filter(
+          (s) => !s.isSample,
+        );
         draft.invitationCode = draft.invitationCode.filter((i) => !i.isSample);
         draft.seatingTable = draft.seatingTable.filter((t) => !t.isSample);
         draft.weddingPartyMember = draft.weddingPartyMember.filter(
@@ -4281,6 +4299,16 @@ export async function handleAdminWorkflowRoutes(
             updatedAt: nowIso,
           });
           break;
+        case 'ExternalRegistry':
+          if (!Array.isArray(draft.externalRegistry)) {
+            draft.externalRegistry = [];
+          }
+          upsertById(draft.externalRegistry, {
+            ...(payload as unknown as StaticDemoSnapshot['externalRegistry'][number]),
+            id: version.entityId,
+            updatedAt: nowIso,
+          });
+          break;
         case 'Contributor': {
           const contrib = {
             ...(payload as unknown as StaticDemoSnapshot['contributor'][number]),
@@ -4531,6 +4559,9 @@ export async function handleAdminWorkflowRoutes(
       registryItem: Array.isArray(parsedBackup.registryItem)
         ? (parsedBackup.registryItem as StaticDemoSnapshot['registryItem'])
         : current.registryItem,
+      externalRegistry: Array.isArray(parsedBackup.externalRegistry)
+        ? (parsedBackup.externalRegistry as StaticDemoSnapshot['externalRegistry'])
+        : (current.externalRegistry ?? []),
       contributor: Array.isArray(parsedBackup.contributor)
         ? (parsedBackup.contributor as StaticDemoSnapshot['contributor']).map((c) => ({
           ...c,
@@ -4570,6 +4601,7 @@ export async function handleAdminWorkflowRoutes(
       restoredCounts: {
         appConfig: nextSnapshot.appConfig.length,
         registryItem: nextSnapshot.registryItem.length,
+        externalRegistry: nextSnapshot.externalRegistry.length,
         invitationCode: nextSnapshot.invitationCode.length,
         seatingTable: nextSnapshot.seatingTable.length,
         subEvent: nextSnapshot.subEvent.length,

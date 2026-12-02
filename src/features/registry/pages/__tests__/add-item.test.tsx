@@ -40,19 +40,22 @@ describe('AddRegistryItemPage Tabbed Navigation', () => {
     jest.clearAllMocks();
   });
 
-  it('renders all three tabs: Single Item, Batch URLs, and CSV Import', () => {
+  it('renders all four tabs: Single Item, Store Link, Batch URLs, and CSV Import', () => {
     render(<AddRegistryItemPage />);
 
     const singleTab = screen.getByRole('tab', { name: /Single Item/i });
+    const storeLinkTab = screen.getByRole('tab', { name: /Store Link/i });
     const batchTab = screen.getByRole('tab', { name: /Batch URLs/i });
     const csvTab = screen.getByRole('tab', { name: /CSV Import/i });
 
     expect(singleTab).toBeInTheDocument();
+    expect(storeLinkTab).toBeInTheDocument();
     expect(batchTab).toBeInTheDocument();
     expect(csvTab).toBeInTheDocument();
 
     // Single item is selected by default
     expect(singleTab).toHaveAttribute('aria-selected', 'true');
+    expect(storeLinkTab).toHaveAttribute('aria-selected', 'false');
     expect(batchTab).toHaveAttribute('aria-selected', 'false');
     expect(csvTab).toHaveAttribute('aria-selected', 'false');
     expect(screen.getByTestId('form')).toBeInTheDocument();
@@ -84,12 +87,16 @@ describe('AddRegistryItemPage Tabbed Navigation', () => {
     const { container } = render(<AddRegistryItemPage />);
 
     const singleTab = screen.getByRole('tab', { name: /Single Item/i });
+    const storeLinkTab = screen.getByRole('tab', { name: /Store Link/i });
     const batchTab = screen.getByRole('tab', { name: /Batch URLs/i });
     const csvTab = screen.getByRole('tab', { name: /CSV Import/i });
 
     expect(singleTab).toHaveAttribute('id', 'tab-single');
     expect(singleTab).toHaveAttribute('aria-controls', 'panel-single');
     expect(singleTab).toHaveAttribute('tabIndex', '0');
+    expect(storeLinkTab).toHaveAttribute('id', 'tab-store-link');
+    expect(storeLinkTab).toHaveAttribute('aria-controls', 'panel-store-link');
+    expect(storeLinkTab).toHaveAttribute('tabIndex', '-1');
     expect(batchTab).toHaveAttribute('id', 'tab-batch');
     expect(batchTab).toHaveAttribute('aria-controls', 'panel-batch');
     expect(batchTab).toHaveAttribute('tabIndex', '-1');
@@ -104,7 +111,13 @@ describe('AddRegistryItemPage Tabbed Navigation', () => {
     singleTab.focus();
     expect(document.activeElement).toBe(singleTab);
 
-    // Pressing ArrowRight twice from #tab-single moves activeElement to #tab-csv and renders #panel-csv
+    // Pressing ArrowRight moves across #tab-store-link, #tab-batch, and #tab-csv
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(storeLinkTab);
+    expect(storeLinkTab).toHaveAttribute('aria-selected', 'true');
+    expect(storeLinkTab).toHaveAttribute('tabIndex', '0');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'panel-store-link');
+
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
     expect(document.activeElement).toBe(batchTab);
     expect(batchTab).toHaveAttribute('aria-selected', 'true');

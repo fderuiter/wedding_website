@@ -15,6 +15,8 @@ export const ADMIN_SETTINGS_QUERY_KEY = ['admin-settings'] as const;
 
 const SAMPLE_DATA_AFFECTED_QUERY_KEYS: readonly QueryKey[] = [
   ['admin-registry'],
+  ['admin-external-registries'],
+  ['external-registries'],
   ['registry-items'],
   ['admin-registry-item'],
   ['admin-invitation-codes'],

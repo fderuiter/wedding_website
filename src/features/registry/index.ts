@@ -3,6 +3,11 @@ export {
   RegistryItemBaseSchema,
   RegistryItemCreateInputSchema,
   RegistryItemInputSchema,
+  ExternalRegistryProviderEnum,
+  ExternalRegistryUrlSchema,
+  ExternalRegistryCreateInputSchema,
+  ExternalRegistryUpdateInputSchema,
+  translateExternalRegistrySnapshot,
   ContributorSchema,
   CreateOfflineThankYouNoteSchema,
   UpdateThankYouNoteSchema,
@@ -49,6 +54,7 @@ export { thankYouService, ThankYouService } from './thank-you.service';
 export type { ProgressMetrics } from './thank-you.service';
 export type {
   RegistryItem,
+  ExternalRegistry,
   CreateRegistryItemInput,
   ThankYouTemplateTokens,
   RegistryShippingAddress,
@@ -80,6 +86,8 @@ export type {
   ContributorStatus,
   AdminUpdateContributorInput,
   InvitationSubEventRsvpSummaryDTO,
+  ExternalRegistryCreateInput,
+  ExternalRegistryUpdateInput,
 } from './schemas';
 export { sanitizeRegistryItem } from './lib/masking';
 export {
@@ -92,6 +100,7 @@ export {
   projectHouseholdScalarsInTx,
 } from './invitation-code.admin.service';
 export { RegistryItemAdminService } from './admin.service';
+export { ExternalRegistryAdminService } from './external-registry.admin.service';
 export { useRegistryCapabilities } from './hooks/useRegistryCapabilities';
 export { default as RegistryPage } from './pages/index';
 export { default as AddItemPage } from './pages/add-item';
@@ -105,6 +114,10 @@ export { POST as registryWebhookPOST } from './api/webhook';
 export { GET as registryCapabilitiesGET } from './api/capabilities';
 export { GET as registryGetItemsGET } from './api/get-items';
 export {
+  GET as registryStoresGET,
+  POST as registryStoresPOST,
+} from './api/stores';
+export {
   GET as registryItemByIdGET,
   PUT as registryItemByIdPUT,
   DELETE as registryItemByIdDELETE,
@@ -113,3 +126,4 @@ export { POST as registryScrapePOST } from './api/scrape';
 export { POST as registryBatchScrapePOST } from './api/batch-scrape';
 export { ContributorLifecycleBadge } from './components/ContributorLifecycleBadge';
 export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';
+export { AdminLinkedStoreRegistries } from './components/AdminLinkedStoreRegistries';

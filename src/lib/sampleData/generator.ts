@@ -15,6 +15,7 @@ export interface SampleDataStatus {
   hasSampleData: boolean;
   counts: {
     registry: number;
+    externalRegistries: number;
     guests: number;
     seating: number;
     weddingParty: number;
@@ -28,6 +29,7 @@ export interface SampleDataStatus {
 export async function getSampleDataStatus(): Promise<SampleDataStatus> {
   const [
     registry,
+    externalRegistries,
     guests,
     seating,
     weddingParty,
@@ -37,6 +39,9 @@ export async function getSampleDataStatus(): Promise<SampleDataStatus> {
     subEvents,
   ] = await Promise.all([
     prisma.registryItem.count({ where: { isSample: true } }),
+    prisma.externalRegistry?.count
+      ? prisma.externalRegistry.count({ where: { isSample: true } })
+      : Promise.resolve(0),
     prisma.invitationCode.count({ where: { isSample: true } }),
     prisma.seatingTable.count({ where: { isSample: true } }),
     prisma.weddingPartyMember.count({ where: { isSample: true } }),
@@ -68,6 +73,7 @@ export async function getSampleDataStatus(): Promise<SampleDataStatus> {
 
   const counts = {
     registry,
+    externalRegistries,
     guests,
     seating,
     weddingParty,
@@ -144,8 +150,11 @@ export async function purgeSampleData() {
     await tx.invitationCode.deleteMany({ where: { isSample: true } });
     await tx.seatingTable.deleteMany({ where: { isSample: true } });
 
-    // 4. Delete sample registry items, wedding party members, attractions
+    // 4. Delete sample registry items, external store registries, wedding party members, attractions
     await tx.registryItem.deleteMany({ where: { isSample: true } });
+    if (tx.externalRegistry?.deleteMany) {
+      await tx.externalRegistry.deleteMany({ where: { isSample: true } });
+    }
     await tx.weddingPartyMember.deleteMany({ where: { isSample: true } });
     await tx.attraction.deleteMany({ where: { isSample: true } });
 
@@ -196,6 +205,7 @@ export async function generateSampleData(
 
   const createdCounts = {
     registry: 0,
+    externalRegistries: 0,
     guests: 0,
     seating: 0,
     weddingParty: 0,
@@ -367,6 +377,24 @@ export async function generateSampleData(
         }
 
         createdCounts.registry++;
+      }
+
+      if (tx.externalRegistry?.create) {
+        for (const store of seed.externalRegistries) {
+          await tx.externalRegistry.create({
+            data: {
+              id: store.id,
+              name: store.name,
+              provider: store.provider ?? 'custom',
+              url: store.url,
+              note: store.note ?? '',
+              displayOrder: store.displayOrder,
+              isVisible: store.isVisible ?? true,
+              isSample: true,
+            },
+          });
+          createdCounts.externalRegistries++;
+        }
       }
     }
 

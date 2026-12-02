@@ -11,6 +11,7 @@ import {
   type DemoBroadcastRecipientRecord,
   type DemoContentNodeRecord,
   type DemoContributorRecord,
+  type DemoExternalRegistryRecord,
   type DemoHouseholdMemberRecord,
   type DemoHouseholdRole,
   type DemoInvitationCodeRecord,
@@ -296,6 +297,21 @@ export function buildArchetypeSeedSnapshot(
       updatedAt: nowIso,
     });
   });
+
+  const externalRegistry: DemoExternalRegistryRecord[] = (
+    preset.externalRegistries ?? []
+  ).map((store, idx) => ({
+    id: `store-${resolvedArchetype}-${idx + 1}`,
+    name: store.name,
+    provider: store.provider,
+    url: store.url,
+    note: store.note ?? null,
+    displayOrder: idx,
+    isVisible: store.isVisible !== false,
+    isSample: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }));
 
   const seatingTable: DemoSeatingTableRecord[] = preset.seatingTables.map((table, idx) => ({
     id: `table-${resolvedArchetype}-${idx + 1}`,
@@ -1010,6 +1026,7 @@ export function buildArchetypeSeedSnapshot(
     weddingPartyMember,
     attraction,
     registryItem,
+    externalRegistry,
     contributor,
     subEvent,
     subEventAccess,

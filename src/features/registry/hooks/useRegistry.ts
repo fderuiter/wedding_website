@@ -7,6 +7,7 @@ import { useQueryClient, useMutation, useQuery } from '@tanstack/react-query';
 import { useToast } from '@/components/ui/ToastProvider';
 import {
   RegistryItem,
+  ExternalRegistry,
   PaginatedRegistryItems,
   OrderTrackingDetails,
   ContributorAddressDetails,
@@ -34,10 +35,16 @@ import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 export type SortOption = 'default' | 'price-asc' | 'price-desc' | 'most-wanted';
 
 const EMPTY_ITEMS: RegistryItem[] = [];
+const EMPTY_STORES: ExternalRegistry[] = [];
 const REGISTRY_QUERY_KEY = ['registry-items', 1, REGISTRY_MAX_CATALOG_LIMIT] as const;
 const REGISTRY_ITEMS_ENDPOINT = `/api/registry/items?page=1&limit=${REGISTRY_MAX_CATALOG_LIMIT}`;
+const EXTERNAL_STORES_QUERY_KEY = ['external-registries'] as const;
+const EXTERNAL_STORES_ENDPOINT = '/api/registry/stores';
 
 type RegistryQueryData = PaginatedRegistryItems | RegistryItem[];
+type ExternalStoresQueryData =
+  | ExternalRegistry[]
+  | { stores?: ExternalRegistry[]; items?: ExternalRegistry[] };
 
 interface ContributeVariables {
   itemId: string;
@@ -204,6 +211,45 @@ export function useRegistry() {
 
   const isDemoMode = Boolean(demo?.isDemoMode);
   const demoRegistryItems = demo?.activeDataset.registryItems;
+  const demoExternalRegistries = demo?.activeDataset.externalRegistries;
+
+  const { data: storesQueryResult, isLoading: isLoadingStores } = useQuery<
+    ExternalStoresQueryData,
+    Error
+  >({
+    queryKey: EXTERNAL_STORES_QUERY_KEY,
+    queryFn: async () => apiClient.get<ExternalStoresQueryData>(EXTERNAL_STORES_ENDPOINT),
+    enabled: !isDemoMode,
+    placeholderData: (previousData) => previousData,
+  });
+
+  const externalStores = useMemo<ExternalRegistry[]>(() => {
+    let rawStores: ExternalRegistry[] = EMPTY_STORES;
+    if (isDemoMode && demoExternalRegistries) {
+      rawStores = demoExternalRegistries;
+    } else if (Array.isArray(storesQueryResult)) {
+      rawStores = storesQueryResult;
+    } else if (
+      storesQueryResult &&
+      typeof storesQueryResult === 'object' &&
+      Array.isArray(storesQueryResult.stores)
+    ) {
+      rawStores = storesQueryResult.stores;
+    } else if (
+      storesQueryResult &&
+      typeof storesQueryResult === 'object' &&
+      Array.isArray(storesQueryResult.items)
+    ) {
+      rawStores = storesQueryResult.items;
+    }
+    if (rawStores.length === 0) {
+      return EMPTY_STORES;
+    }
+    return rawStores
+      .filter((store) => store.isVisible !== false)
+      .slice()
+      .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+  }, [demoExternalRegistries, isDemoMode, storesQueryResult]);
 
   const items = useMemo<RegistryItem[]>(() => {
     if (isDemoMode && demoRegistryItems) {
@@ -785,6 +831,8 @@ export function useRegistry() {
 
   return {
     items,
+    externalStores,
+    isLoadingStores,
     isLoading,
     error,
     refetch,

@@ -55,6 +55,32 @@ const RAW_ARCHETYPE_PRESETS: Record<ArchetypeId, z.input<typeof ArchetypePresetS
       defaultPaymentHandleType: 'venmo',
       defaultPaymentHandle: 'https://example.com/pay/alex-taylor',
     },
+    externalRegistries: [
+      {
+        id: 'sample-ext-registry-classic-1',
+        name: 'Amazon Wedding Registry',
+        provider: 'amazon',
+        url: 'https://www.amazon.com/wedding/share/alex-and-taylor',
+        note: 'Kitchen essentials & home goods',
+        isVisible: true,
+      },
+      {
+        id: 'sample-ext-registry-classic-2',
+        name: 'Target Registry',
+        provider: 'target',
+        url: 'https://www.target.com/gift-registry/gift/alex-and-taylor',
+        note: 'Everyday items & smart home',
+        isVisible: true,
+      },
+      {
+        id: 'sample-ext-registry-classic-3',
+        name: 'Crate & Barrel Registry',
+        provider: 'crate_and_barrel',
+        url: 'https://www.crateandbarrel.com/gift-registry/alex-and-taylor',
+        note: 'Tabletop, glassware & linens',
+        isVisible: true,
+      },
+    ],
     registryItems: [
       {
         id: 'sample-registry-classic-1',
@@ -792,6 +818,24 @@ const RAW_ARCHETYPE_PRESETS: Record<ArchetypeId, z.input<typeof ArchetypePresetS
       defaultPaymentHandleType: 'zelle',
       defaultPaymentHandle: 'https://example.com/pay/maya-lucas',
     },
+    externalRegistries: [
+      {
+        id: 'sample-ext-registry-destination-1',
+        name: 'Amazon Wedding Registry',
+        provider: 'amazon',
+        url: 'https://www.amazon.com/wedding/share/maya-and-lucas',
+        note: 'Travel gear & Miami home essentials',
+        isVisible: true,
+      },
+      {
+        id: 'sample-ext-registry-destination-2',
+        name: 'Crate & Barrel Registry',
+        provider: 'crate_and_barrel',
+        url: 'https://www.crateandbarrel.com/gift-registry/maya-and-lucas',
+        note: 'Outdoor entertaining & glassware',
+        isVisible: true,
+      },
+    ],
     registryItems: [
       {
         id: 'sample-registry-destination-1',
@@ -1210,6 +1254,24 @@ const RAW_ARCHETYPE_PRESETS: Record<ArchetypeId, z.input<typeof ArchetypePresetS
       defaultPaymentHandleType: 'paypal',
       defaultPaymentHandle: 'https://example.com/pay/clara-julian',
     },
+    externalRegistries: [
+      {
+        id: 'sample-ext-registry-romantic-1',
+        name: 'Williams Sonoma Registry',
+        provider: 'williams_sonoma',
+        url: 'https://www.williams-sonoma.com/registry/clara-and-julian',
+        note: 'Artisanal cookware & bakeware',
+        isVisible: true,
+      },
+      {
+        id: 'sample-ext-registry-romantic-2',
+        name: 'Crate & Barrel Registry',
+        provider: 'crate_and_barrel',
+        url: 'https://www.crateandbarrel.com/gift-registry/clara-and-julian',
+        note: 'Linen napkins & stoneware',
+        isVisible: true,
+      },
+    ],
     registryItems: [
       {
         id: 'sample-registry-romantic-1',

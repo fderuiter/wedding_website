@@ -117,6 +117,24 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     }),
   );
 
+  const normalizedExternalRegistries: Prisma.ExternalRegistryCreateManyInput[] = (
+    data.externalRegistry ?? []
+  ).map((entry, idx) => {
+    const { createdAt, updatedAt, ...rest } = entry;
+    const normalizedCreated = parseOptionalDate(createdAt);
+    const normalizedUpdated = parseOptionalDate(updatedAt);
+    return {
+      ...rest,
+      provider: rest.provider ?? 'custom',
+      note: rest.note ?? '',
+      displayOrder: rest.displayOrder ?? idx,
+      isVisible: rest.isVisible ?? true,
+      isSample: rest.isSample ?? false,
+      ...(normalizedCreated ? { createdAt: normalizedCreated } : {}),
+      ...(normalizedUpdated ? { updatedAt: normalizedUpdated } : {}),
+    };
+  });
+
   const normalizedContributors: Prisma.ContributorCreateManyInput[] = (data.contributor ?? []).map((contrib) => {
     const { invitationCodeId, registryItemId, ...rest } = contrib;
     const resolvedInvitationId =
@@ -371,6 +389,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     if (tx.subEvent?.deleteMany) await tx.subEvent.deleteMany();
     await tx.contributor.deleteMany();
     await tx.registryItem.deleteMany();
+    if (tx.externalRegistry?.deleteMany) await tx.externalRegistry.deleteMany();
     if (tx.householdMember?.deleteMany) await tx.householdMember.deleteMany();
     if (tx.invitationCode?.deleteMany) await tx.invitationCode.deleteMany();
     if (tx.seatingTable?.deleteMany) await tx.seatingTable.deleteMany();
@@ -398,6 +417,9 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     }
     if (normalizedAttractions.length) await tx.attraction.createMany({ data: normalizedAttractions });
     if (normalizedRegistryItems.length) await tx.registryItem.createMany({ data: normalizedRegistryItems });
+    if (normalizedExternalRegistries.length && tx.externalRegistry?.createMany) {
+      await tx.externalRegistry.createMany({ data: normalizedExternalRegistries });
+    }
     if (normalizedContributors.length) await tx.contributor.createMany({ data: normalizedContributors });
     if (normalizedSubEvents.length && tx.subEvent?.createMany) {
       await tx.subEvent.createMany({ data: normalizedSubEvents });
@@ -454,6 +476,10 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       pushBulkSnapshots('WeddingPartyMember', data.weddingPartyMember);
       pushBulkSnapshots('Attraction', normalizedAttractions as Array<{ id: string } & Record<string, unknown>>);
       pushBulkSnapshots('RegistryItem', normalizedRegistryItems as Array<{ id: string } & Record<string, unknown>>);
+      pushBulkSnapshots(
+        'ExternalRegistry',
+        normalizedExternalRegistries as Array<{ id: string } & Record<string, unknown>>,
+      );
       pushBulkSnapshots('SeatingTable', normalizedSeatingTables as Array<{ id: string } & Record<string, unknown>>);
       pushBulkSnapshots('InvitationCode', normalizedInvitationCodes as Array<{ id: string } & Record<string, unknown>>);
       pushBulkSnapshots('SubEvent', data.subEvent);

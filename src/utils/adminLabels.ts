@@ -9,6 +9,8 @@ const SECTION_LABELS: Record<string, string> = {
   attraction: 'Local Attractions',
   RegistryItem: 'Registry Items',
   registryItem: 'Registry Items',
+  ExternalRegistry: 'Store Registries',
+  externalRegistry: 'Store Registries',
   Contributor: 'Gift Contributions',
   contributor: 'Gift Contributions',
   Media: 'Photos & Media',

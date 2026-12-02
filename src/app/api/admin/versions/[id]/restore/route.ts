@@ -18,6 +18,7 @@ import { MediaSchema } from '@/features/media';
 import {
   translateSnapshotToActive,
   translateContributorSnapshot,
+  translateExternalRegistrySnapshot,
 } from '@/features/registry';
 import {
   parseOptionalDate,
@@ -523,6 +524,16 @@ export const POST = withApiMiddleware(
         where: { id: version.entityId },
         update: data,
         create: { id: version.entityId, ...data },
+      });
+    } else if (version.entityType === 'ExternalRegistry') {
+      const translated = translateExternalRegistrySnapshot(snapshotData);
+      if (!translated) {
+        throw new ApiError(400, 'Invalid ExternalRegistry snapshot data');
+      }
+      await prisma.externalRegistry.upsert({
+        where: { id: version.entityId },
+        update: translated,
+        create: { id: version.entityId, ...translated },
       });
     } else if (version.entityType === 'Contributor') {
       const resolvedInvitationCodeId = await resolveForeignKeyId(

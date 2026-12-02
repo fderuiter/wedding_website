@@ -36,6 +36,7 @@ export function buildArchetypeDataset(
 ): ArchetypeDataset {
   return {
     registryItems: [],
+    externalRegistries: [],
     offlineContributors: [],
     guests: [],
     seatingTables: [],
