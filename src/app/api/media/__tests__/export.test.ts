@@ -284,12 +284,31 @@ describe('GET & POST /api/media/export Integration Tests', () => {
   });
 
   describe('Database Field Projections', () => {
+    const expectedMediaSelect = {
+      id: true,
+      url: true,
+      altText: true,
+      isSample: true,
+      createdAt: true,
+      weddingPartyMembers: { select: { id: true }, take: 1 },
+      attractions: { select: { id: true }, take: 1 },
+      registryItems: { select: { id: true }, take: 1 },
+    };
+
+    const expectedPhotoNodeSelect = {
+      id: true,
+      type: true,
+      tags: true,
+      data: true,
+      createdAt: true,
+    };
+
     test('projects required fields when querying Prisma media and contentNode by ID', async () => {
       mockPrisma.media.findMany.mockResolvedValue([
-        { id: 'm1', url: '/uploads/m1.jpg', altText: 'Media 1' },
+        { id: 'm1', url: '/uploads/m1.jpg', altText: 'Media 1', isSample: false },
       ]);
       mockPrisma.contentNode.findMany.mockResolvedValue([
-        { id: 'c1', data: { url: '/uploads/c1.jpg', title: 'Content 1' } },
+        { id: 'c1', type: 'Photo', tags: ['gallery'], data: { url: '/uploads/c1.jpg', title: 'Content 1' } },
       ]);
 
       const req = new NextRequest('http://localhost/api/media/export?ids=m1,c1');
@@ -298,18 +317,18 @@ describe('GET & POST /api/media/export Integration Tests', () => {
       expect(res.status).toBe(200);
       expect(mockPrisma.media.findMany).toHaveBeenCalledWith({
         where: { id: { in: ['m1', 'c1'] } },
-        select: { id: true, url: true, altText: true },
+        select: expectedMediaSelect,
       });
       expect(mockPrisma.contentNode.findMany).toHaveBeenCalledWith({
         where: { id: { in: ['m1', 'c1'] } },
-        select: { id: true, data: true },
+        select: expectedPhotoNodeSelect,
       });
     });
 
     test('projects required fields when querying Prisma contentNode by tag and fallback media', async () => {
       mockPrisma.contentNode.findMany.mockResolvedValue([]);
       mockPrisma.media.findMany.mockResolvedValue([
-        { id: 'm-guest', url: '/uploads/photos/guest.jpg', altText: 'Guest Photo' },
+        { id: 'm-guest', url: '/uploads/photos/guest.jpg', altText: 'Guest Photo', isSample: false },
       ]);
 
       const req = new NextRequest('http://localhost/api/media/export?tag=guest-upload');
@@ -318,19 +337,25 @@ describe('GET & POST /api/media/export Integration Tests', () => {
       expect(res.status).toBe(200);
       expect(mockPrisma.contentNode.findMany).toHaveBeenCalledWith({
         where: { type: 'Photo', tags: { has: 'guest-upload' } },
-        select: { id: true, data: true },
+        select: expectedPhotoNodeSelect,
       });
       expect(mockPrisma.media.findMany).toHaveBeenCalledWith({
-        select: { id: true, url: true, altText: true },
+        where: {
+          isSample: false,
+          weddingPartyMembers: { none: {} },
+          attractions: { none: {} },
+          registryItems: { none: {} },
+        },
+        select: expectedMediaSelect,
       });
     });
 
     test('projects required fields when exporting all photos', async () => {
       mockPrisma.contentNode.findMany.mockResolvedValue([
-        { id: 'c1', data: { url: '/uploads/c1.jpg', title: 'Content 1' } },
+        { id: 'c1', type: 'Photo', tags: ['gallery'], data: { url: '/uploads/c1.jpg', title: 'Content 1' } },
       ]);
       mockPrisma.media.findMany.mockResolvedValue([
-        { id: 'm1', url: '/uploads/m1.jpg', altText: 'Media 1' },
+        { id: 'm1', url: '/uploads/m1.jpg', altText: 'Media 1', isSample: false },
       ]);
 
       const req = new NextRequest('http://localhost/api/media/export');
@@ -339,10 +364,10 @@ describe('GET & POST /api/media/export Integration Tests', () => {
       expect(res.status).toBe(200);
       expect(mockPrisma.contentNode.findMany).toHaveBeenCalledWith({
         where: { type: 'Photo' },
-        select: { id: true, data: true },
+        select: expectedPhotoNodeSelect,
       });
       expect(mockPrisma.media.findMany).toHaveBeenCalledWith({
-        select: { id: true, url: true, altText: true },
+        select: expectedMediaSelect,
       });
     });
   });
@@ -634,10 +659,15 @@ describe('GET & POST /api/media/export Integration Tests', () => {
 
           const zipBuffer = await readStream(res);
           const entries = parseZipArchive(zipBuffer);
-          expect(entries).toHaveLength(3);
-          for (const entry of entries) {
+          const imageEntries = entries.filter(
+            (e) => e.name !== 'manifest.json' && e.name !== 'manifest.csv'
+          );
+          expect(imageEntries).toHaveLength(3);
+          for (const entry of imageEntries) {
             expect(entry.compressionMethod).toBe(0);
           }
+          expect(entries.some((e) => e.name === 'manifest.json')).toBe(true);
+          expect(entries.some((e) => e.name === 'manifest.csv')).toBe(true);
 
           // 1 call for publicRoot + 1 call per existing target asset = 4 total
           expect(realpathSpy).toHaveBeenCalledTimes(4);
@@ -689,7 +719,7 @@ describe('GET & POST /api/media/export Integration Tests', () => {
 
       const zipBuffer = await readStream(res);
       const entries = parseZipArchive(zipBuffer);
-      expect(entries).toHaveLength(extensions.length + 2);
+      expect(entries).toHaveLength(extensions.length + 4);
 
       for (const ext of extensions) {
         const entry = entries.find((e) => e.name.endsWith(ext));
@@ -755,7 +785,7 @@ describe('GET & POST /api/media/export Integration Tests', () => {
 
       expect(mockSafeFetch).toHaveBeenCalledTimes(24);
       const entries = parseZipArchive(Buffer.concat(chunks));
-      expect(entries).toHaveLength(24);
+      expect(entries).toHaveLength(26);
     });
 
     test('aborts archiver and cancels pending safeFetch requests via AbortSignal when stream is cancelled', async () => {
@@ -873,7 +903,12 @@ describe('GET & POST /api/media/export Integration Tests', () => {
       );
 
       const entries = parseZipArchive(await readStream(formPostRes));
-      expect(entries.map((e) => e.name)).toEqual(['One.jpg', 'Two.png']);
+      expect(entries.map((e) => e.name)).toEqual([
+        'One.jpg',
+        'Two.png',
+        'manifest.json',
+        'manifest.csv',
+      ]);
     });
 
     test('enforces Origin and Sec-Fetch-Site validation on POST /api/media/export', async () => {
@@ -1085,6 +1120,177 @@ describe('GET & POST /api/media/export Integration Tests', () => {
           process.env.S3_BUCKET = prevS3Bucket;
         }
       }
+    });
+  });
+
+  describe('Filtering, Fallback URLs, Attribution Filenames & Manifests', () => {
+    test('resolves mixed IDs and fallback URLs while excluding PENDING, REJECTED, hidden, sample, and entity-bound assets', async () => {
+      mockPrisma.contentNode.findMany.mockResolvedValue([
+        {
+          id: 'node-approved',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          createdAt: new Date('2026-06-20T19:00:00.000Z'),
+          data: {
+            url: 'https://cdn.example.com/approved-toast.jpg',
+            mediaId: 'media-approved',
+            caption: 'Sparkler Send Off',
+            uploaderName: 'Aunt Clara',
+            originalFilename: 'IMG_4021.JPG',
+            status: 'APPROVED',
+            isVisible: true,
+          },
+        },
+        {
+          id: 'node-pending',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          createdAt: new Date('2026-06-20T19:05:00.000Z'),
+          data: {
+            url: 'https://cdn.example.com/pending.jpg',
+            mediaId: 'media-pending',
+            caption: 'Unmoderated Photo',
+            uploaderName: 'Uncle Bob',
+            status: 'PENDING',
+            isVisible: false,
+          },
+        },
+        {
+          id: 'node-rejected',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          createdAt: new Date('2026-06-20T19:06:00.000Z'),
+          data: {
+            url: 'https://cdn.example.com/rejected.jpg',
+            status: 'REJECTED',
+            isVisible: false,
+          },
+        },
+        {
+          id: 'node-hidden',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: new Date('2026-06-20T19:07:00.000Z'),
+          data: {
+            url: 'https://cdn.example.com/hidden.jpg',
+            status: 'APPROVED',
+            isVisible: false,
+          },
+        },
+        {
+          id: 'node-sample',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: new Date('2026-06-20T19:08:00.000Z'),
+          data: {
+            url: 'https://cdn.example.com/sample.jpg',
+            status: 'APPROVED',
+            isVisible: true,
+            isSample: true,
+          },
+        },
+        {
+          id: 'node-url-only',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: new Date('2026-06-20T19:10:00.000Z'),
+          data: {
+            url: 'https://cdn.example.com/url-fallback.png',
+            title: 'Garden Arch',
+            status: 'APPROVED',
+            isVisible: true,
+          },
+        },
+      ]);
+
+      mockPrisma.media.findMany.mockResolvedValue([
+        {
+          id: 'media-approved',
+          url: 'https://cdn.example.com/approved-toast.jpg',
+          altText: 'Sparkler Send Off',
+          isSample: false,
+          createdAt: new Date('2026-06-20T19:00:00.000Z'),
+          weddingPartyMembers: [],
+          attractions: [],
+          registryItems: [],
+        },
+        {
+          id: 'media-registry-bound',
+          url: 'https://cdn.example.com/kettle.jpg',
+          altText: 'Registry Kettle',
+          isSample: false,
+          createdAt: new Date('2026-06-20T19:01:00.000Z'),
+          weddingPartyMembers: [],
+          attractions: [],
+          registryItems: [{ id: 'reg-1' }],
+        },
+        {
+          id: 'media-sample',
+          url: 'https://cdn.example.com/sample-media.jpg',
+          altText: 'Sample Media',
+          isSample: true,
+          createdAt: new Date('2026-06-20T19:02:00.000Z'),
+          weddingPartyMembers: [],
+          attractions: [],
+          registryItems: [],
+        },
+      ]);
+
+      mockSafeFetch.mockImplementation(async (url: string) => {
+        return new Response(Buffer.from(`img:${url}`), { status: 200 });
+      });
+
+      const postReq = new NextRequest('http://localhost/api/media/export', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: JSON.stringify({
+          ids: [
+            'node-approved',
+            'node-pending',
+            'node-rejected',
+            'node-hidden',
+            'node-sample',
+            'media-registry-bound',
+            'media-sample',
+          ],
+          urls: ['https://cdn.example.com/url-fallback.png'],
+          filename: 'selected-photos.zip',
+        }),
+      });
+
+      const res = await POST(postReq);
+      expect(res.status).toBe(200);
+
+      const entries = parseZipArchive(await readStream(res));
+      const names = entries.map((e) => e.name);
+      expect(names).toEqual([
+        'Sparkler_Send_Off_by_Aunt_Clara.jpg',
+        'Garden_Arch.png',
+        'manifest.json',
+        'manifest.csv',
+      ]);
+
+      const manifestJsonEntry = entries.find((e) => e.name === 'manifest.json')!;
+      const manifestParsed = JSON.parse(manifestJsonEntry.data.toString('utf8'));
+      expect(manifestParsed.totalPhotos).toBe(2);
+      expect(manifestParsed.photos[0]).toEqual({
+        filename: 'Sparkler_Send_Off_by_Aunt_Clara.jpg',
+        caption: 'Sparkler Send Off',
+        uploaderName: 'Aunt Clara',
+        originalFilename: 'IMG_4021.JPG',
+        createdAt: '2026-06-20T19:00:00.000Z',
+      });
+
+      const manifestCsvEntry = entries.find((e) => e.name === 'manifest.csv')!;
+      const csvText = manifestCsvEntry.data.toString('utf8');
+      expect(csvText).toContain('filename,caption,uploaderName,originalFilename,createdAt');
+      expect(csvText).toContain(
+        'Sparkler_Send_Off_by_Aunt_Clara.jpg,Sparkler Send Off,Aunt Clara,IMG_4021.JPG,2026-06-20T19:00:00.000Z'
+      );
     });
   });
 });

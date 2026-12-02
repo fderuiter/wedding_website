@@ -1048,4 +1048,48 @@ describe('PhotoGalleryClient', () => {
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
     expect(nextBtn).toHaveFocus();
   });
+
+  it('sends fallback urls alongside ids when exporting mixed ID-backed and URL-only photos', async () => {
+    render(
+      <PhotoGalleryClient
+        isAdmin={true}
+        initialPhotos={[
+          '/uploads/url-only-curated.jpg',
+          {
+            id: 'curated-node-1',
+            url: '/uploads/id-backed-curated.jpg',
+            title: 'Ceremony Kiss',
+            category: 'curated',
+          },
+        ]}
+      />
+    );
+
+    // Select both the URL-only photo and the ID-backed photo and click Export Selected
+    fireEvent.click(screen.getByTestId('photo-checkbox-0'));
+    fireEvent.click(screen.getByTestId('photo-checkbox-1'));
+    fireEvent.click(screen.getByTestId('export-selected-photos-btn'));
+
+    await waitFor(() => {
+      expect(formSubmitSpy).toHaveBeenCalledTimes(1);
+    });
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/media/export',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          ids: ['curated-node-1'],
+          urls: ['/uploads/url-only-curated.jpg'],
+          filename: 'selected-photos.zip',
+          preflight: true,
+        }),
+      })
+    );
+    expect(lastSubmittedFormFields).toEqual([
+      { name: 'ids', value: 'curated-node-1' },
+      { name: 'urls', value: '/uploads/url-only-curated.jpg' },
+      { name: 'filename', value: 'selected-photos.zip' },
+    ]);
+  });
 });

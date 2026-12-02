@@ -1067,6 +1067,66 @@ export async function handleAdminWorkflowRoutes(
     return wrapMiddlewareJson(created, { status: 201 });
   }
 
+  const enrichStaticDemoMedia = (
+    snapshot: StaticDemoSnapshot,
+    item: StaticDemoSnapshot['media'][number],
+  ) => {
+    const linked = snapshot.contentNode.find(
+      (n) =>
+        n.type.toUpperCase() === 'PHOTO' &&
+        (n.data?.mediaId === item.id || n.data?.url === item.url),
+    );
+    if (!linked) {
+      return {
+        ...item,
+        publishToGallery: false,
+      };
+    }
+    const rawStatus = String(linked.data?.status ?? 'APPROVED').toUpperCase();
+    const moderationStatus =
+      rawStatus === 'PENDING' || rawStatus === 'REJECTED' ? rawStatus : 'APPROVED';
+    const isVisible = linked.data?.isVisible !== false;
+    const publishToGallery = moderationStatus === 'APPROVED' && isVisible;
+    const caption =
+      typeof linked.data?.caption === 'string' && linked.data.caption.trim()
+        ? linked.data.caption.trim()
+        : undefined;
+    const uploaderName =
+      typeof linked.data?.uploaderName === 'string' && linked.data.uploaderName.trim()
+        ? linked.data.uploaderName.trim()
+        : undefined;
+    return {
+      ...item,
+      publishToGallery,
+      moderationStatus,
+      ...(caption ? { caption } : {}),
+      ...(uploaderName ? { uploaderName } : {}),
+    };
+  };
+
+  const findStaticDemoMediaBindings = (snapshot: StaticDemoSnapshot, mediaId: string): string[] => {
+    const groups: string[] = [];
+    const partyNames = snapshot.weddingPartyMember
+      .filter((m) => m.photoId === mediaId)
+      .map((m) => m.name);
+    if (partyNames.length > 0) {
+      groups.push(`WeddingPartyMember (${partyNames.join(', ')})`);
+    }
+    const attractionNames = snapshot.attraction
+      .filter((a) => a.imageId === mediaId)
+      .map((a) => a.name);
+    if (attractionNames.length > 0) {
+      groups.push(`Attraction (${attractionNames.join(', ')})`);
+    }
+    const registryNames = snapshot.registryItem
+      .filter((r) => r.imageId === mediaId)
+      .map((r) => r.name);
+    if (registryNames.length > 0) {
+      groups.push(`RegistryItem (${registryNames.join(', ')})`);
+    }
+    return groups;
+  };
+
   if (pathname === '/api/media') {
     if (method === 'GET') {
       const snapshot = store.getSnapshot();
@@ -1077,9 +1137,9 @@ export async function handleAdminWorkflowRoutes(
         Number.isFinite(rawLimit) && rawLimit >= 1
           ? Math.min(rawLimit, 100)
           : 20;
-      const sorted = [...snapshot.media].sort((a, b) =>
-        b.createdAt.localeCompare(a.createdAt),
-      );
+      const sorted = [...snapshot.media]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((m) => enrichStaticDemoMedia(snapshot, m));
       const total = sorted.length;
       const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
       const data = sorted.slice((page - 1) * limit, page * limit);
@@ -1100,6 +1160,10 @@ export async function handleAdminWorkflowRoutes(
       }
       const created = store.mutate((draft) => {
         const nowIso = new Date().toISOString();
+        const publishToGallery = Boolean(body.publishToGallery);
+        const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
+        const uploaderName =
+          typeof body.uploaderName === 'string' ? body.uploaderName.trim() : '';
         const media = {
           id: generateDemoId('media'),
           url: rawUrl,
@@ -1110,8 +1174,29 @@ export async function handleAdminWorkflowRoutes(
           updatedAt: nowIso,
         };
         draft.media.unshift(media);
+        if (publishToGallery) {
+          draft.contentNode.unshift({
+            id: generateDemoId('photo-node'),
+            type: 'Photo',
+            tags: ['gallery'],
+            data: {
+              mediaId: media.id,
+              url: media.url,
+              altText: media.altText || '',
+              title: caption || media.altText || 'Gallery Photo',
+              caption: caption || media.altText || '',
+              ...(uploaderName ? { uploaderName } : {}),
+              status: 'APPROVED',
+              isVisible: true,
+              publishToGallery: true,
+              isSample: false,
+            },
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
         pushAuditVersion(draft, 'Media', media.id, media);
-        return media;
+        return enrichStaticDemoMedia(draft, media);
       });
       return wrapMiddlewareJson(created, { status: 201 });
     }
@@ -1128,10 +1213,21 @@ export async function handleAdminWorkflowRoutes(
     }
     const snapshot = store.getSnapshot();
     const encoder = new TextEncoder();
-    const entries = snapshot.media.slice(0, 20).map((m, index) => ({
-      filename: `media-${index + 1}-${m.id}.txt`,
-      data: encoder.encode(`ID: ${m.id}\nAlt: ${m.altText ?? ''}\nURL: ${m.url}\n`),
-    }));
+    const entries = snapshot.media
+      .filter((m) => !m.isSample && findStaticDemoMediaBindings(snapshot, m.id).length === 0)
+      .slice(0, 20)
+      .map((m, index) => ({
+        filename: `media-${index + 1}-${m.id}.txt`,
+        data: encoder.encode(`ID: ${m.id}\nAlt: ${m.altText ?? ''}\nURL: ${m.url}\n`),
+      }));
+    entries.push({
+      filename: 'manifest.json',
+      data: encoder.encode(JSON.stringify({ totalPhotos: entries.length, photos: [] }, null, 2)),
+    });
+    entries.push({
+      filename: 'manifest.csv',
+      data: encoder.encode('filename,caption,uploaderName,originalFilename,createdAt\n'),
+    });
     const zipBytes = buildStoredZipBytes(entries);
     return binaryResponse(zipBytes, 'application/zip', {
       'Content-Disposition': 'attachment; filename="wedding-media-export.zip"',
@@ -1142,14 +1238,18 @@ export async function handleAdminWorkflowRoutes(
   if (mediaIdMatch) {
     const mediaId = decodeURIComponent(mediaIdMatch[1]);
     if (method === 'GET') {
-      const found = store.getSnapshot().media.find((m) => m.id === mediaId);
-      return found ? wrapMiddlewareJson(found) : errorJson(404, 'Media not found');
+      const snapshot = store.getSnapshot();
+      const found = snapshot.media.find((m) => m.id === mediaId);
+      return found
+        ? wrapMiddlewareJson(enrichStaticDemoMedia(snapshot, found))
+        : errorJson(404, 'Media not found');
     }
     if (method === 'PUT' || method === 'PATCH') {
       const body = await readJsonBody(request);
       const updated = store.mutate((draft) => {
         const found = draft.media.find((m) => m.id === mediaId);
         if (!found) return null;
+        const previousUrl = found.url;
         if (body.altText !== undefined) {
           found.altText = typeof body.altText === 'string' ? body.altText : null;
         }
@@ -1159,23 +1259,99 @@ export async function handleAdminWorkflowRoutes(
         if (typeof body.url === 'string' && body.url.trim()) {
           found.url = body.url.trim();
         }
-        found.updatedAt = new Date().toISOString();
+        const nowIso = new Date().toISOString();
+        found.updatedAt = nowIso;
+
+        const linkedNode = draft.contentNode.find(
+          (n) =>
+            n.type.toUpperCase() === 'PHOTO' &&
+            (n.data?.mediaId === mediaId || n.data?.url === previousUrl),
+        );
+        const hasPublishToggle = typeof body.publishToGallery === 'boolean';
+        const captionPatch =
+          typeof body.caption === 'string' ? body.caption.trim() : undefined;
+        const uploaderPatch =
+          typeof body.uploaderName === 'string' ? body.uploaderName.trim() : undefined;
+
+        if (linkedNode) {
+          const currentStatus = String(linkedNode.data?.status ?? 'APPROVED').toUpperCase();
+          const nextStatus = hasPublishToggle
+            ? body.publishToGallery
+              ? 'APPROVED'
+              : currentStatus === 'PENDING'
+                ? 'PENDING'
+                : 'APPROVED'
+            : currentStatus;
+          const nextVisible = hasPublishToggle
+            ? Boolean(body.publishToGallery)
+            : linkedNode.data?.isVisible !== false;
+          linkedNode.data = {
+            ...linkedNode.data,
+            mediaId: found.id,
+            url: found.url,
+            altText: found.altText ?? linkedNode.data?.altText ?? '',
+            ...(captionPatch !== undefined ? { caption: captionPatch } : {}),
+            ...(uploaderPatch !== undefined ? { uploaderName: uploaderPatch } : {}),
+            status: nextStatus,
+            isVisible: nextVisible,
+            publishToGallery: Boolean(nextStatus === 'APPROVED' && nextVisible),
+          };
+          linkedNode.updatedAt = nowIso;
+        } else if (body.publishToGallery === true) {
+          draft.contentNode.unshift({
+            id: generateDemoId('photo-node'),
+            type: 'Photo',
+            tags: ['gallery'],
+            data: {
+              mediaId: found.id,
+              url: found.url,
+              altText: found.altText ?? '',
+              title: captionPatch || found.altText || 'Gallery Photo',
+              caption: captionPatch ?? found.altText ?? '',
+              ...(uploaderPatch ? { uploaderName: uploaderPatch } : {}),
+              status: 'APPROVED',
+              isVisible: true,
+              publishToGallery: true,
+              isSample: false,
+            },
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+
         pushAuditVersion(draft, 'Media', found.id, found);
-        return { ...found };
+        return enrichStaticDemoMedia(draft, found);
       });
       return updated ? wrapMiddlewareJson(updated) : errorJson(404, 'Media not found');
     }
     if (method === 'DELETE') {
-      const removed = store.mutate((draft) => {
+      const snapshot = store.getSnapshot();
+      const existing = snapshot.media.find((m) => m.id === mediaId);
+      if (!existing) {
+        return errorJson(404, 'Media not found');
+      }
+      const bindings = findStaticDemoMediaBindings(snapshot, mediaId);
+      if (bindings.length > 0) {
+        return errorJson(
+          409,
+          `Cannot delete media asset because it is currently assigned to ${bindings.join('; ')}. Unassign or replace the image first.`,
+        );
+      }
+      store.mutate((draft) => {
         const idx = draft.media.findIndex((m) => m.id === mediaId);
         if (idx < 0) return false;
         const [del] = draft.media.splice(idx, 1);
+        draft.contentNode = draft.contentNode.filter(
+          (n) =>
+            !(
+              n.type.toUpperCase() === 'PHOTO' &&
+              (n.data?.mediaId === mediaId || n.data?.url === del.url)
+            ),
+        );
         pushAuditVersion(draft, 'Media', mediaId, { deleted: true, previous: del });
         return true;
       });
-      return removed
-        ? wrapMiddlewareJson({ id: mediaId, deleted: true })
-        : errorJson(404, 'Media not found');
+      return wrapMiddlewareJson({ id: mediaId, deleted: true });
     }
   }
 
@@ -1227,12 +1403,26 @@ export async function handleAdminWorkflowRoutes(
 
       const rawAction = String(body.action ?? body.status ?? 'approve').toLowerCase();
       const isApprove = rawAction === 'approve' || rawAction === 'approved';
+      const normalizedAction: 'approve' | 'reject' = isApprove ? 'approve' : 'reject';
       const captionOverride =
         typeof body.caption === 'string' ? body.caption.trim() : undefined;
       const uploaderOverride =
         typeof body.uploaderName === 'string' && body.uploaderName.trim()
           ? body.uploaderName.trim()
           : undefined;
+      const pendingEditsMap =
+        body.pendingEdits &&
+        typeof body.pendingEdits === 'object' &&
+        !Array.isArray(body.pendingEdits)
+          ? (body.pendingEdits as Record<string, { caption?: unknown; uploaderName?: unknown }>)
+          : {};
+
+      const results: Array<{
+        id: string;
+        success: boolean;
+        action: 'approve' | 'reject';
+        error?: string;
+      }> = [];
 
       const moderated = store.mutate((draft) => {
         const updated: Array<Record<string, unknown>> = [];
@@ -1243,15 +1433,32 @@ export async function handleAdminWorkflowRoutes(
               n.type.toUpperCase() === 'PHOTO' &&
               (n.id === targetId || n.data?.mediaId === targetId),
           );
-          if (!node) continue;
+          if (!node) {
+            results.push({
+              id: targetId,
+              success: false,
+              action: normalizedAction,
+              error: 'Photo not found',
+            });
+            continue;
+          }
+          const itemEdit = pendingEditsMap[targetId] ?? pendingEditsMap[node.id];
+          const itemCaptionOverride =
+            itemEdit && typeof itemEdit.caption === 'string'
+              ? itemEdit.caption.trim()
+              : captionOverride;
+          const itemUploaderOverride =
+            itemEdit && typeof itemEdit.uploaderName === 'string' && itemEdit.uploaderName.trim()
+              ? itemEdit.uploaderName.trim()
+              : uploaderOverride;
           const nextUploader =
-            uploaderOverride ??
+            itemUploaderOverride ??
             (typeof node.data?.uploaderName === 'string'
               ? node.data.uploaderName
               : undefined);
           const nextCaption =
-            captionOverride !== undefined
-              ? captionOverride
+            itemCaptionOverride !== undefined
+              ? itemCaptionOverride
               : typeof node.data?.caption === 'string'
                 ? node.data.caption
                 : undefined;
@@ -1259,32 +1466,54 @@ export async function handleAdminWorkflowRoutes(
             ...node.data,
             status: isApprove ? 'APPROVED' : 'REJECTED',
             isVisible: isApprove,
-            ...(captionOverride !== undefined
+            ...(itemCaptionOverride !== undefined
               ? {
-                caption: captionOverride,
+                caption: itemCaptionOverride,
                 title:
-                  captionOverride ||
+                  itemCaptionOverride ||
                   (nextUploader ? `Photo by ${nextUploader}` : 'Wedding Photo'),
               }
               : {}),
-            ...(uploaderOverride !== undefined ? { uploaderName: uploaderOverride } : {}),
-            ...(nextCaption === '' && uploaderOverride !== undefined
-              ? { title: `Photo by ${uploaderOverride}` }
+            ...(itemUploaderOverride !== undefined
+              ? { uploaderName: itemUploaderOverride }
+              : {}),
+            ...(nextCaption === '' && itemUploaderOverride !== undefined
+              ? { title: `Photo by ${itemUploaderOverride}` }
               : {}),
           };
           node.updatedAt = nowIso;
           pushAuditVersion(draft, 'ContentNode', node.id, node);
           updated.push(toPhotoDto(draft, node));
+          results.push({ id: targetId, success: true, action: normalizedAction });
         }
         return updated;
       });
+
+      const succeededCount = results.filter((r) => r.success).length;
+      const failedCount = results.length - succeededCount;
 
       return wrapMiddlewareJson({
         success: true,
         count: moderated.length,
         updatedCount: moderated.length,
+        total: ids.length,
+        succeededCount,
+        failedCount,
+        results,
         message: `Photo${moderated.length === 1 ? '' : 's'} ${isApprove ? 'approved' : 'rejected'} successfully`,
-        data: ids.length === 1 ? (moderated[0] ?? null) : moderated,
+        data:
+          pathname === '/api/admin/photos/moderation/batch'
+            ? {
+              count: moderated.length,
+              updatedCount: moderated.length,
+              total: ids.length,
+              succeededCount,
+              failedCount,
+              results,
+            }
+            : ids.length === 1
+              ? (moderated[0] ?? null)
+              : moderated,
       });
     }
   }

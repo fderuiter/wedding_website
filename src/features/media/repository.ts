@@ -6,6 +6,7 @@ import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
 import { logger } from '@/lib/logger';
+import { ApiError } from '@/utils/ApiError';
 
 export interface MediaPaginationOptions {
   page?: number;
@@ -22,7 +23,7 @@ export interface PaginatedMediaResult {
 
 type MediaWriteInput = Omit<
   MediaDTO,
-  'id' | 'createdAt' | 'updatedAt' | 'isSample' | 'caption' | 'uploaderName'
+  'id' | 'createdAt' | 'updatedAt' | 'isSample' | 'caption' | 'uploaderName' | 'moderationStatus'
 > & {
   isSample?: boolean;
   publishToGallery?: boolean;
@@ -100,6 +101,19 @@ function isNodePublishedToGallery(nodeData: Record<string, any> | null | undefin
     return false;
   }
   return nodeData.isVisible !== false;
+}
+
+type ModerationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+function resolveNodeModerationStatus(
+  nodeData: Record<string, any> | null | undefined
+): ModerationStatus | undefined {
+  if (!nodeData || typeof nodeData !== 'object') return undefined;
+  const raw = typeof nodeData.status === 'string' ? nodeData.status.toUpperCase() : undefined;
+  if (raw === 'PENDING' || raw === 'APPROVED' || raw === 'REJECTED') {
+    return raw;
+  }
+  return 'APPROVED';
 }
 
 function isManagedStorageAssetUrl(rawUrl: string | null | undefined): boolean {
@@ -268,7 +282,10 @@ export class MediaRepository {
     ]);
 
     const publishedMediaIds = new Set<string>();
-    const metadataByMediaId = new Map<string, { caption?: string; uploaderName?: string }>();
+    const metadataByMediaId = new Map<
+      string,
+      { caption?: string; uploaderName?: string; moderationStatus?: ModerationStatus }
+    >();
     if (mediaList.length > 0 && typeof this.client.contentNode?.findMany === 'function') {
       const linkedNodes = await this.client.contentNode.findMany({
         where: {
@@ -290,6 +307,7 @@ export class MediaRepository {
           if (isNodePublishedToGallery(nodeData)) {
             publishedMediaIds.add(mediaIdStr);
           }
+          const moderationStatus = resolveNodeModerationStatus(nodeData);
           const caption =
             typeof nodeData.caption === 'string' && nodeData.caption.trim()
               ? nodeData.caption.trim()
@@ -298,9 +316,22 @@ export class MediaRepository {
             typeof nodeData.uploaderName === 'string' && nodeData.uploaderName.trim()
               ? nodeData.uploaderName.trim()
               : undefined;
-          if (caption || uploaderName) {
-            metadataByMediaId.set(mediaIdStr, { caption, uploaderName });
-          }
+
+          const prevMeta = metadataByMediaId.get(mediaIdStr);
+          const nextStatus =
+            prevMeta?.moderationStatus === 'APPROVED'
+              ? 'APPROVED'
+              : moderationStatus === 'APPROVED'
+                ? 'APPROVED'
+                : prevMeta?.moderationStatus === 'PENDING'
+                  ? 'PENDING'
+                  : moderationStatus ?? prevMeta?.moderationStatus;
+
+          metadataByMediaId.set(mediaIdStr, {
+            caption: caption ?? prevMeta?.caption,
+            uploaderName: uploaderName ?? prevMeta?.uploaderName,
+            moderationStatus: nextStatus,
+          });
         }
       }
     }
@@ -311,6 +342,7 @@ export class MediaRepository {
       return MediaSchema.parse({
         ...m,
         ...(hasContentNodeLookup ? { publishToGallery: publishedMediaIds.has(m.id) } : {}),
+        ...(photoMeta?.moderationStatus ? { moderationStatus: photoMeta.moderationStatus } : {}),
         ...(photoMeta?.caption ? { caption: photoMeta.caption } : {}),
         ...(photoMeta?.uploaderName ? { uploaderName: photoMeta.uploaderName } : {}),
       });
@@ -349,6 +381,7 @@ export class MediaRepository {
       return MediaSchema.parse({
         ...media,
         ...(publishToGallery !== undefined ? { publishToGallery } : {}),
+        ...(publishToGallery === true ? { moderationStatus: 'APPROVED' as const } : {}),
         ...(trimmedCaption ? { caption: trimmedCaption } : {}),
         ...(trimmedUploader ? { uploaderName: trimmedUploader } : {}),
       });
@@ -367,6 +400,8 @@ export class MediaRepository {
       await createAuditSnapshot('Media', id, media, author, tx);
 
       let resolvedPublishState = publishToGallery;
+      let resolvedModerationStatus: ModerationStatus | undefined =
+        publishToGallery === true ? 'APPROVED' : undefined;
       let resolvedCaption: string | undefined = caption?.trim() || undefined;
       let resolvedUploaderName: string | undefined = uploaderName?.trim() || undefined;
 
@@ -382,6 +417,7 @@ export class MediaRepository {
         });
 
         if (publishToGallery === true) {
+          resolvedModerationStatus = 'APPROVED';
           if (linkedNodes.length === 0) {
             const createdNode = await tx.contentNode.create({
               data: {
@@ -446,17 +482,76 @@ export class MediaRepository {
             }
           }
         } else if (publishToGallery === false) {
-          resolvedCaption = undefined;
-          resolvedUploaderName = undefined;
           for (const existingNode of linkedNodes) {
-            await tx.contentNode.delete({ where: { id: existingNode.id } });
-            await createAuditSnapshot(
-              'ContentNode:Photo',
-              existingNode.id,
-              { deleted: true, ...existingNode },
-              author,
-              tx
+            const existingData = (existingNode.data as Record<string, any>) || {};
+            const existingStatus = resolveNodeModerationStatus(existingData) ?? 'APPROVED';
+            const withMetadata = applyPhotoMetadataOverrides(
+              existingData,
+              hasMetadataOverrides ? { caption, uploaderName } : undefined
             );
+            const effectiveCaption =
+              typeof withMetadata.caption === 'string' && withMetadata.caption.trim()
+                ? withMetadata.caption.trim()
+                : undefined;
+            const effectiveUploader =
+              typeof withMetadata.uploaderName === 'string' && withMetadata.uploaderName.trim()
+                ? withMetadata.uploaderName.trim()
+                : undefined;
+
+            const previousAutoLabel =
+              existingData.caption ||
+              (existingData.uploaderName ? `Photo by ${existingData.uploaderName}` : 'Guest Photo');
+            const altWasAutoDerived =
+              media.altText === existingData.title || media.altText === previousAutoLabel;
+            const callerDidNotChangeAlt =
+              data.altText === undefined || data.altText === existingData.altText;
+
+            if (
+              hasMetadataOverrides &&
+              !media.isDecorative &&
+              altWasAutoDerived &&
+              callerDidNotChangeAlt
+            ) {
+              const nextAutoAlt =
+                effectiveCaption ||
+                (effectiveUploader ? `Photo by ${effectiveUploader}` : 'Guest Photo');
+              media = await tx.media.update({
+                where: { id },
+                data: { altText: nextAutoAlt },
+              });
+            }
+
+            const effectiveLabel = !media.isDecorative && media.altText ? media.altText : undefined;
+            const fallbackGuestLabel =
+              effectiveCaption ||
+              (effectiveUploader ? `Photo by ${effectiveUploader}` : undefined);
+
+            const nextNodeData: Record<string, any> = {
+              ...withMetadata,
+              url: media.url,
+              mediaId: id,
+              altText: effectiveLabel ?? (media.isDecorative ? undefined : fallbackGuestLabel),
+              ...(effectiveLabel !== undefined
+                ? { title: effectiveLabel }
+                : media.isDecorative
+                  ? { title: undefined }
+                  : fallbackGuestLabel !== undefined
+                    ? { title: fallbackGuestLabel }
+                    : {}),
+              status: existingStatus,
+              isVisible: false,
+              ...(existingStatus === 'APPROVED' ? { publishToGallery: false } : {}),
+            };
+
+            resolvedModerationStatus = existingStatus;
+            resolvedCaption = effectiveCaption;
+            resolvedUploaderName = effectiveUploader;
+
+            const updatedNode = await tx.contentNode.update({
+              where: { id: existingNode.id },
+              data: { data: nextNodeData },
+            });
+            await createAuditSnapshot('ContentNode:Photo', updatedNode.id, updatedNode, author, tx);
           }
         } else if (linkedNodes.length > 0) {
           resolvedPublishState = linkedNodes.some((n: any) =>
@@ -506,6 +601,7 @@ export class MediaRepository {
                   ? { title: undefined }
                   : {}),
             };
+            resolvedModerationStatus = resolveNodeModerationStatus(syncedData);
             resolvedCaption = effectiveCaption;
             resolvedUploaderName = effectiveUploader;
 
@@ -521,6 +617,7 @@ export class MediaRepository {
       return MediaSchema.parse({
         ...media,
         ...(resolvedPublishState !== undefined ? { publishToGallery: resolvedPublishState } : {}),
+        ...(resolvedModerationStatus ? { moderationStatus: resolvedModerationStatus } : {}),
         ...(resolvedCaption ? { caption: resolvedCaption } : {}),
         ...(resolvedUploaderName ? { uploaderName: resolvedUploaderName } : {}),
       });
@@ -530,6 +627,38 @@ export class MediaRepository {
   async deleteMedia(id: string, author: string = 'System') {
     const deletedNodeIds: string[] = [];
     const deletedMedia = await executeInTransaction(this.client, async (tx) => {
+      if (typeof tx.media?.findUnique === 'function') {
+        const mediaWithRefs = await tx.media.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            weddingPartyMembers: { select: { id: true, name: true } },
+            attractions: { select: { id: true, name: true } },
+            registryItems: { select: { id: true, name: true } },
+          },
+        });
+        if (!mediaWithRefs) {
+          throw new ApiError(404, 'Media asset not found');
+        }
+        const linkedLabels: string[] = [];
+        for (const member of mediaWithRefs.weddingPartyMembers ?? []) {
+          linkedLabels.push(`WeddingPartyMember "${member.name}"`);
+        }
+        for (const attraction of mediaWithRefs.attractions ?? []) {
+          linkedLabels.push(`Attraction "${attraction.name}"`);
+        }
+        for (const item of mediaWithRefs.registryItems ?? []) {
+          linkedLabels.push(`RegistryItem "${item.name}"`);
+        }
+        if (linkedLabels.length > 0) {
+          throw new ApiError(
+            409,
+            `Cannot delete media asset because it is linked to ${linkedLabels.join(', ')}. Unlink or replace the image first.`,
+            { linkedRecords: linkedLabels }
+          );
+        }
+      }
+
       if (tx.contentNode?.findMany) {
         const linkedNodes = await tx.contentNode.findMany({
           where: {
@@ -553,7 +682,25 @@ export class MediaRepository {
         }
       }
 
-      const media = await tx.media.delete({ where: { id } });
+      let media: any;
+      try {
+        media = await tx.media.delete({ where: { id } });
+      } catch (err: unknown) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? (err as { code?: string }).code
+            : undefined;
+        if (code === 'P2003') {
+          throw new ApiError(
+            409,
+            'Cannot delete media asset because it is still referenced by another record.'
+          );
+        }
+        if (code === 'P2025') {
+          throw new ApiError(404, 'Media asset not found');
+        }
+        throw err;
+      }
       await createAuditSnapshot('Media', id, { deleted: true, ...media }, author, tx);
       const parsedMedia = MediaSchema.parse(media);
       Object.defineProperty(parsedMedia, 'deletedNodeIds', {

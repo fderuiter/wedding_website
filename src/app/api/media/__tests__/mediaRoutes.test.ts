@@ -286,5 +286,23 @@ describe('Media API Routes Integration Tests', () => {
       expect(body).toEqual({ success: true });
       expect(mockMediaRepository.deleteMedia).toHaveBeenCalledWith('m1');
     });
+
+    test('returns HTTP 409 with linked entity names when media is referenced by domain records', async () => {
+      const { ApiError } = await import('@/utils/ApiError');
+      mockMediaRepository.deleteMedia.mockRejectedValue(
+        new ApiError(
+          409,
+          'Cannot delete media asset because it is currently assigned to RegistryItem (Espresso Machine). Unassign or replace the image first.'
+        )
+      );
+
+      const req = new NextRequest('http://localhost/api/media/m-bound', { method: 'DELETE' });
+      const res = await DELETE(req, { params: Promise.resolve({ id: 'm-bound' }) });
+
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('RegistryItem (Espresso Machine)');
+    });
   });
 });
