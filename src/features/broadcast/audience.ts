@@ -183,14 +183,27 @@ function matchesGuestSearchQuery(item: Record<string, any>, rawQuery: string): b
 export function filterTargetGuestsInMemory<T extends Record<string, any>>(
   records: T[],
   filters?: BroadcastTargetFilters,
-  options?: { applyDbPredicates?: boolean; isPublicSubEvent?: boolean }
+  options?: {
+    applyDbPredicates?: boolean;
+    isPublicSubEvent?: boolean;
+    excludeSampleGuests?: boolean;
+  }
 ): T[] {
   if (!Array.isArray(records)) return records;
 
   const applyDbPredicates = options?.applyDbPredicates ?? true;
+  const excludeSampleGuests = options?.excludeSampleGuests ?? false;
 
   if (!filters) {
-    return records.filter((item) => !hasAddressCollectionTag(item.partyTags));
+    const out: T[] = [];
+    for (let i = 0; i < records.length; i++) {
+      const item = records[i];
+      if (excludeSampleGuests && item?.isSample === true) continue;
+      if (!hasAddressCollectionTag(item.partyTags)) {
+        out.push(item);
+      }
+    }
+    return out;
   }
 
   const hasSelectedIds = Boolean(filters.selectedIds && filters.selectedIds.length > 0);
@@ -203,30 +216,81 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       )
   );
 
-  return records.filter((item) => {
+  const filterStatus =
+    !hasSelectedIds && (filters.status === 'redeemed' || filters.status === 'unused')
+      ? filters.status
+      : null;
+  const rawAddressStatus = !hasSelectedIds
+    ? (filters.addressStatus ?? filters.addressFilter)
+    : undefined;
+  const effectiveAddressStatus =
+    rawAddressStatus && rawAddressStatus !== 'all' ? rawAddressStatus : null;
+  const rawDietary = !hasSelectedIds
+    ? (filters.dietaryCategory ?? filters.dietaryFilter)
+    : undefined;
+  const effectiveDietary = rawDietary && rawDietary !== 'all' ? rawDietary : null;
+  const effectivePartyGroup =
+    !hasSelectedIds && filters.partyGroup && filters.partyGroup !== 'all'
+      ? filters.partyGroup
+      : null;
+  const effectivePartyTags =
+    !hasSelectedIds && applyDbPredicates && filters.partyTags && filters.partyTags.length > 0
+      ? filters.partyTags
+      : null;
+  const targetHouseholdLower =
+    !hasSelectedIds && applyDbPredicates && filters.householdName && filters.householdName.trim()
+      ? filters.householdName.trim().toLowerCase()
+      : null;
+  const searchQuery =
+    !hasSelectedIds && filters.searchQuery && filters.searchQuery.trim()
+      ? filters.searchQuery
+      : null;
+  const subEventId = !hasSelectedIds && filters.subEventId ? filters.subEventId : null;
+  const subEventRsvpStatus = subEventId ? filters.subEventRsvpStatus || 'all' : 'all';
+  const isPublicSubEvent = Boolean(options?.isPublicSubEvent);
+  const hasSecondaryFilters = Boolean(
+    filterStatus ||
+      effectiveAddressStatus ||
+      effectiveDietary ||
+      effectivePartyGroup ||
+      effectivePartyTags ||
+      targetHouseholdLower ||
+      searchQuery ||
+      subEventId
+  );
+  const targetAttendanceStatus =
+    filters.attendanceStatus && filters.attendanceStatus !== 'all'
+      ? filters.attendanceStatus
+      : null;
+
+  const out: T[] = [];
+  for (let i = 0; i < records.length; i++) {
+    const item = records[i];
+    if (excludeSampleGuests && item?.isSample === true) {
+      continue;
+    }
+
     if (selectedIdSet && applyDbPredicates && !selectedIdSet.has(item.id)) {
-      return false;
+      continue;
     }
 
     if (!explicitlyIncludesAddressCollection && hasAddressCollectionTag(item.partyTags)) {
       if (!selectedIdSet || !selectedIdSet.has(item.id)) {
-        return false;
+        continue;
       }
     }
 
-    if (!hasSelectedIds) {
-      if (filters.status === 'redeemed' && !item.used) return false;
-      if (filters.status === 'unused' && item.used) return false;
+    if (hasSecondaryFilters) {
+      if (filterStatus === 'redeemed' && !item.used) continue;
+      if (filterStatus === 'unused' && item.used) continue;
 
-      const effectiveAddressStatus = filters.addressStatus ?? filters.addressFilter;
-      if (effectiveAddressStatus && effectiveAddressStatus !== 'all') {
+      if (effectiveAddressStatus) {
         const complete = isAddressComplete(item);
-        if (effectiveAddressStatus === 'complete' && !complete) return false;
-        if (effectiveAddressStatus === 'missing' && complete) return false;
+        if (effectiveAddressStatus === 'complete' && !complete) continue;
+        if (effectiveAddressStatus === 'missing' && complete) continue;
       }
 
-      const effectiveDietary = filters.dietaryCategory ?? filters.dietaryFilter;
-      if (effectiveDietary && effectiveDietary !== 'all') {
+      if (effectiveDietary) {
         const matchesPrimaryDietary = matchDietaryCategory(
           item.dietaryNotes,
           effectiveDietary,
@@ -241,66 +305,58 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
               matchDietaryCategory(m.dietaryNotes, effectiveDietary)
           );
         if (!matchesPrimaryDietary && !matchesMemberDietary) {
-          return false;
+          continue;
         }
       }
 
-      if (filters.partyGroup && filters.partyGroup !== 'all') {
-        if ((item.partyGroup || '') !== filters.partyGroup) return false;
+      if (effectivePartyGroup && (item.partyGroup || '') !== effectivePartyGroup) {
+        continue;
       }
 
-      if (applyDbPredicates && filters.partyTags && filters.partyTags.length > 0) {
+      if (effectivePartyTags) {
         const itemTags = Array.isArray(item.partyTags) ? item.partyTags : [];
-        if (!filters.partyTags.some((tag) => itemTags.includes(tag))) {
-          return false;
+        if (!effectivePartyTags.some((tag) => itemTags.includes(tag))) {
+          continue;
         }
       }
 
-      if (applyDbPredicates && filters.householdName && filters.householdName.trim()) {
-        const targetHh = filters.householdName.trim().toLowerCase();
+      if (targetHouseholdLower) {
         const itemHh = item.householdName ? String(item.householdName).toLowerCase() : '';
-        if (!itemHh.includes(targetHh)) return false;
+        if (!itemHh.includes(targetHouseholdLower)) continue;
       }
 
-      if (filters.searchQuery && filters.searchQuery.trim()) {
-        if (!matchesGuestSearchQuery(item, filters.searchQuery)) {
-          return false;
-        }
+      if (searchQuery && !matchesGuestSearchQuery(item, searchQuery)) {
+        continue;
       }
 
-      if (filters.subEventId) {
-        const rsvpStatus = filters.subEventRsvpStatus || 'all';
-        if (!options?.isPublicSubEvent && Array.isArray(item.subEventAccesses)) {
+      if (subEventId) {
+        if (!isPublicSubEvent && Array.isArray(item.subEventAccesses)) {
           const hasAccess = item.subEventAccesses.some(
-            (acc: any) => acc.subEventId === filters.subEventId
+            (acc: any) => acc.subEventId === subEventId
           );
-          if (!hasAccess) return false;
+          if (!hasAccess) continue;
         }
         if (Array.isArray(item.subEventRsvps)) {
           const matchingRsvp = item.subEventRsvps.find(
-            (r: any) => r.subEventId === filters.subEventId
+            (r: any) => r.subEventId === subEventId
           );
-          if (rsvpStatus === 'pending') {
-            if (matchingRsvp && matchingRsvp.status !== 'pending') return false;
-          } else if (rsvpStatus !== 'all') {
-            if (!matchingRsvp || matchingRsvp.status !== rsvpStatus) return false;
+          if (subEventRsvpStatus === 'pending') {
+            if (matchingRsvp && matchingRsvp.status !== 'pending') continue;
+          } else if (subEventRsvpStatus !== 'all') {
+            if (!matchingRsvp || matchingRsvp.status !== subEventRsvpStatus) continue;
           }
         }
       }
     }
 
-    if (filters.attendanceStatus && filters.attendanceStatus !== 'all') {
-      const normalizedItem =
-        typeof item.extraFields === 'string'
-          ? { ...item, extraFields: parseGuestExtraFields(item.extraFields) }
-          : item;
-      if (getAttendanceStatus(normalizedItem as any) !== filters.attendanceStatus) {
-        return false;
-      }
+    if (targetAttendanceStatus && getAttendanceStatus(item as any) !== targetAttendanceStatus) {
+      continue;
     }
 
-    return true;
-  });
+    out.push(item);
+  }
+
+  return out;
 }
 
 export function summarizeBroadcastAudience(
