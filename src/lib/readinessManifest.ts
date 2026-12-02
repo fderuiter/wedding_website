@@ -80,4 +80,5 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261130000000_add_invitation_code_email_index',
   '20261130000100_add_invitation_code_guest_name_index',
   '20261130000200_add_external_registries',
+  '20261202000000_add_sub_event_attire_rules',
 ] as const;

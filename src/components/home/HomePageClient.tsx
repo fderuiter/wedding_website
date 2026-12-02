@@ -496,6 +496,10 @@ export default function HomePageClient({
                   title={feature.title || 'Wedding Day Details'}
                   isPreview={hasDraftContent}
                   readOnlyRsvps
+                  showAddToCalendar={
+                    config.showAddToCalendar &&
+                    isFeatureEnabled('addToCalendar', config.modules)
+                  }
                   headerAction={
                     showRespondAction ? (
                       <Button
@@ -728,19 +732,21 @@ export default function HomePageClient({
     normalizeVenueWeddingDate(config.weddingDate, config.timezone) ??
     new Date(config.weddingDate);
   const hasValidWeddingDate = !isNaN(weddingDateObj.getTime());
-  const calendarEvent = formatScheduleEventToCalendarEvent(
-    {
-      title: resolvedHeroTitle || 'Wedding',
-      startTime: hasValidWeddingDate ? weddingDateObj.toISOString() : undefined,
-      endTime: hasValidWeddingDate
-        ? new Date(weddingDateObj.getTime() + 6 * 60 * 60 * 1000).toISOString()
-        : undefined,
-      location: formatFullVenueLocation(config),
-      description: resolvedHeroSubtitle || defaultHeroSubtitle,
-    },
-    undefined,
-    config.timezone
-  );
+  const resolvedShowAddToCalendar =
+    config.showAddToCalendar && isFeatureEnabled('addToCalendar', config.modules);
+  const calendarEvent = hasValidWeddingDate
+    ? formatScheduleEventToCalendarEvent(
+      {
+        title: resolvedHeroTitle || 'Wedding',
+        startTime: weddingDateObj.toISOString(),
+        endTime: new Date(weddingDateObj.getTime() + 6 * 60 * 60 * 1000).toISOString(),
+        location: formatFullVenueLocation(config),
+        description: resolvedHeroSubtitle || defaultHeroSubtitle,
+      },
+      undefined,
+      config.timezone
+    )
+    : null;
 
   const rawHeroBgUrl = config.heroImageUrl || (presetTokens['--brand-hero-image'] && presetTokens['--brand-hero-image'] !== 'none' ? presetTokens['--brand-hero-image'] : undefined);
   const safeHeroBgStyle = getSafeBackgroundImageStyle(rawHeroBgUrl);
@@ -807,7 +813,7 @@ export default function HomePageClient({
                   </Link>
                 )}
               </motion.nav>
-              {config.showAddToCalendar && isFeatureEnabled('addToCalendar', config.modules) && (
+              {calendarEvent && resolvedShowAddToCalendar && (
                 <motion.div className="mt-8" variants={fadeUp} initial="hidden" animate="visible" custom={4}>
                   <AddToCalendar event={calendarEvent} />
                 </motion.div>

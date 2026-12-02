@@ -462,5 +462,94 @@ describe('SubEventAdminService', () => {
       expect(mockPrismaClient.invitationCode.findMany).not.toHaveBeenCalled();
       expect(mockPrismaClient.invitationCode.update).not.toHaveBeenCalled();
     });
+
+    it('trims attireRules up to 300 characters and rejects >300-character attireRules or endTime without startTime', async () => {
+      const { SubEventSchema, SubEventInputSchema, SubEventUpdateInputSchema } = await import(
+        '../schemas'
+      );
+
+      const validInput = SubEventInputSchema.parse({
+        title: 'Farewell Brunch',
+        attireRules: '  Smart Casual  ',
+      });
+      expect(validInput.attireRules).toBe('Smart Casual');
+
+      expect(
+        SubEventSchema.safeParse({
+          id: 'se-end-only',
+          title: 'Broken Event',
+          startTime: null,
+          endTime: '2026-09-20T18:00:00.000Z',
+        }).success
+      ).toBe(false);
+
+      expect(
+        SubEventInputSchema.safeParse({
+          title: 'Broken Event',
+          endTime: '2026-09-20T18:00:00.000Z',
+        }).success
+      ).toBe(false);
+
+      expect(
+        SubEventUpdateInputSchema.safeParse({
+          startTime: '',
+          endTime: '2026-09-20T18:00:00.000Z',
+        }).success
+      ).toBe(false);
+
+      expect(
+        SubEventInputSchema.safeParse({
+          title: 'Too Long Attire',
+          attireRules: 'x'.repeat(301),
+        }).success
+      ).toBe(false);
+
+      mockPrismaClient.subEvent.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({ id: 'se-created', ...data })
+      );
+      await service.create({
+        title: '  Harbor Welcome  ',
+        attireRules: '  Cocktail Attire  ',
+      } as any);
+      expect(mockPrismaClient.subEvent.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            title: 'Harbor Welcome',
+            attireRules: 'Cocktail Attire',
+          }),
+        })
+      );
+
+      await expect(
+        service.create({
+          title: 'End Only Event',
+          startTime: null,
+          endTime: '2026-09-20T18:00:00.000Z',
+        } as any)
+      ).rejects.toThrow('Start time is required when an end time is provided.');
+
+      await expect(
+        service.create({
+          title: 'Oversized Attire',
+          attireRules: 'a'.repeat(301),
+        } as any)
+      ).rejects.toThrow('Dress code / attire cannot exceed 300 characters.');
+
+      // Partial update setting endTime when existing DB row has startTime = null
+      mockPrismaClient.subEvent.findUnique.mockResolvedValue({
+        id: 'se-unscheduled',
+        title: 'Farewell Brunch',
+        startTime: null,
+        endTime: null,
+        isPrivate: false,
+        mealOptions: [],
+        customQuestions: [],
+      });
+      await expect(
+        service.update('se-unscheduled', {
+          endTime: '2026-09-20T18:00:00.000Z',
+        })
+      ).rejects.toThrow('Start time is required when an end time is provided.');
+    });
   });
 });

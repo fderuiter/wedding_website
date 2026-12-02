@@ -487,6 +487,7 @@ const BackupSubEventSchema = z.object({
   locationName: z.string().nullable().optional(),
   location: z.string().nullable().optional(),
   category: z.string().max(100).nullable().optional(),
+  attireRules: z.string().trim().max(300).nullable().optional(),
   isPrivate: z.boolean().optional(),
   mealOptions: z.array(z.unknown()).optional(),
   customQuestions: z.array(z.unknown()).optional(),

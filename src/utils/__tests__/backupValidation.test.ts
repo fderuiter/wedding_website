@@ -823,5 +823,44 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         ).toBe(false);
       }
     });
+
+    test('DatabaseBackupSchema preserves and trims subEvent.attireRules up to 300 characters', () => {
+      const backupWithSubEvent = {
+        ...getValidBackup(),
+        subEvent: [
+          {
+            id: 'se-welcome',
+            title: 'Welcome Drinks',
+            description: 'Harbor cocktails',
+            startTime: new Date('2026-06-19T23:00:00.000Z'),
+            endTime: new Date('2026-06-20T01:00:00.000Z'),
+            locationName: 'Harbor Deck',
+            location: '400 E Monroe St, Chicago, IL',
+            category: 'Welcome',
+            attireRules: '  Cocktail Attire  ',
+            isPrivate: true,
+            mealOptions: [],
+            customQuestions: [],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ],
+      };
+
+      const parsed = DatabaseBackupSchema.parse(backupWithSubEvent);
+      expect(parsed.subEvent?.[0]?.attireRules).toBe('Cocktail Attire');
+
+      expect(() =>
+        DatabaseBackupSchema.parse({
+          ...backupWithSubEvent,
+          subEvent: [
+            {
+              ...backupWithSubEvent.subEvent[0],
+              attireRules: 'a'.repeat(301),
+            },
+          ],
+        }),
+      ).toThrow();
+    });
   });
 });

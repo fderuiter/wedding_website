@@ -103,6 +103,7 @@ interface InteractiveTimelineProps {
   rsvpClosedMessage?: string;
   hideStatusBanner?: boolean;
   readOnlyRsvps?: boolean;
+  showAddToCalendar?: boolean;
   headerAction?: React.ReactNode;
   onRsvpStatusChange?: (_status: ScheduleRsvpStatusInfo) => void;
   onRequestInvitationCode?: () => void;
@@ -267,6 +268,7 @@ export default function InteractiveTimeline({
   rsvpClosedMessage: rsvpClosedMessageProp,
   hideStatusBanner = false,
   readOnlyRsvps = false,
+  showAddToCalendar: showAddToCalendarProp,
   headerAction,
   onRsvpStatusChange,
   onRequestInvitationCode,
@@ -287,6 +289,7 @@ export default function InteractiveTimeline({
   );
   const [apiTimezone, setApiTimezone] = useState<string | undefined>(undefined);
   const [apiClosedMessage, setApiClosedMessage] = useState<string | undefined>(undefined);
+  const [apiShowAddToCalendar, setApiShowAddToCalendar] = useState<boolean | undefined>(undefined);
   const [hasResolvedRsvpStatus, setHasResolvedRsvpStatus] = useState<boolean>(
     () =>
       rsvpOpenProp !== undefined ||
@@ -319,6 +322,12 @@ export default function InteractiveTimeline({
   const effectiveClosedMessage =
     sanitizeRsvpClosedMessage(apiClosedMessage ?? rsvpClosedMessageProp) ||
     DEFAULT_RSVP_CLOSED_MESSAGE;
+  const effectiveShowAddToCalendar =
+    isPreview && showAddToCalendarProp !== undefined
+      ? showAddToCalendarProp
+      : showAddToCalendarProp !== false &&
+        theme.showAddToCalendar !== false &&
+        apiShowAddToCalendar !== false;
 
   useEffect(() => {
     if (!hasResolvedRsvpStatus) return;
@@ -501,6 +510,9 @@ export default function InteractiveTimeline({
         }
         if (typeof json.rsvpClosedMessage === 'string') {
           setApiClosedMessage(json.rsvpClosedMessage);
+        }
+        if (typeof json.showAddToCalendar === 'boolean') {
+          setApiShowAddToCalendar(json.showAddToCalendar);
         }
         if (Array.isArray(data) && (data.length > 0 || initialNodes.length === 0)) {
           const mapped: ScheduleEventItem[] = data.map((item: any) => ({
@@ -927,20 +939,23 @@ export default function InteractiveTimeline({
         ) : (
           <div className="relative border-l-2 border-primary/30 ml-4 sm:ml-8 pl-6 sm:pl-10 space-y-10">
             {filteredEvents.map((event) => {
-              const calendarEvent = formatScheduleEventToCalendarEvent(
-                {
-                  id: event.id,
-                  title: event.title,
-                  startTime: event.startTime,
-                  endTime: event.endTime,
-                  locationName: event.locationName,
-                  location: event.location,
-                  attireRules: event.attireRules,
-                  description: event.description,
-                },
-                undefined,
-                effectiveTimezone
-              );
+              const calendarEvent =
+                effectiveShowAddToCalendar && event.startTime
+                  ? formatScheduleEventToCalendarEvent(
+                    {
+                      id: event.id,
+                      title: event.title,
+                      startTime: event.startTime,
+                      endTime: event.endTime,
+                      locationName: event.locationName,
+                      location: event.location,
+                      attireRules: event.attireRules,
+                      description: event.description,
+                    },
+                    undefined,
+                    effectiveTimezone
+                  )
+                  : null;
 
               const fullEventLocation = joinEventLocations(event.locationName, event.location);
               const eventDirectionsUrl = fullEventLocation
@@ -2133,18 +2148,20 @@ export default function InteractiveTimeline({
 
 
                     {/* Per-Event Calendar Export Dropdown */}
-                    <div
-                      className="pt-2 border-t"
-                      style={{
-                        borderColor: 'var(--schedule-card-border)',
-                      }}
-                    >
-                      <AddToCalendar
-                        event={calendarEvent}
-                        eventId={event.id}
-                        downloadUrl={`/api/schedule/${event.id}/ics`}
-                      />
-                    </div>
+                    {effectiveShowAddToCalendar && calendarEvent && (
+                      <div
+                        className="pt-2 border-t"
+                        style={{
+                          borderColor: 'var(--schedule-card-border)',
+                        }}
+                      >
+                        <AddToCalendar
+                          event={calendarEvent}
+                          eventId={event.id}
+                          downloadUrl={`/api/schedule/${event.id}/ics`}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               );

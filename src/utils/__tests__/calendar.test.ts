@@ -251,16 +251,17 @@ describe('calendar utils', () => {
 
       const result = formatScheduleEventToCalendarEvent(scheduleItem, '2026-06-19', 'America/Chicago');
 
-      expect(result.id).toBe('item-123');
-      expect(result.name).toBe('Rehearsal Dinner');
-      expect(result.startDate).toBe('2026-06-19');
-      expect(result.startTime).toBe('13:00');
-      expect(result.endDate).toBe('2026-06-19');
-      expect(result.endTime).toBe('16:00');
-      expect(result.timeZone).toBe('America/Chicago');
-      expect(result.location).toBe('The Oak Room');
-      expect(result.description).toContain('Dinner for wedding party.');
-      expect(result.description).toContain('Attire: Smart Casual');
+      expect(result).not.toBeNull();
+      expect(result!.id).toBe('item-123');
+      expect(result!.name).toBe('Rehearsal Dinner');
+      expect(result!.startDate).toBe('2026-06-19');
+      expect(result!.startTime).toBe('13:00');
+      expect(result!.endDate).toBe('2026-06-19');
+      expect(result!.endTime).toBe('16:00');
+      expect(result!.timeZone).toBe('America/Chicago');
+      expect(result!.location).toBe('The Oak Room');
+      expect(result!.description).toContain('Dinner for wedding party.');
+      expect(result!.description).toContain('Attire: Smart Casual');
     });
 
     it('handles America/Chicago winter CST offset and default one-hour endTime', () => {
@@ -274,11 +275,12 @@ describe('calendar utils', () => {
         'America/Chicago'
       );
 
-      expect(result.startDate).toBe('2026-12-19');
-      expect(result.startTime).toBe('12:00');
-      expect(result.endDate).toBe('2026-12-19');
-      expect(result.endTime).toBe('13:00');
-      expect(result.timeZone).toBe('America/Chicago');
+      expect(result).not.toBeNull();
+      expect(result!.startDate).toBe('2026-12-19');
+      expect(result!.startTime).toBe('12:00');
+      expect(result!.endDate).toBe('2026-12-19');
+      expect(result!.endTime).toBe('13:00');
+      expect(result!.timeZone).toBe('America/Chicago');
     });
 
     it('preserves local venue date across UTC midnight rollovers and formats local midnight as 00:00', () => {
@@ -293,10 +295,11 @@ describe('calendar utils', () => {
         'America/Chicago'
       );
 
-      expect(eveningRollover.startDate).toBe('2026-09-19');
-      expect(eveningRollover.startTime).toBe('19:00');
-      expect(eveningRollover.endDate).toBe('2026-09-20');
-      expect(eveningRollover.endTime).toBe('00:00');
+      expect(eveningRollover).not.toBeNull();
+      expect(eveningRollover!.startDate).toBe('2026-09-19');
+      expect(eveningRollover!.startTime).toBe('19:00');
+      expect(eveningRollover!.endDate).toBe('2026-09-20');
+      expect(eveningRollover!.endTime).toBe('00:00');
     });
 
     it('falls back to UTC when timeZone is unrecognized or empty and keeps defaults when startTime is omitted', () => {
@@ -310,11 +313,12 @@ describe('calendar utils', () => {
         'Invalid/Timezone'
       );
 
-      expect(invalidTzResult.startDate).toBe('2026-09-19');
-      expect(invalidTzResult.startTime).toBe('16:00');
-      expect(invalidTzResult.endDate).toBe('2026-09-19');
-      expect(invalidTzResult.endTime).toBe('17:00');
-      expect(invalidTzResult.timeZone).toBe('UTC');
+      expect(invalidTzResult).not.toBeNull();
+      expect(invalidTzResult!.startDate).toBe('2026-09-19');
+      expect(invalidTzResult!.startTime).toBe('16:00');
+      expect(invalidTzResult!.endDate).toBe('2026-09-19');
+      expect(invalidTzResult!.endTime).toBe('17:00');
+      expect(invalidTzResult!.timeZone).toBe('UTC');
 
       const missingStartResult = formatScheduleEventToCalendarEvent(
         {
@@ -325,11 +329,41 @@ describe('calendar utils', () => {
         'America/Chicago'
       );
 
-      expect(missingStartResult.startDate).toBe('2026-09-19');
-      expect(missingStartResult.startTime).toBe('12:00');
-      expect(missingStartResult.endDate).toBe('2026-09-19');
-      expect(missingStartResult.endTime).toBe('13:00');
-      expect(missingStartResult.timeZone).toBe('America/Chicago');
+      expect(missingStartResult).not.toBeNull();
+      expect(missingStartResult!.startDate).toBe('2026-09-19');
+      expect(missingStartResult!.startTime).toBe('12:00');
+      expect(missingStartResult!.endDate).toBe('2026-09-19');
+      expect(missingStartResult!.endTime).toBe('13:00');
+      expect(missingStartResult!.timeZone).toBe('America/Chicago');
+    });
+
+    it('returns null instead of fabricating a 2026-06-20 fallback when startTime and defaultDateStr are blank or omitted', () => {
+      expect(
+        formatScheduleEventToCalendarEvent(
+          {
+            id: 'brunch-tbd',
+            title: 'Farewell Brunch',
+            startTime: null,
+            endTime: null,
+            attireRules: 'Smart Casual',
+          },
+          undefined,
+          'America/Chicago'
+        )
+      ).toBeNull();
+
+      expect(
+        formatScheduleEventToCalendarEvent(
+          {
+            id: 'brunch-empty',
+            title: 'Farewell Brunch',
+            startTime: '   ',
+            endTime: '2026-09-20T18:00:00.000Z',
+          },
+          undefined,
+          'America/Chicago'
+        )
+      ).toBeNull();
     });
 
     it('joins locationName and street location without duplicating overlapping values', () => {
@@ -344,7 +378,8 @@ describe('calendar utils', () => {
         undefined,
         'America/Los_Angeles'
       );
-      expect(bothResult.location).toBe('Grace Cathedral, 1100 California St, San Francisco, CA');
+      expect(bothResult).not.toBeNull();
+      expect(bothResult!.location).toBe('Grace Cathedral, 1100 California St, San Francisco, CA');
 
       const streetOnlyResult = formatScheduleEventToCalendarEvent(
         {
@@ -356,7 +391,8 @@ describe('calendar utils', () => {
         undefined,
         'America/Los_Angeles'
       );
-      expect(streetOnlyResult.location).toBe('500 Market St, San Francisco, CA');
+      expect(streetOnlyResult).not.toBeNull();
+      expect(streetOnlyResult!.location).toBe('500 Market St, San Francisco, CA');
     });
   });
 });
