@@ -1,6 +1,12 @@
 import type { AttractionDTO } from '@/features/attractions';
 import type { ContentNodeDTO } from '@/features/content';
+import {
+  EXTERNAL_REGISTRY_PROVIDERS,
+  sanitizeExternalRegistryHref,
+  type ExternalRegistryProvider,
+} from '@/utils/externalRegistryPresets';
 import type {
+  ExternalRegistry,
   HouseholdMemberDTO,
   HouseholdMemberRole,
   InvitationCodeDTO,
@@ -37,6 +43,7 @@ type DemoEntitySlug =
   | 'wedding-party'
   | 'attractions'
   | 'registry-items'
+  | 'external-registries'
   | 'invitation-codes'
   | 'seating-tables'
   | 'sub-events';
@@ -796,6 +803,113 @@ const registryItemsDescriptor: DemoEntityDescriptor<RegistryItem> = {
   },
 };
 
+const externalRegistriesDescriptor: DemoEntityDescriptor<ExternalRegistry> = {
+  auditType: 'ExternalRegistry',
+  notFoundError: 'External store registry not found',
+  selectAll: (d) =>
+    [...(d.externalRegistries ?? [])].sort(
+      (a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)
+    ),
+  filterList: (items, _url, search) =>
+    search
+      ? items.filter(
+        (s) =>
+          s.name.toLowerCase().includes(search) ||
+            s.provider.toLowerCase().includes(search) ||
+            (s.note || '').toLowerCase().includes(search)
+      )
+      : items,
+  buildCreated: (body, dataset, now) => {
+    const nowIso = now.toISOString();
+    const providerRaw = typeof body.provider === 'string' ? body.provider : 'custom';
+    const provider: ExternalRegistryProvider = (
+      EXTERNAL_REGISTRY_PROVIDERS as readonly string[]
+    ).includes(providerRaw)
+      ? (providerRaw as ExternalRegistryProvider)
+      : 'custom';
+    const rawUrl =
+      typeof body.url === 'string' && body.url.trim()
+        ? body.url.trim()
+        : 'https://example.com/registry';
+    const safeUrl = sanitizeExternalRegistryHref(rawUrl) ?? 'https://example.com/registry';
+    return {
+      id: nextDemoId('demo-store'),
+      name: String(body.name || 'Store Registry').trim() || 'Store Registry',
+      provider,
+      url: safeUrl,
+      note: typeof body.note === 'string' ? body.note.trim() : '',
+      displayOrder:
+        typeof body.displayOrder === 'number' && Number.isFinite(body.displayOrder)
+          ? Math.max(0, Math.trunc(body.displayOrder))
+          : (dataset.externalRegistries ?? []).length,
+      isVisible: body.isVisible !== false,
+      isSample: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  },
+  writeCreated: (curr, store) => ({
+    ...curr,
+    externalRegistries: [...(curr.externalRegistries ?? []), store],
+  }),
+  describeItem: (s) => `external store registry "${s.name}"`,
+  mergeUpdated: (existing, body, now) => {
+    const providerRaw = typeof body.provider === 'string' ? body.provider : existing.provider;
+    const provider: ExternalRegistryProvider = (
+      EXTERNAL_REGISTRY_PROVIDERS as readonly string[]
+    ).includes(providerRaw)
+      ? (providerRaw as ExternalRegistryProvider)
+      : existing.provider;
+    const nextUrl =
+      typeof body.url === 'string'
+        ? (sanitizeExternalRegistryHref(body.url) ?? existing.url)
+        : existing.url;
+    return {
+      ...existing,
+      ...(typeof body.name === 'string' && body.name.trim()
+        ? { name: body.name.trim() }
+        : {}),
+      provider,
+      url: nextUrl,
+      ...(body.note === null || typeof body.note === 'string'
+        ? { note: typeof body.note === 'string' ? body.note.trim() : '' }
+        : {}),
+      ...(typeof body.displayOrder === 'number' && Number.isFinite(body.displayOrder)
+        ? { displayOrder: Math.max(0, Math.trunc(body.displayOrder)) }
+        : {}),
+      ...(typeof body.isVisible === 'boolean' ? { isVisible: body.isVisible } : {}),
+      isSample: false,
+      updatedAt: now.toISOString(),
+    };
+  },
+  writeUpdated: (curr, updated) => ({
+    ...curr,
+    externalRegistries: (curr.externalRegistries ?? []).map((s) =>
+      s.id === updated.id ? updated : s
+    ),
+  }),
+  removeByIds: (curr, ids) => {
+    const currentList = curr.externalRegistries ?? [];
+    const remaining = currentList.filter((s) => !ids.has(s.id));
+    return {
+      next: { ...curr, externalRegistries: remaining },
+      deletedCount: currentList.length - remaining.length,
+    };
+  },
+  reorder: (curr, orderedIds) => {
+    const nextList = reorderListByIds(
+      curr.externalRegistries ?? [],
+      orderedIds,
+      (s, idx) => ({
+        ...s,
+        displayOrder: idx,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+    return { next: { ...curr, externalRegistries: nextList }, result: nextList };
+  },
+};
+
 const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
   auditType: 'SubEvent',
   notFoundError: 'Sub-event not found',
@@ -1009,6 +1123,7 @@ const DEMO_ENTITY_DESCRIPTORS: Record<DemoEntitySlug, DemoEntityDescriptor<{ id:
   'wedding-party': weddingPartyDescriptor as unknown as DemoEntityDescriptor<{ id: string }>,
   attractions: attractionsDescriptor as unknown as DemoEntityDescriptor<{ id: string }>,
   'registry-items': registryItemsDescriptor as unknown as DemoEntityDescriptor<{ id: string }>,
+  'external-registries': externalRegistriesDescriptor as unknown as DemoEntityDescriptor<{ id: string }>,
   'invitation-codes': invitationCodesDescriptor as unknown as DemoEntityDescriptor<{ id: string }>,
   'seating-tables': seatingTablesDescriptor as unknown as DemoEntityDescriptor<{ id: string }>,
   'sub-events': subEventsDescriptor as unknown as DemoEntityDescriptor<{ id: string }>,
@@ -1051,6 +1166,16 @@ export async function handleAdminEntityRoutes(ctx: DemoRouteContext): Promise<Re
     }
     if (method === 'POST') {
       const body = await parseJsonBody(init, rawInput);
+      if (entity === 'external-registries' && 'url' in body) {
+        const safeUrl =
+          typeof body.url === 'string' ? sanitizeExternalRegistryHref(body.url) : null;
+        if (!safeUrl) {
+          return jsonResponse(
+            { error: 'Registry URL must use http:// or https:// with a valid domain' },
+            400
+          );
+        }
+      }
       return dispatchEntityCreate(descriptor, body);
     }
     if (method === 'PUT' || method === 'PATCH') {
@@ -1077,6 +1202,16 @@ export async function handleAdminEntityRoutes(ctx: DemoRouteContext): Promise<Re
     }
     if (method === 'PUT' || method === 'PATCH') {
       const body = await parseJsonBody(init, rawInput);
+      if (entity === 'external-registries' && 'url' in body) {
+        const safeUrl =
+          typeof body.url === 'string' ? sanitizeExternalRegistryHref(body.url) : null;
+        if (!safeUrl) {
+          return jsonResponse(
+            { error: 'Registry URL must use http:// or https:// with a valid domain' },
+            400
+          );
+        }
+      }
       return dispatchEntityUpdateById(descriptor, id, body);
     }
     if (method === 'DELETE') {

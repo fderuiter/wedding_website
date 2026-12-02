@@ -1,7 +1,13 @@
+import {
+  EXTERNAL_REGISTRY_PROVIDERS,
+  sanitizeExternalRegistryHref,
+  type ExternalRegistryProvider,
+} from '@/utils/externalRegistryPresets';
 import { findSeededRegistryItemById } from '@/lib/sampleData/builder';
 import { isValidStripePublishableKey } from '@/lib/stripe.client';
 import type {
   DemoContributorRecord,
+  DemoExternalRegistryRecord,
   DemoRegistryItemRecord,
   NormalizedDemoRequest,
   StaticDemoSnapshot,
@@ -52,6 +58,16 @@ function parseItemType(
     return raw;
   }
   return 'PHYSICAL';
+}
+
+function parseExternalProvider(raw: unknown): ExternalRegistryProvider {
+  if (
+    typeof raw === 'string' &&
+    (EXTERNAL_REGISTRY_PROVIDERS as readonly string[]).includes(raw)
+  ) {
+    return raw as ExternalRegistryProvider;
+  }
+  return 'custom';
 }
 
 function resolveClientSafeCapabilities(
@@ -156,6 +172,76 @@ export async function handleRegistryRoutes(
   if (pathname === '/api/registry/capabilities' && method === 'GET') {
     const snapshot = store.getSnapshot();
     return wrapMiddlewareJson(resolveClientSafeCapabilities(mode, snapshot));
+  }
+
+  if (pathname === '/api/registry/stores' && method === 'GET') {
+    const snapshot = store.getSnapshot();
+    const includeHidden =
+      searchParams.get('includeHidden') === 'true' && snapshot.isAdminAuthenticated;
+    const stores = [...(snapshot.externalRegistry ?? [])]
+      .filter((s) => includeHidden || s.isVisible)
+      .sort(
+        (a, b) =>
+          a.displayOrder - b.displayOrder || a.createdAt.localeCompare(b.createdAt),
+      )
+      .map((s) => ({ ...s }));
+    return wrapMiddlewareJson({ stores });
+  }
+
+  if (pathname === '/api/registry/stores' && method === 'POST') {
+    if (!store.getSnapshot().isAdminAuthenticated) {
+      return errorJson(401, 'Unauthorized');
+    }
+    const body = await readJsonBody(request);
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) {
+      return errorJson(400, 'Store title is required.');
+    }
+    const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    const safeUrl = sanitizeExternalRegistryHref(rawUrl);
+    if (!safeUrl) {
+      return errorJson(
+        400,
+        'Registry URL must use http:// or https:// with a valid domain',
+      );
+    }
+
+    const created = store.mutate((draft) => {
+      const nowIso = new Date().toISOString();
+      if (!Array.isArray(draft.externalRegistry)) {
+        draft.externalRegistry = [];
+      }
+      const nextOrder =
+        typeof body.displayOrder === 'number' && Number.isFinite(body.displayOrder)
+          ? Math.max(0, Math.trunc(body.displayOrder))
+          : draft.externalRegistry.length;
+      const newStore: DemoExternalRegistryRecord = {
+        id: generateDemoId('store'),
+        name,
+        provider: parseExternalProvider(body.provider),
+        url: safeUrl,
+        note:
+          typeof body.note === 'string' && body.note.trim()
+            ? body.note.trim()
+            : null,
+        displayOrder: nextOrder,
+        isVisible: body.isVisible !== false,
+        isSample: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      draft.externalRegistry.push(newStore);
+      pushAuditVersion(draft, 'ExternalRegistry', newStore.id, newStore);
+      return { ...newStore };
+    });
+
+    return wrapMiddlewareJson(
+      {
+        message: 'External store registry linked successfully',
+        store: created,
+      },
+      { status: 201 },
+    );
   }
 
   if (pathname === '/api/registry/items' && method === 'GET') {

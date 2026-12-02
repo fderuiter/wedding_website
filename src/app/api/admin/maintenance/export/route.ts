@@ -61,6 +61,13 @@ export const GET = withApiMiddleware(async (_request: NextRequest) => {
     { key: 'weddingPartyMember', fetchChunks: createChunkFetcher(prisma.weddingPartyMember) },
     { key: 'attraction', fetchChunks: createChunkFetcher(prisma.attraction) },
     { key: 'registryItem', fetchChunks: createChunkFetcher(prisma.registryItem) },
+    {
+      key: 'externalRegistry',
+      fetchChunks:
+        typeof prisma.externalRegistry?.findMany === 'function'
+          ? createChunkFetcher(prisma.externalRegistry)
+          : async () => [],
+    },
     { key: 'contributor', fetchChunks: createChunkFetcher(prisma.contributor) },
     { key: 'subEvent', fetchChunks: createChunkFetcher(prisma.subEvent) },
     { key: 'subEventAccess', fetchChunks: createChunkFetcher(prisma.subEventAccess) },

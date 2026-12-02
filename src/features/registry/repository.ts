@@ -18,6 +18,7 @@ import type {
   ActiveCatalogCapabilitiesSummary,
   IRegistryRepository,
   GetItemsOptions,
+  GetExternalRegistriesOptions,
   PaginatedRegistryItems,
   CreateRegistryItemInput,
   ContributorDeleteResult,
@@ -30,9 +31,14 @@ import {
   AdminUpdateContributorInput,
   ContributorSchema,
   ContributorStatus,
+  ExternalRegistryCreateInput,
+  ExternalRegistryCreateInputSchema,
+  ExternalRegistryDTO,
+  ExternalRegistrySchema,
   RegistryItemSchema,
   RegistryItemDTO,
 } from './schemas';
+import { formatZodError } from '@/utils/validationPrimitives';
 import { hasAddressCollectionTag, isAddressComplete } from './utils/invitation';
 
 const MAX_ACTIVE_HOUSEHOLD_RESERVATIONS = 5;
@@ -1565,6 +1571,90 @@ class RegistryRepository implements IRegistryRepository {
         deletedId: contributorId,
         item,
       };
+    });
+  }
+
+  async getExternalRegistries(
+    options: GetExternalRegistriesOptions = {}
+  ): Promise<ExternalRegistryDTO[]> {
+    const includeHidden = Boolean(options.includeHidden);
+
+    if (isStaticExportBuild()) {
+      const seeded = (
+        buildArchetypeSeedData('classic') as {
+          externalRegistries?: ExternalRegistryDTO[];
+        }
+      ).externalRegistries ?? [];
+      return seeded
+        .filter((store) => includeHidden || store.isVisible)
+        .slice()
+        .sort((a, b) => a.displayOrder - b.displayOrder);
+    }
+
+    if (typeof this.client?.externalRegistry?.findMany !== 'function') {
+      return [];
+    }
+
+    const records = await this.client.externalRegistry.findMany({
+      where: includeHidden ? {} : { isVisible: true },
+      orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
+    });
+
+    return records.map((row: unknown) => ExternalRegistrySchema.parse(row));
+  }
+
+  async createExternalRegistry(
+    data: ExternalRegistryCreateInput,
+    author: string = 'Admin'
+  ): Promise<ExternalRegistryDTO> {
+    const parsed = ExternalRegistryCreateInputSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new ApiError(400, formatZodError(parsed.error));
+    }
+
+    const hasExplicitDisplayOrder = data.displayOrder !== undefined;
+
+    return executeInTransaction(this.client, async (txClient: any) => {
+      let resolvedDisplayOrder = parsed.data.displayOrder ?? 0;
+
+      if (
+        !hasExplicitDisplayOrder &&
+        typeof txClient?.externalRegistry?.findMany === 'function'
+      ) {
+        const highestExisting = await txClient.externalRegistry.findMany({
+          orderBy: { displayOrder: 'desc' },
+          take: 1,
+          select: { displayOrder: true },
+        });
+        if (
+          highestExisting.length > 0 &&
+          typeof highestExisting[0]?.displayOrder === 'number'
+        ) {
+          resolvedDisplayOrder = highestExisting[0].displayOrder + 1;
+        }
+      }
+
+      const created = await txClient.externalRegistry.create({
+        data: {
+          name: parsed.data.name,
+          provider: parsed.data.provider ?? 'custom',
+          url: parsed.data.url,
+          note: parsed.data.note ?? '',
+          displayOrder: resolvedDisplayOrder,
+          isVisible: parsed.data.isVisible ?? true,
+          isSample: parsed.data.isSample ?? false,
+        },
+      });
+
+      await createAuditSnapshot(
+        'ExternalRegistry',
+        created.id,
+        created,
+        author,
+        txClient
+      );
+
+      return ExternalRegistrySchema.parse(created);
     });
   }
 }

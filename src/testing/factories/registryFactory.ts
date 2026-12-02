@@ -3,6 +3,7 @@ import {
   ContributorSchema,
   type RegistryItem,
   type CreateRegistryItemInput,
+  type ExternalRegistry,
   type InvitationCodeDTO,
 } from '@/features/registry';
 
@@ -91,6 +92,27 @@ export function createMockInvitationCode(
     plusOneSeatNumbers: [],
     used: false,
     isSample: false,
+    ...overrides,
+  };
+}
+
+/**
+ * Factory for creating typed ExternalRegistry DTO fixtures matching ExternalRegistrySchema.
+ */
+export function createMockExternalRegistry(
+  overrides?: Partial<ExternalRegistry>
+): ExternalRegistry {
+  return {
+    id: 'store-1',
+    name: 'Amazon Wedding Registry',
+    provider: 'amazon',
+    url: 'https://www.amazon.com/wedding/share/alex-and-taylor',
+    note: 'Kitchen essentials & home goods',
+    displayOrder: 0,
+    isVisible: true,
+    isSample: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
     ...overrides,
   };
 }

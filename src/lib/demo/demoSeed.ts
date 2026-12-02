@@ -2,6 +2,7 @@ import { ARCHETYPE_PRESETS, type ArchetypeId } from '@/lib/sampleData/archetypes
 import { withBasePath } from '@/lib/basePath';
 import type {
   ContributorRecord,
+  ExternalRegistry,
   HouseholdMemberDTO,
   HouseholdMemberRole,
   InvitationCodeDTO,
@@ -182,6 +183,7 @@ interface DemoSiteConfigSeed {
 
 export interface ArchetypeDataset {
   registryItems: RegistryItem[];
+  externalRegistries: ExternalRegistry[];
   offlineContributors: ContributorRecord[];
   guests: InvitationCodeDTO[];
   seatingTables: SeatingTableDTO[];
@@ -628,6 +630,21 @@ export function buildArchetypeDataset(archetypeId: ArchetypeId): ArchetypeDatase
       contributors: [],
     };
   });
+
+  const externalRegistries: ExternalRegistry[] = (preset.externalRegistries ?? []).map(
+    (store, idx) => ({
+      id: `demo-${archetypeId}-store-${idx + 1}`,
+      name: store.name,
+      provider: store.provider,
+      url: store.url,
+      note: store.note ?? null,
+      displayOrder: idx,
+      isVisible: store.isVisible !== false,
+      isSample: true,
+      createdAt: DEMO_SEED_TIMESTAMP_ISO,
+      updatedAt: DEMO_SEED_TIMESTAMP_ISO,
+    })
+  );
 
   const firstGuest = guests[0];
   const offlineContributors: ContributorRecord[] = [
@@ -1094,6 +1111,7 @@ export function buildArchetypeDataset(archetypeId: ArchetypeId): ArchetypeDatase
 
   return {
     registryItems,
+    externalRegistries,
     offlineContributors,
     guests,
     seatingTables,

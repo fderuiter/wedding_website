@@ -33,6 +33,7 @@ export interface PreflightSummary {
     appConfig: number;
     media: number;
     registryItem: number;
+    externalRegistry: number;
     contributor: number;
     weddingPartyMember: number;
     attraction: number;
@@ -135,6 +136,7 @@ export function useAdminMaintenance() {
         appConfig: data.appConfig?.length || 0,
         media: data.media?.length || 0,
         registryItem: data.registryItem?.length || 0,
+        externalRegistry: data.externalRegistry?.length || 0,
         contributor: data.contributor?.length || 0,
         weddingPartyMember: data.weddingPartyMember?.length || 0,
         attraction: data.attraction?.length || 0,

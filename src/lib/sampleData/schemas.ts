@@ -5,6 +5,11 @@ import {
   sanitizeUrl,
 } from '@/utils/validationPrimitives';
 
+import {
+  EXTERNAL_REGISTRY_PROVIDERS,
+  isValidExternalRegistryUrl,
+} from '@/utils/externalRegistryPresets';
+
 export const ArchetypeIdSchema = z.enum(['classic', 'destination', 'romantic']);
 
 export const SampleDataGenerateSchema = z.object({
@@ -65,6 +70,21 @@ const SampleRegistryPresetSchema = z.object({
   imageUrl: safeMediaUrlSchema,
   imageAlt: z.string().min(1).max(500),
   contributors: z.array(SampleContributorPresetSchema).default([]),
+});
+
+const SampleExternalRegistryPresetSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(255),
+  provider: z.enum(EXTERNAL_REGISTRY_PROVIDERS).default('custom'),
+  url: z
+    .string()
+    .min(1)
+    .max(2000)
+    .refine((val) => isValidExternalRegistryUrl(val), {
+      message: 'Must be a valid http or https store registry URL',
+    }),
+  note: z.string().max(500).default(''),
+  isVisible: z.boolean().default(true),
 });
 
 const SampleHouseholdMemberPresetSchema = z.object({
@@ -269,6 +289,7 @@ export const ArchetypePresetSchema = z.object({
   description: z.string().min(1),
   siteConfig: SampleSiteConfigPresetSchema,
   registryItems: z.array(SampleRegistryPresetSchema).min(1),
+  externalRegistries: z.array(SampleExternalRegistryPresetSchema).default([]),
   guests: z.array(SampleGuestPresetSchema).min(1),
   seatingTables: z.array(SampleSeatingPresetSchema).min(1),
   weddingParty: z.array(SampleWeddingPartyPresetSchema).min(1),

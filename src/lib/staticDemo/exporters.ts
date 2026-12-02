@@ -670,6 +670,7 @@ export function buildBackupExportPayload(snapshot: StaticDemoSnapshot): Record<s
     weddingPartyMember: snapshot.weddingPartyMember,
     attraction: snapshot.attraction,
     registryItem: snapshot.registryItem,
+    externalRegistry: snapshot.externalRegistry ?? [],
     contributor: snapshot.contributor,
     subEvent: snapshot.subEvent.map(({ attireRules: _attireRules, ...rest }) => rest),
     subEventAccess: snapshot.subEventAccess,

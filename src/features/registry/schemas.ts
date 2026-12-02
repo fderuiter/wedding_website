@@ -32,6 +32,11 @@ import {
   isPlaceholderPlusOneName,
   PlusOneNamesSubmissionSchema,
 } from '@/utils/rsvpPrompts';
+import {
+  EXTERNAL_REGISTRY_PROVIDERS,
+  isValidExternalRegistryUrl,
+  sanitizeExternalRegistryHref,
+} from '@/utils/externalRegistryPresets';
 
 const trimmedEmailPipe = z
   .string()
@@ -585,6 +590,128 @@ export const RegistryItemInputSchema = deriveAdminInputSchema(
   RegistryItemSchema,
   true,
 );
+
+export const ExternalRegistryProviderEnum = z.enum(EXTERNAL_REGISTRY_PROVIDERS);
+
+export const ExternalRegistryUrlSchema = z
+  .string({ message: 'Registry URL is required.' })
+  .trim()
+  .min(1, 'Registry URL is required.')
+  .max(2000, 'Registry URL must be under 2000 characters.')
+  .refine((val) => isValidExternalRegistryUrl(val), {
+    message: 'Registry URL must start with https:// or http://.',
+  })
+  .transform((val) => sanitizeExternalRegistryHref(val) ?? val);
+
+export const ExternalRegistryBaseSchema = z.object(
+  {
+    name: z
+      .string({
+        message: 'Store title is required and must be under 255 characters.',
+      })
+      .trim()
+      .min(1, 'Store title is required and must be under 255 characters.')
+      .max(255, 'Store title is required and must be under 255 characters.'),
+    provider: ExternalRegistryProviderEnum.optional().default('custom'),
+    url: ExternalRegistryUrlSchema,
+    note: z
+      .string()
+      .trim()
+      .max(500, 'Guest note must be under 500 characters.')
+      .nullable()
+      .optional()
+      .transform((v) => v ?? ''),
+    displayOrder: z.coerce
+      .number({ message: 'Display order must be an integer.' })
+      .int('Display order must be an integer.')
+      .min(0, 'Display order must be non-negative.')
+      .optional()
+      .default(0),
+    isVisible: z
+      .union([z.boolean(), z.literal('on'), z.literal('off'), z.string()])
+      .optional()
+      .transform((v) =>
+        v === undefined ? true : v === true || v === 'on' || v === 'true',
+      )
+      .default(true),
+    isSample: z.boolean().optional().default(false),
+  },
+  { message: 'Invalid request body.' },
+);
+
+export const ExternalRegistrySchema = ExternalRegistryBaseSchema.extend({
+  id: z.string(),
+  createdAt: z.union([z.date(), z.string()]).optional(),
+  updatedAt: z.union([z.date(), z.string()]).optional(),
+});
+
+export type ExternalRegistryDTO = z.infer<typeof ExternalRegistrySchema>;
+
+export const ExternalRegistryCreateInputSchema = ExternalRegistryBaseSchema;
+
+export const ExternalRegistryUpdateInputSchema = z.object({
+  name: z
+    .string({ message: 'Store title must be under 255 characters.' })
+    .trim()
+    .min(1, 'Store title cannot be empty.')
+    .max(255, 'Store title must be under 255 characters.')
+    .optional(),
+  provider: ExternalRegistryProviderEnum.optional(),
+  url: ExternalRegistryUrlSchema.optional(),
+  note: z
+    .string()
+    .trim()
+    .max(500, 'Guest note must be under 500 characters.')
+    .nullable()
+    .optional()
+    .transform((v) => (v === null ? '' : v)),
+  displayOrder: z.coerce
+    .number({ message: 'Display order must be an integer.' })
+    .int('Display order must be an integer.')
+    .min(0, 'Display order must be non-negative.')
+    .optional(),
+  isVisible: z.boolean().optional(),
+  isSample: z.boolean().optional(),
+});
+
+export type ExternalRegistryCreateInput = z.input<
+  typeof ExternalRegistryCreateInputSchema
+>;
+export type ExternalRegistryUpdateInput = z.input<
+  typeof ExternalRegistryUpdateInputSchema
+>;
+
+export function translateExternalRegistrySnapshot(
+  snapshotData: Record<string, unknown> | null | undefined,
+) {
+  if (!snapshotData) return null;
+  const rawUrl = typeof snapshotData.url === 'string' ? snapshotData.url : '';
+  const safeUrl = sanitizeExternalRegistryHref(rawUrl);
+  if (!safeUrl) return null;
+
+  const rawProvider =
+    typeof snapshotData.provider === 'string' ? snapshotData.provider : 'custom';
+  const parsedProvider = ExternalRegistryProviderEnum.safeParse(rawProvider);
+
+  return {
+    name:
+      typeof snapshotData.name === 'string' && snapshotData.name.trim()
+        ? snapshotData.name.trim()
+        : 'Store Registry',
+    provider: parsedProvider.success ? parsedProvider.data : 'custom',
+    url: safeUrl,
+    note: typeof snapshotData.note === 'string' ? snapshotData.note.trim() : '',
+    displayOrder:
+      typeof snapshotData.displayOrder === 'number' &&
+      Number.isInteger(snapshotData.displayOrder)
+        ? Math.max(0, snapshotData.displayOrder)
+        : 0,
+    isVisible:
+      typeof snapshotData.isVisible === 'boolean' ? snapshotData.isVisible : true,
+    isSample:
+      typeof snapshotData.isSample === 'boolean' ? snapshotData.isSample : false,
+  };
+}
 
 export function translateSnapshotToActive(snapshotData: any) {
   if (!snapshotData) return null;
