@@ -348,5 +348,84 @@ describe('RegistryItemAdminService Reorder & Partial Updates', () => {
         },
       });
     });
+
+    it('recomputes ledger under FOR UPDATE lock on update and rejects disabling isGroupGift with fractional contributions (HTTP 409)', async () => {
+      const activeContributor = {
+        id: 'contrib-50',
+        name: 'Casey Guest',
+        amount: 50,
+        refundedAmount: 0,
+        status: 'CONFIRMED',
+        date: new Date('2026-06-01T00:00:00Z'),
+      };
+      let currentRow: any = {
+        id: 'gift-claimed-50',
+        itemType: 'PHYSICAL',
+        name: 'Linen Napkin Set',
+        price: 50,
+        quantity: 1,
+        category: 'Dining',
+        imageId: 'media-napkin',
+        isGroupGift: false,
+        isMostWanted: false,
+        displayOrder: 0,
+        amountContributed: 50,
+        purchased: true,
+        purchaserName: 'Casey Guest',
+        contributors: [activeContributor],
+      };
+
+      const txWithLock: any = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'gift-claimed-50' }]),
+        registryItem: {
+          findUnique: jest.fn().mockImplementation(() => Promise.resolve(currentRow)),
+          update: jest.fn().mockImplementation(({ data }: any) => {
+            currentRow = { ...currentRow, ...data };
+            return Promise.resolve(currentRow);
+          }),
+        },
+        media: { create: jest.fn(), update: jest.fn() },
+      };
+      const customService = new RegistryItemAdminService({
+        $transaction: jest.fn((cb: any) => cb(txWithLock)),
+      });
+
+      const reopened = await customService.update('gift-claimed-50', { quantity: 2 }, 'Admin');
+      expect(txWithLock.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(reopened.quantity).toBe(2);
+      expect(reopened.amountContributed).toBe(50);
+      expect(reopened.purchased).toBe(false);
+      expect(reopened.contributors).toHaveLength(1);
+
+      // Fractional group-gift guardrail (HTTP 409)
+      currentRow = {
+        ...currentRow,
+        id: 'gift-group-400',
+        price: 400,
+        quantity: 1,
+        isGroupGift: true,
+        amountContributed: 100,
+        purchased: false,
+        contributors: [
+          {
+            id: 'contrib-100',
+            name: 'Alex Guest',
+            amount: 100,
+            refundedAmount: 0,
+            status: 'RESERVED',
+            date: new Date('2026-06-02T00:00:00Z'),
+          },
+        ],
+      };
+      txWithLock.registryItem.update.mockClear();
+
+      await expect(
+        customService.update('gift-group-400', { isGroupGift: false }, 'Admin')
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringMatching(/Cannot disable group gifting/i),
+      });
+      expect(txWithLock.registryItem.update).not.toHaveBeenCalled();
+    });
   });
 });

@@ -6781,6 +6781,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -26239,6 +26247,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -28421,6 +28437,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -30264,6 +30288,14 @@
         "parameters": [
           {
             "name": "txn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "note",
             "in": "query",
             "required": false,
             "schema": {

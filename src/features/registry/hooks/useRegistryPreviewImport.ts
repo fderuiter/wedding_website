@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { QueryClientContext } from '@tanstack/react-query';
 import { apiClient } from '@/lib/apiClient';
 import { useToast } from '@/components/ui/ToastProvider';
 import { PreviewRegistryItem } from '../components/RegistryPreviewTable';
@@ -41,6 +42,7 @@ export function useRegistryPreviewImport<TDraft extends { items: PreviewRegistry
   formatSuccessToast,
 }: UseRegistryPreviewImportOptions<TDraft>): UseRegistryPreviewImportReturn {
   const router = useRouter();
+  const queryClient = useContext(QueryClientContext);
   const { addToast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -75,27 +77,40 @@ export function useRegistryPreviewImport<TDraft extends { items: PreviewRegistry
     setIsSubmitting(true);
     try {
       const payload = {
-        items: validItems.map((it) => ({
-          name: it.name,
-          price: it.price || 0,
-          quantity: it.quantity || 1,
-          category: it.category || 'Uncategorized',
-          description: it.description || '',
-          vendorUrl: it.vendorUrl || undefined,
-          imageUrl: it.imageUrl || '/images/placeholder.png',
-          imageAlt: it.imageAlt || undefined,
-          isGroupGift: it.isGroupGift,
-          isMostWanted: it.isMostWanted,
-          ...(includePaymentHandles && it.isGroupGift && it.paymentHandleType
-            ? { paymentHandleType: it.paymentHandleType }
-            : {}),
-          ...(includePaymentHandles && it.isGroupGift && it.paymentHandle
-            ? { paymentHandle: it.paymentHandle }
-            : {}),
-        })),
+        items: validItems.map((it) => {
+          const isFund = it.itemType === 'CASH_FUND' || it.itemType === 'EXPERIENCE_FUND';
+          const effectiveGroupGift = Boolean(isFund || it.isGroupGift);
+          return {
+            name: it.name,
+            price: it.price || 0,
+            quantity: isFund ? 1 : it.quantity || 1,
+            category: it.category || 'Uncategorized',
+            description: it.description || '',
+            vendorUrl: it.vendorUrl || undefined,
+            imageUrl: it.imageUrl || '/images/placeholder.png',
+            imageAlt: it.imageAlt || undefined,
+            ...(it.itemType ? { itemType: it.itemType } : {}),
+            isGroupGift: effectiveGroupGift,
+            isMostWanted: it.isMostWanted,
+            ...(includePaymentHandles && effectiveGroupGift && it.paymentHandleType
+              ? { paymentHandleType: it.paymentHandleType }
+              : {}),
+            ...(includePaymentHandles && effectiveGroupGift && it.paymentHandle
+              ? { paymentHandle: it.paymentHandle }
+              : {}),
+          };
+        }),
       };
 
       await apiClient.post('/api/registry/items/batch', payload);
+
+      if (queryClient) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['admin-registry'] }),
+          queryClient.invalidateQueries({ queryKey: ['registry-items'] }),
+          queryClient.invalidateQueries({ queryKey: ['admin-registry-item'] }),
+        ]);
+      }
 
       onResetDraft();
       addToast(formatSuccessToast(validItems.length), 'success');

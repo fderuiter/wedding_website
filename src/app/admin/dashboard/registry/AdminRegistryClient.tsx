@@ -14,6 +14,10 @@ import { useAdminRegistry } from '@/hooks/admin/useAdminRegistry';
 import {
   AdminLinkedStoreRegistries,
   ContributorLifecycleBadge,
+  getItemRemainingAmount,
+  getItemTotalTargetAmount,
+  getItemUnitCounts,
+  getPaymentDescriptor,
   useRegistryCapabilities,
   type ContributorStatus,
   type RegistryItem,
@@ -311,20 +315,154 @@ const RegistryItemBadges = ({
   );
 };
 
+const RegistryItemPaymentHandlePill = ({ item }: { item: RegistryItem }) => {
+  const rawHandle = item.paymentHandle?.trim();
+  if (!rawHandle) return null;
+
+  const descriptor = getPaymentDescriptor(item.paymentHandleType, rawHandle);
+  const isManualCopy =
+    descriptor.kind === 'manual_handle' || descriptor.kind === 'manual_zelle';
+  const serviceLabel = item.paymentHandleType?.trim() || 'Direct Transfer';
+
+  return (
+    <div className="mt-1">
+      <span
+        data-testid={`item-payment-handle-pill-${item.id}`}
+        className="inline-flex items-center gap-1 rounded bg-gray-100 dark:bg-gray-900 px-2 py-0.5 font-mono text-[11px] font-normal text-gray-800 dark:text-gray-200 border border-gray-300 dark:border-gray-600"
+      >
+        <span>
+          {serviceLabel} · {rawHandle}
+          {isManualCopy ? ' (Manual Copy)' : ''}
+        </span>
+      </span>
+    </div>
+  );
+};
+
+const RegistryItemPriceAndTarget = ({
+  item,
+  variant,
+}: {
+  item: RegistryItem;
+  variant: RegistryLayoutVariant;
+}) => {
+  const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const { requestedUnits } = getItemUnitCounts(item);
+  const totalTargetAmount = getItemTotalTargetAmount(item);
+
+  if (isFund) {
+    return (
+      <div className={variant === 'mobile' ? 'text-right' : undefined}>
+        <span className="font-semibold">{formatCurrency(item.price)} Goal</span>
+      </div>
+    );
+  }
+
+  if (requestedUnits > 1) {
+    return (
+      <div className={variant === 'mobile' ? 'text-right' : 'flex flex-col'}>
+        <span className="font-semibold">{formatCurrency(item.price)} each</span>
+        <span className="text-xs text-gray-600 dark:text-gray-300 block">
+          {requestedUnits} units ({formatCurrency(totalTargetAmount)})
+        </span>
+      </div>
+    );
+  }
+
+  return <span className="font-semibold">{formatCurrency(item.price)}</span>;
+};
+
+const RegistryItemFundingStatus = ({
+  item,
+  variant,
+}: {
+  item: RegistryItem;
+  variant: RegistryLayoutVariant;
+}) => {
+  const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const { requestedUnits, claimedUnits } = getItemUnitCounts(item);
+  const totalTargetAmount = getItemTotalTargetAmount(item);
+  const remainingAmount = getItemRemainingAmount(item);
+  const contributed = Math.max(0, Number(item.amountContributed) || 0);
+  const progressPercent =
+    totalTargetAmount > 0
+      ? Math.min(100, Math.round((contributed / totalTargetAmount) * 100))
+      : item.purchased
+        ? 100
+        : 0;
+
+  const unitPriceCents = Math.round((Number(item.price) || 0) * 100);
+  const contributedCents = Math.round(contributed * 100);
+  const isGroupModeLocked =
+    !isFund &&
+    Boolean(item.isGroupGift) &&
+    contributedCents > 0 &&
+    (unitPriceCents <= 0 || contributedCents % unitPriceCents !== 0);
+
+  const summaryText = isFund
+    ? `${item.purchased ? 'Funded' : 'Open'} · ${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)}`
+    : item.isGroupGift
+      ? `${item.purchased ? 'Funded' : 'Group Gift'} · ${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)}${
+        requestedUnits > 1 ? ` (${claimedUnits} of ${requestedUnits} claimed)` : ''
+      }`
+      : `${claimedUnits} of ${requestedUnits} claimed`;
+
+  const subText =
+    remainingAmount <= 0 || item.purchased
+      ? isFund || item.isGroupGift
+        ? 'Fully funded'
+        : 'All units claimed'
+      : isFund || item.isGroupGift
+        ? `${formatCurrency(remainingAmount)} remaining`
+        : `${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)} · ${formatCurrency(remainingAmount)} remaining`;
+
+  return (
+    <div
+      className={variant === 'desktop' ? 'min-w-[180px] space-y-1.5' : 'space-y-1.5 py-1'}
+      data-testid={`funding-status-${variant}-${item.id}`}
+    >
+      <div className="text-xs font-semibold text-gray-800 dark:text-gray-100">{summaryText}</div>
+      <div
+        role="progressbar"
+        aria-label={`${item.name || 'Registry item'} funding progress`}
+        aria-valuenow={progressPercent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="w-full bg-gray-200 dark:bg-gray-700 h-2 rounded-full overflow-hidden"
+      >
+        <div
+          className="bg-primary h-full rounded-full transition-all"
+          style={{ width: `${progressPercent}%` }}
+        />
+      </div>
+      <div className="text-[11px] text-gray-600 dark:text-gray-300">{subText}</div>
+      {isGroupModeLocked && (
+        <div
+          data-testid={`group-lock-note-${variant}-${item.id}`}
+          className="text-[11px] font-medium text-amber-800 dark:text-amber-200 flex items-center gap-1 pt-0.5"
+        >
+          <Icon name="Lock" className="h-3 w-3 shrink-0" />
+          <span>Group mode locked while partially funded</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const RegistryItemActions = ({
   itemName,
   variant,
-  isPurchased,
+  canResetClaims,
   isUnclaimPending,
-  onUnclaim,
+  onResetClaims,
   onEdit,
   onDelete,
 }: {
   itemName: string;
   variant: RegistryLayoutVariant;
-  isPurchased?: boolean;
+  canResetClaims?: boolean;
   isUnclaimPending?: boolean;
-  onUnclaim?: () => void;
+  onResetClaims?: () => void;
   onEdit: () => void;
   onDelete: (_event: React.MouseEvent<HTMLButtonElement>) => void;
 }) => {
@@ -332,16 +470,18 @@ const RegistryItemActions = ({
 
   return (
     <>
-      {isPurchased && onUnclaim && (
+      {canResetClaims && onResetClaims && (
         <Button
           className={buttonClassName}
           variant="outline"
           size="sm"
           disabled={isUnclaimPending}
-          aria-label={itemName ? 'Unclaim registry item: ' + itemName : 'Unclaim unnamed item'}
-          onClick={onUnclaim}
+          aria-label={
+            itemName ? 'Reset claims for registry item: ' + itemName : 'Reset claims for unnamed item'
+          }
+          onClick={onResetClaims}
         >
-          Unclaim
+          Reset Claims
         </Button>
       )}
       <Button
@@ -509,7 +649,17 @@ export default function AdminRegistryPage() {
     }
   };
 
-  const handleUnclaimItem = async (item: RegistryItem) => {
+  const hasActiveClaimsOrFunding = (item: RegistryItem): boolean => {
+    if (item.purchased || (Number(item.amountContributed) || 0) > 0) {
+      return true;
+    }
+    return (item.contributors || []).some((c) => {
+      const st = (c.status || 'CONFIRMED').toUpperCase();
+      return st === 'RESERVED' || st === 'CONFIRMED';
+    });
+  };
+
+  const handleResetClaims = async (item: RegistryItem) => {
     const itemLabel = item.name || item.id;
     const activeContributors = (item.contributors || []).filter((c) => {
       const st = (c.status || 'CONFIRMED').toUpperCase();
@@ -518,10 +668,19 @@ export default function AdminRegistryPage() {
     const hasVerifiedPayment = activeContributors.some((c) =>
       Boolean(c.stripePaymentIntentId || c.stripeChargeId)
     );
+    const activeNames = activeContributors
+      .map((c) => c.name?.trim())
+      .filter((name): name is string => Boolean(name));
+    const contributorDetails =
+      activeContributors.length > 0
+        ? `${activeContributors.length} active ${activeContributors.length === 1 ? 'claim' : 'claims'}${
+          activeNames.length > 0 ? ` (${activeNames.join(', ')})` : ''
+        } totaling ${formatCurrency(item.amountContributed)}`
+        : `the claimed balance (${formatCurrency(item.amountContributed)})`;
 
     const promptMessage = hasVerifiedPayment
-      ? `Warning: "${itemLabel}" has a verified Stripe payment on file. Releasing this claim will NOT automatically refund the Stripe payment. Are you sure you want to unclaim this gift?`
-      : `Release the claim on "${itemLabel}" and reopen it for guests?`;
+      ? `Warning: "${itemLabel}" has ${contributorDetails} including a verified Stripe payment on file. Resetting claims will cancel active contributor records and reopen the gift WITHOUT automatically refunding the Stripe payment. Are you sure you want to reset claims on this gift?`
+      : `Reset claims on "${itemLabel}"? This will cancel ${contributorDetails}, reset the funded balance to $0.00, and reopen the gift for guests.`;
 
     const confirmed = await confirm(promptMessage);
     if (!confirmed) return;
@@ -529,14 +688,14 @@ export default function AdminRegistryPage() {
     setPendingUnclaimItemId(item.id);
     try {
       await unclaimItem(item.id, hasVerifiedPayment);
-      const feedback = `Released claim on ${itemLabel}.`;
+      const feedback = `Reset claims on ${itemLabel}.`;
       setAnnouncement(feedback);
       addToast(feedback, 'success');
     } catch (err: unknown) {
       addToast(
         err instanceof Error && err.message
           ? err.message
-          : 'Failed to release claim on registry item.',
+          : 'Failed to reset claims on registry item.',
         'error'
       );
     } finally {
@@ -817,7 +976,7 @@ export default function AdminRegistryPage() {
                     <TableHead>Order</TableHead>
                     <TableHead>Item</TableHead>
                     <TableHead>Priority</TableHead>
-                    <TableHead>Price</TableHead>
+                    <TableHead>Price &amp; Target</TableHead>
                     <TableHead>Claimed/Funded</TableHead>
                     <TableHead>Contributions</TableHead>
                     <TableHead>Actions</TableHead>
@@ -860,13 +1019,16 @@ export default function AdminRegistryPage() {
                                   </div>
                                 </TableCell>
                                 <TableCell className="font-semibold">
-                                  {item.name}
-                                  <RegistryItemBadges
-                                    itemId={item.id}
-                                    isSample={item.isSample}
-                                    isUnconfiguredFund={isUnconfiguredFund}
-                                    variant="desktop"
-                                  />
+                                  <div>
+                                    <span>{item.name}</span>
+                                    <RegistryItemBadges
+                                      itemId={item.id}
+                                      isSample={item.isSample}
+                                      isUnconfiguredFund={isUnconfiguredFund}
+                                      variant="desktop"
+                                    />
+                                  </div>
+                                  <RegistryItemPaymentHandlePill item={item} />
                                 </TableCell>
                                 <TableCell>
                                   <RegistryItemPriorityToggle
@@ -875,8 +1037,12 @@ export default function AdminRegistryPage() {
                                     onToggle={() => void handleTogglePriority(item)}
                                   />
                                 </TableCell>
-                                <TableCell>{formatCurrency(item.price)}</TableCell>
-                                <TableCell>{item.purchased ? 'Yes' : 'No'}</TableCell>
+                                <TableCell>
+                                  <RegistryItemPriceAndTarget item={item} variant="desktop" />
+                                </TableCell>
+                                <TableCell>
+                                  <RegistryItemFundingStatus item={item} variant="desktop" />
+                                </TableCell>
                                 <TableCell>
                                   <ContributionsList
                                     contributors={item.contributors}
@@ -890,9 +1056,9 @@ export default function AdminRegistryPage() {
                                   <RegistryItemActions
                                     itemName={item.name}
                                     variant="desktop"
-                                    isPurchased={item.purchased}
+                                    canResetClaims={hasActiveClaimsOrFunding(item)}
                                     isUnclaimPending={pendingUnclaimItemId === item.id}
-                                    onUnclaim={() => void handleUnclaimItem(item)}
+                                    onResetClaims={() => void handleResetClaims(item)}
                                     onEdit={() =>
                                       router.push(
                                         buildRegistryEditItemHref(
@@ -944,15 +1110,18 @@ export default function AdminRegistryPage() {
                           {...draggableProvided.draggableProps}
                           className="rounded-xl shadow-lg bg-white dark:bg-gray-800 p-4 flex flex-col gap-2 border border-primary dark:border-gray-700"
                         >
-                          <div className="flex justify-between items-center mb-2 gap-2">
-                            <div className="flex items-center gap-2">
-                              <RegistryItemDragHandle
-                                dragHandleProps={draggableProvided.dragHandleProps}
-                                itemLabel={itemLabel}
-                              />
-                              <span className="font-bold text-lg text-primary">{item.name}</span>
+                          <div className="flex justify-between items-start mb-1 gap-2">
+                            <div className="flex flex-col gap-0.5">
+                              <div className="flex items-center gap-2">
+                                <RegistryItemDragHandle
+                                  dragHandleProps={draggableProvided.dragHandleProps}
+                                  itemLabel={itemLabel}
+                                />
+                                <span className="font-bold text-lg text-primary">{item.name}</span>
+                              </div>
+                              <RegistryItemPaymentHandlePill item={item} />
                             </div>
-                            <span className="text-sm font-semibold">{formatCurrency(item.price)}</span>
+                            <RegistryItemPriceAndTarget item={item} variant="mobile" />
                           </div>
                           <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                             <div className="flex flex-wrap gap-2 text-xs">
@@ -963,7 +1132,7 @@ export default function AdminRegistryPage() {
                                 variant="mobile"
                               />
                               <span
-                                className={`px-2 py-1 rounded-full ${item.purchased ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}`}
+                                className={`px-2 py-1 rounded-full ${item.purchased ? 'bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-200' : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/50 dark:text-yellow-200'}`}
                               >
                                 {item.purchased ? 'Claimed' : 'Available'}
                               </span>
@@ -982,6 +1151,7 @@ export default function AdminRegistryPage() {
                               />
                             </div>
                           </div>
+                          <RegistryItemFundingStatus item={item} variant="mobile" />
                           <div className="mb-2">
                             <span className="font-semibold">Contributions:</span>
                             <div className="ml-2 mt-1">
@@ -998,9 +1168,9 @@ export default function AdminRegistryPage() {
                             <RegistryItemActions
                               itemName={item.name}
                               variant="mobile"
-                              isPurchased={item.purchased}
+                              canResetClaims={hasActiveClaimsOrFunding(item)}
                               isUnclaimPending={pendingUnclaimItemId === item.id}
-                              onUnclaim={() => void handleUnclaimItem(item)}
+                              onResetClaims={() => void handleResetClaims(item)}
                               onEdit={() =>
                                 router.push(
                                   buildRegistryEditItemHref(

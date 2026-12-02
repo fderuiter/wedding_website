@@ -406,6 +406,17 @@ export async function handleRegistryRoutes(
           createdAt: nowIso,
           updatedAt: nowIso,
         });
+        const parsedType = parseItemType(entry.itemType);
+        const isFundEntry = parsedType === 'CASH_FUND' || parsedType === 'EXPERIENCE_FUND';
+        const effectiveGroupGift = Boolean(isFundEntry || entry.isGroupGift);
+        const rawPaymentHandle =
+          typeof entry.paymentHandle === 'string' && entry.paymentHandle.trim()
+            ? entry.paymentHandle.trim()
+            : null;
+        const rawPaymentHandleType =
+          typeof entry.paymentHandleType === 'string' && entry.paymentHandleType.trim()
+            ? entry.paymentHandleType.trim()
+            : null;
         const newItem: DemoRegistryItemRecord = {
           id: generateDemoId('reg'),
           name,
@@ -416,12 +427,12 @@ export async function handleRegistryRoutes(
           purchaserName: null,
           vendorUrl:
             typeof entry.vendorUrl === 'string' ? entry.vendorUrl : null,
-          quantity: Math.max(1, Number(entry.quantity ?? 1) || 1),
+          quantity: isFundEntry ? 1 : Math.max(1, Number(entry.quantity ?? 1) || 1),
           purchased: false,
-          isGroupGift: Boolean(entry.isGroupGift),
-          itemType: parseItemType(entry.itemType),
-          paymentHandle: null,
-          paymentHandleType: null,
+          isGroupGift: effectiveGroupGift,
+          itemType: parsedType,
+          paymentHandle: effectiveGroupGift ? rawPaymentHandle : null,
+          paymentHandleType: effectiveGroupGift ? rawPaymentHandleType : null,
           isMostWanted: Boolean(entry.isMostWanted),
           isSample: false,
           category:
@@ -472,6 +483,58 @@ export async function handleRegistryRoutes(
 
     if (method === 'PUT') {
       const body = await readJsonBody(request);
+      const preCheckSnapshot = store.getSnapshot();
+      const existingTarget =
+        preCheckSnapshot.registryItem.find((r) => r.id === itemId) ??
+        findSeededRegistryItemById(itemId, { includeContributors: true });
+      if (
+        existingTarget &&
+        !existingTarget.isSample &&
+        (body.isGroupGift !== undefined || body.price !== undefined || body.itemType !== undefined)
+      ) {
+        const effectiveType =
+          body.itemType !== undefined ? parseItemType(body.itemType) : parseItemType(existingTarget.itemType);
+        const isFundTarget = effectiveType === 'CASH_FUND' || effectiveType === 'EXPERIENCE_FUND';
+        const effectiveGroup = isFundTarget
+          ? true
+          : typeof body.isGroupGift === 'boolean'
+            ? body.isGroupGift
+            : Boolean(existingTarget.isGroupGift);
+        const wasGroupOrFund =
+          Boolean(existingTarget.isGroupGift) ||
+          existingTarget.itemType === 'CASH_FUND' ||
+          existingTarget.itemType === 'EXPERIENCE_FUND';
+        const setsGroupGiftFalse = body.isGroupGift === false || wasGroupOrFund;
+        const effectivePrice =
+          body.price !== undefined ? Math.max(0, Number(body.price) || 0) : existingTarget.price;
+        const unitPriceCents = Math.round(effectivePrice * 100);
+        const activeLinked = preCheckSnapshot.contributor.filter(
+          (c) =>
+            c.registryItemId === itemId &&
+            (c.status.toUpperCase() === 'CONFIRMED' || c.status.toUpperCase() === 'RESERVED')
+        );
+        const contributedCents =
+          activeLinked.length > 0
+            ? activeLinked.reduce((sum, c) => {
+              const net = Math.max(0, Number(c.amount || 0) - Number(c.refundedAmount || 0));
+              return sum + Math.round(net * 100);
+            }, 0)
+            : Math.max(0, Math.round(Number(existingTarget.amountContributed || 0) * 100));
+
+        if (
+          !isFundTarget &&
+          !effectiveGroup &&
+          setsGroupGiftFalse &&
+          contributedCents > 0 &&
+          (unitPriceCents <= 0 || contributedCents % unitPriceCents !== 0)
+        ) {
+          return errorJson(
+            409,
+            'Cannot disable group gifting while partial contributions do not match whole item units. Keep group gifting enabled, adjust the unit price to divide evenly into existing contributions, or reset claims first.'
+          );
+        }
+      }
+
       const updated = store.mutate((draft) => {
         let item = draft.registryItem.find((r) => r.id === itemId);
         if (!item) {
@@ -559,6 +622,29 @@ export async function handleRegistryRoutes(
         }
         if (body.itemType !== undefined) {
           item.itemType = parseItemType(body.itemType);
+        }
+        if (item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND') {
+          item.isGroupGift = true;
+          item.quantity = 1;
+        }
+        if (typeof body.purchased !== 'boolean') {
+          const activeLinked = draft.contributor.filter(
+            (c) =>
+              c.registryItemId === item!.id &&
+              (c.status.toUpperCase() === 'CONFIRMED' || c.status.toUpperCase() === 'RESERVED')
+          );
+          if (activeLinked.length > 0) {
+            recalculateRegistryItemTotals(draft, item.id);
+          } else {
+            const isFundItem = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+            const qty = isFundItem ? 1 : Math.max(1, Math.floor(item.quantity || 1));
+            const targetCents = Math.round(item.price * 100) * qty;
+            const contributedCents = Math.max(
+              0,
+              Math.round(Number(item.amountContributed || 0) * 100)
+            );
+            item.purchased = targetCents > 0 ? contributedCents >= targetCents : false;
+          }
         }
         if (body.paymentHandle !== undefined) {
           item.paymentHandle =
