@@ -19,6 +19,67 @@ const globalForPrisma = globalThis as unknown as GlobalPrismaState;
 
 const DEFAULT_POSTGRES_QUERY_TIMEOUT_MS = 10_000;
 
+let lastSnapshotUuidMs = 0;
+let lastSnapshotUuidSeq = 0;
+
+function generateMonotonicSnapshotId(): string {
+  const rand = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(rand);
+
+  const nowMs = Date.now();
+  if (nowMs > lastSnapshotUuidMs) {
+    lastSnapshotUuidMs = nowMs;
+    lastSnapshotUuidSeq = 0;
+  } else {
+    lastSnapshotUuidSeq += 1;
+    if (lastSnapshotUuidSeq > 0x0fff) {
+      lastSnapshotUuidMs += 1;
+      lastSnapshotUuidSeq = 0;
+    }
+  }
+
+  const tsHex = lastSnapshotUuidMs.toString(16).padStart(12, '0');
+  const verSeqHex = (0x7000 | (lastSnapshotUuidSeq & 0x0fff)).toString(16).padStart(4, '0');
+  rand[0] = (rand[0] & 0x3f) | 0x80;
+  let randHex = '';
+  for (let i = 0; i < rand.length; i++) {
+    randHex += rand[i].toString(16).padStart(2, '0');
+  }
+
+  return `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-${verSeqHex}-${randHex.slice(0, 4)}-${randHex.slice(4, 16)}`;
+}
+
+function attachMonotonicSnapshotIds(baseClient: PrismaClient): PrismaClient {
+  if (typeof (baseClient as { $extends?: unknown }).$extends !== 'function') {
+    return baseClient;
+  }
+
+  return baseClient.$extends({
+    query: {
+      snapshotVersion: {
+        create({ args, query }) {
+          if (args.data && typeof args.data === 'object' && args.data.id === undefined) {
+            args.data = { ...args.data, id: generateMonotonicSnapshotId() };
+          }
+          return query(args);
+        },
+        createMany({ args, query }) {
+          if (Array.isArray(args.data)) {
+            args.data = args.data.map((item) =>
+              item && typeof item === 'object' && item.id === undefined
+                ? { ...item, id: generateMonotonicSnapshotId() }
+                : item
+            );
+          } else if (args.data && typeof args.data === 'object' && args.data.id === undefined) {
+            args.data = { ...args.data, id: generateMonotonicSnapshotId() };
+          }
+          return query(args);
+        },
+      },
+    },
+  }) as unknown as PrismaClient;
+}
+
 const createPrismaRuntime = (): { prisma: PrismaClient; pool: Pool } => {
   console.log('DEBUG [createPrismaClient]: Initializing PostgreSQL database client');
   const { poolConfig, adapterOptions } = buildPostgresRuntimeConfig(env.DATABASE_URL);
@@ -30,7 +91,7 @@ const createPrismaRuntime = (): { prisma: PrismaClient; pool: Pool } => {
     env.NODE_ENV === 'test' ? { ...resolvedPoolConfig, allowExitOnIdle: true } : resolvedPoolConfig
   );
   const adapter = new PrismaPg(pool, adapterOptions);
-  const client = new PrismaClient({ adapter });
+  const client = attachMonotonicSnapshotIds(new PrismaClient({ adapter }));
   return { prisma: client, pool };
 };
 
