@@ -51,14 +51,25 @@ function formatPositivePaymentAmount(amount?: number | null): string | null {
   return amount.toFixed(2);
 }
 
+function isEmailPaymentHandle(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function isPhonePaymentHandle(value: string): boolean {
+  const digitsOnly = value.replace(/\D/g, '');
+  return digitsOnly.length >= 7 && /^\+?[\d\s().-]+$/.test(value);
+}
+
 function appendAmountToP2PUrl(
   rawUrl: string,
   typeLower: string,
-  formattedAmount: string | null
+  formattedAmount: string | null,
+  note?: string | null
 ): string {
   if (!formattedAmount) {
     return rawUrl;
   }
+  const trimmedNote = typeof note === 'string' ? note.trim() : '';
 
   try {
     const parsed = new URL(rawUrl);
@@ -69,6 +80,9 @@ function appendAmountToP2PUrl(
         parsed.searchParams.set('txn', 'pay');
       }
       parsed.searchParams.set('amount', formattedAmount);
+      if (trimmedNote && !parsed.searchParams.has('note')) {
+        parsed.searchParams.set('note', trimmedNote);
+      }
       return parsed.toString();
     }
 
@@ -110,7 +124,8 @@ function appendAmountToP2PUrl(
 export function getPaymentDescriptor(
   handleType?: string | null,
   handle?: string | null,
-  amount?: number | null
+  amount?: number | null,
+  note?: string | null
 ): PaymentDescriptor {
   const providerLabel = handleType?.trim() || 'Direct Transfer';
   if (!handle || !handle.trim()) {
@@ -144,7 +159,7 @@ export function getPaymentDescriptor(
   const formattedAmount = formatPositivePaymentAmount(amount);
 
   if (/^https?:\/\//i.test(rawHandle)) {
-    const urlWithAmount = appendAmountToP2PUrl(rawHandle, typeLower, formattedAmount);
+    const urlWithAmount = appendAmountToP2PUrl(rawHandle, typeLower, formattedAmount, note);
     return {
       kind: 'deep_link',
       providerLabel,
@@ -179,7 +194,7 @@ export function getPaymentDescriptor(
       rawHandle,
       sanitizedHandle: cleanedHandle,
       copyValue: rawHandle,
-      url: appendAmountToP2PUrl(baseUrl, typeLower, formattedAmount),
+      url: appendAmountToP2PUrl(baseUrl, typeLower, formattedAmount, note),
       supportsQrCode: true,
       instructions: null,
     };
@@ -193,13 +208,27 @@ export function getPaymentDescriptor(
       rawHandle,
       sanitizedHandle: cleanedHandle,
       copyValue: rawHandle,
-      url: appendAmountToP2PUrl(baseUrl, typeLower, formattedAmount),
+      url: appendAmountToP2PUrl(baseUrl, typeLower, formattedAmount, note),
       supportsQrCode: true,
       instructions: null,
     };
   }
 
   if (typeLower === 'paypal') {
+    if (isEmailPaymentHandle(cleanedHandle) || isPhonePaymentHandle(cleanedHandle)) {
+      return {
+        kind: 'manual_handle',
+        providerLabel: handleType?.trim() || 'PayPal',
+        rawHandle,
+        sanitizedHandle: cleanedHandle,
+        copyValue: cleanedHandle,
+        url: null,
+        supportsQrCode: false,
+        instructions:
+          'Open PayPal, copy this recipient email or phone number, send your gift, and submit the form below to record your contribution.',
+      };
+    }
+
     const baseUrl = `https://paypal.me/${cleanedHandle}`;
     return {
       kind: 'deep_link',
@@ -207,7 +236,7 @@ export function getPaymentDescriptor(
       rawHandle,
       sanitizedHandle: cleanedHandle,
       copyValue: rawHandle,
-      url: appendAmountToP2PUrl(baseUrl, typeLower, formattedAmount),
+      url: appendAmountToP2PUrl(baseUrl, typeLower, formattedAmount, note),
       supportsQrCode: true,
       instructions: null,
     };
@@ -265,9 +294,10 @@ export function getPaymentDescriptor(
 export function getPaymentUrl(
   handleType?: string | null,
   handle?: string | null,
-  amount?: number | null
+  amount?: number | null,
+  note?: string | null
 ): string | null {
-  return getPaymentDescriptor(handleType, handle, amount).url;
+  return getPaymentDescriptor(handleType, handle, amount, note).url;
 }
 
 export interface EffectivePaymentHandle {

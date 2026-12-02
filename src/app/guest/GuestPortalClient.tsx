@@ -267,6 +267,7 @@ function GuestAddressPageInner() {
                 className="!px-0 !py-2"
                 emptyStateMessage="Wedding schedule events will appear here as soon as they are published."
                 hideStatusBanner
+                showAddToCalendar={theme.showAddToCalendar}
                 onRsvpStatusChange={setRsvpStatus}
                 onRequestInvitationCode={focusInvitationCodeInput}
               />

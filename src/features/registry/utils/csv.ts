@@ -13,6 +13,7 @@ interface ParsedRegistryItemRow {
   imageUrl: string;
   imageAlt?: string;
   quantity: number;
+  itemType?: 'PHYSICAL' | 'CASH_FUND' | 'EXPERIENCE_FUND';
   isGroupGift: boolean;
   isMostWanted: boolean;
   paymentHandleType?: string;
@@ -148,12 +149,37 @@ export function parseRegistryCsv(text: string): RegistryCsvParseResult {
     'paypal handle',
     'zelle handle',
   ]);
-  // Exclude paymentHandleTypeCol from matching generic 'type' alias in categoryCol
+  const isGroupGiftCol = findCol(['is group gift', 'group gift', 'allow group gift', 'group']);
+  const itemTypeCol = (() => {
+    for (let i = 0; i < normalizedHeaders.length; i++) {
+      if (
+        headers[i] === paymentHandleTypeCol ||
+        headers[i] === paymentHandleCol ||
+        headers[i] === isGroupGiftCol
+      ) {
+        continue;
+      }
+      const h = normalizedHeaders[i];
+      for (const alias of ['item type', 'gift type', 'registry item type', 'type']) {
+        if (h === alias || h.includes(alias)) {
+          return headers[i];
+        }
+      }
+    }
+    return undefined;
+  })();
   const categoryCol = (() => {
     for (let i = 0; i < normalizedHeaders.length; i++) {
-      if (headers[i] === paymentHandleTypeCol || headers[i] === paymentHandleCol) continue;
+      if (
+        headers[i] === paymentHandleTypeCol ||
+        headers[i] === paymentHandleCol ||
+        headers[i] === isGroupGiftCol ||
+        headers[i] === itemTypeCol
+      ) {
+        continue;
+      }
       const h = normalizedHeaders[i];
-      for (const alias of ['category', 'department', 'group', 'type']) {
+      for (const alias of ['category', 'department']) {
         if (h === alias || h.includes(alias)) {
           return headers[i];
         }
@@ -166,7 +192,6 @@ export function parseRegistryCsv(text: string): RegistryCsvParseResult {
   const imageUrlCol = findCol(['image url', 'image link', 'photo url', 'photo', 'picture', 'image']);
   const imageAltCol = findCol(['image alt', 'alt text', 'alt']);
   const quantityCol = findCol(['quantity', 'qty', 'count', 'amount needed']);
-  const isGroupGiftCol = findCol(['is group gift', 'group gift', 'allow group gift', 'group']);
   const isMostWantedCol = findCol(['is most wanted', 'most wanted', 'featured', 'starred']);
 
   const rows: ParsedRegistryItemRow[] = [];
@@ -185,6 +210,9 @@ export function parseRegistryCsv(text: string): RegistryCsvParseResult {
     const rawImageAlt = imageAltCol ? r[imageAltCol] : r['imageAlt'] || r['Image Alt'] || '';
     const rawQuantity = quantityCol ? r[quantityCol] : r['quantity'] || r['Quantity'] || '';
     const rawGroup = isGroupGiftCol ? r[isGroupGiftCol] : r['isGroupGift'] || r['Is Group Gift'] || '';
+    const rawItemType = itemTypeCol
+      ? r[itemTypeCol]
+      : r['itemType'] || r['Item Type'] || r['Gift Type'] || '';
     const rawMostWanted = isMostWantedCol ? r[isMostWantedCol] : r['isMostWanted'] || r['Is Most Wanted'] || '';
     const rawPaymentHandleType = paymentHandleTypeCol
       ? r[paymentHandleTypeCol]
@@ -192,6 +220,22 @@ export function parseRegistryCsv(text: string): RegistryCsvParseResult {
     const rawPaymentHandle = paymentHandleCol
       ? r[paymentHandleCol]
       : r['paymentHandle'] || r['Payment Handle'] || '';
+
+    const normalizedRawType = (rawItemType || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, '_');
+    const parsedItemType: 'PHYSICAL' | 'CASH_FUND' | 'EXPERIENCE_FUND' | undefined =
+      normalizedRawType === 'CASH_FUND' || normalizedRawType === 'CASH'
+        ? 'CASH_FUND'
+        : normalizedRawType === 'EXPERIENCE_FUND' || normalizedRawType === 'EXPERIENCE'
+          ? 'EXPERIENCE_FUND'
+          : normalizedRawType === 'PHYSICAL' ||
+              normalizedRawType === 'PHYSICAL_ITEM' ||
+              normalizedRawType === 'PHYSICAL_GIFT'
+            ? 'PHYSICAL'
+            : undefined;
+    const isFundRow = parsedItemType === 'CASH_FUND' || parsedItemType === 'EXPERIENCE_FUND';
 
     const name = (rawName || '').trim();
     const price = parseRegistryPrice(rawPrice);
@@ -202,7 +246,7 @@ export function parseRegistryCsv(text: string): RegistryCsvParseResult {
     const imageAlt = (rawImageAlt || '').trim();
 
     let quantity = 1;
-    if (rawQuantity && rawQuantity.trim()) {
+    if (!isFundRow && rawQuantity && rawQuantity.trim()) {
       const parsedQty = parseInt(rawQuantity.trim(), 10);
       if (!isNaN(parsedQty) && parsedQty > 0) {
         quantity = parsedQty;
@@ -210,6 +254,7 @@ export function parseRegistryCsv(text: string): RegistryCsvParseResult {
     }
 
     const isGroupGift =
+      isFundRow ||
       rawGroup.toLowerCase() === 'true' ||
       rawGroup.toLowerCase() === 'yes' ||
       rawGroup.toLowerCase() === '1' ||
@@ -242,6 +287,7 @@ export function parseRegistryCsv(text: string): RegistryCsvParseResult {
       imageUrl,
       imageAlt: imageAlt || undefined,
       quantity,
+      ...(parsedItemType ? { itemType: parsedItemType } : {}),
       isGroupGift,
       isMostWanted,
       ...(paymentHandleType ? { paymentHandleType } : {}),

@@ -104,6 +104,12 @@ export { ContributorLifecycleBadge } from './components/ContributorLifecycleBadg
 export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';
 export { AdminLinkedStoreRegistries } from './components/AdminLinkedStoreRegistries';
 export {
+  getItemUnitCounts,
+  getItemTotalTargetAmount,
+  getItemRemainingAmount,
+} from './lib/registryStatusUtils';
+export { getPaymentDescriptor } from './utils/paymentUrls';
+export {
   extractDietaryTags,
   matchDietaryCategory,
   getAttendanceStatus,

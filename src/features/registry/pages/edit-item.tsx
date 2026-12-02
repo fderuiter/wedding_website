@@ -182,8 +182,9 @@ export default function EditRegistryItemPage() {
       addToast('Item updated successfully!', 'success');
       router.push('/admin/dashboard/registry');
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Failed to update item');
-      addToast('Failed to update item', 'error');
+      const errorMsg = err instanceof Error && err.message ? err.message : 'Failed to update item';
+      setSubmitError(errorMsg);
+      addToast(errorMsg, 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -222,6 +223,7 @@ export default function EditRegistryItemPage() {
             onCancel={() => router.push('/admin/dashboard/registry')}
             isSubmitting={isSubmitting}
             submitLabel="Save Changes"
+            submitError={submitError}
           />
         </AdminEditorContainer>
       )}

@@ -282,17 +282,44 @@ function applyDemoRegistryItemPatch(
     };
   }
 
+  const resolvedIsFund = nextItemType === 'CASH_FUND' || nextItemType === 'EXPERIENCE_FUND';
+  const resolvedPrice =
+    typeof body.price === 'number' && Number.isFinite(body.price) ? body.price : target.price;
+  const resolvedQuantity = resolvedIsFund
+    ? 1
+    : typeof body.quantity === 'number' && Number.isFinite(body.quantity)
+      ? Math.max(1, Math.floor(body.quantity))
+      : Math.max(1, Math.floor(target.quantity || 1));
+  const resolvedIsGroupGift = resolvedIsFund
+    ? true
+    : typeof body.isGroupGift === 'boolean'
+      ? body.isGroupGift
+      : Boolean(target.isGroupGift);
+
+  const activeContributedCents = Array.isArray(target.contributors) && target.contributors.length > 0
+    ? target.contributors.reduce((sum, contributor) => {
+      const status = String(contributor.status || 'CONFIRMED').toUpperCase();
+      if (status !== 'RESERVED' && status !== 'CONFIRMED') return sum;
+      const gross = Math.max(0, Math.round((Number(contributor.amount) || 0) * 100));
+      const refunded = Math.max(0, Math.round((Number(contributor.refundedAmount) || 0) * 100));
+      return sum + Math.max(0, gross - refunded);
+    }, 0)
+    : Math.max(0, Math.round((Number(target.amountContributed) || 0) * 100));
+
+  const totalTargetCents = Math.round(resolvedPrice * 100) * resolvedQuantity;
+  const resolvedPurchased = totalTargetCents > 0 ? activeContributedCents >= totalTargetCents : false;
+
   return {
     ...target,
     name: nextName,
     ...(typeof body.description === 'string' ? { description: body.description } : {}),
     ...(typeof body.category === 'string' ? { category: body.category } : {}),
-    ...(typeof body.price === 'number' && Number.isFinite(body.price) ? { price: body.price } : {}),
-    ...(typeof body.quantity === 'number' && Number.isFinite(body.quantity)
-      ? { quantity: Math.max(1, body.quantity) }
-      : {}),
+    price: resolvedPrice,
+    quantity: resolvedQuantity,
     itemType: nextItemType,
-    ...(typeof body.isGroupGift === 'boolean' ? { isGroupGift: body.isGroupGift } : {}),
+    isGroupGift: resolvedIsGroupGift,
+    amountContributed: activeContributedCents / 100,
+    purchased: resolvedPurchased,
     ...(typeof body.isMostWanted === 'boolean' ? { isMostWanted: body.isMostWanted } : {}),
     ...(typeof body.displayOrder === 'number' && Number.isFinite(body.displayOrder)
       ? { displayOrder: body.displayOrder }
@@ -510,8 +537,9 @@ export async function handleRegistryAndThankYouRoutes(
           isMostWanted: Boolean(entry.isMostWanted),
           displayOrder: idx,
           vendorUrl: typeof entry.vendorUrl === 'string' ? entry.vendorUrl : null,
-          paymentHandleType: 'Venmo',
-          paymentHandle: '@alex-and-taylor',
+          paymentHandleType:
+            typeof entry.paymentHandleType === 'string' ? entry.paymentHandleType : null,
+          paymentHandle: typeof entry.paymentHandle === 'string' ? entry.paymentHandle : null,
           purchased: false,
           purchaserName: null,
           amountContributed: 0,
@@ -568,6 +596,59 @@ export async function handleRegistryAndThankYouRoutes(
     if (method === 'PUT' || method === 'PATCH') {
       if (!target) return jsonResponse({ error: 'Item not found' }, 404);
       const body = await parseJsonBody(init, rawInput);
+      const touchesGroupOrPrice =
+        !target.isSample &&
+        (body.isGroupGift !== undefined || body.price !== undefined || body.itemType !== undefined);
+      if (touchesGroupOrPrice) {
+        const effectiveType =
+          body.itemType === 'CASH_FUND' ||
+          body.itemType === 'EXPERIENCE_FUND' ||
+          body.itemType === 'PHYSICAL'
+            ? body.itemType
+            : target.itemType || 'PHYSICAL';
+        const isFund = effectiveType === 'CASH_FUND' || effectiveType === 'EXPERIENCE_FUND';
+        const effectiveIsGroup = isFund
+          ? true
+          : typeof body.isGroupGift === 'boolean'
+            ? body.isGroupGift
+            : Boolean(target.isGroupGift);
+        const wasGroupOrFund =
+          Boolean(target.isGroupGift) ||
+          target.itemType === 'CASH_FUND' ||
+          target.itemType === 'EXPERIENCE_FUND';
+        const setsGroupGiftFalse = body.isGroupGift === false || wasGroupOrFund;
+        const effectivePrice =
+          typeof body.price === 'number' && Number.isFinite(body.price) ? body.price : target.price;
+        const unitPriceCents = Math.round(effectivePrice * 100);
+        const contributedCents =
+          Array.isArray(target.contributors) && target.contributors.length > 0
+            ? target.contributors.reduce((sum, contributor) => {
+              const status = String(contributor.status || 'CONFIRMED').toUpperCase();
+              if (status !== 'RESERVED' && status !== 'CONFIRMED') return sum;
+              const gross = Math.max(0, Math.round((Number(contributor.amount) || 0) * 100));
+              const refunded = Math.max(
+                0,
+                Math.round((Number(contributor.refundedAmount) || 0) * 100)
+              );
+              return sum + Math.max(0, gross - refunded);
+            }, 0)
+            : Math.max(0, Math.round((Number(target.amountContributed) || 0) * 100));
+        if (
+          !isFund &&
+          !effectiveIsGroup &&
+          setsGroupGiftFalse &&
+          contributedCents > 0 &&
+          (unitPriceCents <= 0 || contributedCents % unitPriceCents !== 0)
+        ) {
+          return jsonResponse(
+            {
+              error:
+                'Cannot disable group gifting while partial contributions do not match whole item units. Keep group gifting enabled, adjust the unit price to divide evenly into existing contributions, or reset claims first.',
+            },
+            409
+          );
+        }
+      }
       const updated = applyDemoRegistryItemPatch(target, body);
       mutateActiveDataset((current) => ({
         ...current,

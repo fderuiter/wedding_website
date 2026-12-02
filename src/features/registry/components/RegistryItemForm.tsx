@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useRef } from 'react';
+import React, { useContext, useState, useRef } from 'react';
 import Link from 'next/link';
 import { RegistryItem } from '../types';
 import { Icon } from '@/components/ui/Icon';
@@ -7,7 +7,11 @@ import { Button } from '@/components/ui/Button';
 import { RegistryItemBaseSchema } from '../schemas';
 import { apiClient } from '@/lib/apiClient';
 import { FormGroup, Label, Input, FormMessage, Textarea, Checkbox, Select } from '@/components/ui/forms';
+import { ToastContext, type ToastContextValue } from '@/components/ui/ToastProvider';
 import { useFormPersist } from '@/hooks/useFormPersist';
+
+const FallbackToastContext = React.createContext<ToastContextValue | null>(null);
+import { formatCurrency } from '@/utils/intl';
 import { useRegistryCapabilities } from '../hooks/useRegistryCapabilities';
 
 /**
@@ -32,6 +36,8 @@ interface RegistryItemFormProps {
   defaultPaymentHandleType?: string | null;
   /** Optional site-wide default payment handle fallback. */
   defaultPaymentHandle?: string | null;
+  /** Optional server-side submission error to display inline in the form. */
+  submitError?: string | null;
 }
 
 const defaultValues: Partial<RegistryItem> = {
@@ -73,7 +79,9 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
   cardCheckoutEnabled,
   defaultPaymentHandleType,
   defaultPaymentHandle,
+  submitError = null,
 }) => {
+  const toastContext = useContext(ToastContext ?? FallbackToastContext);
   const storageKey =
     mode === 'edit' && initialValues?.id
       ? `registry_item_form_edit_${initialValues.id}`
@@ -119,6 +127,34 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
 
   const isFund = values.itemType === 'CASH_FUND' || values.itemType === 'EXPERIENCE_FUND';
   const isPayableGroupGift = Boolean(isFund || values.isGroupGift);
+
+  const activeContributedCents = React.useMemo(() => {
+    const contributors = initialValues?.contributors;
+    if (Array.isArray(contributors) && contributors.length > 0) {
+      return contributors.reduce((sum, contributor) => {
+        const status = String(contributor?.status || 'CONFIRMED').toUpperCase();
+        if (status !== 'RESERVED' && status !== 'CONFIRMED') return sum;
+        const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
+        const refundedCents = Math.max(
+          0,
+          Math.round((Number(contributor?.refundedAmount) || 0) * 100)
+        );
+        return sum + Math.max(0, grossCents - refundedCents);
+      }, 0);
+    }
+    return Math.max(0, Math.round((Number(initialValues?.amountContributed) || 0) * 100));
+  }, [initialValues?.amountContributed, initialValues?.contributors]);
+
+  const numericPrice = Number(values.price);
+  const unitPriceCents = Number.isFinite(numericPrice) ? Math.round(numericPrice * 100) : 0;
+  const hasFractionalActiveContributions =
+    !isFund &&
+    !initialValues?.isSample &&
+    activeContributedCents > 0 &&
+    (unitPriceCents <= 0 || activeContributedCents % unitPriceCents !== 0);
+  const groupGiftGuardrailMessage = hasFractionalActiveContributions
+    ? `Cannot disable group gifting while partial contributions (${formatCurrency(activeContributedCents / 100)}) do not match whole item units (${formatCurrency(numericPrice > 0 ? numericPrice : 0)} each). Keep group gifting enabled, adjust the unit price to divide evenly into ${formatCurrency(activeContributedCents / 100)}, or reset claims from the Registry Dashboard first.`
+    : null;
   const {
     cardCheckoutEnabled: detectedCardCheckoutEnabled,
     defaultPaymentHandleType: detectedDefaultPaymentHandleType,
@@ -191,6 +227,32 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
   const handleScrape = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     if (isFund) return; // Bypass scraper for cash or experience funds
+
+    if (mode === 'edit') {
+      const hasExistingDetails = Boolean(
+        (values.name && values.name.trim()) ||
+          (typeof values.price === 'number' && values.price > 0) ||
+          (typeof values.price === 'string' && Number(values.price) > 0) ||
+          (values.category && values.category.trim()) ||
+          (values.description && values.description.trim()) ||
+          (values.imageUrl && values.imageUrl.trim()) ||
+          (values.image as { url?: string } | null | undefined)?.url
+      );
+
+      if (hasExistingDetails) {
+        const overwritePrompt =
+          'Importing from this product URL will overwrite existing item details (name, price, description, or image). Continue?';
+        const confirmed =
+          typeof toastContext?.confirm === 'function'
+            ? await toastContext.confirm(overwritePrompt)
+            : typeof window !== 'undefined' && typeof window.confirm === 'function'
+              ? window.confirm(overwritePrompt)
+              : true;
+        if (!confirmed) {
+          return;
+        }
+      }
+    }
 
     setScrapeLoading(true);
     setScrapeError(null);
@@ -311,8 +373,23 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
       return;
     }
 
-    await onSubmit(parseResult.data as Partial<RegistryItem>);
-    clearPersistedFormState();
+    if (hasFractionalActiveContributions && !groupGiftEnabled && groupGiftGuardrailMessage) {
+      setFormError(groupGiftGuardrailMessage);
+      return;
+    }
+
+    try {
+      await onSubmit(parseResult.data as Partial<RegistryItem>);
+      clearPersistedFormState();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as { message?: unknown }).message || 'Failed to save item.')
+            : 'Failed to save item.';
+      setFormError(message);
+    }
   };
 
   const handleResetDraft = () => {
@@ -349,7 +426,7 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
         </Select>
       </FormGroup>
 
-      {mode === 'add' && !isFund && (
+      {!isFund && (
         <div className="col-span-1 md:col-span-2 mb-2">
           <FormGroup state={scrapeError ? 'error' : scrapeWarning ? 'warning' : 'default'}>
             <Label>Import from Product URL:</Label>
@@ -554,11 +631,37 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
       </FormGroup>
 
       {!isFund && (
-        <FormGroup className="col-span-1 md:col-span-2">
+        <FormGroup
+          className="col-span-1 md:col-span-2"
+          state={hasFractionalActiveContributions && !values.isGroupGift ? 'error' : 'default'}
+        >
           <div className="flex items-center">
             <Checkbox name="isGroupGift" checked={!!values.isGroupGift} onChange={handleChange} />
             <Label className="ml-2 font-normal">Allow Group Gifting?</Label>
           </div>
+          {hasFractionalActiveContributions && values.isGroupGift && (
+            <p
+              data-testid="group-gift-lock-hint"
+              className="mt-1.5 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-1.5"
+            >
+              <Icon name="Lock" className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Group mode is required while partial contributions (
+                {formatCurrency(activeContributedCents / 100)}) do not divide evenly into{' '}
+                {formatCurrency(numericPrice > 0 ? numericPrice : 0)} units. Adjust the unit price
+                or reset claims from the Registry Dashboard before disabling.
+              </span>
+            </p>
+          )}
+          {hasFractionalActiveContributions && !values.isGroupGift && groupGiftGuardrailMessage && (
+            <div
+              role="alert"
+              data-testid="group-gift-guardrail-error"
+              className="mt-2 p-3 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-200 text-xs leading-relaxed"
+            >
+              {groupGiftGuardrailMessage}
+            </div>
+          )}
         </FormGroup>
       )}
 
@@ -575,7 +678,11 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
       </FormGroup>
 
       <div className="col-span-1 md:col-span-2 mt-4">
-        {formError && <FormGroup state="error"><FormMessage>{formError}</FormMessage></FormGroup>}
+        {(formError || submitError) && (
+          <FormGroup state="error">
+            <FormMessage>{formError || submitError}</FormMessage>
+          </FormGroup>
+        )}
         <div className="mt-2 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-3">
           {onCancel || isSubmitting ? (
             <Button

@@ -991,9 +991,9 @@ describe('AdminRegistryPage', () => {
       );
     });
 
-    // Unclaim button prompts verified Stripe payment warning and sends confirmVerifiedPayment: true
+    // Reset Claims button prompts verified Stripe payment warning and sends confirmVerifiedPayment: true
     const unclaimBtns = await screen.findAllByRole('button', {
-      name: 'Unclaim registry item: Crystal Decanter',
+      name: 'Reset claims for registry item: Crystal Decanter',
     });
     fireEvent.click(unclaimBtns[0]);
     const confirmUnclaimBtn = await screen.findByRole('button', { name: 'Confirm' });
@@ -1108,5 +1108,135 @@ describe('AdminRegistryPage', () => {
     });
     expect(mainEl.closest('[inert]')).toBeNull();
     expect(triggerBtn).toHaveFocus();
+  });
+
+  it('renders Price & Target goals, inline funding bars, unit counts, payment handle pills, group-lock notes, and Reset Claims contributor confirmation', async () => {
+    const multiUnitItem = createMockRegistryItem({
+      id: 'item-multi-units',
+      name: 'Linen Place Setting',
+      itemType: 'PHYSICAL',
+      price: 250,
+      quantity: 4,
+      isGroupGift: false,
+      purchased: false,
+      amountContributed: 500,
+      contributors: [
+        createMockContributor({
+          id: 'c-unit-1',
+          name: 'Harper Lee',
+          amount: 250,
+          status: 'CONFIRMED',
+        }),
+        createMockContributor({
+          id: 'c-unit-2',
+          name: 'Quinn Avery',
+          amount: 250,
+          status: 'RESERVED',
+        }),
+      ],
+    });
+
+    const partialGroupItem = createMockRegistryItem({
+      id: 'item-locked-group',
+      name: 'Espresso Machine',
+      itemType: 'PHYSICAL',
+      price: 400,
+      quantity: 1,
+      isGroupGift: true,
+      purchased: false,
+      amountContributed: 100,
+      paymentHandleType: 'PayPal',
+      paymentHandle: 'couple@example.com',
+      contributors: [
+        createMockContributor({
+          id: 'c-group-1',
+          name: 'Devon Guest',
+          amount: 100,
+          status: 'CONFIRMED',
+        }),
+      ],
+    });
+
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/registry/items?limit=500') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => [multiUnitItem, partialGroupItem],
+        });
+      }
+      if (url === '/api/admin/registry/items/item-multi-units/unclaim' && options?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            item: {
+              ...multiUnitItem,
+              purchased: false,
+              amountContributed: 0,
+              contributors: [],
+            },
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    const { container } = renderWithProviders(
+      <main>
+        <AdminRegistryPage />
+      </main>
+    );
+
+    expect(await screen.findByText('Price & Target')).toBeInTheDocument();
+    expect(screen.getAllByText('$250.00 each').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('4 units ($1,000.00)').length).toBeGreaterThan(0);
+
+    const desktopMultiStatus = screen.getByTestId('funding-status-desktop-item-multi-units');
+    expect(desktopMultiStatus).toHaveTextContent('2 of 4 claimed');
+    expect(desktopMultiStatus).toHaveTextContent('$500.00 of $1,000.00 · $500.00 remaining');
+    expect(
+      within(desktopMultiStatus).getByRole('progressbar', {
+        name: 'Linen Place Setting funding progress',
+      })
+    ).toHaveAttribute('aria-valuenow', '50');
+
+    const desktopGroupStatus = screen.getByTestId('funding-status-desktop-item-locked-group');
+    expect(desktopGroupStatus).toHaveTextContent('Group Gift · $100.00 of $400.00');
+    expect(desktopGroupStatus).toHaveTextContent('$300.00 remaining');
+    expect(
+      within(desktopGroupStatus).getByRole('progressbar', {
+        name: 'Espresso Machine funding progress',
+      })
+    ).toHaveAttribute('aria-valuenow', '25');
+    expect(screen.getByTestId('group-lock-note-desktop-item-locked-group')).toHaveTextContent(
+      'Group mode locked while partially funded'
+    );
+
+    const pills = screen.getAllByTestId('item-payment-handle-pill-item-locked-group');
+    expect(pills[0]).toHaveTextContent('PayPal · couple@example.com (Manual Copy)');
+
+    // Trigger Reset Claims on partially claimed multi-unit item and verify contributor summary in dialog
+    const resetBtns = screen.getAllByRole('button', {
+      name: 'Reset claims for registry item: Linen Place Setting',
+    });
+    fireEvent.click(resetBtns[0]);
+
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(confirmDialog).toHaveTextContent(
+      /2 active claims \(Harper Lee, Quinn Avery\) totaling \$500\.00/i
+    );
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => {
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/api/admin/registry/items/item-multi-units/unclaim',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ confirmVerifiedPayment: false }),
+        })
+      );
+    });
+
+    const results = await axe(container);
+    expect(results).toHaveNoViolations();
   });
 });

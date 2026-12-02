@@ -910,14 +910,46 @@ const externalRegistriesDescriptor: DemoEntityDescriptor<ExternalRegistry> = {
   },
 };
 
+function validateDemoSubEventInput(
+  startTime: string | null | undefined,
+  endTime: string | null | undefined,
+  attireRules: unknown
+): string | null {
+  if (attireRules !== undefined && attireRules !== null) {
+    if (typeof attireRules !== 'string') {
+      return 'Dress code / attire must be a string.';
+    }
+    if (attireRules.trim().length > 300) {
+      return 'Dress code / attire cannot exceed 300 characters.';
+    }
+  }
+  const hasStart = typeof startTime === 'string' && startTime.trim().length > 0;
+  const hasEnd = typeof endTime === 'string' && endTime.trim().length > 0;
+  if (hasEnd && !hasStart) {
+    return 'Start time is required when an end time is provided.';
+  }
+  if (hasStart) {
+    const parsedStart = Date.parse(startTime!.trim());
+    if (Number.isNaN(parsedStart)) return 'Invalid start time.';
+    if (hasEnd) {
+      const parsedEnd = Date.parse(endTime!.trim());
+      if (Number.isNaN(parsedEnd)) return 'Invalid end time.';
+      if (parsedEnd < parsedStart) return 'End time cannot precede start time.';
+    }
+  }
+  return null;
+}
+
 const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
   auditType: 'SubEvent',
   notFoundError: 'Sub-event not found',
   selectAll: (d) =>
     [...d.subEvents].sort((a, b) => {
-      const aTime = a.startTime ? new Date(a.startTime).getTime() : 0;
-      const bTime = b.startTime ? new Date(b.startTime).getTime() : 0;
-      return aTime - bTime;
+      const aTime = a.startTime ? new Date(a.startTime).getTime() : Infinity;
+      const bTime = b.startTime ? new Date(b.startTime).getTime() : Infinity;
+      const safeA = Number.isNaN(aTime) ? Infinity : aTime;
+      const safeB = Number.isNaN(bTime) ? Infinity : bTime;
+      return safeA - safeB;
     }),
   filterList: (items, _url, search) =>
     search
@@ -933,12 +965,18 @@ const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
       id: nextDemoId('demo-subevent'),
       title: String(body.title || 'Wedding Event'),
       description: String(body.description || ''),
-      startTime: typeof body.startTime === 'string' ? body.startTime : '2026-09-19T18:00:00.000Z',
-      endTime: typeof body.endTime === 'string' ? body.endTime : '2026-09-19T21:00:00.000Z',
-      locationName: String(body.locationName || body.location || 'Main Venue'),
-      location: String(body.location || body.locationName || 'Main Venue'),
+      startTime:
+        typeof body.startTime === 'string' && body.startTime.trim()
+          ? body.startTime.trim()
+          : null,
+      endTime:
+        typeof body.endTime === 'string' && body.endTime.trim()
+          ? body.endTime.trim()
+          : null,
+      locationName: String(body.locationName || body.location || ''),
+      location: String(body.location || ''),
       category: String(body.category || 'Wedding'),
-      attireRules: typeof body.attireRules === 'string' ? body.attireRules : null,
+      attireRules: typeof body.attireRules === 'string' ? body.attireRules.trim() : null,
       isPrivate: Boolean(body.isPrivate),
       displayOrder: Number(body.displayOrder ?? dataset.subEvents.length),
       mealOptions: Array.isArray(body.mealOptions)
@@ -971,11 +1009,12 @@ const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
           data: {
             title: created.title,
             description: created.description ?? '',
-            startTime: String(created.startTime),
-            endTime: String(created.endTime),
+            ...(created.startTime ? { startTime: String(created.startTime) } : {}),
+            ...(created.endTime ? { endTime: String(created.endTime) } : {}),
             locationName: created.locationName ?? '',
             location: created.location ?? '',
             category: created.category ?? 'Wedding',
+            ...(created.attireRules ? { attireRules: created.attireRules } : {}),
             isSample: false,
             isVisible: true,
           },
@@ -996,13 +1035,27 @@ const subEventsDescriptor: DemoEntityDescriptor<SubEventDTO> = {
     ...existing,
     ...(typeof body.title === 'string' ? { title: body.title } : {}),
     ...(typeof body.description === 'string' ? { description: body.description } : {}),
-    ...(typeof body.startTime === 'string' ? { startTime: body.startTime } : {}),
-    ...(typeof body.endTime === 'string' ? { endTime: body.endTime } : {}),
+    ...(body.startTime === null || typeof body.startTime === 'string'
+      ? {
+        startTime:
+          typeof body.startTime === 'string' && body.startTime.trim()
+            ? body.startTime.trim()
+            : null,
+      }
+      : {}),
+    ...(body.endTime === null || typeof body.endTime === 'string'
+      ? {
+        endTime:
+          typeof body.endTime === 'string' && body.endTime.trim()
+            ? body.endTime.trim()
+            : null,
+      }
+      : {}),
     ...(typeof body.locationName === 'string' ? { locationName: body.locationName } : {}),
     ...(typeof body.location === 'string' ? { location: body.location } : {}),
     ...(typeof body.category === 'string' ? { category: body.category } : {}),
     ...(body.attireRules === null || typeof body.attireRules === 'string'
-      ? { attireRules: body.attireRules }
+      ? { attireRules: typeof body.attireRules === 'string' ? body.attireRules.trim() : null }
       : {}),
     ...(typeof body.isPrivate === 'boolean' ? { isPrivate: body.isPrivate } : {}),
     ...(Array.isArray(body.mealOptions)
@@ -1176,6 +1229,24 @@ export async function handleAdminEntityRoutes(ctx: DemoRouteContext): Promise<Re
           );
         }
       }
+      if (entity === 'sub-events') {
+        const startCandidate =
+          typeof body.startTime === 'string' && body.startTime.trim()
+            ? body.startTime.trim()
+            : null;
+        const endCandidate =
+          typeof body.endTime === 'string' && body.endTime.trim()
+            ? body.endTime.trim()
+            : null;
+        const subEventErr = validateDemoSubEventInput(
+          startCandidate,
+          endCandidate,
+          body.attireRules
+        );
+        if (subEventErr) {
+          return jsonResponse({ error: subEventErr }, 400);
+        }
+      }
       return dispatchEntityCreate(descriptor, body);
     }
     if (method === 'PUT' || method === 'PATCH') {
@@ -1210,6 +1281,37 @@ export async function handleAdminEntityRoutes(ctx: DemoRouteContext): Promise<Re
             { error: 'Registry URL must use http:// or https:// with a valid domain' },
             400
           );
+        }
+      }
+      if (entity === 'sub-events') {
+        const existingSub = getActiveArchetypeDataset().subEvents.find(
+          (item) => item.id === id
+        );
+        if (existingSub) {
+          const nextStart =
+            body.startTime !== undefined
+              ? typeof body.startTime === 'string' && body.startTime.trim()
+                ? body.startTime.trim()
+                : null
+              : existingSub.startTime
+                ? String(existingSub.startTime)
+                : null;
+          const nextEnd =
+            body.endTime !== undefined
+              ? typeof body.endTime === 'string' && body.endTime.trim()
+                ? body.endTime.trim()
+                : null
+              : existingSub.endTime
+                ? String(existingSub.endTime)
+                : null;
+          const subEventErr = validateDemoSubEventInput(
+            nextStart,
+            nextEnd,
+            body.attireRules
+          );
+          if (subEventErr) {
+            return jsonResponse({ error: subEventErr }, 400);
+          }
         }
       }
       return dispatchEntityUpdateById(descriptor, id, body);

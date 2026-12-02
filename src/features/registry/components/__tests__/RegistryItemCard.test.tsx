@@ -1161,7 +1161,7 @@ describe('RegistryItemCard Component', () => {
       fireEvent.change(screen.getByLabelText(/Contribution Amount/i), { target: { value: '50' } });
       expect(
         screen.getByRole('link', { name: 'Open Link for Venmo (opens in a new tab)' })
-      ).toHaveAttribute('href', 'https://venmo.com/u/happycouple?txn=pay&amount=50.00');
+      ).toHaveAttribute('href', 'https://venmo.com/u/happycouple?txn=pay&amount=50.00&note=Group+Item');
 
       rerender(
         <Overlay isOpen={true} onClose={mockOnClose}>
@@ -1190,6 +1190,70 @@ describe('RegistryItemCard Component', () => {
       expect(
         screen.getByRole('link', { name: 'Open Link for PayPal (opens in a new tab)' })
       ).toHaveAttribute('href', 'https://paypal.me/happycouple/125.00');
+    });
+
+    it('renders Copy Handle alongside Open Link on deep-link handles and routes PayPal email/phone handles to manual copy without QR or broken paypal.me links', async () => {
+      const writeTextMock = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: writeTextMock },
+        configurable: true,
+      });
+
+      const venmoItem: RegistryItem = {
+        ...mockGroupItem,
+        id: 'venmo-copy-1',
+        name: 'Stand Mixer',
+        itemType: 'PHYSICAL',
+        isGroupGift: true,
+        paymentHandleType: 'Venmo',
+        paymentHandle: '@happy-couple',
+      };
+
+      const { rerender } = render(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard item={venmoItem} onClose={mockOnClose} onContribute={mockOnContribute} />
+        </Overlay>
+      );
+
+      const copyBtn = screen.getByTestId('copy-payment-handle-button');
+      expect(copyBtn).toHaveTextContent('Copy Handle');
+      expect(
+        screen.getByRole('link', { name: 'Open Link for Venmo (opens in a new tab)' })
+      ).toBeInTheDocument();
+
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledWith('@happy-couple');
+      });
+      expect(screen.getByTestId('copy-payment-handle-button')).toHaveTextContent('Handle Copied!');
+      const modalStatus = screen.getByTestId('registry-modal-status');
+      expect(modalStatus).toHaveAttribute('role', 'status');
+      expect(modalStatus).toHaveTextContent('Venmo handle @happy-couple copied to clipboard.');
+
+      // PayPal email handle should render manual copy without Open Link or QR code
+      const payPalEmailItem: RegistryItem = {
+        ...mockGroupItem,
+        id: 'paypal-email-1',
+        name: 'Honeymoon Flights',
+        itemType: 'CASH_FUND',
+        paymentHandleType: 'PayPal',
+        paymentHandle: 'couple@example.com',
+      };
+
+      rerender(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard item={payPalEmailItem} onClose={mockOnClose} onContribute={mockOnContribute} />
+        </Overlay>
+      );
+
+      expect(screen.queryByRole('link', { name: /Open Link/i })).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/QR code to pay via PayPal/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('manual-handle-instructions')).toHaveTextContent(/PayPal/i);
+
+      fireEvent.click(screen.getByTestId('copy-payment-handle-button'));
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledWith('couple@example.com');
+      });
     });
 
     it('fires zero network requests across 6+ edits of an 8-character code until Verify, Enter, or submit and allows editing pre-filled email', async () => {

@@ -223,8 +223,8 @@ export function formatScheduleEventToCalendarEvent(
     title?: string;
     ceremonyTitle?: string;
     receptionTitle?: string;
-    startTime?: string;
-    endTime?: string;
+    startTime?: string | null;
+    endTime?: string | null;
     locationName?: string;
     location?: string;
     attireRules?: string;
@@ -233,7 +233,7 @@ export function formatScheduleEventToCalendarEvent(
   },
   defaultDateStr?: string,
   timeZone: string = 'UTC'
-): CalendarEvent {
+): CalendarEvent | null {
   const resolvedTimeZone = resolveTimeZone(timeZone);
   const name = scheduleItem.title || scheduleItem.ceremonyTitle || scheduleItem.receptionTitle || 'Wedding Event';
   const location = joinEventLocations(scheduleItem.locationName, scheduleItem.location);
@@ -241,35 +241,37 @@ export function formatScheduleEventToCalendarEvent(
   const rawDesc = scheduleItem.description || '';
   const description = attire ? `${rawDesc}${rawDesc ? ' | ' : ''}Attire: ${attire}` : rawDesc;
 
-  let startDate = defaultDateStr || '2026-06-20';
-  let startTime = '12:00';
-  let endDate = defaultDateStr || '2026-06-20';
-  let endTime = '13:00';
+  const trimmedStart = typeof scheduleItem.startTime === 'string' ? scheduleItem.startTime.trim() : '';
+  const parsedStart = trimmedStart ? new Date(trimmedStart) : null;
+  const hasValidStart = Boolean(parsedStart && !isNaN(parsedStart.getTime()));
+  const trimmedDefaultDate = typeof defaultDateStr === 'string' ? defaultDateStr.trim() : '';
 
-  if (scheduleItem.startTime) {
-    const startDateObj = new Date(scheduleItem.startTime);
-    if (!isNaN(startDateObj.getTime())) {
-      const formattedStart = formatDateInTimeZone(startDateObj, resolvedTimeZone);
-      startDate = formattedStart.date;
-      startTime = formattedStart.time;
-    }
+  if (!hasValidStart && !trimmedDefaultDate) {
+    return null;
   }
 
-  if (scheduleItem.endTime) {
-    const endDateObj = new Date(scheduleItem.endTime);
-    if (!isNaN(endDateObj.getTime())) {
-      const formattedEnd = formatDateInTimeZone(endDateObj, resolvedTimeZone);
-      endDate = formattedEnd.date;
-      endTime = formattedEnd.time;
-    }
-  } else if (scheduleItem.startTime) {
-    const startDateObj = new Date(scheduleItem.startTime);
-    if (!isNaN(startDateObj.getTime())) {
-      const defaultEnd = new Date(startDateObj.getTime() + 60 * 60 * 1000);
-      const formattedEnd = formatDateInTimeZone(defaultEnd, resolvedTimeZone);
-      endDate = formattedEnd.date;
-      endTime = formattedEnd.time;
-    }
+  let startDate = trimmedDefaultDate;
+  let startTime = '12:00';
+  let endDate = trimmedDefaultDate;
+  let endTime = '13:00';
+
+  if (hasValidStart && parsedStart) {
+    const formattedStart = formatDateInTimeZone(parsedStart, resolvedTimeZone);
+    startDate = formattedStart.date;
+    startTime = formattedStart.time;
+  }
+
+  const trimmedEnd = typeof scheduleItem.endTime === 'string' ? scheduleItem.endTime.trim() : '';
+  const parsedEnd = trimmedEnd ? new Date(trimmedEnd) : null;
+  if (parsedEnd && !isNaN(parsedEnd.getTime())) {
+    const formattedEnd = formatDateInTimeZone(parsedEnd, resolvedTimeZone);
+    endDate = formattedEnd.date;
+    endTime = formattedEnd.time;
+  } else if (hasValidStart && parsedStart) {
+    const defaultEnd = new Date(parsedStart.getTime() + 60 * 60 * 1000);
+    const formattedEnd = formatDateInTimeZone(defaultEnd, resolvedTimeZone);
+    endDate = formattedEnd.date;
+    endTime = formattedEnd.time;
   }
 
   return {

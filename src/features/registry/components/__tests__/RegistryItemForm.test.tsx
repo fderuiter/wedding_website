@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import RegistryItemForm from '../RegistryItemForm';
+import { createMockContributor } from '@/testing/factories/registryFactory';
 
 const originalFetch = global.fetch;
 
@@ -432,5 +433,114 @@ describe('RegistryItemForm', () => {
 
     expect(window.sessionStorage.getItem('registry_item_form_add')).toBeNull();
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables Import from Product URL in edit mode with an overwrite confirmation prompt before replacing populated fields', async () => {
+    window.sessionStorage.clear();
+    const confirmSpy = jest.spyOn(window, 'confirm');
+    const mockFetch = jest
+      .fn()
+      .mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            name: 'Updated Cast Iron Dutch Oven',
+            price: 380,
+            category: 'Kitchen',
+            imageUrl: 'https://retailer.com/dutch-oven.jpg',
+          }),
+      } as Response) as jest.Mock;
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    render(
+      <RegistryItemForm
+        mode="edit"
+        initialValues={{
+          id: 'item-edit-scrape',
+          name: 'Old Dutch Oven',
+          price: 320,
+          quantity: 1,
+          category: 'Kitchen',
+        }}
+        onSubmit={jest.fn()}
+      />
+    );
+
+    const scrapeInput = screen.getByLabelText(/Import from Product URL/i);
+    expect(scrapeInput).toBeInTheDocument();
+
+    fireEvent.change(scrapeInput, {
+      target: { value: 'https://retailer.com/new-dutch-oven' },
+    });
+
+    // First attempt: user cancels overwrite confirmation
+    confirmSpy.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
+    expect(confirmSpy).toHaveBeenCalledWith(
+      expect.stringContaining('overwrite existing item details')
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/Item Name/i)).toHaveValue('Old Dutch Oven');
+
+    // Second attempt: user confirms overwrite
+    confirmSpy.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: /^Import$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Item Name/i)).toHaveValue('Updated Cast Iron Dutch Oven');
+    });
+    expect(screen.getByLabelText(/Price/i)).toHaveValue(380);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    confirmSpy.mockRestore();
+  });
+
+  it('blocks disabling group gifting on a physical item with fractional active contributions and renders inline recovery guidance', async () => {
+    window.sessionStorage.clear();
+    const onSubmit = jest.fn();
+
+    render(
+      <RegistryItemForm
+        mode="edit"
+        initialValues={{
+          id: 'item-partial-group',
+          itemType: 'PHYSICAL',
+          name: 'Stand Mixer',
+          price: 400,
+          quantity: 1,
+          category: 'Kitchen',
+          isGroupGift: true,
+          amountContributed: 100,
+          contributors: [
+            createMockContributor({
+              id: 'c-1',
+              name: 'Jordan Guest',
+              amount: 100,
+              status: 'CONFIRMED',
+              date: '2026-06-01T00:00:00.000Z',
+            }),
+          ],
+        }}
+        onSubmit={onSubmit}
+      />
+    );
+
+    expect(screen.getByTestId('group-gift-lock-hint')).toHaveTextContent(
+      /Group mode is required while partial contributions \(\$100\.00\) do not divide evenly into \$400\.00 units/i
+    );
+
+    fireEvent.click(screen.getByLabelText(/Allow Group Gifting/i));
+
+    const guardrailAlert = screen.getByTestId('group-gift-guardrail-error');
+    expect(guardrailAlert).toHaveAttribute('role', 'alert');
+    expect(guardrailAlert).toHaveTextContent(
+      /Cannot disable group gifting while partial contributions \(\$100\.00\) do not match whole item units \(\$400\.00 each\)/i
+    );
+
+    fireEvent.submit(screen.getByTestId('form'));
+
+    await waitFor(() => {
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
   });
 });

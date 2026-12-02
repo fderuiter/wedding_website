@@ -25,6 +25,7 @@ import {
   toPhotoDto,
 } from '../dtoMappers';
 import { buildSubEventIcs } from '../exporters';
+import { isFeatureEnabled } from '@/lib/modules';
 import { synthesizeDemoHouseholdMembersFromInvitations } from '../seeds';
 import { createCompactUploadThumbnail, createDemoSvgDataUrl } from '../svgAssets';
 import { normalizePartyTags, splitMemberFullName } from '@/utils/invitationValidation';
@@ -238,9 +239,14 @@ export async function handlePublicRoutes(
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
     const activeInvite = resolveActiveInvitation(snapshot);
-    const sortedEvents = [...snapshot.subEvent].sort((a, b) =>
-      (a.startTime ?? '').localeCompare(b.startTime ?? ''),
-    );
+    const sortedEvents = [...snapshot.subEvent].sort((a, b) => {
+      const timeA = a.startTime ? new Date(a.startTime).getTime() : Number.POSITIVE_INFINITY;
+      const timeB = b.startTime ? new Date(b.startTime).getTime() : Number.POSITIVE_INFINITY;
+      const safeA = Number.isNaN(timeA) ? Number.POSITIVE_INFINITY : timeA;
+      const safeB = Number.isNaN(timeB) ? Number.POSITIVE_INFINITY : timeB;
+      if (safeA !== safeB) return safeA - safeB;
+      return a.id.localeCompare(b.id);
+    });
 
     const visibleEvents = sortedEvents.filter((event) => {
       if (!event.isPrivate) return true;
@@ -343,6 +349,9 @@ export async function handlePublicRoutes(
       rsvpClosedMessage:
         config.rsvpClosedMessage ||
         'Online RSVPs are now closed. Please contact the hosts directly if your plans or dietary needs have changed.',
+      showAddToCalendar:
+        (config.showAddToCalendar !== false) &&
+        isFeatureEnabled('addToCalendar', config.modules),
     });
   }
 
@@ -351,11 +360,21 @@ export async function handlePublicRoutes(
     const eventId = decodeURIComponent(icsMatch[1]);
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
+    const calendarEnabled =
+      (config.showAddToCalendar !== false) &&
+      isFeatureEnabled('addToCalendar', config.modules);
+    if (!calendarEnabled) {
+      return errorJson(404, 'Calendar exports are disabled.');
+    }
     const subEvent = snapshot.subEvent.find((e) => e.id === eventId);
     if (!subEvent) {
       return errorJson(404, 'Schedule event not found');
     }
-    const { filename, content } = buildSubEventIcs(subEvent, config);
+    const builtIcs = buildSubEventIcs(subEvent, config);
+    if (!builtIcs) {
+      return errorJson(422, 'Calendar export is unavailable until a start time is scheduled.');
+    }
+    const { filename, content } = builtIcs;
     return binaryResponse(content, 'text/calendar; charset=utf-8', {
       'Content-Disposition': `attachment; filename="${filename}"`,
     });

@@ -1998,6 +1998,11 @@
                         "default": "",
                         "type": "string"
                       },
+                      "attireRules": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 300
+                      },
                       "isPrivate": {
                         "default": false,
                         "type": "boolean"
@@ -4944,6 +4949,11 @@
                         "default": "",
                         "type": "string"
                       },
+                      "attireRules": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 300
+                      },
                       "isPrivate": {
                         "default": false,
                         "type": "boolean"
@@ -6824,6 +6834,14 @@
           },
           {
             "name": "txn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "note",
             "in": "query",
             "required": false,
             "schema": {
@@ -12896,6 +12914,11 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "attireRules": {
+                            "nullable": true,
+                            "type": "string",
+                            "maxLength": 300
+                          },
                           "isPrivate": {
                             "type": "boolean"
                           },
@@ -14808,6 +14831,11 @@
                           "nullable": true,
                           "type": "string",
                           "maxLength": 100
+                        },
+                        "attireRules": {
+                          "nullable": true,
+                          "type": "string",
+                          "maxLength": 300
                         },
                         "isPrivate": {
                           "type": "boolean"
@@ -26362,6 +26390,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -28568,6 +28604,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -30416,6 +30460,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -31307,6 +31359,16 @@
               }
             }
           },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too Many Requests",
             "content": {
@@ -31443,6 +31505,9 @@
                     },
                     "rsvpClosedMessage": {
                       "type": "string"
+                    },
+                    "showAddToCalendar": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -31459,7 +31524,8 @@
                     "rsvpDeadlineDate",
                     "rsvpFormattedDeadline",
                     "timezone",
-                    "rsvpClosedMessage"
+                    "rsvpClosedMessage",
+                    "showAddToCalendar"
                   ]
                 }
               }
