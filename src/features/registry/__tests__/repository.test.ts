@@ -298,6 +298,108 @@ describe('RegistryRepository', () => {
         },
       });
     });
+
+    it('acquires FOR UPDATE lock, recalculates purchased to false when quantity increases from 1 to 2 on a claimed $50 item, and preserves active contributors', async () => {
+      const activeContributor = {
+        id: 'contrib-1',
+        registryItemId: 'item-qty-1',
+        name: 'Jordan Guest',
+        email: 'jordan@example.com',
+        amount: 50,
+        refundedAmount: 0,
+        status: 'CONFIRMED',
+        thankYouStatus: 'Unsent',
+        date: new Date('2026-06-01T00:00:00Z'),
+      };
+      const existingClaimed = {
+        ...mockRegistryItem,
+        id: 'item-qty-1',
+        itemType: 'PHYSICAL',
+        price: 50,
+        quantity: 1,
+        isGroupGift: false,
+        amountContributed: 50,
+        purchased: true,
+        purchaserName: 'Jordan Guest',
+        contributors: [activeContributor],
+      };
+
+      let currentState: any = { ...existingClaimed };
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'item-qty-1' }]),
+        registryItem: {
+          findUnique: jest.fn().mockImplementation(() => Promise.resolve(currentState)),
+          update: jest.fn().mockImplementation(({ data }: any) => {
+            currentState = { ...currentState, ...data };
+            return Promise.resolve(currentState);
+          }),
+        },
+        contributor: {
+          update: jest.fn(),
+          delete: jest.fn(),
+        },
+        snapshotVersion: {
+          create: jest.fn(),
+          findMany: jest.fn().mockResolvedValue([]),
+          deleteMany: jest.fn(),
+        },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementationOnce((cb) => cb(tx));
+
+      const updated = await registryRepository.updateItem('item-qty-1', { quantity: 2 });
+
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      const sqlArg = tx.$queryRaw.mock.calls[0][0];
+      expect(sqlArg.strings.join('?')).toContain('FOR UPDATE');
+      expect(updated.quantity).toBe(2);
+      expect(updated.amountContributed).toBe(50);
+      expect(updated.purchased).toBe(false);
+      expect(updated.contributors).toHaveLength(1);
+      expect(updated.contributors[0].status).toBe('CONFIRMED');
+      expect(tx.contributor.update).not.toHaveBeenCalled();
+    });
+
+    it('rejects setting isGroupGift to false with HTTP 409 on a $400 PHYSICAL item with $100 raised', async () => {
+      const fractionalGroupItem = {
+        ...mockRegistryItem,
+        id: 'item-guard-400',
+        itemType: 'PHYSICAL',
+        price: 400,
+        quantity: 1,
+        isGroupGift: true,
+        amountContributed: 100,
+        purchased: false,
+        contributors: [
+          {
+            id: 'c-frac-1',
+            registryItemId: 'item-guard-400',
+            name: 'Partial Giver',
+            amount: 100,
+            refundedAmount: 0,
+            status: 'RESERVED',
+            thankYouStatus: 'Unsent',
+            date: new Date('2026-06-01T00:00:00Z'),
+          },
+        ],
+      };
+
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'item-guard-400' }]),
+        registryItem: {
+          findUnique: jest.fn().mockResolvedValue(fractionalGroupItem),
+          update: jest.fn(),
+        },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementationOnce((cb) => cb(tx));
+
+      await expect(
+        registryRepository.updateItem('item-guard-400', { isGroupGift: false })
+      ).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringMatching(/Cannot disable group gifting/i),
+      });
+      expect(tx.registryItem.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('deleteItem', () => {

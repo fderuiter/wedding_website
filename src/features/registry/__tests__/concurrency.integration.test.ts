@@ -3,6 +3,7 @@
  */
 
 import { createRegistryRepository } from '../repository';
+import { RegistryItemAdminService } from '../admin.service';
 import { dispatchContributionNotifications } from '../notifications';
 import { MultiChannelMessagingProvider } from '@/features/broadcast';
 import { Pool } from 'pg';
@@ -300,5 +301,114 @@ describe('Registry Gift Contribution Concurrency & Row-Level Locking', () => {
     });
     expect(afterNulls!.amountContributed).toBe(125);
     expect(afterNulls!.contributors).toHaveLength(2);
-  });
+  }, 30000);
+
+  test('recalculates purchased transactionally on fund goal/quantity edits and enforces HTTP 409 fractional group-gift guardrails in PostgreSQL', async () => {
+    const realAdminService = new RegistryItemAdminService(realPrisma);
+    const media = await realPrisma.media.findFirstOrThrow();
+
+    // 1. Funded $500 fund raised to $1,000 reopens for $500 remaining gift without losing contributor
+    const fund = await realPrisma.registryItem.create({
+      data: {
+        name: 'Honeymoon Flights Fund',
+        description: 'Round-trip airfare.',
+        category: 'Travel',
+        itemType: 'CASH_FUND',
+        price: 500,
+        imageId: media.id,
+        quantity: 1,
+        isGroupGift: true,
+        amountContributed: 0,
+        purchased: false,
+      },
+    });
+
+    const fullyFunded = await realRepository.contributeToItem(fund.id, {
+      name: 'First Donor',
+      amount: 500,
+    });
+    expect(fullyFunded.purchased).toBe(true);
+    expect(fullyFunded.amountContributed).toBe(500);
+
+    const raisedFund = await realAdminService.update(fund.id, { price: 1000 }, 'Admin');
+    expect(raisedFund.price).toBe(1000);
+    expect(raisedFund.purchased).toBe(false);
+    expect(raisedFund.amountContributed).toBe(500);
+
+    const secondGift = await realRepository.contributeToItem(fund.id, {
+      name: 'Second Donor',
+      amount: 500,
+    });
+    expect(secondGift.purchased).toBe(true);
+    expect(secondGift.amountContributed).toBe(1000);
+    expect(secondGift.contributors).toHaveLength(2);
+
+    // 2. Lowering quantity from 4 to 2 when $130 (2 x $65) is already claimed marks purchased=true immediately
+    const towels = await realPrisma.registryItem.create({
+      data: {
+        name: 'Luxury Bath Towel Set',
+        description: 'Plush cotton towels.',
+        category: 'Bath',
+        itemType: 'PHYSICAL',
+        price: 65,
+        imageId: media.id,
+        quantity: 4,
+        isGroupGift: false,
+        amountContributed: 0,
+        purchased: false,
+      },
+    });
+
+    const partialTowels = await realRepository.contributeToItem(towels.id, {
+      name: 'Sarah Johnson',
+      amount: 130,
+    });
+    expect(partialTowels.purchased).toBe(false);
+    expect(partialTowels.amountContributed).toBe(130);
+
+    const loweredQtyTowels = await realRepository.updateItem(towels.id, { quantity: 2 });
+    expect(loweredQtyTowels.quantity).toBe(2);
+    expect(loweredQtyTowels.amountContributed).toBe(130);
+    expect(loweredQtyTowels.purchased).toBe(true);
+
+    // 3. Disabling isGroupGift on a $400 PHYSICAL item with $100 raised throws HTTP 409
+    const mixer = await realPrisma.registryItem.create({
+      data: {
+        name: 'Stand Mixer',
+        description: 'Countertop stand mixer.',
+        category: 'Kitchen',
+        itemType: 'PHYSICAL',
+        price: 400,
+        imageId: media.id,
+        quantity: 1,
+        isGroupGift: true,
+        amountContributed: 0,
+        purchased: false,
+      },
+    });
+
+    await realRepository.contributeToItem(mixer.id, {
+      name: 'Partial Contributor',
+      amount: 100,
+    });
+
+    await expect(
+      realRepository.updateItem(mixer.id, { isGroupGift: false })
+    ).rejects.toMatchObject({
+      statusCode: 409,
+    });
+
+    await expect(
+      realAdminService.update(mixer.id, { isGroupGift: false }, 'Admin')
+    ).rejects.toMatchObject({
+      statusCode: 409,
+    });
+
+    const persistedMixer = await realPrisma.registryItem.findUniqueOrThrow({
+      where: { id: mixer.id },
+    });
+    expect(persistedMixer.isGroupGift).toBe(true);
+    expect(persistedMixer.amountContributed).toBe(100);
+    expect(persistedMixer.purchased).toBe(false);
+  }, 30000);
 });

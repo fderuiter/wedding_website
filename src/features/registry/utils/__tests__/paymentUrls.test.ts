@@ -145,5 +145,48 @@ describe('paymentUrls utility', () => {
       expect(getPaymentUrl('Custom', 'random-username')).toBeNull();
       expect(getPaymentUrl(null, 'https://example.com/pay')).toBe('https://example.com/pay');
     });
+
+    it('routes PayPal email and phone handles to manual_handle while keeping PayPal.me usernames on https://paypal.me/', () => {
+      const emailDescriptor = getPaymentDescriptor(
+        'PayPal',
+        'couple@example.com',
+        100,
+        'Honeymoon Fund'
+      );
+      expect(emailDescriptor).toMatchObject({
+        kind: 'manual_handle',
+        providerLabel: 'PayPal',
+        url: null,
+        supportsQrCode: false,
+        copyValue: 'couple@example.com',
+      });
+
+      const phoneDescriptor = getPaymentDescriptor('PayPal', '(555) 234-5678', 50, 'Honeymoon Fund');
+      expect(phoneDescriptor).toMatchObject({
+        kind: 'manual_handle',
+        providerLabel: 'PayPal',
+        url: null,
+        supportsQrCode: false,
+        copyValue: '(555) 234-5678',
+      });
+
+      const meDescriptor = getPaymentDescriptor('PayPal', 'happycouple', 100, 'Honeymoon Fund');
+      expect(meDescriptor).toMatchObject({
+        kind: 'deep_link',
+        url: 'https://paypal.me/happycouple/100.00',
+        supportsQrCode: true,
+      });
+    });
+
+    it('appends note query parameter alongside txn=pay and amount on Venmo deep links', () => {
+      const descriptor = getPaymentDescriptor('Venmo', '@alex-and-taylor', 100, 'Stand Mixer');
+      expect(descriptor.kind).toBe('deep_link');
+      expect(descriptor.url).toBe(
+        'https://venmo.com/u/alex-and-taylor?txn=pay&amount=100.00&note=Stand+Mixer'
+      );
+
+      const withoutAmount = getPaymentDescriptor('Venmo', '@alex-and-taylor', 0, 'Honeymoon Fund');
+      expect(withoutAmount.url).toBe('https://venmo.com/u/alex-and-taylor');
+    });
   });
 });

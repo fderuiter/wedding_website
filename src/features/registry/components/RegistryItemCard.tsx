@@ -514,11 +514,19 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     Math.round((baseContributionAmount - estimatedProcessingFee) * 100) / 100
   );
   const paymentDescriptor = useMemo(
-    () => getPaymentDescriptor(effectiveHandleType, effectiveHandleValue, baseContributionAmount),
-    [effectiveHandleType, effectiveHandleValue, baseContributionAmount]
+    () =>
+      getPaymentDescriptor(
+        effectiveHandleType,
+        effectiveHandleValue,
+        baseContributionAmount,
+        item.name
+      ),
+    [effectiveHandleType, effectiveHandleValue, baseContributionAmount, item.name]
   );
   const paymentUrl = paymentDescriptor.url;
   const isManualZelle = paymentDescriptor.kind === 'manual_zelle';
+  const isManualHandle = paymentDescriptor.kind === 'manual_handle';
+  const isManualTransfer = isManualZelle || isManualHandle;
 
   const initialElementsAmount = item.isGroupGift
     ? Math.min(100, remainingAmount > 0 ? remainingAmount : item.price)
@@ -1513,30 +1521,27 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               <span className="text-sm font-mono text-primary font-bold select-all">
                 {effectiveHandleValue}
               </span>
-              {isManualZelle ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="copy-payment-handle-button"
-                  onClick={() => void handleCopyPaymentHandle()}
-                  className="inline-flex items-center gap-1.5 text-xs"
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="copy-payment-handle-button"
+                onClick={() => void handleCopyPaymentHandle()}
+                className="inline-flex items-center gap-1.5 text-xs"
+              >
+                <Icon name={copiedHandle ? 'Check' : 'Copy'} className="w-3.5 h-3.5" />
+                {copiedHandle ? 'Handle Copied!' : 'Copy Handle'}
+              </Button>
+              {!isManualTransfer && paymentUrl && (
+                <AccessibleExternalLink
+                  href={paymentUrl}
+                  className="inline-flex items-center gap-1 text-xs text-primary dark:text-primary hover:underline font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                  srContext={`for ${effectiveHandleType || 'Payment App'}`}
+                  showIcon
+                  iconClassName="w-3.5 h-3.5"
                 >
-                  <Icon name={copiedHandle ? 'Check' : 'Copy'} className="w-3.5 h-3.5" />
-                  {copiedHandle ? 'Handle Copied!' : 'Copy Handle'}
-                </Button>
-              ) : (
-                paymentUrl && (
-                  <AccessibleExternalLink
-                    href={paymentUrl}
-                    className="inline-flex items-center gap-1 text-xs text-primary dark:text-primary hover:underline font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
-                    srContext={`for ${effectiveHandleType || 'Payment App'}`}
-                    showIcon
-                    iconClassName="w-3.5 h-3.5"
-                  >
-                    <span>Open Link</span>
-                  </AccessibleExternalLink>
-                )
+                  <span>Open Link</span>
+                </AccessibleExternalLink>
               )}
             </div>
             {isManualZelle ? (
@@ -1548,6 +1553,14 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                 {isDirectMode && !isSampleLocked && !isConfirmedSuccess && !item.purchased
                   ? ' Then record your contribution below so the couple can thank you.'
                   : ''}
+              </p>
+            ) : isManualHandle ? (
+              <p
+                data-testid="manual-handle-instructions"
+                className="text-xs text-gray-600 dark:text-gray-300 mt-1.5"
+              >
+                {paymentDescriptor.instructions ||
+                  'Open your payment app, copy this recipient handle, send your gift, and submit the form below to record your contribution.'}
               </p>
             ) : (
               isDirectMode &&

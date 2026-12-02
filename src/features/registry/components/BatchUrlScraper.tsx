@@ -55,7 +55,7 @@ export const BatchUrlScraper: React.FC<BatchUrlScraperProps> = ({ onSuccess }) =
     setDraft,
     onResetDraft: resetPersistedDraft,
     onSuccess,
-    includePaymentHandles: false,
+    includePaymentHandles: true,
     formatSuccessToast: (validCount) =>
       `Successfully added ${validCount} items to your registry!`,
   });
