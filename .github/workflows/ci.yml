@@ -802,23 +802,7 @@ jobs:
           key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
       - name: Configure APT resilience for Playwright OS dependencies
         timeout-minutes: 2
-        run: |
-          sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service 2>/dev/null || true
-          sudo systemctl kill --kill-who=all apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null || true
-          while sudo fuser /var/lib/apt/lists/lock /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend /var/cache/apt/archives/lock >/dev/null 2>&1; do sleep 1; done
-          sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a 2>/dev/null || true
-          sudo rm -f /var/lib/man-db/auto-update
-          if [ -s /etc/apt/sources.list.d/ubuntu.sources ] || grep -Eq '^[[:space:]]*deb ' /etc/apt/sources.list 2>/dev/null; then
-            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
-          fi
-          printf '%s\n' \
-            'Acquire::Retries "3";' \
-            'Acquire::http::Timeout "15";' \
-            'Acquire::https::Timeout "15";' \
-            'Acquire::ForceIPv4 "true";' \
-            'DPkg::Lock::Timeout "60";' \
-            'Dpkg::Options { "--force-confdef"; "--force-confold"; };' \
-            | sudo tee /etc/apt/apt.conf.d/99playwright-ci >/dev/null
+        run: bash scripts/configure-playwright-apt.sh
       - name: Install Playwright Chromium Browser
         if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
@@ -904,23 +888,7 @@ jobs:
           key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
       - name: Configure APT resilience for Playwright OS dependencies
         timeout-minutes: 2
-        run: |
-          sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service 2>/dev/null || true
-          sudo systemctl kill --kill-who=all apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null || true
-          while sudo fuser /var/lib/apt/lists/lock /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend /var/cache/apt/archives/lock >/dev/null 2>&1; do sleep 1; done
-          sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a 2>/dev/null || true
-          sudo rm -f /var/lib/man-db/auto-update
-          if [ -s /etc/apt/sources.list.d/ubuntu.sources ] || grep -Eq '^[[:space:]]*deb ' /etc/apt/sources.list 2>/dev/null; then
-            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
-          fi
-          printf '%s\n' \
-            'Acquire::Retries "3";' \
-            'Acquire::http::Timeout "15";' \
-            'Acquire::https::Timeout "15";' \
-            'Acquire::ForceIPv4 "true";' \
-            'DPkg::Lock::Timeout "60";' \
-            'Dpkg::Options { "--force-confdef"; "--force-confold"; };' \
-            | sudo tee /etc/apt/apt.conf.d/99playwright-ci >/dev/null
+        run: bash scripts/configure-playwright-apt.sh
       - name: Install Playwright Chromium Browser
         if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
@@ -1173,23 +1141,7 @@ jobs:
           key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
       - name: Configure APT resilience for Playwright OS dependencies
         timeout-minutes: 2
-        run: |
-          sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service 2>/dev/null || true
-          sudo systemctl kill --kill-who=all apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null || true
-          while sudo fuser /var/lib/apt/lists/lock /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend /var/cache/apt/archives/lock >/dev/null 2>&1; do sleep 1; done
-          sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a 2>/dev/null || true
-          sudo rm -f /var/lib/man-db/auto-update
-          if [ -s /etc/apt/sources.list.d/ubuntu.sources ] || grep -Eq '^[[:space:]]*deb ' /etc/apt/sources.list 2>/dev/null; then
-            sudo find /etc/apt/sources.list.d -maxdepth 1 \( -type f -o -type l \) ! -name 'ubuntu.sources' -delete
-          fi
-          printf '%s\n' \
-            'Acquire::Retries "3";' \
-            'Acquire::http::Timeout "15";' \
-            'Acquire::https::Timeout "15";' \
-            'Acquire::ForceIPv4 "true";' \
-            'DPkg::Lock::Timeout "60";' \
-            'Dpkg::Options { "--force-confdef"; "--force-confold"; };' \
-            | sudo tee /etc/apt/apt.conf.d/99playwright-ci >/dev/null
+        run: bash scripts/configure-playwright-apt.sh
       - name: Install Playwright Chromium Browser
         if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
@@ -1456,6 +1408,7 @@ jobs:
           if [ "$BUILT_DEMO_BASE" != "$EXPECTED_DEMO_BASE" ]; then
             echo "Rebuilding static demo for Pages base path: ${EXPECTED_DEMO_BASE}"
             NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export
+            bash scripts/configure-playwright-apt.sh
             npx playwright install --with-deps chromium
             NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run test:e2e:static
             rm -rf docs-portal/.vitepress/dist/demo
@@ -1482,6 +1435,7 @@ jobs:
           if [ "$BUILT_STORYBOOK_BASE" != "$EXPECTED_STORYBOOK_BASE" ]; then
             echo "Rebuilding static Storybook for Pages base path: ${EXPECTED_STORYBOOK_BASE}"
             NEXT_PUBLIC_BASE_PATH="$EXPECTED_STORYBOOK_BASE" npm run build-storybook
+            bash scripts/configure-playwright-apt.sh
             npx playwright install --with-deps chromium
             NEXT_PUBLIC_BASE_PATH="$EXPECTED_STORYBOOK_BASE" npm run test:e2e:storybook
             bash scripts/release-integrity.sh generate-tree-sums storybook-static
