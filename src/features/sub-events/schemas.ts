@@ -5,6 +5,14 @@ import {
   MAX_RSVP_PLUS_ONE_COUNT,
   MealOptionSchema,
   CustomRsvpQuestionSchema,
+  PlusOneNamesSubmissionSchema,
+  RealCompanionFullNameSchema,
+  RsvpDraftAddressSchema,
+  RsvpDraftEventItemSchema,
+  RsvpDraftMemberItemSchema,
+  RsvpDraftPartyMemberSchema,
+  RsvpDraftPatchSchema,
+  isPlaceholderPlusOneName,
   normalizeMealOptions,
   normalizeCustomQuestions,
   normalizeMealSelections,
@@ -12,9 +20,12 @@ import {
   normalizePlusOneNames,
   type MealOptionDTO,
   type CustomRsvpQuestionDTO,
+  type RsvpDraftData,
+  type RsvpDraftPatchInput,
 } from '@/utils/rsvpPrompts';
 
 export {
+  isPlaceholderPlusOneName,
   normalizeMealOptions,
   normalizeCustomQuestions,
   normalizeMealSelections,
@@ -116,7 +127,7 @@ export const SubEventRsvpSubmissionItemSchema = z
     clearDietaryNotes: z.boolean().optional(),
     mealSelections: z.array(z.string().max(100)).max(MAX_RSVP_PLUS_ONE_COUNT + 1).optional(),
     customAnswers: z.record(z.string().max(100), z.string().max(1000)).optional(),
-    plusOneNames: z.array(z.string().max(120)).max(MAX_RSVP_PLUS_ONE_COUNT).optional(),
+    plusOneNames: PlusOneNamesSubmissionSchema,
     memberRsvps: z
       .array(SubEventMemberRsvpItemSchema)
       .min(1, 'At least one household member RSVP is required.')
@@ -133,11 +144,30 @@ export const SubEventRsvpSubmissionItemSchema = z
     }
   });
 
+export const SubEventRsvpPartyMemberUpdateSchema = z.object({
+  id: z.string().trim().min(1, 'Household member ID is required.'),
+  fullName: RealCompanionFullNameSchema,
+  dietaryNotes: z.string().trim().max(500).nullable().optional(),
+});
+
+export type SubEventRsvpPartyMemberUpdate = z.infer<typeof SubEventRsvpPartyMemberUpdateSchema>;
+
 export const SubEventRsvpBatchSubmissionSchema = z.object({
   rsvps: z.array(SubEventRsvpSubmissionItemSchema).min(1, 'At least one RSVP submission is required.'),
+  partyMembers: z.array(SubEventRsvpPartyMemberUpdateSchema).max(25).optional(),
 });
 
 export type SubEventRsvpSubmissionItem = z.infer<typeof SubEventRsvpSubmissionItemSchema>;
+
+export {
+  RsvpDraftAddressSchema,
+  RsvpDraftEventItemSchema,
+  RsvpDraftMemberItemSchema,
+  RsvpDraftPartyMemberSchema,
+  RsvpDraftPatchSchema,
+  type RsvpDraftData,
+  type RsvpDraftPatchInput,
+};
 
 export const UpdateSubEventAccessSchema = z.object({
   invitationCodeId: z.string().min(1, 'invitationCodeId is required.'),

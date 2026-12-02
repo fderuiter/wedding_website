@@ -3,16 +3,18 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import {
   MAX_RSVP_PLUS_ONE_COUNT,
+  isPlaceholderPlusOneName,
   normalizeMealOptions,
   normalizeCustomQuestions,
   normalizeMealSelections,
   normalizeCustomAnswers,
   normalizePlusOneNames,
+  type RsvpDraftData,
 } from '@/utils/rsvpPrompts';
-import { isPlaceholderPlusOneName } from '@/features/registry';
 import type {
   MealOptionDTO,
   CustomRsvpQuestionDTO,
+  SubEventRsvpPartyMemberUpdate,
   SubEventRsvpSubmissionItem,
 } from '@/features/sub-events';
 import { withBasePath } from '@/lib/basePath';
@@ -130,6 +132,7 @@ function getPlusOneValidationError(
 interface EventValidationResult {
   summaryError: string | null;
   fieldErrors: Record<string, string>;
+  namedIssues: string[];
 }
 
 function validateEventRsvp(
@@ -140,7 +143,9 @@ function validateEventRsvp(
   householdMembers?: ScheduleHouseholdMember[] | null
 ): EventValidationResult {
   const fieldErrors: Record<string, string> = {};
+  const namedIssues: string[] = [];
   let summaryError: string | null = null;
+  const eventLabel = meta?.title?.trim() || 'this event';
 
   const activeMembers = Array.isArray(householdMembers) ? householdMembers : [];
   if (activeMembers.length > 0 && Array.isArray(current.memberRsvps)) {
@@ -163,9 +168,13 @@ function validateEventRsvp(
       const memberStatus = mr?.status ?? 'pending';
       const effectiveName = resolveMemberEffectiveName(member, mr);
       const displayName =
-        effectiveName || (member.role === 'PLUS_ONE' ? 'your plus-one guest' : member.fullName);
+        effectiveName ||
+        (member.role === 'PLUS_ONE' || isPlaceholderPlusOneName(member.fullName)
+          ? 'your plus-one guest'
+          : member.fullName);
 
       if (memberStatus !== 'attending' && memberStatus !== 'declined') {
+        namedIssues.push(`${displayName}'s response in ${eventLabel}`);
         if (activeMembers.length === 1) {
           const soloErr = 'Please select Attending or Declined before saving.';
           fieldErrors[`memberStatus.${member.id}`] = soloErr;
@@ -182,11 +191,14 @@ function validateEventRsvp(
       } else if (memberStatus === 'attending') {
         anyAttending = true;
         if (
-          member.role === 'PLUS_ONE' &&
+          (member.role === 'PLUS_ONE' || isPlaceholderPlusOneName(member.fullName)) &&
           (!effectiveName || isPlaceholderPlusOneName(effectiveName))
         ) {
           fieldErrors[`memberName.${member.id}`] =
             'Please enter the full name for this plus-one guest.';
+          fieldErrors[`memberCompanionName.${member.id}`] =
+            'Please enter a real full name instead of a placeholder like "Plus-One #1".';
+          namedIssues.push(`Plus-One companion's full name for ${eventLabel}`);
           if (!summaryError) {
             summaryError =
               attendingPlusOnesCount <= 1
@@ -199,6 +211,7 @@ function validateEventRsvp(
           const mealId = (mr?.mealOptionId ?? '').trim();
           if (!mealId || !validMealIds.has(mealId)) {
             fieldErrors[`memberMeal.${member.id}`] = 'Please select an entrée option.';
+            namedIssues.push(`${displayName}'s entrée in ${eventLabel}`);
             missingMealCount += 1;
             if (!firstMissingMealDisplayName) {
               firstMissingMealDisplayName = displayName;
@@ -224,12 +237,14 @@ function validateEventRsvp(
         if (question.required && !answer) {
           const qErr = `Please answer required question: "${question.prompt}".`;
           fieldErrors[`customAnswers.${question.id}`] = qErr;
+          namedIssues.push(`"${question.prompt}" in ${eventLabel}`);
           if (!summaryError) {
             summaryError = qErr;
           }
         } else if (answer && question.type === 'choice' && !question.options.includes(answer)) {
           const qErr = `Please choose a valid option for "${question.prompt}".`;
           fieldErrors[`customAnswers.${question.id}`] = qErr;
+          namedIssues.push(`"${question.prompt}" in ${eventLabel}`);
           if (!summaryError) {
             summaryError = qErr;
           }
@@ -237,20 +252,52 @@ function validateEventRsvp(
       }
     }
 
-    return { summaryError, fieldErrors };
+    return { summaryError, fieldErrors, namedIssues };
   }
 
   const statusError = getStatusValidationError(current.status);
   if (statusError) {
     fieldErrors.status = statusError;
+    namedIssues.push(`attendance response in ${eventLabel}`);
     summaryError = statusError;
   }
 
   const plusOneError = getPlusOneValidationError(effectivePlusOneCount, maxPlusOnes);
   if (plusOneError) {
     fieldErrors.plusOneCount = plusOneError;
+    namedIssues.push(`plus-one count in ${eventLabel}`);
     if (!summaryError) {
       summaryError = plusOneError;
+    }
+  }
+
+  if (current.status === 'attending' && effectivePlusOneCount > 0) {
+    const requiresAllCompanionNames = Boolean(meta && meta.mealOptions.length > 0);
+    const hasExplicitCompanionEntries = current.plusOneNames.length > 0;
+    if (requiresAllCompanionNames || hasExplicitCompanionEntries) {
+      for (let pIdx = 0; pIdx < effectivePlusOneCount; pIdx++) {
+        const rawCompanionName = (current.plusOneNames[pIdx] ?? '').trim();
+        if (!rawCompanionName) {
+          if (requiresAllCompanionNames || hasExplicitCompanionEntries) {
+            fieldErrors[`plusOneNames.${pIdx}`] = 'Please enter the full name for this plus-one guest.';
+            namedIssues.push(`plus-one guest full name in ${eventLabel}`);
+            if (!summaryError) {
+              summaryError =
+                effectivePlusOneCount === 1
+                  ? 'Please enter the full name for your attending plus-one guest.'
+                  : `Please enter full names for all ${effectivePlusOneCount} attending plus-one guests.`;
+            }
+          }
+        } else if (isPlaceholderPlusOneName(rawCompanionName)) {
+          const placeholderMsg =
+            'Please enter a real full name instead of a placeholder like "Plus-One #1".';
+          fieldErrors[`plusOneNames.${pIdx}`] = placeholderMsg;
+          namedIssues.push(`plus-one guest full name in ${eventLabel}`);
+          if (!summaryError) {
+            summaryError = placeholderMsg;
+          }
+        }
+      }
     }
   }
 
@@ -262,23 +309,12 @@ function validateEventRsvp(
         const selectedId = (current.mealSelections[idx] ?? '').trim();
         if (!selectedId || !validMealIds.has(selectedId)) {
           fieldErrors[`mealSelections.${idx}`] = 'Please select an entrée option.';
+          namedIssues.push(`entrée selection in ${eventLabel}`);
           if (!summaryError) {
             summaryError =
               expectedPartySize === 1
                 ? 'Please select an entrée option before saving.'
                 : `Please select an entrée option for all ${expectedPartySize} attending guests.`;
-          }
-        }
-      }
-
-      for (let pIdx = 0; pIdx < effectivePlusOneCount; pIdx++) {
-        if (!(current.plusOneNames[pIdx] ?? '').trim()) {
-          fieldErrors[`plusOneNames.${pIdx}`] = 'Please enter the full name for this plus-one guest.';
-          if (!summaryError) {
-            summaryError =
-              effectivePlusOneCount === 1
-                ? 'Please enter the full name for your attending plus-one guest.'
-                : `Please enter full names for all ${effectivePlusOneCount} attending plus-one guests.`;
           }
         }
       }
@@ -290,12 +326,14 @@ function validateEventRsvp(
         if (question.required && !answer) {
           const qErr = `Please answer required question: "${question.prompt}".`;
           fieldErrors[`customAnswers.${question.id}`] = qErr;
+          namedIssues.push(`"${question.prompt}" in ${eventLabel}`);
           if (!summaryError) {
             summaryError = qErr;
           }
         } else if (answer && question.type === 'choice' && !question.options.includes(answer)) {
           const qErr = `Please choose a valid option for "${question.prompt}".`;
           fieldErrors[`customAnswers.${question.id}`] = qErr;
+          namedIssues.push(`"${question.prompt}" in ${eventLabel}`);
           if (!summaryError) {
             summaryError = qErr;
           }
@@ -304,7 +342,7 @@ function validateEventRsvp(
     }
   }
 
-  return { summaryError, fieldErrors };
+  return { summaryError, fieldErrors, namedIssues };
 }
 
 function cloneRsvpData(data: SubEventRsvpData): SubEventRsvpData {
@@ -788,6 +826,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
   );
   const sharedPlusOneNamesRef = useRef<string[]>(initialSharedPlusOneNames);
   const sharedMemberNamesRef = useRef<Record<string, string>>({});
+  const sharedDietaryNotesRef = useRef<string>('');
   const readOnlyIdsRef = useRef<Set<string>>(
     new Set(
       (options?.initialEvents ?? [])
@@ -1087,7 +1126,16 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         }
 
         const prevSharedSnapshot = [...sharedPlusOneNamesRef.current];
+        const prevSharedDietary = sharedDietaryNotesRef.current;
         const nextStatus = updates.status ?? existing.current.status;
+        if (
+          updates.dietaryNotes !== undefined &&
+          updates.status === undefined &&
+          nextStatus !== 'declined' &&
+          updates.dietaryNotes.trim().length > 0
+        ) {
+          sharedDietaryNotesRef.current = updates.dietaryNotes;
+        }
         const configuredMax = optionsRef.current?.maxPlusOnes;
         let nextPlusOnes = existing.current.plusOneCount;
         if (nextStatus === 'declined') {
@@ -1209,6 +1257,43 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
                 error: null,
                 fieldErrors: {},
               };
+            }
+          }
+        }
+
+        if (
+          updates.dietaryNotes !== undefined &&
+          updates.status === undefined &&
+          nextStatus !== 'declined' &&
+          updates.dietaryNotes.trim().length > 0
+        ) {
+          const editedDietary = updates.dietaryNotes;
+          const prevDietaryOnTarget = existing.current.dietaryNotes;
+          if (editedDietary !== prevDietaryOnTarget) {
+            for (const [otherId, otherItem] of Object.entries(nextMap)) {
+              if (otherId === subEventId) continue;
+              if (otherItem.current.status === 'declined') continue;
+              const existingOtherDietary = otherItem.current.dietaryNotes;
+              if (
+                !existingOtherDietary.trim() ||
+                existingOtherDietary === prevDietaryOnTarget ||
+                existingOtherDietary === prevSharedDietary
+              ) {
+                const updatedOtherCurrent: SubEventRsvpData = {
+                  ...otherItem.current,
+                  dietaryNotes: editedDietary,
+                };
+                const otherDirty = isRsvpDirty(updatedOtherCurrent, otherItem.baseline);
+                nextMap[otherId] = {
+                  ...otherItem,
+                  current: updatedOtherCurrent,
+                  isDirty: otherDirty,
+                  state: otherDirty ? 'dirty' : 'idle',
+                  message: null,
+                  error: null,
+                  fieldErrors: {},
+                };
+              }
             }
           }
         }
@@ -1755,13 +1840,409 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     }
   }, [dirtyEventIds, eventsMap, apiEndpoint, isAnySubmitting]);
 
+  const syncHouseholdMembers = useCallback((nextMembers: ScheduleHouseholdMember[]) => {
+    householdMembersRef.current = nextMembers;
+    setEventsMap((prev) => {
+      const next: Record<string, SubEventRsvpItemState> = {};
+      for (const [eventId, item] of Object.entries(prev)) {
+        if (!Array.isArray(item.current.memberRsvps)) {
+          next[eventId] = item;
+          continue;
+        }
+        const curByMember = new Map(
+          item.current.memberRsvps.map((mr) => [mr.householdMemberId, mr])
+        );
+        const baseByMember = new Map(
+          (item.baseline.memberRsvps ?? []).map((mr) => [mr.householdMemberId, mr])
+        );
+        const nextMemberRsvps = nextMembers.map((member) => {
+          const cur = curByMember.get(member.id);
+          const syncedFullName =
+            member.role === 'PLUS_ONE' ? createDefaultMemberFullName(member) : undefined;
+          if (cur) {
+            return {
+              ...cur,
+              ...(syncedFullName !== undefined ? { fullName: syncedFullName } : {}),
+            };
+          }
+          return {
+            householdMemberId: member.id,
+            status: 'pending' as const,
+            mealOptionId: '',
+            dietaryNotes: '',
+            ...(syncedFullName !== undefined ? { fullName: syncedFullName } : {}),
+          };
+        });
+        const nextBaseMemberRsvps = Array.isArray(item.baseline.memberRsvps)
+          ? nextMembers.map((member) => {
+            const base = baseByMember.get(member.id);
+            const syncedFullName =
+              member.role === 'PLUS_ONE' ? createDefaultMemberFullName(member) : undefined;
+            if (base) {
+              return {
+                ...base,
+                ...(syncedFullName !== undefined ? { fullName: syncedFullName } : {}),
+              };
+            }
+            return {
+              householdMemberId: member.id,
+              status: 'pending' as const,
+              mealOptionId: '',
+              dietaryNotes: '',
+              ...(syncedFullName !== undefined ? { fullName: syncedFullName } : {}),
+            };
+          })
+          : undefined;
+        const derived = deriveSummaryFromMemberRsvps(nextMemberRsvps, nextMembers);
+        const updatedCurrent: SubEventRsvpData = {
+          ...item.current,
+          status: derived.status,
+          plusOneCount: derived.plusOneCount,
+          mealSelections: derived.mealSelections,
+          plusOneNames: derived.plusOneNames,
+          memberRsvps: nextMemberRsvps,
+        };
+        const updatedBaseline: SubEventRsvpData = nextBaseMemberRsvps
+          ? (() => {
+            const baseDerived = deriveSummaryFromMemberRsvps(nextBaseMemberRsvps, nextMembers);
+            return {
+              ...item.baseline,
+              status: baseDerived.status,
+              plusOneCount: baseDerived.plusOneCount,
+              mealSelections: baseDerived.mealSelections,
+              plusOneNames: baseDerived.plusOneNames,
+              memberRsvps: nextBaseMemberRsvps,
+            };
+          })()
+          : item.baseline;
+        const dirty = isRsvpDirty(updatedCurrent, updatedBaseline);
+        next[eventId] = {
+          ...item,
+          baseline: updatedBaseline,
+          current: updatedCurrent,
+          isDirty: dirty,
+          state: dirty ? 'dirty' : 'idle',
+        };
+      }
+      return next;
+    });
+  }, []);
+
+  const hydrateDraftEvents = useCallback(
+    (draftEvents: NonNullable<RsvpDraftData['events']>) => {
+      if (!draftEvents || typeof draftEvents !== 'object') return;
+      const activeMembers = householdMembersRef.current;
+      setEventsMap((prev) => {
+        const next = { ...prev };
+        for (const [eventId, draftItem] of Object.entries(draftEvents)) {
+          if (readOnlyIdsRef.current.has(eventId) || !draftItem) continue;
+          const existing = next[eventId];
+          const base = existing ? existing.baseline : createEmptyRsvpData(activeMembers);
+          const mergedCandidate = normalizeRsvpData(
+            {
+              status: draftItem.status ?? existing?.current.status ?? base.status,
+              plusOneCount:
+                draftItem.plusOneCount ?? existing?.current.plusOneCount ?? base.plusOneCount,
+              dietaryNotes:
+                draftItem.dietaryNotes ?? existing?.current.dietaryNotes ?? base.dietaryNotes,
+              mealSelections:
+                draftItem.mealSelections ??
+                existing?.current.mealSelections ??
+                base.mealSelections,
+              customAnswers:
+                draftItem.customAnswers ?? existing?.current.customAnswers ?? base.customAnswers,
+              plusOneNames:
+                draftItem.plusOneNames ?? existing?.current.plusOneNames ?? base.plusOneNames,
+              memberRsvps: draftItem.memberRsvps
+                ? draftItem.memberRsvps.map((mr) => ({
+                  householdMemberId: mr.householdMemberId,
+                  status: mr.status,
+                  mealOptionId: mr.mealOptionId ?? '',
+                  dietaryNotes: mr.dietaryNotes ?? '',
+                }))
+                : existing?.current.memberRsvps ?? base.memberRsvps,
+            },
+            activeMembers
+          );
+          const dirty = isRsvpDirty(mergedCandidate, base);
+          next[eventId] = {
+            id: eventId,
+            baseline: base,
+            current: mergedCandidate,
+            state: dirty ? 'dirty' : 'idle',
+            isDirty: dirty,
+            isSubmitting: false,
+            message: null,
+            error: null,
+            fieldErrors: {},
+          };
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const submitAll = useCallback(
+    async (submitOptions?: {
+      partyMembers?: SubEventRsvpPartyMemberUpdate[];
+      externalIssues?: string[];
+    }): Promise<boolean> => {
+      if (inFlightSubmittingRef.current || isAnySubmitting) {
+        return false;
+      }
+
+      const activeMembers =
+        submitOptions?.partyMembers && submitOptions.partyMembers.length > 0
+          ? householdMembersRef.current.map((m) => {
+            const incoming = submitOptions.partyMembers!.find((pm) => pm.id === m.id);
+            if (!incoming) return m;
+            return {
+              ...m,
+              fullName: incoming.fullName.trim() || m.fullName,
+              ...(incoming.dietaryNotes !== undefined
+                ? { dietaryNotes: incoming.dietaryNotes }
+                : {}),
+            };
+          })
+          : householdMembersRef.current;
+
+      const activeMemberById = new Map(activeMembers.map((m) => [m.id, m]));
+      const allItems = Object.values(eventsMap).map((item) => {
+        if (!Array.isArray(item.current.memberRsvps) || activeMembers.length === 0) {
+          return item;
+        }
+        const syncedMemberRsvps = item.current.memberRsvps.map((mr) => {
+          const member = activeMemberById.get(mr.householdMemberId);
+          if (!member || member.role !== 'PLUS_ONE') return mr;
+          const syncedFullName = createDefaultMemberFullName(member);
+          if (syncedFullName && !(mr.fullName ?? '').trim()) {
+            return { ...mr, fullName: syncedFullName };
+          }
+          return mr;
+        });
+        const derived = deriveSummaryFromMemberRsvps(syncedMemberRsvps, activeMembers);
+        return {
+          ...item,
+          current: {
+            ...item.current,
+            status: derived.status,
+            plusOneCount: derived.plusOneCount,
+            mealSelections: derived.mealSelections,
+            plusOneNames: derived.plusOneNames,
+            memberRsvps: syncedMemberRsvps,
+          },
+        };
+      });
+      const configuredMax = optionsRef.current?.maxPlusOnes;
+      const allIssues: string[] = [...(submitOptions?.externalIssues ?? [])];
+      const invalidByEvent: Record<
+        string,
+        { error: string; fieldErrors: Record<string, string> }
+      > = {};
+
+      for (const item of allItems) {
+        const effectiveCount =
+          item.current.status === 'declined' ? 0 : item.current.plusOneCount;
+        const meta = eventMetaRef.current[item.id];
+        const { summaryError, fieldErrors, namedIssues } = validateEventRsvp(
+          item.current,
+          effectiveCount,
+          configuredMax,
+          meta,
+          activeMembers
+        );
+        if (summaryError) {
+          invalidByEvent[item.id] = { error: summaryError, fieldErrors };
+          allIssues.push(...namedIssues);
+        }
+      }
+
+      if (allIssues.length > 0 || Object.keys(invalidByEvent).length > 0) {
+        const uniqueIssues = Array.from(new Set(allIssues));
+        const formattedSummary =
+          uniqueIssues.length === 1
+            ? `1 item needs attention: ${uniqueIssues[0]}.`
+            : `${uniqueIssues.length} items need attention: ${uniqueIssues.join('; ')}.`;
+        setBatchError(formattedSummary);
+        setBatchSuccessMessage(null);
+        setLiveMessage(null);
+        setEventsMap((prev) => {
+          const next = { ...prev };
+          for (const [id, entry] of Object.entries(prev)) {
+            const invalid = invalidByEvent[id];
+            if (invalid) {
+              next[id] = {
+                ...entry,
+                state: 'error',
+                isSubmitting: false,
+                message: invalid.error,
+                error: invalid.error,
+                fieldErrors: invalid.fieldErrors,
+              };
+            } else if (entry.error || Object.keys(entry.fieldErrors).length > 0) {
+              next[id] = {
+                ...entry,
+                state: entry.isDirty ? 'dirty' : 'idle',
+                error: null,
+                message: null,
+                fieldErrors: {},
+              };
+            }
+          }
+          return next;
+        });
+        optionsRef.current?.onError?.(new Error(formattedSummary));
+        return false;
+      }
+
+      if (allItems.length === 0) {
+        return true;
+      }
+
+      inFlightSubmittingRef.current = true;
+      setIsBatchSubmitting(true);
+      setBatchError(null);
+      setBatchSuccessMessage(null);
+
+      setEventsMap((prev) => {
+        const next = { ...prev };
+        for (const item of allItems) {
+          next[item.id] = {
+            ...next[item.id],
+            state: 'submitting',
+            isSubmitting: true,
+            message: null,
+            error: null,
+            fieldErrors: {},
+          };
+        }
+        return next;
+      });
+
+      const payload: {
+        rsvps: SubEventRsvpSubmissionItem[];
+        partyMembers?: SubEventRsvpPartyMemberUpdate[];
+      } = {
+        rsvps: allItems.map((item) =>
+          buildSubmissionPayloadItem(item, eventMetaRef.current[item.id], activeMembers)
+        ),
+        ...(submitOptions?.partyMembers && submitOptions.partyMembers.length > 0
+          ? { partyMembers: submitOptions.partyMembers }
+          : {}),
+      };
+
+      try {
+        const res = await fetch(withBasePath(apiEndpoint), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        const json = await res.json();
+        if (!res.ok) {
+          const httpErr = Object.assign(
+            new Error(json.error || 'Failed to submit RSVPs.'),
+            { status: res.status }
+          );
+          throw httpErr;
+        }
+
+        householdMembersRef.current = activeMembers;
+        const returnedRecords: any[] = Array.isArray(json.data) ? json.data : [];
+
+        setEventsMap((prev) => {
+          const next = { ...prev };
+          for (const item of allItems) {
+            const record = returnedRecords.find((r) => r.subEventId === item.id);
+            const effectivePlusOnes =
+              item.current.status === 'declined' ? 0 : item.current.plusOneCount;
+            const newBaseline: SubEventRsvpData = record
+              ? normalizeRsvpData(
+                {
+                  status: record.status ?? item.current.status,
+                  plusOneCount: record.plusOneCount ?? effectivePlusOnes,
+                  dietaryNotes: record.dietaryNotes ?? item.current.dietaryNotes,
+                  mealSelections: record.mealSelections ?? item.current.mealSelections,
+                  customAnswers: record.customAnswers ?? item.current.customAnswers,
+                  plusOneNames: record.plusOneNames ?? item.current.plusOneNames,
+                  memberRsvps: record.memberRsvps ?? item.current.memberRsvps,
+                },
+                activeMembers
+              )
+              : cloneRsvpData(item.current);
+
+            next[item.id] = {
+              ...next[item.id],
+              baseline: newBaseline,
+              current: cloneRsvpData(newBaseline),
+              state: 'success',
+              isDirty: false,
+              isSubmitting: false,
+              message: 'RSVP submitted successfully!',
+              error: null,
+              fieldErrors: {},
+            };
+          }
+          return next;
+        });
+
+        const count = allItems.length;
+        const successText = `Saved RSVPs for all ${count} event${count === 1 ? '' : 's'}.`;
+        setBatchSuccessMessage(successText);
+        setLiveMessage(`Successfully saved RSVPs for ${count} event${count === 1 ? '' : 's'}.`);
+        optionsRef.current?.onSuccess?.(json.data);
+        return true;
+      } catch (err: any) {
+        const errorMessage = err.message || 'Error submitting RSVPs.';
+        const isRsvpClosedError =
+          err?.status === 403 && !/^Forbidden:\s*You do not have access/i.test(errorMessage);
+        setBatchError(errorMessage);
+        setLiveMessage(isRsvpClosedError ? errorMessage : null);
+
+        setEventsMap((prev) => {
+          const next = { ...prev };
+          for (const item of allItems) {
+            next[item.id] = {
+              ...next[item.id],
+              state: 'error',
+              isSubmitting: false,
+              message: errorMessage,
+              error: errorMessage,
+              fieldErrors: {},
+            };
+          }
+          return next;
+        });
+
+        if (isRsvpClosedError) {
+          optionsRef.current?.onRsvpClosed?.(errorMessage);
+        }
+        optionsRef.current?.onError?.(err);
+        return false;
+      } finally {
+        inFlightSubmittingRef.current = false;
+        setIsBatchSubmitting(false);
+      }
+    },
+    [eventsMap, apiEndpoint, isAnySubmitting]
+  );
+
   return {
+    eventsMap,
     getRsvpState,
     updateRsvp,
     updateMemberRsvp,
     submitSingle,
     submitBatch,
+    submitAll,
     initializeEvents,
+    hydrateDraftEvents,
+    syncHouseholdMembers,
+    clearBatchFeedback: useCallback(() => {
+      setBatchError(null);
+      setBatchSuccessMessage(null);
+    }, []),
     dirtyCount,
     isBatchSubmitting,
     isAnySubmitting,

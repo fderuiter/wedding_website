@@ -132,6 +132,14 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     }
   }
 
+  const extraRecord = parseExtraObject(record.extraFields);
+  const rsvpDraft =
+    extraRecord.rsvpDraft &&
+    typeof extraRecord.rsvpDraft === 'object' &&
+    !Array.isArray(extraRecord.rsvpDraft)
+      ? extraRecord.rsvpDraft
+      : null;
+
   return NextResponse.json({
     success: true,
     data: {
@@ -143,6 +151,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
       state: record.state || '',
       zipCode: record.zipCode || '',
       country: record.country || '',
+      ...(rsvpDraft ? { rsvpDraft } : {}),
       ...(membersPayload !== undefined
         ? {
           householdName: record.householdName || '',
@@ -293,15 +302,33 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
         }
         continue;
       }
-
       const rawTrimmedName = incoming.fullName.trim();
-      const isUnclaimedOpenPlusOne =
-        member.role === 'PLUS_ONE' && (!rawTrimmedName || isPlaceholderPlusOneName(rawTrimmedName));
+      const isExplicitOpenSlot =
+        !rawTrimmedName || rawTrimmedName === OPEN_PLUS_ONE_PLACEHOLDER;
+      if (!isExplicitOpenSlot && isPlaceholderPlusOneName(rawTrimmedName)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+          },
+          { status: 400 }
+        );
+      }
+      const isUnclaimedOpenPlusOne = member.role === 'PLUS_ONE' && isExplicitOpenSlot;
       if (!rawTrimmedName && !isUnclaimedOpenPlusOne) {
         return NextResponse.json(
           {
             success: false,
             error: 'Guest name is required and must be under 100 characters.',
+          },
+          { status: 400 }
+        );
+      }
+      if (rawTrimmedName === OPEN_PLUS_ONE_PLACEHOLDER && member.role !== 'PLUS_ONE') {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
           },
           { status: 400 }
         );
@@ -378,19 +405,63 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
 
     const companions = nextMembers.filter((m) => m.id !== primary?.id);
     const namedCompanions = companions.filter((c) => !isPlaceholderPlusOneName(c.fullName));
+    const nextExtra = parseExtraObject(existing.extraFields);
     if (companions.length > 0) {
       const firstNamedCompanion = namedCompanions[0] ?? null;
       updateData.plusOneFirstName = firstNamedCompanion?.firstName ?? null;
       updateData.plusOneLastName = firstNamedCompanion?.lastName ?? null;
-      const nextExtra = parseExtraObject(existing.extraFields);
       nextExtra.plusOneNames = namedCompanions.map((c) => c.fullName);
-      if (primary?.phone) {
-        nextExtra.phone = primary.phone;
+    } else {
+      const existingCombined = [existing.plusOneFirstName, existing.plusOneLastName]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      if (existingCombined && isPlaceholderPlusOneName(existingCombined)) {
+        updateData.plusOneFirstName = null;
+        updateData.plusOneLastName = null;
       }
-      updateData.extraFields = nextExtra as Prisma.InputJsonValue;
-    } else if (primary?.phone) {
-      const nextExtra = parseExtraObject(existing.extraFields);
+      if (Array.isArray(nextExtra.plusOneNames)) {
+        nextExtra.plusOneNames = nextExtra.plusOneNames.filter(
+          (n): n is string => typeof n === 'string' && !isPlaceholderPlusOneName(n)
+        );
+      }
+    }
+    if (primary?.phone) {
       nextExtra.phone = primary.phone;
+    }
+    if (
+      nextExtra.rsvpDraft &&
+      typeof nextExtra.rsvpDraft === 'object' &&
+      !Array.isArray(nextExtra.rsvpDraft)
+    ) {
+      const draftCopy = { ...(nextExtra.rsvpDraft as Record<string, unknown>) };
+      delete draftCopy.partyMembers;
+      if (!isRosterUpdate || addressLine1 !== undefined || city !== undefined || zipCode !== undefined) {
+        delete draftCopy.address;
+      }
+      const remainingKeys = Object.keys(draftCopy).filter((k) => k !== 'updatedAt');
+      if (remainingKeys.length > 0) {
+        nextExtra.rsvpDraft = draftCopy;
+      } else {
+        delete nextExtra.rsvpDraft;
+      }
+    }
+    updateData.extraFields = nextExtra as Prisma.InputJsonValue;
+  } else {
+    const nextExtra = parseExtraObject(existing.extraFields);
+    if (
+      nextExtra.rsvpDraft &&
+      typeof nextExtra.rsvpDraft === 'object' &&
+      !Array.isArray(nextExtra.rsvpDraft)
+    ) {
+      const draftCopy = { ...(nextExtra.rsvpDraft as Record<string, unknown>) };
+      delete draftCopy.address;
+      const remainingKeys = Object.keys(draftCopy).filter((k) => k !== 'updatedAt');
+      if (remainingKeys.length > 0) {
+        nextExtra.rsvpDraft = draftCopy;
+      } else {
+        delete nextExtra.rsvpDraft;
+      }
       updateData.extraFields = nextExtra as Prisma.InputJsonValue;
     }
   }

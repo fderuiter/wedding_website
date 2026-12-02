@@ -507,11 +507,11 @@ describe('InteractiveTimeline Component', () => {
       const allTab = screen.getByRole('tab', { name: 'All' });
       fireEvent.click(allTab);
 
-      // Rehearsal Dinner edits must be preserved
+      // Rehearsal Dinner edits must be preserved and synced across non-declined events
       const event1Card = screen.getByTestId('rsvp-card-event-1');
       const restoredInput = within(event1Card).getByLabelText(/dietary requirements \/ notes/i) as HTMLInputElement;
       expect(restoredInput.value).toBe('Strictly Kosher');
-      expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+      expect(within(event1Card).getByText('Unsaved changes')).toBeInTheDocument();
     });
 
     it('flags failed cards, preserves user edits, and suggests retry on network error', async () => {
@@ -602,7 +602,7 @@ describe('InteractiveTimeline Component', () => {
       fireEvent.change(notesInput, { target: { value: 'Gluten sensitivity' } });
 
       expect(screen.queryByText('RSVP submitted successfully!')).not.toBeInTheDocument();
-      expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+      expect(within(event1Card).getByText('Unsaved changes')).toBeInTheDocument();
     });
 
     it('hides RSVP controls on read-only ContentNode fallback schedule items even when guest is signed in', async () => {
@@ -1143,7 +1143,7 @@ describe('InteractiveTimeline Component', () => {
       }
     });
 
-    it('caps plusOneAllocations: null to 0 for authenticated guests and promotes pending edits to attending', async () => {
+    it('caps plusOneAllocations: null to 0 for authenticated guests and preserves pending status when editing dietary notes', async () => {
       (global.fetch as jest.Mock).mockImplementation(async (url) => {
         if (url === '/api/schedule') {
           return {
@@ -1195,8 +1195,16 @@ describe('InteractiveTimeline Component', () => {
       // Meal and custom question sections are hidden while unresponded ('pending')
       expect(within(card).queryByTestId('rsvp-meals-se-dinner')).not.toBeInTheDocument();
 
-      // Editing dietary notes automatically promotes status to 'attending' and reveals meal & question inputs
+      // Editing dietary notes preserves pending status instead of silently flipping to 'attending'
       fireEvent.change(dietaryInput, { target: { value: 'No peanuts or tree nuts' } });
+      expect(within(card).getByRole('radio', { name: /^attending$/i })).toHaveAttribute(
+        'aria-checked',
+        'false'
+      );
+      expect(within(card).queryByTestId('rsvp-meals-se-dinner')).not.toBeInTheDocument();
+
+      // Explicitly selecting Attending reveals meal & question inputs
+      fireEvent.click(within(card).getByRole('radio', { name: /^attending$/i }));
       expect(within(card).getByRole('radio', { name: /^attending$/i })).toHaveAttribute(
         'aria-checked',
         'true'

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { cache } from 'react';
 import type { NextRequest } from 'next/server';
-import { normalizePlusOneNames } from '@/utils/rsvpPrompts';
+import { isPlaceholderPlusOneName, normalizePlusOneNames } from '@/utils/rsvpPrompts';
 
 interface HydratedGuestHouseholdMember {
   id: string;
@@ -109,7 +109,9 @@ export function computeSavedPlusOneNames(invite: {
   extraFields?: unknown;
 }): string[] {
   const extra = parseExtraFieldsRecord(invite.extraFields);
-  const extraNames = normalizePlusOneNames(extra.plusOneNames).filter(Boolean);
+  const extraNames = normalizePlusOneNames(extra.plusOneNames).filter(
+    (name) => Boolean(name) && !isPlaceholderPlusOneName(name)
+  );
   if (extraNames.length > 0) {
     return extraNames;
   }
@@ -119,7 +121,7 @@ export function computeSavedPlusOneNames(invite: {
     .map((part) => part.trim())
     .join(' ');
 
-  return combined ? [combined] : [];
+  return combined && !isPlaceholderPlusOneName(combined) ? [combined] : [];
 }
 
 function toNullableString(value: unknown): string | null {

@@ -13,7 +13,7 @@ import type {
   GuestPartyRosterMemberInput,
 } from '@/hooks/useGuestAddressPortal';
 
-function deriveMemberDietaryBadges(
+export function deriveMemberDietaryBadges(
   tags: string[] | undefined,
   dietaryNotes: string | null | undefined,
   role: GuestHouseholdMemberItem['role']
@@ -80,7 +80,7 @@ interface MemberDraft {
   dietaryNotes: string;
 }
 
-function formatRoleLabel(role: GuestHouseholdMemberItem['role']): string {
+export function formatRoleLabel(role: GuestHouseholdMemberItem['role']): string {
   switch (role) {
     case 'PRIMARY':
       return 'Primary Adult';
@@ -168,7 +168,7 @@ export function HouseholdPartyRosterCard({
       }
       if (draft.role === 'PLUS_ONE' && trimmedName && isPlaceholderPlusOneName(trimmedName)) {
         setValidationError(
-          'Please enter your plus-one guest’s real full name, or leave the field blank to keep the slot open.'
+          'Please enter a real full name instead of a placeholder like "Plus-One #1", or leave the field blank to keep the slot open.'
         );
         requestFocusHandoff(`#roster-member-name-${draft.id}`);
         return;

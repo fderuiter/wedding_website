@@ -44,7 +44,18 @@ import {
   markHouseholdRecoverySent,
   parseRecoveryIdentifier,
 } from '@/utils/guestSignInRecovery';
-import type { CustomRsvpQuestionDTO, MealOptionDTO } from '@/utils/rsvpPrompts';
+import {
+  applyRsvpDraftPatch,
+  extractRsvpDraft,
+  isPlaceholderPlusOneName,
+  RsvpDraftPatchSchema,
+  type CustomRsvpQuestionDTO,
+  type MealOptionDTO,
+} from '@/utils/rsvpPrompts';
+import {
+  DEFAULT_RSVP_CLOSED_MESSAGE,
+  evaluateRsvpCutoff,
+} from '@/utils/rsvpDeadline';
 
 function hasUnpromotedAddressCollectionTag(partyTags: unknown): boolean {
   return normalizePartyTags(partyTags).includes('address-collection');
@@ -70,6 +81,23 @@ function resolveActiveInvitation(
     ) ??
     null
   );
+}
+
+function resolveAuthenticatedGuestInvitation(
+  snapshot: StaticDemoSnapshot,
+): DemoInvitationCodeRecord | null {
+  if (!snapshot.guestSession || snapshot.guestSession.sessionType !== 'invite') {
+    return null;
+  }
+  const code = snapshot.guestSession.code?.trim();
+  if (!code) return null;
+  const exact = snapshot.invitationCode.find(
+    (inv) => inv.code.toUpperCase() === code.toUpperCase(),
+  );
+  if (!exact || hasUnpromotedAddressCollectionTag(exact.partyTags)) {
+    return null;
+  }
+  return exact;
 }
 
 function buildClimateForecast(
@@ -281,16 +309,19 @@ export async function handlePublicRoutes(
     const secondaryMemberNames = householdMembers
       .filter((m) => m.role !== 'PRIMARY')
       .map((m) => m.fullName.trim())
-      .filter(Boolean);
+      .filter((n) => Boolean(n) && !isPlaceholderPlusOneName(n));
+    const combinedFallbackName = [
+      activeInvite?.plusOneFirstName,
+      activeInvite?.plusOneLastName,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
     const savedPlusOneNames =
       secondaryMemberNames.length > 0
         ? secondaryMemberNames
-        : activeInvite?.plusOneFirstName || activeInvite?.plusOneLastName
-          ? [
-            [activeInvite.plusOneFirstName, activeInvite.plusOneLastName]
-              .filter(Boolean)
-              .join(' '),
-          ]
+        : combinedFallbackName && !isPlaceholderPlusOneName(combinedFallbackName)
+          ? [combinedFallbackName]
           : [];
 
     return wrapMiddlewareJson({
@@ -302,6 +333,7 @@ export async function handlePublicRoutes(
       householdMembers,
       plusOneAllocations: activeInvite?.plusOneAllocations ?? 2,
       savedPlusOneNames,
+      rsvpDraft: activeInvite ? extractRsvpDraft(activeInvite.extraFields) : null,
       rsvpOpen: config.rsvpOpen !== false,
       rsvpDeadlineDate: config.rsvpDeadlineDate || null,
       rsvpFormattedDeadline: config.rsvpDeadlineDate
@@ -329,23 +361,146 @@ export async function handlePublicRoutes(
     });
   }
 
+  if (pathname === '/api/rsvp/draft' && (method === 'GET' || method === 'PATCH')) {
+    const snapshot = store.getSnapshot();
+    const authInvite = resolveAuthenticatedGuestInvitation(snapshot);
+    if (!authInvite) {
+      return errorJson(
+        401,
+        'Unauthorized: Please log in with your invitation code to sync RSVP drafts.',
+      );
+    }
+
+    if (method === 'GET') {
+      return wrapMiddlewareJson({
+        rsvpDraft: extractRsvpDraft(authInvite.extraFields),
+      });
+    }
+
+    const config = getActiveAppConfig(snapshot);
+    const cutoff = evaluateRsvpCutoff({
+      rsvpOpen: config.rsvpOpen !== false,
+      rsvpDeadlineDate: config.rsvpDeadlineDate || null,
+      rsvpGracePeriodHours: Number(config.rsvpGracePeriodHours ?? 0),
+      rsvpClosedMessage:
+        config.rsvpClosedMessage || DEFAULT_RSVP_CLOSED_MESSAGE,
+      timezone: config.timezone || 'America/Chicago',
+    });
+    if (!cutoff.isOpen) {
+      return errorJson(403, cutoff.closedMessage);
+    }
+
+    const body = await readJsonBody(request);
+    const parsed = RsvpDraftPatchSchema.safeParse(body);
+    if (!parsed.success) {
+      return errorJson(
+        400,
+        parsed.error.issues[0]?.message || 'Invalid RSVP draft payload.',
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const savedDraft = store.mutate((draft) => {
+      const target = draft.invitationCode.find((inv) => inv.id === authInvite.id);
+      if (!target) return null;
+      const { nextExtraFields, draft: nextDraft } = applyRsvpDraftPatch(
+        target.extraFields,
+        parsed.data,
+        nowIso,
+      );
+      target.extraFields = nextExtraFields;
+      return nextDraft;
+    });
+
+    return wrapMiddlewareJson({
+      rsvpDraft: savedDraft,
+    });
+  }
+
   if (pathname === '/api/rsvp' && method === 'POST') {
     const body = await readJsonBody(request);
+    const partyMemberUpdates = Array.isArray(body.partyMembers)
+      ? body.partyMembers.filter(
+        (m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'),
+      )
+      : [];
+    for (const pm of partyMemberUpdates) {
+      const fullName = typeof pm.fullName === 'string' ? pm.fullName.trim() : '';
+      if (fullName && isPlaceholderPlusOneName(fullName)) {
+        return errorJson(
+          400,
+          'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+        );
+      }
+    }
+
     const rawList = Array.isArray(body.rsvps)
       ? body.rsvps
       : body.subEventId
         ? [body]
         : [];
 
+    const snapshotForRsvp = store.getSnapshot();
+    const preCheckInvite = resolveActiveInvitation(snapshotForRsvp);
+    const preCheckMembers = preCheckInvite
+      ? getOrderedDemoHouseholdMembers(snapshotForRsvp, preCheckInvite).map((m) => {
+        const incoming = partyMemberUpdates.find((pm) => pm.id === m.id);
+        if (!incoming) return m;
+        const trimmed = typeof incoming.fullName === 'string' ? incoming.fullName.trim() : '';
+        return trimmed ? { ...m, fullName: trimmed } : m;
+      })
+      : [];
+    const preCheckMemberById = new Map(preCheckMembers.map((m) => [m.id, m]));
+
     for (const entry of rawList) {
       if (entry && typeof entry === 'object') {
-        const rawStatus = (entry as Record<string, unknown>).status;
+        const itemRec = entry as Record<string, unknown>;
+        const rawStatus = itemRec.status;
+        const hasMemberRsvps =
+          Array.isArray(itemRec.memberRsvps) && itemRec.memberRsvps.length > 0;
         if (
+          !hasMemberRsvps &&
           typeof rawStatus === 'string' &&
           rawStatus.trim().toLowerCase() !== 'attending' &&
           rawStatus.trim().toLowerCase() !== 'declined'
         ) {
           return errorJson(400, 'Please choose either Attending or Declined.');
+        }
+        if (hasMemberRsvps) {
+          for (const rawMr of itemRec.memberRsvps as Array<Record<string, unknown>>) {
+            if (!rawMr || typeof rawMr !== 'object') continue;
+            const inlineName = typeof rawMr.fullName === 'string' ? rawMr.fullName.trim() : '';
+            if (inlineName && isPlaceholderPlusOneName(inlineName)) {
+              return errorJson(
+                400,
+                'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              );
+            }
+            if (String(rawMr.status ?? '').trim().toLowerCase() === 'attending') {
+              const member = preCheckMemberById.get(String(rawMr.householdMemberId ?? ''));
+              const effectiveName = inlineName || member?.fullName || '';
+              if (member && isPlaceholderPlusOneName(effectiveName)) {
+                return errorJson(
+                  400,
+                  'Please enter the real full name for each attending plus-one guest before submitting.',
+                );
+              }
+            }
+          }
+        } else if (
+          String(rawStatus ?? 'attending').trim().toLowerCase() === 'attending' &&
+          itemRec.plusOneNames !== undefined
+        ) {
+          const names = Array.isArray(itemRec.plusOneNames) ? itemRec.plusOneNames : [];
+          for (const rawName of names) {
+            const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+            if (!trimmed || isPlaceholderPlusOneName(trimmed)) {
+              return errorJson(
+                400,
+                'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              );
+            }
+          }
         }
       }
     }
@@ -396,6 +551,23 @@ export async function handlePublicRoutes(
       const inviteMembers = draft.householdMember
         .filter((m) => m.invitationCodeId === invite.id)
         .sort((a, b) => a.displayOrder - b.displayOrder);
+      if (partyMemberUpdates.length > 0) {
+        for (const member of inviteMembers) {
+          const incoming = partyMemberUpdates.find((pm) => pm.id === member.id);
+          if (!incoming) continue;
+          const trimmed = typeof incoming.fullName === 'string' ? incoming.fullName.trim() : '';
+          if (trimmed && !isPlaceholderPlusOneName(trimmed)) {
+            const parts = splitMemberFullName(trimmed);
+            member.fullName = trimmed;
+            member.firstName = parts.firstName;
+            member.lastName = parts.lastName;
+          }
+          if (typeof incoming.dietaryNotes === 'string') {
+            member.dietaryNotes = incoming.dietaryNotes.trim() || null;
+          }
+          member.updatedAt = nowIso;
+        }
+      }
       const validMemberIds = new Set(inviteMembers.map((m) => m.id));
 
       const results: Array<Record<string, unknown>> = [];
@@ -418,6 +590,22 @@ export async function handlePublicRoutes(
           : [];
 
         const hasExplicitMembers = rawMemberRsvps.length > 0;
+        for (const mr of rawMemberRsvps) {
+          const targetMember = inviteMembers.find((m) => m.id === mr.householdMemberId);
+          if (!targetMember) continue;
+          const inlineName = typeof mr.fullName === 'string' ? mr.fullName.trim() : '';
+          if (
+            targetMember.role !== 'PRIMARY' &&
+            inlineName &&
+            !isPlaceholderPlusOneName(inlineName)
+          ) {
+            const parts = splitMemberFullName(inlineName);
+            targetMember.fullName = inlineName;
+            targetMember.firstName = parts.firstName;
+            targetMember.lastName = parts.lastName;
+            targetMember.updatedAt = nowIso;
+          }
+        }
         const attendingMemberEntries = rawMemberRsvps.filter(
           (mr) => String(mr.status ?? '').toLowerCase() === 'attending',
         );
@@ -578,10 +766,26 @@ export async function handlePublicRoutes(
         } else if (shouldClearDietary) {
           invite.dietaryNotes = '';
         }
+        const baseExtra =
+          invite.extraFields && typeof invite.extraFields === 'object'
+            ? { ...invite.extraFields }
+            : {};
+        const prevDraft = extractRsvpDraft(baseExtra);
+        if (prevDraft?.address) {
+          baseExtra.rsvpDraft = {
+            updatedAt: nowIso,
+            address: prevDraft.address,
+          };
+        } else {
+          delete baseExtra.rsvpDraft;
+        }
+        const namedCompanion = inviteMembers.find(
+          (m) => m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName),
+        );
+        invite.plusOneFirstName = namedCompanion?.firstName ?? null;
+        invite.plusOneLastName = namedCompanion?.lastName ?? null;
         invite.extraFields = {
-          ...(invite.extraFields && typeof invite.extraFields === 'object'
-            ? invite.extraFields
-            : {}),
+          ...baseExtra,
           plusOneCount,
         };
         if (plusOneNames.length > 0) {
@@ -1152,16 +1356,30 @@ export async function handlePublicRoutes(
         zipCode: invite.zipCode || '',
         country: invite.country || '',
         members: getOrderedDemoHouseholdMembers(snapshot, invite),
+        rsvpDraft: extractRsvpDraft(invite.extraFields),
       });
     }
 
     const body = await readJsonBody(request);
+    if (Array.isArray(body.plusOneNames)) {
+      for (const rawName of body.plusOneNames) {
+        const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+        if (!trimmed || isPlaceholderPlusOneName(trimmed)) {
+          return errorJson(
+            400,
+            'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+          );
+        }
+      }
+    }
     if (Array.isArray(body.members)) {
       const snap = store.getSnapshot();
       const currentInvite = resolveActiveInvitation(snap);
+      const existingMembers = currentInvite
+        ? getOrderedDemoHouseholdMembers(snap, currentInvite)
+        : [];
+      const existingById = new Map(existingMembers.map((m) => [m.id, m]));
       if (currentInvite) {
-        const existingMembers = getOrderedDemoHouseholdMembers(snap, currentInvite);
-        const existingIds = new Set(existingMembers.map((m) => m.id));
         const hasExtraOrUnknown =
           body.members.length > existingMembers.length ||
           body.members.some(
@@ -1169,12 +1387,26 @@ export async function handlePublicRoutes(
               !raw ||
               typeof raw !== 'object' ||
               typeof (raw as Record<string, unknown>).id !== 'string' ||
-              !existingIds.has(String((raw as Record<string, unknown>).id))
+              !existingById.has(String((raw as Record<string, unknown>).id))
           );
         if (hasExtraOrUnknown) {
           return errorJson(
             400,
             'Cannot add household members beyond your allocated invitation slots.'
+          );
+        }
+      }
+      for (const rawMember of body.members) {
+        if (!rawMember || typeof rawMember !== 'object') continue;
+        const rec = rawMember as Record<string, unknown>;
+        const existing = typeof rec.id === 'string' ? existingById.get(rec.id) : undefined;
+        const role = existing?.role ?? 'PLUS_ONE';
+        const fullName = String(rec.fullName ?? '').trim();
+        const isAllowedOpenSlot = role === 'PLUS_ONE' && fullName === 'Open Plus-One Slot';
+        if (fullName && !isAllowedOpenSlot && isPlaceholderPlusOneName(fullName)) {
+          return errorJson(
+            400,
+            'Please enter a real full name instead of a placeholder like "Plus-One #1".',
           );
         }
       }
@@ -1208,12 +1440,19 @@ export async function handlePublicRoutes(
         body.members.forEach((raw, idx) => {
           if (!raw || typeof raw !== 'object') return;
           const rec = raw as Record<string, unknown>;
-          const fullName =
-            typeof rec.fullName === 'string' ? rec.fullName.trim() : '';
-          if (!fullName) return;
           const existing =
             typeof rec.id === 'string' ? existingById.get(rec.id) : undefined;
-          const parts = splitMemberFullName(fullName);
+          const rawName =
+            typeof rec.fullName === 'string' ? rec.fullName.trim() : '';
+          const fullName =
+            !rawName && existing?.role === 'PLUS_ONE'
+              ? 'Open Plus-One Slot'
+              : rawName;
+          if (!fullName) return;
+          const isOpenPlusOne = isPlaceholderPlusOneName(fullName);
+          const parts = isOpenPlusOne
+            ? { firstName: '', lastName: '' }
+            : splitMemberFullName(fullName);
           const roleRaw = typeof rec.role === 'string' ? rec.role.toUpperCase() : '';
           const role: DemoHouseholdRole =
             idx === 0
@@ -1274,10 +1513,26 @@ export async function handlePublicRoutes(
             invite.plusOneAllocations,
             nextMembers.length - 1,
           );
-          const firstSecondary = nextMembers[1];
-          invite.plusOneFirstName = firstSecondary?.firstName ?? null;
-          invite.plusOneLastName = firstSecondary?.lastName ?? null;
+          const namedCompanion = nextMembers.find(
+            (m) => m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName),
+          );
+          invite.plusOneFirstName = namedCompanion?.firstName ?? null;
+          invite.plusOneLastName = namedCompanion?.lastName ?? null;
         }
+      }
+
+      if (invite.extraFields && typeof invite.extraFields === 'object') {
+        const prevDraft = extractRsvpDraft(invite.extraFields);
+        const nextExtra = { ...invite.extraFields };
+        if (prevDraft?.events && Object.keys(prevDraft.events).length > 0) {
+          nextExtra.rsvpDraft = {
+            updatedAt: nowIso,
+            events: prevDraft.events,
+          };
+        } else {
+          delete nextExtra.rsvpDraft;
+        }
+        invite.extraFields = nextExtra;
       }
 
       invite.updatedAt = nowIso;
@@ -1292,6 +1547,7 @@ export async function handlePublicRoutes(
         zipCode: invite.zipCode || '',
         country: invite.country || '',
         members: getOrderedDemoHouseholdMembers(draft, invite),
+        rsvpDraft: extractRsvpDraft(invite.extraFields),
       };
     });
 

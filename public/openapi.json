@@ -23059,6 +23059,15 @@
                       ]
                     }
                   },
+                  "plusOneNames": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 120
+                    }
+                  },
                   "addressLine1": {
                     "nullable": true,
                     "anyOf": [
@@ -30488,6 +30497,391 @@
         }
       }
     },
+    "/api/rsvp/draft": {
+      "get": {
+        "tags": [
+          "RSVP"
+        ],
+        "summary": "GET /api/rsvp/draft",
+        "description": "Retrieves the authenticated household's server-saved RSVP & postal draft.\nStrictly requires a database-verified guest invitation session (passcode-only sessions receive 401).",
+        "security": [
+          {
+            "guestInviteCookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "rsvpDraft": {
+                          "type": "object",
+                          "properties": {
+                            "updatedAt": {
+                              "type": "string"
+                            },
+                            "partyMembers": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": true
+                              },
+                              "nullable": true
+                            },
+                            "events": {
+                              "type": "object",
+                              "additionalProperties": true,
+                              "nullable": true
+                            },
+                            "address": {
+                              "type": "object",
+                              "additionalProperties": true,
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "updatedAt"
+                          ],
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "rsvpDraft"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "RSVP"
+        ],
+        "summary": "PATCH /api/rsvp/draft",
+        "description": "Saves or clears a partial household RSVP, party roster, or postal address draft\nin InvitationCode.extraFields without marking InvitationCode.used = true.",
+        "security": [
+          {
+            "guestInviteCookieAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "partyMembers": {
+                    "maxItems": 25,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        },
+                        "fullName": {
+                          "type": "string",
+                          "maxLength": 120
+                        },
+                        "dietaryNotes": {
+                          "type": "string",
+                          "maxLength": 500
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "fullName"
+                      ]
+                    }
+                  },
+                  "events": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "attending",
+                            "declined",
+                            "pending"
+                          ]
+                        },
+                        "plusOneCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 20
+                        },
+                        "dietaryNotes": {
+                          "type": "string",
+                          "maxLength": 500
+                        },
+                        "mealSelections": {
+                          "maxItems": 21,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "customAnswers": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string",
+                            "maxLength": 1000
+                          }
+                        },
+                        "plusOneNames": {
+                          "maxItems": 20,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 120
+                          }
+                        },
+                        "memberRsvps": {
+                          "maxItems": 21,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "householdMemberId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 100
+                              },
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "attending",
+                                  "declined",
+                                  "pending"
+                                ]
+                              },
+                              "mealOptionId": {
+                                "nullable": true,
+                                "type": "string",
+                                "maxLength": 100
+                              },
+                              "dietaryNotes": {
+                                "nullable": true,
+                                "type": "string",
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "householdMemberId",
+                              "status"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "address": {
+                    "nullable": true,
+                    "type": "object",
+                    "properties": {
+                      "addressLine1": {
+                        "type": "string",
+                        "maxLength": 150
+                      },
+                      "addressLine2": {
+                        "type": "string",
+                        "maxLength": 150
+                      },
+                      "city": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "state": {
+                        "type": "string",
+                        "maxLength": 100
+                      },
+                      "zipCode": {
+                        "type": "string",
+                        "maxLength": 20
+                      },
+                      "country": {
+                        "type": "string",
+                        "maxLength": 100
+                      }
+                    }
+                  },
+                  "clear": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "rsvpDraft": {
+                          "type": "object",
+                          "properties": {
+                            "updatedAt": {
+                              "type": "string"
+                            },
+                            "partyMembers": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "additionalProperties": true
+                              },
+                              "nullable": true
+                            },
+                            "events": {
+                              "type": "object",
+                              "additionalProperties": true,
+                              "nullable": true
+                            },
+                            "address": {
+                              "type": "object",
+                              "additionalProperties": true,
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "updatedAt"
+                          ],
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "rsvpDraft"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/rsvp": {
       "post": {
         "tags": [
@@ -30560,6 +30954,7 @@
                               "type": "array",
                               "items": {
                                 "type": "string",
+                                "minLength": 1,
                                 "maxLength": 120
                               }
                             },
@@ -30606,6 +31001,33 @@
                           },
                           "required": [
                             "subEventId"
+                          ]
+                        }
+                      },
+                      "partyMembers": {
+                        "maxItems": 25,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "fullName": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "dietaryNotes": {
+                              "nullable": true,
+                              "type": "string",
+                              "maxLength": 500
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "fullName"
                           ]
                         }
                       }
@@ -30661,6 +31083,7 @@
                         "type": "array",
                         "items": {
                           "type": "string",
+                          "minLength": 1,
                           "maxLength": 120
                         }
                       },
@@ -30964,6 +31387,36 @@
                         "type": "string"
                       }
                     },
+                    "rsvpDraft": {
+                      "type": "object",
+                      "properties": {
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "partyMembers": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                          },
+                          "nullable": true
+                        },
+                        "events": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "nullable": true
+                        },
+                        "address": {
+                          "type": "object",
+                          "additionalProperties": true,
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "updatedAt"
+                      ],
+                      "nullable": true
+                    },
                     "rsvpOpen": {
                       "type": "boolean"
                     },
@@ -30991,6 +31444,7 @@
                     "householdMembers",
                     "plusOneAllocations",
                     "savedPlusOneNames",
+                    "rsvpDraft",
                     "rsvpOpen",
                     "rsvpDeadlineDate",
                     "rsvpFormattedDeadline",

@@ -29,6 +29,11 @@ import {
   REGISTRY_MAX_CATALOG_LIMIT,
 } from '@/utils/registryPagination';
 import {
+  OPEN_PLUS_ONE_PLACEHOLDER,
+  isPlaceholderPlusOneName,
+  PlusOneNamesSubmissionSchema,
+} from '@/utils/rsvpPrompts';
+import {
   EXTERNAL_REGISTRY_PROVIDERS,
   isValidExternalRegistryUrl,
   sanitizeExternalRegistryHref,
@@ -1277,6 +1282,15 @@ const GuestPartyMemberUpdateSchema = z.object({
     .max(
       GUEST_NAME_MAX_LENGTH,
       `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+    )
+    .refine(
+      (val) =>
+        val === '' ||
+        val === OPEN_PLUS_ONE_PLACEHOLDER ||
+        !isPlaceholderPlusOneName(val),
+      {
+        message: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+      },
     ),
   email: optionalNullableEmailField,
   phone: optionalMemberPhoneField,
@@ -1293,6 +1307,7 @@ export const GuestAddressUpdateSchema = z.object({
   code: z.string().trim().optional(),
   householdName: optionalNullableTrimmedField(HOUSEHOLD_NAME_MAX_LENGTH, 'Household name'),
   members: z.array(GuestPartyMemberUpdateSchema).max(25).optional(),
+  plusOneNames: PlusOneNamesSubmissionSchema,
   ...optionalAddressFields,
 });
 

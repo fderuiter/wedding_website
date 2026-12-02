@@ -1,5 +1,8 @@
 import type { HouseholdMemberDTO, HouseholdMemberRole } from '../schemas';
 import { splitMemberFullName } from '@/utils/invitationValidation';
+import { OPEN_PLUS_ONE_PLACEHOLDER, isPlaceholderPlusOneName } from '@/utils/rsvpPrompts';
+
+export { OPEN_PLUS_ONE_PLACEHOLDER, isPlaceholderPlusOneName };
 
 export type AttendanceStatus = 'attending' | 'declined' | 'pending';
 
@@ -221,17 +224,6 @@ export function formatAttendanceLabel(item: AttendanceStatusItem): string {
   return 'Pending';
 }
 
-export const OPEN_PLUS_ONE_PLACEHOLDER = 'Open Plus-One Slot';
-
-export function isPlaceholderPlusOneName(name: string | null | undefined): boolean {
-  if (!name) return true;
-  const trimmed = name.trim();
-  if (!trimmed) return true;
-  return /^(open\s+plus[- ]?one(?:\s+slot)?|unnamed\s+plus[- ]?one|plus[- ]?one(?:\s*#?\s*\d+)?|guest(?:\s*[+#]?\s*\d+)?)$/i.test(
-    trimmed
-  );
-}
-
 /**
  * Derives an ordered list of relational HouseholdMemberDTO objects from an InvitationCode-like record.
  * Reconciles persisted `item.members` (sorted by `displayOrder`) with `plusOneAllocations` and legacy
@@ -294,8 +286,8 @@ export function deriveHouseholdMembersFromInvitation(item: {
         id: m.id && m.id.trim() ? m.id.trim() : `${inviteId}-member-${idx}`,
         invitationCodeId: m.invitationCodeId ?? inviteId,
         fullName,
-        firstName: m.firstName !== undefined ? m.firstName : split.firstName,
-        lastName: m.lastName !== undefined ? m.lastName : split.lastName,
+        firstName: isPlaceholder ? null : (m.firstName ?? split.firstName),
+        lastName: isPlaceholder ? null : (m.lastName ?? split.lastName),
         role,
         email: m.email ?? null,
         phone: m.phone ?? null,

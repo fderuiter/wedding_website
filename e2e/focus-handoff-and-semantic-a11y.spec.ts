@@ -273,7 +273,7 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
     }
   });
 
-  test('verifies HouseholdPartyRosterCard, InteractiveTimeline row headers & batch RSVP save, and Switch Household focus handoff & polite status', async ({
+  test('verifies HouseholdRsvpWorkspace party rail, read-only /#schedule + Respond to Events drawer focus restoration, and Switch Household focus handoff & polite status', async ({
     browser,
     request,
   }) => {
@@ -339,43 +339,29 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto('/guest', { waitUntil: 'domcontentloaded' });
 
-      // 1. HouseholdPartyRosterCard focus handoff
-      const editRosterBtn = page.getByTestId('edit-party-roster-button');
-      await expect(editRosterBtn).toBeVisible();
-      await editRosterBtn.focus();
-      await editRosterBtn.click();
+      // 1. Unified HouseholdRsvpWorkspace party rail & Save Party Details focus handoff
+      const partyRail = page.getByTestId('household-party-rail');
+      await expect(partyRail).toBeVisible();
 
-      const firstMemberInput = page.locator('input[id^="roster-member-name-"]').first();
-      await expect(firstMemberInput).toBeVisible();
-      await expect(firstMemberInput).toBeFocused();
+      const firstDietaryInput = partyRail.locator('input[id^="party-dietary-"]').first();
+      await expect(firstDietaryInput).toBeVisible();
+      await firstDietaryInput.fill('Vegetarian, Nut-Free');
 
-      // Cancel restores focus to edit-party-roster-button
-      await page.getByRole('button', { name: 'Cancel' }).click();
-      await expect(page.getByTestId('edit-party-roster-button')).toBeFocused();
+      const saveRosterBtn = page.getByTestId('save-party-roster-button');
+      await expect(saveRosterBtn).toBeVisible();
+      await saveRosterBtn.focus();
+      await saveRosterBtn.click();
 
-      // Edit + Save Party Roster restores focus to edit-party-roster-button
-      await page.getByTestId('edit-party-roster-button').click();
-      await expect(firstMemberInput).toBeFocused();
-      await page.getByTestId('save-party-roster-button').click();
-      await expect(page.getByTestId('edit-party-roster-button')).toBeFocused();
+      await expect(saveRosterBtn).toHaveCount(0);
+      await expect(firstDietaryInput).toBeFocused();
+      expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
 
-      // 2. Home /#schedule InteractiveTimeline row headers, unique button names, & batch RSVP focus handoff
+      await expectAxeClean(page, '/guest unified HouseholdRsvpWorkspace');
+
+      // 2. Home /#schedule read-only timeline, unique Add to Calendar accessible names, & Respond to Events drawer focus restoration
       await page.goto('/', { waitUntil: 'domcontentloaded' });
-      const rsvpTables = page.locator('table');
-      await expect(rsvpTables.first()).toBeVisible();
-
-      const rowHeaders = page.locator('tbody th[scope="row"]');
-      expect(await rowHeaders.count()).toBeGreaterThan(0);
-
-      // Verify unique accessible names on Save RSVP and Add to Calendar buttons
-      const saveRsvpLabels = await page
-        .locator('button[aria-label^="Save RSVP for "]')
-        .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') || ''));
-      expect(saveRsvpLabels.length).toBeGreaterThan(1);
-      expect(new Set(saveRsvpLabels).size).toBe(saveRsvpLabels.length);
-      for (const label of saveRsvpLabels) {
-        expect(label.startsWith('Save RSVP for ')).toBe(true);
-      }
+      const respondBtn = page.getByTestId('schedule-respond-to-events-button');
+      await expect(respondBtn).toBeVisible();
 
       const calendarLabels = await page
         .locator('button[aria-label^="Add to Calendar: "]')
@@ -383,31 +369,41 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       expect(calendarLabels.length).toBeGreaterThan(1);
       expect(new Set(calendarLabels).size).toBe(calendarLabels.length);
 
-      await expectAxeClean(page, '/ homepage with household RSVP tables');
+      await expectAxeClean(page, '/ homepage with read-only schedule timeline');
+
+      await respondBtn.focus();
+      await respondBtn.click();
+
+      const drawerDialog = page.getByRole('dialog', { name: 'Household Event RSVPs' });
+      await expect(drawerDialog).toBeVisible();
+      await expect(drawerDialog.getByTestId('household-rsvp-workspace')).toBeVisible();
 
       if (CAPTURE_SCREENSHOTS) {
-        await rsvpTables.first().scrollIntoViewIfNeeded();
         await page.screenshot({
           path: '/tmp/schedule-household-rsvp-row-headers.png',
         });
       }
 
-      // Toggle all attendee statuses in the first event table to trigger rsvp-batch-bar, then Save All -> focus lands on rsvp-batch-status-summary
-      const declineRadios = rsvpTables.first().getByRole('radio', { name: /Declined/i });
+      // Toggle all attendee statuses in the drawer workspace to Declined and submit all RSVPs cleanly
+      const declineRadios = drawerDialog.getByRole('radio', { name: 'Declined' });
       const declineCount = await declineRadios.count();
       expect(declineCount).toBeGreaterThan(0);
       for (let i = 0; i < declineCount; i += 1) {
         await declineRadios.nth(i).click();
       }
-      const saveAllBtn = page.getByTestId('rsvp-save-all-button');
-      await expect(saveAllBtn).toBeVisible();
-      await saveAllBtn.focus();
-      await saveAllBtn.click();
 
-      const batchStatusSummary = page.getByTestId('rsvp-batch-status-summary');
-      await expect(batchStatusSummary).toBeVisible();
-      await expect(batchStatusSummary).toBeFocused();
+      const submitAllBtn = drawerDialog.getByTestId('rsvp-workspace-submit-all');
+      await expect(submitAllBtn).toBeVisible();
+      await submitAllBtn.focus();
+      await submitAllBtn.click();
+
+      await expect(drawerDialog.getByTestId('rsvp-workspace-success-banner')).toBeVisible();
       expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+
+      // Escape closes the clean drawer and restores focus to Respond to Events trigger
+      await page.keyboard.press('Escape');
+      await expect(drawerDialog).toHaveCount(0);
+      await expect(respondBtn).toBeFocused();
 
       // 3. Navbar Switch Household on /schedule -> polite status + focus inside header (Guest Portal link)
       const navbarSwitchBtn = page.getByTestId('navbar-switch-household-button');
