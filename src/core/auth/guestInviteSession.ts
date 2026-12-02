@@ -1,13 +1,13 @@
 import { cache } from 'react';
-import { headers } from 'next/headers';
-import { NextRequest } from 'next/server';
+import { cookies, headers } from 'next/headers';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import {
   buildHydratedGuestInvitation,
   getOrLoadGuestSession,
   setHydratedGuestInvitation,
 } from '@/lib/requestContext';
-import { normalizeSafeCallbackPath } from '@/utils/safeCallbackUrl';
+import { getSafeCallbackUrl, normalizeSafeCallbackPath } from '@/utils/safeCallbackUrl';
 import { isStaticExportBuild, redirectWithSeeOther } from './adminPageGuard';
 import { isAdminRequest } from './auth.server';
 import { isGuestRequest } from './guest.server';
@@ -23,8 +23,14 @@ import {
 } from './guestInviteToken';
 import {
   GUEST_PHOTO_COOKIE,
+  PHOTO_QR_EXCHANGE_HEADER,
+  PHOTO_QR_QUERY_PARAM,
   type PhotoUploadSessionPayload,
+  clearPhotoUploadSessionCookie,
   isPhotoScopedPagePath,
+  setPhotoUploadSessionCookie,
+  signPhotoUploadSessionToken,
+  verifyPhotoQrLinkToken,
   verifyPhotoUploadSessionToken,
 } from './photoUploadToken';
 import {
@@ -32,7 +38,7 @@ import {
   verifyEdgeTenantClaims,
 } from './tenantClaims';
 import { verifyNodeTenantClaims } from './tenantClaims.node';
-import { readRequestCookieCandidates } from './tokenCookieHelpers';
+import { readRequestCookie, readRequestCookieCandidates } from './tokenCookieHelpers';
 
 export {
   GUEST_INVITE_COOKIE,
@@ -292,13 +298,32 @@ export async function getGuestInviteSession(
   return null;
 }
 
-export function buildGuestLoginRedirectTarget(callbackPath: string | null): string {
+export function buildGuestLoginRedirectTarget(
+  callbackPath: string | null,
+  options?: { clearPhotoSession?: boolean }
+): string {
   const safeCallbackPath = normalizeSafeCallbackPath(callbackPath);
+  const params = new URLSearchParams();
   if (safeCallbackPath) {
-    return `/guest/login?callbackUrl=${encodeURIComponent(safeCallbackPath)}`;
+    params.set('callbackUrl', safeCallbackPath);
   }
+  if (options?.clearPhotoSession) {
+    params.set('clearPhotoSession', '1');
+  }
+  const query = params.toString();
+  return query ? `/guest/login?${query}` : '/guest/login';
+}
 
-  return '/guest/login';
+async function tryClearServerPhotoSessionCookie(): Promise<void> {
+  try {
+    const cookieStore = await cookies();
+    if (cookieStore && typeof cookieStore.delete === 'function') {
+      cookieStore.delete(GUEST_PHOTO_COOKIE);
+      cookieStore.delete(`__Host-${GUEST_PHOTO_COOKIE}`);
+    }
+  } catch {
+    // Server Components cannot mutate response cookies directly; redirect/API handles HTTP Set-Cookie
+  }
 }
 
 function isExcludedGuestCallbackRoute(callbackUrl: string): boolean {
@@ -358,6 +383,88 @@ async function resolveActivePhotoTokenVersion(
   } catch {
     return 1;
   }
+}
+
+/**
+ * Validates a QR photo deep-link token in Node against tenant claims and the active
+ * database `guestPhotoQrTokenVersion` before minting an HttpOnly `guest_photo_session`
+ * cookie. Rotated or invalid QR tokens never mint a cookie and clear any stale
+ * `guest_photo_session` cookie on the caller.
+ */
+export async function maybeHandleNodePhotoQrExchange(
+  request: NextRequest
+): Promise<NextResponse | null> {
+  const isRewriteExchange = request.headers.get(PHOTO_QR_EXCHANGE_HEADER) === '1';
+  const hasQrParam = request.nextUrl?.searchParams?.has(PHOTO_QR_QUERY_PARAM) ?? false;
+  if (!isRewriteExchange && !hasQrParam) {
+    return null;
+  }
+
+  const cleanTargetUrl = new URL('/photos', request.url);
+  const remainingParams = new URLSearchParams(request.nextUrl.search);
+  remainingParams.delete(PHOTO_QR_QUERY_PARAM);
+  if (!remainingParams.has('tab')) {
+    remainingParams.set('tab', 'guest');
+  }
+  cleanTargetUrl.search = remainingParams.toString();
+
+  const rawQrToken = request.nextUrl.searchParams.get(PHOTO_QR_QUERY_PARAM);
+  const verifiedQr = await verifyPhotoQrLinkToken(rawQrToken);
+
+  if (verifiedQr) {
+    const requestSubdomain = await resolveEdgeRequestSubdomain(request);
+    const edgeTenantOk = verifyEdgeTenantClaims(verifiedQr, requestSubdomain);
+    const nodeTenantOk = edgeTenantOk && (await verifyNodeTenantClaims(verifiedQr, request));
+    if (nodeTenantOk) {
+      const activeVersion = await resolveActivePhotoTokenVersion(undefined, verifiedQr.siteId);
+      if (verifiedQr.v === activeVersion) {
+        const sessionToken = await signPhotoUploadSessionToken({
+          v: verifiedQr.v,
+          ...(verifiedQr.siteId !== undefined ? { siteId: verifiedQr.siteId } : {}),
+          ...('subdomain' in verifiedQr && verifiedQr.subdomain !== undefined
+            ? { subdomain: verifiedQr.subdomain }
+            : {}),
+        });
+        const redirectResponse = NextResponse.redirect(cleanTargetUrl, { status: 303 });
+        setPhotoUploadSessionCookie(redirectResponse, sessionToken, request);
+        return redirectResponse;
+      }
+    }
+  }
+
+  const [isAdmin, isPasscodeGuest, activeInvite, existingPhotoCookie] = await Promise.all([
+    isAdminRequest(request),
+    isGuestRequest(request),
+    getGuestInviteSession(request),
+    readRequestCookie(GUEST_PHOTO_COOKIE, request, { suppressErrors: true }),
+  ]);
+
+  const activeExistingPhotoSession = existingPhotoCookie
+    ? await getActivePhotoUploadSession(request)
+    : null;
+
+  if (isAdmin || isPasscodeGuest || activeInvite) {
+    const redirectResponse = NextResponse.redirect(cleanTargetUrl, { status: 303 });
+    if (existingPhotoCookie && !activeExistingPhotoSession) {
+      clearPhotoUploadSessionCookie(redirectResponse, request);
+    }
+    return redirectResponse;
+  }
+
+  if (activeExistingPhotoSession) {
+    return NextResponse.redirect(cleanTargetUrl, { status: 303 });
+  }
+
+  const loginUrl = new URL('/guest/login', request.url);
+  loginUrl.searchParams.set(
+    'callbackUrl',
+    getSafeCallbackUrl(`${cleanTargetUrl.pathname}${cleanTargetUrl.search}`)
+  );
+  const redirectResponse = NextResponse.redirect(loginUrl, { status: 303 });
+  if (existingPhotoCookie) {
+    clearPhotoUploadSessionCookie(redirectResponse, request);
+  }
+  return redirectResponse;
 }
 
 /**
@@ -465,7 +572,15 @@ export async function enforceActiveGuestPageSession(): Promise<void> {
     if ((await isAdminRequest()) || (await isGuestRequest())) {
       return;
     }
-    redirectWithSeeOther(buildGuestLoginRedirectTarget(verifiedCallbackUrl));
+    const activePhotoSession = await getActivePhotoUploadSession();
+    if (!activePhotoSession) {
+      await tryClearServerPhotoSessionCookie();
+    }
+    redirectWithSeeOther(
+      buildGuestLoginRedirectTarget(verifiedCallbackUrl, {
+        clearPhotoSession: !activePhotoSession,
+      })
+    );
     return;
   }
 
@@ -488,16 +603,25 @@ export async function enforceActiveGuestPageSession(): Promise<void> {
     }
   }
 
-  if (
-    normalizedCallbackPath &&
-    isPhotoScopedPagePath(normalizedCallbackPath) &&
-    signedPhoto
-  ) {
+  let shouldClearPhotoSession = false;
+  if (signedPhoto) {
     const activePhotoSession = await getActivePhotoUploadSession();
-    if (activePhotoSession) {
+    if (
+      activePhotoSession &&
+      normalizedCallbackPath &&
+      isPhotoScopedPagePath(normalizedCallbackPath)
+    ) {
       return;
+    }
+    if (!activePhotoSession) {
+      shouldClearPhotoSession = true;
+      await tryClearServerPhotoSessionCookie();
     }
   }
 
-  redirectWithSeeOther(buildGuestLoginRedirectTarget(verifiedCallbackUrl));
+  redirectWithSeeOther(
+    buildGuestLoginRedirectTarget(verifiedCallbackUrl, {
+      clearPhotoSession: shouldClearPhotoSession,
+    })
+  );
 }

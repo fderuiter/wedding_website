@@ -11,6 +11,7 @@ import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
 import { getOverlayTabbableElements, useModalInert } from '@/hooks/useOverlay';
 import { triggerNativeExportDownload } from '@/utils/exportDownload';
+import { withBasePath } from '@/lib/basePath';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 
@@ -129,6 +130,70 @@ function mapDraftContentNodesToPhotos(draftNodes: unknown[]): NormalizedPhotoIte
     .filter((item): item is NormalizedPhotoItem => item !== null);
 }
 
+const GALLERY_POLL_INTERVAL_MS = 30_000;
+
+function derivePhotoDownloadFilename(photo: NormalizedPhotoItem, fallbackIndex: number): string {
+  const urlPath = photo.url.split('?')[0]?.split('#')[0] || '';
+  const extMatch = urlPath.match(/\.(jpe?g|png|webp|ico)$/i);
+  const ext = extMatch ? extMatch[0].toLowerCase() : '.jpg';
+  const rawLabel = (photo.caption || photo.title || `wedding-photo-${fallbackIndex + 1}`).trim();
+  const safeStem = rawLabel
+    .replace(/\.(jpe?g|png|webp|ico)$/i, '')
+    .replace(/[^a-zA-Z0-9._ -]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 72);
+  return `${safeStem || `wedding-photo-${fallbackIndex + 1}`}${ext}`;
+}
+
+function buildSinglePhotoDownloadHref(photo: NormalizedPhotoItem, fallbackIndex: number): {
+  href: string;
+  filename: string;
+} {
+  const filename = derivePhotoDownloadFilename(photo, fallbackIndex);
+  const rawUrl = photo.url.trim();
+  if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:')) {
+    return { href: rawUrl, filename };
+  }
+  const resolved = rawUrl.startsWith('/') ? withBasePath(rawUrl) : rawUrl;
+  if (
+    rawUrl.startsWith('/uploads/') ||
+    rawUrl.startsWith('/api/uploads/') ||
+    resolved.includes('/uploads/')
+  ) {
+    const separator = resolved.includes('?') ? '&' : '?';
+    return {
+      href: `${resolved}${separator}download=1&filename=${encodeURIComponent(filename)}`,
+      filename,
+    };
+  }
+  return { href: resolved, filename };
+}
+
+function arePhotoListsEquivalent(
+  prev: readonly NormalizedPhotoItem[],
+  next: readonly NormalizedPhotoItem[]
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.mediaId !== b.mediaId ||
+      a.url !== b.url ||
+      a.title !== b.title ||
+      a.caption !== b.caption ||
+      a.uploaderName !== b.uploaderName ||
+      a.category !== b.category
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const emptySubscribe = () => () => {};
 const getClientHydratedSnapshot = () => true;
 const getServerHydratedSnapshot = () => false;
@@ -178,6 +243,59 @@ export function PhotoGalleryClient({
     }
     return normalizeInitialPhotos(demoOverrides.galleryPhotos);
   }, [demo, demoOverrides, hasDraftOverride, isDemoMode, localPhotos]);
+
+  const approvedPhotoIds = useMemo<readonly string[]>(
+    () =>
+      photos.flatMap((item) =>
+        [item.id, item.mediaId].filter((value): value is string => Boolean(value))
+      ),
+    [photos]
+  );
+
+  useEffect(() => {
+    if (isDemoMode || demoOverrides || hasDraftOverride) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const pollLatestPhotos = async () => {
+      try {
+        const response = await fetch(withBasePath('/api/photos'), {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (!response.ok || typeof response.json !== 'function') return;
+        const payload = await response.json();
+        if (cancelled) return;
+        const rawList: unknown[] | null = Array.isArray(payload?.photos)
+          ? payload.photos
+          : Array.isArray(payload?.data?.photos)
+            ? payload.data.photos
+            : Array.isArray(payload?.data)
+              ? payload.data
+              : null;
+        if (!rawList) return;
+        const polledNormalized = normalizeInitialPhotos(
+          rawList as (PublicPhotoItem | string)[]
+        );
+        setPhotos((prev) =>
+          arePhotoListsEquivalent(prev, polledNormalized) ? prev : polledNormalized
+        );
+      } catch {
+        // Keep displaying cached gallery photos across transient network errors
+      }
+    };
+
+    const intervalId = setInterval(() => {
+      void pollLatestPhotos();
+    }, GALLERY_POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [demoOverrides, hasDraftOverride, isDemoMode]);
 
   const [activeTab, setActiveTab] = useState<PhotoCategory>(() => {
     if (typeof window !== 'undefined' && window.location?.search) {
@@ -275,6 +393,7 @@ export function PhotoGalleryClient({
     setPhotos((prev) => [
       {
         id: uploaded.nodeId || uploaded.id,
+        ...(uploaded.id ? { mediaId: uploaded.id } : {}),
         url: uploadedUrl,
         title: resolvedTitle,
         ...(caption ? { caption } : {}),
@@ -368,11 +487,12 @@ export function PhotoGalleryClient({
     }
   };
 
-  const hasMultiplePhotos = visiblePhotos.length > 1;
+  const visiblePhotosCount = visiblePhotos.length;
+  const hasMultiplePhotos = visiblePhotosCount > 1;
   const currentPhoto =
     selectedPhotoIndex !== null &&
     selectedPhotoIndex >= 0 &&
-    selectedPhotoIndex < visiblePhotos.length
+    selectedPhotoIndex < visiblePhotosCount
       ? visiblePhotos[selectedPhotoIndex]
       : null;
 
@@ -380,17 +500,17 @@ export function PhotoGalleryClient({
     if (!hasMultiplePhotos) return;
     setSelectedPhotoIndex((prev) => {
       if (prev === null) return null;
-      return prev === 0 ? visiblePhotos.length - 1 : prev - 1;
+      return prev === 0 ? visiblePhotosCount - 1 : prev - 1;
     });
-  }, [hasMultiplePhotos, visiblePhotos.length]);
+  }, [hasMultiplePhotos, visiblePhotosCount]);
 
   const handleNext = useCallback(() => {
     if (!hasMultiplePhotos) return;
     setSelectedPhotoIndex((prev) => {
       if (prev === null) return null;
-      return prev === visiblePhotos.length - 1 ? 0 : prev + 1;
+      return prev === visiblePhotosCount - 1 ? 0 : prev + 1;
     });
-  }, [hasMultiplePhotos, visiblePhotos.length]);
+  }, [hasMultiplePhotos, visiblePhotosCount]);
 
   useEffect(() => {
     if (selectedPhotoIndex !== null) {
@@ -617,6 +737,8 @@ export function PhotoGalleryClient({
             >
               {curatedPhotos.map((photo, index) => {
                 const isSelected = selectedUrls.has(photo.url);
+                const downloadTarget = buildSinglePhotoDownloadHref(photo, index);
+                const saveLabel = photo.title || `curated photo ${index + 1}`;
                 return (
                   <div
                     key={photo.id || index}
@@ -672,6 +794,18 @@ export function PhotoGalleryClient({
                         </span>
                       </div>
                     </button>
+
+                    <a
+                      href={downloadTarget.href}
+                      download={downloadTarget.filename}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Save ${saveLabel}`}
+                      data-testid={`download-photo-card-${index}`}
+                      className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/95 dark:bg-stone-950/90 backdrop-blur-md text-stone-800 dark:text-stone-100 hover:text-[var(--color-primary-text,var(--color-primary,#B91C1C))] shadow-sm text-xs font-semibold hover:bg-white dark:hover:bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition"
+                    >
+                      <Icon name="Download" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Save</span>
+                    </a>
                   </div>
                 );
               })}
@@ -711,6 +845,7 @@ export function PhotoGalleryClient({
               onUploadSuccess={handleUploadSuccess}
               defaultUploaderName={defaultUploaderName}
               dropzoneRef={guestDropzoneRef}
+              approvedPhotoIds={approvedPhotoIds}
             />
           </section>
 
@@ -743,6 +878,7 @@ export function PhotoGalleryClient({
                       ? `Photo by ${photo.uploaderName}`
                       : undefined;
                   const hasCustomAttribution = Boolean(photo.caption || photo.uploaderName);
+                  const downloadTarget = buildSinglePhotoDownloadHref(photo, index);
                   return (
                     <div
                       key={photo.id || index}
@@ -790,6 +926,18 @@ export function PhotoGalleryClient({
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         />
                       </button>
+
+                      <a
+                        href={downloadTarget.href}
+                        download={downloadTarget.filename}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`Save ${primaryLabel}`}
+                        data-testid={`download-photo-card-${index}`}
+                        className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/95 dark:bg-stone-950/90 backdrop-blur-md text-stone-800 dark:text-stone-100 hover:text-[var(--color-primary-text,var(--color-primary,#B91C1C))] shadow-sm text-xs font-semibold hover:bg-white dark:hover:bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition"
+                      >
+                        <Icon name="Download" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Save</span>
+                      </a>
 
                       <div
                         aria-hidden="true"
@@ -885,6 +1033,29 @@ export function PhotoGalleryClient({
               >
                 <Icon name="X" className="w-6 h-6" />
               </button>
+
+              {/* High-Resolution Single Photo Download Button */}
+              {(() => {
+                const lightboxDownload = buildSinglePhotoDownloadHref(
+                  currentPhoto,
+                  selectedPhotoIndex
+                );
+                const lightboxLabel =
+                  currentPhoto.caption || currentPhoto.title || `photo ${selectedPhotoIndex + 1}`;
+                return (
+                  <a
+                    href={lightboxDownload.href}
+                    download={lightboxDownload.filename}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`Save ${lightboxLabel}`}
+                    data-testid="lightbox-download-btn"
+                    className="absolute top-4 right-16 z-10 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
+                  >
+                    <Icon name="Download" className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Save</span>
+                  </a>
+                );
+              })()}
 
               {/* Previous Navigation Button */}
               <button

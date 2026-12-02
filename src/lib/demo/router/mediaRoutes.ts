@@ -1,5 +1,6 @@
 import type { MediaDTO } from '@/features/media';
 import { withBasePath } from '@/lib/basePath';
+import { validateSingleGuestPhotoFile } from '@/utils/validation';
 import type { DemoPhotoRecord } from '../demoSeed';
 import {
   encodeDemoUploadedFile,
@@ -20,6 +21,19 @@ import {
 } from './http';
 
 let demoPhotoQrTokenVersion = 1;
+const demoUploadIdempotencyCache = new Map<string, DemoPhotoRecord>();
+
+export function getDemoPhotoQrTokenVersion(): number {
+  return demoPhotoQrTokenVersion;
+}
+
+function defaultExtensionForMime(mime: string): string {
+  const normalized = mime.toLowerCase();
+  if (normalized === 'image/png') return 'png';
+  if (normalized === 'image/webp') return 'webp';
+  if (normalized === 'image/heic' || normalized === 'image/heif') return 'heic';
+  return 'jpg';
+}
 
 function extractUploadedFiles(formData: FormData | null): File[] {
   if (!formData) return [];
@@ -28,10 +42,12 @@ function extractUploadedFiles(formData: FormData | null): File[] {
     const entries = formData.getAll(key);
     for (const entry of entries) {
       if (typeof Blob !== 'undefined' && entry instanceof Blob) {
+        const mimeType = entry.type || 'image/jpeg';
+        const ext = defaultExtensionForMime(mimeType);
         const fileObj =
           typeof File !== 'undefined' && entry instanceof File
             ? entry
-            : new File([entry], 'upload.jpg', { type: entry.type || 'image/jpeg' });
+            : new File([entry], `upload.${ext}`, { type: mimeType });
         collected.push(fileObj);
       }
     }
@@ -95,6 +111,11 @@ export async function handleMediaAndPhotoRoutes(
       : Array.isArray(body.captions)
         ? body.captions.map((entry: unknown) => String(entry ?? '').trim())
         : [];
+    const rawIdempotencyKeys = formData
+      ? formData.getAll('idempotencyKeys').map((entry) => String(entry ?? '').trim())
+      : Array.isArray(body.idempotencyKeys)
+        ? body.idempotencyKeys.map((entry: unknown) => String(entry ?? '').trim())
+        : [];
 
     if (files.length === 0 && typeof body.url !== 'string' && !formData) {
       return jsonResponse({ success: false, error: 'Please attach at least one photo file.' }, 400);
@@ -108,10 +129,45 @@ export async function handleMediaAndPhotoRoutes(
 
     const createdPhotos: DemoPhotoRecord[] = [];
     const createdMedia: MediaDTO[] = [];
+    const uploadedByIndex = new Map<number, DemoPhotoRecord>();
+    const failedItems: Array<{
+      index: number;
+      filename: string;
+      code: string;
+      error: string;
+      recoveryHint: string;
+    }> = [];
 
     if (files.length > 0) {
       for (let i = 0; i < files.length; i += 1) {
         const file = files[i];
+        const fname = file.name || `photo-${i + 1}.jpg`;
+        const idemKey = rawIdempotencyKeys[i] || '';
+        if (idemKey && demoUploadIdempotencyCache.has(idemKey)) {
+          uploadedByIndex.set(i, demoUploadIdempotencyCache.get(idemKey)!);
+          continue;
+        }
+        const validation = validateSingleGuestPhotoFile(file, i);
+        if (!validation.ok) {
+          failedItems.push({
+            index: i,
+            filename: validation.filename,
+            code: validation.code,
+            error: validation.error,
+            recoveryHint: validation.recoveryHint,
+          });
+          continue;
+        }
+        if (file.size === 0) {
+          failedItems.push({
+            index: i,
+            filename: fname,
+            code: 'CORRUPT_IMAGE',
+            error: `${fname} appears to be empty or corrupted and could not be decoded.`,
+            recoveryHint: 'Re-export or choose a different photo under 10 MB and try again.',
+          });
+          continue;
+        }
         const title = file.name ? file.name.replace(/\.[^.]+$/, '') : `Guest Upload ${i + 1}`;
         const itemCaption = (i < rawCaptions.length ? rawCaptions[i] : '') || rawCaption;
         const encoded = await encodeDemoUploadedFile(file, title);
@@ -126,7 +182,7 @@ export async function handleMediaAndPhotoRoutes(
           createdAt: now,
           updatedAt: now,
         });
-        createdPhotos.push({
+        const record: DemoPhotoRecord = {
           id: photoId,
           nodeId: photoId,
           mediaId,
@@ -143,7 +199,12 @@ export async function handleMediaAndPhotoRoutes(
           sizeBytes: encoded.sizeBytes,
           createdAt: nowIso,
           updatedAt: nowIso,
-        });
+        };
+        createdPhotos.push(record);
+        uploadedByIndex.set(i, record);
+        if (idemKey) {
+          demoUploadIdempotencyCache.set(idemKey, record);
+        }
       }
     } else {
       const fallbackTitle = String(body.title ?? 'Guest Photo').trim() || 'Guest Photo';
@@ -169,7 +230,7 @@ export async function handleMediaAndPhotoRoutes(
         createdAt: now,
         updatedAt: now,
       });
-      createdPhotos.push({
+      const record: DemoPhotoRecord = {
         id: photoId,
         nodeId: photoId,
         mediaId,
@@ -186,36 +247,87 @@ export async function handleMediaAndPhotoRoutes(
         sizeBytes: encoded.sizeBytes,
         createdAt: nowIso,
         updatedAt: nowIso,
-      });
+      };
+      createdPhotos.push(record);
+      uploadedByIndex.set(0, record);
     }
 
-    mutateActiveDataset((current) => ({
-      ...current,
-      media: [...createdMedia, ...current.media],
-      photos: [...createdPhotos, ...current.photos],
-    }));
+    const allSucceededPhotos =
+      files.length > 0
+        ? Array.from(uploadedByIndex.values())
+        : createdPhotos;
 
-    recordDemoAuditVersion(
-      'Photo',
-      createdPhotos[0].id,
-      'UPLOAD',
-      `Guest ${rawUploader} uploaded ${createdPhotos.length} photo(s) (${initialStatus})`,
-      { count: createdPhotos.length, status: initialStatus },
-      rawUploader
-    );
+    if (allSucceededPhotos.length === 0) {
+      const firstFail = failedItems[0];
+      return jsonResponse(
+        {
+          success: false,
+          partial: false,
+          uploadedCount: 0,
+          failedCount: failedItems.length,
+          error: firstFail?.error || 'Photo upload failed.',
+          failed: failedItems,
+          results: failedItems.map((f) => ({ ok: false, status: 'FAILED' as const, ...f })),
+        },
+        400
+      );
+    }
 
-    const primary = createdPhotos[0];
+    if (createdPhotos.length > 0) {
+      mutateActiveDataset((current) => ({
+        ...current,
+        media: [...createdMedia, ...current.media],
+        photos: [...createdPhotos, ...current.photos],
+      }));
+
+      recordDemoAuditVersion(
+        'Photo',
+        createdPhotos[0].id,
+        'UPLOAD',
+        `Guest ${rawUploader} uploaded ${createdPhotos.length} photo(s) (${initialStatus})`,
+        { count: createdPhotos.length, status: initialStatus },
+        rawUploader
+      );
+    }
+
+    const isPartial = failedItems.length > 0;
+    const totalRequested = files.length > 0 ? files.length : 1;
+    const results = Array.from({ length: totalRequested }, (_, idx) => {
+      const uploaded = uploadedByIndex.get(idx);
+      if (uploaded) {
+        return {
+          index: idx,
+          filename: files[idx]?.name || `photo-${idx + 1}.jpg`,
+          ok: true,
+          status: initialStatus,
+          data: uploaded,
+          photo: uploaded,
+        };
+      }
+      const fail = failedItems.find((f) => f.index === idx)!;
+      return {
+        ok: false,
+        status: 'FAILED' as const,
+        ...fail,
+      };
+    });
+
+    const primary = allSucceededPhotos[0];
     return jsonResponse(
       {
         success: true,
+        partial: isPartial,
         status: initialStatus,
         autoApproved: autoApprove,
         photo: primary,
-        photos: createdPhotos,
-        uploadedCount: createdPhotos.length,
-        data: createdPhotos.length > 1 ? createdPhotos : primary,
+        photos: allSucceededPhotos,
+        uploadedCount: allSucceededPhotos.length,
+        failedCount: failedItems.length,
+        failed: failedItems,
+        results,
+        data: allSucceededPhotos.length > 1 ? allSucceededPhotos : primary,
       },
-      201
+      isPartial ? 207 : 201
     );
   }
 

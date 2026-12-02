@@ -40,8 +40,10 @@ jest.mock('@/lib/prisma', () => ({
 }));
 
 import { middleware } from '@/middleware';
+import { GET as getGuestSession } from '@/app/api/guest/session/route';
 import {
   GUEST_PHOTO_COOKIE,
+  PHOTO_QR_EXCHANGE_HEADER,
   signPhotoQrLinkToken,
   signPhotoUploadSessionToken,
   verifyPhotoUploadSessionToken,
@@ -80,14 +82,34 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
   });
 
   describe('Middleware QR Exchange (/photos?qr=<signedToken>)', () => {
-    it('exchanges a valid signed QR token for an HttpOnly guest_photo_session cookie and 303 redirects to /photos?tab=guest', async () => {
-      const qrToken = await signPhotoQrLinkToken({ v: 2 });
+    it('delegates Edge-verified QR tokens to Node GET /api/guest/session to validate active guestPhotoQrTokenVersion before minting guest_photo_session, and blocks rotated tokens', async () => {
+      mockFindFirstAppConfig.mockResolvedValue({ guestPhotoQrTokenVersion: 2 });
+      const activeQrToken = await signPhotoQrLinkToken({ v: 2 });
       const req = new NextRequest(
-        `http://localhost:3000/photos?qr=${encodeURIComponent(qrToken)}`,
+        `http://localhost:3000/photos?qr=${encodeURIComponent(activeQrToken)}`,
         { headers: { host: 'localhost:3000' } }
       );
 
-      const res = await middleware(req);
+      // 1. Edge middleware validates signature/expiry and rewrites to Node without minting cookies at Edge
+      const edgeRes = await middleware(req);
+      expect(edgeRes.status).toBe(200);
+      expect(edgeRes.headers.get('set-cookie')).toBeNull();
+      expect(edgeRes.headers.get('x-middleware-rewrite')).toBe(
+        `http://localhost:3000/api/guest/session?qr=${encodeURIComponent(activeQrToken)}`
+      );
+      expect(edgeRes.headers.get(`x-middleware-request-${PHOTO_QR_EXCHANGE_HEADER}`)).toBe('1');
+
+      // 2. Node /api/guest/session validates v === guestPhotoQrTokenVersion (2) in DB and mints cookie + 303 redirect
+      const nodeExchangeReq = new NextRequest(
+        `http://localhost:3000/api/guest/session?qr=${encodeURIComponent(activeQrToken)}`,
+        {
+          headers: {
+            host: 'localhost:3000',
+            [PHOTO_QR_EXCHANGE_HEADER]: '1',
+          },
+        }
+      );
+      const res = await getGuestSession(nodeExchangeReq);
       expect(res.status).toBe(303);
       expect(res.headers.get('location')).toBe('http://localhost:3000/photos?tab=guest');
 
@@ -106,6 +128,28 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
           v: 2,
         })
       );
+
+      // 3. Rotated v1 QR link never mints a cookie and clears any stale guest_photo_session cookie
+      const rotatedQrToken = await signPhotoQrLinkToken({ v: 1 });
+      const staleSessionCookie = await signPhotoUploadSessionToken({ v: 1 });
+      const rotatedNodeReq = new NextRequest(
+        `http://localhost:3000/api/guest/session?qr=${encodeURIComponent(rotatedQrToken)}`,
+        {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${GUEST_PHOTO_COOKIE}=${staleSessionCookie}`,
+            [PHOTO_QR_EXCHANGE_HEADER]: '1',
+          },
+        }
+      );
+      const rotatedRes = await getGuestSession(rotatedNodeReq);
+      expect(rotatedRes.status).toBe(303);
+      expect(rotatedRes.headers.get('location')).toBe(
+        'http://localhost:3000/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest'
+      );
+      const clearedHeader = rotatedRes.headers.get('set-cookie') ?? '';
+      expect(clearedHeader).toContain(`${GUEST_PHOTO_COOKIE}=;`);
+      expect(clearedHeader).toContain('Max-Age=0');
     });
 
     it('rejects invalid or expired QR tokens by 303 redirecting unauthenticated visitors to /guest/login without setting a cookie', async () => {
@@ -167,6 +211,14 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
         }),
         new NextRequest('http://localhost:3000/api/uploads/photos/approved.jpg', {
           method: 'HEAD',
+          headers: { host: 'localhost:3000', cookie: cookieHeader },
+        }),
+        new NextRequest('http://localhost:3000/uploads/curated-hash.jpg', {
+          method: 'GET',
+          headers: { host: 'localhost:3000', cookie: cookieHeader },
+        }),
+        new NextRequest('http://localhost:3000/api/uploads/curated-hash.jpg', {
+          method: 'GET',
           headers: { host: 'localhost:3000', cookie: cookieHeader },
         }),
       ];
@@ -274,7 +326,35 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
         mockHeadersMap.set(GUEST_HEADER_SIGNATURE_HEADER, photosSig);
       }
       mockCookieStore.set(GUEST_PHOTO_COOKIE, v1PhotoSession);
-      await expect(enforceActiveGuestPageSession()).rejects.toThrow('NEXT_REDIRECT:/guest/login');
+      await expect(enforceActiveGuestPageSession()).rejects.toThrow(
+        'NEXT_REDIRECT:/guest/login?callbackUrl=%2Fphotos&clearPhotoSession=1'
+      );
+
+      // Visiting /guest/login?clearPhotoSession=1 clears stale guest_photo_session cookie via middleware
+      const clearLoginReq = new NextRequest(
+        'http://localhost:3000/guest/login?callbackUrl=%2Fphotos&clearPhotoSession=1',
+        {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
+          },
+        }
+      );
+      const clearLoginRes = await middleware(clearLoginReq);
+      expect(clearLoginRes.headers.get('set-cookie') ?? '').toContain(`${GUEST_PHOTO_COOKIE}=;`);
+
+      // GET /api/guest/session also clears stale guest_photo_session cookie when rotated
+      const staleSessionStatusReq = new NextRequest('http://localhost:3000/api/guest/session', {
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
+        },
+      });
+      const staleSessionStatusRes = await getGuestSession(staleSessionStatusReq);
+      expect(staleSessionStatusRes.status).toBe(200);
+      expect(staleSessionStatusRes.headers.get('set-cookie') ?? '').toContain(
+        `${GUEST_PHOTO_COOKIE}=;`
+      );
 
       // 4. Fresh v2 photo session passes enforceActiveGuestPageSession on /photos, but redirects on /registry
       mockCookieStore.set(GUEST_PHOTO_COOKIE, v2PhotoSession);

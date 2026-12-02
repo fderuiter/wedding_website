@@ -1805,4 +1805,45 @@ describe('ReceptionSlideshowClient', () => {
     );
     expect(screen.getByTestId('slideshow-upload-url')).toHaveClass('truncate');
   });
+
+  it('refreshes SlideshowQrOverlay QR URL within 30 seconds when GET /api/photos returns rotated QR URLs', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        photos: [],
+        activeIds: ['1', '2', '3'],
+        uploadUrl: 'https://wedding.example.com/photos?qr=rotated-v2-token',
+        activeUploadUrl: 'http://localhost/photos?qr=rotated-v2-token',
+        configuredUploadUrl: 'https://wedding.example.com/photos?qr=rotated-v2-token',
+        tokenVersion: 2,
+      }),
+    });
+
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={samplePhotos}
+        uploadUrl="https://wedding.example.com/photos?qr=initial-v1-token"
+        activeUploadUrl="http://localhost/photos?qr=initial-v1-token"
+        configuredUploadUrl="https://wedding.example.com/photos?qr=initial-v1-token"
+      />
+    );
+
+    expect(screen.getByTestId('themed-qr-code')).toHaveAttribute(
+      'data-value',
+      'http://localhost/photos?qr=initial-v1-token'
+    );
+
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+
+    expect(screen.getByTestId('themed-qr-code')).toHaveAttribute(
+      'data-value',
+      'http://localhost/photos?qr=rotated-v2-token'
+    );
+    expect(screen.getByTestId('slideshow-upload-url')).toHaveTextContent(
+      'http://localhost/photos?qr=rotated-v2-token'
+    );
+  });
 });

@@ -20,6 +20,21 @@ import { withBasePath } from '@/lib/basePath';
 
 const MAX_CONCURRENT_UPLOADS = 2;
 const MAX_FILES_PER_BATCH = 10;
+const GUEST_PENDING_UPLOAD_RECEIPTS_KEY = 'wedding_guest_pending_uploads_v1';
+const MAX_STORED_PENDING_RECEIPTS = 50;
+
+export interface PendingUploadReceipt {
+  id: string;
+  nodeId?: string;
+  mediaId?: string;
+  filename: string;
+  size: number;
+  caption?: string;
+  uploaderName?: string;
+  formatLabel?: string;
+  isHeic?: boolean;
+  createdAt: string;
+}
 
 export interface UploadedPhoto {
   id: string;
@@ -34,13 +49,29 @@ export interface UploadedPhoto {
   isVisible?: boolean;
 }
 
+interface BatchUploadItemResult {
+  index?: number;
+  filename?: string;
+  ok?: boolean;
+  status?: 'APPROVED' | 'PENDING' | 'FAILED' | 'uploaded' | 'failed';
+  data?: UploadedPhoto;
+  photo?: UploadedPhoto;
+  code?: string;
+  error?: string;
+  recoveryHint?: string;
+}
+
 export interface UploadStatus {
   id: string;
+  idempotencyKey?: string;
+  nodeId?: string;
+  mediaId?: string;
   filename: string;
   size: number;
   progress: number;
   status: 'staged' | 'pending' | 'uploading' | 'success' | 'error';
   errorMessage?: string;
+  recoveryHint?: string;
   url?: string;
   previewUrl?: string;
   isHeic?: boolean;
@@ -51,6 +82,7 @@ export interface UploadStatus {
   uploaderName?: string;
   caption?: string;
   publishedLive?: boolean;
+  isRestoredReceipt?: boolean;
 }
 
 interface ActiveBatchState {
@@ -63,6 +95,86 @@ interface GuestPhotoDropzoneProps {
   defaultUploaderName?: string;
   dropzoneRef?: React.Ref<HTMLDivElement>;
   className?: string;
+  approvedPhotoIds?: ReadonlySet<string> | readonly string[];
+}
+
+function generateClientIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `idem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`;
+}
+
+function readPendingReceiptsFromStorage(): PendingUploadReceipt[] {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return [];
+  }
+  try {
+    const raw = window.localStorage.getItem(GUEST_PENDING_UPLOAD_RECEIPTS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is PendingUploadReceipt =>
+        Boolean(
+          entry &&
+            typeof entry === 'object' &&
+            typeof (entry as PendingUploadReceipt).id === 'string' &&
+            typeof (entry as PendingUploadReceipt).filename === 'string' &&
+            typeof (entry as PendingUploadReceipt).size === 'number'
+        )
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writePendingReceiptsToStorage(receipts: PendingUploadReceipt[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    if (receipts.length === 0) {
+      window.localStorage.removeItem(GUEST_PENDING_UPLOAD_RECEIPTS_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      GUEST_PENDING_UPLOAD_RECEIPTS_KEY,
+      JSON.stringify(receipts.slice(0, MAX_STORED_PENDING_RECEIPTS))
+    );
+  } catch {
+    // Ignore storage quota or private-browsing write failures
+  }
+}
+
+function hasApprovedPhotoId(
+  approvedPhotoIds: ReadonlySet<string> | readonly string[] | undefined,
+  candidateId: string | undefined
+): boolean {
+  if (!candidateId || !approvedPhotoIds) return false;
+  if (Array.isArray(approvedPhotoIds)) {
+    return approvedPhotoIds.includes(candidateId);
+  }
+  const setCandidate = approvedPhotoIds as ReadonlySet<string>;
+  return typeof setCandidate.has === 'function' ? setCandidate.has(candidateId) : false;
+}
+
+function getApprovedPhotoIdCount(
+  approvedPhotoIds: ReadonlySet<string> | readonly string[] | undefined
+): number {
+  if (!approvedPhotoIds) return 0;
+  if (Array.isArray(approvedPhotoIds)) return approvedPhotoIds.length;
+  return (approvedPhotoIds as ReadonlySet<string>).size ?? 0;
+}
+
+function isReceiptModeratedApproved(
+  item: { nodeId?: string; mediaId?: string },
+  approvedPhotoIds?: ReadonlySet<string> | readonly string[]
+): boolean {
+  if (getApprovedPhotoIdCount(approvedPhotoIds) === 0) return false;
+  if (hasApprovedPhotoId(approvedPhotoIds, item.nodeId)) return true;
+  if (hasApprovedPhotoId(approvedPhotoIds, item.mediaId)) return true;
+  return false;
 }
 
 function resolveFormatLabel(filename: string): string {
@@ -78,20 +190,14 @@ export function GuestPhotoDropzone({
   defaultUploaderName,
   dropzoneRef,
   className,
+  approvedPhotoIds,
 }: GuestPhotoDropzoneProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [uploads, setUploads] = useState<UploadStatus[]>([]);
   const [uploaderName, setUploaderName] = useState(() => defaultUploaderName?.trim() ?? '');
   const hasEditedUploaderNameRef = useRef(false);
+  const hasHydratedReceiptsRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const trimmedDefault = defaultUploaderName?.trim() ?? '';
-    if (trimmedDefault && !hasEditedUploaderNameRef.current) {
-      setUploaderName(trimmedDefault);
-    }
-  }, [defaultUploaderName]);
-
   const activeBatchesRef = useRef<Map<string, ActiveBatchState>>(new Map());
   const inFlightItemIdsRef = useRef<Set<string>>(new Set());
   const previewUrlsRef = useRef<Map<string, string>>(new Map());
@@ -100,6 +206,87 @@ export function GuestPhotoDropzone({
   const uploadCounterRef = useRef(0);
   const batchCounterRef = useRef(0);
   const processQueueRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    const trimmedDefault = defaultUploaderName?.trim() ?? '';
+    if (trimmedDefault && !hasEditedUploaderNameRef.current) {
+      setUploaderName(trimmedDefault);
+    }
+  }, [defaultUploaderName]);
+
+  useEffect(() => {
+    if (hasHydratedReceiptsRef.current) return;
+    hasHydratedReceiptsRef.current = true;
+    const stored = readPendingReceiptsFromStorage();
+    if (stored.length === 0) return;
+
+    const remaining = stored.filter((r) => !isReceiptModeratedApproved(r, approvedPhotoIds));
+    if (remaining.length !== stored.length) {
+      writePendingReceiptsToStorage(remaining);
+    }
+    if (remaining.length === 0) return;
+
+    const restoredItems: UploadStatus[] = remaining.map((r, idx) => ({
+      id: r.id,
+      nodeId: r.nodeId,
+      mediaId: r.mediaId,
+      filename: r.filename,
+      size: r.size,
+      progress: 100,
+      status: 'success',
+      caption: r.caption,
+      uploaderName: r.uploaderName,
+      formatLabel: r.formatLabel || resolveFormatLabel(r.filename),
+      isHeic: r.isHeic,
+      publishedLive: false,
+      isRestoredReceipt: true,
+      order: idx,
+    }));
+
+    setUploads((prev) => {
+      const existingIds = new Set(prev.map((u) => u.id));
+      const merged = [
+        ...restoredItems.filter((item) => !existingIds.has(item.id)),
+        ...prev,
+      ];
+      uploadsRef.current = merged;
+      return merged;
+    });
+  }, [approvedPhotoIds]);
+
+  useEffect(() => {
+    if (getApprovedPhotoIdCount(approvedPhotoIds) === 0) return;
+    const stored = readPendingReceiptsFromStorage();
+    if (stored.length > 0) {
+      const remaining = stored.filter((r) => !isReceiptModeratedApproved(r, approvedPhotoIds));
+      if (remaining.length !== stored.length) {
+        writePendingReceiptsToStorage(remaining);
+      }
+    }
+
+    setUploads((prev) => {
+      let changed = false;
+      const next: UploadStatus[] = [];
+      for (const item of prev) {
+        if (
+          item.status === 'success' &&
+          !item.publishedLive &&
+          isReceiptModeratedApproved(item, approvedPhotoIds)
+        ) {
+          changed = true;
+          if (item.isRestoredReceipt) {
+            continue;
+          }
+          next.push({ ...item, publishedLive: true });
+          continue;
+        }
+        next.push(item);
+      }
+      if (!changed) return prev;
+      uploadsRef.current = next;
+      return next;
+    });
+  }, [approvedPhotoIds]);
 
   const revokePreviewForId = useCallback((id: string) => {
     const existingUrl = previewUrlsRef.current.get(id);
@@ -128,22 +315,51 @@ export function GuestPhotoDropzone({
     previewUrlsRef.current.clear();
   }, []);
 
-  const validateFile = useCallback((file: File): string | null => {
-    if (file.size > MAX_GUEST_PHOTO_SIZE) {
-      return `"${file.name}" exceeds the 10 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`;
-    }
-    const ext = getFileExtension(file.name);
-    const mime = (file.type || '').toLowerCase();
-    const isAllowedHeicFallback =
-      isHeicExtension(ext) && (mime === '' || mime === 'application/octet-stream');
-    if (
-      (!GUEST_PHOTO_ACCEPTED_TYPES.includes(mime) && !isAllowedHeicFallback) ||
-      !GUEST_PHOTO_ALLOWED_EXTENSIONS.includes(ext)
-    ) {
-      return `"${file.name}" is an unsupported format. Please upload JPEG, PNG, WebP, or HEIC images.`;
-    }
-    return null;
-  }, []);
+  const validateFile = useCallback(
+    (file: File): { errorMessage: string; recoveryHint: string } | null => {
+      if (file.size > MAX_GUEST_PHOTO_SIZE) {
+        return {
+          errorMessage: `"${file.name}" exceeds the 10 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`,
+          recoveryHint:
+            'Export or resize the photo under 10 MB, or choose another JPEG, PNG, WebP, or HEIC image.',
+        };
+      }
+      const ext = getFileExtension(file.name);
+      const mime = (file.type || '').toLowerCase();
+      const isAllowedHeicFallback =
+        isHeicExtension(ext) && (mime === '' || mime === 'application/octet-stream');
+      if (
+        (!GUEST_PHOTO_ACCEPTED_TYPES.includes(mime) && !isAllowedHeicFallback) ||
+        !GUEST_PHOTO_ALLOWED_EXTENSIONS.includes(ext)
+      ) {
+        return {
+          errorMessage: `"${file.name}" is an unsupported format. Please upload JPEG, PNG, WebP, or HEIC images.`,
+          recoveryHint: 'Convert or choose a JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+        };
+      }
+      return null;
+    },
+    []
+  );
+
+  const persistNewPendingReceipts = useCallback(
+    (newReceipts: PendingUploadReceipt[]) => {
+      if (newReceipts.length === 0) return;
+      const existing = readPendingReceiptsFromStorage().filter(
+        (entry) => !isReceiptModeratedApproved(entry, approvedPhotoIds)
+      );
+      const seenKeys = new Set<string>();
+      const combined: PendingUploadReceipt[] = [];
+      for (const receipt of [...newReceipts, ...existing]) {
+        const dedupeKey = receipt.nodeId || receipt.mediaId || receipt.id;
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+        combined.push(receipt);
+      }
+      writePendingReceiptsToStorage(combined);
+    },
+    [approvedPhotoIds]
+  );
 
   const uploadBatch = useCallback(
     async (batchItems: UploadStatus[]) => {
@@ -179,6 +395,10 @@ export function GuestPhotoDropzone({
           if (item.file) {
             formData.append('files', item.file);
             formData.append('captions', item.caption?.trim() ?? '');
+            formData.append(
+              'idempotencyKeys',
+              item.idempotencyKey || generateClientIdempotencyKey()
+            );
           }
         });
 
@@ -208,15 +428,28 @@ export function GuestPhotoDropzone({
         const activeBatch = activeBatchesRef.current.get(batchId);
         const remainingIds = activeBatch ? new Set(activeBatch.itemIds) : batchItemIds;
 
-        if (!response.ok || !json.success) {
-          const errorMsg = json.error || 'Failed to upload photo';
+        const structuredResults: BatchUploadItemResult[] | null = Array.isArray(json?.results)
+          ? (json.results as BatchUploadItemResult[])
+          : null;
+
+        if ((!response.ok || !json.success) && !structuredResults) {
+          const rawErrorMsg = json.error || 'Failed to upload photo';
           if (isMountedRef.current) {
             setUploads((prev) => {
-              const next = prev.map((item) =>
-                remainingIds.has(item.id)
-                  ? { ...item, status: 'error' as const, progress: 0, errorMessage: errorMsg }
-                  : item
-              );
+              const next = prev.map((item) => {
+                if (!remainingIds.has(item.id)) return item;
+                const identifiedError = rawErrorMsg.includes(item.filename)
+                  ? rawErrorMsg
+                  : `${item.filename}: ${rawErrorMsg}`;
+                return {
+                  ...item,
+                  status: 'error' as const,
+                  progress: 0,
+                  errorMessage: identifiedError,
+                  recoveryHint:
+                    'Retry this photo or choose another JPEG, PNG, WebP, or HEIC image under 10 MB.',
+                };
+              });
               uploadsRef.current = next;
               return next;
             });
@@ -230,16 +463,128 @@ export function GuestPhotoDropzone({
             ? [json.data]
             : [];
 
-        const resultByItemId = new Map<string, UploadedPhoto | undefined>();
-        batchItems.forEach((item, index) => {
-          resultByItemId.set(item.id, dataItems[index] ?? dataItems[0]);
+        const outcomeByItemId = new Map<
+          string,
+          | { ok: true; photo?: UploadedPhoto }
+          | { ok: false; errorMessage: string; recoveryHint?: string }
+        >();
+
+        if (structuredResults && structuredResults.length > 0) {
+          batchItems.forEach((item, index) => {
+            const matched =
+              structuredResults.find((entry) => entry.index === index) ??
+              structuredResults[index];
+            if (!matched) {
+              const fallbackErr = json.error || 'Failed to upload photo';
+              outcomeByItemId.set(item.id, {
+                ok: false,
+                errorMessage: fallbackErr.includes(item.filename)
+                  ? fallbackErr
+                  : `${item.filename}: ${fallbackErr}`,
+                recoveryHint:
+                  'Choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+              });
+              return;
+            }
+            const isSucceeded =
+              matched.ok === true ||
+              matched.status === 'uploaded' ||
+              matched.status === 'APPROVED' ||
+              matched.status === 'PENDING';
+            if (isSucceeded) {
+              outcomeByItemId.set(item.id, {
+                ok: true,
+                photo: matched.data ?? matched.photo ?? dataItems[index],
+              });
+            } else {
+              const rawItemErr = matched.error || json.error || 'Failed to upload photo';
+              outcomeByItemId.set(item.id, {
+                ok: false,
+                errorMessage: rawItemErr.includes(item.filename)
+                  ? rawItemErr
+                  : `${item.filename}: ${rawItemErr}`,
+                recoveryHint:
+                  matched.recoveryHint ||
+                  'Choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+              });
+            }
+          });
+        } else {
+          batchItems.forEach((item, index) => {
+            outcomeByItemId.set(item.id, {
+              ok: true,
+              photo: dataItems[index] ?? dataItems[0],
+            });
+          });
+        }
+
+        const pendingReceiptsToSave: PendingUploadReceipt[] = [];
+        const approvedPhotosToNotify: UploadedPhoto[] = [];
+
+        const isApprovedUpload = (
+          photo: UploadedPhoto | null | undefined
+        ): boolean =>
+          Boolean(
+            photo && photo.status === 'APPROVED' && photo.isVisible !== false && photo.url
+          );
+
+        batchItems.forEach((item) => {
+          if (!remainingIds.has(item.id)) return;
+          const outcome = outcomeByItemId.get(item.id);
+          if (!outcome || !outcome.ok) return;
+          const photo = outcome.photo;
+          if (photo && isApprovedUpload(photo)) {
+            approvedPhotosToNotify.push({
+              id: photo.nodeId || photo.id,
+              url: photo.url,
+              title: photo.title,
+              altText: photo.altText,
+              uploaderName: photo.uploaderName,
+              caption: photo.caption,
+              createdAt: photo.createdAt,
+              nodeId: photo.nodeId,
+              status: photo.status,
+              isVisible: photo.isVisible,
+            });
+          } else {
+            pendingReceiptsToSave.push({
+              id: item.id,
+              nodeId: photo?.nodeId,
+              mediaId: photo?.id,
+              filename: item.filename,
+              size: item.size,
+              caption: photo?.caption ?? item.caption,
+              uploaderName: photo?.uploaderName ?? item.uploaderName,
+              formatLabel: item.formatLabel,
+              isHeic: item.isHeic,
+              createdAt:
+                typeof photo?.createdAt === 'string'
+                  ? photo.createdAt
+                  : new Date().toISOString(),
+            });
+          }
         });
+
+        if (pendingReceiptsToSave.length > 0) {
+          persistNewPendingReceipts(pendingReceiptsToSave);
+        }
 
         if (isMountedRef.current) {
           setUploads((prev) => {
             const next = prev.map((item) => {
               if (!remainingIds.has(item.id)) return item;
-              const matchedPhoto = resultByItemId.get(item.id);
+              const outcome = outcomeByItemId.get(item.id);
+              if (!outcome) return item;
+              if (!outcome.ok) {
+                return {
+                  ...item,
+                  status: 'error' as const,
+                  progress: 0,
+                  errorMessage: outcome.errorMessage,
+                  recoveryHint: outcome.recoveryHint,
+                };
+              }
+              const matchedPhoto = outcome.photo;
               const publishedLive = Boolean(
                 matchedPhoto &&
                   matchedPhoto.status === 'APPROVED' &&
@@ -247,10 +592,15 @@ export function GuestPhotoDropzone({
               );
               return {
                 ...item,
+                nodeId: matchedPhoto?.nodeId ?? item.nodeId,
+                mediaId: matchedPhoto?.id ?? item.mediaId,
                 status: 'success' as const,
                 progress: 100,
+                errorMessage: undefined,
+                recoveryHint: undefined,
                 url: matchedPhoto?.url,
                 publishedLive,
+                isRestoredReceipt: false,
               };
             });
             uploadsRef.current = next;
@@ -258,32 +608,9 @@ export function GuestPhotoDropzone({
           });
         }
 
-        if (onUploadSuccess && dataItems.length > 0) {
-          const isApprovedUpload = (
-            photo: UploadedPhoto | null | undefined
-          ): photo is UploadedPhoto =>
-            Boolean(
-              photo && photo.status === 'APPROVED' && photo.isVisible !== false && photo.url
-            );
-          const mapApprovedPhoto = (photo: UploadedPhoto): UploadedPhoto => ({
-            id: photo.nodeId || photo.id,
-            url: photo.url,
-            title: photo.title,
-            altText: photo.altText,
-            uploaderName: photo.uploaderName,
-            caption: photo.caption,
-            createdAt: photo.createdAt,
-            nodeId: photo.nodeId,
-            status: photo.status,
-            isVisible: photo.isVisible,
-          });
-
-          batchItems.forEach((item, index) => {
-            if (!remainingIds.has(item.id)) return;
-            const photo = dataItems[index] ?? (batchItems.length === 1 ? dataItems[0] : undefined);
-            if (isApprovedUpload(photo)) {
-              onUploadSuccess(mapApprovedPhoto(photo));
-            }
+        if (onUploadSuccess && approvedPhotosToNotify.length > 0) {
+          approvedPhotosToNotify.forEach((approvedPhoto) => {
+            onUploadSuccess(approvedPhoto);
           });
         }
       } catch (err: unknown) {
@@ -314,18 +641,22 @@ export function GuestPhotoDropzone({
         }
 
         if (!isMountedRef.current) return;
-        const errorMessage = err instanceof Error ? err.message : 'Network error during upload';
+        const rawErrMessage = err instanceof Error ? err.message : 'Network error during upload';
         setUploads((prev) => {
-          const next = prev.map((item) =>
-            remainingIds.has(item.id)
-              ? {
-                ...item,
-                status: 'error' as const,
-                progress: 0,
-                errorMessage,
-              }
-              : item
-          );
+          const next = prev.map((item) => {
+            if (!remainingIds.has(item.id)) return item;
+            const identifiedMsg = rawErrMessage.includes(item.filename)
+              ? rawErrMessage
+              : `${item.filename}: ${rawErrMessage}`;
+            return {
+              ...item,
+              status: 'error' as const,
+              progress: 0,
+              errorMessage: identifiedMsg,
+              recoveryHint:
+                'Check your Wi-Fi connection and select Retry Failed to upload again.',
+            };
+          });
           uploadsRef.current = next;
           return next;
         });
@@ -335,7 +666,7 @@ export function GuestPhotoDropzone({
         processQueueRef.current();
       }
     },
-    [onUploadSuccess, revokePreviewForId]
+    [onUploadSuccess, persistNewPendingReceipts, revokePreviewForId]
   );
 
   const processQueue = useCallback(() => {
@@ -400,14 +731,15 @@ export function GuestPhotoDropzone({
 
       fileArray.forEach((file) => {
         const id = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-        const validationError = validateFile(file);
+        const idempotencyKey = generateClientIdempotencyKey();
+        const validationFailure = validateFile(file);
         const ext = getFileExtension(file.name);
         const heic = isHeicExtension(ext);
         const formatLabel = resolveFormatLabel(file.name);
 
         let previewUrl: string | undefined;
         if (
-          !validationError &&
+          !validationFailure &&
           !heic &&
           typeof URL !== 'undefined' &&
           typeof URL.createObjectURL === 'function'
@@ -420,14 +752,16 @@ export function GuestPhotoDropzone({
           }
         }
 
-        if (validationError) {
+        if (validationFailure) {
           newStatuses.push({
             id,
+            idempotencyKey,
             filename: file.name,
             size: file.size,
             progress: 0,
             status: 'error',
-            errorMessage: validationError,
+            errorMessage: validationFailure.errorMessage,
+            recoveryHint: validationFailure.recoveryHint,
             isHeic: heic,
             formatLabel,
             file,
@@ -436,6 +770,7 @@ export function GuestPhotoDropzone({
         } else {
           newStatuses.push({
             id,
+            idempotencyKey,
             filename: file.name,
             size: file.size,
             progress: 0,
@@ -493,6 +828,7 @@ export function GuestPhotoDropzone({
         item.status === 'staged'
           ? {
             ...item,
+            idempotencyKey: item.idempotencyKey || generateClientIdempotencyKey(),
             status: 'pending' as const,
             uploaderName: confirmedUploaderName,
             caption: item.caption?.trim() || undefined,
@@ -511,12 +847,18 @@ export function GuestPhotoDropzone({
       const item = uploadsRef.current.find((u) => u.id === uploadId);
       if (!item || !item.file) return;
 
-      const validationError = validateFile(item.file);
-      if (validationError) {
+      const validationFailure = validateFile(item.file);
+      if (validationFailure) {
         setUploads((prev) => {
           const next = prev.map((u) =>
             u.id === uploadId
-              ? { ...u, status: 'error' as const, progress: 0, errorMessage: validationError }
+              ? {
+                ...u,
+                status: 'error' as const,
+                progress: 0,
+                errorMessage: validationFailure.errorMessage,
+                recoveryHint: validationFailure.recoveryHint,
+              }
               : u
           );
           uploadsRef.current = next;
@@ -533,9 +875,11 @@ export function GuestPhotoDropzone({
           u.id === uploadId
             ? {
               ...u,
+              idempotencyKey: u.idempotencyKey || generateClientIdempotencyKey(),
               status: 'pending' as const,
               progress: 0,
               errorMessage: undefined,
+              recoveryHint: undefined,
               order: uploadCounterRef.current++,
               uploaderName: updatedUploaderName,
               caption: updatedCaption,
@@ -550,6 +894,47 @@ export function GuestPhotoDropzone({
     },
     [validateFile, uploaderName]
   );
+
+  const handleRetryAllFailed = useCallback(() => {
+    const currentUploader = uploaderName.trim() || undefined;
+    let queuedAny = false;
+
+    setUploads((prev) => {
+      const next = prev.map((item) => {
+        if (item.status !== 'error' || !item.file) {
+          return item;
+        }
+        const validationFailure = validateFile(item.file);
+        if (validationFailure) {
+          return {
+            ...item,
+            status: 'error' as const,
+            progress: 0,
+            errorMessage: validationFailure.errorMessage,
+            recoveryHint: validationFailure.recoveryHint,
+          };
+        }
+        queuedAny = true;
+        return {
+          ...item,
+          idempotencyKey: item.idempotencyKey || generateClientIdempotencyKey(),
+          status: 'pending' as const,
+          progress: 0,
+          errorMessage: undefined,
+          recoveryHint: undefined,
+          order: uploadCounterRef.current++,
+          uploaderName: currentUploader || item.uploaderName,
+          caption: item.caption?.trim() || undefined,
+        };
+      });
+      uploadsRef.current = next;
+      return next;
+    });
+
+    if (queuedAny) {
+      processQueueRef.current();
+    }
+  }, [uploaderName, validateFile]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -587,6 +972,22 @@ export function GuestPhotoDropzone({
   };
 
   const removeUploadItem = (id: string) => {
+    const targetItem = uploadsRef.current.find((item) => item.id === id);
+    if (targetItem) {
+      const existingReceipts = readPendingReceiptsFromStorage();
+      if (existingReceipts.length > 0) {
+        const filtered = existingReceipts.filter(
+          (receipt) =>
+            receipt.id !== id &&
+            (!targetItem.nodeId || receipt.nodeId !== targetItem.nodeId) &&
+            (!targetItem.mediaId || receipt.mediaId !== targetItem.mediaId)
+        );
+        if (filtered.length !== existingReceipts.length) {
+          writePendingReceiptsToStorage(filtered);
+        }
+      }
+    }
+
     revokePreviewForId(id);
 
     activeBatchesRef.current.forEach((batch, batchId) => {
@@ -615,6 +1016,7 @@ export function GuestPhotoDropzone({
     activeBatchesRef.current.clear();
     inFlightItemIdsRef.current.clear();
     revokeAllPreviews();
+    writePendingReceiptsToStorage([]);
     setUploads(() => {
       uploadsRef.current = [];
       return [];
@@ -624,6 +1026,21 @@ export function GuestPhotoDropzone({
   const stagedItems = uploads.filter((item) => item.status === 'staged');
   const stagedCount = stagedItems.length;
   const stagedBatchCount = Math.ceil(stagedCount / MAX_FILES_PER_BATCH);
+  const completedCount = uploads.filter((item) => item.status === 'success').length;
+  const errorItems = uploads.filter((item) => item.status === 'error');
+  const errorCount = errorItems.length;
+  const retryableFailedCount = errorItems.filter((item) => Boolean(item.file)).length;
+  const pendingReviewCount = uploads.filter(
+    (item) => item.status === 'success' && !item.publishedLive
+  ).length;
+  const batchSummaryText =
+    completedCount > 0 && errorCount > 0
+      ? `${completedCount} uploaded, ${errorCount} failed`
+      : completedCount > 0
+        ? `${completedCount} uploaded`
+        : errorCount > 0
+          ? `${errorCount} failed`
+          : '';
 
   return (
     <div className={className}>
@@ -718,7 +1135,7 @@ export function GuestPhotoDropzone({
 
       {uploads.length > 0 && (
         <div className="mt-6 space-y-3" data-testid="upload-progress-container">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-sm font-semibold text-stone-800 dark:text-stone-200">
                 Upload Status
@@ -731,17 +1148,43 @@ export function GuestPhotoDropzone({
                   {`${stagedCount} · ${stagedBatchCount} ${stagedBatchCount === 1 ? 'Batch' : 'Batches'}`}
                 </span>
               )}
+              {batchSummaryText && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  data-testid="upload-batch-summary"
+                  className="inline-flex items-center rounded-full bg-stone-100 dark:bg-stone-800 px-2.5 py-0.5 text-xs font-semibold text-stone-700 dark:text-stone-200"
+                >
+                  {batchSummaryText}
+                </span>
+              )}
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleClearStatus}
-              className="text-[var(--color-muted-text,#4b5563)] dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
-              data-testid="clear-status-button"
-            >
-              Clear status
-            </Button>
+            <div className="flex items-center gap-2">
+              {retryableFailedCount > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRetryAllFailed}
+                  data-testid="retry-failed-button"
+                  className="gap-1.5 border-[var(--color-primary,#B91C1C)] text-[var(--color-primary-text,var(--color-primary,#B91C1C))] hover:bg-primary/10"
+                >
+                  <Icon name="RotateCw" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{`Retry Failed (${retryableFailedCount})`}</span>
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleClearStatus}
+                className="text-[var(--color-muted-text,#4b5563)] dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100"
+                data-testid="clear-status-button"
+              >
+                Clear status
+              </Button>
+            </div>
           </div>
 
           <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1" data-testid="staged-photo-list">
@@ -749,12 +1192,18 @@ export function GuestPhotoDropzone({
               const showCaptionInput =
                 item.status === 'staged' || (item.status === 'error' && Boolean(item.file));
               const showHeicBadge = Boolean(item.isHeic) || (!item.previewUrl && Boolean(item.previewFailed));
+              const errorElementId = `upload-error-${item.id}`;
+              const hasItemError = item.status === 'error' && Boolean(item.errorMessage);
 
               return (
                 <div
                   key={item.id}
                   data-testid={`upload-status-item-${item.id}`}
-                  className="p-3 rounded-xl border border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900 shadow-sm flex flex-col gap-2"
+                  className={`p-3 rounded-xl border shadow-sm flex flex-col gap-2 ${
+                    item.status === 'error'
+                      ? 'border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/20'
+                      : 'border-stone-200 dark:border-stone-800 bg-white dark:bg-stone-900'
+                  }`}
                 >
                   <div className="flex items-start gap-3">
                     <div className="w-14 h-14 rounded-lg overflow-hidden shrink-0 bg-stone-100 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 flex items-center justify-center">
@@ -905,6 +1354,8 @@ export function GuestPhotoDropzone({
                             value={item.caption ?? ''}
                             onChange={(e) => handleItemCaptionChange(item.id, e.target.value)}
                             placeholder="Add a caption (optional)..."
+                            aria-invalid={hasItemError}
+                            aria-describedby={hasItemError ? errorElementId : undefined}
                             data-testid="guest-photo-caption-input"
                             className="w-full text-xs py-1.5 px-2.5 rounded-lg bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-100 placeholder:text-[var(--color-muted-text,#4b5563)]"
                           />
@@ -939,17 +1390,27 @@ export function GuestPhotoDropzone({
                         </span>
                       </div>
                     ) : (
-                      <UploadStatusNotice data-testid="upload-pending-notice">
+                      <UploadStatusNotice
+                        data-testid="upload-pending-notice"
+                        announce={!item.isRestoredReceipt && pendingReviewCount <= 1}
+                      >
                         <span className="sr-only">{`${item.filename}: `}</span>
                         <span>
-                          Uploaded! Your photo is waiting for couple approval before appearing in
-                          the public gallery.
+                          Saved for couple review. Reloading this page keeps your pending status
+                          until moderation completes.
                         </span>
                       </UploadStatusNotice>
                     ))}
 
                   {item.status === 'error' && item.errorMessage && (
-                    <UploadAlert data-testid="upload-error-message">
+                    <UploadAlert
+                      id={errorElementId}
+                      showIcon
+                      announce={errorCount <= 1}
+                      recoveryHint={item.recoveryHint}
+                      data-testid="upload-error-message"
+                      className="rounded-lg bg-red-100/70 dark:bg-red-950/50 border border-red-200/80 dark:border-red-900/70 px-3 py-2"
+                    >
                       {!item.errorMessage.includes(item.filename) && (
                         <span className="sr-only">{`${item.filename}: `}</span>
                       )}

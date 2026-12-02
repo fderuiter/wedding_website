@@ -27,6 +27,8 @@ import {
 import { buildSubEventIcs } from '../exporters';
 import { synthesizeDemoHouseholdMembersFromInvitations } from '../seeds';
 import { createCompactUploadThumbnail, createDemoSvgDataUrl } from '../svgAssets';
+import { withBasePath } from '@/lib/basePath';
+import { validateSingleGuestPhotoFile } from '@/utils/validation';
 import { normalizePartyTags, splitMemberFullName } from '@/utils/invitationValidation';
 import {
   extractVenueDateAndTime,
@@ -231,7 +233,17 @@ export async function handlePublicRoutes(
     const svg = decodeDataUrlSvgMarkup(
       createDemoSvgDataUrl(segment || 'Asset', 'Media', snapshot.activeArchetype),
     );
-    return binaryResponse(svg, 'image/svg+xml; charset=utf-8');
+    const isDownload =
+      searchParams.get('download') === '1' || searchParams.get('download') === 'true';
+    const rawFilename = searchParams.get('filename') || segment.split('/').pop() || 'photo.svg';
+    const safeFilename = rawFilename.replace(/[^a-zA-Z0-9._-]/g, '_') || 'photo.svg';
+    return binaryResponse(
+      svg,
+      'image/svg+xml; charset=utf-8',
+      isDownload
+        ? { 'Content-Disposition': `attachment; filename="${safeFilename}"` }
+        : undefined,
+    );
   }
 
   if (pathname === '/api/schedule' && method === 'GET') {
@@ -793,11 +805,9 @@ export async function handlePublicRoutes(
   if (pathname === '/api/photos' && method === 'GET') {
     const snapshot = store.getSnapshot();
     const categoryFilter = searchParams.get('category')?.trim().toLowerCase();
+    const hasExplicitPagination =
+      searchParams.has('page') || searchParams.has('limit');
     const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
-    const limit = Math.min(
-      100,
-      Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50),
-    );
 
     const allPhotos = snapshot.contentNode
       .filter((node) => {
@@ -815,8 +825,21 @@ export async function handlePublicRoutes(
       .map((node) => toPhotoDto(snapshot, node));
 
     const total = allPhotos.length;
+    const limit = hasExplicitPagination
+      ? Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50))
+      : Math.max(1, total);
     const totalPages = Math.max(1, Math.ceil(total / limit));
-    const paged = allPhotos.slice((page - 1) * limit, page * limit);
+    const paged = hasExplicitPagination
+      ? allPhotos.slice((page - 1) * limit, page * limit)
+      : allPhotos;
+
+    const cfg = getActiveAppConfig(snapshot);
+    const tokenVersion = cfg.guestPhotoQrTokenVersion || 1;
+    const origin = new URL(request.url).origin;
+    const photosPath = withBasePath('/photos');
+    const activeUploadUrl = `${origin}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`;
+    const configuredBase = (cfg.baseUrl || origin).trim().replace(/\/+$/, '');
+    const configuredUploadUrl = `${configuredBase}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`;
 
     return wrapMiddlewareJson({
       success: true,
@@ -827,6 +850,10 @@ export async function handlePublicRoutes(
       limit,
       totalPages,
       hasMore: page < totalPages,
+      uploadUrl: configuredUploadUrl,
+      activeUploadUrl,
+      configuredUploadUrl,
+      tokenVersion,
     });
   }
 
@@ -838,6 +865,7 @@ export async function handlePublicRoutes(
     const contentType = request.headers.get('content-type') || '';
     let uploaderName = store.getSnapshot().guestSession?.guestName || 'Guest';
     let caption = '';
+    let rawCaptions: string[] = [];
     const files: Array<Blob | { name?: string }> = [];
     const filenames: string[] = [];
 
@@ -852,6 +880,9 @@ export async function handlePublicRoutes(
         if (typeof rawCaption === 'string' && rawCaption.trim()) {
           caption = rawCaption.trim();
         }
+        rawCaptions = formData
+          .getAll('captions')
+          .map((entry) => (typeof entry === 'string' ? entry.trim() : ''));
         const multiFiles = [
           ...formData.getAll('files'),
           ...formData.getAll('file'),
@@ -886,23 +917,88 @@ export async function handlePublicRoutes(
       return errorJson(400, 'Please select at least one photo to upload.');
     }
 
-    const thumbnails: string[] = [];
+    const validEntries: Array<{
+      index: number;
+      file: Blob | { name?: string };
+      filename: string;
+      caption: string;
+      thumbnail: string;
+    }> = [];
+    const failedItems: Array<{
+      index: number;
+      filename: string;
+      code: string;
+      error: string;
+      recoveryHint: string;
+    }> = [];
+
     for (let i = 0; i < files.length; i += 1) {
-      const label = caption || filenames[i] || `Photo ${i + 1}`;
-      thumbnails.push(await createCompactUploadThumbnail(files[i], label));
+      const candidate = files[i];
+      const fname = filenames[i] || `photo-${i + 1}.jpg`;
+      const itemCaption = (i < rawCaptions.length ? rawCaptions[i] : '') || caption;
+      const isRealFile = typeof File !== 'undefined' && candidate instanceof File;
+      if (isRealFile) {
+        const validation = validateSingleGuestPhotoFile(candidate, i);
+        if (!validation.ok) {
+          failedItems.push({
+            index: i,
+            filename: validation.filename,
+            code: validation.code,
+            error: validation.error,
+            recoveryHint: validation.recoveryHint,
+          });
+          continue;
+        }
+        if (candidate.size === 0) {
+          failedItems.push({
+            index: i,
+            filename: fname,
+            code: 'CORRUPT_IMAGE',
+            error: `${fname} appears to be empty or corrupted and could not be decoded.`,
+            recoveryHint: 'Re-export or choose a different photo under 10 MB and try again.',
+          });
+          continue;
+        }
+      }
+      const label = itemCaption || fname || `Photo ${i + 1}`;
+      const thumbnail = await createCompactUploadThumbnail(candidate, label);
+      validEntries.push({
+        index: i,
+        file: candidate,
+        filename: fname,
+        caption: itemCaption,
+        thumbnail,
+      });
     }
 
+    if (validEntries.length === 0) {
+      const firstFail = failedItems[0];
+      return wrapMiddlewareJson(
+        {
+          success: false,
+          partial: false,
+          uploadedCount: 0,
+          failedCount: failedItems.length,
+          error: firstFail?.error || 'Photo upload failed.',
+          failed: failedItems,
+          results: failedItems.map((f) => ({ ok: false, status: 'FAILED' as const, ...f })),
+        },
+        { status: 400 },
+      );
+    }
+
+    const createdByIndex = new Map<number, Record<string, unknown>>();
     const createdItems = store.mutate((draft) => {
       const nowIso = new Date().toISOString();
       const autoApproved = Boolean(getActiveAppConfig(draft).autoApproveGuestPhotos);
       const nextStatus = autoApproved ? 'APPROVED' : 'PENDING';
-      return thumbnails.map((url, idx) => {
+      return validEntries.map((entry) => {
         const mediaId = generateDemoId('media-guest');
         const nodeId = generateDemoId('photo-guest');
-        const publicTitle = caption || `Photo by ${uploaderName}`;
+        const publicTitle = entry.caption || `Photo by ${uploaderName}`;
         draft.media.unshift({
           id: mediaId,
-          url,
+          url: entry.thumbnail,
           altText: publicTitle,
           isDecorative: false,
           isSample: false,
@@ -915,29 +1011,29 @@ export async function handlePublicRoutes(
           tags: ['gallery', 'guest-upload'],
           data: {
             mediaId,
-            url,
+            url: entry.thumbnail,
             isVisible: autoApproved,
             status: nextStatus,
             title: publicTitle,
             altText: publicTitle,
             category: 'Guest',
             uploaderName,
-            caption,
-            originalFilename: filenames[idx] || 'upload.jpg',
+            caption: entry.caption,
+            originalFilename: entry.filename,
             isSample: false,
           },
           createdAt: nowIso,
           updatedAt: nowIso,
         };
         draft.contentNode.unshift(newNode);
-        return {
+        const created = {
           id: mediaId,
-          url,
+          url: entry.thumbnail,
           altText: publicTitle,
           title: publicTitle,
           uploaderName,
-          caption,
-          originalFilename: filenames[idx] || 'upload.jpg',
+          caption: entry.caption,
+          originalFilename: entry.filename,
           createdAt: nowIso,
           nodeId,
           status: nextStatus,
@@ -947,15 +1043,44 @@ export async function handlePublicRoutes(
             ? 'Photo uploaded and published to the live gallery.'
             : 'Photo submitted successfully. It will be reviewed by the couple before appearing in the gallery.',
         };
+        createdByIndex.set(entry.index, created);
+        return created;
       });
+    });
+
+    const isPartial = failedItems.length > 0;
+    const results = files.map((_, idx) => {
+      const created = createdByIndex.get(idx);
+      if (created) {
+        return {
+          index: idx,
+          filename: filenames[idx] || `photo-${idx + 1}.jpg`,
+          ok: true,
+          status: (created.status as 'APPROVED' | 'PENDING') || 'PENDING',
+          data: created,
+          photo: created,
+        };
+      }
+      const fail = failedItems.find((f) => f.index === idx)!;
+      return {
+        ok: false,
+        status: 'FAILED' as const,
+        ...fail,
+      };
     });
 
     return wrapMiddlewareJson(
       {
         success: true,
+        partial: isPartial,
+        uploadedCount: createdItems.length,
+        failedCount: failedItems.length,
+        failed: failedItems,
+        results,
+        photos: createdItems,
         data: createdItems,
       },
-      { status: 201 },
+      { status: isPartial ? 207 : 201 },
     );
   }
 

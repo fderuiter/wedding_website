@@ -1030,5 +1030,73 @@ describe('rateLimit', () => {
       );
       expect(blockedA?.status).toBe(429);
     });
+
+    test('applies shared 300-request/min venue Wi-Fi IP ceiling to session:invite:* and session:guest:* alongside session:photo:* on photo routes', async () => {
+      process.env.GUEST_SESSION_SECRET = 'shared-venue-wifi-secret-at-least-32-characters';
+      const venueIp = '198.51.100.88';
+      const qrA = await signPhotoUploadSessionToken({ v: 1 });
+      const qrB = await signPhotoUploadSessionToken({ v: 1 });
+      const inviteToken = await signGuestInviteSessionToken({
+        code: 'VENUE26',
+        guestName: 'Venue Household',
+      });
+      const guestToken = await signGuestToken({ guest: true, jti: 'venue-guest-passcode-1' });
+
+      const buildPhotoUploadReq = (cookieHeader: string) =>
+        new NextRequest('http://localhost/api/guest/photos/upload', {
+          method: 'POST',
+          headers: createVerifiedSocketIpHeaders(venueIp, {
+            cookie: cookieHeader,
+          }),
+        });
+
+      // 20 QR uploads (10 + 10) on venueIp
+      for (let i = 0; i < 10; i += 1) {
+        expect(
+          await rateLimit(
+            buildPhotoUploadReq(`${GUEST_PHOTO_COOKIE}=${qrA}`),
+            15,
+            60_000,
+            'guest_photo_upload',
+            'general',
+            { scope: 'session', ipLimit: 20 }
+          )
+        ).toBeNull();
+        expect(
+          await rateLimit(
+            buildPhotoUploadReq(`${GUEST_PHOTO_COOKIE}=${qrB}`),
+            15,
+            60_000,
+            'guest_photo_upload',
+            'general',
+            { scope: 'session', ipLimit: 20 }
+          )
+        ).toBeNull();
+      }
+
+      // Invited and passcode guests on the same venueIp continue uploading without 429
+      for (let i = 0; i < 10; i += 1) {
+        expect(
+          await rateLimit(
+            buildPhotoUploadReq(`${GUEST_INVITE_COOKIE}=${inviteToken}`),
+            15,
+            60_000,
+            'guest_photo_upload',
+            'general',
+            { scope: 'session', ipLimit: 20 }
+          )
+        ).toBeNull();
+        expect(
+          await rateLimit(
+            buildPhotoUploadReq(`${GUEST_COOKIE}=${guestToken}`),
+            15,
+            60_000,
+            'guest_photo_upload',
+            'general',
+            { scope: 'session', ipLimit: 20 }
+          )
+        ).toBeNull();
+      }
+    });
   });
 });

@@ -295,12 +295,16 @@ export function withApiMiddleware(
         );
       }
       
-      // Pass-through attachments (e.g. backup files)
+      // Pass-through attachments (e.g. backup files) and HTTP redirects
       const contentType = response.headers?.get?.('content-type') || 'application/json';
       const isAttachment = response.headers?.get?.('content-disposition')?.includes('attachment');
+      const isRedirect =
+        response.status >= 300 &&
+        response.status < 400 &&
+        Boolean(response.headers?.get?.('location'));
       
       // We assume it's JSON unless it's explicitly something else, to handle test mocks
-      if ((contentType && !contentType.includes('application/json')) || isAttachment) {
+      if ((contentType && !contentType.includes('application/json')) || isAttachment || isRedirect) {
         if (shouldClearRevokedInviteCookie) {
           if (
             'cookies' in response &&
@@ -375,7 +379,13 @@ export function withApiMiddleware(
               success: false, 
               error: data.error || data.message || 'API Error',
               ...(data.details ? { details: data.details } : {}),
-              ...(data.helpPrompt ? { helpPrompt: data.helpPrompt } : {})
+              ...(data.helpPrompt ? { helpPrompt: data.helpPrompt } : {}),
+              ...(typeof data.partial === 'boolean' ? { partial: data.partial } : {}),
+              ...(typeof data.uploadedCount === 'number' ? { uploadedCount: data.uploadedCount } : {}),
+              ...(typeof data.failedCount === 'number' ? { failedCount: data.failedCount } : {}),
+              ...(Array.isArray(data.data) ? { data: data.data } : {}),
+              ...(Array.isArray(data.failed) ? { failed: data.failed } : {}),
+              ...(Array.isArray(data.results) ? { results: data.results } : {}),
             },
             { status: response.status, headers: response.headers }
           );

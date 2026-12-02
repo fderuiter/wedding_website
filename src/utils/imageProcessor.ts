@@ -477,16 +477,23 @@ function toNormalizedPngFilename(filename: string): string {
   return `${replaced}.png`;
 }
 
+export interface ImageSanitizationErrorData {
+  code: 'UNSUPPORTED_FORMAT' | 'FILE_TOO_LARGE' | 'CORRUPT_IMAGE';
+  filename: string;
+  recoveryHint: string;
+}
+
 /**
  * Sanitizes image files by auto-rotating them based on their EXIF orientation tag,
  * stripping all sensitive EXIF metadata (GPS, camera model, timestamps, etc.),
  * preserving JPEG/PNG/WebP formats, transcoding HEIC/HEIF uploads into
  * browser-compatible JPEG files, and transcoding ICO uploads into sanitized PNG files.
  * Offloads Sharp, HEIC, and ICO decoding to a Node.js worker thread.
- * Rejects unsupported or corrupt formats with an HTTP 400 ApiError.
+ * Rejects unsupported or corrupt formats with an HTTP 400 ApiError carrying filename & recoveryHint metadata.
  */
 export async function sanitizeImage(file: File): Promise<File> {
   const fileType = file.type;
+  const filename = (file?.name || '').trim() || 'photo';
   const normalizedMime = (fileType || '').toLowerCase();
   const ext = getFileExtension(file.name);
   const isHeicInput = isHeicMimeType(normalizedMime) || isHeicExtension(ext);
@@ -501,22 +508,38 @@ export async function sanitizeImage(file: File): Promise<File> {
 
   if (!isStandardRaster && !isHeicInput && !isIcoInput) {
     logger.error(`Rejected unsupported image format during sanitization: ${fileType || ext || 'unknown'}`);
-    throw new ApiError(400, 'Image sanitization failed. Unsupported image format.');
+    throw new ApiError(400, 'Image sanitization failed. Unsupported image format.', {
+      code: 'UNSUPPORTED_FORMAT',
+      filename,
+      recoveryHint: 'Choose a valid JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+    } satisfies ImageSanitizationErrorData);
   }
 
   try {
     if (typeof file.size === 'number' && file.size > MAX_GUEST_PHOTO_SIZE) {
-      throw new ApiError(400, 'Image sanitization failed. File size exceeds maximum allowed limit.');
+      throw new ApiError(400, 'Image sanitization failed. File size exceeds maximum allowed limit.', {
+        code: 'FILE_TOO_LARGE',
+        filename,
+        recoveryHint: 'Export or resize the photo under 10 MB and try again.',
+      } satisfies ImageSanitizationErrorData);
     }
 
     const arrayBuffer = await file.arrayBuffer();
     if (arrayBuffer.byteLength > MAX_GUEST_PHOTO_SIZE) {
-      throw new ApiError(400, 'Image sanitization failed. File size exceeds maximum allowed limit.');
+      throw new ApiError(400, 'Image sanitization failed. File size exceeds maximum allowed limit.', {
+        code: 'FILE_TOO_LARGE',
+        filename,
+        recoveryHint: 'Export or resize the photo under 10 MB and try again.',
+      } satisfies ImageSanitizationErrorData);
     }
 
     const buffer = new Uint8Array(arrayBuffer);
     if (!isIcoInput && isIcoBuffer(buffer)) {
-      throw new ApiError(400, 'Image sanitization failed. The file may be corrupt or invalid.');
+      throw new ApiError(400, 'Image sanitization failed. The file may be corrupt or invalid.', {
+        code: 'CORRUPT_IMAGE',
+        filename,
+        recoveryHint: 'Choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+      } satisfies ImageSanitizationErrorData);
     }
 
     const transcodeToJpeg = !isIcoInput && (isHeicInput || isHeicBuffer(buffer));
@@ -555,6 +578,10 @@ export async function sanitizeImage(file: File): Promise<File> {
     if (error instanceof ApiError) {
       throw error;
     }
-    throw new ApiError(400, 'Image sanitization failed. The file may be corrupt or invalid.');
+    throw new ApiError(400, 'Image sanitization failed. The file may be corrupt or invalid.', {
+      code: 'CORRUPT_IMAGE',
+      filename,
+      recoveryHint: 'Choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+    } satisfies ImageSanitizationErrorData);
   }
 }

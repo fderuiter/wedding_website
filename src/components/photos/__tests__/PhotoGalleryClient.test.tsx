@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { PhotoGalleryClient } from '../PhotoGalleryClient';
@@ -18,6 +18,7 @@ describe('PhotoGalleryClient', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    window.localStorage.clear();
     lastDownloadHref = '';
     lastDownloadName = '';
     lastSubmittedFormFields = [];
@@ -1047,5 +1048,111 @@ describe('PhotoGalleryClient', () => {
     closeBtn.blur();
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
     expect(nextBtn).toHaveFocus();
+  });
+
+  describe('Single-photo Save downloads and 30-second gallery sync polling', () => {
+    afterEach(() => {
+      window.localStorage.clear();
+      jest.useRealTimers();
+    });
+
+    it('renders single-photo Save download links on gallery cards and inside the lightbox with ?download=1 URLs and zero axe violations', async () => {
+      window.localStorage.clear();
+      const { container } = render(
+        <PhotoGalleryClient
+          initialPhotos={[
+            {
+              id: 'curated-dl-1',
+              url: '/uploads/photos/first-dance.jpg',
+              title: 'First Dance',
+              isGuestUpload: false,
+            },
+          ]}
+        />
+      );
+
+      const cardDownload = screen.getByTestId('download-photo-card-0');
+      expect(cardDownload).toHaveAttribute('download');
+      expect(cardDownload.getAttribute('href')).toContain(
+        '/uploads/photos/first-dance.jpg?download=1&filename=First-Dance.jpg'
+      );
+      expect(await axe(container)).toHaveNoViolations();
+
+      fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
+      const lightboxDownload = screen.getByTestId('lightbox-download-btn');
+      expect(lightboxDownload).toHaveAttribute('download');
+      expect(lightboxDownload.getAttribute('href')).toContain(
+        '/uploads/photos/first-dance.jpg?download=1&filename=First-Dance.jpg'
+      );
+      expect(await axe(container)).toHaveNoViolations();
+    });
+
+    it('polls GET /api/photos every 30s to sync newly approved photos and reconcile pending localStorage receipts', async () => {
+      jest.useFakeTimers();
+      window.localStorage.setItem(
+        'wedding_guest_pending_uploads_v1',
+        JSON.stringify([
+          {
+            id: 'receipt-1',
+            nodeId: 'moderated-node-42',
+            mediaId: 'moderated-media-42',
+            filename: 'table-toast.jpg',
+            size: 2048,
+            caption: 'Table 5 Toast',
+            uploaderName: 'Uncle Leo',
+            formatLabel: 'JPEG',
+            isHeic: false,
+            createdAt: '2026-06-20T21:00:00.000Z',
+          },
+        ])
+      );
+
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          photos: [
+            {
+              id: 'moderated-node-42',
+              mediaId: 'moderated-media-42',
+              url: '/uploads/photos/table-toast.jpg',
+              title: 'Table 5 Toast',
+              caption: 'Table 5 Toast',
+              uploaderName: 'Uncle Leo',
+              isGuestUpload: true,
+              createdAt: '2026-06-20T21:00:00.000Z',
+              updatedAt: '2026-06-20T21:02:00.000Z',
+            },
+          ],
+          activeIds: ['moderated-node-42'],
+        }),
+      } as unknown as Response);
+
+      render(<PhotoGalleryClient initialPhotos={[]} defaultTab="guest" />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('upload-pending-notice')).toBeInTheDocument();
+      });
+
+      // Advance 30s poll -> moderated-node-42 appears in Guest Uploads grid and clears pending receipt
+      await act(async () => {
+        jest.advanceTimersByTime(30000);
+      });
+
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringMatching(/^\/api\/photos/),
+        expect.objectContaining({ credentials: 'same-origin' })
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+          'aria-label',
+          'View Table 5 Toast'
+        );
+        expect(screen.queryByTestId('upload-pending-notice')).not.toBeInTheDocument();
+      });
+
+      fetchSpy.mockRestore();
+    });
   });
 });

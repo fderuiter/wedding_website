@@ -12,21 +12,18 @@ import { getSignedGuestInviteSession } from '@/core/auth/guestInviteToken';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import {
   GUEST_PHOTO_COOKIE,
-  GUEST_PHOTO_SESSION_MAX_AGE_SECONDS,
+  PHOTO_QR_EXCHANGE_HEADER,
   PHOTO_QR_QUERY_PARAM,
+  clearPhotoUploadSessionCookie,
   getSignedPhotoUploadSession,
   isPhotoScopedRoute,
-  signPhotoUploadSessionToken,
   verifyPhotoQrLinkToken,
 } from '@/core/auth/photoUploadToken';
 import {
   resolveEdgeRequestSubdomain,
   verifyEdgeTenantClaims,
 } from '@/core/auth/tenantClaims';
-import {
-  getSessionCookieOptions,
-  resolveSessionCookieName,
-} from '@/core/auth/tokenCookieHelpers';
+import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import { env } from '@/env';
 import {
   buildContentSecurityPolicy,
@@ -42,28 +39,6 @@ import {
   validateMutatingRequestOrigin,
 } from '@/utils/hostValidation';
 import { getSafeCallbackUrl } from '@/utils/safeCallbackUrl';
-
-function setPhotoSessionCookieOnResponse(
-  response: NextResponse,
-  sessionToken: string,
-  req: NextRequest
-): void {
-  const cookieName = resolveSessionCookieName(GUEST_PHOTO_COOKIE, req);
-  const options = getSessionCookieOptions(GUEST_PHOTO_SESSION_MAX_AGE_SECONDS, req);
-  if (response.cookies && typeof response.cookies.set === 'function') {
-    response.cookies.set(cookieName, sessionToken, options);
-    return;
-  }
-  const cookieParts = [
-    `${cookieName}=${sessionToken}`,
-    'Path=/',
-    `Max-Age=${GUEST_PHOTO_SESSION_MAX_AGE_SECONDS}`,
-    'HttpOnly',
-    'SameSite=Lax',
-    ...(options.secure ? ['Secure'] : []),
-  ];
-  response.headers.append('set-cookie', cookieParts.join('; '));
-}
 
 function isValidCronAuthorization(request: NextRequest): boolean {
   const authHeader = request.headers.get('authorization');
@@ -138,7 +113,7 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  // Exchange signed QR photo upload links for an HttpOnly photo-scoped cookie and strip the token via 303 redirect
+  // Validate QR link signature/expiry at Edge and delegate version verification + cookie minting to Node
   if (
     normalizedPath === '/photos' &&
     (method === 'GET' || method === 'HEAD') &&
@@ -149,6 +124,26 @@ export async function middleware(request: NextRequest) {
     const requestSubdomain = verifiedQr ? await resolveEdgeRequestSubdomain(request) : null;
     const isQrValidForTenant =
       Boolean(verifiedQr) && verifyEdgeTenantClaims(verifiedQr!, requestSubdomain);
+
+    if (isQrValidForTenant && verifiedQr) {
+      const rewriteUrl = new URL('/api/guest/session', request.url);
+      rewriteUrl.search = request.nextUrl.search;
+      const rewriteHeaders = new Headers();
+      if (request.headers && typeof request.headers.forEach === 'function') {
+        request.headers.forEach((value: string, key: string) => {
+          if (typeof value === 'string') {
+            rewriteHeaders.set(key, value);
+          }
+        });
+      }
+      rewriteHeaders.set(PHOTO_QR_EXCHANGE_HEADER, '1');
+      return NextResponse.rewrite(rewriteUrl, {
+        request: {
+          headers: rewriteHeaders,
+        },
+      });
+    }
+
     const cleanTargetUrl = new URL('/photos', request.url);
     const remainingParams = new URLSearchParams(request.nextUrl.search);
     remainingParams.delete(PHOTO_QR_QUERY_PARAM);
@@ -157,25 +152,23 @@ export async function middleware(request: NextRequest) {
     }
     cleanTargetUrl.search = remainingParams.toString();
 
-    if (isQrValidForTenant && verifiedQr) {
-      const sessionToken = await signPhotoUploadSessionToken({
-        v: verifiedQr.v,
-        ...(verifiedQr.siteId !== undefined ? { siteId: verifiedQr.siteId } : {}),
-        ...('subdomain' in verifiedQr && verifiedQr.subdomain !== undefined
-          ? { subdomain: verifiedQr.subdomain }
-          : {}),
-      });
-      const redirectResponse = NextResponse.redirect(cleanTargetUrl, { status: 303 });
-      setPhotoSessionCookieOnResponse(redirectResponse, sessionToken, request);
-      return redirectResponse;
-    }
+    const rawPhotoCookie = await readRequestCookie(GUEST_PHOTO_COOKIE, request, {
+      suppressErrors: true,
+    });
+    const edgeSignedPhoto = rawPhotoCookie
+      ? await getSignedPhotoUploadSession(request)
+      : null;
 
     const hasExistingFullAuth =
       (await isGuestRequest(request, { edgeOnly: true })) ||
       Boolean(await getSignedGuestInviteSession(request)) ||
       (await isAdminRequest(request, { edgeOnly: true }));
     if (hasExistingFullAuth) {
-      return NextResponse.redirect(cleanTargetUrl, { status: 303 });
+      const redirectResponse = NextResponse.redirect(cleanTargetUrl, { status: 303 });
+      if (rawPhotoCookie && !edgeSignedPhoto) {
+        clearPhotoUploadSessionCookie(redirectResponse, request);
+      }
+      return redirectResponse;
     }
 
     const loginUrl = new URL('/guest/login', request.url);
@@ -183,7 +176,11 @@ export async function middleware(request: NextRequest) {
       'callbackUrl',
       getSafeCallbackUrl(`${cleanTargetUrl.pathname}${cleanTargetUrl.search}`)
     );
-    return NextResponse.redirect(loginUrl, { status: 303 });
+    const redirectResponse = NextResponse.redirect(loginUrl, { status: 303 });
+    if (rawPhotoCookie && !edgeSignedPhoto) {
+      clearPhotoUploadSessionCookie(redirectResponse, request);
+    }
+    return redirectResponse;
   }
 
   const isApiRoute = normalizedPath === '/api' || normalizedPath.startsWith('/api/');
@@ -197,6 +194,8 @@ export async function middleware(request: NextRequest) {
     normalizedPath.startsWith('/uploads/photos/') ||
     normalizedPath === '/api/uploads/photos' ||
     normalizedPath.startsWith('/api/uploads/photos/');
+  // Non-photo /uploads/* paths (public branding, brandLogoUrl, and curated uploads/<hash> photos)
+  // pass through Edge to src/app/api/uploads/[...path]/route.ts for Node session & ContentNode checks.
   const isNonPhotoUploadAssetRoute = !isPhotoUploadAssetRoute && isUploadAssetRoute;
 
   const isExcluded =
@@ -352,6 +351,13 @@ export async function middleware(request: NextRequest) {
   if (nonce && cspHeaderValue) {
     response.headers.set(CSP_NONCE_HEADER, nonce);
     response.headers.set('Content-Security-Policy', cspHeaderValue);
+  }
+
+  if (
+    normalizedPath === '/guest/login' &&
+    request.nextUrl.searchParams.get('clearPhotoSession') === '1'
+  ) {
+    clearPhotoUploadSessionCookie(response, request);
   }
 
   return response;
