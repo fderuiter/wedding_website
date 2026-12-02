@@ -1974,6 +1974,11 @@
                         "default": "",
                         "type": "string"
                       },
+                      "attireRules": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 300
+                      },
                       "isPrivate": {
                         "default": false,
                         "type": "boolean"
@@ -4895,6 +4900,11 @@
                       "category": {
                         "default": "",
                         "type": "string"
+                      },
+                      "attireRules": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 300
                       },
                       "isPrivate": {
                         "default": false,
@@ -12848,6 +12858,11 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "attireRules": {
+                            "nullable": true,
+                            "type": "string",
+                            "maxLength": 300
+                          },
                           "isPrivate": {
                             "type": "boolean"
                           },
@@ -14760,6 +14775,11 @@
                           "nullable": true,
                           "type": "string",
                           "maxLength": 100
+                        },
+                        "attireRules": {
+                          "nullable": true,
+                          "type": "string",
+                          "maxLength": 300
                         },
                         "isPrivate": {
                           "type": "boolean"
@@ -31160,6 +31180,16 @@
               }
             }
           },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too Many Requests",
             "content": {
@@ -31296,6 +31326,9 @@
                     },
                     "rsvpClosedMessage": {
                       "type": "string"
+                    },
+                    "showAddToCalendar": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -31312,7 +31345,8 @@
                     "rsvpDeadlineDate",
                     "rsvpFormattedDeadline",
                     "timezone",
-                    "rsvpClosedMessage"
+                    "rsvpClosedMessage",
+                    "showAddToCalendar"
                   ]
                 }
               }

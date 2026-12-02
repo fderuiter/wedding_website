@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { axe } from 'jest-axe';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { ThemeProvider } from '@/components/ThemeProvider';
@@ -379,5 +379,118 @@ describe('SubEventEditorModal & SubEventDeleteConfirmModal', () => {
       locationName: 'Grand Ballroom',
       location: '600 E Grand Ave, Chicago, IL 60611',
     });
+  });
+
+  it('renders venue timezone badge, populates location via AddressLookupInput, toggles attire suggestion chips, and blocks endTime without startTime', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            displayName: 'Chicago Yacht Club, 400 E Monroe St, Chicago, IL 60603',
+            name: 'Chicago Yacht Club',
+            streetAddress: '400 E Monroe St',
+            city: 'Chicago',
+            state: 'IL',
+            zip: '60603',
+            latitude: 41.8807,
+            longitude: -87.6152,
+          },
+        ],
+      }),
+    }) as any;
+
+    try {
+      const { baseElement } = render(
+        <ToastProvider>
+          <SubEventEditorModal
+            isOpen={true}
+            onClose={jest.fn()}
+            editingEvent={null}
+            timezone="America/Chicago"
+            onSave={onSave}
+          />
+        </ToastProvider>
+      );
+
+      // Venue timezone badge & accessible linkage
+      const tzBadge = screen.getByTestId('sub-event-timezone-badge');
+      expect(tzBadge).toHaveTextContent(/Venue Timezone:.*America\/Chicago/i);
+      const startInput = screen.getByLabelText(/Start Time \(Optional\)/i) as HTMLInputElement;
+      const endInput = screen.getByLabelText(/End Time \(Optional\)/i) as HTMLInputElement;
+      expect(startInput.getAttribute('aria-describedby')).toContain(tzBadge.id);
+      expect(endInput.getAttribute('aria-describedby')).toContain(tzBadge.id);
+
+      // Setting endTime while startTime is blank shows inline alert and blocks submission
+      fireEvent.change(screen.getByLabelText(/Title \*/i), {
+        target: { value: 'Farewell Harbor Brunch' },
+      });
+      fireEvent.change(endInput, { target: { value: '2026-09-20T12:30' } });
+
+      const inlineAlert = screen.getByRole('alert');
+      expect(inlineAlert).toHaveTextContent('Start time is required when an end time is provided.');
+      expect(startInput).toHaveAttribute('aria-invalid', 'true');
+      expect(endInput).toHaveAttribute('aria-invalid', 'true');
+
+      fireEvent.submit(startInput.closest('form')!);
+      expect(onSave).not.toHaveBeenCalled();
+
+      // Clear endTime so unscheduled event can be saved cleanly
+      fireEvent.change(endInput, { target: { value: '' } });
+      expect(inlineAlert).not.toBeInTheDocument();
+      expect(within(startInput.closest('form')!).queryByRole('alert')).not.toBeInTheDocument();
+      expect(startInput).not.toHaveAttribute('aria-invalid', 'true');
+      expect(endInput).not.toHaveAttribute('aria-invalid', 'true');
+
+      // Address lookup combobox populates Location Name and Street Address
+      const lookupInput = screen.getByRole('combobox', {
+        name: /Search Venue or Street Address/i,
+      });
+      fireEvent.change(lookupInput, { target: { value: 'Chicago Yacht Club' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lookup' }));
+
+      const option = await screen.findByRole('option');
+      fireEvent.click(option);
+
+      expect((screen.getByLabelText('Location Name') as HTMLInputElement).value).toBe(
+        'Chicago Yacht Club'
+      );
+      expect((screen.getByLabelText('Street Address') as HTMLInputElement).value).toBe(
+        '400 E Monroe St, Chicago, IL 60603'
+      );
+
+      // Dress code input and quick-fill suggestion chips
+      const chip = screen.getByRole('button', { name: /Cocktail Attire/i });
+      expect(chip).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(chip);
+      expect(chip).toHaveAttribute('aria-pressed', 'true');
+
+      const dressCodeInput = screen.getByLabelText(
+        /Dress Code \/ Attire \(Optional\)/i
+      ) as HTMLInputElement;
+      expect(dressCodeInput.value).toBe('Cocktail Attire');
+
+      const axeResults = await axe(baseElement);
+      expect(axeResults).toHaveNoViolations();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Create Sub-Event' }));
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledTimes(1);
+      });
+
+      expect(onSave.mock.calls[0][0]).toMatchObject({
+        title: 'Farewell Harbor Brunch',
+        locationName: 'Chicago Yacht Club',
+        location: '400 E Monroe St, Chicago, IL 60603',
+        attireRules: 'Cocktail Attire',
+        startTime: null,
+        endTime: null,
+      });
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

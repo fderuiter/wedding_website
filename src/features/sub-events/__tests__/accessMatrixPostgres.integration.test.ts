@@ -50,6 +50,7 @@ describe('SubEventService.getAccessMatrix PostgreSQL wire-level integration', ()
         locationName: 'Sunset Terrace',
         location: '100 Ocean View',
         category: 'Social',
+        attireRules: 'Cocktail Attire',
         isPrivate: true,
         mealOptions: [
           { id: 'm-fish', label: 'Grilled Sea Bass', description: '', dietaryTags: ['gluten-free'] },
@@ -188,7 +189,9 @@ describe('SubEventService.getAccessMatrix PostgreSQL wire-level integration', ()
     const brunchOut = rawMatrix.subEvents.find((e) => e.id === brunchEvent.id);
     expect(welcomeOut?.allowedInvitationCodeIds).toHaveLength(115);
     expect(welcomeOut?.allowedInvitationCodeIds).toContain('inv-115');
+    expect(welcomeOut?.attireRules).toBe('Cocktail Attire');
     expect(ceremonyOut?.allowedInvitationCodeIds).toEqual([]);
+    expect(ceremonyOut?.attireRules).toBe('');
     expect(brunchOut?.allowedInvitationCodeIds).toHaveLength(26);
 
     // Distinct filter options sorted cleanly

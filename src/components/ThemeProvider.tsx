@@ -8,6 +8,7 @@ import {
   DEFAULT_THEME_PRESET,
 } from '@/lib/theme/presets';
 import { PHYSICS_CONSTANTS } from '@/app/heart/constants';
+import { isFeatureEnabled } from '@/lib/modules';
 import {
   sanitizeColor,
   sanitizePreset,
@@ -54,6 +55,7 @@ type ThemeContextType = {
   contactEmail: string;
   contactPhone: string;
   isMessagingActive: boolean;
+  showAddToCalendar: boolean;
   themePrimary: string;
   themeSecondary: string;
   themeAccent: string;
@@ -90,6 +92,7 @@ const ThemeContext = createContext<ThemeContextType>({
   contactEmail: '',
   contactPhone: '',
   isMessagingActive: false,
+  showAddToCalendar: true,
   themePrimary: '#B91C1C',
   themeSecondary: '#B45309',
   themeAccent: '#D4AF37',
@@ -211,6 +214,8 @@ type ThemeProviderProps = {
     contactPhone?: string | null;
     twilioFromNumber?: string | null;
     isMessagingActive?: boolean | null;
+    showAddToCalendar?: boolean | null;
+    modules?: unknown;
     colorPrimary?: string | null;
     colorSecondary?: string | null;
     themePreset?: ThemePreset | string | null;
@@ -237,12 +242,54 @@ type ThemeProviderProps = {
   hasServerStylesheet?: boolean;
 };
 
+function resolveCalendarFeatureFlag(propConfig?: {
+  showAddToCalendar?: boolean | null;
+  modules?: unknown;
+}): boolean {
+  return (
+    propConfig?.showAddToCalendar !== false &&
+    isFeatureEnabled('addToCalendar', propConfig?.modules)
+  );
+}
+
+function mergeCalendarPreviewConfig(
+  current: NormalizedThemeConfig,
+  patch: Partial<NonNullable<ThemeProviderProps['config']>>
+): ThemeProviderProps['config'] {
+  const merged: ThemeProviderProps['config'] = {
+    ...current,
+    ...patch,
+  };
+  const hasShowPatch = 'showAddToCalendar' in patch && typeof patch.showAddToCalendar === 'boolean';
+  const hasModulePatch =
+    'modules' in patch &&
+    Boolean(patch.modules && typeof patch.modules === 'object' && !Array.isArray(patch.modules)) &&
+    'addToCalendar' in (patch.modules as Record<string, unknown>);
+
+  if (hasShowPatch && !hasModulePatch && current.modules && typeof current.modules === 'object') {
+    merged.modules = {
+      ...(current.modules as Record<string, unknown>),
+      addToCalendar: patch.showAddToCalendar,
+    };
+  } else if (hasModulePatch && !hasShowPatch) {
+    const nextModuleFlag = (patch.modules as Record<string, unknown>).addToCalendar;
+    if (typeof nextModuleFlag === 'boolean') {
+      merged.showAddToCalendar = nextModuleFlag;
+    }
+  }
+  return merged;
+}
+
 function normalizeThemeConfig(propConfig?: ThemeProviderProps['config']) {
   return {
     timezone: typeof propConfig?.timezone === 'string' ? propConfig.timezone.trim() : '',
     contactEmail: propConfig?.contactEmail || '',
     contactPhone: propConfig?.contactPhone || propConfig?.twilioFromNumber || '',
     isMessagingActive: Boolean(propConfig?.isMessagingActive),
+    showAddToCalendar:
+      typeof propConfig?.showAddToCalendar === 'boolean' ? propConfig.showAddToCalendar : true,
+    modules: propConfig?.modules,
+    resolvedShowAddToCalendar: resolveCalendarFeatureFlag(propConfig),
     colorPrimary: sanitizeColor(propConfig?.colorPrimary, '#B91C1C'),
     colorSecondary: sanitizeColor(propConfig?.colorSecondary, '#B45309'),
     themePreset: sanitizePreset(propConfig?.themePreset, DEFAULT_THEME_PRESET),
@@ -291,10 +338,7 @@ export function ThemeProvider({
         const current = prev && prev.base === baseConfig ? prev.value : baseConfig;
         return {
           base: baseConfig,
-          value: normalizeThemeConfig({
-            ...current,
-            ...preview,
-          }),
+          value: normalizeThemeConfig(mergeCalendarPreviewConfig(current, preview)),
         };
       });
     },
@@ -431,20 +475,9 @@ export function ThemeProvider({
           const draftData = event.data.draftData || {};
           setDraftConfigOverride((prev) => {
             const current = prev && prev.base === baseConfig ? prev.value : baseConfig;
-            const next = { ...current, ...draftData };
             return {
               base: baseConfig,
-              value: {
-                ...next,
-                colorPrimary: sanitizeColor(next.colorPrimary, '#B91C1C'),
-                colorSecondary: sanitizeColor(next.colorSecondary, '#B45309'),
-                themePreset: sanitizePreset(next.themePreset, DEFAULT_THEME_PRESET),
-                themeTokens: next.themeTokens || {},
-                layoutContainerMaxWidth: sanitizeLayoutToken(next.layoutContainerMaxWidth, '64rem'),
-                layoutGridGap: sanitizeLayoutToken(next.layoutGridGap, '1.5rem'),
-                layoutCardPadding: sanitizeLayoutToken(next.layoutCardPadding, '2rem'),
-                layoutBorderRadius: sanitizeLayoutToken(next.layoutBorderRadius, '1rem'),
-              },
+              value: normalizeThemeConfig(mergeCalendarPreviewConfig(current, draftData)),
             };
           });
         }
@@ -581,6 +614,7 @@ export function ThemeProvider({
     contactEmail: config.contactEmail || '',
     contactPhone: config.contactPhone || '',
     isMessagingActive: Boolean(config.isMessagingActive),
+    showAddToCalendar: config.resolvedShowAddToCalendar,
     ...theme,
     fontHeading,
     fontBody,

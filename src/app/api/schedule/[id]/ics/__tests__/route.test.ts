@@ -201,4 +201,66 @@ describe('GET /api/schedule/[id]/ics Route', () => {
     expect(icsContent).toContain('DTSTART;TZID=UTC:20260919T160000');
     expect(icsContent).toContain('DTEND;TZID=UTC:20260919T170000');
   });
+
+  it('returns 404 Not Found when showAddToCalendar or modules.addToCalendar is disabled', async () => {
+    mockGetAppConfig.mockResolvedValueOnce({
+      timezone: 'America/Chicago',
+      showAddToCalendar: false,
+    } as any);
+
+    const disabledFlagRes = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-ceremony/ics'),
+      { params: Promise.resolve({ id: 'se-ceremony' }) }
+    );
+    expect(disabledFlagRes.status).toBe(404);
+    expect(mockGetSubEventByIdForGuest).not.toHaveBeenCalled();
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      timezone: 'America/Chicago',
+      showAddToCalendar: true,
+      modules: { addToCalendar: false },
+    } as any);
+
+    const disabledModuleRes = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-ceremony/ics'),
+      { params: Promise.resolve({ id: 'se-ceremony' }) }
+    );
+    expect(disabledModuleRes.status).toBe(404);
+    expect(mockGetSubEventByIdForGuest).not.toHaveBeenCalled();
+  });
+
+  it('returns 422 Unprocessable Entity when startTime is missing or endTime precedes startTime', async () => {
+    mockGetGuestInviteSession.mockResolvedValue(null);
+    mockGetSubEventByIdForGuest.mockResolvedValueOnce({
+      id: 'se-brunch',
+      title: 'Farewell Brunch',
+      startTime: null,
+      endTime: null,
+      isPrivate: false,
+      attireRules: 'Casual',
+    });
+
+    const missingStartRes = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-brunch/ics'),
+      { params: Promise.resolve({ id: 'se-brunch' }) }
+    );
+    expect(missingStartRes.status).toBe(422);
+    const missingStartJson = await missingStartRes.json();
+    expect(missingStartJson.success).toBe(false);
+    expect(missingStartJson.error).toContain('start time');
+
+    mockGetSubEventByIdForGuest.mockResolvedValueOnce({
+      id: 'se-inverted',
+      title: 'Inverted Event',
+      startTime: '2026-09-20T18:00:00.000Z',
+      endTime: '2026-09-20T15:00:00.000Z',
+      isPrivate: false,
+    });
+
+    const invertedRes = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-inverted/ics'),
+      { params: Promise.resolve({ id: 'se-inverted' }) }
+    );
+    expect(invertedRes.status).toBe(422);
+  });
 });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
 import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import { isFeatureEnabled } from '@/lib/modules';
 import {
   DEFAULT_RSVP_CLOSED_MESSAGE,
   evaluateRsvpCutoff,
@@ -166,9 +167,11 @@ function buildScheduleForGuest(invitationCode?: string | null) {
       );
     })
     .sort((a, b) => {
-      const aTime = a.startTime ? new Date(a.startTime).getTime() : 0;
-      const bTime = b.startTime ? new Date(b.startTime).getTime() : 0;
-      return aTime - bTime;
+      const aTime = a.startTime ? new Date(a.startTime).getTime() : Number.POSITIVE_INFINITY;
+      const bTime = b.startTime ? new Date(b.startTime).getTime() : Number.POSITIVE_INFINITY;
+      const safeA = Number.isNaN(aTime) ? Number.POSITIVE_INFINITY : aTime;
+      const safeB = Number.isNaN(bTime) ? Number.POSITIVE_INFINITY : bTime;
+      return safeA - safeB;
     });
 
   const baseDietary = (matchedGuest?.dietaryNotes || '').trim();
@@ -942,6 +945,9 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       rsvpFormattedDeadline: cutoff.formattedDeadline,
       timezone: cutoff.timezone,
       rsvpClosedMessage: cutoff.closedMessage,
+      showAddToCalendar:
+        (settings.showAddToCalendar !== false) &&
+        isFeatureEnabled('addToCalendar', settings.modules),
     });
   }
 
@@ -951,6 +957,13 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     const dataset = getActiveArchetypeDataset();
     const state = getDemoState();
     const settings = getEffectiveDemoSettings(state);
+    const calendarEnabled =
+      (settings.showAddToCalendar !== false) &&
+      isFeatureEnabled('addToCalendar', settings.modules);
+    if (!calendarEnabled) {
+      return jsonResponse({ success: false, error: 'Calendar exports are disabled.' }, 404);
+    }
+
     const datasetEvent = dataset.subEvents.find((evt) => evt.id === eventId);
     const seededEvent = datasetEvent
       ? null
@@ -961,20 +974,41 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     }
 
     const title = datasetEvent?.title ?? seededEvent!.title;
-    const rawStart = datasetEvent?.startTime ?? seededEvent?.startTime;
+    const rawStart = datasetEvent ? datasetEvent.startTime : seededEvent?.startTime;
     const startTime =
       rawStart instanceof Date
         ? rawStart.toISOString()
-        : typeof rawStart === 'string' && rawStart
-          ? rawStart
+        : typeof rawStart === 'string' && rawStart.trim()
+          ? rawStart.trim()
           : undefined;
-    const rawEnd = datasetEvent?.endTime ?? seededEvent?.endTime;
+    const parsedStart = startTime ? new Date(startTime) : null;
+    if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Calendar export is unavailable until a start time is scheduled.',
+        },
+        422
+      );
+    }
+
+    const rawEnd = datasetEvent ? datasetEvent.endTime : seededEvent?.endTime;
     const endTime =
       rawEnd instanceof Date
         ? rawEnd.toISOString()
-        : typeof rawEnd === 'string' && rawEnd
-          ? rawEnd
+        : typeof rawEnd === 'string' && rawEnd.trim()
+          ? rawEnd.trim()
           : undefined;
+    if (endTime) {
+      const parsedEnd = new Date(endTime);
+      if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
+        return jsonResponse(
+          { success: false, error: 'Calendar export has an invalid end time.' },
+          422
+        );
+      }
+    }
+
     const locationName = datasetEvent?.locationName ?? seededEvent!.locationName;
     const location = datasetEvent?.location ?? seededEvent!.location;
     const attireRules =
@@ -999,6 +1033,15 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       undefined,
       typeof settings.timezone === 'string' ? settings.timezone : 'UTC'
     );
+    if (!calendarEvent) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Calendar export is unavailable until a start time is scheduled.',
+        },
+        422
+      );
+    }
     const icsContent =
       createIcsFile(calendarEvent) ||
       [

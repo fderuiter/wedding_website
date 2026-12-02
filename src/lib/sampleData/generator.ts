@@ -535,6 +535,7 @@ export async function generateSampleData(
             locationName: evt.locationName,
             location: evt.location,
             category: evt.category,
+            attireRules: evt.attireRules ?? '',
             isPrivate: evt.isPrivate,
             mealOptions: evt.mealOptions as unknown as Prisma.InputJsonValue,
             customQuestions:

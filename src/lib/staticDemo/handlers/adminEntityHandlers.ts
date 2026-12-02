@@ -40,6 +40,36 @@ import { createDemoSvgDataUrl } from '../svgAssets';
 import { INVITATION_MAX_CATALOG_LIMIT } from '@/utils/invitationPagination';
 import { splitMemberFullName } from '@/utils/invitationValidation';
 
+function validateDemoSubEventWindow(
+  startTime: string | null | undefined,
+  endTime: string | null | undefined,
+  attireRules: unknown,
+): string | null {
+  if (attireRules !== undefined && attireRules !== null) {
+    if (typeof attireRules !== 'string') {
+      return 'Dress code / attire must be a string.';
+    }
+    if (attireRules.trim().length > 300) {
+      return 'Dress code / attire cannot exceed 300 characters.';
+    }
+  }
+  const hasStart = typeof startTime === 'string' && startTime.trim().length > 0;
+  const hasEnd = typeof endTime === 'string' && endTime.trim().length > 0;
+  if (hasEnd && !hasStart) {
+    return 'Start time is required when an end time is provided.';
+  }
+  if (hasStart) {
+    const parsedStart = Date.parse(startTime!.trim());
+    if (Number.isNaN(parsedStart)) return 'Invalid start time.';
+    if (hasEnd) {
+      const parsedEnd = Date.parse(endTime!.trim());
+      if (Number.isNaN(parsedEnd)) return 'Invalid end time.';
+      if (parsedEnd < parsedStart) return 'End time cannot precede start time.';
+    }
+  }
+  return null;
+}
+
 const VALID_DEMO_TABLE_SHAPES = new Set<DemoSeatingTableShape>([
   'round',
   'rectangular',
@@ -554,16 +584,17 @@ function createEntityRecord(
             : 'Wedding Event',
         description: typeof body.description === 'string' ? body.description : '',
         startTime:
-          typeof body.startTime === 'string' && body.startTime
-            ? body.startTime
-            : '2026-09-19T18:00:00.000Z',
+          typeof body.startTime === 'string' && body.startTime.trim()
+            ? body.startTime.trim()
+            : null,
         endTime:
-          typeof body.endTime === 'string' && body.endTime
-            ? body.endTime
-            : '2026-09-19T21:00:00.000Z',
+          typeof body.endTime === 'string' && body.endTime.trim()
+            ? body.endTime.trim()
+            : null,
         locationName: typeof body.locationName === 'string' ? body.locationName : '',
         location: typeof body.location === 'string' ? body.location : '',
-        attireRules: typeof body.attireRules === 'string' ? body.attireRules : undefined,
+        attireRules:
+          typeof body.attireRules === 'string' ? body.attireRules.trim() : undefined,
         category: typeof body.category === 'string' ? body.category : 'Celebration',
         isPrivate: Boolean(body.isPrivate),
         mealOptions: Array.isArray(body.mealOptions)
@@ -831,11 +862,24 @@ function updateEntityRecordById(
       if (!ev) return null;
       if (typeof patch.title === 'string' && patch.title.trim()) ev.title = patch.title.trim();
       if (typeof patch.description === 'string') ev.description = patch.description;
-      if (patch.startTime !== undefined) ev.startTime = typeof patch.startTime === 'string' ? patch.startTime : null;
-      if (patch.endTime !== undefined) ev.endTime = typeof patch.endTime === 'string' ? patch.endTime : null;
+      if (patch.startTime !== undefined) {
+        ev.startTime =
+          typeof patch.startTime === 'string' && patch.startTime.trim()
+            ? patch.startTime.trim()
+            : null;
+      }
+      if (patch.endTime !== undefined) {
+        ev.endTime =
+          typeof patch.endTime === 'string' && patch.endTime.trim()
+            ? patch.endTime.trim()
+            : null;
+      }
       if (typeof patch.locationName === 'string') ev.locationName = patch.locationName;
       if (typeof patch.location === 'string') ev.location = patch.location;
-      if (typeof patch.attireRules === 'string') ev.attireRules = patch.attireRules;
+      if (patch.attireRules !== undefined) {
+        ev.attireRules =
+          typeof patch.attireRules === 'string' ? patch.attireRules.trim() : undefined;
+      }
       if (typeof patch.category === 'string') ev.category = patch.category;
       if (typeof patch.isPrivate === 'boolean') ev.isPrivate = patch.isPrivate;
       if (Array.isArray(patch.mealOptions)) {
@@ -1066,6 +1110,24 @@ export async function handleAdminEntityRoutes(
           );
         }
       }
+      if (slug === 'sub-events') {
+        const startCandidate =
+          typeof body.startTime === 'string' && body.startTime.trim()
+            ? body.startTime.trim()
+            : null;
+        const endCandidate =
+          typeof body.endTime === 'string' && body.endTime.trim()
+            ? body.endTime.trim()
+            : null;
+        const subEventError = validateDemoSubEventWindow(
+          startCandidate,
+          endCandidate,
+          body.attireRules,
+        );
+        if (subEventError) {
+          return errorJson(400, subEventError);
+        }
+      }
       const created = store.mutate((draft) => createEntityRecord(draft, slug, body));
       return wrapMiddlewareJson(created, { status: 201 });
     }
@@ -1129,6 +1191,31 @@ export async function handleAdminEntityRoutes(
             400,
             'Registry URL must use http:// or https:// with a valid domain',
           );
+        }
+      }
+      if (slug === 'sub-events') {
+        const existingSub = store.getSnapshot().subEvent.find((e) => e.id === id);
+        if (existingSub) {
+          const nextStart =
+            body.startTime !== undefined
+              ? typeof body.startTime === 'string' && body.startTime.trim()
+                ? body.startTime.trim()
+                : null
+              : existingSub.startTime;
+          const nextEnd =
+            body.endTime !== undefined
+              ? typeof body.endTime === 'string' && body.endTime.trim()
+                ? body.endTime.trim()
+                : null
+              : existingSub.endTime;
+          const subEventError = validateDemoSubEventWindow(
+            nextStart,
+            nextEnd,
+            body.attireRules,
+          );
+          if (subEventError) {
+            return errorJson(400, subEventError);
+          }
         }
       }
       const updated = store.mutate((draft) =>
