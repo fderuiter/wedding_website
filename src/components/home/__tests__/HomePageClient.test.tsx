@@ -798,5 +798,200 @@ describe('HomePageClient', () => {
       await axe(venueSection, { rules: { 'label-content-name-mismatch': { enabled: true } } })
     ).toHaveNoViolations();
   });
+
+  test('isolates #schedule category tabs to read-only schedule cards while mounting HouseholdRsvpWorkspace inside Respond to Events drawer with Escape and focus restoration', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              code: 'DRAWER26',
+              guestName: 'Taylor Brooks',
+            },
+          }),
+        } as any;
+      }
+      if (url.includes('/api/guest/address')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              code: 'DRAWER26',
+              guestName: 'Taylor Brooks',
+              householdName: 'Brooks Household',
+              addressLine1: '10 Park Ave',
+              city: 'New York',
+              state: 'NY',
+              zipCode: '10016',
+              country: 'United States',
+              plusOneAllocations: 0,
+              plusOneNames: [],
+              members: [
+                {
+                  id: 'm-taylor',
+                  fullName: 'Taylor Brooks',
+                  role: 'PRIMARY',
+                  email: null,
+                  phone: null,
+                  dietaryNotes: '',
+                  tags: [],
+                  displayOrder: 0,
+                },
+              ],
+              rsvpDraft: null,
+            },
+          }),
+        } as any;
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            guestName: 'Taylor Brooks',
+            plusOneAllocations: 0,
+            rsvpOpen: true,
+            timezone: 'UTC',
+            householdMembers: [
+              {
+                id: 'm-taylor',
+                fullName: 'Taylor Brooks',
+                role: 'PRIMARY',
+                email: null,
+                phone: null,
+                dietaryNotes: '',
+                tags: [],
+                displayOrder: 0,
+              },
+            ],
+            data: [
+              {
+                id: 'se-ceremony',
+                title: 'Garden Ceremony',
+                startTime: '2026-12-31T17:00:00Z',
+                endTime: '2026-12-31T18:00:00Z',
+                category: 'Ceremony',
+                locationName: 'Rose Lawn',
+                isPrivate: false,
+                isReadOnly: false,
+                mealOptions: [],
+                customQuestions: [],
+                userRsvp: null,
+              },
+              {
+                id: 'se-reception',
+                title: 'Evening Reception',
+                startTime: '2026-12-31T19:00:00Z',
+                endTime: '2026-12-31T23:00:00Z',
+                category: 'Reception',
+                locationName: 'Crystal Hall',
+                isPrivate: false,
+                isReadOnly: false,
+                mealOptions: [],
+                customQuestions: [],
+                userRsvp: null,
+              },
+            ],
+          }),
+        } as any;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: {} }),
+      } as any;
+    });
+    global.fetch = fetchMock;
+
+    const multiCategoryNodes = [
+      {
+        id: 'se-ceremony',
+        type: 'Schedule' as const,
+        tags: ['Homepage', 'Schedule'],
+        data: {
+          title: 'Garden Ceremony',
+          startTime: '2026-12-31T17:00:00Z',
+          endTime: '2026-12-31T18:00:00Z',
+          locationName: 'Rose Lawn',
+          categoryTags: ['Ceremony'],
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+      {
+        id: 'se-reception',
+        type: 'Schedule' as const,
+        tags: ['Homepage', 'Schedule'],
+        data: {
+          title: 'Evening Reception',
+          startTime: '2026-12-31T19:00:00Z',
+          endTime: '2026-12-31T23:00:00Z',
+          locationName: 'Crystal Hall',
+          categoryTags: ['Reception'],
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ];
+
+    try {
+      const { container } = render(
+        <ToastProvider>
+          <HomePageClient config={mockConfig} contentNodes={multiCategoryNodes as any} />
+        </ToastProvider>
+      );
+
+      const scheduleSection = container.querySelector('#schedule') as HTMLElement;
+      expect(scheduleSection).toBeInTheDocument();
+
+      // Homepage #schedule timeline is strictly read-only (no inline RSVP cards) and exposes Respond to Events
+      expect(within(scheduleSection).queryByTestId('rsvp-card-se-ceremony')).not.toBeInTheDocument();
+      const respondBtn = within(scheduleSection).getByTestId('schedule-respond-to-events-button');
+      expect(respondBtn).toHaveTextContent('Respond to Events');
+
+      // Filter #schedule timeline to Reception tab only -> Garden Ceremony schedule card unmounts on timeline
+      const receptionTab = within(scheduleSection).getByRole('tab', { name: 'Reception' });
+      fireEvent.click(receptionTab);
+      expect(within(scheduleSection).queryByText('Garden Ceremony')).not.toBeInTheDocument();
+      expect(within(scheduleSection).getByText('Evening Reception')).toBeInTheDocument();
+
+      // Open Respond to Events drawer -> HouseholdRsvpWorkspace still mounts BOTH Garden Ceremony & Evening Reception
+      respondBtn.focus();
+      fireEvent.click(respondBtn);
+
+      const workspace = await screen.findByTestId('household-rsvp-workspace');
+      expect(within(workspace).getByTestId('rsvp-card-se-ceremony')).toBeInTheDocument();
+      expect(within(workspace).getByTestId('rsvp-card-se-reception')).toBeInTheDocument();
+
+      // Make an edit inside the drawer -> Escape triggers dirty confirmation dialog
+      fireEvent.click(
+        within(screen.getByTestId('rsvp-member-row-se-ceremony-m-taylor')).getByRole('radio', {
+          name: 'Attending',
+        })
+      );
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(
+        await screen.findByText(/Close the workspace and keep your saved draft for later\?/i)
+      ).toBeInTheDocument();
+
+      // Confirm closing the drawer -> drawer closes and focus returns to Respond to Events trigger
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.queryByTestId('household-rsvp-workspace')).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(respondBtn);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });
+
 

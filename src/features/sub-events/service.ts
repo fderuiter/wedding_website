@@ -28,6 +28,9 @@ import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/bu
 import {
   SubEventRsvpSubmissionItem,
   SubEventMemberRsvpItem,
+  SubEventRsvpPartyMemberUpdate,
+  RsvpDraftPatchInput,
+  RsvpDraftData,
   BatchUpdateSubEventAccessDTO,
   AdminSingleGuestRsvpOverrideDTO,
   AdminBatchAttendanceOverrideDTO,
@@ -41,6 +44,7 @@ import {
   RsvpQuestionBreakdown,
   AdminInvitationRsvpsDetail,
   AccessMatrixGuestEventRsvp,
+  isPlaceholderPlusOneName,
   normalizeMealOptions,
   normalizeCustomQuestions,
   normalizeMealSelections,
@@ -511,6 +515,158 @@ export class SubEventService {
   }
 
   /**
+   * Retrieves any saved server RSVP/postal draft from InvitationCode.extraFields.rsvpDraft
+   * for an authenticated guest invitation session.
+   */
+  async getRsvpDraftForGuest(code?: string | null): Promise<RsvpDraftData | null> {
+    if (!code || typeof code !== 'string' || !code.trim()) {
+      return null;
+    }
+
+    if (isStaticExportBuild()) {
+      return null;
+    }
+
+    const normalizedCode = code.trim().toUpperCase();
+    const hydrated = this.getHydratedInvitation(code);
+    const invite =
+      hydrated && hydrated.id
+        ? {
+          id: hydrated.id,
+          isSample: false,
+          partyTags: hydrated.partyTags,
+          extraFields: hydrated.extraFields,
+        }
+        : await this.client.invitationCode.findUnique({
+          where: { code: normalizedCode, isSample: false },
+          select: { id: true, isSample: true, partyTags: true, extraFields: true },
+        });
+
+    if (!invite || invite.isSample || hasAddressCollectionTag(invite.partyTags)) {
+      return null;
+    }
+
+    const extra = parseExtraFieldsObject(invite.extraFields);
+    if (extra.rsvpDraft && typeof extra.rsvpDraft === 'object' && !Array.isArray(extra.rsvpDraft)) {
+      return extra.rsvpDraft as RsvpDraftData;
+    }
+    return null;
+  }
+
+  /**
+   * Merges or clears partial RSVP, party roster, and postal drafts in InvitationCode.extraFields.rsvpDraft
+   * without marking InvitationCode.used = true or setting InvitationCode.usedAt.
+   */
+  async saveRsvpDraftForGuest(
+    code: string,
+    patch: RsvpDraftPatchInput,
+    now: Date = new Date()
+  ): Promise<RsvpDraftData | null> {
+    if (!code || typeof code !== 'string' || !code.trim()) {
+      throw new ApiError(401, 'Invitation code is required.');
+    }
+
+    const normalizedCode = code.trim().toUpperCase();
+    const hydrated = this.getHydratedInvitation(code);
+    const invite =
+      hydrated && hydrated.id
+        ? {
+          id: hydrated.id,
+          isSample: false,
+          partyTags: hydrated.partyTags,
+          extraFields: hydrated.extraFields,
+        }
+        : await this.client.invitationCode.findUnique({
+          where: { code: normalizedCode, isSample: false },
+          select: { id: true, isSample: true, partyTags: true, extraFields: true },
+        });
+
+    if (!invite || invite.isSample || hasAddressCollectionTag(invite.partyTags)) {
+      throw new ApiError(401, 'Invalid invitation session.');
+    }
+
+    await this.assertRsvpsOpen(now);
+
+    const existingExtra = parseExtraFieldsObject(invite.extraFields);
+    const nextExtra: Record<string, unknown> = { ...existingExtra };
+
+    if (patch.clear) {
+      delete nextExtra.rsvpDraft;
+      await this.client.invitationCode.update({
+        where: { id: invite.id },
+        data: {
+          extraFields: nextExtra as Prisma.InputJsonValue,
+        },
+      });
+      updateHydratedGuestInvitation(normalizedCode, { extraFields: nextExtra });
+      return null;
+    }
+
+    const prevDraft =
+      existingExtra.rsvpDraft &&
+      typeof existingExtra.rsvpDraft === 'object' &&
+      !Array.isArray(existingExtra.rsvpDraft)
+        ? (existingExtra.rsvpDraft as Record<string, unknown>)
+        : {};
+
+    const mergedDraft: RsvpDraftData = {
+      updatedAt: now.toISOString(),
+    };
+
+    const nextPartyMembers =
+      patch.partyMembers !== undefined
+        ? patch.partyMembers
+        : (prevDraft.partyMembers as RsvpDraftData['partyMembers']);
+    if (Array.isArray(nextPartyMembers) && nextPartyMembers.length > 0) {
+      mergedDraft.partyMembers = nextPartyMembers;
+    }
+
+    const prevEvents =
+      prevDraft.events && typeof prevDraft.events === 'object' && !Array.isArray(prevDraft.events)
+        ? (prevDraft.events as NonNullable<RsvpDraftData['events']>)
+        : undefined;
+    const nextEvents =
+      patch.events !== undefined
+        ? { ...(prevEvents ?? {}), ...patch.events }
+        : prevEvents;
+    if (nextEvents && Object.keys(nextEvents).length > 0) {
+      mergedDraft.events = nextEvents;
+    }
+
+    if (patch.address === null) {
+      // Explicitly clear address draft
+    } else {
+      const nextAddress =
+        patch.address !== undefined
+          ? patch.address
+          : (prevDraft.address as RsvpDraftData['address']);
+      if (nextAddress && Object.keys(nextAddress).length > 0) {
+        mergedDraft.address = nextAddress;
+      }
+    }
+
+    const hasDraftContent = Boolean(
+      mergedDraft.partyMembers || mergedDraft.events || mergedDraft.address
+    );
+
+    if (hasDraftContent) {
+      nextExtra.rsvpDraft = mergedDraft;
+    } else {
+      delete nextExtra.rsvpDraft;
+    }
+
+    await this.client.invitationCode.update({
+      where: { id: invite.id },
+      data: {
+        extraFields: nextExtra as Prisma.InputJsonValue,
+      },
+    });
+    updateHydratedGuestInvitation(normalizedCode, { extraFields: nextExtra });
+
+    return hasDraftContent ? mergedDraft : null;
+  }
+
+  /**
    * Retrieves a single sub-event by ID for a visitor or authenticated guest.
    * Public sub-events are accessible to everyone.
    * Private sub-events require an authenticated guest invitation code session with granted access.
@@ -939,7 +1095,8 @@ export class SubEventService {
   async submitSubEventRsvps(
     code: string,
     submissions: SubEventRsvpSubmissionItem[],
-    now: Date = new Date()
+    now: Date = new Date(),
+    options?: { partyMembers?: SubEventRsvpPartyMemberUpdate[] }
   ) {
     if (!code || typeof code !== 'string') {
       throw new ApiError(401, 'Invitation code is required.');
@@ -1020,9 +1177,62 @@ export class SubEventService {
         }
       }
     } else if (
-      submissions.some((s) => Array.isArray(s.memberRsvps) && s.memberRsvps.length > 0)
+      submissions.some((s) => Array.isArray(s.memberRsvps) && s.memberRsvps.length > 0) ||
+      Boolean(options?.partyMembers && options.partyMembers.length > 0)
     ) {
       householdMembers = deriveHouseholdMembersFromInvitation(hydrated ?? invite);
+    }
+
+    const pendingPartyMemberDbUpdates: Array<{
+      id: string;
+      fullName: string;
+      firstName: string;
+      lastName: string;
+      dietaryNotes: string | null;
+    }> = [];
+
+    if (options?.partyMembers && options.partyMembers.length > 0 && householdMembers.length > 0) {
+      const updateById = new Map(options.partyMembers.map((pm) => [pm.id, pm]));
+      householdMembers = householdMembers.map((member) => {
+        const incoming = updateById.get(member.id);
+        if (!incoming) return member;
+        const trimmedName = incoming.fullName.trim();
+        let nextFullName = member.fullName;
+        let nextFirstName = member.firstName;
+        let nextLastName = member.lastName;
+        if (trimmedName) {
+          if (isPlaceholderPlusOneName(trimmedName)) {
+            throw new ApiError(
+              400,
+              'Please enter a real full name instead of a placeholder like "Plus-One #1".'
+            );
+          }
+          const parts = splitFullName(trimmedName);
+          nextFullName = trimmedName;
+          nextFirstName = parts.firstName;
+          nextLastName = parts.lastName;
+        }
+        const nextDietary: string | null =
+          incoming.dietaryNotes !== undefined
+            ? (incoming.dietaryNotes?.trim() ? incoming.dietaryNotes.trim() : null)
+            : (member.dietaryNotes ?? null);
+        if (!member.id.includes(':member:') && (trimmedName || incoming.dietaryNotes !== undefined)) {
+          pendingPartyMemberDbUpdates.push({
+            id: member.id,
+            fullName: nextFullName,
+            firstName: nextFirstName || nextFullName,
+            lastName: nextLastName || '',
+            dietaryNotes: nextDietary,
+          });
+        }
+        return {
+          ...member,
+          fullName: nextFullName,
+          firstName: nextFirstName,
+          lastName: nextLastName,
+          dietaryNotes: nextDietary,
+        };
+      });
     }
 
     const memberById = new Map<string, HouseholdMemberDTO>(
@@ -1154,6 +1364,15 @@ export class SubEventService {
               ? submitted.dietaryNotes.trim()
               : null;
 
+          if (memberStatus === 'attending') {
+            if (!member.fullName.trim() || isPlaceholderPlusOneName(member.fullName)) {
+              throw new ApiError(
+                400,
+                `Please enter a real full name for your attending plus-one guest before saving "${subEvent.title}".`
+              );
+            }
+          }
+
           if (activeMeals.length === 0) {
             if (rawMealId) {
               throw new ApiError(
@@ -1197,7 +1416,10 @@ export class SubEventService {
             : [];
         const derivedPlusOneNames = attendingMemberWrites
           .map((mr) => memberById.get(mr.householdMemberId))
-          .filter((m): m is HouseholdMemberDTO => Boolean(m && m.role !== 'PRIMARY'))
+          .filter(
+            (m): m is HouseholdMemberDTO =>
+              Boolean(m && m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName))
+          )
           .map((m) => m.fullName);
 
         const rawAnswers =
@@ -1278,10 +1500,30 @@ export class SubEventService {
         continue;
       }
 
+      if (Array.isArray(sub.plusOneNames)) {
+        for (const rawName of sub.plusOneNames) {
+          const candidate = typeof rawName === 'string' ? rawName.trim() : '';
+          if (!candidate || isPlaceholderPlusOneName(candidate)) {
+            throw new ApiError(
+              400,
+              `Please enter a real full name instead of a placeholder like "Plus-One #1" for "${subEvent.title}".`
+            );
+          }
+        }
+        if (effectiveStatus === 'attending' && requestedPlusOnes > 0 && sub.plusOneNames.length < requestedPlusOnes) {
+          throw new ApiError(
+            400,
+            `Please provide full names for all plus-one guests attending "${subEvent.title}".`
+          );
+        }
+      }
+
       const normalizedPlusOneNames =
         requestedPlusOnes === 0
           ? []
-          : normalizePlusOneNames(sub.plusOneNames).slice(0, requestedPlusOnes);
+          : normalizePlusOneNames(sub.plusOneNames)
+            .slice(0, requestedPlusOnes)
+            .filter((n) => !isPlaceholderPlusOneName(n));
 
       const rawMeals = normalizeMealSelections(sub.mealSelections);
       let normalizedMeals: string[] = [];
@@ -1316,7 +1558,7 @@ export class SubEventService {
           if (
             requestedPlusOnes > 0 &&
             (normalizedPlusOneNames.length < requestedPlusOnes ||
-              normalizedPlusOneNames.some((n) => !n.trim()))
+              normalizedPlusOneNames.some((n) => !n.trim() || isPlaceholderPlusOneName(n)))
           ) {
             throw new ApiError(
               400,
@@ -1383,6 +1625,23 @@ export class SubEventService {
     // Execute all upsert operations and InvitationCode sync within a single Prisma transaction
     const hasRelationalSubmission = normalizedSubmissions.some((s) => Array.isArray(s.memberRsvps));
     const results = await this.client.$transaction(async (tx: any) => {
+      if (
+        pendingPartyMemberDbUpdates.length > 0 &&
+        typeof tx.householdMember?.update === 'function'
+      ) {
+        for (const pmUpdate of pendingPartyMemberDbUpdates) {
+          await tx.householdMember.update({
+            where: { id: pmUpdate.id },
+            data: {
+              fullName: pmUpdate.fullName,
+              firstName: pmUpdate.firstName,
+              lastName: pmUpdate.lastName,
+              dietaryNotes: pmUpdate.dietaryNotes,
+            },
+          });
+        }
+      }
+
       const priorRsvpRows =
         typeof tx.subEventRsvp?.findMany === 'function'
           ? await tx.subEventRsvp.findMany({
@@ -1541,22 +1800,38 @@ export class SubEventService {
           if (r.status !== 'attending' || (r.plusOneCount ?? 0) <= 0) continue;
           const names = normalizePlusOneNames(r.plusOneNames).slice(0, r.plusOneCount);
           for (const name of names) {
-            if (name && !collectedPlusOneNames.includes(name)) {
+            if (name && !isPlaceholderPlusOneName(name) && !collectedPlusOneNames.includes(name)) {
               collectedPlusOneNames.push(name);
             }
           }
         }
 
-        let nextFirstName: string | null = existingInvite?.plusOneFirstName ?? null;
-        let nextLastName: string | null = existingInvite?.plusOneLastName ?? null;
+        const existingCombinedName = [
+          existingInvite?.plusOneFirstName,
+          existingInvite?.plusOneLastName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .trim();
+        const hasPlaceholderExistingName =
+          Boolean(existingCombinedName) && isPlaceholderPlusOneName(existingCombinedName);
+
+        let nextFirstName: string | null = hasPlaceholderExistingName
+          ? null
+          : (existingInvite?.plusOneFirstName ?? null);
+        let nextLastName: string | null = hasPlaceholderExistingName
+          ? null
+          : (existingInvite?.plusOneLastName ?? null);
         let syncedPlusOneNames: string[] = collectedPlusOneNames;
 
-        const rosterCompanions = householdMembers.filter((m) => m.role !== 'PRIMARY');
+        const rosterCompanions = householdMembers.filter(
+          (m) => m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName)
+        );
 
         if (maxAttendingPlusOnes === 0) {
           if (hasRelationalSubmission && rosterCompanions.length > 0) {
-            nextFirstName = rosterCompanions[0].firstName ?? existingInvite?.plusOneFirstName ?? null;
-            nextLastName = rosterCompanions[0].lastName ?? existingInvite?.plusOneLastName ?? null;
+            nextFirstName = rosterCompanions[0].firstName ?? nextFirstName;
+            nextLastName = rosterCompanions[0].lastName ?? nextLastName;
             syncedPlusOneNames = rosterCompanions.map((c) => c.fullName);
           } else {
             nextFirstName = null;
@@ -1576,7 +1851,7 @@ export class SubEventService {
             .filter(Boolean)
             .join(' ')
             .trim();
-          if (fallbackExistingName) {
+          if (fallbackExistingName && !isPlaceholderPlusOneName(fallbackExistingName)) {
             syncedPlusOneNames = [fallbackExistingName];
           }
         }
@@ -1776,9 +2051,25 @@ export class SubEventService {
           .join(' | ');
 
         const existingExtra = parseExtraFieldsObject(existingInvite?.extraFields);
+        const cleanedExtra = { ...existingExtra };
+        if (
+          cleanedExtra.rsvpDraft &&
+          typeof cleanedExtra.rsvpDraft === 'object' &&
+          !Array.isArray(cleanedExtra.rsvpDraft)
+        ) {
+          const draftCopy = { ...(cleanedExtra.rsvpDraft as Record<string, unknown>) };
+          delete draftCopy.events;
+          delete draftCopy.partyMembers;
+          const remainingKeys = Object.keys(draftCopy).filter((k) => k !== 'updatedAt');
+          if (remainingKeys.length > 0) {
+            cleanedExtra.rsvpDraft = draftCopy;
+          } else {
+            delete cleanedExtra.rsvpDraft;
+          }
+        }
 
         const nextExtraFields = {
-          ...existingExtra,
+          ...cleanedExtra,
           attendanceStatus,
           plusOneCount: maxAttendingPlusOnes,
           plusOneNames: syncedPlusOneNames,
@@ -1793,6 +2084,9 @@ export class SubEventService {
         await tx.invitationCode.update({
           where: { id: invite.id },
           data: {
+            ...(options?.partyMembers && invite.guestName
+              ? { guestName: invite.guestName }
+              : {}),
             used: nextUsed,
             usedAt: nextUsedAt,
             plusOneFirstName: nextFirstName,
@@ -4500,6 +4794,7 @@ export class SubEventService {
                     mealSelections: [],
                     customAnswers: {},
                     dietaryNotes: '',
+                    createdAt: new Date(target.createdAtIso),
                   },
                   update: {
                     status: input.status,

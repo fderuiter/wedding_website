@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
-import { sanitizeAppConfigForBackup, sanitizeSnapshotForBackup } from '@/lib/backupPersistence';
+import {
+  sanitizeAppConfigForBackup,
+  sanitizeInvitationCodeForBackup,
+  sanitizeSnapshotForBackup,
+} from '@/lib/backupPersistence';
 
 const EXPORT_CHUNK_SIZE = 100;
 const BACKUP_SCHEMA_VERSION = '2.0';
@@ -42,7 +46,11 @@ export const GET = withApiMiddleware(async (_request: NextRequest) => {
     { key: 'contentNode', fetchChunks: createChunkFetcher(prisma.contentNode) },
     { key: 'media', fetchChunks: createChunkFetcher(prisma.media) },
     { key: 'seatingTable', fetchChunks: createChunkFetcher(prisma.seatingTable) },
-    { key: 'invitationCode', fetchChunks: createChunkFetcher(prisma.invitationCode) },
+    {
+      key: 'invitationCode',
+      fetchChunks: createChunkFetcher(prisma.invitationCode),
+      sanitize: sanitizeInvitationCodeForBackup,
+    },
     {
       key: 'householdMember',
       fetchChunks:

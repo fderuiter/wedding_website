@@ -1,5 +1,8 @@
 import type { HouseholdMemberDTO, HouseholdMemberRole } from '../schemas';
 import { splitMemberFullName } from '@/utils/invitationValidation';
+import { isPlaceholderPlusOneName } from '@/utils/rsvpPrompts';
+
+export { isPlaceholderPlusOneName };
 
 export type AttendanceStatus = 'attending' | 'declined' | 'pending';
 
@@ -216,13 +219,6 @@ export function formatAttendanceLabel(item: AttendanceStatusItem): string {
   return 'Pending';
 }
 
-export function isPlaceholderPlusOneName(name: string | null | undefined): boolean {
-  if (!name) return true;
-  const trimmed = name.trim();
-  if (!trimmed) return true;
-  return /^(plus[- ]?one\s*#?\d+|guest\s*\+\d+)$/i.test(trimmed);
-}
-
 /**
  * Derives an ordered list of relational HouseholdMemberDTO objects from an InvitationCode-like record.
  * Prefers persisted `item.members` (sorted by `displayOrder`), and falls back deterministically to
@@ -249,7 +245,10 @@ export function deriveHouseholdMembersFromInvitation(item: {
       .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
       .map((m, idx) => {
         const fullName = (m.fullName || (idx === 0 ? item.guestName : '') || `Member #${idx + 1}`).trim();
-        const split = splitMemberFullName(fullName);
+        const isPlaceholder = isPlaceholderPlusOneName(fullName);
+        const split = isPlaceholder
+          ? { firstName: null, lastName: null }
+          : splitMemberFullName(fullName);
         const role: HouseholdMemberRole =
           m.role === 'PRIMARY' || m.role === 'PARTNER' || m.role === 'CHILD' || m.role === 'PLUS_ONE'
             ? m.role
@@ -260,8 +259,8 @@ export function deriveHouseholdMembersFromInvitation(item: {
           id: m.id && m.id.trim() ? m.id.trim() : `${inviteId}-member-${idx}`,
           invitationCodeId: m.invitationCodeId ?? inviteId,
           fullName,
-          firstName: m.firstName ?? split.firstName,
-          lastName: m.lastName ?? split.lastName,
+          firstName: isPlaceholder ? null : (m.firstName ?? split.firstName),
+          lastName: isPlaceholder ? null : (m.lastName ?? split.lastName),
           role,
           email: m.email ?? null,
           phone: m.phone ?? null,
@@ -317,7 +316,8 @@ export function deriveHouseholdMembersFromInvitation(item: {
   );
 
   for (let c = 0; c < companionCount; c++) {
-    const explicitName = extraNames[c] || (c === 0 ? legacyFirstComp : '') || '';
+    const rawCandidate = extraNames[c] || (c === 0 ? legacyFirstComp : '') || '';
+    const explicitName = isPlaceholderPlusOneName(rawCandidate) ? '' : rawCandidate;
     const fullName = explicitName || `Plus-One #${c + 1}`;
     const split = explicitName ? splitMemberFullName(explicitName) : { firstName: null, lastName: null };
     const isChild = Boolean(explicitName && /\b(kid|kids|child|children|infant|toddler)\b/i.test(explicitName));

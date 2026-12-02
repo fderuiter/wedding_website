@@ -5,23 +5,25 @@ import InteractiveTimeline, {
   type ScheduleRsvpStatusInfo,
 } from '@/components/schedule/InteractiveTimeline';
 import { Button } from '@/components/ui/Button';
+import { useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
-import { useOptionalToast } from '@/components/ui/ToastProvider';
+import { EnsureToastProvider, useOptionalToast } from '@/components/ui/ToastProvider';
 import {
   GuestHelpTrigger,
   getSafeHostEmailLink,
   getSafeHostPhoneLink,
 } from '@/components/guest/GuestHelpModal';
 import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
-import { HouseholdPartyRosterCard } from '@/components/guest/HouseholdPartyRosterCard';
+import { HouseholdRsvpWorkspace } from '@/components/guest/HouseholdRsvpWorkspace';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useTheme } from '@/components/ThemeProvider';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
+import { useIsAnyGuestDraftDirty } from '@/utils/guestDraftSync';
 
-export default function GuestAddressPage() {
+function GuestAddressPageInner() {
   const {
     state,
     handleValidateCode,
@@ -35,10 +37,13 @@ export default function GuestAddressPage() {
     isValidating,
     isSaving,
     isAuthenticated,
+    isAddressDirty,
   } = useGuestAddressPortal();
   const theme = useTheme();
   const toastContext = useOptionalToast();
+  const isAnyDraftDirty = useIsAnyGuestDraftDirty();
   const [rsvpStatus, setRsvpStatus] = useState<ScheduleRsvpStatusInfo | null>(null);
+  const [draftStatusLabel, setDraftStatusLabel] = useState<string | null>(null);
   const [fallbackSwitchStatus, setFallbackSwitchStatus] = useState('');
   const codeInputRef = useRef<HTMLInputElement | null>(null);
   const { requestFocusHandoff } = useFocusHandoff();
@@ -52,6 +57,14 @@ export default function GuestAddressPage() {
     }
     requestFocusHandoff(() => codeInputRef.current ?? '#guest-invitation-code');
   }, [handleSwitchHousehold, requestFocusHandoff, toastContext]);
+
+  const handleRequestSwitchHousehold = useDirtyConfirmClose(
+    isAnyDraftDirty,
+    () => {
+      void onSwitchHouseholdClick();
+    },
+    'You have unsaved RSVP or address edits. Switch households and clear unsubmitted local changes?'
+  );
 
   const focusInvitationCodeInput = useCallback(() => {
     codeInputRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
@@ -67,8 +80,18 @@ export default function GuestAddressPage() {
     [theme.contactPhone]
   );
 
-  const { form, code, guestName, householdName, members, error, codeGuidance, status, sessionType } =
-    state;
+  const {
+    form,
+    code,
+    guestName,
+    householdName,
+    members,
+    rsvpDraft,
+    error,
+    codeGuidance,
+    status,
+    sessionType,
+  } = state;
   const hasActiveErrorToast = Boolean(
     error &&
       Array.isArray(toastContext?.toasts) &&
@@ -262,7 +285,7 @@ export default function GuestAddressPage() {
 
   return (
     <div className="min-h-screen bg-[var(--color-background)] px-4 py-10 sm:py-12 text-[var(--color-foreground)]">
-      <div className="mx-auto w-full max-w-4xl space-y-10">
+      <div className="mx-auto w-full max-w-6xl space-y-10">
         {/* Welcome Banner */}
         <div
           role="region"
@@ -277,11 +300,24 @@ export default function GuestAddressPage() {
               Guest RSVP &amp; Address Portal
             </h1>
             <p className="text-sm sm:text-base text-gray-600 dark:text-zinc-300">
-              Welcome, <strong>{guestName || 'Guest'}</strong>! Review your personalized schedule
-              below to submit your RSVPs, and optionally share your postal mailing address.
+              Welcome, <strong>{guestName || 'Guest'}</strong>! Review your household party and
+              invited events below to submit your RSVPs, and optionally share your postal mailing
+              address.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 self-start sm:self-center">
+            {draftStatusLabel && (!rsvpStatus || rsvpStatus.rsvpOpen) && (
+              <div
+                data-testid="guest-portal-header-draft-status"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                />
+                <span>{draftStatusLabel}</span>
+              </div>
+            )}
             {code && (
               <div className="inline-flex items-center gap-2 rounded-xl bg-gray-100 dark:bg-zinc-700/80 px-3.5 py-2 text-xs font-semibold text-gray-700 dark:text-zinc-200 border border-gray-200 dark:border-zinc-600">
                 <span>Invite Code:</span>
@@ -292,7 +328,7 @@ export default function GuestAddressPage() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void onSwitchHouseholdClick()}
+              onClick={handleRequestSwitchHousehold}
               data-testid="guest-switch-household-button"
             >
               Switch Household
@@ -399,29 +435,22 @@ export default function GuestAddressPage() {
           </section>
         )}
 
-        {/* Household Party Roster & Standing Allergies */}
-        {members.length > 0 && (
-          <HouseholdPartyRosterCard
-            members={members}
-            householdName={householdName || undefined}
-            isSaving={isSaving}
-            onSaveRoster={handleSaveRoster}
-          />
-        )}
-
-        {/* Primary Section: Personalized Event Schedule & RSVPs */}
+        {/* Primary Section: Unified Household Party & All Invited Events Workspace */}
         <div
           data-testid="guest-rsvp-primary-section"
           className="bg-white dark:bg-zinc-800 rounded-3xl shadow-xl p-6 sm:p-8 border border-gray-100 dark:border-zinc-700"
         >
-          <InteractiveTimeline
-            events={[]}
+          <HouseholdRsvpWorkspace
+            invitationCode={code}
+            guestName={guestName}
+            householdName={householdName || undefined}
+            initialMembers={members}
+            initialDraft={rsvpDraft}
             timezone={theme.timezone || undefined}
-            title="Your Wedding Schedule & RSVPs"
-            className="!px-0 !py-2"
-            emptyStateMessage="Wedding schedule events will appear here as soon as they are published."
-            hideStatusBanner
+            mode="inline"
             onRsvpStatusChange={setRsvpStatus}
+            onDraftStatusChange={setDraftStatusLabel}
+            onSaveRoster={handleSaveRoster}
           />
         </div>
 
@@ -558,7 +587,11 @@ export default function GuestAddressPage() {
             </div>
 
             <div className="pt-4 flex items-center justify-end gap-3">
-              <Button type="submit" busy={isSaving}>
+              <Button
+                type="submit"
+                busy={isSaving}
+                disabled={!isAddressDirty && !isSaving}
+              >
                 {isSaving ? 'Saving...' : 'Save Mailing Address'}
               </Button>
             </div>
@@ -567,4 +600,15 @@ export default function GuestAddressPage() {
       </div>
     </div>
   );
+}
+
+export default function GuestAddressPage() {
+  if (typeof EnsureToastProvider === 'function') {
+    return (
+      <EnsureToastProvider>
+        <GuestAddressPageInner />
+      </EnsureToastProvider>
+    );
+  }
+  return <GuestAddressPageInner />;
 }

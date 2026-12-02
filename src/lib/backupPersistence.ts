@@ -197,6 +197,64 @@ export function sanitizeAppConfigForBackup(
   return sanitized;
 }
 
+const UNSUBMITTED_INVITATION_DRAFT_KEYS = ['rsvpDraft'] as const;
+
+function sanitizeInvitationExtraFieldsForBackup(extraFields: unknown): unknown {
+  if (extraFields === null || extraFields === undefined) {
+    return extraFields;
+  }
+  if (typeof extraFields === 'string') {
+    try {
+      const parsed = JSON.parse(extraFields);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if (!UNSUBMITTED_INVITATION_DRAFT_KEYS.some((key) => key in record)) {
+          return extraFields;
+        }
+        const cleaned: Record<string, unknown> = { ...record };
+        for (const key of UNSUBMITTED_INVITATION_DRAFT_KEYS) {
+          delete cleaned[key];
+        }
+        return JSON.stringify(cleaned);
+      }
+    } catch {
+      return extraFields;
+    }
+    return extraFields;
+  }
+  if (typeof extraFields === 'object' && !Array.isArray(extraFields)) {
+    const record = extraFields as Record<string, unknown>;
+    if (!UNSUBMITTED_INVITATION_DRAFT_KEYS.some((key) => key in record)) {
+      return extraFields;
+    }
+    const cleaned: Record<string, unknown> = { ...record };
+    for (const key of UNSUBMITTED_INVITATION_DRAFT_KEYS) {
+      delete cleaned[key];
+    }
+    return cleaned;
+  }
+  return extraFields;
+}
+
+export function sanitizeInvitationCodeForBackup<T extends Record<string, unknown>>(
+  invitation: T,
+): T {
+  if (!invitation || typeof invitation !== 'object' || Array.isArray(invitation)) {
+    return invitation;
+  }
+  if (!('extraFields' in invitation)) {
+    return invitation;
+  }
+  const nextExtra = sanitizeInvitationExtraFieldsForBackup(invitation.extraFields);
+  if (nextExtra === invitation.extraFields) {
+    return invitation;
+  }
+  return {
+    ...invitation,
+    extraFields: nextExtra,
+  };
+}
+
 export function sanitizeSnapshotForBackup<T extends { entityType?: unknown; data?: unknown }>(
   snapshot: T,
 ): T {
@@ -209,6 +267,17 @@ export function sanitizeSnapshotForBackup<T extends { entityType?: unknown; data
     return {
       ...snapshot,
       data: sanitizeAppConfigForBackup(snapshot.data as Record<string, unknown>),
+    };
+  }
+  if (
+    snapshot?.entityType === 'InvitationCode' &&
+    snapshot.data &&
+    typeof snapshot.data === 'object' &&
+    !Array.isArray(snapshot.data)
+  ) {
+    return {
+      ...snapshot,
+      data: sanitizeInvitationCodeForBackup(snapshot.data as Record<string, unknown>),
     };
   }
   return snapshot;
