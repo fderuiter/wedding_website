@@ -292,10 +292,15 @@ export function runA11yUnit(options = {}) {
   const jestFile = path.join(resultsDir, 'jest-a11y-violations.json');
   fs.writeFileSync(jestFile, '[]\n', 'utf8');
 
+  const existingNodeOptions = process.env.NODE_OPTIONS || '';
+  const jestNodeOptions = existingNodeOptions.includes('--max-old-space-size=')
+    ? existingNodeOptions
+    : `${existingNodeOptions} --max-old-space-size=4096`.trim();
   const jestStatus = runStep(
     'npx',
     ['jest', '--runInBand', '--coverage=false', '--runTestsByPath', ...suites],
-    cwd
+    cwd,
+    { NODE_OPTIONS: jestNodeOptions }
   );
   if (fs.existsSync(resultsDir)) {
     for (const entry of fs.readdirSync(resultsDir)) {

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
 import { renderHook, act } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useRegistryPreviewImport } from '../useRegistryPreviewImport';
 import { PreviewRegistryItem } from '../../components/RegistryPreviewTable';
 import { apiClient } from '@/lib/apiClient';
@@ -216,5 +217,31 @@ describe('useRegistryPreviewImport', () => {
       'Failed to import items: Network unavailable',
       'error'
     );
+  });
+
+  it('invalidates admin-registry, registry-items, and admin-registry-item query caches after batch import', async () => {
+    mockApiClientPost.mockResolvedValueOnce({ success: true, count: 1, items: [] });
+    const queryClient = new QueryClient();
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useTestHarness({
+          initialItems: [buildPreviewItem()],
+          includePaymentHandles: true,
+        }),
+      { wrapper }
+    );
+
+    await act(async () => {
+      await result.current.handleImport();
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-registry'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['registry-items'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-registry-item'] });
   });
 });

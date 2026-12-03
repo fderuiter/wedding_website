@@ -312,6 +312,7 @@ export const AdminEntityBatchDeleteSchema = z.object({
 
 export const MediaExportSchema = z.object({
   ids: z.union([z.array(z.string()), z.string()]).optional(),
+  urls: z.union([z.array(z.string()), z.string()]).optional(),
   tag: z.string().optional(),
   category: z.string().optional(),
   filename: z.string().optional(),

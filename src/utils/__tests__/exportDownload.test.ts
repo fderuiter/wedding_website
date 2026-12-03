@@ -1,4 +1,4 @@
-import { downloadExportBlob } from '../exportDownload';
+import { downloadExportBlob, triggerNativeExportDownload } from '../exportDownload';
 
 describe('downloadExportBlob', () => {
   const originalFetch = global.fetch;
@@ -109,5 +109,54 @@ describe('downloadExportBlob', () => {
     expect(clickSpy).not.toHaveBeenCalled();
 
     clickSpy.mockRestore();
+  });
+
+  it('sends both ids and fallback urls in preflight JSON and hidden form inputs via triggerNativeExportDownload', async () => {
+    let submittedFields: Array<{ name: string; value: string }> = [];
+    const submitSpy = jest
+      .spyOn(HTMLFormElement.prototype, 'submit')
+      .mockImplementation(function (this: HTMLFormElement) {
+        submittedFields = Array.from(this.querySelectorAll('input')).map((el) => ({
+          name: el.name,
+          value: el.value,
+        }));
+      });
+
+    global.fetch = jest.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ success: true, data: { ready: true, count: 2 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await triggerNativeExportDownload({
+      url: '/api/media/export',
+      filename: 'selected-photos.zip',
+      payload: {
+        ids: ['node-1'],
+        urls: ['/uploads/legacy-curated.jpg'],
+      },
+    });
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      '/api/media/export',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          ids: ['node-1'],
+          urls: ['/uploads/legacy-curated.jpg'],
+          filename: 'selected-photos.zip',
+          preflight: true,
+        }),
+      })
+    );
+
+    expect(submittedFields).toEqual([
+      { name: 'ids', value: 'node-1' },
+      { name: 'urls', value: '/uploads/legacy-curated.jpg' },
+      { name: 'filename', value: 'selected-photos.zip' },
+    ]);
+
+    submitSpy.mockRestore();
   });
 });

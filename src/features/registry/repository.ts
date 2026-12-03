@@ -377,36 +377,92 @@ class RegistryRepository implements IRegistryRepository {
   }
 
   async updateItem(id: string, data: Partial<RegistryItemDTO> & { imageUrl?: string; imageAlt?: string | null; imageDecorative?: boolean }) {
-    const { contributors: _contributors, image: _image, imageId, imageUrl, imageAlt, imageDecorative, ...updateData } = data;
-    
-    let updateMediaId = imageId;
-    if (imageUrl || imageAlt !== undefined || imageDecorative !== undefined) {
-      const existing = await this.client.registryItem.findUnique({ where: { id }, select: { imageId: true } });
-      if (existing && existing.imageId) {
-        await this.client.media.update({
-          where: { id: existing.imageId },
-          data: {
-            ...(imageUrl !== undefined && { url: imageUrl }),
-            ...(imageAlt !== undefined && { altText: imageAlt }),
-            ...(imageDecorative !== undefined && { isDecorative: imageDecorative }),
-          }
-        });
-        updateMediaId = existing.imageId;
-      }
-    }
+    const {
+      contributors: _contributors,
+      image: _image,
+      imageId,
+      imageUrl,
+      imageAlt,
+      imageDecorative,
+      ...rawUpdateData
+    } = data;
 
-    const item = await this.client.registryItem.update({
-      where: { id },
-      data: {
-        ...updateData,
-        ...(updateMediaId && { imageId: updateMediaId }),
-      },
-      include: { image: true, 
-        contributors: true
+    return runInRegistryTransaction(this.client, async (txClient: any) => {
+      await lockRegistryItemRows(txClient, [id]);
+
+      const needsExistingLookup =
+        Boolean(imageUrl) ||
+        imageAlt !== undefined ||
+        imageDecorative !== undefined ||
+        rawUpdateData.isGroupGift !== undefined ||
+        rawUpdateData.price !== undefined ||
+        rawUpdateData.itemType !== undefined ||
+        rawUpdateData.quantity !== undefined;
+
+      const existing =
+        needsExistingLookup && typeof txClient?.registryItem?.findUnique === 'function'
+          ? await txClient.registryItem.findUnique({
+            where: { id },
+            include: { contributors: true },
+          })
+          : undefined;
+
+      if (existing) {
+        assertGroupGiftMutationAllowed(existing, rawUpdateData);
       }
+
+      const updateData: Record<string, unknown> = { ...rawUpdateData };
+      const effectiveItemType = (updateData.itemType ?? existing?.itemType) as string | undefined;
+      if (effectiveItemType === 'CASH_FUND' || effectiveItemType === 'EXPERIENCE_FUND') {
+        if (updateData.itemType !== undefined || updateData.isGroupGift !== undefined) {
+          updateData.isGroupGift = true;
+        }
+        if (updateData.itemType !== undefined || updateData.quantity !== undefined) {
+          updateData.quantity = 1;
+        }
+      }
+
+      let updateMediaId = imageId;
+      if (imageUrl || imageAlt !== undefined || imageDecorative !== undefined) {
+        if (existing && existing.imageId) {
+          await txClient.media.update({
+            where: { id: existing.imageId },
+            data: {
+              ...(imageUrl !== undefined && { url: imageUrl }),
+              ...(imageAlt !== undefined && { altText: imageAlt }),
+              ...(imageDecorative !== undefined && { isDecorative: imageDecorative }),
+            },
+          });
+          updateMediaId = existing.imageId;
+        }
+      }
+
+      const item = await txClient.registryItem.update({
+        where: { id },
+        data: {
+          ...updateData,
+          ...(updateMediaId && { imageId: updateMediaId }),
+        },
+        include: {
+          image: true,
+          contributors: true,
+        },
+      });
+
+      if (!existing && item) {
+        assertGroupGiftMutationAllowed(item, rawUpdateData);
+      }
+
+      const recomputed = await recomputeRegistryItemLedger(txClient, id, {
+        skipLock: true,
+        fallbackItem: item,
+        parseOutput: true,
+      });
+      const finalItem = recomputed ?? RegistryItemSchema.parse(item);
+
+      await createAuditSnapshot('RegistryItem', finalItem.id, finalItem, 'Guest/User', txClient);
+      return finalItem;
     });
-    await createAuditSnapshot('RegistryItem', item.id, item, 'Guest/User', this.client);
-    return RegistryItemSchema.parse(item);
   }
 
   /**
@@ -824,95 +880,14 @@ class RegistryRepository implements IRegistryRepository {
   }
 
   private normalizeStatus(rawStatus: unknown): ContributorStatus {
-    const normalized = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : 'CONFIRMED';
-    if (
-      normalized === 'RESERVED' ||
-      normalized === 'CONFIRMED' ||
-      normalized === 'CANCELLED' ||
-      normalized === 'REFUNDED'
-    ) {
-      return normalized;
-    }
-    return 'CONFIRMED';
+    return normalizeContributorStatus(rawStatus);
   }
 
   private async recomputeItemLedger(
     txClient: any,
     itemId: string | null | undefined
   ): Promise<RegistryItemDTO | null> {
-    if (!itemId) {
-      return null;
-    }
-
-    if (typeof txClient.$queryRaw === 'function') {
-      const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
-      await txClient.$queryRaw(
-        Prisma.sql`SELECT id FROM ${registryItemTable} WHERE id = ${itemId} FOR UPDATE`
-      );
-    }
-
-    const item = await txClient.registryItem.findUnique({
-      where: { id: itemId },
-      include: { image: true, contributors: true },
-    });
-
-    if (!item) {
-      return null;
-    }
-
-    const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
-    const quantity = isFund ? 1 : Math.max(1, Math.floor(item.quantity || 1));
-    const unitPriceCents = Math.round(item.price * 100);
-    const totalTargetCents = unitPriceCents * quantity;
-    const isGroupGift = Boolean(isFund || item.isGroupGift);
-
-    const contributorsList: any[] = Array.isArray(item.contributors) ? [...item.contributors] : [];
-    contributorsList.sort((a, b) => {
-      const aTime = a?.date ? new Date(a.date).getTime() : 0;
-      const bTime = b?.date ? new Date(b.date).getTime() : 0;
-      return aTime - bTime;
-    });
-
-    let activeNetCents = 0;
-    const activeNames: string[] = [];
-
-    for (const contributor of contributorsList) {
-      const status = this.normalizeStatus(contributor?.status);
-      if (status !== 'RESERVED' && status !== 'CONFIRMED') {
-        continue;
-      }
-
-      const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
-      const refundedCents = Math.max(0, Math.round((Number(contributor?.refundedAmount) || 0) * 100));
-      const netCents = Math.max(0, grossCents - refundedCents);
-
-      activeNetCents += netCents;
-      if (netCents > 0 && typeof contributor?.name === 'string' && contributor.name.trim()) {
-        activeNames.push(contributor.name.trim());
-      }
-    }
-
-    const nextAmountContributed = activeNetCents / 100;
-    const nextPurchased = totalTargetCents > 0 ? activeNetCents >= totalTargetCents : false;
-    const nextPurchaserName = !isGroupGift
-      ? activeNames.length > 0
-        ? activeNames.join(', ')
-        : null
-      : activeNetCents === 0
-        ? null
-        : item.purchaserName ?? null;
-
-    const updatedItem = await txClient.registryItem.update({
-      where: { id: itemId },
-      data: {
-        amountContributed: nextAmountContributed,
-        purchased: nextPurchased,
-        ...(!isGroupGift || activeNetCents === 0 ? { purchaserName: nextPurchaserName } : {}),
-      },
-      include: { image: true, contributors: true },
-    });
-
-    return RegistryItemSchema.parse(updatedItem);
+    return recomputeRegistryItemLedger(txClient, itemId, { parseOutput: true });
   }
 
   async getContributorWithItem(
@@ -1657,6 +1632,261 @@ class RegistryRepository implements IRegistryRepository {
       return ExternalRegistrySchema.parse(created);
     });
   }
+}
+
+const GROUP_GIFT_FRACTIONAL_GUARDRAIL_MESSAGE =
+  'Cannot disable group gifting while partial contributions do not match whole item units. Keep group gifting enabled, adjust the unit price to divide evenly into existing contributions, or reset claims first.';
+
+function normalizeContributorStatus(rawStatus: unknown): ContributorStatus {
+  const normalized = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : 'CONFIRMED';
+  if (
+    normalized === 'RESERVED' ||
+    normalized === 'CONFIRMED' ||
+    normalized === 'CANCELLED' ||
+    normalized === 'REFUNDED'
+  ) {
+    return normalized;
+  }
+  return 'CONFIRMED';
+}
+
+async function runInRegistryTransaction<T>(
+  client: any,
+  fn: (txClient: any) => Promise<T>
+): Promise<T> {
+  let invoked = false;
+  const result = await executeInTransaction(client, async (txClient: any) => {
+    invoked = true;
+    return fn(txClient);
+  });
+  if (!invoked && result === undefined) {
+    return fn(client);
+  }
+  return result;
+}
+
+export async function lockRegistryItemRows(txClient: any, itemIds: string[]): Promise<void> {
+  if (typeof txClient?.$queryRaw !== 'function') {
+    return;
+  }
+  const uniqueSortedIds = Array.from(new Set(itemIds.filter(Boolean))).sort();
+  if (uniqueSortedIds.length === 0) {
+    return;
+  }
+  const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+  if (uniqueSortedIds.length === 1) {
+    await txClient.$queryRaw(
+      Prisma.sql`SELECT id FROM ${registryItemTable} WHERE id = ${uniqueSortedIds[0]} FOR UPDATE`
+    );
+    return;
+  }
+  await txClient.$queryRaw(
+    Prisma.sql`SELECT id FROM ${registryItemTable} WHERE id IN (${Prisma.join(uniqueSortedIds)}) FOR UPDATE`
+  );
+}
+
+function summarizeActiveContributors(item: {
+  contributors?: unknown;
+  amountContributed?: unknown;
+}): {
+  activeNetCents: number;
+  activeNames: string[];
+  hasContributorRows: boolean;
+} {
+  if (!Array.isArray(item.contributors)) {
+    const fallbackCents = Math.max(0, Math.round((Number(item.amountContributed) || 0) * 100));
+    return { activeNetCents: fallbackCents, activeNames: [], hasContributorRows: false };
+  }
+
+  const contributorsList: any[] = [...item.contributors];
+  contributorsList.sort((a, b) => {
+    const aTime = a?.date ? new Date(a.date).getTime() : 0;
+    const bTime = b?.date ? new Date(b.date).getTime() : 0;
+    return aTime - bTime;
+  });
+
+  let activeNetCents = 0;
+  const activeNames: string[] = [];
+
+  for (const contributor of contributorsList) {
+    const status = normalizeContributorStatus(contributor?.status);
+    if (status !== 'RESERVED' && status !== 'CONFIRMED') {
+      continue;
+    }
+
+    const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
+    const refundedCents = Math.max(
+      0,
+      Math.round((Number(contributor?.refundedAmount) || 0) * 100)
+    );
+    const netCents = Math.max(0, grossCents - refundedCents);
+
+    activeNetCents += netCents;
+    if (netCents > 0 && typeof contributor?.name === 'string' && contributor.name.trim()) {
+      activeNames.push(contributor.name.trim());
+    }
+  }
+
+  return {
+    activeNetCents,
+    activeNames,
+    hasContributorRows: contributorsList.length > 0,
+  };
+}
+
+export function assertGroupGiftMutationAllowed(
+  existing: Record<string, any>,
+  patch: Record<string, any>
+): void {
+  if (existing.isSample) {
+    return;
+  }
+
+  const touchesGroupGiftOrPricing =
+    patch.isGroupGift !== undefined ||
+    patch.price !== undefined ||
+    patch.itemType !== undefined;
+
+  if (!touchesGroupGiftOrPricing) {
+    return;
+  }
+
+  const effectiveItemType = patch.itemType ?? existing.itemType ?? 'PHYSICAL';
+  const isFund = effectiveItemType === 'CASH_FUND' || effectiveItemType === 'EXPERIENCE_FUND';
+  if (isFund) {
+    return;
+  }
+
+  const effectiveIsGroupGift = Boolean(patch.isGroupGift ?? existing.isGroupGift ?? false);
+  if (effectiveIsGroupGift) {
+    return;
+  }
+
+  const wasGroupOrFund =
+    Boolean(existing.isGroupGift) ||
+    existing.itemType === 'CASH_FUND' ||
+    existing.itemType === 'EXPERIENCE_FUND';
+  const setsGroupGiftFalse = patch.isGroupGift === false || wasGroupOrFund;
+  if (!setsGroupGiftFalse) {
+    return;
+  }
+
+  const rawPrice = patch.price ?? existing.price;
+  if (typeof rawPrice !== 'number' || !Number.isFinite(rawPrice)) {
+    return;
+  }
+  const unitPriceCents = Math.round(rawPrice * 100);
+
+  const { activeNetCents, hasContributorRows } = summarizeActiveContributors(existing);
+  const fallbackContributedCents = Math.max(
+    0,
+    Math.round((Number(existing.amountContributed) || 0) * 100)
+  );
+  const contributedCents = hasContributorRows ? activeNetCents : fallbackContributedCents;
+
+  if (contributedCents > 0 && (unitPriceCents <= 0 || contributedCents % unitPriceCents !== 0)) {
+    throw new ApiError(409, GROUP_GIFT_FRACTIONAL_GUARDRAIL_MESSAGE);
+  }
+}
+
+export async function recomputeRegistryItemLedger(
+  txClient: any,
+  itemId: string | null | undefined,
+  options: {
+    skipLock?: boolean;
+    fallbackItem?: any;
+    parseOutput?: boolean;
+  } = {}
+): Promise<RegistryItemDTO | null> {
+  if (!itemId) {
+    return null;
+  }
+
+  if (!options.skipLock) {
+    await lockRegistryItemRows(txClient, [itemId]);
+  }
+
+  const fetchedItem =
+    typeof txClient?.registryItem?.findUnique === 'function'
+      ? await txClient.registryItem.findUnique({
+        where: { id: itemId },
+        include: { image: true, contributors: true },
+      })
+      : undefined;
+
+  if (fetchedItem === null) {
+    return null;
+  }
+
+  const item = fetchedItem ?? options.fallbackItem;
+  if (!item || typeof item.price !== 'number' || !Number.isFinite(item.price)) {
+    if (!item) return null;
+    return options.parseOutput ? RegistryItemSchema.parse(item) : (item as RegistryItemDTO);
+  }
+
+  const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const quantity = isFund ? 1 : Math.max(1, Math.floor(item.quantity || 1));
+  const unitPriceCents = Math.round(item.price * 100);
+  const totalTargetCents = unitPriceCents * quantity;
+  const isGroupGift = Boolean(isFund || item.isGroupGift);
+
+  const hasExplicitContributors = Array.isArray(item.contributors);
+  const { activeNetCents: contribNetCents, activeNames, hasContributorRows } =
+    summarizeActiveContributors(item);
+
+  const activeNetCents =
+    hasExplicitContributors && (hasContributorRows || fetchedItem !== undefined)
+      ? contribNetCents
+      : Math.max(contribNetCents, Math.max(0, Math.round((Number(item.amountContributed) || 0) * 100)));
+
+  const nextAmountContributed = activeNetCents / 100;
+  const nextPurchased = totalTargetCents > 0 ? activeNetCents >= totalTargetCents : false;
+  const nextPurchaserName = !isGroupGift
+    ? activeNames.length > 0
+      ? activeNames.join(', ')
+      : activeNetCents === 0
+        ? null
+        : (item.purchaserName ?? null)
+    : activeNetCents === 0
+      ? null
+      : (item.purchaserName ?? null);
+
+  if (fetchedItem === undefined) {
+    const currentAmountCents = Math.round((Number(item.amountContributed) || 0) * 100);
+    const currentPurchased = Boolean(item.purchased);
+    const currentPurchaserName = item.purchaserName ?? null;
+    const purchaserNeedsSync =
+      (!isGroupGift || activeNetCents === 0) && nextPurchaserName !== currentPurchaserName;
+
+    if (
+      currentAmountCents === activeNetCents &&
+      currentPurchased === nextPurchased &&
+      !purchaserNeedsSync
+    ) {
+      return options.parseOutput ? RegistryItemSchema.parse(item) : (item as RegistryItemDTO);
+    }
+  }
+
+  const updatedItem = await txClient.registryItem.update({
+    where: { id: itemId },
+    data: {
+      amountContributed: nextAmountContributed,
+      purchased: nextPurchased,
+      ...(!isGroupGift || activeNetCents === 0 ? { purchaserName: nextPurchaserName } : {}),
+    },
+    include: { image: true, contributors: true },
+  });
+
+  const resolvedItem = updatedItem ?? {
+    ...item,
+    amountContributed: nextAmountContributed,
+    purchased: nextPurchased,
+    ...(!isGroupGift || activeNetCents === 0 ? { purchaserName: nextPurchaserName } : {}),
+  };
+
+  return options.parseOutput
+    ? RegistryItemSchema.parse(resolvedItem)
+    : (resolvedItem as RegistryItemDTO);
 }
 
 export function createRegistryRepository(client: any = prisma): IRegistryRepository {

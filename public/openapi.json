@@ -761,6 +761,14 @@
                           "publishToGallery": {
                             "type": "boolean"
                           },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
+                          },
                           "caption": {
                             "type": "string",
                             "maxLength": 500
@@ -938,6 +946,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -1131,6 +1147,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -1973,6 +1997,11 @@
                       "category": {
                         "default": "",
                         "type": "string"
+                      },
+                      "attireRules": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 300
                       },
                       "isPrivate": {
                         "default": false,
@@ -3865,6 +3894,14 @@
                           "publishToGallery": {
                             "type": "boolean"
                           },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
+                          },
                           "caption": {
                             "type": "string",
                             "maxLength": 500
@@ -4048,6 +4085,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -4290,6 +4335,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -4895,6 +4948,11 @@
                       "category": {
                         "default": "",
                         "type": "string"
+                      },
+                      "attireRules": {
+                        "nullable": true,
+                        "type": "string",
+                        "maxLength": 300
                       },
                       "isPrivate": {
                         "default": false,
@@ -6776,6 +6834,14 @@
           },
           {
             "name": "txn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "note",
             "in": "query",
             "required": false,
             "schema": {
@@ -12848,6 +12914,11 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "attireRules": {
+                            "nullable": true,
+                            "type": "string",
+                            "maxLength": 300
+                          },
                           "isPrivate": {
                             "type": "boolean"
                           },
@@ -14761,6 +14832,11 @@
                           "type": "string",
                           "maxLength": 100
                         },
+                        "attireRules": {
+                          "nullable": true,
+                          "type": "string",
+                          "maxLength": 300
+                        },
                         "isPrivate": {
                           "type": "boolean"
                         },
@@ -15832,6 +15908,32 @@
         "responses": {
           "200": {
             "description": "Successful response",
+            "headers": {
+              "X-Total-Count": {
+                "description": "Total matching record count before pagination",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Page": {
+                "description": "Current 1-based page number",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Limit": {
+                "description": "Effective page size limit applied to the query",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Total-Pages": {
+                "description": "Total pages available at the current limit",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -24465,6 +24567,15 @@
                           "type": "boolean",
                           "nullable": true
                         },
+                        "moderationStatus": {
+                          "type": "string",
+                          "enum": [
+                            "PENDING",
+                            "APPROVED",
+                            "REJECTED"
+                          ],
+                          "nullable": true
+                        },
                         "caption": {
                           "type": "string",
                           "nullable": true
@@ -24652,6 +24763,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too Many Requests",
             "content": {
@@ -24690,6 +24811,14 @@
         "parameters": [
           {
             "name": "ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "urls",
             "in": "query",
             "required": false,
             "schema": {
@@ -24812,6 +24941,19 @@
                 "type": "object",
                 "properties": {
                   "ids": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "urls": {
                     "anyOf": [
                       {
                         "type": "array",
@@ -25159,6 +25301,15 @@
                         },
                         "publishToGallery": {
                           "type": "boolean",
+                          "nullable": true
+                        },
+                        "moderationStatus": {
+                          "type": "string",
+                          "enum": [
+                            "PENDING",
+                            "APPROVED",
+                            "REJECTED"
+                          ],
                           "nullable": true
                         },
                         "caption": {
@@ -26454,6 +26605,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -27140,6 +27299,14 @@
                       "publishToGallery": {
                         "type": "boolean"
                       },
+                      "moderationStatus": {
+                        "type": "string",
+                        "enum": [
+                          "PENDING",
+                          "APPROVED",
+                          "REJECTED"
+                        ]
+                      },
                       "caption": {
                         "type": "string",
                         "maxLength": 500
@@ -27697,6 +27864,14 @@
                             },
                             "publishToGallery": {
                               "type": "boolean"
+                            },
+                            "moderationStatus": {
+                              "type": "string",
+                              "enum": [
+                                "PENDING",
+                                "APPROVED",
+                                "REJECTED"
+                              ]
                             },
                             "caption": {
                               "type": "string",
@@ -28365,6 +28540,14 @@
                       "publishToGallery": {
                         "type": "boolean"
                       },
+                      "moderationStatus": {
+                        "type": "string",
+                        "enum": [
+                          "PENDING",
+                          "APPROVED",
+                          "REJECTED"
+                        ]
+                      },
                       "caption": {
                         "type": "string",
                         "maxLength": 500
@@ -28631,6 +28814,14 @@
         "parameters": [
           {
             "name": "txn",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "note",
             "in": "query",
             "required": false,
             "schema": {
@@ -30484,6 +30675,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "note",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -31375,6 +31574,16 @@
               }
             }
           },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too Many Requests",
             "content": {
@@ -31511,6 +31720,9 @@
                     },
                     "rsvpClosedMessage": {
                       "type": "string"
+                    },
+                    "showAddToCalendar": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -31527,7 +31739,8 @@
                     "rsvpDeadlineDate",
                     "rsvpFormattedDeadline",
                     "timezone",
-                    "rsvpClosedMessage"
+                    "rsvpClosedMessage",
+                    "showAddToCalendar"
                   ]
                 }
               }

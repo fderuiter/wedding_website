@@ -45,56 +45,449 @@ import { PathContainmentError, resolveContainedExistingPath } from '@/utils/path
 import { getStorageProvider } from '@/utils/storage';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { MediaExportSchema } from '@/utils/validation';
+import { escapeCsvCell } from '@/utils/csv';
+import { isSafeMediaOrPhotoUrl } from '@/utils/validationPrimitives';
 
 export interface ExportMediaItem {
   id?: string;
   url: string;
   title?: string;
   altText?: string;
+  caption?: string;
+  uploaderName?: string;
+  originalFilename?: string;
+  createdAt?: string;
+}
+
+interface ExportManifestRow {
+  filename: string;
+  caption: string | null;
+  uploaderName: string | null;
+  originalFilename: string | null;
+  createdAt: string | null;
+}
+
+const MEDIA_EXPORT_SELECT = {
+  id: true,
+  url: true,
+  altText: true,
+  isSample: true,
+  createdAt: true,
+  weddingPartyMembers: { select: { id: true }, take: 1 },
+  attractions: { select: { id: true }, take: 1 },
+  registryItems: { select: { id: true }, take: 1 },
+} as const;
+
+const NODE_EXPORT_SELECT = {
+  id: true,
+  type: true,
+  tags: true,
+  data: true,
+  createdAt: true,
+} as const;
+
+function toIsoTimestamp(val: unknown): string | undefined {
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return val.toISOString();
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val.trim();
+  }
+  return undefined;
+}
+
+function trimOptionalString(val: unknown): string | undefined {
+  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+}
+
+function deriveOriginalFilenameFromUrl(rawUrl: string): string | undefined {
+  if (!rawUrl || rawUrl.startsWith('data:')) return undefined;
+  try {
+    const pathname = new URL(rawUrl, 'http://localhost').pathname;
+    const base = path.basename(pathname);
+    return base && base !== '/' ? base : undefined;
+  } catch {
+    const base = path.basename(rawUrl);
+    return base && base !== '/' ? base : undefined;
+  }
+}
+
+function isEligiblePhotoNodeData(data: Record<string, any> | null | undefined): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const status = typeof data.status === 'string' ? data.status.toUpperCase() : undefined;
+  if (status === 'PENDING' || status === 'REJECTED') return false;
+  if (data.isVisible === false || data.isVisible === 'false') return false;
+  if (data.isSample === true || data.isSample === 'true') return false;
+  return true;
+}
+
+function isMediaEntityBound(media: Record<string, any> | null | undefined): boolean {
+  if (!media || typeof media !== 'object') return false;
+  return (
+    (Array.isArray(media.weddingPartyMembers) && media.weddingPartyMembers.length > 0) ||
+    (Array.isArray(media.attractions) && media.attractions.length > 0) ||
+    (Array.isArray(media.registryItems) && media.registryItems.length > 0)
+  );
+}
+
+function isNodeAllowedForMedia(
+  node: { tags?: unknown; data?: Record<string, any> | null },
+  media: Record<string, any> | undefined
+): boolean {
+  if (!media) return true;
+  if (media.isSample === true) return false;
+  if (!isMediaEntityBound(media)) return true;
+  const tags = Array.isArray(node.tags) ? node.tags : [];
+  const data = node.data || {};
+  return data.publishToGallery === true || tags.includes('guest-upload');
+}
+
+function buildItemFromNode(
+  node: { id: string; data?: Record<string, any> | null; createdAt?: unknown },
+  linkedMedia?: Record<string, any>
+): ExportMediaItem | null {
+  const data = (node.data as Record<string, any> | null) || null;
+  const url = trimOptionalString(data?.url);
+  if (!url) return null;
+
+  const caption = trimOptionalString(data?.caption);
+  const uploaderName = trimOptionalString(data?.uploaderName);
+  const originalFilename =
+    trimOptionalString(data?.originalFilename) ?? deriveOriginalFilenameFromUrl(url);
+  const title = trimOptionalString(data?.title) ?? trimOptionalString(data?.altText);
+  const altText =
+    trimOptionalString(data?.altText) ?? trimOptionalString(linkedMedia?.altText);
+  const createdAt =
+    toIsoTimestamp(node.createdAt) ??
+    toIsoTimestamp(data?.createdAt) ??
+    toIsoTimestamp(linkedMedia?.createdAt);
+
+  return {
+    id: node.id,
+    url,
+    ...(title ? { title } : {}),
+    ...(altText ? { altText } : {}),
+    ...(caption ? { caption } : {}),
+    ...(uploaderName ? { uploaderName } : {}),
+    ...(originalFilename ? { originalFilename } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
+}
+
+function buildItemFromMedia(
+  media: Record<string, any>,
+  linkedNode?: { id: string; data?: Record<string, any> | null; createdAt?: unknown }
+): ExportMediaItem | null {
+  const url = trimOptionalString(media.url);
+  if (!url) return null;
+
+  const nodeData = (linkedNode?.data as Record<string, any> | null) || null;
+  const caption = trimOptionalString(nodeData?.caption);
+  const uploaderName = trimOptionalString(nodeData?.uploaderName);
+  const originalFilename =
+    trimOptionalString(nodeData?.originalFilename) ?? deriveOriginalFilenameFromUrl(url);
+  const title = trimOptionalString(nodeData?.title);
+  const altText = trimOptionalString(media.altText) ?? trimOptionalString(nodeData?.altText);
+  const createdAt =
+    toIsoTimestamp(media.createdAt) ??
+    toIsoTimestamp(linkedNode?.createdAt) ??
+    toIsoTimestamp(nodeData?.createdAt);
+
+  return {
+    id: media.id,
+    url,
+    ...(title ? { title } : {}),
+    ...(altText ? { altText } : {}),
+    ...(caption ? { caption } : {}),
+    ...(uploaderName ? { uploaderName } : {}),
+    ...(originalFilename ? { originalFilename } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
+}
+
+function parseUrlInputList(rawUrls: unknown): string[] | undefined {
+  if (Array.isArray(rawUrls)) {
+    const cleaned = rawUrls.map((s) => String(s).trim()).filter(Boolean);
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+  if (typeof rawUrls === 'string') {
+    const trimmed = rawUrls.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('data:')) return [trimmed];
+    const cleaned = trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+  return undefined;
 }
 
 export async function processExportRequest(
   ids?: string[],
   tag?: string,
-  _category?: string
+  _category?: string,
+  urls?: string[]
 ): Promise<ExportMediaItem[]> {
   const items: ExportMediaItem[] = [];
   const seenUrls = new Set<string>();
 
-  // Filter by explicit IDs if provided
-  if (ids && ids.length > 0) {
-    const [mediaList, contentNodeList] = await Promise.all([
-      prisma.media.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, url: true, altText: true },
-      }),
-      prisma.contentNode.findMany({
-        where: { id: { in: ids } },
-        select: { id: true, data: true },
-      }),
-    ]);
+  const hasIds = Boolean(ids && ids.length > 0);
+  const hasUrls = Boolean(urls && urls.length > 0);
+
+  // Filter by explicit IDs and/or fallback URLs if provided
+  if (hasIds || hasUrls) {
+    const requestedIds = ids ?? [];
+    const requestedUrls = [...(urls ?? [])];
+
+    const [rawMediaList, rawContentNodeList] = hasIds
+      ? await Promise.all([
+        prisma.media.findMany({
+          where: { id: { in: requestedIds } },
+          select: MEDIA_EXPORT_SELECT,
+        }),
+        prisma.contentNode.findMany({
+          where: { id: { in: requestedIds } },
+          select: NODE_EXPORT_SELECT,
+        }),
+      ])
+      : [[], []];
+
+    const mediaList: Record<string, any>[] = Array.isArray(rawMediaList) ? rawMediaList : [];
+    const contentNodeList: any[] = Array.isArray(rawContentNodeList) ? rawContentNodeList : [];
+
+    // Promote any unmatched URL-like entries in ids (legacy callers) to fallback URLs
+    if (hasIds) {
+      const matchedIdSet = new Set<string>([
+        ...mediaList.map((m) => String(m.id)),
+        ...contentNodeList.map((n) => String(n.id)),
+      ]);
+      for (const candidate of requestedIds) {
+        if (
+          !matchedIdSet.has(candidate) &&
+          (candidate.startsWith('/') ||
+            candidate.startsWith('http://') ||
+            candidate.startsWith('https://'))
+        ) {
+          requestedUrls.push(candidate);
+        }
+      }
+    }
+
+    const mediaById = new Map<string, Record<string, any>>();
+    for (const m of mediaList) {
+      if (m?.id) mediaById.set(String(m.id), m);
+    }
+
+    // Fetch linked Photo ContentNodes for matched Media IDs to enforce moderation & enrich attribution
+    const linkedNodesByMediaId = new Map<string, any[]>();
+    for (const n of contentNodeList) {
+      const mediaId = trimOptionalString(n?.data?.mediaId);
+      if (mediaId) {
+        const list = linkedNodesByMediaId.get(mediaId) ?? [];
+        list.push(n);
+        linkedNodesByMediaId.set(mediaId, list);
+      }
+    }
+
+    const mediaIdsNeedingNodeCheck = mediaList
+      .map((m) => String(m.id))
+      .filter((id) => !linkedNodesByMediaId.has(id));
+
+    if (mediaIdsNeedingNodeCheck.length > 0) {
+      const extraLinkedNodes =
+        (await prisma.contentNode.findMany({
+          where: {
+            type: 'Photo',
+            OR: mediaIdsNeedingNodeCheck.map((mediaId) => ({
+              data: { path: ['mediaId'], equals: mediaId },
+            })),
+          },
+          select: NODE_EXPORT_SELECT,
+        })) ?? [];
+
+      for (const n of extraLinkedNodes) {
+        const mediaId = trimOptionalString((n.data as Record<string, any> | null)?.mediaId);
+        if (mediaId) {
+          const list = linkedNodesByMediaId.get(mediaId) ?? [];
+          list.push(n);
+          linkedNodesByMediaId.set(mediaId, list);
+        }
+      }
+    }
+
+    // Fetch linked Media rows for matched ContentNodes to enforce isSample & entity-binding rules
+    const missingNodeMediaIds = Array.from(
+      new Set(
+        contentNodeList
+          .map((n) => trimOptionalString(n?.data?.mediaId))
+          .filter((mid): mid is string => Boolean(mid) && !mediaById.has(mid!))
+      )
+    );
+    if (missingNodeMediaIds.length > 0) {
+      const linkedMediaRows =
+        (await prisma.media.findMany({
+          where: { id: { in: missingNodeMediaIds } },
+          select: MEDIA_EXPORT_SELECT,
+        })) ?? [];
+      for (const lm of linkedMediaRows) {
+        if (lm?.id) mediaById.set(String(lm.id), lm);
+      }
+    }
 
     for (const m of mediaList) {
-      if (m.url && !seenUrls.has(m.url)) {
-        seenUrls.add(m.url);
-        items.push({
-          id: m.id,
-          url: m.url,
-          altText: m.altText || undefined,
-        });
+      if (m.isSample === true) continue;
+      const linkedNodes = linkedNodesByMediaId.get(String(m.id)) ?? [];
+      if (linkedNodes.length > 0) {
+        const eligibleNode = linkedNodes.find(
+          (ln) =>
+            (!ln.type || ln.type === 'Photo') &&
+            isEligiblePhotoNodeData(ln.data) &&
+            isNodeAllowedForMedia(ln, m)
+        );
+        if (!eligibleNode) continue;
+        const built = buildItemFromMedia(m, eligibleNode);
+        if (built && !seenUrls.has(built.url)) {
+          seenUrls.add(built.url);
+          items.push(built);
+        }
+      } else {
+        if (isMediaEntityBound(m)) continue;
+        const built = buildItemFromMedia(m);
+        if (built && !seenUrls.has(built.url)) {
+          seenUrls.add(built.url);
+          items.push(built);
+        }
       }
     }
 
     for (const n of contentNodeList) {
+      if (n.type && n.type !== 'Photo') continue;
       const data = n.data as Record<string, any> | null;
-      const url = data?.url;
-      if (url && typeof url === 'string' && !seenUrls.has(url)) {
-        seenUrls.add(url);
-        items.push({
-          id: n.id,
-          url,
-          title: data?.title || data?.altText || undefined,
-        });
+      if (!isEligiblePhotoNodeData(data)) continue;
+      const linkedMedia = data?.mediaId ? mediaById.get(String(data.mediaId)) : undefined;
+      if (!isNodeAllowedForMedia(n, linkedMedia)) continue;
+      const built = buildItemFromNode(n, linkedMedia);
+      if (built && !seenUrls.has(built.url)) {
+        seenUrls.add(built.url);
+        items.push(built);
+      }
+    }
+
+    if (requestedUrls.length > 0) {
+      const unresolvedUrls = Array.from(
+        new Set(requestedUrls.filter((u) => u && !seenUrls.has(u)))
+      );
+      if (unresolvedUrls.length > 0) {
+        const [rawUrlMedia, rawUrlNodes] = await Promise.all([
+          prisma.media.findMany({
+            where: { url: { in: unresolvedUrls } },
+            select: MEDIA_EXPORT_SELECT,
+          }),
+          prisma.contentNode.findMany({
+            where: {
+              type: 'Photo',
+              OR: unresolvedUrls.map((u) => ({
+                data: { path: ['url'], equals: u },
+              })),
+            },
+            select: NODE_EXPORT_SELECT,
+          }),
+        ]);
+
+        const urlMediaList: Record<string, any>[] = Array.isArray(rawUrlMedia) ? rawUrlMedia : [];
+        const urlNodeList: any[] = Array.isArray(rawUrlNodes) ? rawUrlNodes : [];
+
+        for (const m of urlMediaList) {
+          if (m?.id) mediaById.set(String(m.id), m);
+        }
+
+        const extraUrlNodeMediaIds = Array.from(
+          new Set(
+            urlNodeList
+              .map((n) => trimOptionalString(n?.data?.mediaId))
+              .filter((mid): mid is string => Boolean(mid) && !mediaById.has(mid!))
+          )
+        );
+        if (extraUrlNodeMediaIds.length > 0) {
+          const extraMedia =
+            (await prisma.media.findMany({
+              where: { id: { in: extraUrlNodeMediaIds } },
+              select: MEDIA_EXPORT_SELECT,
+            })) ?? [];
+          for (const em of extraMedia) {
+            if (em?.id) mediaById.set(String(em.id), em);
+          }
+        }
+
+        const urlMediaMap = new Map<string, Record<string, any>>();
+        for (const m of urlMediaList) {
+          if (typeof m.url === 'string') urlMediaMap.set(m.url, m);
+        }
+        const urlNodesMap = new Map<string, any[]>();
+        for (const n of urlNodeList) {
+          const u = trimOptionalString(n?.data?.url);
+          if (u) {
+            const list = urlNodesMap.get(u) ?? [];
+            list.push(n);
+            urlNodesMap.set(u, list);
+          }
+        }
+
+        for (const u of unresolvedUrls) {
+          if (seenUrls.has(u)) continue;
+          const matchingNodes = urlNodesMap.get(u) ?? [];
+          const matchingMedia = urlMediaMap.get(u);
+
+          if (matchingNodes.length > 0) {
+            const eligibleNode = matchingNodes.find((n) => {
+              if (n.type && n.type !== 'Photo') return false;
+              if (!isEligiblePhotoNodeData(n.data)) return false;
+              const lm = n.data?.mediaId
+                ? mediaById.get(String(n.data.mediaId)) ?? matchingMedia
+                : matchingMedia;
+              return isNodeAllowedForMedia(n, lm);
+            });
+            if (!eligibleNode) continue;
+            const lm = eligibleNode.data?.mediaId
+              ? mediaById.get(String(eligibleNode.data.mediaId)) ?? matchingMedia
+              : matchingMedia;
+            const built = buildItemFromNode(eligibleNode, lm);
+            if (built) {
+              seenUrls.add(built.url);
+              items.push(built);
+            }
+            continue;
+          }
+
+          if (matchingMedia) {
+            if (matchingMedia.isSample === true || isMediaEntityBound(matchingMedia)) {
+              continue;
+            }
+            const built = buildItemFromMedia(matchingMedia);
+            if (built) {
+              seenUrls.add(built.url);
+              items.push(built);
+            }
+            continue;
+          }
+
+          // URL-only static/curated gallery selection with no blocking DB record
+          if (
+            isSafeMediaOrPhotoUrl(u) &&
+            (u.startsWith('/') ||
+              u.startsWith('http://') ||
+              u.startsWith('https://') ||
+              u.startsWith('data:image/'))
+          ) {
+            seenUrls.add(u);
+            const originalFilename = deriveOriginalFilenameFromUrl(u);
+            items.push({
+              url: u,
+              ...(originalFilename ? { originalFilename } : {}),
+            });
+          }
+        }
       }
     }
 
@@ -103,39 +496,98 @@ export async function processExportRequest(
 
   // Filter by tag if provided
   if (tag) {
-    const nodes = await prisma.contentNode.findMany({
+    const rawNodes = await prisma.contentNode.findMany({
       where: {
         type: 'Photo',
         tags: { has: tag },
       },
-      select: { id: true, data: true },
+      select: NODE_EXPORT_SELECT,
     });
+    const nodes: any[] = Array.isArray(rawNodes) ? rawNodes : [];
+
+    const blockedMediaIds = new Set<string>();
+    const blockedUrls = new Set<string>();
+    const candidateNodes: any[] = [];
 
     for (const n of nodes) {
       const data = n.data as Record<string, any> | null;
-      const url = data?.url;
-      if (url && typeof url === 'string' && !seenUrls.has(url)) {
-        seenUrls.add(url);
-        items.push({
-          id: n.id,
-          url,
-          title: data?.title || data?.altText || undefined,
-        });
+      if (!isEligiblePhotoNodeData(data)) {
+        const mid = trimOptionalString(data?.mediaId);
+        const u = trimOptionalString(data?.url);
+        if (mid) blockedMediaIds.add(mid);
+        if (u) blockedUrls.add(u);
+        continue;
+      }
+      candidateNodes.push(n);
+    }
+
+    const linkedMediaIds = Array.from(
+      new Set(
+        candidateNodes
+          .map((n) => trimOptionalString(n.data?.mediaId))
+          .filter((mid): mid is string => Boolean(mid))
+      )
+    );
+    const mediaById = new Map<string, Record<string, any>>();
+    if (linkedMediaIds.length > 0) {
+      const linkedMediaRows =
+        (await prisma.media.findMany({
+          where: { id: { in: linkedMediaIds } },
+          select: MEDIA_EXPORT_SELECT,
+        })) ?? [];
+      for (const m of linkedMediaRows) {
+        if (m?.id) mediaById.set(String(m.id), m);
       }
     }
 
-    // Also check Media entries if tag is guest-upload
-    if (items.length === 0 && tag === 'guest-upload') {
-      const allMedia = await prisma.media.findMany({
-        select: { id: true, url: true, altText: true },
-      });
+    for (const n of candidateNodes) {
+      const data = n.data as Record<string, any> | null;
+      const linkedMedia = data?.mediaId ? mediaById.get(String(data.mediaId)) : undefined;
+      if (!isNodeAllowedForMedia(n, linkedMedia)) {
+        const mid = trimOptionalString(data?.mediaId);
+        const u = trimOptionalString(data?.url);
+        if (mid) blockedMediaIds.add(mid);
+        if (u) blockedUrls.add(u);
+        continue;
+      }
+      const built = buildItemFromNode(n, linkedMedia);
+      if (built && !seenUrls.has(built.url) && !blockedUrls.has(built.url)) {
+        seenUrls.add(built.url);
+        items.push(built);
+      }
+    }
+
+    // Legacy fallback for orphan guest-upload Media rows with no blocking ContentNode
+    if (items.length === 0 && tag === 'guest-upload' && nodes.length === 0) {
+      const allMedia =
+        (await prisma.media.findMany({
+          where: {
+            isSample: false,
+            weddingPartyMembers: { none: {} },
+            attractions: { none: {} },
+            registryItems: { none: {} },
+          },
+          select: MEDIA_EXPORT_SELECT,
+        })) ?? [];
       for (const m of allMedia) {
-        if (m.url && m.url.includes('/uploads/photos') && !seenUrls.has(m.url)) {
+        if (
+          m.isSample !== true &&
+          !isMediaEntityBound(m) &&
+          m.url &&
+          m.url.includes('/uploads/photos') &&
+          !blockedMediaIds.has(String(m.id)) &&
+          !blockedUrls.has(m.url) &&
+          !seenUrls.has(m.url)
+        ) {
           seenUrls.add(m.url);
           items.push({
             id: m.id,
             url: m.url,
             altText: m.altText || 'Guest Photo',
+            ...(deriveOriginalFilenameFromUrl(m.url)
+              ? { originalFilename: deriveOriginalFilenameFromUrl(m.url) }
+              : {}),
+            ...(toIsoTimestamp(m.createdAt) ? { createdAt: toIsoTimestamp(m.createdAt) } : {}),
           });
         }
       }
@@ -144,38 +596,70 @@ export async function processExportRequest(
     return items;
   }
 
-  // Otherwise export all available photos from ContentNodes and Media
-  const [nodes, mediaRecords] = await Promise.all([
+  // Otherwise export all approved, visible, non-sample, non-entity-bound photos from ContentNodes and Media
+  const [rawNodes, rawMediaRecords] = await Promise.all([
     prisma.contentNode.findMany({
       where: { type: 'Photo' },
-      select: { id: true, data: true },
+      select: NODE_EXPORT_SELECT,
     }),
     prisma.media.findMany({
-      select: { id: true, url: true, altText: true },
+      select: MEDIA_EXPORT_SELECT,
     }),
   ]);
 
+  const nodes: any[] = Array.isArray(rawNodes) ? rawNodes : [];
+  const mediaRecords: Record<string, any>[] = Array.isArray(rawMediaRecords) ? rawMediaRecords : [];
+
+  const mediaById = new Map<string, Record<string, any>>();
+  const blockedMediaIds = new Set<string>();
+  const blockedUrls = new Set<string>();
+
+  for (const m of mediaRecords) {
+    if (m?.id) mediaById.set(String(m.id), m);
+    if (m?.isSample === true) {
+      if (m.id) blockedMediaIds.add(String(m.id));
+      if (typeof m.url === 'string' && m.url) blockedUrls.add(m.url);
+    }
+  }
+
   for (const n of nodes) {
     const data = n.data as Record<string, any> | null;
-    const url = data?.url;
-    if (url && typeof url === 'string' && !seenUrls.has(url)) {
-      seenUrls.add(url);
-      items.push({
-        id: n.id,
-        url,
-        title: data?.title || data?.altText || undefined,
-      });
+    if (!isEligiblePhotoNodeData(data)) {
+      const mid = trimOptionalString(data?.mediaId);
+      const u = trimOptionalString(data?.url);
+      if (mid) blockedMediaIds.add(mid);
+      if (u) blockedUrls.add(u);
+    }
+  }
+
+  for (const n of nodes) {
+    const data = n.data as Record<string, any> | null;
+    if (!isEligiblePhotoNodeData(data)) continue;
+    const linkedMedia = data?.mediaId ? mediaById.get(String(data.mediaId)) : undefined;
+    if (!isNodeAllowedForMedia(n, linkedMedia)) {
+      const mid = trimOptionalString(data?.mediaId);
+      const u = trimOptionalString(data?.url);
+      if (mid) blockedMediaIds.add(mid);
+      if (u) blockedUrls.add(u);
+      continue;
+    }
+    const built = buildItemFromNode(n, linkedMedia);
+    if (built && !seenUrls.has(built.url) && !blockedUrls.has(built.url)) {
+      seenUrls.add(built.url);
+      items.push(built);
     }
   }
 
   for (const m of mediaRecords) {
-    if (m.url && !seenUrls.has(m.url)) {
-      seenUrls.add(m.url);
-      items.push({
-        id: m.id,
-        url: m.url,
-        altText: m.altText || undefined,
-      });
+    if (m.isSample === true) continue;
+    if (isMediaEntityBound(m)) continue;
+    if (blockedMediaIds.has(String(m.id))) continue;
+    if (!m.url || blockedUrls.has(m.url) || seenUrls.has(m.url)) continue;
+
+    const built = buildItemFromMedia(m);
+    if (built) {
+      seenUrls.add(built.url);
+      items.push(built);
     }
   }
 
@@ -245,6 +729,7 @@ async function handleExport(req: NextRequest) {
   }
 
   let ids: string[] | undefined;
+  let urls: string[] | undefined;
   let tag: string | undefined;
   let category: string | undefined;
   let rawFilename: string | undefined;
@@ -271,8 +756,10 @@ async function handleExport(req: NextRequest) {
               : '';
         const formParams = new URLSearchParams(rawText);
         const rawIds = formParams.getAll('ids');
+        const rawUrls = formParams.getAll('urls');
         body = {
           ...(rawIds.length > 0 ? { ids: rawIds.length === 1 ? rawIds[0] : rawIds } : {}),
+          ...(rawUrls.length > 0 ? { urls: rawUrls.length === 1 ? rawUrls[0] : rawUrls } : {}),
           ...(formParams.get('tag') ? { tag: formParams.get('tag') ?? undefined } : {}),
           ...(formParams.get('category') ? { category: formParams.get('category') ?? undefined } : {}),
           ...(formParams.get('filename') ? { filename: formParams.get('filename') ?? undefined } : {}),
@@ -304,6 +791,7 @@ async function handleExport(req: NextRequest) {
                 .map((s: string) => s.trim())
                 .filter(Boolean);
           }
+          urls = parseUrlInputList(data.urls);
           if (typeof data.tag === 'string' && data.tag.trim()) tag = data.tag.trim();
           if (typeof data.category === 'string' && data.category.trim()) category = data.category.trim();
           if (typeof data.filename === 'string') rawFilename = data.filename;
@@ -322,6 +810,12 @@ async function handleExport(req: NextRequest) {
     if (idsParam) {
       ids = idsParam.split(',').map((s) => s.trim()).filter(Boolean);
     }
+    const urlsAll = searchParams.getAll('urls');
+    if (urlsAll.length > 1) {
+      urls = urlsAll.map((s) => s.trim()).filter(Boolean);
+    } else if (urlsAll.length === 1) {
+      urls = parseUrlInputList(urlsAll[0]);
+    }
     const tagParam = searchParams.get('tag');
     if (tagParam) tag = tagParam.trim();
 
@@ -335,7 +829,7 @@ async function handleExport(req: NextRequest) {
     if (preflightParam) preflight = isTruthyPreflight(preflightParam);
   }
 
-  const items = await processExportRequest(ids, tag, category);
+  const items = await processExportRequest(ids, tag, category, urls);
 
   if (items.length === 0) {
     throw new ApiError(404, 'No media items found matching export criteria');
@@ -503,13 +997,14 @@ async function handleExport(req: NextRequest) {
   const CONCURRENCY_LIMIT = 8;
 
   (async () => {
-    const usedNames = new Set<string>();
+    const usedNames = new Set<string>(['manifest.json', 'manifest.csv']);
 
     const mediaTasks = items
       .map((item, index) => {
         if (!item.url) return null;
 
-        const rawTitle = item.title || item.altText || `photo_${index + 1}`;
+        const rawTitle =
+          item.caption || item.title || item.altText || `photo_${index + 1}`;
 
         let urlPath = '';
         if (!item.url.startsWith('data:')) {
@@ -530,6 +1025,19 @@ async function handleExport(req: NextRequest) {
 
         if (!cleanBase) cleanBase = `photo_${index + 1}`;
 
+        const cleanUploader = item.uploaderName
+          ? item.uploaderName
+            .replace(/[^a-zA-Z0-9_\-]/g, '_')
+            .replace(/^_+|_+$/g, '')
+          : '';
+
+        if (
+          cleanUploader &&
+          !cleanBase.toLowerCase().includes(cleanUploader.toLowerCase())
+        ) {
+          cleanBase = `${cleanBase}_by_${cleanUploader}`;
+        }
+
         let filename = `${cleanBase}${ext}`;
         let counter = 1;
         while (usedNames.has(filename)) {
@@ -541,6 +1049,14 @@ async function handleExport(req: NextRequest) {
         return { item, filename };
       })
       .filter((task): task is { item: ExportMediaItem; filename: string } => task !== null);
+
+    const manifestRows: ExportManifestRow[] = mediaTasks.map(({ item, filename }) => ({
+      filename,
+      caption: item.caption ?? null,
+      uploaderName: item.uploaderName ?? null,
+      originalFilename: item.originalFilename ?? deriveOriginalFilenameFromUrl(item.url) ?? null,
+      createdAt: item.createdAt ?? null,
+    }));
 
     const publicRoot = path.resolve(process.cwd(), 'public');
     let canonicalPublicRootPromise: Promise<string | undefined> | null = null;
@@ -782,6 +1298,52 @@ async function handleExport(req: NextRequest) {
         }
         await noticeDrainPromise;
       }
+    }
+
+    if (!exportAbortController.signal.aborted && !streamClosed) {
+      const manifestJsonPayload = JSON.stringify(
+        {
+          exportedAt: new Date().toISOString(),
+          count: manifestRows.length,
+          totalPhotos: manifestRows.length,
+          photos: manifestRows,
+        },
+        null,
+        2
+      );
+      const csvHeaders = [
+        'filename',
+        'caption',
+        'uploaderName',
+        'originalFilename',
+        'createdAt',
+      ];
+      const manifestCsvPayload =
+        [
+          csvHeaders.map(escapeCsvCell).join(','),
+          ...manifestRows.map((row) =>
+            [
+              row.filename,
+              row.caption ?? '',
+              row.uploaderName ?? '',
+              row.originalFilename ?? '',
+              row.createdAt ?? '',
+            ]
+              .map(escapeCsvCell)
+              .join(',')
+          ),
+        ].join('\n') + '\n';
+
+      const manifestDrainPromise = waitForBatchDrain(2);
+      archive.append(Buffer.from(manifestJsonPayload, 'utf8'), {
+        name: 'manifest.json',
+        store: false,
+      });
+      archive.append(Buffer.from(manifestCsvPayload, 'utf8'), {
+        name: 'manifest.csv',
+        store: false,
+      });
+      await manifestDrainPromise;
     }
 
     if (!exportAbortController.signal.aborted && !streamClosed) {

@@ -2131,6 +2131,7 @@ export function buildDemoDatabaseBackup(): Record<string, unknown> {
       locationName: se.locationName ?? '',
       location: se.location ?? '',
       category: se.category ?? 'Wedding',
+      attireRules: se.attireRules ?? '',
       isPrivate: Boolean(se.isPrivate),
       mealOptions: se.mealOptions ?? [],
       customQuestions: se.customQuestions ?? [],

@@ -2,6 +2,7 @@ import { withBasePath } from '@/lib/basePath';
 
 interface NativeExportDownloadPayload {
   ids?: string[];
+  urls?: string[];
   tag?: string;
   category?: string;
 }
@@ -56,6 +57,11 @@ export async function triggerNativeExportDownload({
     if (Array.isArray(payload.ids)) {
       for (const id of payload.ids) {
         appendField('ids', id);
+      }
+    }
+    if (Array.isArray(payload.urls)) {
+      for (const itemUrl of payload.urls) {
+        appendField('urls', itemUrl);
       }
     }
     if (payload.tag) {

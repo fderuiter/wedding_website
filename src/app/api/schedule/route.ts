@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { subEventService } from '@/features/sub-events';
+import { getAppConfig } from '@/lib/config';
+import { isFeatureEnabled } from '@/lib/modules';
 import { evaluateRsvpCutoff } from '@/utils/rsvpDeadline';
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
@@ -13,6 +15,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     householdProfile,
     rawRsvpStatus,
     rsvpDraft,
+    appConfig,
   ] = await Promise.all([
     subEventService.getScheduleForGuest(session?.code),
     session?.code && typeof subEventService.getPlusOneAllowanceForGuest === 'function'
@@ -34,8 +37,14 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         (res) => res ?? null
       )
       : Promise.resolve(null),
+    typeof getAppConfig === 'function'
+      ? Promise.resolve(getAppConfig()).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const rsvpStatus = rawRsvpStatus ?? evaluateRsvpCutoff();
+  const showAddToCalendar =
+    (appConfig?.showAddToCalendar !== false) &&
+    isFeatureEnabled('addToCalendar', appConfig?.modules);
 
   return NextResponse.json({
     success: true,
@@ -52,5 +61,6 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     rsvpFormattedDeadline: rsvpStatus.formattedDeadline,
     timezone: rsvpStatus.timezone,
     rsvpClosedMessage: rsvpStatus.closedMessage,
+    showAddToCalendar,
   });
 });

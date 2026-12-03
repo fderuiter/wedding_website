@@ -93,4 +93,24 @@ Coffee Maker,99.99,Kitchen,https://example.com/coffee`;
     expect(result.totalRows).toBeGreaterThan(0);
     expect(result.validCount).toBe(result.totalRows);
   });
+
+  it('matches Is Group Gift and Item Type columns before Category without misclassifying booleans or item types as categories', () => {
+    const groupBeforeCategoryCsv = `Product Name,Price,Is Group Gift,Category
+Stand Mixer,400,true,Kitchen`;
+    const groupParsed = parseRegistryCsv(groupBeforeCategoryCsv);
+    expect(groupParsed.rows).toHaveLength(1);
+    expect(groupParsed.rows[0].isGroupGift).toBe(true);
+    expect(groupParsed.rows[0].category).toBe('Kitchen');
+
+    const itemTypeOnlyCsv = `Product Name,Price,Item Type
+Espresso Machine,299,PHYSICAL
+Honeymoon Flights,1000,CASH_FUND`;
+    const itemTypeParsed = parseRegistryCsv(itemTypeOnlyCsv);
+    expect(itemTypeParsed.rows).toHaveLength(2);
+    expect(itemTypeParsed.rows[0].category).toBe('Uncategorized');
+    expect(itemTypeParsed.rows[0].itemType).toBe('PHYSICAL');
+    expect(itemTypeParsed.rows[1].category).toBe('Uncategorized');
+    expect(itemTypeParsed.rows[1].itemType).toBe('CASH_FUND');
+    expect(itemTypeParsed.rows[1].isGroupGift).toBe(true);
+  });
 });

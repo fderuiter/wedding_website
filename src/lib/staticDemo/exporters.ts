@@ -1,4 +1,5 @@
 import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import { isFeatureEnabled } from '@/lib/modules';
 import type {
   DemoAppConfigRecord,
   DemoContributorRecord,
@@ -622,13 +623,34 @@ export function buildStoredZipBytes(
 export function buildSubEventIcs(
   event: DemoSubEventRecord,
   config?: DemoAppConfigRecord,
-): { filename: string; content: string } {
+): { filename: string; content: string } | null {
+  if (
+    config &&
+    (config.showAddToCalendar === false || !isFeatureEnabled('addToCalendar', config.modules))
+  ) {
+    return null;
+  }
+
+  const rawStart = typeof event.startTime === 'string' ? event.startTime.trim() : '';
+  const parsedStart = rawStart ? new Date(rawStart) : null;
+  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+    return null;
+  }
+
+  const rawEnd = typeof event.endTime === 'string' ? event.endTime.trim() : '';
+  if (rawEnd) {
+    const parsedEnd = new Date(rawEnd);
+    if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
+      return null;
+    }
+  }
+
   const calendarEvent = formatScheduleEventToCalendarEvent(
     {
       id: event.id,
       title: event.title,
-      startTime: event.startTime || undefined,
-      endTime: event.endTime || undefined,
+      startTime: rawStart,
+      endTime: rawEnd || undefined,
       locationName: event.locationName || undefined,
       location: event.location || undefined,
       attireRules: event.attireRules || undefined,
@@ -637,6 +659,10 @@ export function buildSubEventIcs(
     undefined,
     config?.timezone || 'UTC',
   );
+  if (!calendarEvent) {
+    return null;
+  }
+
   const icsContent =
     createIcsFile(calendarEvent) ||
     [
@@ -672,7 +698,7 @@ export function buildBackupExportPayload(snapshot: StaticDemoSnapshot): Record<s
     registryItem: snapshot.registryItem,
     externalRegistry: snapshot.externalRegistry ?? [],
     contributor: snapshot.contributor,
-    subEvent: snapshot.subEvent.map(({ attireRules: _attireRules, ...rest }) => rest),
+    subEvent: snapshot.subEvent,
     subEventAccess: snapshot.subEventAccess,
     subEventRsvp: snapshot.subEventRsvp,
     subEventMemberRsvp: snapshot.subEventMemberRsvp ?? [],

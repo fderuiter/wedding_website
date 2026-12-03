@@ -16,6 +16,7 @@ export interface PreviewRegistryItem {
   imageUrl: string;
   imageAlt?: string;
   quantity: number;
+  itemType?: 'PHYSICAL' | 'CASH_FUND' | 'EXPERIENCE_FUND';
   isGroupGift: boolean;
   isMostWanted: boolean;
   paymentHandleType?: string;

@@ -2,9 +2,11 @@ import { GET } from '../schedule/route';
 import { NextRequest } from 'next/server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { subEventService } from '@/features/sub-events';
+import { getAppConfig } from '@/lib/config';
 
 jest.mock('@/core/auth/guestInviteSession');
 jest.mock('@/features/sub-events/service');
+jest.mock('@/lib/config');
 
 describe('GET /api/schedule Route', () => {
   const mockGetGuestInviteSession = getGuestInviteSession as jest.MockedFunction<typeof getGuestInviteSession>;
@@ -18,10 +20,15 @@ describe('GET /api/schedule Route', () => {
   const mockGetRsvpStatus = subEventService.getRsvpStatus as jest.MockedFunction<
     typeof subEventService.getRsvpStatus
   >;
+  const mockGetAppConfig = getAppConfig as jest.MockedFunction<typeof getAppConfig>;
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetSavedPlusOneNames.mockResolvedValue([]);
+    mockGetAppConfig.mockResolvedValue({
+      showAddToCalendar: true,
+      modules: { addToCalendar: true },
+    } as any);
   });
 
   it('returns public sub-events and null plusOneAllocations for unauthenticated visitors', async () => {
@@ -119,5 +126,25 @@ describe('GET /api/schedule Route', () => {
     expect(json.rsvpClosedMessage).toBe('Online RSVPs are closed — email hosts@example.com.');
     expect(json.rsvpGracePeriodHours).toBeUndefined();
     expect(json.isInGraceWindow).toBeUndefined();
+    expect(json.showAddToCalendar).toBe(true);
+  });
+
+  it('resolves showAddToCalendar to false when either showAddToCalendar or modules.addToCalendar is disabled', async () => {
+    mockGetGuestInviteSession.mockResolvedValue(null);
+    mockGetScheduleForGuest.mockResolvedValue([]);
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      showAddToCalendar: false,
+      modules: { addToCalendar: true },
+    } as any);
+    const res1 = await GET(new NextRequest('http://localhost:3000/api/schedule'), {});
+    expect((await res1.json()).showAddToCalendar).toBe(false);
+
+    mockGetAppConfig.mockResolvedValueOnce({
+      showAddToCalendar: true,
+      modules: { addToCalendar: false },
+    } as any);
+    const res2 = await GET(new NextRequest('http://localhost:3000/api/schedule'), {});
+    expect((await res2.json()).showAddToCalendar).toBe(false);
   });
 });

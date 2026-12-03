@@ -337,6 +337,7 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(mocksSource).not.toMatch(/['"]@\/lib\/prisma['"]/);
 
     const staticDemoDir = path.join(process.cwd(), 'src/lib/staticDemo');
+    const demoDir = path.join(process.cwd(), 'src/lib/demo');
     const walkFiles = (dir: string): string[] =>
       fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
         const full = path.join(dir, entry.name);
@@ -344,12 +345,14 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
         return entry.isDirectory() ? walkFiles(full) : [full];
       });
 
-    for (const filePath of walkFiles(staticDemoDir)) {
+    for (const filePath of [...walkFiles(staticDemoDir), ...walkFiles(demoDir)]) {
       const content = fs.readFileSync(filePath, 'utf8');
       expect(content).not.toMatch(/from\s+['"]@\/lib\/stripe['"]/);
       expect(content).not.toMatch(/from\s+['"]@\/lib\/prisma['"]/);
       expect(content).not.toMatch(/from\s+['"]pdfkit['"]/);
       expect(content).not.toMatch(/from\s+['"]archiver['"]/);
+      expect(content).not.toMatch(/from\s+['"]node:/);
+      expect(content).not.toMatch(/from\s+['"]@\/utils\/validation['"]/);
     }
   });
 
@@ -1581,5 +1584,257 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(deletedFull.data.previous.email).toBe('d***r@example.org');
     expect(deletedFull.data.previous.phone).toBe('[REDACTED]');
     expect(deletedFull.data.previous.ssn).toBe('[REDACTED]');
+  });
+
+  it('preserves linked Photo metadata on gallery unpublish, guards entity-bound deletes, paginates moderation, and filters ZIP exports', async () => {
+    const storage = new MemoryStorage();
+    const store = createDemoStore({ storage });
+
+    store.mutate((draft) => {
+      draft.media.unshift(
+        {
+          id: 'media-guest-approved',
+          url: '/uploads/guest-approved.jpg',
+          altText: 'First Dance',
+          isDecorative: false,
+          isSample: false,
+          createdAt: '2026-06-12T10:00:00.000Z',
+          updatedAt: '2026-06-12T10:00:00.000Z',
+        },
+        {
+          id: 'media-guest-pending-1',
+          url: '/uploads/guest-pending-1.jpg',
+          altText: 'Pending Toast',
+          isDecorative: false,
+          isSample: false,
+          createdAt: '2026-06-12T10:05:00.000Z',
+          updatedAt: '2026-06-12T10:05:00.000Z',
+        },
+        {
+          id: 'media-guest-pending-2',
+          url: '/uploads/guest-pending-2.jpg',
+          altText: 'Pending Bouquet',
+          isDecorative: false,
+          isSample: false,
+          createdAt: '2026-06-12T10:06:00.000Z',
+          updatedAt: '2026-06-12T10:06:00.000Z',
+        },
+        {
+          id: 'media-guest-pending-3',
+          url: '/uploads/guest-pending-3.jpg',
+          altText: 'Pending Sparkler',
+          isDecorative: false,
+          isSample: false,
+          createdAt: '2026-06-12T10:07:00.000Z',
+          updatedAt: '2026-06-12T10:07:00.000Z',
+        },
+        {
+          id: 'media-bound-portrait',
+          url: '/uploads/party-portrait.jpg',
+          altText: 'Best Man Portrait',
+          isDecorative: false,
+          isSample: false,
+          createdAt: '2026-06-12T10:08:00.000Z',
+          updatedAt: '2026-06-12T10:08:00.000Z',
+        },
+      );
+
+      draft.weddingPartyMember.unshift({
+        id: 'party-bound-1',
+        name: 'Jordan Lee',
+        role: 'Best Man',
+        side: 'GROOM',
+        bio: '',
+        photoId: 'media-bound-portrait',
+        link: null,
+        order: 0,
+        isSample: false,
+        createdAt: '2026-06-12T10:08:00.000Z',
+        updatedAt: '2026-06-12T10:08:00.000Z',
+      });
+
+      draft.contentNode.unshift(
+        {
+          id: 'photo-guest-approved',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: {
+            mediaId: 'media-guest-approved',
+            url: '/uploads/guest-approved.jpg',
+            caption: 'Sunset Waltz',
+            uploaderName: 'Elena Rivera',
+            originalFilename: 'IMG_4021.JPG',
+            status: 'APPROVED',
+            isVisible: true,
+            publishToGallery: true,
+            isSample: false,
+          },
+          createdAt: '2026-06-12T10:00:00.000Z',
+          updatedAt: '2026-06-12T10:00:00.000Z',
+        },
+        {
+          id: 'photo-guest-pending-1',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: {
+            mediaId: 'media-guest-pending-1',
+            url: '/uploads/guest-pending-1.jpg',
+            caption: 'Champagne Toast',
+            uploaderName: 'Sam Patel',
+            status: 'PENDING',
+            isVisible: false,
+            publishToGallery: false,
+            isSample: false,
+          },
+          createdAt: '2026-06-12T10:05:00.000Z',
+          updatedAt: '2026-06-12T10:05:00.000Z',
+        },
+        {
+          id: 'photo-guest-pending-2',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: {
+            mediaId: 'media-guest-pending-2',
+            url: '/uploads/guest-pending-2.jpg',
+            caption: 'Bouquet Toss',
+            uploaderName: 'Maya Lin',
+            status: 'PENDING',
+            isVisible: false,
+            publishToGallery: false,
+            isSample: false,
+          },
+          createdAt: '2026-06-12T10:06:00.000Z',
+          updatedAt: '2026-06-12T10:06:00.000Z',
+        },
+        {
+          id: 'photo-guest-pending-3',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: {
+            mediaId: 'media-guest-pending-3',
+            url: '/uploads/guest-pending-3.jpg',
+            caption: 'Sparkler Sendoff',
+            uploaderName: 'Noah Brooks',
+            status: 'PENDING',
+            isVisible: false,
+            publishToGallery: false,
+            isSample: false,
+          },
+          createdAt: '2026-06-12T10:07:00.000Z',
+          updatedAt: '2026-06-12T10:07:00.000Z',
+        },
+      );
+    });
+
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    // 1. Non-destructive unpublish preserves linked Photo ContentNode, guest-upload tag, caption, and uploaderName
+    const unpublishRes = await router('http://localhost:3000/api/media/media-guest-approved', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ altText: 'First Dance Updated', publishToGallery: false }),
+    });
+    expect(unpublishRes?.status).toBe(200);
+    const unpublishJson = await unpublishRes!.json();
+    expect(unpublishJson.data.publishToGallery).toBe(false);
+    expect(unpublishJson.data.moderationStatus).toBe('APPROVED');
+    expect(unpublishJson.data.caption).toBe('Sunset Waltz');
+    expect(unpublishJson.data.uploaderName).toBe('Elena Rivera');
+
+    const preservedNode = store
+      .getSnapshot()
+      .contentNode.find((n) => n.id === 'photo-guest-approved');
+    expect(preservedNode).toBeDefined();
+    expect(preservedNode?.tags).toContain('guest-upload');
+    expect(preservedNode?.data?.isVisible).toBe(false);
+
+    // Re-publishing restores gallery visibility while keeping metadata intact
+    const republishRes = await router('http://localhost:3000/api/media/media-guest-approved', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ publishToGallery: true }),
+    });
+    expect(republishRes?.status).toBe(200);
+    const republishJson = await republishRes!.json();
+    expect(republishJson.data.publishToGallery).toBe(true);
+
+    // Saving metadata on a PENDING upload keeps moderationStatus PENDING
+    const pendingEditRes = await router('http://localhost:3000/api/media/media-guest-pending-1', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ altText: 'Pending Toast Alt', publishToGallery: false }),
+    });
+    expect(pendingEditRes?.status).toBe(200);
+    const pendingEditJson = await pendingEditRes!.json();
+    expect(pendingEditJson.data.moderationStatus).toBe('PENDING');
+    expect(pendingEditJson.data.publishToGallery).toBe(false);
+
+    // 2. Entity-bound delete guard returns 409 naming the linked entity
+    const boundDeleteRes = await router('http://localhost:3000/api/media/media-bound-portrait', {
+      method: 'DELETE',
+    });
+    expect(boundDeleteRes?.status).toBe(409);
+    const boundDeleteJson = await boundDeleteRes!.json();
+    expect(boundDeleteJson.error).toContain('WeddingPartyMember (Jordan Lee)');
+
+    // 3. Paginated moderation queue + per-item batch moderation outcomes
+    const modPageRes = await router(
+      'http://localhost:3000/api/admin/photos/moderation?page=1&limit=2',
+    );
+    expect(modPageRes?.status).toBe(200);
+    expect(Number(modPageRes?.headers.get('X-Total-Count'))).toBeGreaterThanOrEqual(3);
+    const modPageJson = await modPageRes!.json();
+    expect(modPageJson.photos).toHaveLength(2);
+    expect(modPageJson.pagination.page).toBe(1);
+    expect(modPageJson.pagination.limit).toBe(2);
+    expect(modPageJson.pendingCount).toBeGreaterThanOrEqual(3);
+
+    const batchRes = await router('http://localhost:3000/api/admin/photos/moderation/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ids: ['photo-guest-pending-1', 'missing-photo-id'],
+        action: 'approve',
+        pendingEdits: {
+          'photo-guest-pending-1': {
+            caption: '=Approved Toast',
+            uploaderName: 'Samir Patel',
+          },
+        },
+      }),
+    });
+    expect(batchRes?.status).toBe(200);
+    const batchJson = await batchRes!.json();
+    expect(batchJson.data.total).toBe(2);
+    expect(batchJson.data.succeededCount).toBe(1);
+    expect(batchJson.data.failedCount).toBe(1);
+    expect(batchJson.data.results).toEqual([
+      { id: 'photo-guest-pending-1', success: true, action: 'approve' },
+      { id: 'missing-photo-id', success: false, action: 'approve', error: 'Photo not found' },
+    ]);
+
+    // 4. Filtered gallery export excludes PENDING + entity-bound assets and writes attribution + manifests
+    const exportRes = await router('http://localhost:3000/api/media/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ids: [
+          'media-guest-approved',
+          'photo-guest-pending-1',
+          'photo-guest-pending-2',
+          'media-bound-portrait',
+        ],
+      }),
+    });
+    expect(exportRes?.status).toBe(200);
+    expect(exportRes?.headers.get('Content-Type')).toBe('application/zip');
+    const zipText = Buffer.from(await exportRes!.arrayBuffer()).toString('utf8');
+    expect(zipText).toContain('Sunset_Waltz_by_Elena_Rivera.jpg');
+    expect(zipText).toContain('Approved_Toast_by_Samir_Patel.jpg');
+    expect(zipText).not.toContain('guest-pending-2.jpg');
+    expect(zipText).not.toContain('party-portrait.jpg');
+    expect(zipText).toContain('manifest.json');
+    expect(zipText).toContain('manifest.csv');
+    expect(zipText).toContain("'=Approved Toast");
   });
 });

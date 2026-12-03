@@ -94,9 +94,10 @@ export function recalculateRegistryItemTotals(
 
   const roundedNet = Math.round(totalNet * 100) / 100;
   item.amountContributed = roundedNet;
-  if (item.price > 0) {
-    item.purchased = roundedNet >= item.price;
-  }
+  const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const quantity = isFund ? 1 : Math.max(1, Math.floor(item.quantity || 1));
+  const targetCents = Math.round(item.price * 100) * quantity;
+  item.purchased = targetCents > 0 ? Math.round(roundedNet * 100) >= targetCents : false;
   item.purchaserName =
     linkedContributors.length > 0 ? linkedContributors[0].name : null;
   item.updatedAt = new Date().toISOString();

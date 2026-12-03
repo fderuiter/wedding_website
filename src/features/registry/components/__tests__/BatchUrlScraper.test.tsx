@@ -213,4 +213,68 @@ describe('BatchUrlScraper', () => {
     expect(screen.queryByText('Matte Black Electric Kettle')).not.toBeInTheDocument();
     expect(window.sessionStorage.getItem('registry_batch_url_draft')).toBeNull();
   });
+
+  it('forwards paymentHandleType and paymentHandle configured on group-gift preview rows to batch import API', async () => {
+    mockApiClientPost
+      .mockResolvedValueOnce({
+        success: true,
+        results: [
+          {
+            url: 'https://retailer.com/espresso',
+            success: true,
+            data: {
+              name: 'Espresso Maker',
+              price: 450,
+              imageUrl: 'https://retailer.com/espresso.jpg',
+              description: 'Dual boiler espresso machine',
+              vendorUrl: 'https://retailer.com/espresso',
+              quantity: 1,
+            },
+          },
+        ],
+        total: 1,
+        successful: 1,
+        failed: 0,
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        count: 1,
+        items: [{ id: 'item-espresso', name: 'Espresso Maker' }],
+      });
+
+    render(<BatchUrlScraper />);
+
+    fireEvent.change(screen.getByLabelText(/Product URLs textarea/i), {
+      target: { value: 'https://retailer.com/espresso' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Scrape Product URLs/i }));
+
+    expect(await screen.findByText('Espresso Maker')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Espresso Maker' }));
+    fireEvent.click(screen.getByLabelText(/Allow Group Gifting/i));
+    fireEvent.change(screen.getByLabelText('Edit payment service'), {
+      target: { value: 'Venmo' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('@couple-handle'), {
+      target: { value: '@scraped-couple' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Done editing Espresso Maker' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Save All to Registry \(1\)/i }));
+
+    await waitFor(() => {
+      expect(mockApiClientPost).toHaveBeenCalledWith('/api/registry/items/batch', {
+        items: [
+          expect.objectContaining({
+            name: 'Espresso Maker',
+            price: 450,
+            isGroupGift: true,
+            paymentHandleType: 'Venmo',
+            paymentHandle: '@scraped-couple',
+          }),
+        ],
+      });
+    });
+  });
 });
