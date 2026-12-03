@@ -22,6 +22,63 @@ interface ZonedDateTimeParts {
   second: string;
 }
 
+const VALID_TIMEZONE_CACHE = new Map<string, boolean>();
+const ZONED_PARTS_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const CEREMONY_CONFIRMATION_FORMATTER_CACHE = new Map<
+  string,
+  { dateFormatter: Intl.DateTimeFormat; timeFormatter: Intl.DateTimeFormat }
+>();
+const DEFAULT_WEDDING_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'long',
+  day: 'numeric',
+  year: 'numeric',
+};
+const WEDDING_DATE_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedPartsFormatter(validTimeZone: string): Intl.DateTimeFormat {
+  let formatter = ZONED_PARTS_FORMATTER_CACHE.get(validTimeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: validTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    ZONED_PARTS_FORMATTER_CACHE.set(validTimeZone, formatter);
+  }
+  return formatter;
+}
+
+function getCeremonyConfirmationFormatters(validTimeZone: string): {
+  dateFormatter: Intl.DateTimeFormat;
+  timeFormatter: Intl.DateTimeFormat;
+} {
+  let cached = CEREMONY_CONFIRMATION_FORMATTER_CACHE.get(validTimeZone);
+  if (!cached) {
+    cached = {
+      dateFormatter: new Intl.DateTimeFormat('en-US', {
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: validTimeZone,
+      }),
+      timeFormatter: new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+        timeZone: validTimeZone,
+      }),
+    };
+    CEREMONY_CONFIRMATION_FORMATTER_CACHE.set(validTimeZone, cached);
+  }
+  return cached;
+}
+
 /**
  * Resolves a safe IANA timezone identifier, falling back to `fallback` (default `'UTC'`)
  * when omitted, blank, or unrecognized by ICU.
@@ -34,10 +91,16 @@ export function resolveVenueTimezone(
   const trimmed = timeZone.trim();
   if (!trimmed) return fallback;
   if (trimmed === 'UTC' || trimmed === 'GMT') return trimmed;
+  const cachedValid = VALID_TIMEZONE_CACHE.get(trimmed);
+  if (cachedValid !== undefined) {
+    return cachedValid ? trimmed : fallback;
+  }
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+    VALID_TIMEZONE_CACHE.set(trimmed, true);
     return trimmed;
   } catch {
+    VALID_TIMEZONE_CACHE.set(trimmed, false);
     return fallback;
   }
 }
@@ -99,16 +162,7 @@ function getZonedDateTimeParts(
   date: Date,
   validTimeZone: string,
 ): ZonedDateTimeParts {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: validTimeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
+  const parts = getZonedPartsFormatter(validTimeZone).formatToParts(date);
 
   const lookup: Record<string, string> = {};
   for (const part of parts) {
@@ -305,15 +359,23 @@ export function extractVenueDateAndTime(
 export function formatVenueWeddingDate(
   value: Date | string | null | undefined,
   timeZone?: string | null,
-  options: Intl.DateTimeFormatOptions = {
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  },
+  options: Intl.DateTimeFormatOptions = DEFAULT_WEDDING_DATE_OPTIONS,
 ): string {
   const validTimeZone = resolveVenueTimezone(timeZone);
   const normalized = normalizeVenueWeddingDate(value, validTimeZone);
   if (!normalized) return '';
+
+  if (options === DEFAULT_WEDDING_DATE_OPTIONS) {
+    let formatter = WEDDING_DATE_FORMATTER_CACHE.get(validTimeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        ...DEFAULT_WEDDING_DATE_OPTIONS,
+        timeZone: validTimeZone,
+      });
+      WEDDING_DATE_FORMATTER_CACHE.set(validTimeZone, formatter);
+    }
+    return formatter.format(normalized);
+  }
 
   return new Intl.DateTimeFormat('en-US', {
     ...options,
@@ -341,20 +403,10 @@ export function formatVenueCeremonyConfirmation(
   );
   if (!instant) return null;
 
-  const formattedDate = new Intl.DateTimeFormat('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: validTimeZone,
-  }).format(instant);
-
-  const formattedTime = new Intl.DateTimeFormat('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZoneName: 'short',
-    timeZone: validTimeZone,
-  }).format(instant);
+  const { dateFormatter, timeFormatter } =
+    getCeremonyConfirmationFormatters(validTimeZone);
+  const formattedDate = dateFormatter.format(instant);
+  const formattedTime = timeFormatter.format(instant);
 
   const tzSuffix =
     validTimeZone === 'UTC' || validTimeZone === 'GMT'

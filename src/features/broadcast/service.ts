@@ -693,10 +693,9 @@ export class BroadcastService {
       if (!Array.isArray(allRecords)) {
         return allRecords;
       }
-      const eligibleRecords = excludeSampleGuests
-        ? allRecords.filter((record) => record?.isSample !== true)
-        : allRecords;
-      return filterTargetGuestsInMemory(eligibleRecords);
+      return filterTargetGuestsInMemory(allRecords, undefined, {
+        excludeSampleGuests,
+      });
     }
 
     const where: any = {};
@@ -797,13 +796,10 @@ export class BroadcastService {
       return records;
     }
 
-    const eligibleRecords = excludeSampleGuests
-      ? records.filter((record) => record?.isSample !== true)
-      : records;
-
-    return filterTargetGuestsInMemory(eligibleRecords, filters, {
+    return filterTargetGuestsInMemory(records, filters, {
       applyDbPredicates: false,
       isPublicSubEvent,
+      excludeSampleGuests,
     });
   }
 

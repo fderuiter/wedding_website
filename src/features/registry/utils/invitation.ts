@@ -167,34 +167,45 @@ export function matchDietaryCategory(
   }
 }
 
+const ATTENDING_STATUS_VALUES = new Set([
+  'attending',
+  'accepted',
+  'yes',
+  'confirmed',
+  'true',
+]);
+const DECLINED_STATUS_VALUES = new Set(['declined', 'no', 'rejected', 'false']);
+
 /**
  * Derives guest RSVP attendance status ('attending', 'declined', or 'pending').
  * Checks extraFields values first; falls back to item.used (or legacy isAttending) flag.
  */
 export function getAttendanceStatus(item: AttendanceStatusItem): AttendanceStatus {
-  const extra = parseExtraFieldsObject(item.extraFields);
-  const rawVal =
-    extra?.attendanceStatus ??
-    extra?.rsvpStatus ??
-    extra?.attendance ??
-    extra?.rsvp ??
-    extra?.attending ??
-    extra?.status;
+  const extra = item.extraFields ? parseExtraFieldsObject(item.extraFields) : null;
+  if (extra) {
+    const rawVal =
+      extra.attendanceStatus ??
+      extra.rsvpStatus ??
+      extra.attendance ??
+      extra.rsvp ??
+      extra.attending ??
+      extra.status;
 
-  if (rawVal !== undefined && rawVal !== null) {
-    if (typeof rawVal === 'boolean') {
-      return rawVal ? 'attending' : 'declined';
-    }
-    if (typeof rawVal === 'string') {
-      const val = rawVal.trim().toLowerCase();
-      if (['attending', 'accepted', 'yes', 'confirmed', 'true'].includes(val)) {
-        return 'attending';
+    if (rawVal !== undefined && rawVal !== null) {
+      if (typeof rawVal === 'boolean') {
+        return rawVal ? 'attending' : 'declined';
       }
-      if (['declined', 'no', 'rejected', 'false'].includes(val)) {
-        return 'declined';
-      }
-      if (['pending'].includes(val)) {
-        return 'pending';
+      if (typeof rawVal === 'string') {
+        const val = rawVal.trim().toLowerCase();
+        if (ATTENDING_STATUS_VALUES.has(val)) {
+          return 'attending';
+        }
+        if (DECLINED_STATUS_VALUES.has(val)) {
+          return 'declined';
+        }
+        if (val === 'pending') {
+          return 'pending';
+        }
       }
     }
   }
