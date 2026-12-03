@@ -151,6 +151,15 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
       }
     }
 
+    if (data.attireRules !== undefined && data.attireRules !== null) {
+      if (typeof data.attireRules !== 'string') {
+        throw new Error('Validation Error: Dress code / attire must be a string.');
+      }
+      if (data.attireRules.trim().length > 300) {
+        throw new Error('Validation Error: Dress code / attire cannot exceed 300 characters.');
+      }
+    }
+
     const rawStart = typeof data.startTime === 'string' ? data.startTime.trim() : data.startTime;
     const rawEnd = typeof data.endTime === 'string' ? data.endTime.trim() : data.endTime;
 
@@ -172,6 +181,9 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
     }
     if (end && Number.isNaN(end.getTime())) {
       throw new Error('Validation Error: Invalid end time.');
+    }
+    if (end && !start) {
+      throw new Error('Validation Error: Start time is required when an end time is provided.');
     }
     if (start && end && isEndTimeBeforeStartTime(start, end)) {
       throw new Error('Validation Error: End time cannot precede start time.');
@@ -203,6 +215,9 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
     delete finalData.choiceRenames;
     if (typeof finalData.title === 'string') {
       finalData.title = finalData.title.trim();
+    }
+    if (typeof finalData.attireRules === 'string') {
+      finalData.attireRules = finalData.attireRules.trim();
     }
     if (finalData.startTime === '' || finalData.startTime === null) {
       finalData.startTime = null;

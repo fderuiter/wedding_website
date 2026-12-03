@@ -263,6 +263,10 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       ? filters.attendanceStatus
       : null;
 
+  const resolveAttendanceStatus = getAttendanceStatus;
+  const checkAddressComplete = isAddressComplete;
+  const checkDietaryCategory = matchDietaryCategory;
+
   const out: T[] = [];
   for (let i = 0; i < records.length; i++) {
     const item = records[i];
@@ -274,7 +278,13 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       continue;
     }
 
-    if (!explicitlyIncludesAddressCollection && hasAddressCollectionTag(item.partyTags)) {
+    const partyTags = item.partyTags;
+    if (
+      !explicitlyIncludesAddressCollection &&
+      Array.isArray(partyTags) &&
+      partyTags.length > 0 &&
+      hasAddressCollectionTag(partyTags)
+    ) {
       if (!selectedIdSet || !selectedIdSet.has(item.id)) {
         continue;
       }
@@ -285,13 +295,13 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       if (filterStatus === 'unused' && item.used) continue;
 
       if (effectiveAddressStatus) {
-        const complete = isAddressComplete(item);
+        const complete = checkAddressComplete(item);
         if (effectiveAddressStatus === 'complete' && !complete) continue;
         if (effectiveAddressStatus === 'missing' && complete) continue;
       }
 
       if (effectiveDietary) {
-        const matchesPrimaryDietary = matchDietaryCategory(
+        const matchesPrimaryDietary = checkDietaryCategory(
           item.dietaryNotes,
           effectiveDietary,
           item.extraFields
@@ -302,7 +312,7 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
             (m: any) =>
               m &&
               typeof m.dietaryNotes === 'string' &&
-              matchDietaryCategory(m.dietaryNotes, effectiveDietary)
+              checkDietaryCategory(m.dietaryNotes, effectiveDietary)
           );
         if (!matchesPrimaryDietary && !matchesMemberDietary) {
           continue;
@@ -314,7 +324,7 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       }
 
       if (effectivePartyTags) {
-        const itemTags = Array.isArray(item.partyTags) ? item.partyTags : [];
+        const itemTags = Array.isArray(partyTags) ? partyTags : [];
         if (!effectivePartyTags.some((tag) => itemTags.includes(tag))) {
           continue;
         }
@@ -349,7 +359,10 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       }
     }
 
-    if (targetAttendanceStatus && getAttendanceStatus(item as any) !== targetAttendanceStatus) {
+    if (
+      targetAttendanceStatus &&
+      resolveAttendanceStatus(item as any) !== targetAttendanceStatus
+    ) {
       continue;
     }
 

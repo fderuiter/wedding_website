@@ -170,35 +170,58 @@ export function matchDietaryCategory(
 const ATTENDING_STATUS_VALUES = new Set(['attending', 'accepted', 'yes', 'confirmed', 'true']);
 const DECLINED_STATUS_VALUES = new Set(['declined', 'no', 'rejected', 'false']);
 
+function pickRawAttendanceValue(extra: Record<string, unknown>): unknown {
+  if (extra.attendanceStatus !== undefined && extra.attendanceStatus !== null) {
+    return extra.attendanceStatus;
+  }
+  if (extra.rsvpStatus !== undefined && extra.rsvpStatus !== null) {
+    return extra.rsvpStatus;
+  }
+  if (extra.attendance !== undefined && extra.attendance !== null) {
+    return extra.attendance;
+  }
+  if (extra.rsvp !== undefined && extra.rsvp !== null) {
+    return extra.rsvp;
+  }
+  if (extra.attending !== undefined && extra.attending !== null) {
+    return extra.attending;
+  }
+  return extra.status;
+}
+
 /**
  * Derives guest RSVP attendance status ('attending', 'declined', or 'pending').
  * Checks extraFields values first; falls back to item.used (or legacy isAttending) flag.
  */
 export function getAttendanceStatus(item: AttendanceStatusItem): AttendanceStatus {
-  const extra = parseExtraFieldsObject(item.extraFields);
-  if (extra) {
-    const rawVal =
-      extra.attendanceStatus ??
-      extra.rsvpStatus ??
-      extra.attendance ??
-      extra.rsvp ??
-      extra.attending ??
-      extra.status;
-
-    if (rawVal !== undefined && rawVal !== null) {
-      if (typeof rawVal === 'boolean') {
-        return rawVal ? 'attending' : 'declined';
+  if (item.extraFields) {
+    const extra = parseExtraFieldsObject(item.extraFields);
+    if (extra) {
+      const directStatus = extra.attendanceStatus;
+      if (
+        directStatus === 'attending' ||
+        directStatus === 'declined' ||
+        directStatus === 'pending'
+      ) {
+        return directStatus;
       }
-      if (typeof rawVal === 'string') {
-        const val = rawVal.trim().toLowerCase();
-        if (ATTENDING_STATUS_VALUES.has(val)) {
-          return 'attending';
+
+      const rawVal = pickRawAttendanceValue(extra);
+      if (rawVal !== undefined && rawVal !== null) {
+        if (typeof rawVal === 'boolean') {
+          return rawVal ? 'attending' : 'declined';
         }
-        if (DECLINED_STATUS_VALUES.has(val)) {
-          return 'declined';
-        }
-        if (val === 'pending') {
-          return 'pending';
+        if (typeof rawVal === 'string') {
+          const val = rawVal.trim().toLowerCase();
+          if (ATTENDING_STATUS_VALUES.has(val)) {
+            return 'attending';
+          }
+          if (DECLINED_STATUS_VALUES.has(val)) {
+            return 'declined';
+          }
+          if (val === 'pending') {
+            return 'pending';
+          }
         }
       }
     }

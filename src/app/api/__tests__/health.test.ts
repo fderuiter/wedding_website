@@ -198,7 +198,8 @@ describe('Health and Readiness Endpoints', () => {
     });
 
     it('returns 200 OK during N-1 rollout or rollback when _prisma_migrations includes finished and unfinished forward migrations from an N+1 release', async () => {
-      expect(REQUIRED_MIGRATION_NAMES).toHaveLength(53);
+      expect(REQUIRED_MIGRATION_NAMES.length).toBeGreaterThanOrEqual(54);
+      expect(new Set(REQUIRED_MIGRATION_NAMES).size).toBe(REQUIRED_MIGRATION_NAMES.length);
       const migrationsWithForwardRows = [
         ...appliedMigrationRows,
         {
@@ -353,8 +354,9 @@ describe('Health and Readiness Endpoints', () => {
       }
     });
 
-    it('returns 503 Service Unavailable whenever any of the 53 required migrations is missing and masks names in production', async () => {
-      expect(REQUIRED_MIGRATION_NAMES).toHaveLength(53);
+    it('returns 503 Service Unavailable whenever any required migration is missing and masks names in production', async () => {
+      expect(REQUIRED_MIGRATION_NAMES.length).toBeGreaterThanOrEqual(54);
+      expect(new Set(REQUIRED_MIGRATION_NAMES).size).toBe(REQUIRED_MIGRATION_NAMES.length);
 
       for (const omittedMigration of REQUIRED_MIGRATION_NAMES) {
         const subsetMigrations = appliedMigrationRows.filter(

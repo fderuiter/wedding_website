@@ -52,7 +52,8 @@ export type IconName =
   | 'RotateCw'
   | 'ImageOff'
   | 'Star'
-  | 'Smartphone';
+  | 'Smartphone'
+  | 'Lock';
 
 interface IconProps extends React.ComponentPropsWithRef<'svg'> {
   name: IconName;
@@ -483,6 +484,13 @@ export function Icon({
         <svg {...(commonProps as React.SVGProps<SVGSVGElement>)}>
           <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
           <path d="M12 18h.01" />
+        </svg>
+      );
+    case 'Lock':
+      return (
+        <svg {...(commonProps as React.SVGProps<SVGSVGElement>)}>
+          <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
         </svg>
       );
     default:

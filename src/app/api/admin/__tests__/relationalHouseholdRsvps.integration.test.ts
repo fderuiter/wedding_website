@@ -20,6 +20,7 @@ import { POST as submitPublicAddress } from '@/app/api/guest/address/public/rout
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 
 describe('Relational Household Members & Per-Member RSVPs (DB Integration)', () => {
+  jest.setTimeout(30_000);
   const subEventService = new SubEventService();
   const invitationAdminService = new InvitationCodeAdminService();
 

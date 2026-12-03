@@ -357,9 +357,10 @@ model SubEvent {
   description  String?          @default("")
   startTime    DateTime?
   endTime      DateTime?
-  locationName String?          @default("")
-  location     String?          @default("")
+  locationName    String?          @default("")
+  location        String?          @default("")
   category        String?          @default("")
+  attireRules     String?          @default("")
   isPrivate       Boolean          @default(false)
   mealOptions     Json             @default("[]")
   customQuestions Json             @default("[]")

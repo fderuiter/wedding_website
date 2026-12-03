@@ -1,16 +1,21 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Label, Input, Textarea, Checkbox, Select } from '@/components/ui/forms';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import {
+  AddressLookupInput,
+  type AddressLookupCandidate,
+} from '@/components/admin/AddressLookupInput';
+import {
   toDateTimeLocalValue,
   fromDateTimeLocalValue,
   isEndTimeBeforeStartTime,
   formatSubEventSchedule,
+  formatFriendlyTimezone,
 } from '@/utils/dateTime';
 import {
   DIETARY_TAG_OPTIONS,
@@ -23,6 +28,13 @@ import type {
   CustomRsvpQuestionDTO,
 } from '@/features/sub-events';
 
+const ATTIRE_SUGGESTION_CHIPS = [
+  'Semi-Formal',
+  'Cocktail Attire',
+  'Black Tie Optional',
+  'Smart Casual',
+] as const;
+
 export interface EditableSubEvent {
   id: string;
   title: string;
@@ -32,6 +44,7 @@ export interface EditableSubEvent {
   locationName?: string | null;
   location?: string | null;
   category?: string | null;
+  attireRules?: string | null;
   isPrivate: boolean;
   mealOptions?: MealOptionDTO[];
   customQuestions?: CustomRsvpQuestionDTO[];
@@ -64,6 +77,7 @@ interface SubEventFormSnapshot {
   locationName: string;
   location: string;
   category: string;
+  attireRules: string;
   startTime: string;
   endTime: string;
   isPrivate: boolean;
@@ -85,6 +99,7 @@ function createInitialSubEventSnapshot(
     locationName: editingEvent ? (editingEvent.locationName ?? '') : '',
     location: editingEvent ? (editingEvent.location ?? '') : '',
     category: editingEvent ? (editingEvent.category ?? '') : '',
+    attireRules: editingEvent ? (editingEvent.attireRules ?? '') : '',
     startTime: editingEvent ? toDateTimeLocalValue(editingEvent.startTime, timeZone) : '',
     endTime: editingEvent ? toDateTimeLocalValue(editingEvent.endTime, timeZone) : '',
     isPrivate: editingEvent ? Boolean(editingEvent.isPrivate) : true,
@@ -126,9 +141,13 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
   const [locationName, setLocationName] = useState(() => initialSnapshot.locationName);
   const [location, setLocation] = useState(() => initialSnapshot.location);
   const [category, setCategory] = useState(() => initialSnapshot.category);
+  const [attireRules, setAttireRules] = useState(() => initialSnapshot.attireRules);
   const [startTime, setStartTime] = useState(() => initialSnapshot.startTime);
   const [endTime, setEndTime] = useState(() => initialSnapshot.endTime);
   const [isPrivate, setIsPrivate] = useState(() => initialSnapshot.isPrivate);
+  const timezoneBadgeId = useId();
+  const scheduleHelperId = useId();
+  const scheduleErrorAlertId = useId();
   const [mealOptions, setMealOptions] = useState<MealOptionDTO[]>(() =>
     editingEvent ? normalizeMealOptions(editingEvent.mealOptions) : []
   );
@@ -155,6 +174,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
     locationName,
     location,
     category,
+    attireRules,
     startTime,
     endTime,
     isPrivate,
@@ -183,7 +203,58 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
   };
 
   const isEditMode = Boolean(editingEvent);
-  const scheduleInvalid = isEndTimeBeforeStartTime(startTime, endTime);
+  const resolvedTimezone = timezone?.trim() || 'America/Chicago';
+  const friendlyTimezone = formatFriendlyTimezone(resolvedTimezone);
+  const timezoneBadgeLabel =
+    friendlyTimezone && !friendlyTimezone.includes(resolvedTimezone)
+      ? `Venue Timezone: ${friendlyTimezone} — ${resolvedTimezone}`
+      : `Venue Timezone: ${friendlyTimezone || resolvedTimezone}`;
+
+  const missingStartWithEnd = Boolean(endTime.trim()) && !startTime.trim();
+  const endBeforeStart =
+    Boolean(startTime.trim()) &&
+    Boolean(endTime.trim()) &&
+    isEndTimeBeforeStartTime(startTime, endTime);
+  const scheduleErrorMessage = missingStartWithEnd
+    ? 'Start time is required when an end time is provided.'
+    : endBeforeStart
+      ? 'End time cannot precede start time.'
+      : null;
+  const scheduleInvalid = Boolean(scheduleErrorMessage);
+  const activeAlertMessage = validationError || scheduleErrorMessage;
+  const scheduleDescribedBy = activeAlertMessage
+    ? `${timezoneBadgeId} ${scheduleHelperId} ${scheduleErrorAlertId}`
+    : `${timezoneBadgeId} ${scheduleHelperId}`;
+
+  const handleAddressSelect = (candidate: AddressLookupCandidate) => {
+    const formattedAddress =
+      [
+        candidate.streetAddress,
+        candidate.city,
+        [candidate.state, candidate.zip].filter(Boolean).join(' '),
+      ]
+        .filter(Boolean)
+        .join(', ') || candidate.displayName;
+    const nextLocationName = candidate.name?.trim() || locationName;
+    const nextLocation = formattedAddress?.trim() || location;
+    setLocationName(nextLocationName);
+    setLocation(nextLocation);
+    const nextSnapshot: SubEventFormSnapshot = {
+      ...currentSnapshot,
+      locationName: nextLocationName,
+      location: nextLocation,
+    };
+    onDirtyChange(isSubEventDirty(nextSnapshot, initialSnapshot));
+    if (validationError) setValidationError(null);
+  };
+
+  const handleSelectAttireChip = (chip: string) => {
+    const isAlreadySelected = attireRules.trim().toLowerCase() === chip.toLowerCase();
+    const nextAttire = isAlreadySelected ? '' : chip;
+    setAttireRules(nextAttire);
+    updateSnapshotField('attireRules', nextAttire);
+    if (validationError) setValidationError(null);
+  };
 
   const handleAddMealOption = () => {
     applyNextMealOptions([
@@ -366,8 +437,22 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
       return;
     }
 
+    if (missingStartWithEnd) {
+      const msg = 'Start time is required when an end time is provided.';
+      setValidationError(msg);
+      addToast(msg, 'error');
+      return;
+    }
+
     if (isEndTimeBeforeStartTime(startTime, endTime)) {
       const msg = 'End time cannot precede start time.';
+      setValidationError(msg);
+      addToast(msg, 'error');
+      return;
+    }
+
+    if (attireRules.trim().length > 300) {
+      const msg = 'Dress code / attire cannot exceed 300 characters.';
       setValidationError(msg);
       addToast(msg, 'error');
       return;
@@ -462,6 +547,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
         locationName: isEditMode ? locationName.trim() : locationName.trim() || undefined,
         location: isEditMode ? location.trim() : location.trim() || undefined,
         category: isEditMode ? category.trim() : category.trim() || undefined,
+        attireRules: isEditMode ? attireRules.trim() : attireRules.trim() || undefined,
         startTime: fromDateTimeLocalValue(startTime, timezone),
         endTime: fromDateTimeLocalValue(endTime, timezone),
         isPrivate,
@@ -485,12 +571,13 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {(validationError || scheduleInvalid) && (
+      {activeAlertMessage && (
         <div
+          id={scheduleErrorAlertId}
           role="alert"
           className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-950/40 dark:border-red-800 px-3.5 py-2.5 text-sm text-red-700 dark:text-red-300 font-medium"
         >
-          {validationError || 'End time cannot precede start time.'}
+          {activeAlertMessage}
         </div>
       )}
 
@@ -510,65 +597,104 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
         />
       </FormGroup>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <FormGroup>
-          <Label>Start Time (Optional)</Label>
-          <Input
-            type="datetime-local"
-            value={startTime}
-            onChange={(e) => {
-              const val = e.target.value;
-              setStartTime(val);
-              updateSnapshotField('startTime', val);
-              if (validationError) setValidationError(null);
-            }}
-          />
-        </FormGroup>
+      <div className="space-y-2" data-testid="sub-event-schedule-section">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            id={timezoneBadgeId}
+            data-testid="sub-event-timezone-badge"
+            className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+          >
+            <svg
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+              />
+            </svg>
+            <span>{timezoneBadgeLabel}</span>
+          </div>
+        </div>
+        <p id={scheduleHelperId} className="text-xs italic text-gray-600 dark:text-zinc-300">
+          Leave Start Time blank to hide Add to Calendar until confirmed.
+        </p>
 
-        <FormGroup state={scheduleInvalid ? 'error' : 'default'}>
-          <Label>End Time (Optional)</Label>
-          <Input
-            type="datetime-local"
-            value={endTime}
-            min={startTime || undefined}
-            onChange={(e) => {
-              const val = e.target.value;
-              setEndTime(val);
-              updateSnapshotField('endTime', val);
-              if (validationError) setValidationError(null);
-            }}
-          />
-        </FormGroup>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+          <FormGroup state={missingStartWithEnd ? 'error' : 'default'}>
+            <Label>Start Time (Optional)</Label>
+            <Input
+              type="datetime-local"
+              value={startTime}
+              aria-describedby={scheduleDescribedBy}
+              onChange={(e) => {
+                const val = e.target.value;
+                setStartTime(val);
+                updateSnapshotField('startTime', val);
+                if (validationError) setValidationError(null);
+              }}
+            />
+          </FormGroup>
+
+          <FormGroup state={scheduleInvalid ? 'error' : 'default'}>
+            <Label>End Time (Optional)</Label>
+            <Input
+              type="datetime-local"
+              value={endTime}
+              min={startTime || undefined}
+              aria-describedby={scheduleDescribedBy}
+              onChange={(e) => {
+                const val = e.target.value;
+                setEndTime(val);
+                updateSnapshotField('endTime', val);
+                if (validationError) setValidationError(null);
+              }}
+            />
+          </FormGroup>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <FormGroup>
-          <Label>Location Name</Label>
-          <Input
-            type="text"
-            value={locationName}
-            onChange={(e) => {
-              const val = e.target.value;
-              setLocationName(val);
-              updateSnapshotField('locationName', val);
-            }}
-            placeholder="e.g. The Grand Ballroom"
-          />
-        </FormGroup>
+      <div className="space-y-3 pt-1" data-testid="sub-event-location-section">
+        <AddressLookupInput
+          label="Search Venue or Street Address"
+          placeholder="Search place name or street address..."
+          onSelect={handleAddressSelect}
+        />
 
-        <FormGroup>
-          <Label>Street Address</Label>
-          <Input
-            type="text"
-            value={location}
-            onChange={(e) => {
-              const val = e.target.value;
-              setLocation(val);
-              updateSnapshotField('location', val);
-            }}
-            placeholder="e.g. 500 Lake Shore Dr, Chicago, IL"
-          />
-        </FormGroup>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <FormGroup>
+            <Label>Location Name</Label>
+            <Input
+              type="text"
+              value={locationName}
+              onChange={(e) => {
+                const val = e.target.value;
+                setLocationName(val);
+                updateSnapshotField('locationName', val);
+              }}
+              placeholder="e.g. The Grand Ballroom"
+            />
+          </FormGroup>
+
+          <FormGroup>
+            <Label>Street Address</Label>
+            <Input
+              type="text"
+              value={location}
+              onChange={(e) => {
+                const val = e.target.value;
+                setLocation(val);
+                updateSnapshotField('location', val);
+              }}
+              placeholder="e.g. 500 Lake Shore Dr, Chicago, IL"
+            />
+          </FormGroup>
+        </div>
       </div>
 
       <FormGroup>
@@ -584,6 +710,49 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
           placeholder="e.g. Dining"
         />
       </FormGroup>
+
+      <div className="space-y-2" data-testid="sub-event-attire-section">
+        <FormGroup>
+          <Label>Dress Code / Attire (Optional)</Label>
+          <Input
+            type="text"
+            maxLength={300}
+            value={attireRules}
+            onChange={(e) => {
+              const val = e.target.value;
+              setAttireRules(val);
+              updateSnapshotField('attireRules', val);
+              if (validationError) setValidationError(null);
+            }}
+            placeholder="e.g. Cocktail Attire"
+          />
+        </FormGroup>
+        <div
+          className="flex flex-wrap gap-1.5 pt-0.5"
+          role="group"
+          aria-label="Dress code suggestions"
+        >
+          {ATTIRE_SUGGESTION_CHIPS.map((chip) => {
+            const isSelected = attireRules.trim().toLowerCase() === chip.toLowerCase();
+            return (
+              <button
+                key={chip}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => handleSelectAttireChip(chip)}
+                className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                  isSelected
+                    ? 'border-rose-300 bg-rose-50 font-semibold text-rose-900 dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200'
+                    : 'border-gray-200 bg-gray-100 text-gray-700 hover:bg-gray-200 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                }`}
+              >
+                {isSelected && <span aria-hidden="true">✓&nbsp;</span>}
+                <span>{chip}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       <FormGroup>
         <Label>Description</Label>

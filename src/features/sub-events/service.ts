@@ -717,8 +717,8 @@ export class SubEventService {
         id: found.id,
         title: found.title,
         description: found.description || '',
-        startTime: found.startTime.toISOString(),
-        endTime: found.endTime.toISOString(),
+        startTime: found.startTime ? found.startTime.toISOString() : null,
+        endTime: found.endTime ? found.endTime.toISOString() : null,
         locationName: found.locationName || '',
         location: found.location || '',
         category: found.category || '',
@@ -906,7 +906,11 @@ export class SubEventService {
           if (!matchedGuest) return false;
           return evt.accesses.some((acc) => acc.invitationCodeId === matchedGuest.id);
         })
-        .sort((a, b) => a.startTime.getTime() - b.startTime.getTime())
+        .sort((a, b) => {
+          const aTime = a.startTime ? a.startTime.getTime() : Infinity;
+          const bTime = b.startTime ? b.startTime.getTime() : Infinity;
+          return aTime - bTime;
+        })
         .map((evt) => {
           const rsvp = matchedGuest
             ? evt.rsvps.find((entry) => entry.invitationCodeId === matchedGuest.id) ?? null
@@ -915,8 +919,8 @@ export class SubEventService {
             id: evt.id,
             title: evt.title,
             description: evt.description || '',
-            startTime: evt.startTime.toISOString(),
-            endTime: evt.endTime.toISOString(),
+            startTime: evt.startTime ? evt.startTime.toISOString() : null,
+            endTime: evt.endTime ? evt.endTime.toISOString() : null,
             locationName: evt.locationName || '',
             location: evt.location || '',
             category: evt.category || '',
@@ -2533,6 +2537,7 @@ export class SubEventService {
                   'locationName', s."locationName",
                   'location', s."location",
                   'category', s."category",
+                  'attireRules', s."attireRules",
                   'isPrivate', s."isPrivate",
                   'mealOptions', s."mealOptions",
                   'customQuestions', s."customQuestions",
@@ -2765,6 +2770,7 @@ export class SubEventService {
       locationName?: string;
       location?: string;
       category?: string;
+      attireRules?: string;
       isPrivate: boolean;
       mealOptions?: MealOptionDTO[];
       customQuestions?: CustomRsvpQuestionDTO[];
@@ -2785,6 +2791,7 @@ export class SubEventService {
         locationName: e.locationName || '',
         location: e.location || '',
         category: e.category || '',
+        attireRules: e.attireRules || '',
         isPrivate: e.isPrivate,
         ...(e.mealOptions !== undefined ? { mealOptions: normalizeMealOptions(e.mealOptions) } : {}),
         ...(e.customQuestions !== undefined

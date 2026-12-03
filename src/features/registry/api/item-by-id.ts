@@ -37,11 +37,14 @@ const validatedPutHandler = createValidatedRoute({
   handler: async (_request: NextRequest, { params, body }: { params: { id: string }, body: any }) => {
     const { id } = params;
     const updatedData = body;
+    const isFund =
+      updatedData.itemType === 'CASH_FUND' || updatedData.itemType === 'EXPERIENCE_FUND';
 
     const updatedItem = await registryService.updateItem(id, {
       ...updatedData,
       imageUrl: updatedData.imageUrl === null ? undefined : updatedData.imageUrl,
-      isGroupGift: !!updatedData.isGroupGift,
+      isGroupGift: isFund ? true : Boolean(updatedData.isGroupGift),
+      ...(isFund ? { quantity: 1 } : {}),
     });
 
     return NextResponse.json({ message: 'Item updated successfully', item: updatedItem });

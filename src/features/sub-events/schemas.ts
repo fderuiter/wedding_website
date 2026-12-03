@@ -71,7 +71,55 @@ export const CustomRsvpQuestionsListSchema = z
     });
   });
 
-const SubEventSchema = z.object({
+function hasScheduledTimestamp(value: unknown): boolean {
+  if (value instanceof Date) {
+    return !Number.isNaN(value.getTime());
+  }
+  if (typeof value === 'string') {
+    return value.trim().length > 0;
+  }
+  return false;
+}
+
+function refineSubEventScheduleWindow(
+  val: Record<string, unknown>,
+  ctx: z.RefinementCtx,
+  options: { isPartial?: boolean } = {}
+): void {
+  const rawStart = val.startTime;
+  const rawEnd = val.endTime;
+  const hasStart = hasScheduledTimestamp(rawStart);
+  const hasEnd = hasScheduledTimestamp(rawEnd);
+
+  if (hasEnd && !hasStart && (!options.isPartial || rawStart !== undefined)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['endTime'],
+      message: 'Start time is required when an end time is provided.',
+    });
+    return;
+  }
+
+  if (hasStart && hasEnd) {
+    const startMs =
+      rawStart instanceof Date
+        ? rawStart.getTime()
+        : new Date(String(rawStart).trim()).getTime();
+    const endMs =
+      rawEnd instanceof Date
+        ? rawEnd.getTime()
+        : new Date(String(rawEnd).trim()).getTime();
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs < startMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['endTime'],
+        message: 'End time cannot precede start time.',
+      });
+    }
+  }
+}
+
+const SubEventBaseSchema = z.object({
   id: z.string(),
   title: z.string().min(1, 'Title is required.'),
   description: z.string().optional().default(''),
@@ -80,6 +128,11 @@ const SubEventSchema = z.object({
   locationName: z.string().optional().default(''),
   location: z.string().optional().default(''),
   category: z.string().optional().default(''),
+  attireRules: z
+    .string()
+    .trim()
+    .max(300, 'Dress code / attire cannot exceed 300 characters.')
+    .nullish(),
   isPrivate: z.boolean().default(false),
   mealOptions: MealOptionsListSchema.optional().default([]),
   customQuestions: CustomRsvpQuestionsListSchema.optional().default([]),
@@ -87,14 +140,29 @@ const SubEventSchema = z.object({
   updatedAt: z.union([z.string(), z.date()]).optional(),
 });
 
+/**
+ * @internal
+ */
+export const SubEventSchema = SubEventBaseSchema.superRefine((val, ctx) => {
+  refineSubEventScheduleWindow(val, ctx, { isPartial: false });
+});
+
 export type SubEventDTO = z.infer<typeof SubEventSchema>;
 
-export const SubEventInputSchema = deriveAdminInputSchema(SubEventSchema, false);
-export const SubEventUpdateInputSchema = deriveAdminInputSchema(SubEventSchema, true).extend({
-  choiceRenames: z
-    .record(z.string().max(100), z.record(z.string().max(150), z.string().max(150)))
-    .optional(),
-});
+export const SubEventInputSchema = deriveAdminInputSchema(SubEventBaseSchema, false).superRefine(
+  (val, ctx) => {
+    refineSubEventScheduleWindow(val, ctx, { isPartial: false });
+  }
+);
+export const SubEventUpdateInputSchema = deriveAdminInputSchema(SubEventBaseSchema, true)
+  .extend({
+    choiceRenames: z
+      .record(z.string().max(100), z.record(z.string().max(150), z.string().max(150)))
+      .optional(),
+  })
+  .superRefine((val, ctx) => {
+    refineSubEventScheduleWindow(val, ctx, { isPartial: true });
+  });
 
 export const SubEventMemberRsvpItemSchema = z.object({
   householdMemberId: z.string().trim().min(1, 'Household member ID is required.'),

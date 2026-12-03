@@ -11,6 +11,7 @@ const samplePlatedEvent: EditableSubEvent = {
   endTime: '2026-09-19T23:00:00.000Z',
   locationName: 'Grand Pavilion Ballroom',
   category: 'Reception',
+  attireRules: 'Black Tie Optional',
   isPrivate: false,
   mealOptions: [
     {

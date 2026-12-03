@@ -1664,5 +1664,74 @@ describe('InteractiveTimeline Component', () => {
       });
       expect(document.activeElement).not.toBe(document.body);
     });
+
+    it('renders unscheduled sub-events with attire guidance while hiding AddToCalendar until startTime is set', () => {
+      const mixedEvents: ContentNodeDTO[] = [
+        sampleEvents[0],
+        {
+          id: 'event-brunch-tbd',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Farewell Brunch',
+            startTime: '',
+            endTime: '',
+            categoryTags: ['Dining'],
+            locationName: 'Harbor Patio',
+            attireRules: 'Casual Resort Wear',
+            description: 'Drop-in coffee and pastries before departures.',
+          },
+          createdAt: new Date('2026-01-04'),
+          updatedAt: new Date('2026-01-04'),
+        },
+      ];
+
+      render(<InteractiveTimeline events={mixedEvents} timezone="UTC" />);
+
+      expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
+      expect(screen.getByText('Farewell Brunch')).toBeInTheDocument();
+      expect(screen.getByText('Casual Resort Wear')).toBeInTheDocument();
+
+      // Only the scheduled Rehearsal Dinner card renders Add to Calendar
+      const calendarButtons = screen.getAllByRole('button', { name: /add to calendar/i });
+      expect(calendarButtons).toHaveLength(1);
+    });
+
+    it('hides every AddToCalendar button when showAddToCalendar is disabled via prop or /api/schedule response', async () => {
+      const { unmount } = render(
+        <InteractiveTimeline events={sampleEvents} timezone="UTC" showAddToCalendar={false} />
+      );
+      expect(screen.getByText('Wedding Ceremony')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /add to calendar/i })).not.toBeInTheDocument();
+      unmount();
+
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          isGuest: false,
+          rsvpOpen: true,
+          timezone: 'UTC',
+          showAddToCalendar: false,
+          data: [
+            {
+              id: 'se-1',
+              title: 'Main Ceremony',
+              startTime: '2026-06-20T15:00:00.000Z',
+              endTime: '2026-06-20T16:00:00.000Z',
+              attireRules: 'Black Tie Optional',
+              isPrivate: false,
+              isReadOnly: false,
+              userRsvp: null,
+            },
+          ],
+        }),
+      });
+
+      render(<InteractiveTimeline events={[]} timezone="UTC" />);
+      expect(await screen.findByText('Main Ceremony')).toBeInTheDocument();
+      expect(screen.getByText('Black Tie Optional')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /add to calendar/i })).not.toBeInTheDocument();
+    });
   });
 });

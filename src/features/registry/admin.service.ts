@@ -3,6 +3,11 @@ import { BaseRepository } from '@/core/infrastructure/repository';
 import { createBatchAuditSnapshots } from '@/lib/audit';
 import { RegistryItemInputSchema, RegistryItemDTO } from './schemas';
 import { handleMediaFields } from '@/features/admin';
+import {
+  assertGroupGiftMutationAllowed,
+  lockRegistryItemRows,
+  recomputeRegistryItemLedger,
+} from './repository';
 
 function hasMediaFields(data: Record<string, unknown>): boolean {
   return (
@@ -74,10 +79,64 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
   async update(id: string, data: any, author: string = 'Admin'): Promise<RegistryItemDTO> {
     return this.repo.transaction(async (txRepo) => {
       await this.validate(data, txRepo.client);
-      const processedData = await this.preSave(data, txRepo.client, author, true);
+      await lockRegistryItemRows(txRepo.client, [id]);
+
+      const rawPatch = (data ?? {}) as Record<string, unknown>;
+      const needsExistingCheck =
+        rawPatch.isGroupGift !== undefined ||
+        rawPatch.price !== undefined ||
+        rawPatch.itemType !== undefined ||
+        rawPatch.quantity !== undefined;
+
+      let existing: any;
+      if (needsExistingCheck) {
+        if (typeof txRepo.model?.findUnique === 'function') {
+          existing = await txRepo.model.findUnique({
+            where: { id },
+            include: { contributors: true },
+          });
+        } else if (typeof txRepo.model?.findMany === 'function') {
+          const rows = await txRepo.model.findMany({
+            where: { id },
+            include: { contributors: true },
+          });
+          existing = Array.isArray(rows) ? rows[0] : undefined;
+        }
+      }
+
+      if (existing) {
+        assertGroupGiftMutationAllowed(existing, rawPatch);
+      }
+
+      const normalizedInput: Record<string, unknown> = { ...rawPatch };
+      const effectiveItemType = (normalizedInput.itemType ?? existing?.itemType) as
+        | string
+        | undefined;
+      if (effectiveItemType === 'CASH_FUND' || effectiveItemType === 'EXPERIENCE_FUND') {
+        if (normalizedInput.itemType !== undefined || normalizedInput.isGroupGift !== undefined) {
+          normalizedInput.isGroupGift = true;
+        }
+        if (normalizedInput.itemType !== undefined || normalizedInput.quantity !== undefined) {
+          normalizedInput.quantity = 1;
+        }
+      }
+
+      const processedData = await this.preSave(normalizedInput, txRepo.client, author, true);
       const record = await txRepo.update(id, processedData);
-      await this.createSnapshot(record.id, record, author, txRepo.client);
-      return record;
+
+      if (!existing && record) {
+        assertGroupGiftMutationAllowed(record, normalizedInput);
+      }
+
+      const syncedRecord =
+        (await recomputeRegistryItemLedger(txRepo.client, record.id, {
+          skipLock: true,
+          fallbackItem: record,
+          parseOutput: false,
+        })) ?? record;
+
+      await this.createSnapshot(syncedRecord.id, syncedRecord, author, txRepo.client);
+      return syncedRecord;
     });
   }
 
@@ -90,13 +149,59 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
     }
     return this.repo.transaction(async (txRepo) => {
       await this.validate(data, txRepo.client);
-      const processedData = await this.preSave(data, txRepo.client, author, true);
+      await lockRegistryItemRows(txRepo.client, ids);
+
+      const rawPatch = (data ?? {}) as Record<string, unknown>;
+      const needsExistingCheck =
+        rawPatch.isGroupGift !== undefined ||
+        rawPatch.price !== undefined ||
+        rawPatch.itemType !== undefined;
+
+      let existingVerified = false;
+      if (needsExistingCheck && typeof txRepo.model?.findMany === 'function') {
+        const existingRows = await txRepo.model.findMany({
+          where: { id: { in: ids } },
+          include: { contributors: true },
+        });
+        if (Array.isArray(existingRows)) {
+          existingVerified = true;
+          for (const existing of existingRows) {
+            assertGroupGiftMutationAllowed(existing, rawPatch);
+          }
+        }
+      }
+
+      const normalizedInput: Record<string, unknown> = { ...rawPatch };
+      if (
+        normalizedInput.itemType === 'CASH_FUND' ||
+        normalizedInput.itemType === 'EXPERIENCE_FUND'
+      ) {
+        normalizedInput.isGroupGift = true;
+        normalizedInput.quantity = 1;
+      }
+
+      const processedData = await this.preSave(normalizedInput, txRepo.client, author, true);
       const records = await txRepo.updateManyAndReturn({
         where: { id: { in: ids } },
         data: processedData,
       });
-      await this.createBatchSnapshots(records, author, txRepo.client);
-      return records;
+
+      const syncedRecords: RegistryItemDTO[] = [];
+      for (const record of records) {
+        if (!existingVerified && record) {
+          assertGroupGiftMutationAllowed(record, normalizedInput);
+        }
+        const synced =
+          (await recomputeRegistryItemLedger(txRepo.client, record.id, {
+            skipLock: true,
+            fallbackItem: record,
+            parseOutput: false,
+          })) ?? record;
+        syncedRecords.push(synced);
+      }
+
+      await this.createBatchSnapshots(syncedRecords, author, txRepo.client);
+      return syncedRecords;
     });
   }
 

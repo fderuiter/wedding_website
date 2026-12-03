@@ -22,7 +22,7 @@ const DEFAULT_POSTGRES_QUERY_TIMEOUT_MS = 10_000;
 let lastSnapshotUuidMs = 0;
 let lastSnapshotUuidSeq = 0;
 
-function generateMonotonicSnapshotId(): string {
+function generateMonotonicSnapshotIdentity(): { id: string; createdAt: Date } {
   const rand = new Uint8Array(8);
   globalThis.crypto.getRandomValues(rand);
 
@@ -46,7 +46,22 @@ function generateMonotonicSnapshotId(): string {
     randHex += rand[i].toString(16).padStart(2, '0');
   }
 
-  return `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-${verSeqHex}-${randHex.slice(0, 4)}-${randHex.slice(4, 16)}`;
+  return {
+    id: `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-${verSeqHex}-${randHex.slice(0, 4)}-${randHex.slice(4, 16)}`,
+    createdAt: new Date(lastSnapshotUuidMs),
+  };
+}
+
+function withMonotonicSnapshotDefaults<T extends Record<string, unknown>>(item: T): T {
+  if (item.id !== undefined && item.createdAt !== undefined) {
+    return item;
+  }
+  const generated = generateMonotonicSnapshotIdentity();
+  return {
+    ...item,
+    ...(item.id === undefined ? { id: generated.id } : {}),
+    ...(item.createdAt === undefined ? { createdAt: generated.createdAt } : {}),
+  };
 }
 
 function attachMonotonicSnapshotIds(baseClient: PrismaClient): PrismaClient {
@@ -58,20 +73,24 @@ function attachMonotonicSnapshotIds(baseClient: PrismaClient): PrismaClient {
     query: {
       snapshotVersion: {
         create({ args, query }) {
-          if (args.data && typeof args.data === 'object' && args.data.id === undefined) {
-            args.data = { ...args.data, id: generateMonotonicSnapshotId() };
+          if (args.data && typeof args.data === 'object') {
+            args.data = withMonotonicSnapshotDefaults(
+              args.data as Record<string, unknown>
+            ) as typeof args.data;
           }
           return query(args);
         },
         createMany({ args, query }) {
           if (Array.isArray(args.data)) {
             args.data = args.data.map((item) =>
-              item && typeof item === 'object' && item.id === undefined
-                ? { ...item, id: generateMonotonicSnapshotId() }
+              item && typeof item === 'object'
+                ? (withMonotonicSnapshotDefaults(item as Record<string, unknown>) as typeof item)
                 : item
             );
-          } else if (args.data && typeof args.data === 'object' && args.data.id === undefined) {
-            args.data = { ...args.data, id: generateMonotonicSnapshotId() };
+          } else if (args.data && typeof args.data === 'object') {
+            args.data = withMonotonicSnapshotDefaults(
+              args.data as Record<string, unknown>
+            ) as typeof args.data;
           }
           return query(args);
         },
