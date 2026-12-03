@@ -1,12 +1,12 @@
 'use client';
-import { Fragment, useState, useEffect, useCallback } from 'react';
+import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { AdminViewState } from '@/components/admin/AdminViewState';
 import { PhotoUploadQRModal } from '@/components/admin/PhotoUploadQRModal';
 import { Button } from '@/components/ui/Button';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { FormGroup, Label, Input, Checkbox } from '@/components/ui/forms';
-import { apiClient } from '@/lib/apiClient';
+import { apiClient, getResponsePaginationMeta } from '@/lib/apiClient';
 import type { MediaDTO } from '@/features/media';
 import { MediaImage } from '@/components/MediaImage';
 import Dropzone from '@/components/Dropzone';
@@ -28,6 +28,38 @@ interface PendingPhoto {
   data?: any;
 }
 
+interface PendingModerationSnapshot {
+  photos: PendingPhoto[];
+  pendingCount: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+interface BatchModerationItemResult {
+  id: string;
+  success: boolean;
+  action?: string;
+  error?: string;
+}
+
+function extractActionErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (err && typeof err === 'object') {
+    const maybeError = (err as { error?: unknown; message?: unknown }).error ??
+      (err as { message?: unknown }).message;
+    if (typeof maybeError === 'string' && maybeError.trim()) {
+      return maybeError.trim();
+    }
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  return fallback;
+}
+
 interface MediaDashboardContentProps {
   media: MediaDTO[];
   loading: boolean;
@@ -37,6 +69,12 @@ interface MediaDashboardContentProps {
   setPage: React.Dispatch<React.SetStateAction<number>>;
   pendingPhotos: PendingPhoto[];
   setPendingPhotos: React.Dispatch<React.SetStateAction<PendingPhoto[]>>;
+  pendingPage: number;
+  pendingLimit: number;
+  pendingTotal: number;
+  pendingTotalPages: number;
+  setPendingTotal: React.Dispatch<React.SetStateAction<number>>;
+  fetchPendingPhotos: (_targetPage?: number) => Promise<void>;
   drawerOpen: boolean;
   setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   a11yNotice: string;
@@ -63,6 +101,12 @@ function MediaDashboardContent({
   setPage,
   pendingPhotos,
   setPendingPhotos,
+  pendingPage,
+  pendingLimit,
+  pendingTotal,
+  pendingTotalPages,
+  setPendingTotal,
+  fetchPendingPhotos,
   drawerOpen,
   setDrawerOpen,
   a11yNotice,
@@ -86,9 +130,46 @@ function MediaDashboardContent({
   const [pendingEdits, setPendingEdits] = useState<
     Record<string, { caption: string; uploaderName: string }>
   >({});
+  const [pendingItemErrors, setPendingItemErrors] = useState<Record<string, string>>({});
   const [isExporting, setIsExporting] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const { confirm, addToast } = useToast();
+
+  const effectivePendingTotal = Math.max(pendingTotal, pendingPhotos.length);
+
+  const announcePoliteStatus = (message: string) => {
+    setA11yNotice((prev) => (prev === message ? `${message} ` : message));
+  };
+
+  const clearPendingItemError = (id: string) => {
+    setPendingItemErrors((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const reconcilePendingAfterRemoval = async (removedIds: string[]) => {
+    if (removedIds.length === 0) return;
+    const removedSet = new Set(removedIds);
+    const removedVisibleCount = pendingPhotos.filter((p) => removedSet.has(p.id)).length;
+    if (removedVisibleCount === 0) return;
+
+    const remainingOnPage = pendingPhotos.length - removedVisibleCount;
+    const nextTotal = Math.max(0, effectivePendingTotal - removedVisibleCount);
+    const hadOffPageItems =
+      effectivePendingTotal > pendingPhotos.length || pendingTotalPages > 1 || pendingPage > 1;
+
+    setPendingPhotos((prev) => prev.filter((p) => !removedSet.has(p.id)));
+    setPendingTotal(nextTotal);
+
+    if (hadOffPageItems && nextTotal > 0) {
+      const targetModerationPage =
+        remainingOnPage === 0 && pendingPage > 1 ? pendingPage - 1 : pendingPage;
+      await fetchPendingPhotos(targetModerationPage);
+    }
+  };
 
   const handleOpenQrModal = () => {
     setQrModalOpen(true);
@@ -138,18 +219,28 @@ function MediaDashboardContent({
         }
         : { id, action: 'approve' };
       await apiClient.patch('/api/admin/photos/moderation', payload);
-      setPendingPhotos((prev) => prev.filter((p) => p.id !== id));
+      setSelectedPendingIds((prev) => prev.filter((i) => i !== id));
       setPendingEdits((prev) => {
         if (!(id in prev)) return prev;
         const next = { ...prev };
         delete next[id];
         return next;
       });
-      setA11yNotice('Photo approved successfully.');
+      clearPendingItemError(id);
+      await reconcilePendingAfterRemoval([id]);
+      announcePoliteStatus('Photo approved successfully.');
       fetchMedia(page, { background: true });
     } catch (e) {
       console.error(e);
-      setA11yNotice('Failed to approve photo.');
+      const detail = extractActionErrorMessage(e, 'Unable to approve photo.');
+      setPendingItemErrors((prev) => ({
+        ...prev,
+        [id]: 'Approval failed — retry below',
+      }));
+      addToast(`Failed to approve photo: ${detail}`, 'error');
+      announcePoliteStatus(
+        `Photo approval failed (${detail}). Item remains in the moderation queue for retry.`
+      );
     }
   };
 
@@ -160,7 +251,6 @@ function MediaDashboardContent({
     if (!confirmed) return;
     try {
       await apiClient.patch('/api/admin/photos/moderation', { id, action: 'reject' });
-      setPendingPhotos((prev) => prev.filter((p) => p.id !== id));
       setSelectedPendingIds((prev) => prev.filter((i) => i !== id));
       setPendingEdits((prev) => {
         if (!(id in prev)) return prev;
@@ -168,11 +258,85 @@ function MediaDashboardContent({
         delete next[id];
         return next;
       });
-      setA11yNotice('Photo rejected and removed.');
+      clearPendingItemError(id);
+      await reconcilePendingAfterRemoval([id]);
+      announcePoliteStatus('Photo rejected and removed.');
+      fetchMedia(page, { background: true });
     } catch (e) {
       console.error(e);
-      setA11yNotice('Failed to reject photo.');
+      const detail = extractActionErrorMessage(e, 'Unable to reject photo.');
+      setPendingItemErrors((prev) => ({
+        ...prev,
+        [id]: 'Rejection failed — retry below',
+      }));
+      addToast(`Failed to reject photo: ${detail}`, 'error');
+      announcePoliteStatus(
+        `Photo rejection failed (${detail}). Item remains in the moderation queue for retry.`
+      );
     }
+  };
+
+  const parseBatchModerationOutcome = (
+    rawRes: unknown,
+    requestedIds: string[]
+  ): {
+    succeededIds: string[];
+    failedMap: Record<string, string>;
+  } => {
+    const envelope =
+      rawRes && typeof rawRes === 'object'
+        ? (rawRes as {
+          failedCount?: unknown;
+          succeededCount?: unknown;
+          results?: unknown;
+          data?: {
+            failedCount?: unknown;
+            succeededCount?: unknown;
+            results?: unknown;
+          };
+        })
+        : undefined;
+    const inner =
+      envelope?.data && typeof envelope.data === 'object' ? envelope.data : envelope;
+    const rawResults = Array.isArray(inner?.results)
+      ? (inner!.results as BatchModerationItemResult[])
+      : Array.isArray(envelope?.results)
+        ? (envelope!.results as BatchModerationItemResult[])
+        : undefined;
+
+    if (rawResults) {
+      const succeededIds: string[] = [];
+      const failedMap: Record<string, string> = {};
+      for (const item of rawResults) {
+        if (!item || typeof item.id !== 'string') continue;
+        if (item.success) {
+          succeededIds.push(item.id);
+        } else {
+          failedMap[item.id] =
+            typeof item.error === 'string' && item.error.trim()
+              ? item.error.trim()
+              : 'Moderation request failed';
+        }
+      }
+      return { succeededIds, failedMap };
+    }
+
+    const failedCount =
+      typeof inner?.failedCount === 'number'
+        ? inner.failedCount
+        : typeof envelope?.failedCount === 'number'
+          ? envelope.failedCount
+          : 0;
+
+    if (failedCount > 0) {
+      const failedMap: Record<string, string> = {};
+      for (const id of requestedIds) {
+        failedMap[id] = 'Moderation request failed';
+      }
+      return { succeededIds: [], failedMap };
+    }
+
+    return { succeededIds: requestedIds, failedMap: {} };
   };
 
   const handleBatchApprove = async (idsToApprove: string[] = selectedPendingIds) => {
@@ -188,25 +352,71 @@ function MediaDashboardContent({
         Object.keys(batchPendingEdits).length > 0
           ? { ids: idsToApprove, action: 'approve', pendingEdits: batchPendingEdits }
           : { ids: idsToApprove, action: 'approve' };
-      await apiClient.post('/api/admin/photos/moderation/batch', payload);
-      setPendingPhotos((prev) => prev.filter((p) => !idsToApprove.includes(p.id)));
-      setSelectedPendingIds((prev) => prev.filter((id) => !idsToApprove.includes(id)));
-      setPendingEdits((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const id of idsToApprove) {
-          if (id in next) {
-            delete next[id];
-            changed = true;
+      const res = await apiClient.post('/api/admin/photos/moderation/batch', payload);
+      const { succeededIds, failedMap } = parseBatchModerationOutcome(res, idsToApprove);
+      const succeededSet = new Set(succeededIds);
+      const failedIds = Object.keys(failedMap);
+
+      if (succeededIds.length > 0) {
+        setSelectedPendingIds((prev) => prev.filter((id) => !succeededSet.has(id)));
+        setPendingEdits((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of succeededIds) {
+            if (id in next) {
+              delete next[id];
+              changed = true;
+            }
           }
-        }
-        return changed ? next : prev;
-      });
-      setA11yNotice(`Successfully approved ${idsToApprove.length} photo(s).`);
-      fetchMedia(page, { background: true });
+          return changed ? next : prev;
+        });
+        setPendingItemErrors((prev) => {
+          const next = { ...prev };
+          for (const id of succeededIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        await reconcilePendingAfterRemoval(succeededIds);
+        fetchMedia(page, { background: true });
+      }
+
+      if (failedIds.length > 0) {
+        setPendingItemErrors((prev) => {
+          const next = { ...prev };
+          for (const id of failedIds) {
+            next[id] = 'Approval failed — retry below';
+          }
+          return next;
+        });
+        setSelectedPendingIds((prev) => Array.from(new Set([...prev, ...failedIds])));
+        const noun = failedIds.length === 1 ? 'photo' : 'photos';
+        const remainClause =
+          failedIds.length === 1 ? 'Failed item remains selected.' : 'Failed items remain selected.';
+        addToast(
+          `${failedIds.length} ${noun} in batch could not be approved. ${remainClause}`,
+          'error'
+        );
+        announcePoliteStatus(
+          `Batch approval finished with ${succeededIds.length} approved and ${failedIds.length} failed. Failed ${noun} remain visible and selected in the moderation drawer for retry.`
+        );
+      } else {
+        announcePoliteStatus(`Successfully approved ${succeededIds.length} photo(s).`);
+      }
     } catch (e) {
       console.error(e);
-      setA11yNotice('Failed to approve selected photos.');
+      const detail = extractActionErrorMessage(e, 'Unable to approve selected photos.');
+      setPendingItemErrors((prev) => {
+        const next = { ...prev };
+        for (const id of idsToApprove) {
+          next[id] = 'Approval failed — retry below';
+        }
+        return next;
+      });
+      addToast(`Failed to approve selected photos: ${detail}`, 'error');
+      announcePoliteStatus(
+        `Batch photo approval failed (${detail}). Selected photos remain in the moderation drawer for retry.`
+      );
     }
   };
 
@@ -217,24 +427,74 @@ function MediaDashboardContent({
     );
     if (!confirmed) return;
     try {
-      await apiClient.post('/api/admin/photos/moderation/batch', { ids: idsToReject, action: 'reject' });
-      setPendingPhotos((prev) => prev.filter((p) => !idsToReject.includes(p.id)));
-      setSelectedPendingIds((prev) => prev.filter((id) => !idsToReject.includes(id)));
-      setPendingEdits((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const id of idsToReject) {
-          if (id in next) {
-            delete next[id];
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
+      const res = await apiClient.post('/api/admin/photos/moderation/batch', {
+        ids: idsToReject,
+        action: 'reject',
       });
-      setA11yNotice(`Successfully rejected and removed ${idsToReject.length} photo(s).`);
+      const { succeededIds, failedMap } = parseBatchModerationOutcome(res, idsToReject);
+      const succeededSet = new Set(succeededIds);
+      const failedIds = Object.keys(failedMap);
+
+      if (succeededIds.length > 0) {
+        setSelectedPendingIds((prev) => prev.filter((id) => !succeededSet.has(id)));
+        setPendingEdits((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of succeededIds) {
+            if (id in next) {
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        setPendingItemErrors((prev) => {
+          const next = { ...prev };
+          for (const id of succeededIds) {
+            delete next[id];
+          }
+          return next;
+        });
+        await reconcilePendingAfterRemoval(succeededIds);
+        fetchMedia(page, { background: true });
+      }
+
+      if (failedIds.length > 0) {
+        setPendingItemErrors((prev) => {
+          const next = { ...prev };
+          for (const id of failedIds) {
+            next[id] = 'Rejection failed — retry below';
+          }
+          return next;
+        });
+        setSelectedPendingIds((prev) => Array.from(new Set([...prev, ...failedIds])));
+        const noun = failedIds.length === 1 ? 'photo' : 'photos';
+        const remainClause =
+          failedIds.length === 1 ? 'Failed item remains selected.' : 'Failed items remain selected.';
+        addToast(
+          `${failedIds.length} ${noun} in batch could not be rejected. ${remainClause}`,
+          'error'
+        );
+        announcePoliteStatus(
+          `Batch rejection finished with ${succeededIds.length} removed and ${failedIds.length} failed. Failed ${noun} remain visible and selected in the moderation drawer for retry.`
+        );
+      } else {
+        announcePoliteStatus(`Successfully rejected and removed ${succeededIds.length} photo(s).`);
+      }
     } catch (e) {
       console.error(e);
-      setA11yNotice('Failed to reject selected photos.');
+      const detail = extractActionErrorMessage(e, 'Unable to reject selected photos.');
+      setPendingItemErrors((prev) => {
+        const next = { ...prev };
+        for (const id of idsToReject) {
+          next[id] = 'Rejection failed — retry below';
+        }
+        return next;
+      });
+      addToast(`Failed to reject selected photos: ${detail}`, 'error');
+      announcePoliteStatus(
+        `Batch photo rejection failed (${detail}). Selected photos remain in the moderation drawer for retry.`
+      );
     }
   };
 
@@ -277,9 +537,31 @@ function MediaDashboardContent({
         await apiClient.post('/api/media', createPayload);
       }
       setIsEditing(false);
+      announcePoliteStatus('Media item saved successfully.');
       fetchMedia(page, { background: true });
+      if (currentMedia.id && currentMedia.publishToGallery === true) {
+        const approvedPendingIds = pendingPhotos
+          .filter(
+            (p) =>
+              p.id === currentMedia.id ||
+              p.mediaId === currentMedia.id ||
+              p.data?.mediaId === currentMedia.id
+          )
+          .map((p) => p.id);
+        if (approvedPendingIds.length > 0) {
+          setSelectedPendingIds((prev) =>
+            prev.filter((pid) => !approvedPendingIds.includes(pid))
+          );
+          await reconcilePendingAfterRemoval(approvedPendingIds);
+        }
+      }
     } catch (e) {
       console.error(e);
+      const detail = extractActionErrorMessage(e, 'Unable to save media changes.');
+      addToast(`Failed to save media: ${detail}`, 'error');
+      announcePoliteStatus(
+        `Media save failed (${detail}). Edit form remains open so you can review and retry.`
+      );
     }
   };
 
@@ -288,14 +570,57 @@ function MediaDashboardContent({
     if (!confirmed) return;
     try {
       await apiClient.delete(`/api/media/${id}`);
-      setSelectedIds(prev => prev.filter(i => i !== id));
+      setSelectedIds((prev) => prev.filter((i) => i !== id));
+
+      const matchingPendingIds = pendingPhotos
+        .filter((p) => p.id === id || p.mediaId === id || p.data?.mediaId === id)
+        .map((p) => p.id);
+      const pruneSet = new Set([id, ...matchingPendingIds]);
+
+      setSelectedPendingIds((prev) => prev.filter((pid) => !pruneSet.has(pid)));
+      setPendingEdits((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const pid of pruneSet) {
+          if (pid in next) {
+            delete next[pid];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      setPendingItemErrors((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const pid of pruneSet) {
+          if (pid in next) {
+            delete next[pid];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      if (matchingPendingIds.length > 0) {
+        await reconcilePendingAfterRemoval(matchingPendingIds);
+      } else {
+        setPendingPhotos((prev) => prev.filter((p) => !pruneSet.has(p.id)));
+      }
+
+      announcePoliteStatus('Media asset deleted.');
+
       if (media.length === 1 && page > 1) {
-        setPage(p => p - 1);
+        setPage((p) => p - 1);
       } else {
         fetchMedia(page, { background: true });
       }
     } catch (e) {
       console.error(e);
+      const detail = extractActionErrorMessage(e, 'Unable to delete media asset.');
+      addToast(detail, 'error');
+      announcePoliteStatus(
+        `Media deletion blocked (${detail}). The item remains in the media library.`
+      );
     }
   };
 
@@ -329,7 +654,9 @@ function MediaDashboardContent({
     } catch (e) {
       console.error('Failed to export media archive:', e);
       addToast('Failed to export media archive. Please retry the download.', 'error');
-      setA11yNotice('Failed to export media archive. Please retry the download.');
+      announcePoliteStatus(
+        'Media archive export failed. Check your selection and retry the ZIP download.'
+      );
     } finally {
       setIsExporting(false);
     }
@@ -337,7 +664,13 @@ function MediaDashboardContent({
 
   return (
     <div className="py-10 px-4 sm:px-6 max-w-7xl mx-auto">
-      <div role="status" aria-live="polite" className="sr-only" data-testid="moderation-announcer">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="moderation-announcer"
+      >
         {a11yNotice}
       </div>
 
@@ -430,12 +763,12 @@ function MediaDashboardContent({
           >
             <Icon name="Camera" className="w-4 h-4" />
             <span>Moderation Queue</span>
-            {pendingPhotos.length > 0 && (
+            {effectivePendingTotal > 0 && (
               <span
                 data-testid="pending-count-badge"
                 className="ml-1 px-2 py-0.5 text-xs font-bold rounded-full bg-amber-500 text-stone-900"
               >
-                {pendingPhotos.length}
+                {effectivePendingTotal}
               </span>
             )}
           </Button>
@@ -467,7 +800,7 @@ function MediaDashboardContent({
 
             <div className="flex items-center gap-3">
               <span className="text-xs font-semibold px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-800" data-testid="pending-photo-counter">
-                {pendingPhotos.length} Pending
+                {effectivePendingTotal} Pending
               </span>
               <button
                 type="button"
@@ -537,13 +870,18 @@ function MediaDashboardContent({
                     (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
                   const createdDate = photo.createdAt ? new Date(photo.createdAt).toLocaleString() : 'Recently';
                   const isSelected = selectedPendingIds.includes(photo.id);
+                  const itemError = pendingItemErrors[photo.id];
 
                   return (
                     <div
                       key={photo.id}
                       data-testid={`pending-photo-card-${photo.id}`}
                       className={`p-4 rounded-xl border bg-white dark:bg-stone-950 shadow-sm flex flex-col justify-between transition-all ${
-                        isSelected ? 'border-amber-500 ring-2 ring-amber-500/50' : 'border-stone-200 dark:border-stone-800'
+                        itemError
+                          ? 'border-red-400 ring-2 ring-amber-500/70'
+                          : isSelected
+                            ? 'border-amber-500 ring-2 ring-amber-500/50'
+                            : 'border-stone-200 dark:border-stone-800'
                       }`}
                     >
                       <div>
@@ -564,9 +902,18 @@ function MediaDashboardContent({
                             fallbackAlt="Unlabelled media asset"
                             className="object-cover w-full h-full"
                           />
-                          <span className="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-500 text-stone-900 shadow">
-                            Pending
-                          </span>
+                          {itemError ? (
+                            <span
+                              data-testid={`pending-error-badge-${photo.id}`}
+                              className="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-red-700 text-white shadow"
+                            >
+                              Pending · Save Error
+                            </span>
+                          ) : (
+                            <span className="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-500 text-stone-900 shadow">
+                              Pending
+                            </span>
+                          )}
                         </div>
                         <div
                           className="text-sm font-semibold text-stone-800 dark:text-stone-200 line-clamp-2 mb-1"
@@ -629,6 +976,16 @@ function MediaDashboardContent({
                             />
                           </div>
                         </div>
+
+                        {itemError && (
+                          <p
+                            data-testid={`pending-item-error-${photo.id}`}
+                            className="text-xs text-red-700 dark:text-red-300 font-medium flex items-center gap-1 mb-3"
+                          >
+                            <Icon name="AlertTriangle" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{itemError}</span>
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2 pt-3 border-t border-stone-100 dark:border-stone-900">
@@ -659,6 +1016,61 @@ function MediaDashboardContent({
                   );
                 })}
               </div>
+
+              {(pendingTotalPages > 1 || effectivePendingTotal > pendingLimit) && (
+                <footer
+                  data-testid="moderation-pagination-controls"
+                  className="mt-6 pt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-600 dark:text-stone-300"
+                >
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={pendingPage <= 1}
+                    onClick={() => {
+                      void fetchPendingPhotos(Math.max(1, pendingPage - 1));
+                    }}
+                    data-testid="moderation-prev-page-btn"
+                    aria-label="Previous moderation page"
+                  >
+                    Previous
+                  </Button>
+                  <span
+                    className="font-medium text-stone-700 dark:text-stone-200"
+                    data-testid="moderation-pagination-summary"
+                  >
+                    {(() => {
+                      const resolvedTotalPages = Math.max(
+                        pendingTotalPages,
+                        Math.ceil(effectivePendingTotal / Math.max(1, pendingLimit))
+                      );
+                      const rangeStart = (pendingPage - 1) * pendingLimit + 1;
+                      const rangeEnd = Math.min(
+                        effectivePendingTotal,
+                        rangeStart + pendingPhotos.length - 1
+                      );
+                      return `Page ${pendingPage} of ${resolvedTotalPages} · Showing ${rangeStart}–${rangeEnd} of ${effectivePendingTotal} pending`;
+                    })()}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={
+                      pendingPage >=
+                      Math.max(
+                        pendingTotalPages,
+                        Math.ceil(effectivePendingTotal / Math.max(1, pendingLimit))
+                      )
+                    }
+                    onClick={() => {
+                      void fetchPendingPhotos(pendingPage + 1);
+                    }}
+                    data-testid="moderation-next-page-btn"
+                    aria-label="Next moderation page"
+                  >
+                    Next Page
+                  </Button>
+                </footer>
+              )}
             </>
           )}
         </div>
@@ -786,17 +1198,56 @@ function MediaDashboardContent({
 
                   <div className="relative h-32 w-full mb-4">
                     <MediaImage media={m} fallbackUrl="/images/placeholder.png" fallbackAlt="Unlabelled media asset" className="object-cover w-full h-full rounded" />
-                    {m.publishToGallery && (
-                      <StatusBadge
-                        tone="success"
-                        variant="solid"
-                        size="xs"
-                        data-testid={`gallery-published-badge-${m.id}`}
-                        className="absolute top-2 right-2 font-bold uppercase shadow"
-                      >
-                        In Gallery
-                      </StatusBadge>
-                    )}
+                    <div className="absolute top-2 right-2 flex flex-col items-end gap-1 z-10 pointer-events-none">
+                      {m.publishToGallery && (
+                        <StatusBadge
+                          tone="success"
+                          variant="solid"
+                          size="xs"
+                          data-testid={`gallery-published-badge-${m.id}`}
+                          className="font-bold uppercase shadow"
+                        >
+                          In Gallery
+                        </StatusBadge>
+                      )}
+                      {!m.publishToGallery &&
+                        (m.moderationStatus === 'PENDING' ||
+                          pendingPhotos.some(
+                            (p) => p.mediaId === m.id || p.data?.mediaId === m.id
+                          )) && (
+                        <StatusBadge
+                          tone="warning"
+                          variant="solid"
+                          size="xs"
+                          data-testid={`media-pending-badge-${m.id}`}
+                          className="font-bold uppercase shadow"
+                        >
+                          Pending Review
+                        </StatusBadge>
+                      )}
+                      {!m.publishToGallery && m.moderationStatus === 'APPROVED' && (
+                        <StatusBadge
+                          tone="neutral"
+                          variant="solid"
+                          size="xs"
+                          data-testid={`media-hidden-badge-${m.id}`}
+                          className="font-bold uppercase shadow"
+                        >
+                          Hidden
+                        </StatusBadge>
+                      )}
+                      {m.isSample && (
+                        <StatusBadge
+                          tone="info"
+                          variant="solid"
+                          size="xs"
+                          data-testid={`media-sample-badge-${m.id}`}
+                          className="font-bold uppercase shadow"
+                        >
+                          Sample
+                        </StatusBadge>
+                      )}
+                    </div>
                   </div>
                   <div className="text-sm truncate mb-1" title={m.url}>{m.url}</div>
                   <div className="text-sm text-gray-500 dark:text-gray-400 mb-1">
@@ -949,19 +1400,92 @@ interface MediaSnapshotSetters {
   setError: React.Dispatch<React.SetStateAction<string | null>>;
 }
 
-async function requestPendingPhotos(): Promise<PendingPhoto[] | null> {
-  const res = await apiClient.get<unknown>('/api/admin/photos/moderation');
-  if (typeof res === 'object' && res !== null) {
-    const envelope = res as { photos?: unknown; data?: unknown };
-    if (Array.isArray(envelope.photos)) {
-      return envelope.photos as PendingPhoto[];
+async function requestPendingPhotos(
+  targetPage: number = 1,
+  targetLimit: number = 50
+): Promise<PendingModerationSnapshot | null> {
+  const endpoint =
+    targetPage === 1 && targetLimit === 50
+      ? '/api/admin/photos/moderation'
+      : `/api/admin/photos/moderation?page=${targetPage}&limit=${targetLimit}`;
+  const res = await apiClient.get<unknown>(endpoint);
+  const attachedMeta =
+    typeof getResponsePaginationMeta === 'function' ? getResponsePaginationMeta(res) : undefined;
+
+  if (typeof res === 'object' && res !== null && !Array.isArray(res)) {
+    const envelope = res as {
+      photos?: unknown;
+      data?: unknown;
+      pendingCount?: unknown;
+      total?: unknown;
+      counts?: { PENDING?: unknown };
+      pagination?: {
+        page?: unknown;
+        limit?: unknown;
+        total?: unknown;
+        totalPages?: unknown;
+      };
+    };
+    const photos = Array.isArray(envelope.photos)
+      ? (envelope.photos as PendingPhoto[])
+      : Array.isArray(envelope.data)
+        ? (envelope.data as PendingPhoto[])
+        : null;
+    if (!photos) {
+      return null;
     }
-    if (Array.isArray(envelope.data)) {
-      return envelope.data as PendingPhoto[];
-    }
+
+    const totalFromEnvelope =
+      typeof envelope.pendingCount === 'number'
+        ? envelope.pendingCount
+        : typeof envelope.pagination?.total === 'number'
+          ? envelope.pagination.total
+          : typeof envelope.total === 'number'
+            ? envelope.total
+            : typeof envelope.counts?.PENDING === 'number'
+              ? envelope.counts.PENDING
+              : attachedMeta?.totalCount;
+
+    const pendingCount =
+      typeof totalFromEnvelope === 'number' ? totalFromEnvelope : photos.length;
+    const resolvedPage =
+      typeof envelope.pagination?.page === 'number'
+        ? envelope.pagination.page
+        : attachedMeta?.page ?? targetPage;
+    const resolvedLimit =
+      typeof envelope.pagination?.limit === 'number'
+        ? envelope.pagination.limit
+        : attachedMeta?.limit ?? targetLimit;
+    const resolvedTotalPages =
+      typeof envelope.pagination?.totalPages === 'number'
+        ? envelope.pagination.totalPages
+        : attachedMeta?.totalPages ??
+          (pendingCount > 0 ? Math.ceil(pendingCount / Math.max(1, resolvedLimit)) : 0);
+
+    return {
+      photos,
+      pendingCount,
+      page: resolvedPage,
+      limit: resolvedLimit,
+      totalPages: resolvedTotalPages,
+    };
   }
+
   if (Array.isArray(res)) {
-    return res as PendingPhoto[];
+    const photos = res as PendingPhoto[];
+    const pendingCount = attachedMeta?.totalCount ?? photos.length;
+    const resolvedPage = attachedMeta?.page ?? targetPage;
+    const resolvedLimit = attachedMeta?.limit ?? targetLimit;
+    const resolvedTotalPages =
+      attachedMeta?.totalPages ??
+      (pendingCount > 0 ? Math.ceil(pendingCount / Math.max(1, resolvedLimit)) : 0);
+    return {
+      photos,
+      pendingCount,
+      page: resolvedPage,
+      limit: resolvedLimit,
+      totalPages: resolvedTotalPages,
+    };
   }
   return null;
 }
@@ -1030,6 +1554,16 @@ export default function MediaDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pendingPhotos, setPendingPhotos] = useState<PendingPhoto[]>([]);
+  const [pendingPage, setPendingPage] = useState(1);
+  const [pendingLimit, setPendingLimit] = useState(50);
+  const [pendingTotal, setPendingTotal] = useState(0);
+  const [pendingTotalPages, setPendingTotalPages] = useState(1);
+  const pendingPageRef = useRef(pendingPage);
+  const pendingLimitRef = useRef(pendingLimit);
+  useEffect(() => {
+    pendingPageRef.current = pendingPage;
+    pendingLimitRef.current = pendingLimit;
+  }, [pendingPage, pendingLimit]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [a11yNotice, setA11yNotice] = useState<string>('');
 
@@ -1148,16 +1682,26 @@ export default function MediaDashboardPage() {
     }
   }, []);
 
-  const fetchPendingPhotos = async () => {
-    try {
-      const photos = await requestPendingPhotos();
-      if (photos !== null) {
-        setPendingPhotos(photos);
+  const applyPendingSnapshot = useCallback((snapshot: PendingModerationSnapshot | null) => {
+    if (!snapshot) return;
+    setPendingPhotos(snapshot.photos);
+    setPendingTotal(snapshot.pendingCount);
+    setPendingPage(snapshot.page);
+    setPendingLimit(snapshot.limit);
+    setPendingTotalPages(snapshot.totalPages);
+  }, []);
+
+  const fetchPendingPhotos = useCallback(
+    async (targetPendingPage = pendingPage) => {
+      try {
+        const snapshot = await requestPendingPhotos(targetPendingPage, pendingLimit);
+        applyPendingSnapshot(snapshot);
+      } catch (e: unknown) {
+        console.error('Failed to load pending photos:', e);
       }
-    } catch (e: unknown) {
-      console.error('Failed to load pending photos:', e);
-    }
-  };
+    },
+    [pendingPage, pendingLimit, applyPendingSnapshot]
+  );
 
   const fetchMedia = async (targetPage = page, options?: { background?: boolean }) => {
     if (!options?.background) {
@@ -1206,10 +1750,10 @@ export default function MediaDashboardPage() {
         }
       });
 
-    const pendingTask = requestPendingPhotos()
-      .then((photos) => {
-        if (!cancelled && photos !== null) {
-          setPendingPhotos(photos);
+    const pendingTask = requestPendingPhotos(pendingPageRef.current, pendingLimitRef.current)
+      .then((snapshot) => {
+        if (!cancelled && snapshot !== null) {
+          applyPendingSnapshot(snapshot);
         }
       })
       .catch((e: unknown) => {
@@ -1235,10 +1779,10 @@ export default function MediaDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [page, limit, applyPhotoQrSnapshot]);
+  }, [page, limit, applyPhotoQrSnapshot, applyPendingSnapshot]);
 
   const handleRetry = async () => {
-    await Promise.all([fetchMedia(page), fetchPendingPhotos()]);
+    await Promise.all([fetchMedia(page), fetchPendingPhotos(pendingPage)]);
   };
 
   const ToastBoundary =
@@ -1261,6 +1805,12 @@ export default function MediaDashboardPage() {
           setPage={handleSetPage}
           pendingPhotos={pendingPhotos}
           setPendingPhotos={setPendingPhotos}
+          pendingPage={pendingPage}
+          pendingLimit={pendingLimit}
+          pendingTotal={pendingTotal}
+          pendingTotalPages={pendingTotalPages}
+          setPendingTotal={setPendingTotal}
+          fetchPendingPhotos={fetchPendingPhotos}
           drawerOpen={drawerOpen}
           setDrawerOpen={setDrawerOpen}
           a11yNotice={a11yNotice}

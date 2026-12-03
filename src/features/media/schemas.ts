@@ -23,6 +23,7 @@ export const MediaSchema = z.object({
   isDecorative: z.boolean(),
   isSample: z.boolean().optional().default(false),
   publishToGallery: z.boolean().optional(),
+  moderationStatus: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
   caption: z.string().max(500).optional(),
   uploaderName: z.string().max(100).optional(),
   createdAt: z.union([z.date(), z.string()]).optional(),

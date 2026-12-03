@@ -761,6 +761,14 @@
                           "publishToGallery": {
                             "type": "boolean"
                           },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
+                          },
                           "caption": {
                             "type": "string",
                             "maxLength": 500
@@ -938,6 +946,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -1131,6 +1147,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -3870,6 +3894,14 @@
                           "publishToGallery": {
                             "type": "boolean"
                           },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
+                          },
                           "caption": {
                             "type": "string",
                             "maxLength": 500
@@ -4053,6 +4085,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -4295,6 +4335,14 @@
                           },
                           "publishToGallery": {
                             "type": "boolean"
+                          },
+                          "moderationStatus": {
+                            "type": "string",
+                            "enum": [
+                              "PENDING",
+                              "APPROVED",
+                              "REJECTED"
+                            ]
                           },
                           "caption": {
                             "type": "string",
@@ -15860,6 +15908,32 @@
         "responses": {
           "200": {
             "description": "Successful response",
+            "headers": {
+              "X-Total-Count": {
+                "description": "Total matching record count before pagination",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Page": {
+                "description": "Current 1-based page number",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Limit": {
+                "description": "Effective page size limit applied to the query",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Total-Pages": {
+                "description": "Total pages available at the current limit",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -24394,6 +24468,15 @@
                           "type": "boolean",
                           "nullable": true
                         },
+                        "moderationStatus": {
+                          "type": "string",
+                          "enum": [
+                            "PENDING",
+                            "APPROVED",
+                            "REJECTED"
+                          ],
+                          "nullable": true
+                        },
                         "caption": {
                           "type": "string",
                           "nullable": true
@@ -24581,6 +24664,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too Many Requests",
             "content": {
@@ -24619,6 +24712,14 @@
         "parameters": [
           {
             "name": "ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "urls",
             "in": "query",
             "required": false,
             "schema": {
@@ -24741,6 +24842,19 @@
                 "type": "object",
                 "properties": {
                   "ids": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "urls": {
                     "anyOf": [
                       {
                         "type": "array",
@@ -25088,6 +25202,15 @@
                         },
                         "publishToGallery": {
                           "type": "boolean",
+                          "nullable": true
+                        },
+                        "moderationStatus": {
+                          "type": "string",
+                          "enum": [
+                            "PENDING",
+                            "APPROVED",
+                            "REJECTED"
+                          ],
                           "nullable": true
                         },
                         "caption": {
@@ -26961,6 +27084,14 @@
                       "publishToGallery": {
                         "type": "boolean"
                       },
+                      "moderationStatus": {
+                        "type": "string",
+                        "enum": [
+                          "PENDING",
+                          "APPROVED",
+                          "REJECTED"
+                        ]
+                      },
                       "caption": {
                         "type": "string",
                         "maxLength": 500
@@ -27518,6 +27649,14 @@
                             },
                             "publishToGallery": {
                               "type": "boolean"
+                            },
+                            "moderationStatus": {
+                              "type": "string",
+                              "enum": [
+                                "PENDING",
+                                "APPROVED",
+                                "REJECTED"
+                              ]
                             },
                             "caption": {
                               "type": "string",
@@ -28185,6 +28324,14 @@
                       },
                       "publishToGallery": {
                         "type": "boolean"
+                      },
+                      "moderationStatus": {
+                        "type": "string",
+                        "enum": [
+                          "PENDING",
+                          "APPROVED",
+                          "REJECTED"
+                        ]
                       },
                       "caption": {
                         "type": "string",

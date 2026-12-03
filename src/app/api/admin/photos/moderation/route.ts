@@ -28,19 +28,29 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const curLimit = result?.limit || (limit && !isNaN(limit) ? limit : 50);
   const totalPages = typeof result?.totalPages === 'number' ? result.totalPages : (curLimit > 0 ? Math.ceil(total / curLimit) : 1);
 
-  return NextResponse.json({
-    success: true,
-    pendingCount: total,
-    count: photos.length,
-    photos: photos,
-    data: photos,
-    pagination: {
-      page: curPage,
-      limit: curLimit,
-      total: total,
-      totalPages: totalPages,
+  return NextResponse.json(
+    {
+      success: true,
+      pendingCount: total,
+      count: photos.length,
+      photos: photos,
+      data: photos,
+      pagination: {
+        page: curPage,
+        limit: curLimit,
+        total: total,
+        totalPages: totalPages,
+      },
     },
-  });
+    {
+      headers: {
+        'X-Total-Count': String(total),
+        'X-Page': String(curPage),
+        'X-Limit': String(curLimit),
+        'X-Total-Pages': String(totalPages),
+      },
+    }
+  );
 });
 
 export const PATCH = withApiMiddleware(async (request: NextRequest) => {
