@@ -50,7 +50,7 @@ interface ThemeConfigurationPanelProps {
   mode?: 'full' | 'essentials';
 }
 
-export function ThemeConfigurationPanel({
+export const ThemeConfigurationPanel = React.memo(function ThemeConfigurationPanel({
   values,
   onChange,
   className = '',
@@ -597,4 +597,4 @@ export function ThemeConfigurationPanel({
       )}
     </div>
   );
-}
+});

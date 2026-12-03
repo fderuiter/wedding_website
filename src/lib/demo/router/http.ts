@@ -212,64 +212,6 @@ export function createMinimalPdfBytes(title: string, lines: string[]): Uint8Arra
   return buildSimplePdfBytes(title, lines);
 }
 
-export function createMinimalZipBytes(filename: string, content: string): Uint8Array {
-  const nameBytes = new TextEncoder().encode(filename);
-  const dataBytes = new TextEncoder().encode(content);
-  const crcTable = new Uint32Array(256);
-  for (let n = 0; n < 256; n += 1) {
-    let c = n;
-    for (let k = 0; k < 8; k += 1) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    crcTable[n] = c >>> 0;
-  }
-  let crc = 0xffffffff;
-  for (let i = 0; i < dataBytes.length; i += 1) {
-    crc = crcTable[(crc ^ dataBytes[i]) & 0xff] ^ (crc >>> 8);
-  }
-  crc = (crc ^ 0xffffffff) >>> 0;
-
-  const localHeaderLen = 30 + nameBytes.length;
-  const centralDirLen = 46 + nameBytes.length;
-  const endRecordLen = 22;
-  const total = localHeaderLen + dataBytes.length + centralDirLen + endRecordLen;
-  const buf = new Uint8Array(total);
-  const view = new DataView(buf.buffer);
-
-  // Local file header
-  view.setUint32(0, 0x04034b50, true);
-  view.setUint16(4, 20, true);
-  view.setUint16(8, 0, true);
-  view.setUint32(14, crc, true);
-  view.setUint32(18, dataBytes.length, true);
-  view.setUint32(22, dataBytes.length, true);
-  view.setUint16(26, nameBytes.length, true);
-  buf.set(nameBytes, 30);
-  buf.set(dataBytes, localHeaderLen);
-
-  // Central directory header
-  const cdOffset = localHeaderLen + dataBytes.length;
-  view.setUint32(cdOffset, 0x02014b50, true);
-  view.setUint16(cdOffset + 4, 20, true);
-  view.setUint16(cdOffset + 6, 20, true);
-  view.setUint32(cdOffset + 16, crc, true);
-  view.setUint32(cdOffset + 20, dataBytes.length, true);
-  view.setUint32(cdOffset + 24, dataBytes.length, true);
-  view.setUint16(cdOffset + 28, nameBytes.length, true);
-  view.setUint32(cdOffset + 42, 0, true);
-  buf.set(nameBytes, cdOffset + 46);
-
-  // End of central directory
-  const eocdOffset = cdOffset + centralDirLen;
-  view.setUint32(eocdOffset, 0x06054b50, true);
-  view.setUint16(eocdOffset + 8, 1, true);
-  view.setUint16(eocdOffset + 10, 1, true);
-  view.setUint32(eocdOffset + 12, centralDirLen, true);
-  view.setUint32(eocdOffset + 16, cdOffset, true);
-
-  return buf;
-}
-
 export function upsertInvitationsIntoStaticDemoStore(records: InvitationCodeDTO[]): void {
   if (typeof window === 'undefined' || records.length === 0) return;
   const store = (

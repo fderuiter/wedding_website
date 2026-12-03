@@ -247,9 +247,19 @@ function hasSettingsDraftChanges(
   for (const key of keys) {
     const currVal = normalizeComparableConfigValue(currentConfig, key);
     const baseVal = normalizeComparableConfigValue(baseConfig, key);
-    if (JSON.stringify(currVal) !== JSON.stringify(baseVal)) {
-      return true;
+    if (currVal === baseVal) {
+      continue;
     }
+    if (
+      typeof currVal === 'object' &&
+      currVal !== null &&
+      typeof baseVal === 'object' &&
+      baseVal !== null &&
+      JSON.stringify(currVal) === JSON.stringify(baseVal)
+    ) {
+      continue;
+    }
+    return true;
   }
   return false;
 }
@@ -574,29 +584,32 @@ export default function AdminSettingsPage() {
     }
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
-    const { name, value } = e.target;
-    const nextFieldValue =
-      e.target instanceof HTMLInputElement && e.target.type === 'checkbox'
-        ? e.target.checked
-        : name === 'maxPendingReservations'
-          ? value === ''
-            ? ''
-            : Number(value)
-          : value;
-    setLocalConfig((prev) => {
-      const next: SettingsDraftConfig = {
-        ...(prev ?? {}),
-        [name]: nextFieldValue,
-      };
-      if (name === 'partner1Name') {
-        next.brideName = value;
-      } else if (name === 'partner2Name') {
-        next.groomName = value;
-      }
-      return next;
-    });
-  };
+  const handleChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+      const { name, value } = e.target;
+      const nextFieldValue =
+        e.target instanceof HTMLInputElement && e.target.type === 'checkbox'
+          ? e.target.checked
+          : name === 'maxPendingReservations'
+            ? value === ''
+              ? ''
+              : Number(value)
+            : value;
+      setLocalConfig((prev) => {
+        const next: SettingsDraftConfig = {
+          ...(prev ?? {}),
+          [name]: nextFieldValue,
+        };
+        if (name === 'partner1Name') {
+          next.brideName = value;
+        } else if (name === 'partner2Name') {
+          next.groomName = value;
+        }
+        return next;
+      });
+    },
+    [setLocalConfig],
+  );
 
   const handleBackToDashboard = async () => {
     if (!(await confirmDiscardChanges())) return;
@@ -615,19 +628,203 @@ export default function AdminSettingsPage() {
   };
 
   const isMultisite = Boolean(localConfig?.multisiteEnabled);
-  const ceremonyConfirmation = formatVenueCeremonyConfirmation(
-    localConfig?.weddingDate,
-    localConfig?.ceremonyTime,
-    localConfig?.timezone || 'America/Chicago',
+  const draftWeddingDate = localConfig?.weddingDate;
+  const draftCeremonyTime = localConfig?.ceremonyTime;
+  const draftTimezone = localConfig?.timezone || 'America/Chicago';
+  const ceremonyConfirmation = useMemo(
+    () =>
+      formatVenueCeremonyConfirmation(
+        draftWeddingDate,
+        draftCeremonyTime,
+        draftTimezone,
+      ),
+    [draftWeddingDate, draftCeremonyTime, draftTimezone],
   );
-  const draftPreviewWeddingDateIso =
-    (localConfig?.weddingDate
-      ? normalizeVenueWeddingDate(
-        localConfig.weddingDate,
-        localConfig.timezone || 'America/Chicago',
-        localConfig.ceremonyTime,
-      )?.toISOString()
-      : undefined) ?? new Date().toISOString();
+  const draftPreviewWeddingDateIso = useMemo(
+    () =>
+      (draftWeddingDate
+        ? normalizeVenueWeddingDate(
+          draftWeddingDate,
+          draftTimezone,
+          draftCeremonyTime,
+        )?.toISOString()
+        : undefined) ?? new Date().toISOString(),
+    [draftWeddingDate, draftCeremonyTime, draftTimezone],
+  );
+  const currentModules = useMemo(
+    () => resolveModuleConfig(localConfig?.modules),
+    [localConfig?.modules],
+  );
+  const handleTimezoneChange = useCallback(
+    (val: string) => setLocalConfig((prev) => ({ ...(prev ?? {}), timezone: val })),
+    [setLocalConfig],
+  );
+  const themePanelValues = useMemo(
+    () => ({
+      colorPrimary: localConfig?.colorPrimary,
+      colorSecondary: localConfig?.colorSecondary,
+      themePreset: localConfig?.themePreset,
+      layoutContainerMaxWidth: localConfig?.layoutContainerMaxWidth,
+      layoutGridGap: localConfig?.layoutGridGap,
+      layoutCardPadding: localConfig?.layoutCardPadding,
+      layoutBorderRadius: localConfig?.layoutBorderRadius,
+      themeTokens: localConfig?.themeTokens,
+      printBg: localConfig?.printBg || localConfig?.themeTokens?.['--print-bg'],
+      printText: localConfig?.printText || localConfig?.themeTokens?.['--print-text'],
+      printBorder: localConfig?.printBorder || localConfig?.themeTokens?.['--print-border'],
+      printHeaderBorder:
+        localConfig?.printHeaderBorder || localConfig?.themeTokens?.['--print-header-border'],
+      printBadgeBg: localConfig?.printBadgeBg || localConfig?.themeTokens?.['--print-badge-bg'],
+    }),
+    [
+      localConfig?.colorPrimary,
+      localConfig?.colorSecondary,
+      localConfig?.themePreset,
+      localConfig?.layoutContainerMaxWidth,
+      localConfig?.layoutGridGap,
+      localConfig?.layoutCardPadding,
+      localConfig?.layoutBorderRadius,
+      localConfig?.themeTokens,
+      localConfig?.printBg,
+      localConfig?.printText,
+      localConfig?.printBorder,
+      localConfig?.printHeaderBorder,
+      localConfig?.printBadgeBg,
+    ],
+  );
+  const currentThemePreset = localConfig?.themePreset || 'classic';
+  const handleThemePanelChange = useCallback(
+    (updated: Partial<SettingsDraftConfig>) => {
+      const prevPreset = currentThemePreset;
+      const nextPreset = (updated.themePreset as string | undefined) || prevPreset;
+      const isPresetSwitch = Boolean(updated.themePreset && updated.themePreset !== prevPreset);
+
+      if (isPresetSwitch) {
+        const filteredRows = themeOverrideRows.filter((row) => {
+          const k = row.key.trim();
+          if (!k) return true;
+          const cleaned = stripPresetDefaultTokens({ [k]: row.value }, nextPreset, prevPreset);
+          return Object.prototype.hasOwnProperty.call(cleaned, k);
+        });
+        setOverrideRowsState({
+          base: initialConfig as SettingsDraftConfig | null | undefined,
+          rows: filteredRows,
+        });
+      }
+
+      setLocalConfig((prev) => {
+        const activePrevPreset = prev?.themePreset || 'classic';
+        const activeNextPreset =
+          (updated.themePreset as string | undefined) || activePrevPreset;
+        let nextThemeTokens: Record<string, string>;
+
+        if (updated.themePreset && updated.themePreset !== activePrevPreset) {
+          nextThemeTokens = stripPresetDefaultTokens(
+            updated.themeTokens ?? prev?.themeTokens,
+            activeNextPreset,
+            activePrevPreset,
+          );
+        } else if (updated.themeTokens !== undefined) {
+          const customNonPrint: Record<string, string> = {};
+          for (const [k, v] of Object.entries(prev?.themeTokens || {})) {
+            if (!isPrintTokenKey(k) && typeof v === 'string') {
+              customNonPrint[k] = v;
+            }
+          }
+          nextThemeTokens = {
+            ...customNonPrint,
+            ...updated.themeTokens,
+          };
+        } else {
+          nextThemeTokens = prev?.themeTokens || {};
+        }
+
+        return {
+          ...(prev ?? {}),
+          ...updated,
+          themeTokens: nextThemeTokens,
+        };
+      });
+    },
+    [currentThemePreset, initialConfig, setLocalConfig, themeOverrideRows],
+  );
+
+  const draftLatitude = localConfig?.latitude;
+  const draftLongitude = localConfig?.longitude;
+  const verifiedVenueCoordinates = useMemo(
+    () => ({
+      latitude:
+        typeof draftLatitude === 'number'
+          ? draftLatitude
+          : draftLatitude !== undefined && draftLatitude !== ''
+            ? Number(draftLatitude)
+            : undefined,
+      longitude:
+        typeof draftLongitude === 'number'
+          ? draftLongitude
+          : draftLongitude !== undefined && draftLongitude !== ''
+            ? Number(draftLongitude)
+            : undefined,
+    }),
+    [draftLatitude, draftLongitude],
+  );
+  const handleVenueAddressSelect = useCallback(
+    (match: {
+      name: string;
+      streetAddress: string;
+      displayName: string;
+      city: string;
+      state: string;
+      zip: string;
+      latitude: number;
+      longitude: number;
+    }) => {
+      setLocalConfig((prev) => ({
+        ...(prev ?? {}),
+        venueName:
+          !isNonPlaceholderVenueText(prev?.venueName) && match.name
+            ? match.name
+            : prev?.venueName || match.name,
+        venueAddress:
+          match.streetAddress || match.displayName || prev?.venueAddress || '',
+        venueCity: match.city || prev?.venueCity || '',
+        venueState: match.state || prev?.venueState || '',
+        venueZip: match.zip || prev?.venueZip || '',
+        latitude: match.latitude,
+        longitude: match.longitude,
+      }));
+    },
+    [setLocalConfig],
+  );
+  const handlePreviewRestore = useCallback(() => {
+    setConfigOverride(null);
+    setOverrideRowsState(null);
+    setSavedBaselineState(null);
+    fetchAll();
+  }, [fetchAll]);
+  const previewDraftData = useMemo(
+    () =>
+      localConfig
+        ? {
+          ...localConfig,
+          smtpPass: undefined,
+          resendApiKey: undefined,
+          sendgridApiKey: undefined,
+          twilioAuthToken: undefined,
+          shippingRecipientName: undefined,
+          shippingAddressLine1: undefined,
+          shippingAddressLine2: undefined,
+          shippingCity: undefined,
+          shippingState: undefined,
+          shippingZip: undefined,
+          shippingCountry: undefined,
+          shippingPhone: undefined,
+          shippingDeliveryNotes: undefined,
+          weddingDate: draftPreviewWeddingDateIso,
+        }
+        : null,
+    [localConfig, draftPreviewWeddingDateIso],
+  );
 
   return (
     <AdminViewState
@@ -640,30 +837,9 @@ export default function AdminSettingsPage() {
         <AdminPreviewLayout
           previewUrl="/"
           draftType="config"
-          draftData={{
-            ...localConfig,
-            smtpPass: undefined,
-            resendApiKey: undefined,
-            sendgridApiKey: undefined,
-            twilioAuthToken: undefined,
-            shippingRecipientName: undefined,
-            shippingAddressLine1: undefined,
-            shippingAddressLine2: undefined,
-            shippingCity: undefined,
-            shippingState: undefined,
-            shippingZip: undefined,
-            shippingCountry: undefined,
-            shippingPhone: undefined,
-            shippingDeliveryNotes: undefined,
-            weddingDate: draftPreviewWeddingDateIso,
-          }}
+          draftData={previewDraftData}
           entityId={selectedProfileId}
-          onRestore={() => {
-            setConfigOverride(null);
-            setOverrideRowsState(null);
-            setSavedBaselineState(null);
-            fetchAll();
-          }}
+          onRestore={handlePreviewRestore}
         >
           <div className="mx-auto max-w-4xl p-6">
             <div className="flex justify-between items-center mb-8">
@@ -744,7 +920,7 @@ export default function AdminSettingsPage() {
                     <Label>Venue Timezone</Label>
                     <SearchableTimezoneSelect
                       value={localConfig.timezone || ''}
-                      onChange={(val) => setLocalConfig((prev) => ({ ...(prev ?? {}), timezone: val }))}
+                      onChange={handleTimezoneChange}
                     />
                   </FormGroup>
                   {ceremonyConfirmation && (
@@ -799,36 +975,8 @@ export default function AdminSettingsPage() {
                   label="Search Address"
                   placeholder="Search venue name or street address..."
                   helperText="Select a verified location to fill street address, postal code, and map coordinates automatically."
-                  verifiedCoordinates={{
-                    latitude:
-                      typeof localConfig.latitude === 'number'
-                        ? localConfig.latitude
-                        : localConfig.latitude !== undefined && localConfig.latitude !== ''
-                          ? Number(localConfig.latitude)
-                          : undefined,
-                    longitude:
-                      typeof localConfig.longitude === 'number'
-                        ? localConfig.longitude
-                        : localConfig.longitude !== undefined && localConfig.longitude !== ''
-                          ? Number(localConfig.longitude)
-                          : undefined,
-                  }}
-                  onSelect={(match) => {
-                    setLocalConfig((prev) => ({
-                      ...(prev ?? {}),
-                      venueName:
-                        !isNonPlaceholderVenueText(prev?.venueName) && match.name
-                          ? match.name
-                          : prev?.venueName || match.name,
-                      venueAddress:
-                        match.streetAddress || match.displayName || prev?.venueAddress || '',
-                      venueCity: match.city || prev?.venueCity || '',
-                      venueState: match.state || prev?.venueState || '',
-                      venueZip: match.zip || prev?.venueZip || '',
-                      latitude: match.latitude,
-                      longitude: match.longitude,
-                    }));
-                  }}
+                  verifiedCoordinates={verifiedVenueCoordinates}
+                  onSelect={handleVenueAddressSelect}
                 />
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <FormGroup>
@@ -1288,79 +1436,8 @@ export default function AdminSettingsPage() {
               <section className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-md space-y-4">
                 <h2 className="text-xl font-semibold mb-4">Theme Customization</h2>
                 <ThemeConfigurationPanel
-                  values={{
-                    colorPrimary: localConfig.colorPrimary,
-                    colorSecondary: localConfig.colorSecondary,
-                    themePreset: localConfig.themePreset,
-                    layoutContainerMaxWidth: localConfig.layoutContainerMaxWidth,
-                    layoutGridGap: localConfig.layoutGridGap,
-                    layoutCardPadding: localConfig.layoutCardPadding,
-                    layoutBorderRadius: localConfig.layoutBorderRadius,
-                    themeTokens: localConfig.themeTokens,
-                    printBg: localConfig.printBg || localConfig.themeTokens?.['--print-bg'],
-                    printText: localConfig.printText || localConfig.themeTokens?.['--print-text'],
-                    printBorder: localConfig.printBorder || localConfig.themeTokens?.['--print-border'],
-                    printHeaderBorder: localConfig.printHeaderBorder || localConfig.themeTokens?.['--print-header-border'],
-                    printBadgeBg: localConfig.printBadgeBg || localConfig.themeTokens?.['--print-badge-bg'],
-                  }}
-                  onChange={(updated) => {
-                    const prevPreset = localConfig?.themePreset || 'classic';
-                    const nextPreset = (updated.themePreset as string | undefined) || prevPreset;
-                    const isPresetSwitch = Boolean(
-                      updated.themePreset && updated.themePreset !== prevPreset
-                    );
-
-                    if (isPresetSwitch) {
-                      const filteredRows = themeOverrideRows.filter((row) => {
-                        const k = row.key.trim();
-                        if (!k) return true;
-                        const cleaned = stripPresetDefaultTokens(
-                          { [k]: row.value },
-                          nextPreset,
-                          prevPreset
-                        );
-                        return Object.prototype.hasOwnProperty.call(cleaned, k);
-                      });
-                      setOverrideRowsState({
-                        base: initialConfig as SettingsDraftConfig | null | undefined,
-                        rows: filteredRows,
-                      });
-                    }
-
-                    setLocalConfig((prev) => {
-                      const activePrevPreset = prev?.themePreset || 'classic';
-                      const activeNextPreset =
-                        (updated.themePreset as string | undefined) || activePrevPreset;
-                      let nextThemeTokens: Record<string, string>;
-
-                      if (updated.themePreset && updated.themePreset !== activePrevPreset) {
-                        nextThemeTokens = stripPresetDefaultTokens(
-                          updated.themeTokens ?? prev?.themeTokens,
-                          activeNextPreset,
-                          activePrevPreset
-                        );
-                      } else if (updated.themeTokens !== undefined) {
-                        const customNonPrint: Record<string, string> = {};
-                        for (const [k, v] of Object.entries(prev?.themeTokens || {})) {
-                          if (!isPrintTokenKey(k) && typeof v === 'string') {
-                            customNonPrint[k] = v;
-                          }
-                        }
-                        nextThemeTokens = {
-                          ...customNonPrint,
-                          ...updated.themeTokens,
-                        };
-                      } else {
-                        nextThemeTokens = prev?.themeTokens || {};
-                      }
-
-                      return {
-                        ...(prev ?? {}),
-                        ...updated,
-                        themeTokens: nextThemeTokens,
-                      };
-                    });
-                  }}
+                  values={themePanelValues}
+                  onChange={handleThemePanelChange}
                 />
                 <div className="space-y-3 pt-4 border-t border-gray-200 dark:border-zinc-700" role="group" aria-labelledby="custom-theme-overrides-heading">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1464,7 +1541,6 @@ export default function AdminSettingsPage() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {Object.entries(FEATURE_METADATA).map(([id, meta]) => {
                     const featureId = id as FeatureId;
-                    const currentModules = resolveModuleConfig(localConfig.modules);
                     const isChecked = currentModules[featureId];
                     const isRegistryDisabled = !currentModules.registry;
                     const isDependencyBlocked = meta.dependencies?.includes('registry') && isRegistryDisabled;

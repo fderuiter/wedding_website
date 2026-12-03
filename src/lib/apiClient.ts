@@ -161,6 +161,22 @@ export class ApiClient {
         ? (data.data as T)
         : (data as T);
 
+    const rawPagination =
+      data &&
+      typeof data === 'object' &&
+      !Array.isArray(data) &&
+      typeof (data as { pagination?: unknown }).pagination === 'object' &&
+      (data as { pagination?: unknown }).pagination !== null
+        ? (data as {
+          pagination: {
+            total?: unknown;
+            page?: unknown;
+            limit?: unknown;
+            totalPages?: unknown;
+          };
+        }).pagination
+        : undefined;
+
     const payloadTotal =
       unwrapped &&
       typeof unwrapped === 'object' &&
@@ -172,10 +188,22 @@ export class ApiClient {
             !Array.isArray(data) &&
             typeof (data as { total?: unknown }).total === 'number'
           ? (data as { total: number }).total
-          : undefined;
+          : typeof rawPagination?.total === 'number'
+            ? rawPagination.total
+            : data &&
+                typeof data === 'object' &&
+                !Array.isArray(data) &&
+                typeof (data as { pendingCount?: unknown }).pendingCount === 'number'
+              ? (data as { pendingCount: number }).pendingCount
+              : undefined;
 
     const mergedMeta: ApiPaginationMeta = {
       ...(payloadTotal !== undefined ? { totalCount: payloadTotal } : {}),
+      ...(typeof rawPagination?.page === 'number' ? { page: rawPagination.page } : {}),
+      ...(typeof rawPagination?.limit === 'number' ? { limit: rawPagination.limit } : {}),
+      ...(typeof rawPagination?.totalPages === 'number'
+        ? { totalPages: rawPagination.totalPages }
+        : {}),
       ...headerMeta,
     };
 

@@ -846,4 +846,278 @@ describe('MediaDashboardPage', () => {
       });
     });
   });
+
+  it('renders Pending Review, Hidden, In Gallery, and Sample badges and prunes deleted items from pending queue', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return {
+          pendingCount: 1,
+          photos: [
+            {
+              id: 'node-pending-1',
+              mediaId: 'm-pending',
+              createdAt: '2026-06-20T20:00:00.000Z',
+              data: {
+                mediaId: 'm-pending',
+                url: '/uploads/photos/pending1.jpg',
+                caption: 'Pending Toast',
+                status: 'PENDING',
+              },
+            },
+          ],
+          pagination: { page: 1, limit: 50, total: 1, totalPages: 1 },
+        };
+      }
+      return [
+        {
+          id: 'm-gallery',
+          url: '/uploads/gallery.jpg',
+          altText: 'Published Shot',
+          isDecorative: false,
+          isSample: false,
+          publishToGallery: true,
+          moderationStatus: 'APPROVED',
+        },
+        {
+          id: 'm-pending',
+          url: '/uploads/photos/pending1.jpg',
+          altText: 'Pending Upload',
+          isDecorative: false,
+          isSample: false,
+          publishToGallery: false,
+          moderationStatus: 'PENDING',
+        },
+        {
+          id: 'm-hidden',
+          url: '/uploads/hidden.jpg',
+          altText: 'Hidden Shot',
+          isDecorative: false,
+          isSample: true,
+          publishToGallery: false,
+          moderationStatus: 'APPROVED',
+        },
+      ];
+    });
+    mockDelete.mockResolvedValue({ success: true });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('gallery-published-badge-m-gallery')).toHaveTextContent(
+        'In Gallery'
+      );
+    });
+    expect(screen.getByTestId('media-pending-badge-m-pending')).toHaveTextContent(
+      'Pending Review'
+    );
+    expect(screen.getByTestId('media-hidden-badge-m-hidden')).toHaveTextContent('Hidden');
+    expect(screen.getByTestId('media-sample-badge-m-hidden')).toHaveTextContent('Sample');
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+    const checkbox = screen.getByTestId('pending-checkbox-node-pending-1');
+    fireEvent.click(checkbox);
+    expect(screen.getByTestId('batch-approve-btn')).toHaveTextContent('Approve Selected (1)');
+
+    // Delete the pending media item from Media Library and confirm dialog
+    fireEvent.click(screen.getByRole('button', { name: 'Delete media: Pending Upload' }));
+    const confirmDialogBtn = await screen.findByRole('button', { name: 'Confirm' });
+    fireEvent.click(confirmDialogBtn);
+
+    await waitFor(() => {
+      expect(mockDelete).toHaveBeenCalledWith('/api/media/m-pending');
+      expect(screen.getByTestId('empty-moderation-queue')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('pending-count-badge')).not.toBeInTheDocument();
+  });
+
+  it('announces HTTP 409 delete errors and partial batch moderation failures via assertive alert toast and polite status without moving focus', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return {
+          pendingCount: 2,
+          photos: [
+            {
+              id: 'p-ok',
+              url: '/uploads/photos/ok.jpg',
+              caption: 'First Dance',
+              uploaderName: 'Clara',
+              createdAt: '2026-06-20T20:00:00.000Z',
+              data: { url: '/uploads/photos/ok.jpg', status: 'PENDING' },
+            },
+            {
+              id: 'p-fail',
+              url: '/uploads/photos/fail.jpg',
+              caption: 'Bouquet Toss',
+              uploaderName: 'Leo',
+              createdAt: '2026-06-20T20:01:00.000Z',
+              data: { url: '/uploads/photos/fail.jpg', status: 'PENDING' },
+            },
+          ],
+          pagination: { page: 1, limit: 50, total: 2, totalPages: 1 },
+        };
+      }
+      return [
+        {
+          id: 'm-bound',
+          url: '/uploads/kettle.jpg',
+          altText: 'Bound Registry Photo',
+          isDecorative: false,
+          isSample: false,
+        },
+      ];
+    });
+
+    mockDelete.mockRejectedValue(
+      Object.assign(
+        new Error(
+          'Cannot delete media asset because it is currently assigned to RegistryItem (Kettle).'
+        ),
+        { status: 409 }
+      )
+    );
+
+    mockPost.mockResolvedValue({
+      success: true,
+      total: 2,
+      succeededCount: 1,
+      failedCount: 1,
+      results: [
+        { id: 'p-ok', success: true, action: 'approve' },
+        { id: 'p-fail', success: false, action: 'approve', error: 'Database timeout' },
+      ],
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Delete media: Bound Registry Photo' })
+      ).toBeInTheDocument();
+    });
+
+    // 1. Trigger HTTP 409 entity-bound delete
+    fireEvent.click(screen.getByRole('button', { name: 'Delete media: Bound Registry Photo' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('RegistryItem (Kettle)');
+      expect(screen.getByTestId('moderation-announcer')).toHaveTextContent(
+        'Media deletion blocked'
+      );
+    });
+    expect(screen.getByText('Bound Registry Photo')).toBeInTheDocument();
+
+    // 2. Open drawer, select all, focus batch approve button, and trigger partial failure
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+    fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+
+    const batchApproveBtn = screen.getByTestId('batch-approve-btn');
+    batchApproveBtn.focus();
+    expect(batchApproveBtn).toHaveFocus();
+    fireEvent.click(batchApproveBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('pending-photo-card-p-ok')).not.toBeInTheDocument();
+      expect(screen.getByTestId('pending-photo-card-p-fail')).toBeInTheDocument();
+      expect(screen.getByTestId('pending-error-badge-p-fail')).toHaveTextContent(
+        'Pending · Save Error'
+      );
+      expect(screen.getByTestId('pending-item-error-p-fail')).toHaveTextContent(
+        'Approval failed — retry below'
+      );
+    });
+
+    // Failed item remains selected, focus did not jump, and both alert + polite status announced distinct messages
+    expect(screen.getByTestId('pending-checkbox-p-fail')).toBeChecked();
+    expect(batchApproveBtn).toHaveFocus();
+    const alerts = screen.getAllByRole('alert');
+    expect(
+      alerts.some((el) =>
+        el.textContent?.includes('1 photo in batch could not be approved. Failed item remains selected.')
+      )
+    ).toBe(true);
+    expect(screen.getByTestId('moderation-announcer')).toHaveTextContent(
+      'Batch approval finished with 1 approved and 1 failed.'
+    );
+  });
+
+  it('paginates 55 pending uploads in the moderation drawer and refills remaining items after approving page 1', async () => {
+    const allPending = Array.from({ length: 55 }, (_, i) => ({
+      id: `pending-${i + 1}`,
+      url: `/uploads/photos/p-${i + 1}.jpg`,
+      caption: `Guest Photo ${i + 1}`,
+      uploaderName: `Guest ${i + 1}`,
+      createdAt: '2026-06-20T20:00:00.000Z',
+      data: { url: `/uploads/photos/p-${i + 1}.jpg`, status: 'PENDING' },
+    }));
+    let remaining = [...allPending];
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        const parsed = new URL(url, 'http://localhost');
+        const reqPage = parseInt(parsed.searchParams.get('page') || '1', 10);
+        const reqLimit = parseInt(parsed.searchParams.get('limit') || '50', 10);
+        const total = remaining.length;
+        const totalPages = Math.max(1, Math.ceil(total / reqLimit));
+        const slice = remaining.slice((reqPage - 1) * reqLimit, reqPage * reqLimit);
+        return {
+          pendingCount: total,
+          photos: slice,
+          pagination: { page: reqPage, limit: reqLimit, total, totalPages },
+        };
+      }
+      return [];
+    });
+
+    mockPost.mockImplementation(async (_url: string, body: unknown) => {
+      const ids = (body as { ids: string[] }).ids;
+      const removeSet = new Set(ids);
+      remaining = remaining.filter((p) => !removeSet.has(p.id));
+      return {
+        success: true,
+        total: ids.length,
+        succeededCount: ids.length,
+        failedCount: 0,
+        results: ids.map((id) => ({ id, success: true, action: 'approve' })),
+      };
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('55');
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+    expect(screen.getByTestId('pending-photo-counter')).toHaveTextContent('55 Pending');
+    expect(screen.getByTestId('moderation-pagination-summary')).toHaveTextContent(
+      'Page 1 of 2 · Showing 1–50 of 55 pending'
+    );
+
+    // Navigate to Page 2 and back to Page 1
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('moderation-pagination-summary')).toHaveTextContent(
+        'Page 2 of 2 · Showing 51–55 of 55 pending'
+      );
+      expect(screen.getByTestId('pending-photo-card-pending-55')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('moderation-prev-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-photo-card-pending-1')).toBeInTheDocument();
+    });
+
+    // Approve all 50 items on Page 1 -> should automatically refill with the 5 remaining items instead of showing All caught up!
+    fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+    fireEvent.click(screen.getByTestId('batch-approve-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('5');
+      expect(screen.getByTestId('pending-photo-counter')).toHaveTextContent('5 Pending');
+      expect(screen.getByTestId('pending-photo-card-pending-51')).toBeInTheDocument();
+      expect(screen.getByTestId('pending-photo-card-pending-55')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('empty-moderation-queue')).not.toBeInTheDocument();
+  });
 });

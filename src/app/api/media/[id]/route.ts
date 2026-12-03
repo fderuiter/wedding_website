@@ -39,6 +39,26 @@ export const DELETE = withApiMiddleware(async (request: NextRequest, { params }:
     throw new ApiError(404, "Feature 'gallery' is disabled");
   }
   const { id } = await params;
-  await mediaRepository.deleteMedia(id);
+  try {
+    await mediaRepository.deleteMedia(id);
+  } catch (err: unknown) {
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? (err as { code?: string }).code
+        : undefined;
+    if (code === 'P2003') {
+      throw new ApiError(
+        409,
+        'Cannot delete media asset because it is linked to an existing record. Unlink or replace the image first.'
+      );
+    }
+    if (code === 'P2025') {
+      throw new ApiError(404, 'Media asset not found');
+    }
+    throw err;
+  }
   return NextResponse.json({ success: true });
 });

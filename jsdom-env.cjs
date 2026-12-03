@@ -5,9 +5,56 @@ const JSDOMEnvironment = require('jest-environment-jsdom').default;
 const jsdomEnvRequire = createRequire(require.resolve('jest-environment-jsdom'));
 const { LegacyFakeTimers, ModernFakeTimers } = jsdomEnvRequire('@jest/fake-timers');
 
+let isLabelControlOptimized = false;
+
+function ensureFastJsdomLabelControl() {
+  if (isLabelControlOptimized) {
+    return;
+  }
+  isLabelControlOptimized = true;
+
+  // JSDOM's HTMLLabelElementImpl.prototype.control walks the entire document via
+  // domSymbolTree.treeIterator(root) on every access when `for` is set, turning
+  // Testing Library label queries + axe-core audits on large forms into O(N^3) loops.
+  // Document/ShadowRoot.getElementById returns the exact same first element in tree order in O(1).
+  try {
+    const htmlLabelMod = jsdomEnvRequire('jsdom/lib/jsdom/living/nodes/HTMLLabelElement-impl');
+    const formControlsMod = jsdomEnvRequire('jsdom/lib/jsdom/living/helpers/form-controls');
+    const HTMLLabelElementImpl = htmlLabelMod && htmlLabelMod.implementation;
+    const isLabelable = formControlsMod && formControlsMod.isLabelable;
+    if (!HTMLLabelElementImpl || typeof isLabelable !== 'function') {
+      return;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLLabelElementImpl.prototype, 'control');
+    if (descriptor && typeof descriptor.get === 'function') {
+      const originalGetControl = descriptor.get;
+      Object.defineProperty(HTMLLabelElementImpl.prototype, 'control', {
+        ...descriptor,
+        get() {
+          if (this.hasAttributeNS(null, 'for')) {
+            const forValue = this.getAttributeNS(null, 'for');
+            if (forValue === '') {
+              return null;
+            }
+            const root = this.getRootNode({});
+            if (root && typeof root.getElementById === 'function') {
+              const candidate = root.getElementById(forValue);
+              return candidate && isLabelable(candidate) ? candidate : null;
+            }
+          }
+          return originalGetControl.call(this);
+        },
+      });
+    }
+  } catch {
+    // Fall back to stock JSDOM implementation if internal paths change across major versions
+  }
+}
+
 class CustomEnvironment extends JSDOMEnvironment {
   constructor(config, context) {
     super(config, context);
+    ensureFastJsdomLabelControl();
 
     this._activeTimeouts = new Set();
     this._activeIntervals = new Set();

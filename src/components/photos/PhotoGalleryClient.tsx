@@ -331,7 +331,7 @@ export function PhotoGalleryClient({
 
   const handleDownload = async (
     url: string,
-    bodyPayload?: { ids?: string[]; tag?: string; category?: string },
+    bodyPayload?: { ids?: string[]; urls?: string[]; tag?: string; category?: string },
     filename = 'guest-photos.zip'
   ) => {
     setIsExporting(true);
@@ -356,16 +356,32 @@ export function PhotoGalleryClient({
   const exportSelectedPhotos = () => {
     if (visibleSelectedCount === 0) return;
     const selectedVisible = visiblePhotos.filter((p) => selectedUrls.has(p.url));
-    const ids = selectedVisible
-      .filter((p) => p.id)
-      .map((p) => p.id!);
+    const ids: string[] = [];
+    const urls: string[] = [];
 
-    if (ids.length > 0) {
-      handleDownload('/api/media/export', { ids }, 'selected-photos.zip');
-    } else {
-      const urls = selectedVisible.map((p) => p.url);
-      handleDownload('/api/media/export', { ids: urls }, 'selected-photos.zip');
+    for (const p of selectedVisible) {
+      const candidateId = p.id?.trim();
+      const looksLikeUrl =
+        Boolean(candidateId) &&
+        (candidateId!.startsWith('/') ||
+          candidateId!.startsWith('http://') ||
+          candidateId!.startsWith('https://') ||
+          candidateId!.startsWith('data:'));
+
+      if (candidateId && !looksLikeUrl) {
+        ids.push(candidateId);
+      } else if (p.url) {
+        urls.push(p.url);
+      }
     }
+
+    const payload: { ids?: string[]; urls?: string[] } = {
+      ...(ids.length > 0 ? { ids } : {}),
+      ...(urls.length > 0 ? { urls } : {}),
+    };
+
+    if (Object.keys(payload).length === 0) return;
+    handleDownload('/api/media/export', payload, 'selected-photos.zip');
   };
 
   const hasMultiplePhotos = visiblePhotos.length > 1;

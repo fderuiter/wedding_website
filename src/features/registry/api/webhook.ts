@@ -1,7 +1,10 @@
 import { NextResponse, NextRequest } from 'next/server';
 import Stripe from 'stripe';
 import { registryService } from '../service';
-import { dispatchLedgerAdjustmentNotification } from '../notifications';
+import {
+  dispatchLedgerAdjustmentNotification,
+  preloadBroadcastMessagingHelpers,
+} from '../notifications';
 import {
   mapStripeMetadataToContributor,
   runContributionNotifications,
@@ -71,6 +74,7 @@ export async function POST(request: NextRequest) {
         const configPromise = Promise.resolve()
           .then(() => getAppConfig())
           .catch(() => undefined);
+        void preloadBroadcastMessagingHelpers().catch(() => undefined);
 
         const updatedItem = await registryService.contributeToItem(itemId, {
           name,

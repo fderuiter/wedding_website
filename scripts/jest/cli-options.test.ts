@@ -3,7 +3,9 @@
 import { spawnSync } from 'node:child_process';
 import {
   hasCoverageDisableFlag,
+  hasExplicitWorkerFlag,
   isTargetedJestRun,
+  resolveDefaultMaxWorkers,
   resolveIsCoverageRun,
   shouldEnforceGlobalCoverageThreshold,
 } from './cli-options.mjs';
@@ -131,5 +133,36 @@ describe('scripts/jest/cli-options.mjs & jest.config.mjs coverageThreshold scopi
     });
     expect(runConfigProbe(['--coverage', 'src/utils/__tests__/ApiError.test.ts'])).toBeNull();
     expect(runConfigProbe(['--coverage', '--selectProjects', 'unit-node'])).toBeNull();
+  });
+
+  it('caps default maxWorkers to 2 on GitHub Actions unless explicit CLI worker flags are provided', () => {
+    expect(hasExplicitWorkerFlag(['--coverage'])).toBe(false);
+    expect(hasExplicitWorkerFlag(['--coverage', '--', '-w'])).toBe(false);
+    expect(hasExplicitWorkerFlag(['--maxWorkers=4'])).toBe(true);
+    expect(hasExplicitWorkerFlag(['--maxWorkers', '4'])).toBe(true);
+    expect(hasExplicitWorkerFlag(['-w', '2'])).toBe(true);
+    expect(hasExplicitWorkerFlag(['-w=50%'])).toBe(true);
+    expect(hasExplicitWorkerFlag(['--runInBand'])).toBe(true);
+    expect(hasExplicitWorkerFlag(['-i'])).toBe(true);
+
+    expect(resolveDefaultMaxWorkers({ args: ['--coverage'], env: { NODE_ENV: 'test' } })).toBeUndefined();
+    expect(
+      resolveDefaultMaxWorkers({
+        args: ['--coverage'],
+        env: { NODE_ENV: 'test', GITHUB_ACTIONS: 'true' },
+      })
+    ).toBe(2);
+    expect(
+      resolveDefaultMaxWorkers({
+        args: ['--coverage', '--maxWorkers=3'],
+        env: { NODE_ENV: 'test', GITHUB_ACTIONS: 'true' },
+      })
+    ).toBeUndefined();
+    expect(
+      resolveDefaultMaxWorkers({
+        args: ['--coverage', '--runInBand'],
+        env: { NODE_ENV: 'test', GITHUB_ACTIONS: 'true' },
+      })
+    ).toBeUndefined();
   });
 });

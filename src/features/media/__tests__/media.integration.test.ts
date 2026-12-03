@@ -386,4 +386,116 @@ describe('Media Repository & Rollback Database Integration', () => {
       await fs.rm(filePath, { force: true });
     }
   });
+
+  test('preserves PENDING ContentNode status, guest-upload tags, caption, and uploaderName when editing unpublished or pending guest uploads', async () => {
+    const guestMedia = await realRepository.createMedia(
+      {
+        url: '/uploads/photos/pending-guest.jpg',
+        altText: 'Guest Upload Pending',
+        isDecorative: false,
+      },
+      'Guest'
+    );
+
+    const pendingNode = await realPrisma.contentNode.create({
+      data: {
+        type: 'Photo',
+        tags: ['gallery', 'guest-upload'],
+        data: {
+          url: guestMedia.url,
+          mediaId: guestMedia.id,
+          title: 'Raw Guest Caption',
+          caption: 'Raw Guest Caption',
+          uploaderName: 'Cousin Maya',
+          originalFilename: 'IMG_9999.JPG',
+          status: 'PENDING',
+          isVisible: false,
+        },
+      },
+    });
+
+    // Admin edits altText in Media Library while publishToGallery remains false
+    const editedPending = await realRepository.updateMedia(
+      guestMedia.id,
+      {
+        altText: 'Polished Alt Text',
+        publishToGallery: false,
+      },
+      'Admin'
+    );
+    expect(editedPending.publishToGallery).toBe(false);
+    expect(editedPending.moderationStatus).toBe('PENDING');
+
+    const preservedPending = await realPrisma.contentNode.findUnique({
+      where: { id: pendingNode.id },
+    });
+    expect(preservedPending).not.toBeNull();
+    expect(preservedPending!.tags).toEqual(['gallery', 'guest-upload']);
+    expect((preservedPending!.data as any).status).toBe('PENDING');
+    expect((preservedPending!.data as any).isVisible).toBe(false);
+    expect((preservedPending!.data as any).caption).toBe('Raw Guest Caption');
+    expect((preservedPending!.data as any).uploaderName).toBe('Cousin Maya');
+    expect((preservedPending!.data as any).originalFilename).toBe('IMG_9999.JPG');
+
+    // Publishing approves the node; unpublishing and re-publishing retains guest-upload tag and attribution
+    const approved = await realRepository.updateMedia(
+      guestMedia.id,
+      { publishToGallery: true },
+      'Admin'
+    );
+    expect(approved.publishToGallery).toBe(true);
+    expect(approved.moderationStatus).toBe('APPROVED');
+
+    const hidden = await realRepository.updateMedia(
+      guestMedia.id,
+      { publishToGallery: false },
+      'Admin'
+    );
+    expect(hidden.publishToGallery).toBe(false);
+    expect(hidden.moderationStatus).toBe('APPROVED');
+    expect(await realContentService.getPublicPhotos()).toHaveLength(0);
+
+    const republished = await realRepository.updateMedia(
+      guestMedia.id,
+      { publishToGallery: true },
+      'Admin'
+    );
+    expect(republished.publishToGallery).toBe(true);
+    expect(republished.caption).toBe('Raw Guest Caption');
+    expect(republished.uploaderName).toBe('Cousin Maya');
+
+    const publicPhotos = await realContentService.getPublicPhotos();
+    expect(publicPhotos).toHaveLength(1);
+    expect(publicPhotos[0].tags).toContain('guest-upload');
+    expect((publicPhotos[0].data as any).caption).toBe('Raw Guest Caption');
+    expect((publicPhotos[0].data as any).uploaderName).toBe('Cousin Maya');
+  });
+
+  test('guards deleteMedia with HTTP 409 ApiError naming linked WeddingPartyMember, Attraction, or RegistryItem records', async () => {
+    const boundMedia = await realRepository.createMedia(
+      {
+        url: '/uploads/portrait.jpg',
+        altText: 'Wedding Party Portrait',
+        isDecorative: false,
+      },
+      'Admin'
+    );
+
+    await realPrisma.weddingPartyMember.create({
+      data: {
+        name: 'Jordan Taylor',
+        role: 'Best Person',
+        bio: 'Childhood friend',
+        order: 1,
+        photoId: boundMedia.id,
+      },
+    });
+
+    await expect(realRepository.deleteMedia(boundMedia.id, 'Admin')).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('WeddingPartyMember "Jordan Taylor"'),
+    });
+
+    expect(await realPrisma.media.findUnique({ where: { id: boundMedia.id } })).not.toBeNull();
+  });
 });
