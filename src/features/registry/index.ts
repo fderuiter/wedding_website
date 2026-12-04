@@ -1,127 +1,119 @@
-export {
-  RegistryItemSchema,
-  RegistryItemBaseSchema,
-  RegistryItemCreateInputSchema,
-  RegistryItemInputSchema,
-  ExternalRegistryProviderEnum,
-  ExternalRegistryUrlSchema,
-  ExternalRegistryCreateInputSchema,
-  ExternalRegistryUpdateInputSchema,
-  translateExternalRegistrySnapshot,
-  ContributorSchema,
-  CreateOfflineThankYouNoteSchema,
-  UpdateThankYouNoteSchema,
-  SendThankYouEmailSchema,
-  BatchUpdateThankYouNotesSchema,
-  InvitationCodeSchema,
-  InvitationCodeInputSchema,
-  InvitationCodeUpdateInputSchema,
-  GuestAddressUpdateSchema,
-  BatchImportInvitationCodesSchema,
-  BatchDeleteInvitationCodesSchema,
-  BatchUpdateInvitationTagsSchema,
-  DryRunValidateBatchSchema,
-  MergeInvitationCodesSchema,
-  translateSnapshotToActive,
-  translateContributorSnapshot,
-  PublicAddressCollectSchema,
-  AdminContributorActionSchema,
-  AdminUnclaimRegistryItemSchema,
-  AdminUpdateContributorSchema,
-  AdminDeleteContributorSchema,
-  InvitationCatalogQuerySchema,
-} from './schemas';
+// Self-contained single-line named exports (paired with `merge=union` in `.gitattributes`)
+// so concurrent registry PRs merge cleanly without multi-line block boundary conflicts.
+export { AdminContributorActionSchema } from './schemas';
+export { AdminDeleteContributorSchema } from './schemas';
+export { AdminUnclaimRegistryItemSchema } from './schemas';
+export { AdminUpdateContributorSchema } from './schemas';
+export { BatchDeleteInvitationCodesSchema } from './schemas';
+export { BatchImportInvitationCodesSchema } from './schemas';
+export { BatchUpdateInvitationTagsSchema } from './schemas';
+export { BatchUpdateThankYouNotesSchema } from './schemas';
+export { ContributorSchema } from './schemas';
+export { CreateOfflineThankYouNoteSchema } from './schemas';
+export { DryRunValidateBatchSchema } from './schemas';
+export { ExternalRegistryCreateInputSchema } from './schemas';
+export { ExternalRegistryProviderEnum } from './schemas';
+export { ExternalRegistryUpdateInputSchema } from './schemas';
+export { ExternalRegistryUrlSchema } from './schemas';
+export { GuestAddressUpdateSchema } from './schemas';
+export { InvitationCatalogQuerySchema } from './schemas';
+export { InvitationCodeInputSchema } from './schemas';
+export { InvitationCodeSchema } from './schemas';
+export { InvitationCodeUpdateInputSchema } from './schemas';
+export { MergeInvitationCodesSchema } from './schemas';
+export { PublicAddressCollectSchema } from './schemas';
+export { RegistryItemBaseSchema } from './schemas';
+export { RegistryItemCreateInputSchema } from './schemas';
+export { RegistryItemInputSchema } from './schemas';
+export { RegistryItemSchema } from './schemas';
+export { SendThankYouEmailSchema } from './schemas';
+export { UpdateThankYouNoteSchema } from './schemas';
+export { translateContributorSnapshot } from './schemas';
+export { translateExternalRegistrySnapshot } from './schemas';
+export { translateSnapshotToActive } from './schemas';
+export type { AdminUpdateContributorInput } from './schemas';
+export type { BatchDeleteInvitationCodesDTO } from './schemas';
+export type { BatchUpdateInvitationTagsDTO } from './schemas';
+export type { ContributorStatus } from './schemas';
+export type { DryRunValidateBatchDTO } from './schemas';
+export type { DryRunValidationResponse } from './schemas';
+export type { DryRunValidationSummary } from './schemas';
+export type { ExternalRegistryCreateInput } from './schemas';
+export type { ExternalRegistryUpdateInput } from './schemas';
+export type { HouseholdMemberDTO } from './schemas';
+export type { HouseholdMemberInputDTO } from './schemas';
+export type { HouseholdMemberRole } from './schemas';
+export type { InvitationCodeDTO } from './schemas';
+export type { InvitationSubEventRsvpSummaryDTO } from './schemas';
+export type { MergeDuplicatesOptions } from './schemas';
+export type { MergeInvitationCodesDTO } from './schemas';
+export type { MergeInvitationCodesPreviewResult } from './schemas';
+export type { MergeInvitationCodesResult } from './schemas';
+export type { MergeMemberResolutionInput } from './schemas';
+export type { MergePreviewMemberItem } from './schemas';
+export type { PublicAddressCollectDTO } from './schemas';
+export { THANK_YOU_TEMPLATES } from './types';
+export { substituteThankYouTemplateTokens } from './types';
+export type { ContributorRecord } from './types';
+export type { CreateRegistryItemInput } from './types';
+export type { ExternalRegistry } from './types';
+export type { GuestClaimActions } from './types';
+export type { OrderTrackingDetails } from './types';
+export type { RegistryItem } from './types';
+export type { RegistryShippingAddress } from './types';
+export type { ThankYouTemplateTokens } from './types';
+export { OPEN_PLUS_ONE_PLACEHOLDER } from './utils/invitation';
+export { deriveHouseholdMembersFromInvitation } from './utils/invitation';
+export { extractDietaryTags } from './utils/invitation';
+export { extractHouseholdNotes } from './utils/invitation';
+export { formatAttendanceLabel } from './utils/invitation';
+export { formatGuestCustomAnswers } from './utils/invitation';
+export { formatGuestMealSelections } from './utils/invitation';
+export { formatGuestPlusOneNames } from './utils/invitation';
+export { generateRandomCode } from './utils/invitation';
+export { getAttendanceStatus } from './utils/invitation';
+export { hasAddressCollectionTag } from './utils/invitation';
+export { isAddressComplete } from './utils/invitation';
+export { isPlaceholderPlusOneName } from './utils/invitation';
+export { matchDietaryCategory } from './utils/invitation';
+export type { AttendanceStatus } from './utils/invitation';
+export { getPaymentDescriptor } from './utils/paymentUrls';
+export { sanitizeRegistryItem } from './lib/masking';
+export { getItemRemainingAmount } from './lib/registryStatusUtils';
+export { getItemTotalTargetAmount } from './lib/registryStatusUtils';
+export { getItemUnitCounts } from './lib/registryStatusUtils';
+export { dispatchConfirmedContributionAlert } from './notifications';
+export { dispatchPoliteReminderNotification } from './notifications';
 export { registryService } from './service';
 export { registryRepository } from './repository';
-export { thankYouService, ThankYouService } from './thank-you.service';
+export { ThankYouService } from './thank-you.service';
+export { thankYouService } from './thank-you.service';
 export type { ProgressMetrics } from './thank-you.service';
-export type {
-  RegistryItem,
-  ExternalRegistry,
-  CreateRegistryItemInput,
-  ThankYouTemplateTokens,
-  RegistryShippingAddress,
-  OrderTrackingDetails,
-  GuestClaimActions,
-  ContributorRecord,
-} from './types';
-export {
-  THANK_YOU_TEMPLATES,
-  substituteThankYouTemplateTokens,
-} from './types';
-export type {
-  InvitationCodeDTO,
-  HouseholdMemberDTO,
-  HouseholdMemberInputDTO,
-  HouseholdMemberRole,
-  BatchDeleteInvitationCodesDTO,
-  BatchUpdateInvitationTagsDTO,
-  DryRunValidateBatchDTO,
-  DryRunValidationSummary,
-  DryRunValidationResponse,
-  MergeInvitationCodesDTO,
-  MergeInvitationCodesResult,
-  PublicAddressCollectDTO,
-  ContributorStatus,
-  AdminUpdateContributorInput,
-  InvitationSubEventRsvpSummaryDTO,
-  ExternalRegistryCreateInput,
-  ExternalRegistryUpdateInput,
-} from './schemas';
-export { sanitizeRegistryItem } from './lib/masking';
-export {
-  dispatchConfirmedContributionAlert,
-  dispatchPoliteReminderNotification,
-} from './notifications';
-export { GET as registryClaimGET, POST as registryClaimPOST } from './api/claim';
-export { InvitationCodeAdminService } from './invitation-code.admin.service';
 export { RegistryItemAdminService } from './admin.service';
 export { ExternalRegistryAdminService } from './external-registry.admin.service';
+export { InvitationCodeAdminService } from './invitation-code.admin.service';
+export { projectHouseholdScalarsInTx } from './invitation-code.admin.service';
 export { useRegistryCapabilities } from './hooks/useRegistryCapabilities';
-export { default as RegistryPage } from './pages/index';
+export { AdminLinkedStoreRegistries } from './components/AdminLinkedStoreRegistries';
+export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';
+export { ContributorLifecycleBadge } from './components/ContributorLifecycleBadge';
 export { default as AddItemPage } from './pages/add-item';
 export { default as EditItemPage } from './pages/edit-item';
+export { default as RegistryPage } from './pages/index';
 export { POST as registryAddItemPOST } from './api/add-item';
 export { POST as registryBatchAddPOST } from './api/batch-add';
+export { POST as registryBatchScrapePOST } from './api/batch-scrape';
+export { GET as registryCapabilitiesGET } from './api/capabilities';
+export { GET as registryClaimGET } from './api/claim';
+export { POST as registryClaimPOST } from './api/claim';
 export { POST as registryContributePOST } from './api/contribute';
+export { GET as registryGetItemsGET } from './api/get-items';
+export { DELETE as registryItemByIdDELETE } from './api/item-by-id';
+export { GET as registryItemByIdGET } from './api/item-by-id';
+export { PUT as registryItemByIdPUT } from './api/item-by-id';
 export { POST as registryPaymentIntentPOST } from './api/payment-intent';
 export { POST as registryReconcilePaymentPOST } from './api/reconcile-payment';
-export { POST as registryWebhookPOST } from './api/webhook';
-export { GET as registryCapabilitiesGET } from './api/capabilities';
-export { GET as registryGetItemsGET } from './api/get-items';
-export {
-  GET as registryStoresGET,
-  POST as registryStoresPOST,
-} from './api/stores';
-export {
-  GET as registryItemByIdGET,
-  PUT as registryItemByIdPUT,
-  DELETE as registryItemByIdDELETE,
-} from './api/item-by-id';
 export { POST as registryScrapePOST } from './api/scrape';
-export { POST as registryBatchScrapePOST } from './api/batch-scrape';
-export { ContributorLifecycleBadge } from './components/ContributorLifecycleBadge';
-export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';
-export { AdminLinkedStoreRegistries } from './components/AdminLinkedStoreRegistries';
-export {
-  getItemUnitCounts,
-  getItemTotalTargetAmount,
-  getItemRemainingAmount,
-} from './lib/registryStatusUtils';
-export { getPaymentDescriptor } from './utils/paymentUrls';
-export {
-  extractDietaryTags,
-  matchDietaryCategory,
-  getAttendanceStatus,
-  formatAttendanceLabel,
-  formatGuestPlusOneNames,
-  formatGuestMealSelections,
-  formatGuestCustomAnswers,
-  hasAddressCollectionTag,
-  extractHouseholdNotes,
-  isAddressComplete,
-  generateRandomCode,
-  deriveHouseholdMembersFromInvitation,
-  isPlaceholderPlusOneName,
-} from './utils/invitation';
-export type { AttendanceStatus } from './utils/invitation';
+export { GET as registryStoresGET } from './api/stores';
+export { POST as registryStoresPOST } from './api/stores';
+export { POST as registryWebhookPOST } from './api/webhook';

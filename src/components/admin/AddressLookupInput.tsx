@@ -34,7 +34,7 @@ export interface AddressLookupInputProps {
   ref?: React.Ref<HTMLInputElement>;
 }
 
-export function AddressLookupInput({
+export const AddressLookupInput = React.memo(function AddressLookupInput({
   id,
   label = 'Search Address',
   placeholder = 'Search place name or street address...',
@@ -388,4 +388,4 @@ export function AddressLookupInput({
       )}
     </FormGroup>
   );
-}
+});

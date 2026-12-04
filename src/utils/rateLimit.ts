@@ -448,7 +448,7 @@ export function sanitizeIpToken(rawToken: string): string | null {
 }
 
 export function getClientIp(req: NextRequest): string {
-  if (req && typeof req === 'object' && 'ip' in req) {
+  if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'ip')) {
     try {
       delete (req as { ip?: string }).ip;
     } catch {
@@ -515,6 +515,15 @@ export function getClientIp(req: NextRequest): string {
 }
 
 async function resolveSessionPrincipal(req: NextRequest): Promise<string | null> {
+  const hasCookieHeader =
+    typeof req.headers?.get === 'function' && Boolean(req.headers.get('cookie'));
+  if (!hasCookieHeader) {
+    const cookieSize = (req.cookies as { size?: unknown } | undefined)?.size;
+    if (typeof cookieSize === 'number' && cookieSize === 0) {
+      return null;
+    }
+  }
+
   const adminCookieName = ADMIN_COOKIE || 'admin_auth';
   const adminCandidates = await readRequestCookieCandidates(adminCookieName, req, {
     suppressErrors: true,

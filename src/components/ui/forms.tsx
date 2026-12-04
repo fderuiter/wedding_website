@@ -146,28 +146,49 @@ export function FormGroup({
   const isRequired = Boolean(groupRequired || controls.some((item) => item.required));
 
   const describedByValue = describedByIds.length > 0 ? describedByIds.join(' ') : undefined;
+  const normalizedGroupRequired = Boolean(groupRequired);
+  const normalizedBusy = Boolean(busy);
+  const contextValue = React.useMemo<FormItemContextValue>(
+    () => ({
+      id,
+      controlId,
+      groupLabelId,
+      isGroup,
+      asFieldset,
+      controls,
+      state,
+      required: isRequired,
+      groupRequired: normalizedGroupRequired,
+      busy: normalizedBusy,
+      messageId,
+      hasMessage,
+      describedByIds,
+      registerControl,
+      unregisterControl,
+      registerMessage,
+    }),
+    [
+      id,
+      controlId,
+      groupLabelId,
+      isGroup,
+      asFieldset,
+      controls,
+      state,
+      isRequired,
+      normalizedGroupRequired,
+      normalizedBusy,
+      messageId,
+      hasMessage,
+      describedByIds,
+      registerControl,
+      unregisterControl,
+      registerMessage,
+    ],
+  );
 
   return (
-    <FormItemContext.Provider
-      value={{
-        id,
-        controlId,
-        groupLabelId,
-        isGroup,
-        asFieldset,
-        controls,
-        state,
-        required: isRequired,
-        groupRequired: Boolean(groupRequired),
-        busy: Boolean(busy),
-        messageId,
-        hasMessage,
-        describedByIds,
-        registerControl,
-        unregisterControl,
-        registerMessage,
-      }}
-    >
+    <FormItemContext.Provider value={contextValue}>
       {asFieldset ? (
         <fieldset
           ref={ref as React.Ref<HTMLFieldSetElement>}

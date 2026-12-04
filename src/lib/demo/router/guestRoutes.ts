@@ -29,7 +29,7 @@ import {
   STATE_MAX_LENGTH,
   ZIP_CODE_MAX_LENGTH,
 } from '@/utils/invitationValidation';
-import type { HouseholdMemberDTO, HouseholdMemberRole, InvitationCodeDTO } from '@/features/registry';
+import type { HouseholdMemberDTO, InvitationCodeDTO } from '@/features/registry';
 import {
   buildDemoHouseholdMembersForGuest,
   type DemoSubEventMemberRsvpRecord,
@@ -801,6 +801,8 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
     }
     if (method === 'PUT' || method === 'POST') {
       const body = await parseJsonBody(init, rawInput);
+      const existingMembers = buildDemoHouseholdMembersForGuest(guest);
+      const existingById = new Map(existingMembers.map((m) => [m.id, m]));
       if (Array.isArray(body.plusOneNames)) {
         for (const rawName of body.plusOneNames) {
           const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
@@ -817,10 +819,39 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
         }
       }
       if (Array.isArray(body.members)) {
+        if (body.members.length > existingMembers.length) {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'Cannot add household members beyond your allocated invitation slots.',
+            },
+            400
+          );
+        }
+        const unknownMember = body.members.some(
+          (m) =>
+            !m ||
+            typeof m !== 'object' ||
+            typeof (m as Record<string, unknown>).id !== 'string' ||
+            !existingById.has(String((m as Record<string, unknown>).id))
+        );
+        if (unknownMember) {
+          return jsonResponse(
+            {
+              success: false,
+              error: 'Cannot add household members beyond your allocated invitation slots.',
+            },
+            400
+          );
+        }
         for (const rawMember of body.members) {
           if (!rawMember || typeof rawMember !== 'object') continue;
-          const fullName = String((rawMember as Record<string, unknown>).fullName ?? '').trim();
-          if (fullName && isPlaceholderPlusOneName(fullName)) {
+          const rec = rawMember as Record<string, unknown>;
+          const existing = typeof rec.id === 'string' ? existingById.get(rec.id) : undefined;
+          const role = existing?.role ?? 'PLUS_ONE';
+          const fullName = String(rec.fullName ?? '').trim();
+          const isAllowedOpenSlot = role === 'PLUS_ONE' && fullName === 'Open Plus-One Slot';
+          if (fullName && !isAllowedOpenSlot && isPlaceholderPlusOneName(fullName)) {
             return jsonResponse(
               {
                 success: false,
@@ -835,28 +866,30 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       const rawMembers = Array.isArray(body.members)
         ? body.members
           .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-          .map((m) => ({
-            ...(typeof m.id === 'string' ? { id: m.id } : {}),
-            fullName: String(m.fullName ?? '').trim(),
-            ...(typeof m.firstName === 'string' || m.firstName === null
-              ? { firstName: m.firstName }
-              : {}),
-            ...(typeof m.lastName === 'string' || m.lastName === null
-              ? { lastName: m.lastName }
-              : {}),
-            ...(m.role === 'PRIMARY' ||
-              m.role === 'PARTNER' ||
-              m.role === 'CHILD' ||
-              m.role === 'PLUS_ONE'
-              ? { role: m.role as HouseholdMemberRole }
-              : {}),
-            ...(typeof m.email === 'string' || m.email === null ? { email: m.email } : {}),
-            ...(typeof m.phone === 'string' || m.phone === null ? { phone: m.phone } : {}),
-            ...(typeof m.dietaryNotes === 'string' || m.dietaryNotes === null
-              ? { dietaryNotes: m.dietaryNotes }
-              : {}),
-            ...(Array.isArray(m.tags) ? { tags: m.tags.map(String) } : {}),
-          }))
+          .map((m) => {
+            const existing = typeof m.id === 'string' ? existingById.get(m.id) : undefined;
+            const role = existing?.role ?? 'PLUS_ONE';
+            const trimmedName = String(m.fullName ?? '').trim();
+            const resolvedFullName =
+              role === 'PLUS_ONE' && !trimmedName ? 'Open Plus-One Slot' : trimmedName;
+            return {
+              ...(typeof m.id === 'string' ? { id: m.id } : {}),
+              fullName: resolvedFullName,
+              ...(typeof m.firstName === 'string' || m.firstName === null
+                ? { firstName: m.firstName }
+                : {}),
+              ...(typeof m.lastName === 'string' || m.lastName === null
+                ? { lastName: m.lastName }
+                : {}),
+              role,
+              ...(typeof m.email === 'string' || m.email === null ? { email: m.email } : {}),
+              ...(typeof m.phone === 'string' || m.phone === null ? { phone: m.phone } : {}),
+              ...(typeof m.dietaryNotes === 'string' || m.dietaryNotes === null
+                ? { dietaryNotes: m.dietaryNotes }
+                : {}),
+              ...(Array.isArray(m.tags) ? { tags: m.tags.map(String) } : {}),
+            };
+          })
           .filter((m) => m.fullName.length > 0)
         : undefined;
       if (Array.isArray(body.members) && (!rawMembers || rawMembers.length === 0)) {
@@ -1254,9 +1287,21 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       if (hasMemberRsvps) {
         for (const rawMr of sub.memberRsvps as Array<Record<string, unknown>>) {
           if (!rawMr || typeof rawMr !== 'object') continue;
+          const inlineName = typeof rawMr.fullName === 'string' ? rawMr.fullName.trim() : '';
+          if (inlineName && isPlaceholderPlusOneName(inlineName)) {
+            return jsonResponse(
+              {
+                success: false,
+                error:
+                  'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              },
+              400
+            );
+          }
           if (String(rawMr.status ?? '').trim().toLowerCase() === 'attending') {
             const member = preCheckMemberById.get(String(rawMr.householdMemberId ?? ''));
-            if (!member || isPlaceholderPlusOneName(member.fullName)) {
+            const effectiveName = inlineName || member?.fullName || '';
+            if (!member || isPlaceholderPlusOneName(effectiveName)) {
               return jsonResponse(
                 {
                   success: false,
@@ -1325,6 +1370,25 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
         let memberRsvps: DemoSubEventMemberRsvpRecord[];
 
         if (Array.isArray(sub.memberRsvps) && sub.memberRsvps.length > 0) {
+          for (const rawMr of sub.memberRsvps as Array<Record<string, unknown>>) {
+            if (!rawMr || typeof rawMr !== 'object') continue;
+            const targetMember = memberById.get(String(rawMr.householdMemberId ?? ''));
+            if (!targetMember) continue;
+            const inlineName = typeof rawMr.fullName === 'string' ? rawMr.fullName.trim() : '';
+            if (
+              targetMember.role !== 'PRIMARY' &&
+              inlineName &&
+              !isPlaceholderPlusOneName(inlineName)
+            ) {
+              const parts = splitMemberFullName(inlineName);
+              targetMember.fullName = inlineName;
+              targetMember.firstName = parts.firstName;
+              targetMember.lastName = parts.lastName;
+            }
+            if (typeof rawMr.dietaryNotes === 'string') {
+              targetMember.dietaryNotes = rawMr.dietaryNotes.trim() || null;
+            }
+          }
           const parsedMr = (sub.memberRsvps as Array<Record<string, unknown>>)
             .filter((mr) => typeof mr.householdMemberId === 'string')
             .map((mr, mIdx): DemoSubEventMemberRsvpRecord => {

@@ -385,17 +385,17 @@ describe('InteractiveTimeline Component', () => {
       render(<InteractiveTimeline events={sampleEventsWithRsvp} timezone="UTC" />);
 
       const event1Card = screen.getByTestId('rsvp-card-event-1');
-      const plusOneInput1 = within(event1Card).getByLabelText(/plus-one count/i);
+      const plusOneInput1 = within(event1Card).getByLabelText('Plus-One Full Name');
       const dietaryInput1 = within(event1Card).getByLabelText(/dietary requirements \/ notes/i);
 
-      expect(plusOneInput1).toHaveAttribute('id', 'rsvp-plus-one-event-1');
+      expect(plusOneInput1).toHaveAttribute('id', 'rsvp-plus-one-name-event-1-guest-member-1');
       expect(dietaryInput1).toHaveAttribute('id', 'rsvp-dietary-notes-event-1');
 
       const event2Card = screen.getByTestId('rsvp-card-event-2');
-      const plusOneInput2 = within(event2Card).getByLabelText(/plus-one count/i);
+      const plusOneInput2 = within(event2Card).getByLabelText('Plus-One Full Name');
       const dietaryInput2 = within(event2Card).getByLabelText(/dietary requirements \/ notes/i);
 
-      expect(plusOneInput2).toHaveAttribute('id', 'rsvp-plus-one-event-2');
+      expect(plusOneInput2).toHaveAttribute('id', 'rsvp-plus-one-name-event-2-guest-member-1');
       expect(dietaryInput2).toHaveAttribute('id', 'rsvp-dietary-notes-event-2');
     });
 
@@ -417,10 +417,20 @@ describe('InteractiveTimeline Component', () => {
       // Initially, batch bar should not be visible
       expect(screen.queryByTestId('rsvp-batch-bar')).not.toBeInTheDocument();
 
-      // Edit Event 1 (Rehearsal Dinner) to Attending
+      // Edit Event 1 (Rehearsal Dinner) Primary Guest to Attending and Plus-One to Declined
       const event1Card = screen.getByTestId('rsvp-card-event-1');
-      const attendingBtn1 = within(event1Card).getByRole('radio', { name: /attending/i }) as HTMLButtonElement;
+      const attendingBtn1 = within(
+        within(event1Card).getByRole('radiogroup', {
+          name: 'Attendance for Primary Guest at Rehearsal Dinner',
+        })
+      ).getByRole('radio', { name: /attending/i }) as HTMLButtonElement;
+      const declinedPlusOneBtn1 = within(
+        within(event1Card).getByRole('radiogroup', {
+          name: 'Attendance for Plus-One Guest at Rehearsal Dinner',
+        })
+      ).getByRole('radio', { name: /declined/i }) as HTMLButtonElement;
       fireEvent.click(attendingBtn1);
+      fireEvent.click(declinedPlusOneBtn1);
 
       // Now Event 1 should show "Unsaved changes"
       expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
@@ -429,10 +439,12 @@ describe('InteractiveTimeline Component', () => {
       expect(screen.getByTestId('rsvp-batch-bar')).toBeInTheDocument();
       expect(screen.getByText(/1 event has unsaved changes/i)).toBeInTheDocument();
 
-      // Edit Event 2 plus-one count
+      // Edit Event 2 plus-one name
       const event2Card = screen.getByTestId('rsvp-card-event-2');
-      const plusOneInput2 = within(event2Card).getByLabelText(/plus-one count/i) as HTMLInputElement;
-      fireEvent.change(plusOneInput2, { target: { value: '3' } });
+      const plusOneInput2 = within(event2Card).getByLabelText(
+        'Plus-One Full Name'
+      ) as HTMLInputElement;
+      fireEvent.change(plusOneInput2, { target: { value: 'Jordan Taylor' } });
 
       expect(screen.getByText(/2 events have unsaved changes/i)).toBeInTheDocument();
 
@@ -520,8 +532,18 @@ describe('InteractiveTimeline Component', () => {
 
       // Modify Event 1
       const event1Card = screen.getByTestId('rsvp-card-event-1');
-      const attendingBtn = within(event1Card).getByRole('radio', { name: /attending/i }) as HTMLButtonElement;
+      const attendingBtn = within(
+        within(event1Card).getByRole('radiogroup', {
+          name: 'Attendance for Primary Guest at Rehearsal Dinner',
+        })
+      ).getByRole('radio', { name: /attending/i }) as HTMLButtonElement;
+      const declinedPoBtn = within(
+        within(event1Card).getByRole('radiogroup', {
+          name: 'Attendance for Plus-One Guest at Rehearsal Dinner',
+        })
+      ).getByRole('radio', { name: /declined/i }) as HTMLButtonElement;
       fireEvent.click(attendingBtn);
+      fireEvent.click(declinedPoBtn);
 
       const saveAllBtn = screen.getByRole('button', { name: /save all modified events/i });
       fireEvent.click(saveAllBtn);
@@ -553,8 +575,18 @@ describe('InteractiveTimeline Component', () => {
 
       // Save Event 1 individually
       const event1Card = screen.getByTestId('rsvp-card-event-1');
-      const attendingBtn = within(event1Card).getByRole('radio', { name: /attending/i }) as HTMLButtonElement;
+      const attendingBtn = within(
+        within(event1Card).getByRole('radiogroup', {
+          name: 'Attendance for Primary Guest at Rehearsal Dinner',
+        })
+      ).getByRole('radio', { name: /attending/i }) as HTMLButtonElement;
+      const declinedPoBtn = within(
+        within(event1Card).getByRole('radiogroup', {
+          name: 'Attendance for Plus-One Guest at Rehearsal Dinner',
+        })
+      ).getByRole('radio', { name: /declined/i }) as HTMLButtonElement;
       fireEvent.click(attendingBtn);
+      fireEvent.click(declinedPoBtn);
 
       const saveBtn = within(event1Card).getByRole('button', {
         name: 'Save RSVP for Rehearsal Dinner',
@@ -607,7 +639,7 @@ describe('InteractiveTimeline Component', () => {
       expect(screen.queryByRole('button', { name: /save rsvp/i })).not.toBeInTheDocument();
     });
 
-    it('disables plus-one selection when guest plusOneAllocations is 0', async () => {
+    it('omits plus-one rows and scalar plus-one controls when guest plusOneAllocations is 0', async () => {
       (global.fetch as jest.Mock).mockImplementation((url) => {
         if (url === '/api/schedule') {
           return Promise.resolve({
@@ -637,14 +669,17 @@ describe('InteractiveTimeline Component', () => {
       render(<InteractiveTimeline events={[]} timezone="UTC" emptyStateMessage="No events" />);
 
       const card = await screen.findByTestId('rsvp-card-se-solo');
-      const plusOneInput = within(card).getByLabelText(/plus-one count/i) as HTMLInputElement;
-      expect(plusOneInput).toBeDisabled();
-      expect(plusOneInput).toHaveAttribute('max', '0');
-      expect(plusOneInput.value).toBe('0');
+      expect(within(card).queryByLabelText(/plus-one count/i)).not.toBeInTheDocument();
+      expect(within(card).queryByLabelText(/plus-one.*full name/i)).not.toBeInTheDocument();
+      expect(within(card).getAllByRole('rowheader')).toHaveLength(1);
+      expect(within(card).getByTestId('rsvp-attending-counter-se-solo')).toHaveTextContent(
+        '1 of 1 household guest attending'
+      );
     });
 
-    it('allows submitting plus-ones up to positive allowance and surfaces error above that limit', async () => {
-      (global.fetch as jest.Mock).mockImplementation((url) => {
+    it('renders relational open PLUS_ONE slots up to positive allowance, validates companion names, and resets on Declined', async () => {
+      let submittedBody: any = null;
+      (global.fetch as jest.Mock).mockImplementation((url, init) => {
         if (url === '/api/schedule') {
           return Promise.resolve({
             ok: true,
@@ -668,11 +703,21 @@ describe('InteractiveTimeline Component', () => {
           });
         }
         if (url === '/api/rsvp') {
+          submittedBody = JSON.parse(init.body);
           return Promise.resolve({
             ok: true,
             json: async () => ({
               success: true,
-              data: [{ id: 'r1', subEventId: 'se-vip', status: 'attending', plusOneCount: 2, dietaryNotes: '' }],
+              data: [
+                {
+                  id: 'r1',
+                  subEventId: 'se-vip',
+                  status: 'attending',
+                  plusOneCount: 2,
+                  plusOneNames: ['Alex Companion', 'Sam Companion'],
+                  dietaryNotes: '',
+                },
+              ],
             }),
           });
         }
@@ -682,34 +727,63 @@ describe('InteractiveTimeline Component', () => {
       render(<InteractiveTimeline events={[]} timezone="UTC" emptyStateMessage="No events" />);
 
       const card = await screen.findByTestId('rsvp-card-se-vip');
-      const plusOneInput = within(card).getByLabelText(/plus-one count/i) as HTMLInputElement;
-      expect(plusOneInput).not.toBeDisabled();
-      expect(plusOneInput).toHaveAttribute('max', '2');
+      expect(within(card).queryByLabelText(/plus-one count/i)).not.toBeInTheDocument();
+      expect(within(card).getAllByRole('rowheader')).toHaveLength(3);
 
-      // Submit valid plusOneCount = 2
-      fireEvent.change(plusOneInput, { target: { value: '2' } });
-      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP for Welcome Party' }));
-      expect(await screen.findByText('RSVP submitted successfully!')).toBeInTheDocument();
-
-      // Exceed limit with plusOneCount = 3
-      fireEvent.change(plusOneInput, { target: { value: '3' } });
+      // Toggle both open PLUS_ONE slots to Attending without naming -> validation blocks save
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for Plus-One #1 at Welcome Party',
+          })
+        ).getByRole('radio', { name: /^attending$/i })
+      );
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for Plus-One #2 at Welcome Party',
+          })
+        ).getByRole('radio', { name: /^attending$/i })
+      );
       fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP for Welcome Party' }));
 
       const errorAlert = await within(card).findByRole('alert');
-      expect(errorAlert).toHaveTextContent('Plus-one count (3) exceeds your allocated limit of 2.');
-      expect(plusOneInput.value).toBe('3');
+      expect(errorAlert).toHaveTextContent(/full name/i);
 
-      // Selecting Declined resets plus-one count to 0 and disables the input
-      fireEvent.click(within(card).getByRole('radio', { name: /^declined$/i }));
-      expect(plusOneInput).toBeDisabled();
-      expect(plusOneInput.value).toBe('0');
+      // Claim both open PLUS_ONE slots inline and submit
+      const po1Input = within(card).getByLabelText('Plus-One #1 Full Name') as HTMLInputElement;
+      const po2Input = within(card).getByLabelText('Plus-One #2 Full Name') as HTMLInputElement;
+      fireEvent.change(po1Input, { target: { value: 'Alex Companion' } });
+      fireEvent.change(po2Input, { target: { value: 'Sam Companion' } });
+      fireEvent.click(within(card).getByRole('button', { name: 'Save RSVP for Welcome Party' }));
+
+      expect(await screen.findByText('RSVP submitted successfully!')).toBeInTheDocument();
+      expect(submittedBody).toMatchObject({
+        subEventId: 'se-vip',
+        status: 'attending',
+        plusOneCount: 2,
+        plusOneNames: ['Alex Companion', 'Sam Companion'],
+      });
+
+      // Selecting Declined on Plus-One #1 disables its name input and updates counter
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for Alex Companion at Welcome Party',
+          })
+        ).getByRole('radio', { name: /^declined$/i })
+      );
+      expect(po1Input).toBeDisabled();
+      expect(within(card).getByTestId('rsvp-attending-counter-se-vip')).toHaveTextContent(
+        '2 of 3 household guests attending'
+      );
     });
 
     it('exposes RSVP status controls as labelled radiogroups with arrow navigation, non-color indicators, and zero axe violations', async () => {
       const { container } = render(<InteractiveTimeline events={sampleEventsWithRsvp} timezone="UTC" />);
 
       const rehearsalRadioGroup = screen.getByRole('radiogroup', {
-        name: 'Your RSVP for Rehearsal Dinner',
+        name: 'Attendance for Primary Guest at Rehearsal Dinner',
       });
       expect(rehearsalRadioGroup).toBeInTheDocument();
 
@@ -840,7 +914,13 @@ describe('InteractiveTimeline Component', () => {
       );
 
       const card = await screen.findByTestId('rsvp-card-se-mid-1');
-      fireEvent.click(within(card).getByRole('radio', { name: /^declined$/i }));
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for Late Guest at Ceremony',
+          })
+        ).getByRole('radio', { name: /^declined$/i })
+      );
       expect(screen.getByTestId('rsvp-batch-bar')).toBeInTheDocument();
 
       fireEvent.click(screen.getByTestId('rsvp-save-all-button'));
@@ -942,9 +1022,20 @@ describe('InteractiveTimeline Component', () => {
       expect(within(card).queryByTestId('rsvp-meals-se-plated')).not.toBeInTheDocument();
       expect(within(card).queryByTestId('rsvp-questions-se-plated')).not.toBeInTheDocument();
 
-      fireEvent.click(within(card).getByRole('radio', { name: /^attending$/i }));
-      const plusOneCountInput = within(card).getByLabelText(/plus-one count/i);
-      fireEvent.change(plusOneCountInput, { target: { value: '1' } });
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for Jane Doe at Plated Reception',
+          })
+        ).getByRole('radio', { name: /^attending$/i })
+      );
+      fireEvent.click(
+        within(
+          within(card).getByRole('radiogroup', {
+            name: 'Attendance for John Doe at Plated Reception',
+          })
+        ).getByRole('radio', { name: /^attending$/i })
+      );
 
       const plusOneNameInput = within(card).getByLabelText('Plus-One Full Name') as HTMLInputElement;
       expect(plusOneNameInput.value).toBe('John Doe');
@@ -1094,9 +1185,8 @@ describe('InteractiveTimeline Component', () => {
       );
 
       const card = await screen.findByTestId('rsvp-card-se-dinner');
-      const plusOneInput = within(card).getByLabelText(/plus-one count/i) as HTMLInputElement;
-      expect(plusOneInput).toBeDisabled();
-      expect(plusOneInput).toHaveAttribute('max', '0');
+      expect(within(card).queryByLabelText(/plus-one count/i)).not.toBeInTheDocument();
+      expect(within(card).getAllByRole('rowheader')).toHaveLength(1);
 
       // Pre-populated dietary notes are shown
       const dietaryInput = within(card).getByLabelText(/dietary requirements \/ notes/i) as HTMLInputElement;
@@ -1209,10 +1299,20 @@ describe('InteractiveTimeline Component', () => {
       expect(await within(dinnerCard).findByRole('alert')).toHaveTextContent(/companion|plus-one/i);
 
       // Typing companion name on Welcome Cocktails shares it into Reception Dinner
-      fireEvent.click(within(welcomeCard).getByRole('radio', { name: /^attending$/i }));
-      fireEvent.change(within(welcomeCard).getByLabelText(/plus-one count/i), {
-        target: { value: '1' },
-      });
+      fireEvent.click(
+        within(
+          within(welcomeCard).getByRole('radiogroup', {
+            name: 'Attendance for Jane Doe at Welcome Cocktails',
+          })
+        ).getByRole('radio', { name: /^attending$/i })
+      );
+      fireEvent.click(
+        within(
+          within(welcomeCard).getByRole('radiogroup', {
+            name: 'Attendance for Plus-One Guest at Welcome Cocktails',
+          })
+        ).getByRole('radio', { name: /^attending$/i })
+      );
       fireEvent.change(within(welcomeCard).getByLabelText('Plus-One Full Name'), {
         target: { value: 'Morgan Guest' },
       });
@@ -1361,14 +1461,17 @@ describe('InteractiveTimeline Component', () => {
       const saveCard2PendingBtn = within(card2).getByRole('button', {
         name: 'Save RSVP for Farewell Brunch',
       });
-      const card2AttendingRadio = within(card2).getByRole('radio', { name: /^attending$/i });
+      const card2JaneGroup = within(card2).getByRole('radiogroup', {
+        name: 'Attendance for Jane Doe at Farewell Brunch',
+      });
+      const card2AttendingRadio = within(card2JaneGroup).getByRole('radio', {
+        name: /^attending$/i,
+      });
       saveCard2PendingBtn.focus();
       fireEvent.click(saveCard2PendingBtn);
 
       await waitFor(() => {
-        expect(
-          within(card2).getByRole('radiogroup', { name: /Your RSVP for Farewell Brunch/i })
-        ).toHaveAttribute('aria-invalid', 'true');
+        expect(card2JaneGroup).toHaveAttribute('aria-invalid', 'true');
         expect(document.activeElement).toBe(card2AttendingRadio);
       });
       expect(screen.getAllByRole('alert')).toHaveLength(1);
@@ -1378,7 +1481,14 @@ describe('InteractiveTimeline Component', () => {
       fireEvent.change(within(card1).getByLabelText(/Dietary Requirements/i), {
         target: { value: 'Gluten free' },
       });
-      fireEvent.click(within(card2).getByRole('radio', { name: /^attending$/i }));
+      fireEvent.click(card2AttendingRadio);
+      fireEvent.click(
+        within(
+          within(card2).getByRole('radiogroup', {
+            name: 'Attendance for Plus-One Guest at Farewell Brunch',
+          })
+        ).getByRole('radio', { name: /^declined$/i })
+      );
 
       const saveAllBtn = screen.getByRole('button', { name: /save all modified events/i });
       saveAllBtn.focus();
@@ -1387,7 +1497,7 @@ describe('InteractiveTimeline Component', () => {
       // Single active role="alert" across batch + cards + FormMessages, and first invalid control focused
       await waitFor(() => {
         expect(mealSelect).toHaveAttribute('aria-invalid', 'true');
-        expect(document.activeElement).toBe(plusOneNameInput);
+        expect(document.activeElement).toBe(mealSelect);
       });
       expect(mealSelect).toHaveAttribute('aria-describedby');
       expect(plusOneNameInput).toHaveAttribute('aria-invalid', 'true');

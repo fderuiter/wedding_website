@@ -22,6 +22,11 @@ interface ZonedDateTimeParts {
   second: string;
 }
 
+const validatedTimeZones = new Set<string>(['UTC', 'GMT']);
+const zonedPartsFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const confirmationDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const confirmationTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
 /**
  * Resolves a safe IANA timezone identifier, falling back to `fallback` (default `'UTC'`)
  * when omitted, blank, or unrecognized by ICU.
@@ -33,9 +38,10 @@ export function resolveVenueTimezone(
   if (!timeZone || typeof timeZone !== 'string') return fallback;
   const trimmed = timeZone.trim();
   if (!trimmed) return fallback;
-  if (trimmed === 'UTC' || trimmed === 'GMT') return trimmed;
+  if (validatedTimeZones.has(trimmed)) return trimmed;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+    validatedTimeZones.add(trimmed);
     return trimmed;
   } catch {
     return fallback;
@@ -95,11 +101,10 @@ function isLegacyUtcMidnightDate(date: Date): boolean {
   );
 }
 
-function getZonedDateTimeParts(
-  date: Date,
-  validTimeZone: string,
-): ZonedDateTimeParts {
-  const parts = new Intl.DateTimeFormat('en-CA', {
+function getZonedPartsFormatter(validTimeZone: string): Intl.DateTimeFormat {
+  const cached = zonedPartsFormatterCache.get(validTimeZone);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: validTimeZone,
     year: 'numeric',
     month: '2-digit',
@@ -108,7 +113,16 @@ function getZonedDateTimeParts(
     minute: '2-digit',
     second: '2-digit',
     hourCycle: 'h23',
-  }).formatToParts(date);
+  });
+  zonedPartsFormatterCache.set(validTimeZone, formatter);
+  return formatter;
+}
+
+function getZonedDateTimeParts(
+  date: Date,
+  validTimeZone: string,
+): ZonedDateTimeParts {
+  const parts = getZonedPartsFormatter(validTimeZone).formatToParts(date);
 
   const lookup: Record<string, string> = {};
   for (const part of parts) {
@@ -341,20 +355,30 @@ export function formatVenueCeremonyConfirmation(
   );
   if (!instant) return null;
 
-  const formattedDate = new Intl.DateTimeFormat('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: validTimeZone,
-  }).format(instant);
+  let dateFormatter = confirmationDateFormatterCache.get(validTimeZone);
+  if (!dateFormatter) {
+    dateFormatter = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+      timeZone: validTimeZone,
+    });
+    confirmationDateFormatterCache.set(validTimeZone, dateFormatter);
+  }
+  const formattedDate = dateFormatter.format(instant);
 
-  const formattedTime = new Intl.DateTimeFormat('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZoneName: 'short',
-    timeZone: validTimeZone,
-  }).format(instant);
+  let timeFormatter = confirmationTimeFormatterCache.get(validTimeZone);
+  if (!timeFormatter) {
+    timeFormatter = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+      timeZone: validTimeZone,
+    });
+    confirmationTimeFormatterCache.set(validTimeZone, timeFormatter);
+  }
+  const formattedTime = timeFormatter.format(instant);
 
   const tzSuffix =
     validTimeZone === 'UTC' || validTimeZone === 'GMT'

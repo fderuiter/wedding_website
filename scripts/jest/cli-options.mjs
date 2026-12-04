@@ -180,6 +180,50 @@ export function resolveIsCoverageRun(options = {}) {
 }
 
 /**
+ * Checks whether CLI arguments explicitly configure Jest worker concurrency.
+ * @param {readonly string[]} [args]
+ * @returns {boolean}
+ */
+export function hasExplicitWorkerFlag(args = process.argv.slice(2)) {
+  for (const arg of args) {
+    if (arg === '--') {
+      break;
+    }
+    if (
+      arg === '--maxWorkers' ||
+      arg.startsWith('--maxWorkers=') ||
+      arg === '-w' ||
+      arg.startsWith('-w=') ||
+      arg === '--runInBand' ||
+      arg === '-i'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves default Jest worker concurrency when CLI worker flags are omitted.
+ * Caps workers at 2 on GitHub Actions (`ubuntu-latest` exposes 4 logical vCPUs
+ * across 2 physical cores, where Jest's default `cpus - 1 = 3` oversubscribes
+ * physical cores under coverage instrumentation).
+ * @param {{ args?: readonly string[]; env?: NodeJS.ProcessEnv }} [options]
+ * @returns {number | undefined}
+ */
+export function resolveDefaultMaxWorkers(options = {}) {
+  const args = options.args ?? process.argv.slice(2);
+  const env = options.env ?? process.env;
+  if (hasExplicitWorkerFlag(args)) {
+    return undefined;
+  }
+  if (env.GITHUB_ACTIONS === 'true') {
+    return 2;
+  }
+  return undefined;
+}
+
+/**
  * Determines whether global coverage thresholds apply to a Jest invocation.
  * @param {{ args?: readonly string[]; env?: NodeJS.ProcessEnv }} [options]
  * @returns {boolean}

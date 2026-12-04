@@ -13,6 +13,24 @@ import { getPaymentUrl, resolveEffectivePaymentHandle } from './utils/paymentUrl
 const VALID_EMAIL_SCHEMA = z.email();
 const ACTIVE_EMAIL_PROVIDERS = new Set(['smtp', 'resend', 'sendgrid']);
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const contributionDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+type BroadcastMessagingModule = Pick<
+  typeof import('@/features/broadcast'),
+  'MultiChannelMessagingProvider' | 'escapeHtmlEntities' | 'sanitizeEmailSubject'
+>;
+
+let broadcastMessagingPromise: Promise<BroadcastMessagingModule> | null = null;
+
+export function preloadBroadcastMessagingHelpers(): Promise<BroadcastMessagingModule> {
+  if (!broadcastMessagingPromise) {
+    broadcastMessagingPromise = import('@/features/broadcast').catch((err) => {
+      broadcastMessagingPromise = null;
+      throw err;
+    });
+  }
+  return broadcastMessagingPromise;
+}
 
 interface ContributorCandidate {
   id?: string;
@@ -110,6 +128,21 @@ function resolveBaseUrl(
   return '';
 }
 
+function getContributionDateFormatter(timeZone: string): Intl.DateTimeFormat {
+  const cached = contributionDateFormatterCache.get(timeZone);
+  if (cached) {
+    return cached;
+  }
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone,
+  });
+  contributionDateFormatterCache.set(timeZone, formatter);
+  return formatter;
+}
+
 function formatContributionDate(
   rawDate: Date | string | null | undefined,
   timezone?: string
@@ -118,19 +151,9 @@ function formatContributionDate(
   const effectiveDate = isNaN(parsed.getTime()) ? new Date() : parsed;
   const tz = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : 'UTC';
   try {
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-      timeZone: tz,
-    }).format(effectiveDate);
+    return getContributionDateFormatter(tz).format(effectiveDate);
   } catch {
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-      timeZone: 'UTC',
-    }).format(effectiveDate);
+    return getContributionDateFormatter('UTC').format(effectiveDate);
   }
 }
 
@@ -682,6 +705,8 @@ export async function dispatchContributionNotifications(
       return;
     }
 
+    const broadcastHelpersPromise = preloadBroadcastMessagingHelpers();
+
     const dbClient = (repository as any)?.client ?? prisma;
     const savedContributor = await resolveSavedContributor(params, dbClient);
     if (!savedContributor) {
@@ -837,7 +862,7 @@ export async function dispatchContributionNotifications(
       MultiChannelMessagingProvider,
       escapeHtmlEntities,
       sanitizeEmailSubject,
-    } = await import('@/features/broadcast');
+    } = await broadcastHelpersPromise;
     const messagingProvider = new MultiChannelMessagingProvider(activeConfig);
 
     const emailBranches: Array<Promise<void>> = [];
@@ -1094,7 +1119,7 @@ export async function dispatchConfirmedContributionAlert(params: {
       MultiChannelMessagingProvider,
       escapeHtmlEntities,
       sanitizeEmailSubject,
-    } = await import('@/features/broadcast');
+    } = await preloadBroadcastMessagingHelpers();
     const messagingProvider = new MultiChannelMessagingProvider(activeConfig);
 
     const { subject, body } = buildCoupleAlertEmail({
@@ -1216,7 +1241,7 @@ export async function dispatchPoliteReminderNotification(params: {
       MultiChannelMessagingProvider,
       escapeHtmlEntities,
       sanitizeEmailSubject,
-    } = await import('@/features/broadcast');
+    } = await preloadBroadcastMessagingHelpers();
     const messagingProvider = new MultiChannelMessagingProvider(activeConfig);
 
     const safeName = escapeHtmlEntities(contributorName);
@@ -1351,7 +1376,7 @@ export async function dispatchLedgerAdjustmentNotification(params: {
       MultiChannelMessagingProvider,
       escapeHtmlEntities,
       sanitizeEmailSubject,
-    } = await import('@/features/broadcast');
+    } = await preloadBroadcastMessagingHelpers();
     const messagingProvider = new MultiChannelMessagingProvider(activeConfig);
 
     const eventHeadline =

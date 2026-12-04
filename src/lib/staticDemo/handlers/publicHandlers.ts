@@ -488,9 +488,17 @@ export async function handlePublicRoutes(
         if (hasMemberRsvps) {
           for (const rawMr of itemRec.memberRsvps as Array<Record<string, unknown>>) {
             if (!rawMr || typeof rawMr !== 'object') continue;
+            const inlineName = typeof rawMr.fullName === 'string' ? rawMr.fullName.trim() : '';
+            if (inlineName && isPlaceholderPlusOneName(inlineName)) {
+              return errorJson(
+                400,
+                'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              );
+            }
             if (String(rawMr.status ?? '').trim().toLowerCase() === 'attending') {
               const member = preCheckMemberById.get(String(rawMr.householdMemberId ?? ''));
-              if (member && isPlaceholderPlusOneName(member.fullName)) {
+              const effectiveName = inlineName || member?.fullName || '';
+              if (member && isPlaceholderPlusOneName(effectiveName)) {
                 return errorJson(
                   400,
                   'Please enter the real full name for each attending plus-one guest before submitting.',
@@ -601,6 +609,22 @@ export async function handlePublicRoutes(
           : [];
 
         const hasExplicitMembers = rawMemberRsvps.length > 0;
+        for (const mr of rawMemberRsvps) {
+          const targetMember = inviteMembers.find((m) => m.id === mr.householdMemberId);
+          if (!targetMember) continue;
+          const inlineName = typeof mr.fullName === 'string' ? mr.fullName.trim() : '';
+          if (
+            targetMember.role !== 'PRIMARY' &&
+            inlineName &&
+            !isPlaceholderPlusOneName(inlineName)
+          ) {
+            const parts = splitMemberFullName(inlineName);
+            targetMember.fullName = inlineName;
+            targetMember.firstName = parts.firstName;
+            targetMember.lastName = parts.lastName;
+            targetMember.updatedAt = nowIso;
+          }
+        }
         const attendingMemberEntries = rawMemberRsvps.filter(
           (mr) => String(mr.status ?? '').toLowerCase() === 'attending',
         );
@@ -1368,10 +1392,37 @@ export async function handlePublicRoutes(
       }
     }
     if (Array.isArray(body.members)) {
+      const snap = store.getSnapshot();
+      const currentInvite = resolveActiveInvitation(snap);
+      const existingMembers = currentInvite
+        ? getOrderedDemoHouseholdMembers(snap, currentInvite)
+        : [];
+      const existingById = new Map(existingMembers.map((m) => [m.id, m]));
+      if (currentInvite) {
+        const hasExtraOrUnknown =
+          body.members.length > existingMembers.length ||
+          body.members.some(
+            (raw) =>
+              !raw ||
+              typeof raw !== 'object' ||
+              typeof (raw as Record<string, unknown>).id !== 'string' ||
+              !existingById.has(String((raw as Record<string, unknown>).id))
+          );
+        if (hasExtraOrUnknown) {
+          return errorJson(
+            400,
+            'Cannot add household members beyond your allocated invitation slots.'
+          );
+        }
+      }
       for (const rawMember of body.members) {
         if (!rawMember || typeof rawMember !== 'object') continue;
-        const fullName = String((rawMember as Record<string, unknown>).fullName ?? '').trim();
-        if (fullName && isPlaceholderPlusOneName(fullName)) {
+        const rec = rawMember as Record<string, unknown>;
+        const existing = typeof rec.id === 'string' ? existingById.get(rec.id) : undefined;
+        const role = existing?.role ?? 'PLUS_ONE';
+        const fullName = String(rec.fullName ?? '').trim();
+        const isAllowedOpenSlot = role === 'PLUS_ONE' && fullName === 'Open Plus-One Slot';
+        if (fullName && !isAllowedOpenSlot && isPlaceholderPlusOneName(fullName)) {
           return errorJson(
             400,
             'Please enter a real full name instead of a placeholder like "Plus-One #1".',
@@ -1408,12 +1459,19 @@ export async function handlePublicRoutes(
         body.members.forEach((raw, idx) => {
           if (!raw || typeof raw !== 'object') return;
           const rec = raw as Record<string, unknown>;
-          const fullName =
-            typeof rec.fullName === 'string' ? rec.fullName.trim() : '';
-          if (!fullName) return;
           const existing =
             typeof rec.id === 'string' ? existingById.get(rec.id) : undefined;
-          const parts = splitMemberFullName(fullName);
+          const rawName =
+            typeof rec.fullName === 'string' ? rec.fullName.trim() : '';
+          const fullName =
+            !rawName && existing?.role === 'PLUS_ONE'
+              ? 'Open Plus-One Slot'
+              : rawName;
+          if (!fullName) return;
+          const isOpenPlusOne = isPlaceholderPlusOneName(fullName);
+          const parts = isOpenPlusOne
+            ? { firstName: '', lastName: '' }
+            : splitMemberFullName(fullName);
           const roleRaw = typeof rec.role === 'string' ? rec.role.toUpperCase() : '';
           const role: DemoHouseholdRole =
             idx === 0
