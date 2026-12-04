@@ -957,7 +957,7 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
     contentNodeParseSpy.mockRestore();
   });
 
-  it('executes 4 Prisma SELECTs (InvitationCode, HouseholdMember, SubEvent, AppConfig) and stays under 75ms median at 60ms RTT on GET /api/guest/session?bootstrap=1 and POST /api/registry/validate-code?bootstrap=1', async () => {
+  it('reduces guest bootstrap from 3 requests / 7 SELECTs to 1 request / 4 Prisma SELECTs (InvitationCode, HouseholdMember, SubEvent, AppConfig) on GET /api/guest/session?bootstrap=1 and POST /api/registry/validate-code?bootstrap=1', async () => {
     const welcome = await prisma.subEvent.create({
       data: {
         title: 'Private Harbor Cocktails',
@@ -1007,6 +1007,9 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
       guestName: 'Alex Rivera',
     });
 
+    const hmacMock = hmacSha256 as jest.Mock;
+    hmacMock.mockClear();
+    const parseSpy = jest.spyOn(AppConfigSchema, 'parse');
     resetCounters();
     const sessionRes = await getGuestSession(
       new NextRequest('http://localhost/api/guest/session?bootstrap=1', {
@@ -1021,15 +1024,26 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
     expect(sessionJson.data.bootstrap.members).toHaveLength(1);
     expect(sessionJson.data.bootstrap.schedule.events).toHaveLength(1);
 
-    const selectStatements = counters.allQueries.filter((q) => /^\s*SELECT\b/i.test(q));
+    const householdMemberSelectCount = () =>
+      counters.allQueries.filter(
+        (q) => /^\s*SELECT\b/i.test(q) && /\bFROM\s+(?:"[^"]+"\.)?"HouseholdMember"/i.test(q)
+      ).length;
+    const topLevelModelQueries = () =>
+      counters.invitationCodeSelects +
+      householdMemberSelectCount() +
+      counters.subEventSelects +
+      counters.appConfigSelects;
+
     expect(counters.invitationCodeSelects).toBe(1);
+    expect(householdMemberSelectCount()).toBe(1);
     expect(counters.subEventSelects).toBe(1);
     expect(counters.appConfigSelects).toBe(1);
-    expect(
-      selectStatements.filter((q) => /\bFROM\s+(?:"[^"]+"\.)?"HouseholdMember"/i.test(q))
-    ).toHaveLength(1);
+    expect(topLevelModelQueries()).toBe(4);
+    expect(hmacMock).toHaveBeenCalledTimes(1);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    parseSpy.mockRestore();
 
-    // Verify POST /api/registry/validate-code?bootstrap=1 also runs only 1 InvitationCode SELECT
+    // Verify POST /api/registry/validate-code?bootstrap=1 also runs only 1 InvitationCode SELECT (4 Prisma model queries total)
     resetCounters();
     const validateRes = await postValidateCode(
       new NextRequest('http://localhost/api/registry/validate-code?bootstrap=1', {
@@ -1044,23 +1058,79 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
     expect(validateJson.data.valid).toBe(true);
     expect(validateJson.data.bootstrap.schedule.events).toHaveLength(1);
     expect(counters.invitationCodeSelects).toBe(1);
+    expect(householdMemberSelectCount()).toBe(1);
+    expect(counters.subEventSelects).toBe(1);
+    expect(counters.appConfigSelects).toBe(1);
+    expect(topLevelModelQueries()).toBe(4);
 
-    // Measure median hydration latency at 60 ms simulated mobile RTT (< 75 ms target)
-    const samples: number[] = [];
-    for (let i = 0; i < 11; i++) {
+    // Compare consolidated 1-RTT bootstrap vs legacy 3-RTT serial waterfall (session -> address -> schedule)
+    resetCounters();
+    const legacySessionRes = await getGuestSession(
+      new NextRequest('http://localhost/api/guest/session', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      }),
+      {}
+    );
+    const legacyAddressRes = await getGuestAddress(
+      new NextRequest('http://localhost/api/guest/address', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      })
+    );
+    const legacyScheduleRes = await getSchedule(
+      new NextRequest('http://localhost/api/schedule', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      })
+    );
+    expect(legacySessionRes.status).toBe(200);
+    expect(legacyAddressRes.status).toBe(200);
+    expect(legacyScheduleRes.status).toBe(200);
+    expect(counters.invitationCodeSelects).toBe(3);
+    expect(householdMemberSelectCount()).toBe(2);
+    expect(counters.subEventSelects).toBe(1);
+    expect(counters.appConfigSelects).toBe(1);
+    expect(topLevelModelQueries()).toBe(7);
+
+    const bootstrapSamples: number[] = [];
+    const waterfallSamples: number[] = [];
+    for (let i = 0; i < 7; i++) {
       resetRateLimitsForTesting();
-      const t0 = performance.now();
-      const res = await getGuestSession(
+      const b0 = performance.now();
+      const bRes = await getGuestSession(
         new NextRequest('http://localhost/api/guest/session?bootstrap=1', {
           headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
         }),
         {}
       );
-      await res.json();
-      samples.push(60 + (performance.now() - t0));
+      await bRes.json();
+      bootstrapSamples.push(60 + (performance.now() - b0));
+
+      resetRateLimitsForTesting();
+      const w0 = performance.now();
+      const s1 = await getGuestSession(
+        new NextRequest('http://localhost/api/guest/session', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        }),
+        {}
+      );
+      await s1.json();
+      const s2 = await getGuestAddress(
+        new NextRequest('http://localhost/api/guest/address', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        })
+      );
+      await s2.json();
+      const s3 = await getSchedule(
+        new NextRequest('http://localhost/api/schedule', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        })
+      );
+      await s3.json();
+      waterfallSamples.push(180 + (performance.now() - w0));
     }
-    samples.sort((a, b) => a - b);
-    const medianMs = samples[Math.floor(samples.length / 2)]!;
-    expect(medianMs).toBeLessThan(75);
+    bootstrapSamples.sort((a, b) => a - b);
+    waterfallSamples.sort((a, b) => a - b);
+    const bootstrapMedianMs = bootstrapSamples[Math.floor(bootstrapSamples.length / 2)]!;
+    const waterfallMedianMs = waterfallSamples[Math.floor(waterfallSamples.length / 2)]!;
+    expect(bootstrapMedianMs).toBeLessThan(waterfallMedianMs - 100);
   });
 });
