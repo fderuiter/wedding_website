@@ -10,6 +10,10 @@ import { prisma } from '@/lib/prisma';
 import { AppConfigSchema, PublicAppConfigSchema } from '@/features/content';
 import { MultiChannelMessagingProvider } from '@/features/broadcast';
 import {
+  runWithRequestContext,
+  setHydratedGuestInvitation,
+} from '@/lib/requestContext';
+import {
   toAdminAppConfig,
   toPublicAppConfig,
 } from '@/lib/config';
@@ -22,7 +26,10 @@ import { GET as capabilitiesGET } from '../api/capabilities';
 import { POST as contributePOST } from '../api/contribute';
 import { GET as claimGET, POST as claimPOST } from '../api/claim';
 import { registryService } from '../service';
-import { verifyContributorActionToken } from '../lib/contributorToken';
+import {
+  signContributorActionToken,
+  verifyContributorActionToken,
+} from '../lib/contributorToken';
 
 jest.mock('@/core/auth/auth.server', () => ({
   isAdminRequest: jest.fn().mockResolvedValue(false),
@@ -71,6 +78,63 @@ async function readStreamResponseJson(res: Response) {
     return JSON.parse(out);
   }
   return JSON.parse(await res.text());
+}
+
+function trackPrismaQueries() {
+  const calls: string[] = [];
+  const spies: Array<{ mockRestore: () => void }> = [];
+  const delegates: Array<[string, Record<string, unknown>]> = [
+    ['appConfig', prisma.appConfig as unknown as Record<string, unknown>],
+    ['invitationCode', prisma.invitationCode as unknown as Record<string, unknown>],
+    ['contributor', prisma.contributor as unknown as Record<string, unknown>],
+    ['registryItem', prisma.registryItem as unknown as Record<string, unknown>],
+    ['media', prisma.media as unknown as Record<string, unknown>],
+  ];
+  const operations = [
+    'findUnique',
+    'findUniqueOrThrow',
+    'findFirst',
+    'findFirstOrThrow',
+    'findMany',
+    'count',
+    'aggregate',
+    'groupBy',
+  ];
+
+  for (const [delegateName, delegate] of delegates) {
+    for (const op of operations) {
+      if (typeof delegate?.[op] === 'function') {
+        const fnMap = delegate as Record<string, (...args: unknown[]) => unknown>;
+        const original = fnMap[op].bind(delegate);
+        const spy = jest.spyOn(fnMap, op).mockImplementation((...args: unknown[]) => {
+          calls.push(`${delegateName}.${op}`);
+          return original(...args);
+        });
+        spies.push(spy);
+      }
+    }
+  }
+
+  for (const rawOp of ['$queryRaw', '$queryRawUnsafe', '$executeRaw', '$executeRawUnsafe']) {
+    const prismaRecord = prisma as unknown as Record<string, (...args: unknown[]) => unknown>;
+    if (typeof prismaRecord[rawOp] === 'function') {
+      const original = prismaRecord[rawOp].bind(prisma);
+      const spy = jest.spyOn(prismaRecord, rawOp).mockImplementation((...args: unknown[]) => {
+        calls.push(`prisma.${rawOp}`);
+        return original(...args);
+      });
+      spies.push(spy);
+    }
+  }
+
+  return {
+    calls,
+    restore() {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+    },
+  };
 }
 
 describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub (PostgreSQL Integration)', () => {
@@ -743,6 +807,94 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
       const tokenHubJson = await tokenHubRes.json();
       expect(tokenHubJson.data.holds).toHaveLength(2);
 
+      // 25-token Claim Hub load with household session executes <= 4 Prisma queries and preserves ordering
+      const verifiedClaim1 = await verifyContributorActionToken(token1, 'confirm');
+      const verifiedClaim2 = await verifyContributorActionToken(token2, 'confirm');
+      const fundContributor = await prisma.contributor.findFirstOrThrow({
+        where: { invitationCodeId: invite.id, registryItemId: cashFund.id, status: 'RESERVED' },
+      });
+      const expContributor = await prisma.contributor.findFirstOrThrow({
+        where: { invitationCodeId: invite.id, registryItemId: expFund.id, status: 'RESERVED' },
+      });
+      // Assign distinct deterministic timestamps to Aunt Clara's household holds
+      await Promise.all([
+        prisma.contributor.update({
+          where: { id: verifiedClaim1!.contributorId },
+          data: { date: new Date('2026-06-01T10:00:00.000Z') },
+        }),
+        prisma.contributor.update({
+          where: { id: verifiedClaim2!.contributorId },
+          data: { date: new Date('2026-06-04T10:00:00.000Z') },
+        }),
+        prisma.contributor.update({
+          where: { id: fundContributor.id },
+          data: { date: new Date('2026-06-03T10:00:00.000Z') },
+        }),
+        prisma.contributor.update({
+          where: { id: expContributor.id },
+          data: { date: new Date('2026-06-02T10:00:00.000Z') },
+        }),
+      ]);
+
+      // Seed 23 device-stored extra holds (22 RESERVED + 1 CONFIRMED) without invitationCodeId so Aunt Clara's quota stays untouched
+      const extraHoldIds: string[] = [];
+      const extraTokensList: string[] = [
+        token2, // overlaps with household hold -> deduplicated under household section
+      ];
+      for (let idx = 1; idx <= 23; idx += 1) {
+        const extraId = `contrib-hub-extra-${String(idx).padStart(2, '0')}`;
+        const status = idx === 23 ? 'CONFIRMED' : 'RESERVED';
+        await prisma.contributor.create({
+          data: {
+            id: extraId,
+            registryItem: { connect: { id: idx % 2 === 0 ? cashFund.id : expFund.id } },
+            name: `Device Hold ${idx}`,
+            amount: 10 + idx,
+            status,
+            date: new Date(Date.UTC(2026, 4, idx, 12, 0, 0)),
+          },
+        });
+        if (status === 'RESERVED') {
+          extraHoldIds.push(extraId);
+        }
+        extraTokensList.push(
+          await signContributorActionToken({ contributorId: extraId, action: 'confirm' })
+        );
+      }
+      // 25th extra token is a duplicate of extra #1
+      extraTokensList.push(extraTokensList[1]);
+      expect(extraTokensList).toHaveLength(25);
+
+      const queryTracker = trackPrismaQueries();
+      try {
+        const batchedHubRes = await claimGET(
+          new NextRequest(
+            `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(token1)}&tokens=${encodeURIComponent(extraTokensList.join(','))}`,
+            { headers: { cookie: `guest_auth=${guestToken}` } }
+          )
+        );
+        expect(batchedHubRes.status).toBe(200);
+        const batchedHubJson = await batchedHubRes.json();
+
+        expect(queryTracker.calls.length).toBeLessThanOrEqual(4);
+        expect(queryTracker.calls).not.toContain('contributor.findUnique');
+        expect(queryTracker.calls).not.toContain('registryItem.findUnique');
+
+        const expectedOrder = [
+          verifiedClaim1!.contributorId, // primaryToken first (even though oldest household date)
+          verifiedClaim2!.contributorId, // household RESERVED date desc (2026-06-04)
+          fundContributor.id, // household RESERVED date desc (2026-06-03)
+          expContributor.id, // household RESERVED date desc (2026-06-02)
+          ...extraHoldIds, // RESERVED extraTokens in supplied token order (CONFIRMED #23 excluded, duplicates deduplicated)
+        ];
+        expect(
+          batchedHubJson.data.holds.map((h: { contributorId: string }) => h.contributorId)
+        ).toEqual(expectedOrder);
+        expect(batchedHubJson.data.selectedContributorId).toBe(verifiedClaim1!.contributorId);
+      } finally {
+        queryTracker.restore();
+      }
+
       // Confirm hold 1 with retailerOrderNumber, carrier, and trackingNumber
       const confirm1Res = await claimPOST(
         new NextRequest('http://localhost:3000/api/registry/claim', {
@@ -795,5 +947,144 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
     } finally {
       sendEmailSpy.mockRestore();
     }
+  });
+
+  it('reuses hydrated requestContext invitations, preserves reopened non-RESERVED primary holds, and returns 404 when a valid primary token lacks a non-sample item', async () => {
+    await prisma.appConfig.create({
+      data: {
+        id: 'global',
+        partner1Name: 'Alex',
+        partner2Name: 'Taylor',
+        registryGiftAccessTier: 'PASSCODE_GUESTS',
+        shippingDisclosureTier: 'POST_CLAIM_ONLY',
+      },
+    });
+
+    const invite = await prisma.invitationCode.create({
+      data: {
+        id: 'inv-hydrated-hub',
+        code: 'HYDRATED27',
+        guestName: 'Cousin Sam',
+      },
+    });
+    const media = await prisma.media.create({
+      data: { id: 'media-hydrated-hub', url: '/images/gift-2.jpg' },
+    });
+    const [realItem, sampleItem] = await Promise.all([
+      prisma.registryItem.create({
+        data: {
+          id: 'item-real-hub',
+          name: 'Porcelain Teapot',
+          description: 'Hand-glazed teapot',
+          price: 85,
+          category: 'Dining',
+          imageId: media.id,
+          itemType: 'PHYSICAL',
+          isSample: false,
+        },
+      }),
+      prisma.registryItem.create({
+        data: {
+          id: 'item-sample-hub',
+          name: 'Sample Candle',
+          description: 'Sample item',
+          price: 30,
+          category: 'Decor',
+          imageId: media.id,
+          itemType: 'PHYSICAL',
+          isSample: true,
+        },
+      }),
+    ]);
+
+    const confirmedPrimary = await prisma.contributor.create({
+      data: {
+        id: 'contrib-reopened-confirmed',
+        registryItem: { connect: { id: realItem.id } },
+        invitationCode: { connect: { id: invite.id } },
+        name: 'Cousin Sam',
+        amount: 85,
+        status: 'CONFIRMED',
+      },
+    });
+    const samplePrimary = await prisma.contributor.create({
+      data: {
+        id: 'contrib-sample-item',
+        registryItem: { connect: { id: sampleItem.id } },
+        name: 'Sample Guest',
+        amount: 30,
+        status: 'RESERVED',
+      },
+    });
+
+    const confirmedToken = await signContributorActionToken({
+      contributorId: confirmedPrimary.id,
+      action: 'confirm',
+    });
+    const sampleToken = await signContributorActionToken({
+      contributorId: samplePrimary.id,
+      action: 'confirm',
+    });
+
+    (getGuestInviteSession as jest.Mock).mockImplementationOnce(async (req: NextRequest) => {
+      setHydratedGuestInvitation(
+        {
+          id: invite.id,
+          code: invite.code,
+          guestName: invite.guestName,
+          householdName: null,
+          partyGroup: null,
+          partyTags: [],
+          email: null,
+          plusOneAllocations: 0,
+          plusOneFirstName: null,
+          plusOneLastName: null,
+          savedPlusOneNames: [],
+          used: true,
+          usedAt: null,
+          dietaryNotes: null,
+          extraFields: null,
+          addressLine1: null,
+          addressLine2: null,
+          city: null,
+          state: null,
+          zipCode: null,
+          country: null,
+          isSample: false,
+        },
+        req
+      );
+      return { code: invite.code, guestName: invite.guestName };
+    });
+
+    const tracker = trackPrismaQueries();
+    try {
+      const reopenedRes = await runWithRequestContext(undefined, async () =>
+        claimGET(
+          new NextRequest(
+            `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(confirmedToken)}`
+          )
+        )
+      );
+      expect(reopenedRes.status).toBe(200);
+      const reopenedJson = await reopenedRes.json();
+      expect(reopenedJson.data.holds).toHaveLength(1);
+      expect(reopenedJson.data.holds[0].contributorId).toBe(confirmedPrimary.id);
+      expect(reopenedJson.data.holds[0].status).toBe('CONFIRMED');
+      // Hydrated requestContext skips invitationCode.findUnique completely
+      expect(tracker.calls).not.toContain('invitationCode.findUnique');
+      expect(tracker.calls.length).toBeLessThanOrEqual(4);
+    } finally {
+      tracker.restore();
+    }
+
+    // Valid primaryToken pointing only to a sample item with no other resolved hold throws 404
+    (getGuestInviteSession as jest.Mock).mockResolvedValueOnce(null);
+    const missingItemRes = await claimGET(
+      new NextRequest(
+        `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(sampleToken)}`
+      )
+    );
+    expect(missingItemRes.status).toBe(404);
   });
 });
