@@ -5,6 +5,7 @@
 import { ContentRepository } from '../repository';
 import { ContentService } from '../service';
 import { ContentNodeAdminService } from '../admin.service';
+import { PhotoNodeSchema } from '../schemas';
 import { BaseRepository } from '@/core/infrastructure/repository';
 import { BaseService } from '@/core/infrastructure/service';
 import { WeddingPartyAdminService } from '@/features/wedding-party';
@@ -17,7 +18,7 @@ jest.unmock('@prisma/client');
 jest.unmock('@prisma/adapter-pg');
 jest.unmock('pg');
 
-const { PrismaClient } = jest.requireActual('@prisma/client');
+const { PrismaClient, Prisma } = jest.requireActual('@prisma/client');
 
 const connectionString =
   process.env.DATABASE_URL || 'postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public';
@@ -1234,6 +1235,245 @@ describe('Content Domain Database Integration', () => {
       'CoupleModerator'
     );
     expect(await contentSvc.getActivePublicPhotoIds()).toEqual(['it-batch-edit-photo-1']);
+  });
+
+  test('getActivePublicPhotoIds executes one SQL query, zero PhotoNodeSchema.safeParse calls, and matches getPublicPhotos() ID parity across entity-bound media and edge cases', async () => {
+    const [partyMedia, attractionMedia, registryMedia, publishedPartyMedia, unboundMedia] =
+      await Promise.all([
+        realPrisma.media.create({
+          data: { id: 'it-proj-media-party', url: '/uploads/photos/party.jpg', altText: 'Party' },
+        }),
+        realPrisma.media.create({
+          data: { id: 'it-proj-media-attr', url: '/uploads/photos/hotel.jpg', altText: 'Hotel' },
+        }),
+        realPrisma.media.create({
+          data: { id: 'it-proj-media-reg', url: '/uploads/photos/gift.jpg', altText: 'Gift' },
+        }),
+        realPrisma.media.create({
+          data: {
+            id: 'it-proj-media-party-pub',
+            url: '/uploads/photos/party-pub.jpg',
+            altText: 'Party In Gallery',
+          },
+        }),
+        realPrisma.media.create({
+          data: {
+            id: 'it-proj-media-unbound',
+            url: '/uploads/photos/unbound.jpg',
+            altText: 'Unbound Gallery',
+          },
+        }),
+      ]);
+
+    await Promise.all([
+      realPrisma.weddingPartyMember.create({
+        data: {
+          id: 'it-proj-wpm-1',
+          name: 'Alex',
+          role: 'Best Person',
+          bio: 'Bio',
+          photoId: partyMedia.id,
+        },
+      }),
+      realPrisma.weddingPartyMember.create({
+        data: {
+          id: 'it-proj-wpm-2',
+          name: 'Sam',
+          role: 'Maid of Honor',
+          bio: 'Bio',
+          photoId: publishedPartyMedia.id,
+        },
+      }),
+      realPrisma.attraction.create({
+        data: {
+          id: 'it-proj-attr-1',
+          name: 'Grand Hotel',
+          description: 'Stay here',
+          imageId: attractionMedia.id,
+          category: 'Hotel',
+          website: 'https://example.com',
+          directions: 'Main St',
+          latitude: 41.88,
+          longitude: -87.63,
+        },
+      }),
+      realPrisma.registryItem.create({
+        data: {
+          id: 'it-proj-reg-1',
+          name: 'Espresso Machine',
+          description: 'Morning coffee',
+          category: 'Kitchen',
+          price: 250,
+          imageId: registryMedia.id,
+        },
+      }),
+    ]);
+
+    await realPrisma.contentNode.createMany({
+      data: [
+        {
+          id: 'it-proj-1-standalone',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/uploads/photos/s1.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: new Date('2026-06-20T18:10:00.000Z'),
+        },
+        {
+          id: 'it-proj-2-optional-url',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { title: 'No URL Yet', status: 'APPROVED', isVisible: true },
+          createdAt: new Date('2026-06-20T18:09:00.000Z'),
+        },
+        {
+          id: 'it-proj-3-legacy-url',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/../legacy-stored-photo.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: new Date('2026-06-20T18:08:00.000Z'),
+        },
+        {
+          id: 'it-proj-4-unbound-media',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: unboundMedia.url,
+            mediaId: unboundMedia.id,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: new Date('2026-06-20T18:07:00.000Z'),
+        },
+        {
+          id: 'it-proj-5-bound-published',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: publishedPartyMedia.url,
+            mediaId: publishedPartyMedia.id,
+            publishToGallery: true,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: new Date('2026-06-20T18:06:00.000Z'),
+        },
+        {
+          id: 'it-proj-6-bound-guest-upload',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: {
+            url: registryMedia.url,
+            mediaId: registryMedia.id,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: new Date('2026-06-20T18:05:00.000Z'),
+        },
+        {
+          id: 'it-proj-excluded-party',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: partyMedia.url, mediaId: partyMedia.id, status: 'APPROVED', isVisible: true },
+          createdAt: new Date('2026-06-20T18:04:00.000Z'),
+        },
+        {
+          id: 'it-proj-excluded-attraction',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: attractionMedia.url,
+            mediaId: attractionMedia.id,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: new Date('2026-06-20T18:03:00.000Z'),
+        },
+        {
+          id: 'it-proj-excluded-registry',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: registryMedia.url,
+            mediaId: registryMedia.id,
+            publishToGallery: false,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: new Date('2026-06-20T18:02:00.000Z'),
+        },
+        {
+          id: 'it-proj-excluded-pending',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: { url: '/uploads/photos/pending.jpg', status: 'PENDING', isVisible: true },
+          createdAt: new Date('2026-06-20T18:01:30.000Z'),
+        },
+        {
+          id: 'it-proj-excluded-hidden',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/uploads/photos/hidden.jpg', status: 'APPROVED', isVisible: false },
+          createdAt: new Date('2026-06-20T18:01:00.000Z'),
+        },
+        {
+          id: 'it-proj-excluded-faq',
+          type: 'FAQ',
+          tags: ['faq'],
+          data: { question: 'Q', answer: 'A', status: 'APPROVED', isVisible: true },
+          createdAt: new Date('2026-06-20T18:11:00.000Z'),
+        },
+      ],
+    });
+
+    const expectedIds = (await contentRepo.getPublicPhotos()).map((node) => node.id);
+    expect(expectedIds).toEqual([
+      'it-proj-1-standalone',
+      'it-proj-2-optional-url',
+      'it-proj-3-legacy-url',
+      'it-proj-4-unbound-media',
+      'it-proj-5-bound-published',
+      'it-proj-6-bound-guest-upload',
+    ]);
+
+    let executedQueries = 0;
+    const origPoolQuery = pool.query.bind(pool);
+    const poolQuerySpy = jest
+      .spyOn(pool, 'query')
+      .mockImplementation(((...args: Parameters<typeof pool.query>) => {
+        executedQueries += 1;
+        return origPoolQuery(...args);
+      }) as typeof pool.query);
+    const queryRawSpy = jest.spyOn(realPrisma, '$queryRaw');
+    const findManySpy = jest.spyOn(realPrisma.contentNode, 'findMany');
+    const mediaFindManySpy = jest.spyOn(realPrisma.media, 'findMany');
+    const safeParseSpy = jest.spyOn(PhotoNodeSchema, 'safeParse');
+
+    try {
+      const projectedIds = await contentSvc.getActivePublicPhotoIds();
+
+      expect(projectedIds).toEqual(expectedIds);
+      expect(executedQueries).toBe(1);
+      expect(queryRawSpy).toHaveBeenCalledTimes(1);
+      expect(findManySpy).not.toHaveBeenCalled();
+      expect(mediaFindManySpy).not.toHaveBeenCalled();
+      expect(safeParseSpy).not.toHaveBeenCalled();
+    } finally {
+      poolQuerySpy.mockRestore();
+      queryRawSpy.mockRestore();
+      findManySpy.mockRestore();
+      mediaFindManySpy.mockRestore();
+      safeParseSpy.mockRestore();
+    }
+
+    // Also verify malformed non-object JSONB rows never fail the SQL projection query
+    await realPrisma.$executeRaw(Prisma.sql`
+      INSERT INTO "public"."ContentNode" ("id", "type", "tags", "data", "createdAt", "updatedAt")
+      VALUES
+        ('it-proj-malformed-array', 'Photo', ARRAY[]::text[], '["malformed"]'::jsonb, NOW(), NOW()),
+        ('it-proj-malformed-null', 'Photo', ARRAY[]::text[], 'null'::jsonb, NOW(), NOW())
+    `);
+
+    expect(await contentSvc.getActivePublicPhotoIds()).toEqual(expectedIds);
   });
 });
 
