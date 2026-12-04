@@ -68,9 +68,31 @@ export const CustomTitle: Story = {
   },
 };
 
-const platedDinnerNodes: ContentNodeDTO[] = [
+const savedRsvpNodes: ContentNodeDTO[] = [
   {
-    id: 'sub-3',
+    id: 'sub-ceremony',
+    pageId: 'page-schedule',
+    type: 'Schedule',
+    tags: ['Schedule'],
+    data: {
+      title: 'Garden Ceremony',
+      startTime: '2026-09-19T15:30:00Z',
+      endTime: '2026-09-19T16:30:00Z',
+      category: 'Ceremony',
+      locationName: 'Grand Oak Grove',
+      attireRules: 'Formal Cocktail',
+      description: 'Exchange of vows beneath the oaks.',
+      userRsvp: {
+        status: 'attending',
+        plusOneCount: 1,
+        dietaryNotes: '',
+      },
+    },
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date('2026-01-01'),
+  } as any,
+  {
+    id: 'sub-reception',
     pageId: 'page-schedule',
     type: 'Schedule',
     tags: ['Schedule'],
@@ -82,52 +104,10 @@ const platedDinnerNodes: ContentNodeDTO[] = [
       locationName: 'Grand Pavilion Ballroom',
       attireRules: 'Black Tie Optional',
       description: 'Plated dinner, celebratory toasts, and dancing.',
-      mealOptions: [
-        {
-          id: 'meal-salmon',
-          label: 'Herb-Crusted Salmon',
-          description: 'Wild rice pilaf & lemon dill butter',
-          dietaryTags: ['gluten-free'],
-        },
-        {
-          id: 'meal-short-rib',
-          label: 'Braised Short Rib',
-          description: 'Garlic potato purée & red wine jus',
-          dietaryTags: ['gluten-free'],
-        },
-        {
-          id: 'meal-gnocchi',
-          label: 'Truffle Wild Mushroom Gnocchi',
-          description: 'Roasted wild mushrooms & herb emulsion',
-          dietaryTags: ['vegan', 'dairy-free'],
-        },
-      ],
-      customQuestions: [
-        {
-          id: 'q-shuttle',
-          prompt: 'Will you use the complimentary hotel shuttle?',
-          type: 'choice',
-          required: true,
-          options: ['Yes, round-trip', 'One-way only', 'No, driving ourselves'],
-        },
-        {
-          id: 'q-song',
-          prompt: 'Any song requests for the reception DJ?',
-          type: 'text',
-          required: false,
-          options: [],
-        },
-      ],
       userRsvp: {
-        status: 'attending',
-        plusOneCount: 1,
-        dietaryNotes: 'No shellfish',
-        mealSelections: ['meal-salmon', 'meal-gnocchi'],
-        customAnswers: {
-          'q-shuttle': 'Yes, round-trip',
-          'q-song': 'September - Earth, Wind & Fire',
-        },
-        plusOneNames: ['Jordan Taylor'],
+        status: 'declined',
+        plusOneCount: 0,
+        dietaryNotes: '',
       },
     },
     createdAt: new Date('2026-01-01'),
@@ -135,11 +115,12 @@ const platedDinnerNodes: ContentNodeDTO[] = [
   } as any,
 ];
 
-export const PlatedDinnerRsvpWithMealsAndQuestions: Story = {
+export const ReadOnlySavedRsvpBadges: Story = {
   args: {
-    events: platedDinnerNodes,
-    title: 'Guest RSVP Schedule',
+    events: savedRsvpNodes,
+    title: 'Wedding Day Details',
     timezone: 'America/Chicago',
+    readOnlyRsvps: true,
   },
   parameters: {
     msw: {
@@ -147,22 +128,72 @@ export const PlatedDinnerRsvpWithMealsAndQuestions: Story = {
         http.get('*/api/schedule', () =>
           HttpResponse.json({
             success: true,
-            data: [
-              {
-                id: 'sub-3',
-                ...(platedDinnerNodes[0].data as Record<string, unknown>),
-              },
-            ],
+            data: savedRsvpNodes.map((node) => ({
+              id: node.id,
+              ...(node.data as Record<string, unknown>),
+            })),
             isGuest: true,
             guestName: 'Alex Rivera',
-            plusOneAllocations: 2,
-            savedPlusOneNames: ['Jordan Taylor'],
+            householdMembers: [
+              {
+                id: 'hm-primary',
+                fullName: 'Alex Rivera',
+                role: 'PRIMARY',
+              },
+              {
+                id: 'hm-partner',
+                fullName: 'Jordan Taylor',
+                role: 'PARTNER',
+              },
+            ],
             rsvpOpen: true,
-            rsvpDeadlineDate: null,
-            rsvpFormattedDeadline: null,
+            rsvpDeadlineDate: '2026-08-15',
+            rsvpFormattedDeadline: 'August 15, 2026',
             timezone: 'America/Chicago',
             rsvpClosedMessage:
               'Online RSVPs are now closed. Please contact the hosts directly if your plans or dietary needs have changed.',
+          })
+        ),
+      ],
+    },
+  },
+};
+
+export const PasscodeVisitorInvitePrompt: Story = {
+  args: {
+    events: [],
+    title: 'Public Wedding Schedule',
+    timezone: 'America/Los_Angeles',
+    emptyStateMessage: 'Wedding schedule events will appear here as soon as they are published.',
+  },
+  parameters: {
+    msw: {
+      handlers: [
+        http.get('*/api/schedule', () =>
+          HttpResponse.json({
+            success: true,
+            isGuest: false,
+            guestName: null,
+            plusOneAllocations: null,
+            rsvpOpen: true,
+            rsvpDeadlineDate: '2026-08-15',
+            rsvpFormattedDeadline: 'August 15, 2026',
+            timezone: 'America/Los_Angeles',
+            data: [
+              {
+                id: 'sub-public-1',
+                title: 'Wedding Ceremony',
+                startTime: '2026-09-19T22:30:00Z',
+                endTime: '2026-09-19T23:30:00Z',
+                category: 'Ceremony',
+                locationName: 'Grand Oak Grove',
+                attireRules: 'Formal Cocktail',
+                description: 'Exchange of vows and ceremonial celebration.',
+                isPrivate: false,
+                isReadOnly: false,
+                userRsvp: null,
+              },
+            ],
           })
         ),
       ],

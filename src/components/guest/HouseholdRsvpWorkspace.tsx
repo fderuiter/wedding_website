@@ -2,10 +2,6 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import EmptyState from '@/components/EmptyState';
-import {
-  deriveMemberDietaryBadges,
-  formatRoleLabel,
-} from '@/components/guest/HouseholdPartyRosterCard';
 import { useGuestHelp } from '@/components/guest/GuestHelpModal';
 import type { ScheduleRsvpStatusInfo } from '@/components/schedule/InteractiveTimeline';
 import { useTheme } from '@/components/ThemeProvider';
@@ -58,6 +54,71 @@ import {
   type RsvpDraftData,
   type RsvpDraftPatchInput,
 } from '@/utils/rsvpPrompts';
+
+export function deriveMemberDietaryBadges(
+  tags: string[] | undefined,
+  dietaryNotes: string | null | undefined,
+  role: GuestHouseholdMemberItem['role']
+): string[] {
+  const badges: string[] = [];
+  const seen = new Set<string>();
+  const addBadge = (label: string) => {
+    const trimmed = label.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (key === 'other') return;
+    if (role === 'CHILD' && (key === 'kids meal' || key === 'kids-meal')) return;
+    if (!seen.has(key)) {
+      seen.add(key);
+      badges.push(trimmed);
+    }
+  };
+
+  if (Array.isArray(tags)) {
+    for (const tag of tags) {
+      if (typeof tag === 'string') {
+        addBadge(tag);
+      }
+    }
+  }
+
+  const notes = (dietaryNotes || '').toLowerCase();
+  if (notes) {
+    if (/\b(peanut|tree\s*nut|nut[- ]?free|nut\s+allergy|nuts?)\b/.test(notes)) {
+      addBadge('Nut-Free');
+    }
+    if (/\b(dairy[- ]?free|lactose|dairy\s+allergy)\b/.test(notes)) {
+      addBadge('Dairy-Free');
+    }
+    if (/\b(gluten[- ]?free|celiac|coeliac)\b/.test(notes)) {
+      addBadge('Gluten-Free');
+    }
+    if (/\bvegan\b/.test(notes)) {
+      addBadge('Vegan');
+    } else if (/\bvegetarian\b/.test(notes)) {
+      addBadge('Vegetarian');
+    }
+    if (/\bshellfish\b/.test(notes)) {
+      addBadge('Shellfish-Free');
+    }
+  }
+
+  return badges;
+}
+
+export function formatRoleLabel(role: GuestHouseholdMemberItem['role']): string {
+  switch (role) {
+    case 'PRIMARY':
+      return 'Primary Adult';
+    case 'PARTNER':
+      return 'Partner';
+    case 'CHILD':
+      return 'Child';
+    case 'PLUS_ONE':
+    default:
+      return 'Plus-One';
+  }
+}
 
 interface WorkspaceEventItem {
   id: string;
