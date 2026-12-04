@@ -1,0 +1,772 @@
+'use client';
+
+import { memo } from 'react';
+import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
+import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
+import type { MealOptionDTO } from '@/features/sub-events';
+import type { GuestHouseholdMemberItem } from '@/hooks/useGuestAddressPortal';
+import type {
+  ScheduleMemberRsvpItem,
+  SubEventRsvpData,
+  SubEventRsvpItemState,
+} from '@/hooks/useScheduleRsvpManager';
+import {
+  MAX_RSVP_PLUS_ONE_COUNT,
+  isPlaceholderPlusOneName,
+} from '@/utils/rsvpPrompts';
+import {
+  LEGACY_ATTENDANCE_OPTIONS,
+  RELATIONAL_ATTENDANCE_OPTIONS,
+  arePartyDisplayFieldsEqual,
+  formatRoleLabel,
+  formatWorkspaceEventDateTime,
+} from './helpers';
+import type { PartyMemberDraft, WorkspaceEventItem } from './types';
+
+interface WorkspaceEventMemberRowProps {
+  surfaceId: string;
+  eventId: string;
+  eventTitle: string;
+  memberId: string;
+  memberRole: GuestHouseholdMemberItem['role'];
+  memberTrimmedName: string;
+  memberTrimmedDietaryNotes: string;
+  memberStatus: 'attending' | 'declined' | 'pending';
+  memberMealId: string;
+  memberStatusError?: string;
+  memberMealError?: string;
+  eventMealOptions: MealOptionDTO[];
+  isControlDisabled: boolean;
+  hasWorkspaceAlert: boolean;
+  onUpdateMemberRsvp: (
+    _subEventId: string,
+    _householdMemberId: string,
+    _patch: Partial<Omit<ScheduleMemberRsvpItem, 'householdMemberId'>>
+  ) => void;
+}
+
+const WorkspaceEventMemberRow = memo(function WorkspaceEventMemberRow({
+  surfaceId,
+  eventId,
+  eventTitle,
+  memberId,
+  memberRole,
+  memberTrimmedName,
+  memberTrimmedDietaryNotes,
+  memberStatus,
+  memberMealId,
+  memberStatusError,
+  memberMealError,
+  eventMealOptions,
+  isControlDisabled,
+  hasWorkspaceAlert,
+  onUpdateMemberRsvp,
+}: WorkspaceEventMemberRowProps) {
+  const selectedMealObj = eventMealOptions.find((m) => m.id === memberMealId);
+  const mealSelectId = `workspace-meal-${surfaceId}-${eventId}-${memberId}`;
+  const displayMemberName =
+    memberTrimmedName || (memberRole === 'PLUS_ONE' ? 'Plus-One Guest' : 'Household Member');
+
+  return (
+    <div
+      data-testid={`rsvp-member-row-${eventId}-${memberId}`}
+      className="py-3.5 first:pt-0 last:pb-0 grid grid-cols-1 md:grid-cols-12 gap-3 items-start"
+    >
+      <div className="md:col-span-4 space-y-1">
+        <div className="font-semibold text-sm text-gray-900 dark:text-zinc-100">
+          {displayMemberName}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-zinc-300">
+          <span>{formatRoleLabel(memberRole)}</span>
+          {memberRole === 'CHILD' && (
+            <span className="inline-flex items-center rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+              Kids Meal
+            </span>
+          )}
+          {memberTrimmedDietaryNotes && (
+            <span className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
+              {memberTrimmedDietaryNotes}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className={eventMealOptions.length > 0 ? 'md:col-span-4' : 'md:col-span-8'}>
+        <FormGroup
+          state={memberStatusError ? 'error' : 'default'}
+          busy={isControlDisabled}
+          className="space-y-1"
+        >
+          <ToggleButtonGroup
+            mode="radiogroup"
+            aria-label={`Attendance for ${displayMemberName} at ${eventTitle}`}
+            aria-invalid={memberStatusError ? true : undefined}
+            data-rsvp-status-invalid={memberStatusError ? 'true' : undefined}
+            busy={isControlDisabled}
+            value={memberStatus === 'pending' ? null : memberStatus}
+            onChange={(st) =>
+              onUpdateMemberRsvp(eventId, memberId, {
+                status: st,
+              })
+            }
+            className="flex flex-wrap gap-1.5 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
+            options={RELATIONAL_ATTENDANCE_OPTIONS}
+          />
+          {memberStatusError && (
+            <FormMessage role={hasWorkspaceAlert ? 'none' : undefined} className="mt-1">
+              {memberStatusError}
+            </FormMessage>
+          )}
+        </FormGroup>
+      </div>
+
+      {eventMealOptions.length > 0 && (
+        <div className="md:col-span-4">
+          {memberStatus === 'attending' ? (
+            <FormGroup
+              required
+              state={memberMealError ? 'error' : 'default'}
+              busy={isControlDisabled}
+              className="mb-0"
+            >
+              <Label htmlFor={mealSelectId} className="sr-only">
+                {`Entrée selection for ${displayMemberName} at ${eventTitle}`}
+              </Label>
+              <Select
+                id={mealSelectId}
+                aria-label={`Entrée selection for ${displayMemberName} at ${eventTitle}`}
+                busy={isControlDisabled}
+                value={memberMealId}
+                onChange={(e) => {
+                  if (isControlDisabled) return;
+                  onUpdateMemberRsvp(eventId, memberId, {
+                    mealOptionId: e.target.value,
+                  });
+                }}
+                style={{ borderRadius: '0.5rem' }}
+                className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
+              >
+                <option value="">Select an entrée...</option>
+                {memberMealId && !selectedMealObj && (
+                  <option value={memberMealId}>
+                    {`${memberMealId} (Unavailable — previously selected)`}
+                  </option>
+                )}
+                {eventMealOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.dietaryTags.length > 0
+                      ? `${opt.label} (${opt.dietaryTags.join(', ')})`
+                      : opt.label}
+                  </option>
+                ))}
+              </Select>
+              {selectedMealObj?.description && (
+                <p
+                  data-testid={`rsvp-meal-description-${eventId}-${memberId}`}
+                  className="mt-1.5 text-xs leading-snug text-gray-600 dark:text-zinc-300"
+                >
+                  {selectedMealObj.description}
+                </p>
+              )}
+              {memberMealError && (
+                <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
+                  {memberMealError}
+                </FormMessage>
+              )}
+            </FormGroup>
+          ) : memberStatus === 'declined' ? (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 border border-gray-200 dark:border-zinc-700">
+              Not attending
+            </span>
+          ) : (
+            <span className="text-xs text-gray-600 dark:text-zinc-300 italic">
+              Select attendance first
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface WorkspaceEventCardProps {
+  surfaceId: string;
+  event: WorkspaceEventItem;
+  itemState?: SubEventRsvpItemState;
+  partyDrafts: PartyMemberDraft[];
+  isRelationalMode: boolean;
+  effectiveRsvpOpen: boolean;
+  effectiveTimezone: string;
+  resolvedGuestName: string;
+  resolvedMaxPlusOnes: number | undefined;
+  isControlDisabled: boolean;
+  hasWorkspaceAlert: boolean;
+  onUpdateRsvp: (_subEventId: string, _updates: Partial<SubEventRsvpData>) => void;
+  onUpdateMemberRsvp: (
+    _subEventId: string,
+    _householdMemberId: string,
+    _patch: Partial<Omit<ScheduleMemberRsvpItem, 'householdMemberId'>>
+  ) => void;
+}
+
+function areWorkspaceEventCardPropsEqual(
+  prev: WorkspaceEventCardProps,
+  next: WorkspaceEventCardProps
+): boolean {
+  return (
+    prev.surfaceId === next.surfaceId &&
+    prev.event === next.event &&
+    prev.itemState === next.itemState &&
+    arePartyDisplayFieldsEqual(prev.partyDrafts, next.partyDrafts) &&
+    prev.isRelationalMode === next.isRelationalMode &&
+    prev.effectiveRsvpOpen === next.effectiveRsvpOpen &&
+    prev.effectiveTimezone === next.effectiveTimezone &&
+    prev.resolvedGuestName === next.resolvedGuestName &&
+    prev.resolvedMaxPlusOnes === next.resolvedMaxPlusOnes &&
+    prev.isControlDisabled === next.isControlDisabled &&
+    prev.hasWorkspaceAlert === next.hasWorkspaceAlert &&
+    prev.onUpdateRsvp === next.onUpdateRsvp &&
+    prev.onUpdateMemberRsvp === next.onUpdateMemberRsvp
+  );
+}
+
+export const WorkspaceEventCard = memo(function WorkspaceEventCard({
+  surfaceId,
+  event,
+  itemState,
+  partyDrafts,
+  isRelationalMode,
+  effectiveRsvpOpen,
+  effectiveTimezone,
+  resolvedGuestName,
+  resolvedMaxPlusOnes,
+  isControlDisabled,
+  hasWorkspaceAlert,
+  onUpdateRsvp,
+  onUpdateMemberRsvp,
+}: WorkspaceEventCardProps) {
+  const dateTimeLabel = formatWorkspaceEventDateTime(
+    event.startTime,
+    event.endTime,
+    effectiveTimezone
+  );
+  const locationDisplay = [event.locationName, event.location]
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join(' — ');
+
+  if (event.isReadOnly || !itemState) {
+    return (
+      <article
+        data-testid={`rsvp-info-only-${event.id}`}
+        className="rounded-2xl border border-gray-200 dark:border-zinc-700 bg-gray-50/70 dark:bg-zinc-900/50 p-5 space-y-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-bold text-gray-900 dark:text-zinc-100">{event.title}</h3>
+          <span className="inline-flex items-center rounded-full bg-gray-200 dark:bg-zinc-700 px-2.5 py-0.5 text-xs font-semibold text-gray-700 dark:text-zinc-200">
+            No RSVP Needed
+          </span>
+        </div>
+        {dateTimeLabel && (
+          <p className="text-xs font-medium text-gray-600 dark:text-zinc-300">{dateTimeLabel}</p>
+        )}
+        {locationDisplay && (
+          <p className="text-xs text-gray-600 dark:text-zinc-300">{locationDisplay}</p>
+        )}
+      </article>
+    );
+  }
+
+  const eventMealOptions = event.mealOptions;
+  const eventCustomQuestions = event.customQuestions;
+
+  if (!effectiveRsvpOpen) {
+    const savedRsvp = itemState.baseline;
+    const statusLabel =
+      savedRsvp.status === 'attending'
+        ? 'Attending'
+        : savedRsvp.status === 'declined'
+          ? 'Declined'
+          : 'Pending';
+    const statusBadgeClass =
+      savedRsvp.status === 'attending'
+        ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+        : savedRsvp.status === 'declined'
+          ? 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+          : 'bg-gray-200 text-gray-800 dark:bg-zinc-700 dark:text-zinc-200 border-gray-300 dark:border-zinc-600';
+    const savedPlusOnes = savedRsvp.status === 'declined' ? 0 : savedRsvp.plusOneCount;
+    const savedPlusOneNames =
+      savedRsvp.status === 'declined'
+        ? []
+        : savedRsvp.plusOneNames.filter(
+          (n) => n.trim().length > 0 && !isPlaceholderPlusOneName(n)
+        );
+    const mealMap = new Map(eventMealOptions.map((m) => [m.id, m]));
+    const savedMealsSummary =
+      isRelationalMode && Array.isArray(savedRsvp.memberRsvps)
+        ? partyDrafts
+          .map((member) => {
+            const mr = savedRsvp.memberRsvps?.find((r) => r.householdMemberId === member.id);
+            if (!mr || mr.status !== 'attending') return null;
+            const opt = mr.mealOptionId ? mealMap.get(mr.mealOptionId) : null;
+            const labelName = member.fullName.trim() || 'Plus-One Guest';
+            return opt ? `${labelName}: ${opt.label}` : `${labelName}: Attending`;
+          })
+          .filter(Boolean)
+          .join('; ')
+        : savedRsvp.status === 'attending' && eventMealOptions.length > 0
+          ? savedRsvp.mealSelections
+            .map((optId, idx) => {
+              if (!optId) return null;
+              const opt = mealMap.get(optId);
+              const who =
+                idx === 0
+                  ? resolvedGuestName || 'Primary Guest'
+                  : savedPlusOneNames[idx - 1] || 'Companion';
+              return `${who}: ${opt?.label || optId}`;
+            })
+            .filter(Boolean)
+            .join('; ')
+          : '';
+
+    return (
+      <article
+        data-testid={`rsvp-readonly-${event.id}`}
+        className="rounded-2xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800/80 p-5 space-y-3 text-gray-900 dark:text-white"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-base">{event.title}</h3>
+            {dateTimeLabel && (
+              <p className="text-xs text-gray-600 dark:text-zinc-300 mt-0.5">{dateTimeLabel}</p>
+            )}
+          </div>
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-200 dark:bg-zinc-700 text-gray-700 dark:text-zinc-200">
+            RSVPs Closed
+          </span>
+        </div>
+
+        <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-2 border-t border-gray-200 dark:border-zinc-700">
+          <div>
+            <dt className="font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+              Attendance Status
+            </dt>
+            <dd>
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-md font-semibold border ${statusBadgeClass}`}
+              >
+                {statusLabel}
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-gray-600 dark:text-zinc-400 mb-1">Plus-One Guests</dt>
+            <dd className="font-medium text-gray-900 dark:text-zinc-100">
+              {savedPlusOnes}
+              {savedPlusOneNames.length > 0 && ` (${savedPlusOneNames.join(', ')})`}
+            </dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-gray-600 dark:text-zinc-400 mb-1">Dietary Notes</dt>
+            <dd className="font-medium text-gray-900 dark:text-zinc-100">
+              {savedRsvp.dietaryNotes ? savedRsvp.dietaryNotes : 'None noted'}
+            </dd>
+          </div>
+          {savedMealsSummary && (
+            <div className="sm:col-span-3">
+              <dt className="font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                Entrée Selections
+              </dt>
+              <dd className="font-medium text-gray-900 dark:text-zinc-100">{savedMealsSummary}</dd>
+            </div>
+          )}
+        </dl>
+      </article>
+    );
+  }
+
+  if (isRelationalMode) {
+    const memberRsvpList = Array.isArray(itemState.current.memberRsvps)
+      ? itemState.current.memberRsvps
+      : [];
+    const memberRsvpById = new Map(memberRsvpList.map((mr) => [mr.householdMemberId, mr]));
+    const attendingCount = partyDrafts.filter(
+      (m) => memberRsvpById.get(m.id)?.status === 'attending'
+    ).length;
+    const anyAttending = attendingCount > 0;
+
+    return (
+      <article
+        data-testid={`rsvp-card-${event.id}`}
+        aria-labelledby={`workspace-event-heading-${surfaceId}-${event.id}`}
+        className={`rounded-2xl border p-5 space-y-4 transition-colors ${
+          itemState.state === 'error'
+            ? 'border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20'
+            : itemState.isDirty
+              ? 'border-amber-300 dark:border-amber-700 bg-amber-50/30 dark:bg-amber-950/15'
+              : 'border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/90'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-gray-100 dark:border-zinc-700">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3
+                id={`workspace-event-heading-${surfaceId}-${event.id}`}
+                className="text-base sm:text-lg font-bold text-gray-900 dark:text-zinc-100"
+              >
+                {event.title}
+              </h3>
+              {event.isPrivate && (
+                <span className="inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-700">
+                  Private Invite
+                </span>
+              )}
+              {itemState.isDirty && (
+                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200">
+                  Unsaved
+                </span>
+              )}
+            </div>
+            {(dateTimeLabel || locationDisplay || event.attireRules) && (
+              <p className="text-xs text-gray-600 dark:text-zinc-300">
+                {[dateTimeLabel, locationDisplay, event.attireRules].filter(Boolean).join(' · ')}
+              </p>
+            )}
+          </div>
+
+          <span
+            data-testid={`rsvp-attending-counter-${event.id}`}
+            className="inline-flex items-center rounded-full bg-gray-100 dark:bg-zinc-900 px-3 py-1 text-xs font-semibold text-gray-800 dark:text-zinc-200 border border-gray-200 dark:border-zinc-700"
+          >
+            {`${attendingCount} of ${partyDrafts.length} Attending`}
+          </span>
+        </div>
+
+        <div className="divide-y divide-gray-100 dark:divide-zinc-700/80">
+          {partyDrafts.map((member) => {
+            const mr = memberRsvpById.get(member.id);
+            return (
+              <WorkspaceEventMemberRow
+                key={member.id}
+                surfaceId={surfaceId}
+                eventId={event.id}
+                eventTitle={event.title}
+                memberId={member.id}
+                memberRole={member.role}
+                memberTrimmedName={member.fullName.trim()}
+                memberTrimmedDietaryNotes={member.dietaryNotes.trim()}
+                memberStatus={mr?.status ?? 'pending'}
+                memberMealId={mr?.mealOptionId ?? ''}
+                memberStatusError={itemState.fieldErrors[`memberStatus.${member.id}`]}
+                memberMealError={itemState.fieldErrors[`memberMeal.${member.id}`]}
+                eventMealOptions={eventMealOptions}
+                isControlDisabled={isControlDisabled}
+                hasWorkspaceAlert={hasWorkspaceAlert}
+                onUpdateMemberRsvp={onUpdateMemberRsvp}
+              />
+            );
+          })}
+        </div>
+
+        {anyAttending && eventCustomQuestions.length > 0 && (
+          <div
+            data-testid={`rsvp-questions-${event.id}`}
+            className="rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50/80 dark:bg-zinc-900/60 p-3.5 space-y-2.5"
+          >
+            <p className="text-xs font-semibold text-gray-800 dark:text-zinc-200">
+              Additional RSVP Questions
+            </p>
+            <div className="space-y-2.5">
+              {eventCustomQuestions.map((question) => {
+                const qControlId = `workspace-q-${surfaceId}-${event.id}-${question.id}`;
+                const currentAnswer = itemState.current.customAnswers[question.id] ?? '';
+                const questionError = itemState.fieldErrors[`customAnswers.${question.id}`];
+
+                return (
+                  <FormGroup
+                    key={question.id}
+                    required={question.required}
+                    state={questionError ? 'error' : 'default'}
+                    busy={isControlDisabled}
+                  >
+                    <Label
+                      htmlFor={qControlId}
+                      className="text-xs font-medium text-gray-700 dark:text-zinc-300 mb-1"
+                    >
+                      {question.prompt}
+                    </Label>
+                    {question.type === 'choice' ? (
+                      <Select
+                        id={qControlId}
+                        busy={isControlDisabled}
+                        value={currentAnswer}
+                        onChange={(e) => {
+                          if (isControlDisabled) return;
+                          onUpdateRsvp(event.id, {
+                            customAnswers: {
+                              ...itemState.current.customAnswers,
+                              [question.id]: e.target.value,
+                            },
+                          });
+                        }}
+                        style={{ borderRadius: '0.5rem' }}
+                        className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
+                      >
+                        <option value="">Select an option...</option>
+                        {question.options.map((choice) => (
+                          <option key={choice} value={choice}>
+                            {choice}
+                          </option>
+                        ))}
+                      </Select>
+                    ) : (
+                      <Input
+                        id={qControlId}
+                        type="text"
+                        sizeVariant="compact"
+                        busy={isControlDisabled}
+                        value={currentAnswer}
+                        onChange={(e) => {
+                          if (isControlDisabled) return;
+                          onUpdateRsvp(event.id, {
+                            customAnswers: {
+                              ...itemState.current.customAnswers,
+                              [question.id]: e.target.value,
+                            },
+                          });
+                        }}
+                        style={{ borderRadius: '0.5rem' }}
+                        className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
+                      />
+                    )}
+                    {questionError && (
+                      <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
+                        {questionError}
+                      </FormMessage>
+                    )}
+                  </FormGroup>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <FormGroup busy={isControlDisabled}>
+          <Label
+            htmlFor={`workspace-event-dietary-${surfaceId}-${event.id}`}
+            className="text-xs font-semibold text-gray-700 dark:text-zinc-300 mb-1"
+          >
+            Event-Specific Catering Note (Optional)
+          </Label>
+          <Input
+            id={`workspace-event-dietary-${surfaceId}-${event.id}`}
+            type="text"
+            sizeVariant="compact"
+            busy={isControlDisabled}
+            value={itemState.current.dietaryNotes}
+            onChange={(e) => onUpdateRsvp(event.id, { dietaryNotes: e.target.value })}
+            placeholder="Standing allergies carry over automatically; add any event-specific note here"
+            style={{ borderRadius: '0.5rem' }}
+            className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
+          />
+        </FormGroup>
+      </article>
+    );
+  }
+
+  // Legacy non-relational fallback card (when householdMembers is empty)
+  const statusFieldError = itemState.fieldErrors.status;
+  const plusOneFieldError = itemState.fieldErrors.plusOneCount;
+  const isAttending = itemState.current.status === 'attending';
+  const isDeclined = itemState.current.status === 'declined';
+  const plusOneMaxAttr =
+    typeof resolvedMaxPlusOnes === 'number'
+      ? Math.min(MAX_RSVP_PLUS_ONE_COUNT, Math.max(0, resolvedMaxPlusOnes))
+      : MAX_RSVP_PLUS_ONE_COUNT;
+  const attendingPlusOneCount =
+    resolvedMaxPlusOnes === 0 || !isAttending ? 0 : itemState.current.plusOneCount;
+  const attendingPartySize = isAttending ? 1 + attendingPlusOneCount : 0;
+
+  return (
+    <article
+      data-testid={`rsvp-card-${event.id}`}
+      aria-labelledby={`workspace-event-heading-${surfaceId}-${event.id}`}
+      className={`rounded-2xl border p-5 space-y-4 transition-colors ${
+        itemState.state === 'error'
+          ? 'border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20'
+          : itemState.isDirty
+            ? 'border-amber-300 dark:border-amber-700 bg-amber-50/30 dark:bg-amber-950/15'
+            : 'border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/90'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3
+          id={`workspace-event-heading-${surfaceId}-${event.id}`}
+          className="text-base font-bold text-gray-900 dark:text-zinc-100"
+        >
+          {event.title}
+        </h3>
+        {dateTimeLabel && (
+          <span className="text-xs text-gray-600 dark:text-zinc-300">{dateTimeLabel}</span>
+        )}
+      </div>
+
+      <FormGroup state={statusFieldError ? 'error' : 'default'} busy={isControlDisabled}>
+        <ToggleButtonGroup
+          mode="radiogroup"
+          aria-labelledby={`workspace-event-heading-${surfaceId}-${event.id}`}
+          aria-invalid={statusFieldError ? true : undefined}
+          busy={isControlDisabled}
+          value={itemState.current.status === 'pending' ? null : itemState.current.status}
+          onChange={(st) => onUpdateRsvp(event.id, { status: st })}
+          className="flex flex-wrap gap-2 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
+          options={LEGACY_ATTENDANCE_OPTIONS}
+        />
+        {statusFieldError && (
+          <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
+            {statusFieldError}
+          </FormMessage>
+        )}
+      </FormGroup>
+
+      {resolvedMaxPlusOnes !== 0 && !isDeclined && (
+        <FormGroup state={plusOneFieldError ? 'error' : 'default'} busy={isControlDisabled}>
+          <Label
+            htmlFor={`workspace-plusone-${surfaceId}-${event.id}`}
+            className="text-xs font-semibold"
+          >
+            Additional Guests (Plus-Ones)
+          </Label>
+          <Input
+            id={`workspace-plusone-${surfaceId}-${event.id}`}
+            type="number"
+            min={0}
+            max={plusOneMaxAttr}
+            sizeVariant="compact"
+            busy={isControlDisabled}
+            value={itemState.current.plusOneCount}
+            onChange={(e) =>
+              onUpdateRsvp(event.id, {
+                plusOneCount: Math.max(0, parseInt(e.target.value, 10) || 0),
+              })
+            }
+            className="w-24"
+          />
+          {plusOneFieldError && (
+            <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
+              {plusOneFieldError}
+            </FormMessage>
+          )}
+        </FormGroup>
+      )}
+
+      {isAttending && attendingPlusOneCount > 0 && (
+        <div className="space-y-2.5">
+          {Array.from({ length: attendingPlusOneCount }).map((_, pIdx) => {
+            const nameErr = itemState.fieldErrors[`plusOneNames.${pIdx}`];
+            const companionId = `workspace-companion-${surfaceId}-${event.id}-${pIdx}`;
+            return (
+              <FormGroup
+                key={companionId}
+                required
+                state={nameErr ? 'error' : 'default'}
+                busy={isControlDisabled}
+              >
+                <Label htmlFor={companionId} className="text-xs font-semibold">
+                  {`Companion #${pIdx + 1} Full Name`}
+                </Label>
+                <Input
+                  id={companionId}
+                  type="text"
+                  sizeVariant="compact"
+                  busy={isControlDisabled}
+                  value={itemState.current.plusOneNames[pIdx] ?? ''}
+                  onChange={(e) => {
+                    const nextNames = [...itemState.current.plusOneNames];
+                    while (nextNames.length <= pIdx) nextNames.push('');
+                    nextNames[pIdx] = e.target.value;
+                    onUpdateRsvp(event.id, { plusOneNames: nextNames });
+                  }}
+                  placeholder="e.g. Jordan Taylor"
+                />
+                {nameErr && (
+                  <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>{nameErr}</FormMessage>
+                )}
+              </FormGroup>
+            );
+          })}
+        </div>
+      )}
+
+      {isAttending && eventMealOptions.length > 0 && (
+        <div className="space-y-2.5">
+          {Array.from({ length: attendingPartySize }).map((_, idx) => {
+            const mealErr = itemState.fieldErrors[`mealSelections.${idx}`];
+            const selectedId = itemState.current.mealSelections[idx] ?? '';
+            const selectedMealObj = eventMealOptions.find((m) => m.id === selectedId);
+            const mealId = `workspace-legacy-meal-${surfaceId}-${event.id}-${idx}`;
+            const guestLabel =
+              idx === 0
+                ? resolvedGuestName || 'Primary Guest'
+                : itemState.current.plusOneNames[idx - 1]?.trim() || `Companion #${idx}`;
+            return (
+              <FormGroup
+                key={mealId}
+                required
+                state={mealErr ? 'error' : 'default'}
+                busy={isControlDisabled}
+              >
+                <Label htmlFor={mealId} className="text-xs font-semibold">
+                  {`Entrée Choice for ${guestLabel}`}
+                </Label>
+                <Select
+                  id={mealId}
+                  busy={isControlDisabled}
+                  value={selectedId}
+                  onChange={(e) => {
+                    const nextMeals = [...itemState.current.mealSelections];
+                    while (nextMeals.length < attendingPartySize) nextMeals.push('');
+                    nextMeals[idx] = e.target.value;
+                    onUpdateRsvp(event.id, { mealSelections: nextMeals });
+                  }}
+                >
+                  <option value="">Select an entrée...</option>
+                  {eventMealOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </Select>
+                {selectedMealObj?.description && (
+                  <p className="mt-1 text-xs text-gray-600 dark:text-zinc-300">
+                    {selectedMealObj.description}
+                  </p>
+                )}
+                {mealErr && (
+                  <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>{mealErr}</FormMessage>
+                )}
+              </FormGroup>
+            );
+          })}
+        </div>
+      )}
+
+      <FormGroup busy={isControlDisabled}>
+        <Label
+          htmlFor={`workspace-legacy-dietary-${surfaceId}-${event.id}`}
+          className="text-xs font-semibold"
+        >
+          Dietary Notes (Optional)
+        </Label>
+        <Input
+          id={`workspace-legacy-dietary-${surfaceId}-${event.id}`}
+          type="text"
+          sizeVariant="compact"
+          busy={isControlDisabled}
+          value={itemState.current.dietaryNotes}
+          onChange={(e) => onUpdateRsvp(event.id, { dietaryNotes: e.target.value })}
+        />
+      </FormGroup>
+    </article>
+  );
+}, areWorkspaceEventCardPropsEqual);
