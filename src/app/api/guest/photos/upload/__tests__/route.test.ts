@@ -7,10 +7,17 @@ const mockSanitizeImage = jest.fn();
 const mockStorageUpload = jest.fn();
 const mockStorageDelete = jest.fn();
 const mockCreateMedia = jest.fn();
+const mockCreateGuestPhotosBatch = jest.fn();
 const mockCreateContentNode = jest.fn();
 const mockFindFirstAppConfig = jest.fn();
 const mockFindUniqueAppConfig = jest.fn();
 const mockRevalidatePath = jest.fn();
+const mockMediaRepository: {
+  createMedia: (..._args: unknown[]) => unknown;
+  createGuestPhotosBatch?: (..._args: unknown[]) => unknown;
+} = {
+  createMedia: (...args: unknown[]) => mockCreateMedia(...args),
+};
 
 jest.mock('next/cache', () => ({
   revalidatePath: (...args: unknown[]) => mockRevalidatePath(...args),
@@ -32,8 +39,8 @@ jest.mock('@/utils/storage', () => ({
 }));
 
 jest.mock('@/features/media', () => ({
-  mediaRepository: {
-    createMedia: (...args: unknown[]) => mockCreateMedia(...args),
+  get mediaRepository() {
+    return mockMediaRepository;
   },
 }));
 
@@ -75,6 +82,7 @@ describe('POST /api/guest/photos/upload (Scoped Auth, Sanitization, & Auto-Appro
 
   beforeEach(() => {
     jest.clearAllMocks();
+    delete mockMediaRepository.createGuestPhotosBatch;
     resetRateLimitsForTesting();
     process.env = {
       ...originalEnv,
@@ -433,5 +441,230 @@ describe('POST /api/guest/photos/upload (Scoped Auth, Sanitization, & Auto-Appro
     // Guest A's 16th request within the same minute is rate limited (per-session bucket = 15)
     const sixteenthA = await sendBatchForSession(tokenA);
     expect(sixteenthA.status).toBe(429);
+  });
+
+  describe('single-transaction batch persistence & storage failure cleanup', () => {
+    it('persists a 10-photo batch via one createGuestPhotosBatch call and preserves exact input order', async () => {
+      mockMediaRepository.createGuestPhotosBatch = mockCreateGuestPhotosBatch;
+      mockGetAppConfig.mockResolvedValue({
+        id: 'global',
+        modules: { gallery: true },
+        autoApproveGuestPhotos: true,
+        guestPhotoQrTokenVersion: 1,
+      });
+
+      mockSanitizeImage.mockImplementation(async (file: File) => file);
+      mockStorageUpload.mockImplementation(async (file: File) => {
+        const delayMs = file.name.includes('01') ? 20 : 2;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return {
+          key: `uploads/photos/${file.name}`,
+          url: `/uploads/photos/${file.name}`,
+        };
+      });
+
+      mockCreateGuestPhotosBatch.mockImplementation(
+        async (items: Array<Record<string, unknown>>) =>
+          items.map((item, idx) => ({
+            media: {
+              id: `batch-media-${idx + 1}`,
+              url: item.url,
+              altText: item.altText,
+              isDecorative: false,
+              createdAt: new Date(`2026-06-20T22:00:${String(idx).padStart(2, '0')}Z`),
+            },
+            node: {
+              id: `batch-node-${idx + 1}`,
+              type: 'Photo',
+              tags: ['gallery', 'guest-upload'],
+              data: {
+                ...item,
+                mediaId: `batch-media-${idx + 1}`,
+              },
+            },
+          }))
+      );
+
+      const formData = new FormData();
+      const expectedFilenames: string[] = [];
+      for (let i = 1; i <= 10; i += 1) {
+        const filename = `photo-${String(i).padStart(2, '0')}.jpg`;
+        expectedFilenames.push(filename);
+        formData.append(
+          'files',
+          new File([Buffer.from(`img-${i}`)], filename, { type: 'image/jpeg' })
+        );
+        formData.append('captions', `Caption ${i}`);
+      }
+      formData.append('uploaderName', 'Cousin Leo');
+
+      const req = await buildScopedUploadRequest(formData);
+      const res = await uploadGuestPhoto(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(201);
+      expect(mockStorageUpload).toHaveBeenCalledTimes(10);
+      expect(mockCreateGuestPhotosBatch).toHaveBeenCalledTimes(1);
+      expect(mockCreateMedia).not.toHaveBeenCalled();
+      expect(mockCreateContentNode).not.toHaveBeenCalled();
+      expect(mockStorageDelete).not.toHaveBeenCalled();
+
+      const [batchItemsArg, authorArg] = mockCreateGuestPhotosBatch.mock.calls[0];
+      expect(authorArg).toBe('Cousin Leo');
+      expect(batchItemsArg).toHaveLength(10);
+      expect(batchItemsArg.map((entry: { originalFilename: string }) => entry.originalFilename)).toEqual(
+        expectedFilenames
+      );
+
+      expect(json.success).toBe(true);
+      expect(json.data).toHaveLength(10);
+      expect(json.data.map((item: { originalFilename: string }) => item.originalFilename)).toEqual(
+        expectedFilenames
+      );
+      expect(json.data.map((item: { id: string }) => item.id)).toEqual(
+        Array.from({ length: 10 }, (_, idx) => `batch-media-${idx + 1}`)
+      );
+      expect(json.data.map((item: { nodeId: string }) => item.nodeId)).toEqual(
+        Array.from({ length: 10 }, (_, idx) => `batch-node-${idx + 1}`)
+      );
+      expect(json.data[0].url).toBe('/uploads/photos/photo-01.jpg');
+      expect(json.data[9].caption).toBe('Caption 10');
+    });
+
+    it('deletes all uploaded storage objects when createGuestPhotosBatch fails and swallows cleanup errors', async () => {
+      mockMediaRepository.createGuestPhotosBatch = mockCreateGuestPhotosBatch;
+      mockSanitizeImage.mockImplementation(async (file: File) => file);
+      mockStorageUpload.mockImplementation(async (file: File) => ({
+        key: `uploads/photos/${file.name}`,
+        url: `/uploads/photos/${file.name}`,
+      }));
+      mockCreateGuestPhotosBatch.mockRejectedValueOnce(new Error('Database pool timeout'));
+      mockStorageDelete.mockImplementation(async (keyOrUrl: string) => {
+        if (keyOrUrl.endsWith('photo-03.jpg')) {
+          throw new Error('Transient storage delete failure');
+        }
+      });
+
+      const formData = new FormData();
+      const expectedKeys: string[] = [];
+      for (let i = 1; i <= 10; i += 1) {
+        const filename = `photo-${String(i).padStart(2, '0')}.jpg`;
+        expectedKeys.push(`uploads/photos/${filename}`);
+        formData.append(
+          'files',
+          new File([Buffer.from(`img-${i}`)], filename, { type: 'image/jpeg' })
+        );
+      }
+
+      const req = await buildScopedUploadRequest(formData);
+      const res = await uploadGuestPhoto(req);
+
+      expect(res.status).toBe(500);
+      expect(mockCreateGuestPhotosBatch).toHaveBeenCalledTimes(1);
+      expect(mockStorageDelete).toHaveBeenCalledTimes(10);
+      const deletedTargets = mockStorageDelete.mock.calls.map((call) => call[0]).sort();
+      expect(deletedTargets).toEqual([...expectedKeys].sort());
+    });
+
+    it('deletes already-uploaded storage objects when a concurrent storage.upload call fails mid-batch', async () => {
+      mockMediaRepository.createGuestPhotosBatch = mockCreateGuestPhotosBatch;
+      mockSanitizeImage.mockImplementation(async (file: File) => file);
+      mockStorageUpload.mockImplementation(async (file: File) => {
+        if (file.name === 'fail-upload.jpg') {
+          throw new Error('S3 PutObject 503');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return {
+          key: `uploads/photos/${file.name}`,
+          url: `/uploads/photos/${file.name}`,
+        };
+      });
+
+      const formData = new FormData();
+      formData.append('files', new File([Buffer.from('1')], 'ok-1.jpg', { type: 'image/jpeg' }));
+      formData.append('files', new File([Buffer.from('2')], 'ok-2.jpg', { type: 'image/jpeg' }));
+      formData.append(
+        'files',
+        new File([Buffer.from('3')], 'fail-upload.jpg', { type: 'image/jpeg' })
+      );
+
+      const req = await buildScopedUploadRequest(formData);
+      const res = await uploadGuestPhoto(req);
+
+      expect(res.status).toBe(500);
+      expect(mockCreateGuestPhotosBatch).not.toHaveBeenCalled();
+      const deletedTargets = mockStorageDelete.mock.calls.map((call) => call[0]).sort();
+      expect(deletedTargets).toEqual(['uploads/photos/ok-1.jpg', 'uploads/photos/ok-2.jpg']);
+    });
+
+    it('returns 207 partial batch success while persisting all valid files in one createGuestPhotosBatch call and preserving result indices', async () => {
+      mockMediaRepository.createGuestPhotosBatch = mockCreateGuestPhotosBatch;
+      mockSanitizeImage.mockImplementation(async (file: File) => {
+        if (file.name === 'corrupt-mid.jpg') {
+          throw new Error('Corrupt JPEG marker');
+        }
+        return file;
+      });
+      mockStorageUpload.mockImplementation(async (file: File) => ({
+        key: `uploads/photos/${file.name}`,
+        url: `/uploads/photos/${file.name}`,
+      }));
+      mockCreateGuestPhotosBatch.mockImplementation(
+        async (items: Array<Record<string, unknown>>) =>
+          items.map((item, idx) => ({
+            media: {
+              id: `partial-media-${idx + 1}`,
+              url: item.url,
+              altText: item.altText,
+              isDecorative: false,
+              createdAt: new Date(`2026-06-20T22:00:0${idx + 1}Z`),
+            },
+            node: {
+              id: `partial-node-${idx + 1}`,
+              type: 'Photo',
+              tags: ['gallery', 'guest-upload'],
+              data: {
+                ...item,
+                mediaId: `partial-media-${idx + 1}`,
+              },
+            },
+          }))
+      );
+
+      const formData = new FormData();
+      formData.append('files', new File([Buffer.from('1')], 'valid-1.jpg', { type: 'image/jpeg' }));
+      formData.append(
+        'files',
+        new File([Buffer.from('bad')], 'corrupt-mid.jpg', { type: 'image/jpeg' })
+      );
+      formData.append('files', new File([Buffer.from('3')], 'valid-3.jpg', { type: 'image/jpeg' }));
+
+      const req = await buildScopedUploadRequest(formData);
+      const res = await uploadGuestPhoto(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(207);
+      expect(json.partial).toBe(true);
+      expect(json.uploadedCount).toBe(2);
+      expect(json.failedCount).toBe(1);
+      expect(mockStorageUpload).toHaveBeenCalledTimes(2);
+      expect(mockCreateGuestPhotosBatch).toHaveBeenCalledTimes(1);
+      expect(mockStorageDelete).not.toHaveBeenCalled();
+      expect(json.data.map((d: { originalFilename: string }) => d.originalFilename)).toEqual([
+        'valid-1.jpg',
+        'valid-3.jpg',
+      ]);
+      expect(json.failed).toEqual([
+        expect.objectContaining({
+          index: 1,
+          filename: 'corrupt-mid.jpg',
+        }),
+      ]);
+      expect(json.results.map((r: { index: number; ok: boolean }) => [r.index, r.ok])).toEqual([
+        [0, true],
+        [1, false],
+        [2, true],
+      ]);
+    });
   });
 });

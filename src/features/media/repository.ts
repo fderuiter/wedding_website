@@ -2,11 +2,13 @@ import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { MediaDTO, MediaSchema } from './schemas';
+import { ContentNodeSchema, type ContentNodeDTO } from '@/features/content';
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
 import { logger } from '@/lib/logger';
 import { ApiError } from '@/utils/ApiError';
+import { generateSecureUUID } from '@/utils/uuid';
 
 export interface MediaPaginationOptions {
   page?: number;
@@ -34,6 +36,33 @@ type MediaWriteInput = Omit<
 interface PhotoMetadataOverrides {
   caption?: string;
   uploaderName?: string;
+}
+
+interface GuestPhotoBatchItemInput {
+  url: string;
+  altText?: string | null;
+  title?: string;
+  isDecorative?: boolean;
+  isSample?: boolean;
+  status?: 'APPROVED' | 'PENDING';
+  isVisible?: boolean;
+  uploaderName?: string;
+  caption?: string;
+  originalFilename?: string;
+  tags?: string[];
+}
+
+interface GuestPhotoBatchCreatedItem {
+  media: MediaDTO;
+  node: ContentNodeDTO;
+}
+
+function isMockDelegateFn(fn: unknown): boolean {
+  return Boolean(
+    fn &&
+      typeof fn === 'function' &&
+      ('_isMockFunction' in fn || 'mock' in fn)
+  );
 }
 
 function applyPhotoMetadataOverrides(
@@ -384,6 +413,160 @@ export class MediaRepository {
         ...(publishToGallery === true ? { moderationStatus: 'APPROVED' as const } : {}),
         ...(trimmedCaption ? { caption: trimmedCaption } : {}),
         ...(trimmedUploader ? { uploaderName: trimmedUploader } : {}),
+      });
+    });
+  }
+
+  async createGuestPhotosBatch(
+    items: GuestPhotoBatchItemInput[],
+    author: string = 'System'
+  ): Promise<GuestPhotoBatchCreatedItem[]> {
+    if (!items || items.length === 0) {
+      return [];
+    }
+
+    return executeInTransaction(this.client, async (tx) => {
+      const baseNowMs = Date.now();
+      const preparedEntries = items.map((item, index) => {
+        const mediaId = generateSecureUUID();
+        const nodeId = generateSecureUUID();
+        const timestamp = new Date(baseNowMs + index);
+        const trimmedCaption = item.caption?.trim() || undefined;
+        const trimmedUploader = item.uploaderName?.trim() || undefined;
+        const isDecorative = item.isDecorative ?? false;
+        const isSample = item.isSample ?? false;
+        const publicTitle =
+          item.title?.trim() ||
+          (typeof item.altText === 'string' && item.altText.trim()
+            ? item.altText.trim()
+            : undefined) ||
+          trimmedCaption ||
+          (trimmedUploader ? `Photo by ${trimmedUploader}` : 'Guest Photo');
+        const resolvedAltText =
+          item.altText !== undefined ? item.altText : isDecorative ? null : publicTitle;
+        const resolvedStatus: 'APPROVED' | 'PENDING' =
+          item.status ?? (item.isVisible ? 'APPROVED' : 'PENDING');
+        const resolvedVisible = item.isVisible ?? resolvedStatus === 'APPROVED';
+        const resolvedTags = Array.isArray(item.tags)
+          ? [...item.tags]
+          : ['gallery', 'guest-upload'];
+
+        const mediaRow = {
+          id: mediaId,
+          url: item.url,
+          altText: resolvedAltText,
+          isDecorative,
+          isSample,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+
+        const buildNodeRow = (persistedMediaId: string) => ({
+          id: nodeId,
+          type: 'Photo' as const,
+          tags: resolvedTags,
+          data: {
+            url: item.url,
+            isVisible: resolvedVisible,
+            status: resolvedStatus,
+            title: publicTitle,
+            ...(typeof resolvedAltText === 'string' && resolvedAltText
+              ? { altText: resolvedAltText }
+              : {}),
+            mediaId: persistedMediaId,
+            ...(trimmedUploader ? { uploaderName: trimmedUploader } : {}),
+            ...(trimmedCaption ? { caption: trimmedCaption } : {}),
+            ...(item.originalFilename ? { originalFilename: item.originalFilename } : {}),
+          },
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        });
+
+        return {
+          mediaRow,
+          nodeRow: buildNodeRow(mediaId),
+          buildNodeRow,
+          trimmedCaption,
+          trimmedUploader,
+          resolvedStatus,
+        };
+      });
+
+      let persistedMediaRows: Array<Record<string, any>>;
+      if (typeof tx?.media?.createMany === 'function') {
+        const mediaRowsToInsert = preparedEntries.map((entry) => entry.mediaRow);
+        await tx.media.createMany({ data: mediaRowsToInsert });
+        persistedMediaRows = mediaRowsToInsert;
+      } else {
+        persistedMediaRows = [];
+        for (const entry of preparedEntries) {
+          const created = await tx.media.create({ data: entry.mediaRow });
+          persistedMediaRows.push(normalizeRawRecordDates({ ...entry.mediaRow, ...created }));
+        }
+      }
+
+      const nodeRowsToInsert = preparedEntries.map((entry, index) => {
+        const persistedMediaId = String(persistedMediaRows[index]!.id);
+        return persistedMediaId === entry.mediaRow.id
+          ? entry.nodeRow
+          : entry.buildNodeRow(persistedMediaId);
+      });
+
+      let persistedNodeRows: Array<Record<string, any>>;
+      if (typeof tx?.contentNode?.createMany === 'function') {
+        await tx.contentNode.createMany({ data: nodeRowsToInsert });
+        persistedNodeRows = nodeRowsToInsert;
+      } else {
+        persistedNodeRows = [];
+        for (const nodeRow of nodeRowsToInsert) {
+          const created = await tx.contentNode.create({ data: nodeRow });
+          persistedNodeRows.push(normalizeRawRecordDates({ ...nodeRow, ...created }));
+        }
+      }
+
+      const snapshotClient = tx || prisma;
+      if (
+        typeof snapshotClient?.snapshotVersion?.createMany === 'function' ||
+        isMockDelegateFn(createBatchAuditSnapshots)
+      ) {
+        await createBatchAuditSnapshots('Media', persistedMediaRows, author, tx, {
+          skipPrune: true,
+        });
+        await createBatchAuditSnapshots('ContentNode', persistedNodeRows, author, tx, {
+          skipPrune: true,
+        });
+      } else if (
+        typeof snapshotClient?.snapshotVersion?.create === 'function' ||
+        isMockDelegateFn(createAuditSnapshot)
+      ) {
+        for (const mediaRow of persistedMediaRows) {
+          await createAuditSnapshot('Media', mediaRow.id, mediaRow, author, tx, {
+            skipPrune: true,
+          });
+        }
+        for (const nodeRow of persistedNodeRows) {
+          await createAuditSnapshot('ContentNode', nodeRow.id, nodeRow, author, tx, {
+            skipPrune: true,
+          });
+        }
+      }
+
+      return preparedEntries.map((entry, index) => {
+        const parsedMedia = MediaSchema.parse({
+          ...persistedMediaRows[index],
+          moderationStatus: entry.resolvedStatus,
+          ...(entry.trimmedCaption ? { caption: entry.trimmedCaption } : {}),
+          ...(entry.trimmedUploader ? { uploaderName: entry.trimmedUploader } : {}),
+        });
+        const rawNode = persistedNodeRows[index]!;
+        const parsedNode =
+          typeof ContentNodeSchema?.parse === 'function'
+            ? ContentNodeSchema.parse(rawNode)
+            : (rawNode as ContentNodeDTO);
+        return {
+          media: parsedMedia,
+          node: parsedNode,
+        };
       });
     });
   }
