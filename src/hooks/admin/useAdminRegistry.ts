@@ -47,6 +47,12 @@ export function useAdminRegistry(options?: AdminHookOptions) {
     queryKey: ADMIN_REGISTRY_QUERY_KEY,
     endpoint: '/api/registry/items',
     fetchEndpoint: `/api/registry/items?limit=${REGISTRY_MAX_CATALOG_LIMIT}`,
+    reorderEndpoint: ADMIN_REGISTRY_ENTITY_ENDPOINT,
+    reorderOrderField: 'displayOrder',
+    reorderMessages: {
+      successMessage: 'Reordered registry items successfully.',
+      errorMessage: 'Failed to reorder registry items.',
+    },
     invalidateQueryKeys: REGISTRY_INVALIDATE_QUERY_KEYS,
     entityName: 'registry item',
     options,
@@ -59,6 +65,11 @@ export function useAdminRegistry(options?: AdminHookOptions) {
     queryKey: ADMIN_EXTERNAL_STORES_QUERY_KEY,
     endpoint: ADMIN_EXTERNAL_STORES_ENDPOINT,
     fetchEndpoint: `${ADMIN_EXTERNAL_STORES_ENDPOINT}?orderBy=displayOrder&orderDir=asc&limit=100`,
+    reorderOrderField: 'displayOrder',
+    reorderMessages: {
+      successMessage: 'Reordered linked store registries.',
+      errorMessage: 'Failed to reorder linked store registries.',
+    },
     invalidateQueryKeys: EXTERNAL_STORES_INVALIDATE_QUERY_KEYS,
     entityName: 'store registry',
     enabled: storesEnabled,
@@ -86,102 +97,11 @@ export function useAdminRegistry(options?: AdminHookOptions) {
       },
     });
 
-  const { mutateAsync: mutateReorderStoreRegistries, isPending: isReorderStoresPending } =
-    useMutation({
-      mutationFn: async (orderedIds: string[]) =>
-        apiClient.put(ADMIN_EXTERNAL_STORES_ENDPOINT, {
-          action: 'reorder',
-          orderedIds,
-        }),
-      onMutate: async (orderedIds) => {
-        await queryClient.cancelQueries({ queryKey: ADMIN_EXTERNAL_STORES_QUERY_KEY });
-        const previousStores = queryClient.getQueryData<ExternalRegistry[]>(
-          ADMIN_EXTERNAL_STORES_QUERY_KEY
-        );
-        if (Array.isArray(previousStores)) {
-          const storeMap = new Map<string, ExternalRegistry>(
-            previousStores.map((store) => [store.id, store])
-          );
-          const reordered: ExternalRegistry[] = [];
-          for (const id of orderedIds) {
-            const match = storeMap.get(id);
-            if (match) {
-              reordered.push({ ...match, displayOrder: reordered.length });
-              storeMap.delete(id);
-            }
-          }
-          for (const remaining of storeMap.values()) {
-            reordered.push({ ...remaining, displayOrder: reordered.length });
-          }
-          queryClient.setQueryData<ExternalRegistry[]>(
-            ADMIN_EXTERNAL_STORES_QUERY_KEY,
-            reordered
-          );
-        }
-        return { previousStores };
-      },
-      onError: (_err, _orderedIds, context) => {
-        if (context && context.previousStores !== undefined) {
-          queryClient.setQueryData(
-            ADMIN_EXTERNAL_STORES_QUERY_KEY,
-            context.previousStores
-          );
-        }
-      },
-      onSuccess: () => {
-        invalidateExternalStoreQueries();
-      },
-      meta: {
-        successMessage: 'Reordered linked store registries.',
-        errorMessage: 'Failed to reorder linked store registries.',
-      },
-    });
-
   const invalidateRelatedRegistryQueries = () => {
     for (const key of REGISTRY_INVALIDATE_QUERY_KEYS) {
       queryClient.invalidateQueries({ queryKey: key });
     }
   };
-
-  const { mutateAsync: mutateReorderItems } = useMutation({
-    mutationFn: async (orderedIds: string[]) =>
-      apiClient.put(ADMIN_REGISTRY_ENTITY_ENDPOINT, {
-        action: 'reorder',
-        orderedIds,
-      }),
-    onMutate: async (orderedIds) => {
-      await queryClient.cancelQueries({ queryKey: ADMIN_REGISTRY_QUERY_KEY });
-      const previousData = queryClient.getQueryData<RegistryItem[]>(ADMIN_REGISTRY_QUERY_KEY);
-      if (Array.isArray(previousData)) {
-        const itemMap = new Map<string, RegistryItem>(previousData.map((item) => [item.id, item]));
-        const reordered: RegistryItem[] = [];
-        for (const id of orderedIds) {
-          const match = itemMap.get(id);
-          if (match) {
-            reordered.push({ ...match, displayOrder: reordered.length });
-            itemMap.delete(id);
-          }
-        }
-        for (const remaining of itemMap.values()) {
-          reordered.push({ ...remaining, displayOrder: reordered.length });
-        }
-        queryClient.setQueryData<RegistryItem[]>(ADMIN_REGISTRY_QUERY_KEY, reordered);
-      }
-      return { previousData };
-    },
-    onError: (_err, _orderedIds, context) => {
-      if (context && context.previousData !== undefined) {
-        queryClient.setQueryData(ADMIN_REGISTRY_QUERY_KEY, context.previousData);
-      }
-    },
-    onSuccess: () => {
-      invalidateRelatedRegistryQueries();
-    },
-    meta: {
-      successMessage: 'Reordered registry items successfully.',
-      errorMessage: 'Failed to reorder registry items.',
-    },
-  });
 
   const { mutateAsync: mutateToggleMostWanted } = useMutation({
     mutationFn: async ({ id, isMostWanted }: { id: string; isMostWanted: boolean }) => {
@@ -407,10 +327,10 @@ export function useAdminRegistry(options?: AdminHookOptions) {
     },
     deleteStoreRegistry: (id: string) => storesOrchestration.remove(id),
     reorderStoreRegistries: (orderedIds: string[]) =>
-      mutateReorderStoreRegistries(orderedIds),
+      storesOrchestration.reorder(orderedIds),
     isCreateStorePending,
-    isReorderStoresPending,
-    reorderItems: (orderedIds: string[]) => mutateReorderItems(orderedIds),
+    isReorderStoresPending: storesOrchestration.isReordering,
+    reorderItems: (orderedIds: string[]) => orchestration.reorder(orderedIds),
     toggleMostWanted: (id: string, isMostWanted: boolean) =>
       mutateToggleMostWanted({ id, isMostWanted }),
     performContributorAction: (

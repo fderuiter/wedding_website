@@ -1,10 +1,12 @@
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
-import { BaseRepository } from './repository';
+import { BaseRepository, type ReorderColumn } from './repository';
 import { z } from 'zod';
 import { formatZodError } from '@/utils/validationPrimitives';
 
 export class BaseService<T extends { id: string }> {
   protected defaultQueryArgs?: any;
+  protected reorderColumn: ReorderColumn | null = 'order';
+  protected reorderEntityLabel?: string;
 
   constructor(
     public repo: BaseRepository<T>,
@@ -192,11 +194,79 @@ export class BaseService<T extends { id: string }> {
     });
   }
 
-  async reorder(orderedIds: string[]): Promise<void> {
-    if (!orderedIds || orderedIds.length === 0) {
-      return;
+  async reorder(orderedIds: string[], author: string = 'Admin'): Promise<void> {
+    const reorderColumn = this.reorderColumn;
+    const entityLabel = this.reorderEntityLabel || this.entityType;
+
+    if (!reorderColumn) {
+      throw new Error(`Reordering is not supported for ${entityLabel}`);
     }
-    await this.repo.reorder(orderedIds);
+
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      throw new Error('Ordered IDs array cannot be empty');
+    }
+
+    const uniqueIds = new Set(orderedIds);
+    if (uniqueIds.size !== orderedIds.length) {
+      throw new Error(`Duplicate ${entityLabel} IDs are not allowed`);
+    }
+
+    await this.repo.transaction(async (txRepo) => {
+      const hasRawExecutor = typeof txRepo.client?.$executeRaw === 'function';
+      const queryArgs = hasRawExecutor
+        ? { where: { id: { in: orderedIds } } }
+        : { where: { id: { in: orderedIds } }, select: { id: true } };
+
+      const existingRecords: T[] =
+        typeof txRepo.findMany === 'function'
+          ? await txRepo.findMany(queryArgs)
+          : await txRepo.model.findMany(queryArgs);
+
+      const existingById = new Map<string, T>(
+        (Array.isArray(existingRecords) ? existingRecords : []).map((record: T) => [
+          record.id,
+          record,
+        ])
+      );
+      const missingIds = orderedIds.filter((id) => !existingById.has(id));
+
+      if (missingIds.length > 0) {
+        throw new Error(`Invalid ${entityLabel} ID(s): ${missingIds.join(', ')}`);
+      }
+
+      if (hasRawExecutor) {
+        await txRepo.reorder(orderedIds, reorderColumn);
+        const updatedRecords = orderedIds.map((id, index) => ({
+          ...existingById.get(id)!,
+          [reorderColumn]: index,
+        }));
+
+        await this.createBatchSnapshots(updatedRecords, author, txRepo.client);
+        return;
+      }
+
+      let updatedRecords: T[];
+      if (typeof txRepo.reorder === 'function') {
+        updatedRecords = await txRepo.reorder(orderedIds, reorderColumn);
+      } else if (typeof txRepo.model?.update === 'function') {
+        updatedRecords = await Promise.all(
+          orderedIds.map((id, index) =>
+            txRepo.model.update({
+              where: { id },
+              data: { [reorderColumn]: index },
+            })
+          )
+        );
+      } else {
+        updatedRecords = await Promise.all(
+          orderedIds.map((id, index) =>
+            txRepo.update(id, { [reorderColumn]: index })
+          )
+        );
+      }
+
+      await this.createBatchSnapshots(updatedRecords, author, txRepo.client);
+    });
   }
 
   protected async createSnapshot(entityId: string, data: any, author: string, client?: any) {

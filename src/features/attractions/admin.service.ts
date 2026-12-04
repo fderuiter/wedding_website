@@ -53,6 +53,8 @@ async function mapAttractionData(data: any, client?: any, author?: string): Prom
 
 export class AttractionAdminService extends BaseService<AttractionDTO> {
   static ENTITY_KEY = 'attractions';
+
+  protected override reorderColumn = null;
   
   protected defaultQueryArgs = {
     include: { image: true }

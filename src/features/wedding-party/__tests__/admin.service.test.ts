@@ -308,6 +308,14 @@ describe('WeddingPartyAdminService - Atomic Transactions & Auditing', () => {
       );
     });
 
+    it('should throw validation error when duplicate member IDs are supplied', async () => {
+      await expect(service.reorder(['member-1', 'member-1'], 'Planner')).rejects.toThrow(
+        'Duplicate member IDs are not allowed'
+      );
+      expect(mockTxWeddingPartyMemberFindMany).not.toHaveBeenCalled();
+      expect(mockTxWeddingPartyMemberUpdate).not.toHaveBeenCalled();
+    });
+
     it('uses one parameterized $executeRaw UPDATE FROM VALUES query and captures full snapshots when $executeRaw exists', async () => {
       const mockExecuteRaw = jest.fn().mockResolvedValue(2);
       const mockFindMany = jest.fn().mockResolvedValue([

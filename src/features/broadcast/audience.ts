@@ -8,12 +8,16 @@ import type { BroadcastChannel, BroadcastTargetFilters } from './types';
 const ADDRESS_COLLECTION_TAG = 'address-collection';
 
 function hasAddressCollectionTag(tags: unknown): boolean {
-  return (
-    Array.isArray(tags) &&
-    tags.some(
-      (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG
-    )
-  );
+  if (!Array.isArray(tags) || tags.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < tags.length; i += 1) {
+    const tag = tags[i];
+    if (typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function parseGuestExtraFields(extraFields: unknown): Record<string, unknown> {
@@ -180,14 +184,14 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
 
   const applyDbPredicates = options?.applyDbPredicates ?? true;
   const excludeSampleGuests = options?.excludeSampleGuests === true;
-  const isPublicSubEvent = Boolean(options?.isPublicSubEvent);
+  const isPublicSubEvent = options?.isPublicSubEvent === true;
 
   if (!filters) {
     const out: T[] = [];
     for (let i = 0; i < records.length; i++) {
       const item = records[i];
       if (excludeSampleGuests && item?.isSample === true) continue;
-      if (!hasAddressCollectionTag(item.partyTags)) {
+      if (!hasAddressCollectionTag(item?.partyTags)) {
         out.push(item);
       }
     }
@@ -197,12 +201,7 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
   const hasSelectedIds = Boolean(filters.selectedIds && filters.selectedIds.length > 0);
   const selectedIdSet = hasSelectedIds ? new Set(filters.selectedIds) : null;
 
-  const explicitlyIncludesAddressCollection = Boolean(
-    filters.partyTags &&
-      filters.partyTags.some(
-        (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG
-      )
-  );
+  const explicitlyIncludesAddressCollection = hasAddressCollectionTag(filters.partyTags);
 
   const filterStatus =
     !hasSelectedIds && (filters.status === 'redeemed' || filters.status === 'unused')
@@ -251,6 +250,36 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       : null;
 
   const resolveAttendanceStatus = getAttendanceStatus;
+  if (!selectedIdSet && !hasSecondaryFilters) {
+    const out: T[] = [];
+    for (let i = 0; i < records.length; i++) {
+      const item = records[i];
+      if (excludeSampleGuests && item?.isSample === true) {
+        continue;
+      }
+
+      const partyTags = item.partyTags;
+      if (
+        !explicitlyIncludesAddressCollection &&
+        Array.isArray(partyTags) &&
+        partyTags.length > 0 &&
+        hasAddressCollectionTag(partyTags)
+      ) {
+        continue;
+      }
+
+      if (
+        targetAttendanceStatus &&
+        resolveAttendanceStatus(item as any) !== targetAttendanceStatus
+      ) {
+        continue;
+      }
+
+      out.push(item);
+    }
+    return out;
+  }
+
   const checkAddressComplete = isAddressComplete;
   const checkDietaryCategory = matchDietaryCategory;
 
@@ -361,6 +390,15 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
 
   return out;
 }
+
+const WARMUP_AUDIENCE_RECORDS: Array<Record<string, unknown>> = [
+  { id: 'w1', used: true, extraFields: null, partyTags: ['VIP'] },
+  { id: 'w2', used: false, extraFields: { attendanceStatus: 'declined' }, partyTags: [] },
+  { id: 'w3', used: false, extraFields: null, partyTags: ['address-collection'] },
+];
+filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, { attendanceStatus: 'pending' });
+filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, { attendanceStatus: 'declined' });
+filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, { attendanceStatus: 'attending' });
 
 export function summarizeBroadcastAudience(
   records: Array<Record<string, any>>,

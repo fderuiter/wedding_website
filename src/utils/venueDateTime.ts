@@ -93,6 +93,7 @@ export function resolveVenueTimezone(
   if (!timeZone || typeof timeZone !== 'string') return fallback;
   const trimmed = timeZone.trim();
   if (!trimmed) return fallback;
+  if (trimmed === 'UTC' || trimmed === 'GMT') return trimmed;
   const cachedValid = VALID_TIMEZONE_CACHE.get(trimmed);
   if (cachedValid !== undefined) {
     return cachedValid ? trimmed : fallback;
