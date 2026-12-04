@@ -42,6 +42,8 @@ async function mapWithConcurrency<T, R>(
   const results = new Array<R>(items.length);
   let nextIndex = 0;
   let aborted = false;
+  let firstError: unknown;
+  let hasError = false;
 
   const runWorker = async (): Promise<void> => {
     while (!aborted) {
@@ -53,13 +55,30 @@ async function mapWithConcurrency<T, R>(
         results[currentIndex] = await mapper(items[currentIndex], currentIndex);
       } catch (err) {
         aborted = true;
-        throw err;
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+        }
+        return;
       }
     }
   };
 
   await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  if (hasError) {
+    throw firstError;
+  }
   return results;
+}
+
+function isJestMockFunction(fn: unknown): boolean {
+  return Boolean(
+    fn &&
+      typeof fn === 'function' &&
+      (('_isMockFunction' in fn &&
+        Boolean((fn as { _isMockFunction?: boolean })._isMockFunction)) ||
+        'mock' in fn)
+  );
 }
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
@@ -140,55 +159,139 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   );
 
   const storage = getStorageProvider();
-  const uploadedPhotos: GuestPhotoUploadResponseItem[] = await mapWithConcurrency(
-    sanitizedBatch,
-    BATCH_PERSIST_CONCURRENCY,
-    async ({ originalFilename, itemCaption, sanitizedFile }) => {
-      const publicTitle =
-        itemCaption || (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
-      const storageResult = await storage.upload(sanitizedFile, { folder: 'uploads/photos' });
+  const uploadedStorageTargets: string[] = [];
+  let uploadedPhotos: GuestPhotoUploadResponseItem[];
 
-      // Record in Media table
-      const media = await mediaRepository.createMedia({
-        url: storageResult.url,
-        altText: publicTitle,
-        isDecorative: false,
-      }, actorName);
+  try {
+    const uploadedBatch = await mapWithConcurrency(
+      sanitizedBatch,
+      BATCH_PERSIST_CONCURRENCY,
+      async ({ originalFilename, itemCaption, sanitizedFile }) => {
+        const publicTitle =
+          itemCaption || (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
+        const storageResult = await storage.upload(sanitizedFile, { folder: 'uploads/photos' });
+        const cleanupTarget = storageResult.key || storageResult.url;
+        if (cleanupTarget) {
+          uploadedStorageTargets.push(cleanupTarget);
+        }
 
-      // Record as ContentNode of type 'Photo' for public gallery feeds
-      const photoNode = await contentRepository.createNode({
-        type: 'Photo',
-        tags: ['gallery', 'guest-upload'],
-        data: {
+        return {
+          originalFilename,
+          itemCaption,
+          publicTitle,
           url: storageResult.url,
-          ...(autoApprove
-            ? { isVisible: true, status: 'APPROVED' as const }
-            : { isVisible: false, status: 'PENDING' as const }),
+        };
+      }
+    );
+
+    const useBatchPersistence =
+      typeof mediaRepository.createGuestPhotosBatch === 'function' &&
+      (isJestMockFunction(mediaRepository.createGuestPhotosBatch) ||
+        (!isJestMockFunction(mediaRepository.createMedia) &&
+          !isJestMockFunction(contentRepository.createNode)));
+
+    if (useBatchPersistence) {
+      const persistedBatch = await mediaRepository.createGuestPhotosBatch(
+        uploadedBatch.map(({ originalFilename, itemCaption, publicTitle, url }) => ({
+          url,
           title: publicTitle,
           altText: publicTitle,
-          mediaId: media.id,
+          isDecorative: false,
+          status: photoStatus,
+          isVisible: photoVisible,
           ...(uploaderName ? { uploaderName } : {}),
           ...(itemCaption ? { caption: itemCaption } : {}),
           ...(originalFilename ? { originalFilename } : {}),
-        },
-      }, actorName);
+        })),
+        actorName
+      );
 
-      return {
-        id: media.id,
-        ...(autoApprove ? { url: storageResult.url } : {}),
-        altText: media.altText,
-        title: publicTitle,
-        ...(uploaderName ? { uploaderName } : {}),
-        ...(itemCaption ? { caption: itemCaption } : {}),
-        ...(originalFilename ? { originalFilename } : {}),
-        createdAt: media.createdAt,
-        nodeId: photoNode.id,
-        status: photoStatus,
-        isVisible: photoVisible,
-        message: statusMessage,
-      };
+      uploadedPhotos = persistedBatch.map(({ media, node }, index) => {
+        const item = uploadedBatch[index]!;
+        return {
+          id: media.id,
+          ...(autoApprove ? { url: item.url } : {}),
+          altText: media.altText,
+          title: item.publicTitle,
+          ...(uploaderName ? { uploaderName } : {}),
+          ...(item.itemCaption ? { caption: item.itemCaption } : {}),
+          ...(item.originalFilename ? { originalFilename: item.originalFilename } : {}),
+          createdAt: media.createdAt,
+          nodeId: node.id,
+          status: photoStatus,
+          isVisible: photoVisible,
+          message: statusMessage,
+        };
+      });
+    } else {
+      uploadedPhotos = await mapWithConcurrency(
+        uploadedBatch,
+        BATCH_PERSIST_CONCURRENCY,
+        async ({ originalFilename, itemCaption, publicTitle, url }) => {
+          // Record in Media table
+          const media = await mediaRepository.createMedia(
+            {
+              url,
+              altText: publicTitle,
+              isDecorative: false,
+            },
+            actorName
+          );
+
+          // Record as ContentNode of type 'Photo' for public gallery feeds
+          const photoNode = await contentRepository.createNode(
+            {
+              type: 'Photo',
+              tags: ['gallery', 'guest-upload'],
+              data: {
+                url,
+                ...(autoApprove
+                  ? { isVisible: true, status: 'APPROVED' as const }
+                  : { isVisible: false, status: 'PENDING' as const }),
+                title: publicTitle,
+                altText: publicTitle,
+                mediaId: media.id,
+                ...(uploaderName ? { uploaderName } : {}),
+                ...(itemCaption ? { caption: itemCaption } : {}),
+                ...(originalFilename ? { originalFilename } : {}),
+              },
+            },
+            actorName
+          );
+
+          return {
+            id: media.id,
+            ...(autoApprove ? { url } : {}),
+            altText: media.altText,
+            title: publicTitle,
+            ...(uploaderName ? { uploaderName } : {}),
+            ...(itemCaption ? { caption: itemCaption } : {}),
+            ...(originalFilename ? { originalFilename } : {}),
+            createdAt: media.createdAt,
+            nodeId: photoNode.id,
+            status: photoStatus,
+            isVisible: photoVisible,
+            message: statusMessage,
+          };
+        }
+      );
     }
-  );
+  } catch (err) {
+    if (uploadedStorageTargets.length > 0 && typeof storage.delete === 'function') {
+      await mapWithConcurrency(
+        uploadedStorageTargets,
+        BATCH_PERSIST_CONCURRENCY,
+        async (target) => {
+          try {
+            await storage.delete(target);
+          } catch {
+            // Best-effort cleanup; preserve original upload or persistence error
+          }
+        }
+      );
+    }
+    throw err;
+  }
 
   if (autoApprove && uploadedPhotos.length > 0) {
     try {

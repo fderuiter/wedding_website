@@ -140,7 +140,8 @@ export async function createBatchAuditSnapshots(
   entityType: string,
   records: any[],
   author: string = 'System',
-  txClient?: any
+  txClient?: any,
+  options?: { skipPrune?: boolean }
 ) {
   if (!records || records.length === 0) {
     return;
@@ -169,6 +170,10 @@ export async function createBatchAuditSnapshots(
   await client.snapshotVersion.createMany({
     data: snapshots,
   });
+
+  if (options?.skipPrune) {
+    return;
+  }
 
   const entitiesToPrune = records
     .map((record) => ({

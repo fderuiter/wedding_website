@@ -322,3 +322,100 @@ describe('MediaRepository.deleteMediaBatch post-commit bounded storage cleanup',
   });
 });
 
+describe('MediaRepository.createGuestPhotosBatch', () => {
+  it('returns early without starting a transaction when the input list is empty', async () => {
+    const mockClient = {
+      $transaction: jest.fn(),
+    };
+    const repo = new MediaRepository(mockClient);
+
+    const result = await repo.createGuestPhotosBatch([], 'Guest');
+    expect(result).toEqual([]);
+    expect(mockClient.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('bulk-inserts Media, Photo ContentNodes, and Audit Snapshots in one transaction via createMany', async () => {
+    const txClient = {
+      media: {
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
+      },
+      contentNode: {
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
+      },
+      snapshotVersion: {
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
+      },
+    };
+    const mockClient = {
+      $transaction: jest.fn(async (fn: (_tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    };
+
+    const repo = new MediaRepository(mockClient);
+    const created = await repo.createGuestPhotosBatch(
+      [
+        {
+          url: '/uploads/photos/one.jpg',
+          title: 'First Dance',
+          altText: 'First Dance',
+          status: 'PENDING',
+          isVisible: false,
+          uploaderName: 'Aunt Clara',
+          caption: 'First Dance',
+          originalFilename: 'IMG_0001.JPG',
+        },
+        {
+          url: '/uploads/photos/two.jpg',
+          status: 'APPROVED',
+          isVisible: true,
+          uploaderName: 'Aunt Clara',
+          originalFilename: 'IMG_0002.JPG',
+        },
+      ],
+      'Aunt Clara'
+    );
+
+    expect(mockClient.$transaction).toHaveBeenCalledTimes(1);
+    expect(txClient.media.createMany).toHaveBeenCalledTimes(1);
+    expect(txClient.contentNode.createMany).toHaveBeenCalledTimes(1);
+    expect(txClient.snapshotVersion.createMany).toHaveBeenCalledTimes(2);
+    expect(created).toHaveLength(2);
+    expect((created[0].node.data as Record<string, unknown>).mediaId).toBe(created[0].media.id);
+    expect((created[1].node.data as Record<string, unknown>).mediaId).toBe(created[1].media.id);
+    expect((created[1].node.data as Record<string, unknown>).title).toBe('Photo by Aunt Clara');
+  });
+
+  it('falls back to sequential tx.media.create, tx.contentNode.create, and snapshotVersion.create when createMany is omitted', async () => {
+    const txClient = {
+      media: {
+        create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => data),
+      },
+      contentNode: {
+        create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => data),
+      },
+      snapshotVersion: {
+        create: jest.fn().mockResolvedValue({ id: 'snap-fallback' }),
+      },
+    };
+    const mockClient = {
+      $transaction: jest.fn(async (fn: (_tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    };
+
+    const repo = new MediaRepository(mockClient);
+    const created = await repo.createGuestPhotosBatch(
+      [
+        { url: '/uploads/photos/fb-1.jpg', caption: 'Toast 1' },
+        { url: '/uploads/photos/fb-2.jpg', caption: 'Toast 2' },
+      ],
+      'Uncle Bob'
+    );
+
+    expect(mockClient.$transaction).toHaveBeenCalledTimes(1);
+    expect(txClient.media.create).toHaveBeenCalledTimes(2);
+    expect(txClient.contentNode.create).toHaveBeenCalledTimes(2);
+    expect(txClient.snapshotVersion.create).toHaveBeenCalledTimes(4);
+    expect(created).toHaveLength(2);
+    expect((created[0].node.data as Record<string, unknown>).mediaId).toBe(created[0].media.id);
+    expect((created[1].node.data as Record<string, unknown>).mediaId).toBe(created[1].media.id);
+  });
+});
+
