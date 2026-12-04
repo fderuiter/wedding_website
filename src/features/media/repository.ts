@@ -540,10 +540,14 @@ export class MediaRepository {
         isMockDelegateFn(createAuditSnapshot)
       ) {
         for (const mediaRow of persistedMediaRows) {
-          await createAuditSnapshot('Media', mediaRow.id, mediaRow, author, tx);
+          await createAuditSnapshot('Media', mediaRow.id, mediaRow, author, tx, {
+            skipPrune: true,
+          });
         }
         for (const nodeRow of persistedNodeRows) {
-          await createAuditSnapshot('ContentNode', nodeRow.id, nodeRow, author, tx);
+          await createAuditSnapshot('ContentNode', nodeRow.id, nodeRow, author, tx, {
+            skipPrune: true,
+          });
         }
       }
 

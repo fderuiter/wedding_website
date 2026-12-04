@@ -278,8 +278,9 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     }
   } catch (err) {
     if (uploadedStorageTargets.length > 0 && typeof storage.delete === 'function') {
+      const uniqueStorageTargets = Array.from(new Set(uploadedStorageTargets));
       await mapWithConcurrency(
-        uploadedStorageTargets,
+        uniqueStorageTargets,
         BATCH_PERSIST_CONCURRENCY,
         async (target) => {
           try {

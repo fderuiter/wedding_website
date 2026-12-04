@@ -386,6 +386,7 @@ describe('MediaRepository.createGuestPhotosBatch', () => {
 
   it('falls back to sequential tx.media.create, tx.contentNode.create, and snapshotVersion.create when createMany is omitted', async () => {
     const txClient = {
+      $executeRaw: jest.fn(),
       media: {
         create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => data),
       },
@@ -397,6 +398,7 @@ describe('MediaRepository.createGuestPhotosBatch', () => {
       },
     };
     const mockClient = {
+      $executeRaw: jest.fn(),
       $transaction: jest.fn(async (fn: (_tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
     };
 
@@ -409,10 +411,15 @@ describe('MediaRepository.createGuestPhotosBatch', () => {
       'Uncle Bob'
     );
 
+    await Promise.resolve();
+    await Promise.resolve();
+
     expect(mockClient.$transaction).toHaveBeenCalledTimes(1);
     expect(txClient.media.create).toHaveBeenCalledTimes(2);
     expect(txClient.contentNode.create).toHaveBeenCalledTimes(2);
     expect(txClient.snapshotVersion.create).toHaveBeenCalledTimes(4);
+    expect(txClient.$executeRaw).not.toHaveBeenCalled();
+    expect(mockClient.$executeRaw).not.toHaveBeenCalled();
     expect(created).toHaveLength(2);
     expect((created[0].node.data as Record<string, unknown>).mediaId).toBe(created[0].media.id);
     expect((created[1].node.data as Record<string, unknown>).mediaId).toBe(created[1].media.id);

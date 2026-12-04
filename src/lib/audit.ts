@@ -113,7 +113,8 @@ export async function createAuditSnapshot(
   entityId: string,
   data: any,
   author: string = 'System',
-  txClient?: any
+  txClient?: any,
+  options?: { skipPrune?: boolean }
 ) {
   const client = txClient || prisma;
 
@@ -131,7 +132,7 @@ export async function createAuditSnapshot(
     },
   });
 
-  if (entityId) {
+  if (entityId && !options?.skipPrune) {
     enqueueSnapshotPrune([{ entityType: normalizedType, entityId }], txClient);
   }
 }
