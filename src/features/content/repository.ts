@@ -350,8 +350,144 @@ export class ContentRepository implements IContentRepository {
   }
 
   async getActivePublicPhotoIds(): Promise<string[]> {
-    const activeNodes = await this.getPublicPhotos();
-    return activeNodes.map((node) => node.id);
+    if (isStaticExportBuild()) {
+      return buildArchetypeSeedData('classic').publicPhotos.map((node) => node.id);
+    }
+
+    if (typeof this.client?.$queryRaw === 'function') {
+      const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+      const weddingPartyMemberTable = Prisma.raw(qualifyPostgresTable('WeddingPartyMember'));
+      const attractionTable = Prisma.raw(qualifyPostgresTable('Attraction'));
+      const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+
+      const rows = await this.client.$queryRaw(Prisma.sql`
+        SELECT cn."id"
+        FROM ${contentNodeTable} AS cn
+        WHERE cn."type" = 'Photo'
+          AND jsonb_typeof(cn."data") = 'object'
+          AND cn."data"->'status' = '"APPROVED"'::jsonb
+          AND cn."data"->'isVisible' = 'true'::jsonb
+          AND (
+            COALESCE(jsonb_typeof(cn."data"->'mediaId') <> 'string', true)
+            OR (cn."data"->>'mediaId') = ''
+            OR COALESCE(cn."data"->'publishToGallery' = 'true'::jsonb, false)
+            OR COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)
+            OR (
+              NOT EXISTS (
+                SELECT 1
+                FROM ${weddingPartyMemberTable} AS wpm
+                WHERE wpm."photoId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${attractionTable} AS a
+                WHERE a."imageId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${registryItemTable} AS ri
+                WHERE ri."imageId" = (cn."data"->>'mediaId')
+              )
+            )
+          )
+        ORDER BY cn."createdAt" DESC
+      `);
+
+      if (!Array.isArray(rows)) {
+        return [];
+      }
+
+      return rows
+        .map((row: { id?: unknown }) => (typeof row?.id === 'string' ? row.id : null))
+        .filter((id: string | null): id is string => Boolean(id));
+    }
+
+    if (typeof this.client?.contentNode?.findMany !== 'function') {
+      return [];
+    }
+
+    const nodes = await this.client.contentNode.findMany({
+      where: {
+        type: 'Photo',
+        AND: [
+          { data: { path: ['status'], equals: 'APPROVED' } },
+          { data: { path: ['isVisible'], equals: true } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        tags: true,
+        data: true,
+      },
+    });
+
+    if (!Array.isArray(nodes) || nodes.length === 0) {
+      return [];
+    }
+
+    const validNodes = nodes.filter(
+      (
+        node: unknown
+      ): node is { id: string; tags?: string[] | null; data: Record<string, unknown> } =>
+        Boolean(
+          node &&
+          typeof node === 'object' &&
+          typeof (node as { id?: unknown }).id === 'string' &&
+          (node as { id: string }).id.length > 0 &&
+          (node as { data?: unknown }).data !== null &&
+          typeof (node as { data?: unknown }).data === 'object' &&
+          !Array.isArray((node as { data?: unknown }).data)
+        )
+    );
+
+    if (validNodes.length === 0) {
+      return [];
+    }
+
+    const candidateMediaIds = Array.from(
+      new Set<string>(
+        validNodes
+          .map((node) => {
+            const mediaId =
+              typeof node.data.mediaId === 'string' && node.data.mediaId.length > 0
+                ? node.data.mediaId
+                : null;
+            const tags = Array.isArray(node.tags) ? node.tags : [];
+            if (!mediaId || node.data.publishToGallery === true || tags.includes('guest-upload')) {
+              return null;
+            }
+            return mediaId;
+          })
+          .filter((id: string | null): id is string => Boolean(id))
+      )
+    );
+
+    if (candidateMediaIds.length > 0) {
+      const excludedMediaIds = await this.getEntityBoundMediaIds(candidateMediaIds);
+      if (excludedMediaIds.size > 0) {
+        return validNodes
+          .filter((node) => {
+            const mediaId =
+              typeof node.data.mediaId === 'string' && node.data.mediaId.length > 0
+                ? node.data.mediaId
+                : null;
+            const tags = Array.isArray(node.tags) ? node.tags : [];
+            if (
+              mediaId &&
+              node.data.publishToGallery !== true &&
+              !tags.includes('guest-upload') &&
+              excludedMediaIds.has(mediaId)
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .map((node) => node.id);
+      }
+    }
+
+    return validNodes.map((node) => node.id);
   }
 
   async getEntityBoundMediaIds(
