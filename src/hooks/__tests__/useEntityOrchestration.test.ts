@@ -202,6 +202,127 @@ describe('useEntityOrchestration', () => {
       const cachedData = queryClient.getQueryData<TestItem[]>(queryKey);
       expect(cachedData).toEqual(initialItems);
     });
+
+    it('supports reorderEndpoint, reorderOrderField, reorderMessages, isReordering, pagination metadata preservation, and milestone invalidation', async () => {
+      const { attachResponsePaginationMeta } = await import('@/lib/apiClient');
+      const { ADMIN_ONBOARDING_MILESTONES_QUERY_KEY } = await import('@/lib/adminCacheSync');
+      const { MutationCache } = await import('@tanstack/react-query');
+
+      interface OrderedTestItem {
+        id: string;
+        name: string;
+        displayOrder: number;
+      }
+
+      const successToasts: string[] = [];
+      const errorToasts: string[] = [];
+      const customQueryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        mutationCache: new MutationCache({
+          onSuccess: (_data, _vars, _ctx, mutation) => {
+            if (typeof mutation.meta?.successMessage === 'string') {
+              successToasts.push(mutation.meta.successMessage);
+            }
+          },
+          onError: (_err, _vars, _ctx, mutation) => {
+            if (typeof mutation.meta?.errorMessage === 'string') {
+              errorToasts.push(mutation.meta.errorMessage);
+            }
+          },
+        }),
+      });
+
+      const itemsWithMeta: OrderedTestItem[] = [
+        { id: 'a', name: 'Alpha', displayOrder: 0 },
+        { id: 'b', name: 'Beta', displayOrder: 1 },
+        { id: 'c', name: 'Gamma', displayOrder: 2 },
+      ];
+      attachResponsePaginationMeta(itemsWithMeta, {
+        totalCount: 25,
+        page: 2,
+        limit: 10,
+        totalPages: 3,
+      });
+      mockApiClient.get.mockResolvedValueOnce(itemsWithMeta);
+
+      let resolvePut!: (value: unknown) => void;
+      mockApiClient.put.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePut = resolve;
+          })
+      );
+
+      const invalidateSpy = jest.spyOn(customQueryClient, 'invalidateQueries');
+
+      const { result } = renderHook(
+        () =>
+          useEntityOrchestration<OrderedTestItem>({
+            queryKey: ['ordered-entities'],
+            endpoint: '/api/items',
+            reorderEndpoint: '/api/admin/items',
+            reorderOrderField: 'displayOrder',
+            reorderMessages: {
+              successMessage: 'Custom reorder succeeded.',
+              errorMessage: 'Custom reorder failed.',
+            },
+            entityName: 'ordered item',
+            apiClient: mockApiClient,
+          }),
+        { wrapper: createWrapper(customQueryClient) }
+      );
+
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(result.current.totalCount).toBe(25);
+      expect(result.current.isReordering).toBe(false);
+
+      let pendingPromise!: Promise<unknown>;
+      act(() => {
+        pendingPromise = result.current.reorder(['c', 'a']);
+      });
+
+      await waitFor(() => {
+        expect(result.current.isReordering).toBe(true);
+        expect(result.current.data).toEqual([
+          { id: 'c', name: 'Gamma', displayOrder: 0 },
+          { id: 'a', name: 'Alpha', displayOrder: 1 },
+          { id: 'b', name: 'Beta', displayOrder: 2 },
+        ]);
+      });
+
+      expect(result.current.totalCount).toBe(25);
+      expect(result.current.paginationMeta).toEqual(
+        expect.objectContaining({
+          totalCount: 25,
+          page: 2,
+          limit: 10,
+          totalPages: 3,
+        })
+      );
+
+      await act(async () => {
+        resolvePut({ success: true });
+        await pendingPromise;
+      });
+
+      await waitFor(() => {
+        expect(result.current.isReordering).toBe(false);
+      });
+      expect(mockApiClient.put).toHaveBeenCalledWith('/api/admin/items', {
+        action: 'reorder',
+        orderedIds: ['c', 'a'],
+      });
+      expect(successToasts).toEqual(['Custom reorder succeeded.']);
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ADMIN_ONBOARDING_MILESTONES_QUERY_KEY,
+      });
+
+      mockApiClient.put.mockRejectedValueOnce(new Error('Reorder failed'));
+      await act(async () => {
+        await expect(result.current.reorder(['b', 'c', 'a'])).rejects.toThrow('Reorder failed');
+      });
+      expect(errorToasts).toEqual(['Custom reorder failed.']);
+    });
   });
 
   describe('CRUD operations', () => {

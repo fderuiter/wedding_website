@@ -91,6 +91,8 @@ function extractNormalizedPartyTags(guest: Record<string, unknown>): string[] {
 export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
   static ENTITY_KEY = 'seating-tables';
 
+  protected override reorderColumn = null;
+
   constructor() {
     super(new BaseRepository<SeatingTableDTO>('seatingTable'), 'SeatingTable');
     const hasRelational =

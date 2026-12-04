@@ -1,6 +1,5 @@
 import { BaseService } from '@/core/infrastructure/service';
 import { BaseRepository } from '@/core/infrastructure/repository';
-import { createBatchAuditSnapshots } from '@/lib/audit';
 import { RegistryItemInputSchema, RegistryItemDTO } from './schemas';
 import { handleMediaFields } from '@/features/admin';
 import {
@@ -34,6 +33,9 @@ function stripTransientMediaFields(data: Record<string, unknown>): Record<string
 
 export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
   static ENTITY_KEY = 'registry-items';
+
+  protected override reorderColumn = 'displayOrder' as const;
+  protected override reorderEntityLabel = 'registry item';
 
   protected defaultQueryArgs = {
     include: { image: true, contributors: true },
@@ -202,67 +204,6 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
 
       await this.createBatchSnapshots(syncedRecords, author, txRepo.client);
       return syncedRecords;
-    });
-  }
-
-  async reorder(orderedIds: string[], author: string = 'Admin'): Promise<void> {
-    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
-      throw new Error('Ordered IDs array cannot be empty');
-    }
-
-    const uniqueIds = new Set(orderedIds);
-    if (uniqueIds.size !== orderedIds.length) {
-      throw new Error('Duplicate registry item IDs are not allowed');
-    }
-
-    await this.repo.transaction(async (txRepo) => {
-      const hasRawExecutor = typeof txRepo.client?.$executeRaw === 'function';
-      const existingRecords = await txRepo.model.findMany(
-        hasRawExecutor
-          ? { where: { id: { in: orderedIds } } }
-          : { where: { id: { in: orderedIds } }, select: { id: true } }
-      );
-
-      const existingById = new Map<string, any>(
-        existingRecords.map((r: { id: string }) => [r.id, r])
-      );
-      const missingIds = orderedIds.filter((id) => !existingById.has(id));
-
-      if (missingIds.length > 0) {
-        throw new Error(`Invalid registry item ID(s): ${missingIds.join(', ')}`);
-      }
-
-      if (hasRawExecutor) {
-        await txRepo.reorder(orderedIds, 'displayOrder');
-        const updatedRecords = orderedIds.map((id, index) => ({
-          ...existingById.get(id),
-          displayOrder: index,
-        }));
-
-        await createBatchAuditSnapshots(
-          this.entityType,
-          updatedRecords,
-          author,
-          txRepo.client
-        );
-        return;
-      }
-
-      const updatedRecords = await Promise.all(
-        orderedIds.map((id, index) =>
-          txRepo.model.update({
-            where: { id },
-            data: { displayOrder: index },
-          })
-        )
-      );
-
-      await createBatchAuditSnapshots(
-        this.entityType,
-        updatedRecords,
-        author,
-        txRepo.client
-      );
     });
   }
 }

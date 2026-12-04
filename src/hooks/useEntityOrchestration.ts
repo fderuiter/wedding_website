@@ -20,10 +20,20 @@ interface PaginatedEntityCache<T> {
 
 type EntityCacheValue<T> = T[] | PaginatedEntityCache<T>;
 
+export type EntityReorderOrderField = 'order' | 'displayOrder';
+
+export interface EntityReorderMessages {
+  successMessage?: string;
+  errorMessage?: string;
+}
+
 interface UseEntityOrchestrationOptions {
   queryKey: QueryKey;
   endpoint: string;
   fetchEndpoint?: string;
+  reorderEndpoint?: string;
+  reorderOrderField?: EntityReorderOrderField;
+  reorderMessages?: EntityReorderMessages;
   invalidateQueryKeys?: readonly QueryKey[];
   entityName: string;
   apiClient: ApiClient;
@@ -127,6 +137,9 @@ export function useEntityOrchestration<T extends { id: string }>({
   queryKey,
   endpoint,
   fetchEndpoint,
+  reorderEndpoint,
+  reorderOrderField,
+  reorderMessages,
   invalidateQueryKeys,
   entityName,
   apiClient,
@@ -328,8 +341,9 @@ export function useEntityOrchestration<T extends { id: string }>({
     },
   });
 
-  const { mutateAsync: reorderItems } = useMutation({
-    mutationFn: async (orderedIds: string[]) => apiClient.put(endpoint, { action: 'reorder', orderedIds }),
+  const { mutateAsync: reorderItems, isPending: isReordering } = useMutation({
+    mutationFn: async (orderedIds: string[]) =>
+      apiClient.put(reorderEndpoint ?? endpoint, { action: 'reorder', orderedIds }),
     onMutate: async (orderedIds) => {
       await queryClient.cancelQueries({ queryKey });
       const previousData = queryClient.getQueryData<EntityCacheValue<T>>(queryKey);
@@ -338,14 +352,23 @@ export function useEntityOrchestration<T extends { id: string }>({
           updateEntityCache<T>(old, (items) => {
             const entityMap = new Map<string, T>(items.map((entity) => [entity.id, entity]));
             const reordered: T[] = [];
+            const pushEntity = (entity: T) => {
+              reordered.push(
+                reorderOrderField
+                  ? ({ ...entity, [reorderOrderField]: reordered.length } as T)
+                  : entity
+              );
+            };
             for (const id of orderedIds) {
               const entity = entityMap.get(id);
               if (entity) {
-                reordered.push(entity);
+                pushEntity(entity);
                 entityMap.delete(id);
               }
             }
-            reordered.push(...entityMap.values());
+            for (const remaining of entityMap.values()) {
+              pushEntity(remaining);
+            }
             return reordered;
           })
         );
@@ -359,7 +382,10 @@ export function useEntityOrchestration<T extends { id: string }>({
       restorePreviousCache(context);
     },
     meta: {
-      successMessage: `Reordered ${entityName} successfully.`,
+      successMessage: reorderMessages?.successMessage ?? `Reordered ${entityName} successfully.`,
+      ...(reorderMessages?.errorMessage !== undefined
+        ? { errorMessage: reorderMessages.errorMessage }
+        : {}),
     },
   });
 
@@ -380,5 +406,6 @@ export function useEntityOrchestration<T extends { id: string }>({
     remove: removeItem,
     removeBatch: removeBatchItems,
     reorder: reorderItems,
+    isReordering,
   };
 }

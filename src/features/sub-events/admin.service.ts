@@ -140,6 +140,8 @@ function extractChoiceRenameMap(
 export class SubEventAdminService extends BaseService<SubEventDTO> {
   static ENTITY_KEY = 'sub-events';
 
+  protected override reorderColumn = null;
+
   constructor() {
     super(new BaseRepository<SubEventDTO>('subEvent'), 'SubEvent');
   }

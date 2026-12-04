@@ -452,7 +452,7 @@ describe('Content Domain Database Integration', () => {
         ],
       });
 
-      // 1. BaseService.reorder -> 1 UPDATE statement, 1 pool checkout, rollback on missing ID
+      // 1. BaseService.reorder -> 1 UPDATE statement, 1 pool checkout, snapshots, rollback on missing ID
       const basePartyService = new BaseService(
         new BaseRepository('weddingPartyMember', tracedPrisma),
         'WeddingPartyMember'
@@ -462,8 +462,13 @@ describe('Content Domain Database Integration', () => {
       expect(wireQueries.filter((q) => /^\s*UPDATE\b/i.test(q))).toHaveLength(1);
       expect(getPoolCheckouts()).toBe(1);
 
+      const baseSnapshots = await tracedPrisma.snapshotVersion.findMany({
+        where: { entityType: 'WeddingPartyMember', author: 'Admin' },
+      });
+      expect(baseSnapshots).toHaveLength(3);
+
       await expect(basePartyService.reorder(['wp-1', 'missing-wp'])).rejects.toThrow(
-        /Record to update not found/
+        'Invalid WeddingPartyMember ID(s): missing-wp'
       );
       const wpAfterFailedBaseReorder = await tracedPrisma.weddingPartyMember.findMany({
         orderBy: { order: 'asc' },

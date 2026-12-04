@@ -129,33 +129,113 @@ describe('BaseService Enhancements', () => {
   });
 
   describe('reorder', () => {
-    it('should call repo.reorder directly with ordered IDs', async () => {
-      mockRepo.reorder.mockResolvedValue([
-        { id: 'id-1', order: 0 },
-        { id: 'id-2', order: 1 },
-        { id: 'id-3', order: 2 },
+    it('should validate existence inside a transaction, update order, and create batch audit snapshots', async () => {
+      const orderedIds = ['id-3', 'id-1', 'id-2'];
+      await service.reorder(orderedIds, 'TestCoordinator');
+
+      expect(mockRepo.transaction).toHaveBeenCalledTimes(1);
+      expect(mockRepo.reorder).not.toHaveBeenCalled();
+      expect(createBatchAuditSnapshots).toHaveBeenCalledTimes(1);
+      expect(createBatchAuditSnapshots).toHaveBeenCalledWith(
+        'TestEntity',
+        [
+          { id: 'id-3', order: 0 },
+          { id: 'id-1', order: 1 },
+          { id: 'id-2', order: 2 },
+        ],
+        'TestCoordinator',
+        'mock-tx-client'
+      );
+    });
+
+    it('should support custom reorderColumn, reorderEntityLabel, and $executeRaw bulk updates with full snapshots', async () => {
+      class DisplayOrderService extends BaseService<{
+        id: string;
+        name: string;
+        displayOrder: number;
+      }> {
+        protected override reorderColumn = 'displayOrder' as const;
+        protected override reorderEntityLabel = 'custom item';
+      }
+
+      const txReorderMock = jest.fn().mockResolvedValue([
+        { id: 'id-2', displayOrder: 0 },
+        { id: 'id-1', displayOrder: 1 },
       ]);
+      const rawTxClient = { $executeRaw: jest.fn() };
+      mockRepo.transaction.mockImplementationOnce(async (cb: any) =>
+        cb({
+          client: rawTxClient,
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'id-1', name: 'First', displayOrder: 0 },
+            { id: 'id-2', name: 'Second', displayOrder: 1 },
+          ]),
+          reorder: txReorderMock,
+        })
+      );
 
-      const orderedIds = ['id-1', 'id-2', 'id-3'];
-      await service.reorder(orderedIds);
+      const displayOrderService = new DisplayOrderService(mockRepo, 'CustomItem');
+      await displayOrderService.reorder(['id-2', 'id-1']);
 
-      expect(mockRepo.reorder).toHaveBeenCalledTimes(1);
-      expect(mockRepo.reorder).toHaveBeenCalledWith(orderedIds);
+      expect(txReorderMock).toHaveBeenCalledWith(['id-2', 'id-1'], 'displayOrder');
+      expect(createBatchAuditSnapshots).toHaveBeenCalledWith(
+        'CustomItem',
+        [
+          { id: 'id-2', name: 'Second', displayOrder: 0 },
+          { id: 'id-1', name: 'First', displayOrder: 1 },
+        ],
+        'Admin',
+        rawTxClient
+      );
+
+      await expect(displayOrderService.reorder(['id-1', 'id-1'])).rejects.toThrow(
+        'Duplicate custom item IDs are not allowed'
+      );
+    });
+
+    it('should throw validation error when an invalid ID is supplied and skip updates', async () => {
+      const txUpdateMock = jest.fn();
+      mockRepo.transaction.mockImplementationOnce(async (cb: any) =>
+        cb({
+          client: 'mock-tx-client',
+          findMany: jest.fn().mockResolvedValue([{ id: 'id-1' }, { id: 'id-3' }]),
+          update: txUpdateMock,
+        })
+      );
+
+      const orderedIds = ['id-1', 'invalid-id', 'id-3'];
+      await expect(service.reorder(orderedIds)).rejects.toThrow(
+        'Invalid TestEntity ID(s): invalid-id'
+      );
+      expect(txUpdateMock).not.toHaveBeenCalled();
+      expect(createBatchAuditSnapshots).not.toHaveBeenCalled();
+    });
+
+    it('should throw validation error for empty orderedIds list without opening a transaction', async () => {
+      await expect(service.reorder([])).rejects.toThrow('Ordered IDs array cannot be empty');
+
+      expect(mockRepo.reorder).not.toHaveBeenCalled();
       expect(mockRepo.transaction).not.toHaveBeenCalled();
     });
 
-    it('should reject and propagate error if repo.reorder fails', async () => {
-      mockRepo.reorder.mockRejectedValue(new Error('Entity not found'));
+    it('should throw validation error for duplicate IDs without opening a transaction', async () => {
+      await expect(service.reorder(['id-1', 'id-2', 'id-1'])).rejects.toThrow(
+        'Duplicate TestEntity IDs are not allowed'
+      );
 
-      const orderedIds = ['id-1', 'invalid-id', 'id-3'];
-      await expect(service.reorder(orderedIds)).rejects.toThrow('Entity not found');
-      expect(mockRepo.reorder).toHaveBeenCalledWith(orderedIds);
+      expect(mockRepo.transaction).not.toHaveBeenCalled();
+      expect(createBatchAuditSnapshots).not.toHaveBeenCalled();
     });
 
-    it('should return early without calling repo.reorder for empty orderedIds list', async () => {
-      await service.reorder([]);
+    it('should reject reorder when reorderColumn is configured as null', async () => {
+      class UnorderedEntityService extends BaseService<{ id: string }> {
+        protected override reorderColumn = null;
+      }
+      const unorderedService = new UnorderedEntityService(mockRepo, 'UnorderedEntity');
 
-      expect(mockRepo.reorder).not.toHaveBeenCalled();
+      await expect(unorderedService.reorder(['id-1', 'id-2'])).rejects.toThrow(
+        'Reordering is not supported for UnorderedEntity'
+      );
       expect(mockRepo.transaction).not.toHaveBeenCalled();
     });
   });

@@ -1,7 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { BaseRepository } from '@/core/infrastructure/repository';
 import { BaseService } from '@/core/infrastructure/service';
-import { createBatchAuditSnapshots } from '@/lib/audit';
 import { formatZodError } from '@/utils/validationPrimitives';
 import {
   ExternalRegistryCreateInputSchema,
@@ -16,19 +15,17 @@ interface ExternalRegistryOrderModel {
     orderBy?: Record<string, 'asc' | 'desc'> | Array<Record<string, 'asc' | 'desc'>>;
     take?: number;
   }) => Promise<Array<ExternalRegistryDTO>>;
-  update: (args: {
-    where: { id: string };
-    data: { displayOrder: number };
-  }) => Promise<ExternalRegistryDTO>;
 }
 
 interface ExternalRegistryTxClient {
-  $executeRaw?: (...args: unknown[]) => Promise<unknown>;
   externalRegistry?: ExternalRegistryOrderModel;
 }
 
 export class ExternalRegistryAdminService extends BaseService<ExternalRegistryDTO> {
   static ENTITY_KEY = 'external-registries';
+
+  protected override reorderColumn = 'displayOrder' as const;
+  protected override reorderEntityLabel = 'external registry';
 
   protected defaultQueryArgs = {
     orderBy: [{ displayOrder: 'asc' as const }, { createdAt: 'asc' as const }],
@@ -116,72 +113,6 @@ export class ExternalRegistryAdminService extends BaseService<ExternalRegistryDT
       const record = await txRepo.update(id, cleanedUpdate);
       await this.createSnapshot(record.id, record, author, txRepo.client);
       return record;
-    });
-  }
-
-  async reorder(orderedIds: string[], author: string = 'Admin'): Promise<void> {
-    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
-      throw new Error('Ordered IDs array cannot be empty');
-    }
-
-    const uniqueIds = new Set(orderedIds);
-    if (uniqueIds.size !== orderedIds.length) {
-      throw new Error('Duplicate external registry IDs are not allowed');
-    }
-
-    await this.repo.transaction(async (txRepo) => {
-      const txClient = txRepo.client as ExternalRegistryTxClient | undefined;
-      const hasRawExecutor = typeof txClient?.$executeRaw === 'function';
-      const model = txRepo.model as ExternalRegistryOrderModel;
-
-      const existingRecords = await model.findMany(
-        hasRawExecutor
-          ? { where: { id: { in: orderedIds } } }
-          : { where: { id: { in: orderedIds } }, select: { id: true } },
-      );
-
-      const existingById = new Map<string, ExternalRegistryDTO>(
-        existingRecords.map((r) => [r.id, r]),
-      );
-      const missingIds = orderedIds.filter((id) => !existingById.has(id));
-
-      if (missingIds.length > 0) {
-        throw new Error(
-          `Invalid external registry ID(s): ${missingIds.join(', ')}`,
-        );
-      }
-
-      if (hasRawExecutor) {
-        await txRepo.reorder(orderedIds, 'displayOrder');
-        const updatedRecords = orderedIds.map((id, index) => ({
-          ...(existingById.get(id) as ExternalRegistryDTO),
-          displayOrder: index,
-        }));
-
-        await createBatchAuditSnapshots(
-          this.entityType,
-          updatedRecords,
-          author,
-          txRepo.client,
-        );
-        return;
-      }
-
-      const updatedRecords = await Promise.all(
-        orderedIds.map((id, index) =>
-          model.update({
-            where: { id },
-            data: { displayOrder: index },
-          }),
-        ),
-      );
-
-      await createBatchAuditSnapshots(
-        this.entityType,
-        updatedRecords,
-        author,
-        txRepo.client,
-      );
     });
   }
 }

@@ -14,6 +14,7 @@ import {
   translateExternalRegistrySnapshot,
 } from '../schemas';
 import { ExternalRegistryAdminService } from '../external-registry.admin.service';
+import { createBatchAuditSnapshots } from '@/lib/audit';
 import { GET as storesGET, POST as storesPOST } from '../api/stores';
 import { DatabaseBackupSchema, reviveDates } from '@/utils/backupValidation';
 import { createDemoStore } from '@/lib/staticDemo/store';
@@ -209,6 +210,57 @@ describe('External Store Registry Validation, Service, API & Backup Contracts', 
           note: null,
         }).success,
       ).toBe(true);
+    });
+
+    it('reorders external registries via BaseService.reorder with validation and batch audit snapshots', async () => {
+      const service = new ExternalRegistryAdminService();
+      mockTxExternalRegistryFindMany.mockResolvedValue([
+        { id: 'ext-1' },
+        { id: 'ext-2' },
+      ]);
+      mockTxExternalRegistryUpdate.mockImplementation(
+        async (args: { where: { id: string }; data: { displayOrder: number } }) => ({
+          id: args.where.id,
+          name: `Store ${args.where.id}`,
+          displayOrder: args.data.displayOrder,
+        }),
+      );
+
+      await service.reorder(['ext-2', 'ext-1'], 'Coordinator');
+
+      expect(mockTxExternalRegistryFindMany).toHaveBeenCalledWith({
+        where: { id: { in: ['ext-2', 'ext-1'] } },
+        select: { id: true },
+      });
+      expect(mockTxExternalRegistryUpdate).toHaveBeenNthCalledWith(1, {
+        where: { id: 'ext-2' },
+        data: { displayOrder: 0 },
+      });
+      expect(mockTxExternalRegistryUpdate).toHaveBeenNthCalledWith(2, {
+        where: { id: 'ext-1' },
+        data: { displayOrder: 1 },
+      });
+      expect(createBatchAuditSnapshots).toHaveBeenCalledWith(
+        'ExternalRegistry',
+        [
+          { id: 'ext-2', name: 'Store ext-2', displayOrder: 0 },
+          { id: 'ext-1', name: 'Store ext-1', displayOrder: 1 },
+        ],
+        'Coordinator',
+        expect.any(Object),
+      );
+
+      await expect(service.reorder([], 'Admin')).rejects.toThrow(
+        'Ordered IDs array cannot be empty',
+      );
+      await expect(service.reorder(['ext-1', 'ext-1'], 'Admin')).rejects.toThrow(
+        'Duplicate external registry IDs are not allowed',
+      );
+
+      mockTxExternalRegistryFindMany.mockResolvedValueOnce([{ id: 'ext-1' }]);
+      await expect(service.reorder(['ext-1', 'missing-ext'], 'Admin')).rejects.toThrow(
+        'Invalid external registry ID(s): missing-ext',
+      );
     });
   });
 

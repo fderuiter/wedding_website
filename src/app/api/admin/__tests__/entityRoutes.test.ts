@@ -4,6 +4,11 @@ import { GET, POST, PUT } from '../[entity]/route';
 import { GET as GET_ITEM, PUT as PUT_ITEM, DELETE as DELETE_ITEM } from '../[entity]/[id]/route';
 import { NextRequest } from 'next/server';
 import { getEntityService } from '@/features/admin';
+import { AttractionAdminService } from '@/features/attractions';
+import { InvitationCodeAdminService } from '@/features/registry';
+import { SeatingTableAdminService } from '@/features/seating';
+import { SubEventAdminService } from '@/features/sub-events';
+import { WeddingPartyAdminService } from '@/features/wedding-party';
 import { isAdminRequest } from '@/core/auth/auth.server';
 
 jest.mock('@/features/admin', () => ({
@@ -251,6 +256,55 @@ describe('Dynamic Administration Entity API Routes', () => {
         expect(res.status).toBe(400);
         const body = await res.json();
         expect(body.error).toBe('Invalid member ID(s): missing-id');
+      });
+
+      test('returns 400 when reorder runs against admin services with reorderColumn = null', async () => {
+        const unorderedEntries = [
+          { entity: 'attractions', service: new AttractionAdminService(), label: 'Attraction' },
+          {
+            entity: 'invitation-codes',
+            service: new InvitationCodeAdminService(),
+            label: 'InvitationCode',
+          },
+          {
+            entity: 'seating-tables',
+            service: new SeatingTableAdminService(),
+            label: 'SeatingTable',
+          },
+          { entity: 'sub-events', service: new SubEventAdminService(), label: 'SubEvent' },
+        ];
+
+        for (const entry of unorderedEntries) {
+          mockGetEntityService.mockResolvedValueOnce({ service: entry.service });
+
+          const req = new NextRequest(`http://localhost/api/admin/${entry.entity}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'reorder', orderedIds: ['id-1', 'id-2'] }),
+          });
+
+          const res = await PUT(req, { params: Promise.resolve({ entity: entry.entity }) });
+          expect(res.status).toBe(400);
+          const body = await res.json();
+          expect(body.error).toBe(`Reordering is not supported for ${entry.label}`);
+        }
+      });
+
+      test('returns 400 when reorder runs with duplicate WeddingPartyMember IDs', async () => {
+        mockGetEntityService.mockResolvedValueOnce({
+          service: new WeddingPartyAdminService(),
+        });
+
+        const req = new NextRequest('http://localhost/api/admin/wedding-party', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'reorder', orderedIds: ['wp-1', 'wp-1'] }),
+        });
+
+        const res = await PUT(req, { params: Promise.resolve({ entity: 'wedding-party' }) });
+        expect(res.status).toBe(400);
+        const body = await res.json();
+        expect(body.error).toBe('Duplicate member IDs are not allowed');
       });
     });
   });
