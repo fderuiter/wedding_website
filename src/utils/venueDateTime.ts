@@ -22,7 +22,10 @@ interface ZonedDateTimeParts {
   second: string;
 }
 
-const VALID_TIMEZONE_CACHE = new Map<string, boolean>();
+const VALID_TIMEZONE_CACHE = new Map<string, boolean>([
+  ['UTC', true],
+  ['GMT', true],
+]);
 const ZONED_PARTS_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 const CEREMONY_CONFIRMATION_FORMATTER_CACHE = new Map<
   string,

@@ -5,9 +5,18 @@ import {
   getActivePhotoUploadSession,
   getGuestInviteSession,
   GUEST_INVITE_COOKIE,
+  maybeHandleNodePhotoQrExchange,
 } from '@/core/auth/guestInviteSession';
+import {
+  GUEST_PHOTO_COOKIE,
+  clearPhotoUploadSessionCookie,
+} from '@/core/auth/photoUploadToken';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
+import {
+  buildGuestWorkspaceBootstrap,
+  isBootstrapFlagEnabled,
+} from '@/lib/guestPortalBootstrap';
 
 type GuestPortalSessionStatus = 'invitation' | 'passcode' | 'photo_qr' | 'none';
 
@@ -32,7 +41,24 @@ async function hasActivePhotoQrSession(request: NextRequest): Promise<boolean> {
   return Boolean(photoSession);
 }
 
+function requestCarriesPhotoCookie(request: NextRequest, cookieVal: string | undefined): boolean {
+  if (!cookieVal) return false;
+  const rawHeader = request.headers?.get?.('cookie') ?? '';
+  if (rawHeader.includes(GUEST_PHOTO_COOKIE)) {
+    return true;
+  }
+  const hasDirectCookie = Boolean(
+    request.cookies?.get?.(GUEST_PHOTO_COOKIE)?.value ||
+      request.cookies?.get?.(`__Host-${GUEST_PHOTO_COOKIE}`)?.value
+  );
+  return hasDirectCookie || rawHeader === '';
+}
+
 export const GET = withApiMiddleware(async (request: NextRequest) => {
+  const { searchParams } = new URL(request.url);
+  const bootstrapParam = searchParams.get('bootstrap');
+  const includeBootstrap = isBootstrapFlagEnabled(bootstrapParam);
+
   if (isStaticExportBuild()) {
     return NextResponse.json(
       {
@@ -47,9 +73,20 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     );
   }
 
-  const existingInviteCookie = await readRequestCookie(GUEST_INVITE_COOKIE, request, {
-    suppressErrors: true,
-  });
+  if (typeof maybeHandleNodePhotoQrExchange === 'function') {
+    const qrExchangeResponse = await maybeHandleNodePhotoQrExchange(request);
+    if (qrExchangeResponse) {
+      return qrExchangeResponse;
+    }
+  }
+
+  const [existingInviteCookie, rawPhotoCookie] = await Promise.all([
+    readRequestCookie(GUEST_INVITE_COOKIE, request, { suppressErrors: true }),
+    readRequestCookie(GUEST_PHOTO_COOKIE, request, { suppressErrors: true }),
+  ]);
+  const existingPhotoCookie = requestCarriesPhotoCookie(request, rawPhotoCookie)
+    ? rawPhotoCookie
+    : undefined;
 
   const [inviteSession, hasPasscodeSession] = await Promise.all([
     getGuestInviteSession(request),
@@ -57,7 +94,11 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   ]);
 
   if (inviteSession) {
-    return NextResponse.json(
+    const bootstrap = includeBootstrap
+      ? await buildGuestWorkspaceBootstrap(inviteSession.code, request)
+      : undefined;
+
+    const inviteResponse = NextResponse.json(
       {
         status: 'invitation' as GuestPortalSessionStatus,
         isVerified: true,
@@ -65,17 +106,28 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         code: inviteSession.code,
         guestName: inviteSession.guestName,
         hasPasscodeSession,
+        ...(bootstrap ? { bootstrap } : {}),
       },
       { headers: PRIVATE_SESSION_HEADERS }
     );
+    if (
+      existingPhotoCookie &&
+      Boolean(request.headers?.get?.('cookie')?.includes(GUEST_PHOTO_COOKIE)) &&
+      !(await hasActivePhotoQrSession(request))
+    ) {
+      clearPhotoUploadSessionCookie(inviteResponse, request);
+    }
+    return inviteResponse;
   }
 
-  const hasPhotoQrSession = hasPasscodeSession ? false : await hasActivePhotoQrSession(request);
+  const activePhotoQr = await hasActivePhotoQrSession(request);
+  const hasPhotoQrSession = hasPasscodeSession ? false : activePhotoQr;
   const status: GuestPortalSessionStatus = hasPasscodeSession
     ? 'passcode'
     : hasPhotoQrSession
       ? 'photo_qr'
       : 'none';
+
   const response = NextResponse.json(
     {
       status,
@@ -91,15 +143,28 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   if (existingInviteCookie) {
     clearGuestInviteSessionCookie(response, request);
   }
+  if (
+    existingPhotoCookie &&
+    Boolean(request.headers?.get?.('cookie')?.includes(GUEST_PHOTO_COOKIE)) &&
+    !activePhotoQr
+  ) {
+    clearPhotoUploadSessionCookie(response, request);
+  }
 
   return response;
 });
 
 export const DELETE = withApiMiddleware(async (request: NextRequest) => {
   const staticExport = isStaticExportBuild();
+  const rawPhotoCookie = staticExport
+    ? undefined
+    : await readRequestCookie(GUEST_PHOTO_COOKIE, request, { suppressErrors: true });
+  const existingPhotoCookie = requestCarriesPhotoCookie(request, rawPhotoCookie)
+    ? rawPhotoCookie
+    : undefined;
   const hasPasscodeSession = staticExport ? false : await isGuestRequest(request);
-  const hasPhotoQrSession =
-    staticExport || hasPasscodeSession ? false : await hasActivePhotoQrSession(request);
+  const activePhotoQr = staticExport ? false : await hasActivePhotoQrSession(request);
+  const hasPhotoQrSession = hasPasscodeSession ? false : activePhotoQr;
   const status: GuestPortalSessionStatus = hasPasscodeSession
     ? 'passcode'
     : hasPhotoQrSession
@@ -119,6 +184,13 @@ export const DELETE = withApiMiddleware(async (request: NextRequest) => {
   );
 
   clearGuestInviteSessionCookie(response, request);
+  if (
+    existingPhotoCookie &&
+    Boolean(request.headers?.get?.('cookie')?.includes(GUEST_PHOTO_COOKIE)) &&
+    !activePhotoQr
+  ) {
+    clearPhotoUploadSessionCookie(response, request);
+  }
 
   return response;
 });

@@ -18,6 +18,11 @@ import {
   notifyGuestSessionChanged,
   subscribeGuestSessionChanged,
 } from '@/utils/guestSessionEvents';
+import type {
+  GuestScheduleBootstrapSnapshot,
+  GuestWorkspaceBootstrapSnapshot,
+  HomepageScheduleSessionSnapshot,
+} from '@/types/guestBootstrap';
 import type { RsvpDraftData } from '@/utils/rsvpPrompts';
 
 type GuestPortalStatus = 'idle' | 'validating' | 'authenticated' | 'saving' | 'error';
@@ -65,6 +70,7 @@ export interface GuestAddressPortalState {
   householdName: string;
   members: GuestHouseholdMemberItem[];
   rsvpDraft: RsvpDraftData | null;
+  schedule: GuestScheduleBootstrapSnapshot | null;
   form: AddressFormData;
   baseline: AddressFormData;
   error: string | null;
@@ -86,6 +92,7 @@ export type GuestAddressPortalAction =
     householdName?: string | null;
     members?: GuestHouseholdMemberItem[];
     rsvpDraft?: RsvpDraftData | null;
+    schedule?: GuestScheduleBootstrapSnapshot | null;
     draftAddress?: Partial<AddressFormData> | null;
     address?: Partial<AddressFormData>;
     hasPasscodeSession?: boolean;
@@ -135,6 +142,7 @@ export const initialGuestPortalState: GuestAddressPortalState = {
   householdName: '',
   members: [],
   rsvpDraft: null,
+  schedule: null,
   form: { ...initialAddressData },
   baseline: { ...initialAddressData },
   error: null,
@@ -193,10 +201,13 @@ export function guestAddressPortalReducer(
             householdName: '',
             members: [],
             rsvpDraft: null,
+            schedule: null,
             form: { ...initialAddressData },
             baseline: { ...initialAddressData },
           }
-          : {}),
+          : {
+            schedule: null,
+          }),
         error: null,
         codeGuidance: null,
       };
@@ -242,6 +253,7 @@ export function guestAddressPortalReducer(
         householdName: action.householdName ?? '',
         members: Array.isArray(action.members) ? action.members : [],
         rsvpDraft: action.rsvpDraft ?? null,
+        schedule: action.schedule !== undefined ? action.schedule : state.schedule,
         form: nextForm,
         baseline: nextBaseline,
         error: null,
@@ -294,6 +306,7 @@ export function guestAddressPortalReducer(
         householdName: '',
         members: [],
         rsvpDraft: null,
+        schedule: null,
         form: { ...initialAddressData },
         baseline: { ...initialAddressData },
         error: null,
@@ -338,6 +351,7 @@ export function guestAddressPortalReducer(
           status: 'idle',
           sessionActive: false,
           sessionType: state.hasPasscodeSession ? 'passcode' : 'none',
+          schedule: null,
           error: action.error,
         };
       }
@@ -377,6 +391,8 @@ export interface UseGuestAddressPortalOptions {
   onSuccessToast?: (msg: string) => void;
   onErrorToast?: (msg: string) => void;
   initialCode?: string;
+  preloadedSession?: HomepageScheduleSessionSnapshot | null;
+  enableAddressForm?: boolean;
 }
 
 interface GuestAddressApiResponse {
@@ -420,6 +436,65 @@ function resolveHydratedAddressDraft(
   return { draftAddress: null, fromServer: false };
 }
 
+function buildInitialGuestPortalState(
+  options?: UseGuestAddressPortalOptions
+): GuestAddressPortalState {
+  const hasUrlCode =
+    typeof window !== 'undefined' &&
+    Boolean(new URLSearchParams(window.location.search).get('code')?.trim());
+
+  if (!hasUrlCode && options?.preloadedSession) {
+    const preloaded = options.preloadedSession;
+    if (preloaded.isGuest) {
+      const code = preloaded.invitationCode || options.initialCode || '';
+      const addressEnabled = options.enableAddressForm !== false;
+      const resolvedHydration = addressEnabled
+        ? resolveHydratedAddressDraft(code, preloaded.rsvpDraft)
+        : { draftAddress: null, fromServer: false };
+      const baseline = { ...initialAddressData };
+      const form: AddressFormData = resolvedHydration.draftAddress
+        ? {
+          addressLine1: resolvedHydration.draftAddress.addressLine1 ?? baseline.addressLine1,
+          addressLine2: resolvedHydration.draftAddress.addressLine2 ?? baseline.addressLine2,
+          city: resolvedHydration.draftAddress.city ?? baseline.city,
+          state: resolvedHydration.draftAddress.state ?? baseline.state,
+          zipCode: resolvedHydration.draftAddress.zipCode ?? baseline.zipCode,
+          country: resolvedHydration.draftAddress.country ?? baseline.country,
+        }
+        : baseline;
+      return {
+        ...initialGuestPortalState,
+        status: 'authenticated',
+        sessionActive: true,
+        sessionType: 'invitation',
+        isInitialLoading: false,
+        code,
+        guestName: preloaded.guestName || '',
+        householdName: preloaded.householdName ?? '',
+        members: Array.isArray(preloaded.members) ? preloaded.members : [],
+        rsvpDraft: preloaded.rsvpDraft ?? null,
+        schedule: preloaded.schedule,
+        form,
+        baseline,
+      };
+    }
+
+    return {
+      ...initialGuestPortalState,
+      status: 'idle',
+      sessionActive: false,
+      sessionType: 'none',
+      isInitialLoading: false,
+      code: options.initialCode || '',
+    };
+  }
+
+  return {
+    ...initialGuestPortalState,
+    code: options?.initialCode || '',
+  };
+}
+
 export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   const toast = useToast();
   const toastRef = useRef(toast);
@@ -443,10 +518,11 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     }
   }, []);
 
-  const [state, rawDispatch] = useReducer(guestAddressPortalReducer, {
-    ...initialGuestPortalState,
-    code: options?.initialCode || '',
-  });
+  const [state, rawDispatch] = useReducer(
+    guestAddressPortalReducer,
+    options,
+    buildInitialGuestPortalState
+  );
 
   const stateRef = useRef(state);
 
@@ -461,10 +537,19 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
 
   const validationAbortControllerRef = useRef<AbortController | null>(null);
   const activeValidationCodeRef = useRef<string | null>(null);
+  const locallyValidatedSessionRef = useRef(false);
   const isSavingRef = useRef(false);
   const pendingCodeFocusRef = useRef(false);
   const isInternalSessionEmitRef = useRef(false);
-  const lastSyncedAddressJsonRef = useRef<string>('');
+  const lastSyncedAddressJsonRef = useRef<string>(
+    options?.enableAddressForm !== false &&
+      options?.preloadedSession?.isGuest &&
+      options.preloadedSession.rsvpDraft?.address &&
+      state.sessionActive &&
+      isAddressFormDirty(state.form, state.baseline)
+      ? JSON.stringify(state.form)
+      : ''
+  );
 
   const focusCodeInputNow = useCallback((): boolean => {
     if (typeof document === 'undefined') return false;
@@ -548,6 +633,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         householdName?: string | null;
         members?: GuestHouseholdMemberItem[];
         rsvpDraft?: RsvpDraftData | null;
+        schedule?: GuestScheduleBootstrapSnapshot | null;
         address: Partial<AddressFormData>;
         hasPasscodeSession: boolean;
       }
@@ -556,7 +642,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       | { kind: 'aborted' }
     > => {
       try {
-        const res = await fetch(withBasePath('/api/guest/session'), { signal });
+        const res = await fetch(withBasePath('/api/guest/session?bootstrap=1'), { signal });
         if (signal.aborted) return { kind: 'aborted' };
 
         if (isAuthError(res.status)) {
@@ -579,6 +665,25 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
             payload.hasPasscodeSession || payload.status === 'passcode'
           );
           if (payload.status === 'invitation') {
+            const bootstrap =
+              payload.bootstrap && typeof payload.bootstrap === 'object'
+                ? (payload.bootstrap as GuestWorkspaceBootstrapSnapshot)
+                : undefined;
+
+            if (bootstrap) {
+              return {
+                kind: 'authenticated',
+                guestName: payload.guestName || '',
+                code: payload.invitationCode || payload.code || '',
+                householdName: bootstrap.householdName ?? null,
+                members: Array.isArray(bootstrap.members) ? bootstrap.members : [],
+                rsvpDraft: bootstrap.rsvpDraft ?? null,
+                schedule: bootstrap.schedule ?? null,
+                address: bootstrap.address ?? initialAddressData,
+                hasPasscodeSession,
+              };
+            }
+
             const addrResult = await fetchAddressData(signal);
             if (signal.aborted) return { kind: 'aborted' };
             if (addrResult.success && addrResult.data) {
@@ -589,6 +694,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
                 householdName: addrResult.data.householdName ?? null,
                 members: addrResult.data.members,
                 rsvpDraft: addrResult.data.rsvpDraft ?? null,
+                schedule: null,
                 address: addrResult.data,
                 hasPasscodeSession,
               };
@@ -626,6 +732,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
             householdName: payload.householdName ?? null,
             members: Array.isArray(payload.members) ? payload.members : undefined,
             rsvpDraft: payload.rsvpDraft ?? null,
+            schedule: null,
             address: payload as Partial<AddressFormData>,
             hasPasscodeSession: false,
           };
@@ -670,6 +777,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
           householdName: result.householdName,
           members: result.members,
           rsvpDraft: result.rsvpDraft ?? null,
+          schedule: result.schedule ?? null,
           draftAddress: resolvedHydration.draftAddress,
           address: result.address,
           hasPasscodeSession: result.hasPasscodeSession,
@@ -719,14 +827,16 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
           guestName?: string | null;
           code?: string;
           error?: string;
+          bootstrap?: GuestWorkspaceBootstrapSnapshot;
           data?: {
             valid?: boolean;
             reason?: string;
             guestName?: string | null;
             code?: string;
             error?: string;
+            bootstrap?: GuestWorkspaceBootstrapSnapshot;
           };
-        }>('/api/registry/validate-code', { code: trimmedCode }, { signal });
+        }>('/api/registry/validate-code?bootstrap=1', { code: trimmedCode }, { signal });
         if (signal.aborted) return;
 
         const payload = data?.data ?? data;
@@ -758,6 +868,8 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
                 code: fallback.code,
                 householdName: fallback.householdName,
                 members: fallback.members,
+                rsvpDraft: fallback.rsvpDraft ?? null,
+                schedule: fallback.schedule ?? null,
                 address: fallback.address,
                 hasPasscodeSession: fallback.hasPasscodeSession,
               });
@@ -776,7 +888,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
           return;
         }
 
-        // Validate code succeeded, now retrieve full address details
+        // Validate code succeeded — strip ?code= from URL
         if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
           const params = new URLSearchParams(window.location.search);
           if (params.has('code')) {
@@ -785,6 +897,55 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
             const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash || ''}`;
             window.history.replaceState(window.history.state, '', cleanUrl);
           }
+        }
+
+        const bootstrap =
+          payload?.bootstrap && typeof payload.bootstrap === 'object'
+            ? payload.bootstrap
+            : data?.bootstrap && typeof data.bootstrap === 'object'
+              ? data.bootstrap
+              : undefined;
+
+        if (bootstrap) {
+          const resolvedCode = payload?.code || data?.code || trimmedCode;
+          const guest = payload?.guestName || data?.guestName || '';
+          const resolvedHydration = resolveHydratedAddressDraft(
+            resolvedCode,
+            bootstrap.rsvpDraft
+          );
+          if (resolvedHydration.fromServer && resolvedHydration.draftAddress) {
+            lastSyncedAddressJsonRef.current = JSON.stringify({
+              addressLine1:
+                resolvedHydration.draftAddress.addressLine1 ??
+                bootstrap.address.addressLine1 ??
+                '',
+              addressLine2:
+                resolvedHydration.draftAddress.addressLine2 ??
+                bootstrap.address.addressLine2 ??
+                '',
+              city: resolvedHydration.draftAddress.city ?? bootstrap.address.city ?? '',
+              state: resolvedHydration.draftAddress.state ?? bootstrap.address.state ?? '',
+              zipCode:
+                resolvedHydration.draftAddress.zipCode ?? bootstrap.address.zipCode ?? '',
+              country:
+                resolvedHydration.draftAddress.country ?? bootstrap.address.country ?? '',
+            });
+          }
+          locallyValidatedSessionRef.current = true;
+          dispatch({
+            type: 'VALIDATE_SUCCESS',
+            guestName: guest,
+            code: resolvedCode,
+            householdName: bootstrap.householdName ?? null,
+            members: Array.isArray(bootstrap.members) ? bootstrap.members : [],
+            rsvpDraft: bootstrap.rsvpDraft ?? null,
+            schedule: bootstrap.schedule ?? null,
+            draftAddress: resolvedHydration.draftAddress,
+            address: bootstrap.address ?? initialAddressData,
+          });
+          emitSessionChanged();
+          addToast(`Welcome ${guest}!`, 'success');
+          return;
         }
 
         const addrResult = await fetchAddressData(signal);
@@ -807,6 +968,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
               country: resolvedHydration.draftAddress.country ?? addrResult.data.country ?? '',
             });
           }
+          locallyValidatedSessionRef.current = true;
           dispatch({
             type: 'VALIDATE_SUCCESS',
             guestName: addrResult.data.guestName || guest,
@@ -814,15 +976,18 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
             householdName: addrResult.data.householdName ?? null,
             members: addrResult.data.members,
             rsvpDraft: addrResult.data.rsvpDraft ?? null,
+            schedule: null,
             draftAddress: resolvedHydration.draftAddress,
             address: addrResult.data,
           });
         } else {
           const resolvedHydration = resolveHydratedAddressDraft(trimmedCode, null);
+          locallyValidatedSessionRef.current = true;
           dispatch({
             type: 'VALIDATE_SUCCESS',
             guestName: guest,
             code: trimmedCode,
+            schedule: null,
             draftAddress: resolvedHydration.draftAddress,
             address: initialAddressData,
           });
@@ -865,6 +1030,8 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
               code: fallback.code,
               householdName: fallback.householdName,
               members: fallback.members,
+              rsvpDraft: fallback.rsvpDraft ?? null,
+              schedule: fallback.schedule ?? null,
               address: fallback.address,
               hasPasscodeSession: fallback.hasPasscodeSession,
             });
@@ -896,12 +1063,18 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     ]
   );
 
+  const prevPreloadedSessionRef = useRef(options?.preloadedSession);
+
   // Mount effect to check session or auto-validate URL code
   useEffect(() => {
     let urlCode: string | null = null;
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       urlCode = params.get('code');
+    }
+
+    if (!urlCode?.trim() && optionsRef.current?.preloadedSession) {
+      return;
     }
 
     cancelInFlightValidation();
@@ -921,6 +1094,77 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Synchronize with shared homepage schedule state when InteractiveTimeline resolves or refreshes
+  useEffect(() => {
+    const nextPreloaded = options?.preloadedSession;
+    if (prevPreloadedSessionRef.current === nextPreloaded) {
+      return;
+    }
+    prevPreloadedSessionRef.current = nextPreloaded;
+    if (!nextPreloaded) {
+      return;
+    }
+
+    if (activeValidationCodeRef.current === null) {
+      cancelInFlightValidation();
+    }
+
+    if (nextPreloaded.isGuest) {
+      const nextCode = nextPreloaded.invitationCode || stateRef.current.code || '';
+      if (locallyValidatedSessionRef.current && (!nextCode || nextCode === stateRef.current.code)) {
+        locallyValidatedSessionRef.current = false;
+      }
+      if (stateRef.current.code && nextCode && stateRef.current.code !== nextCode) {
+        locallyValidatedSessionRef.current = false;
+        clearGuestDraftSessionStorage(stateRef.current.code);
+        clearAllGuestSurfaceDirty();
+        lastSyncedAddressJsonRef.current = '';
+      }
+      const addressEnabled = optionsRef.current?.enableAddressForm !== false;
+      const resolvedHydration = addressEnabled
+        ? resolveHydratedAddressDraft(nextCode, nextPreloaded.rsvpDraft)
+        : { draftAddress: null, fromServer: false };
+      const nextBaseline = stateRef.current.sessionActive
+        ? stateRef.current.baseline
+        : initialAddressData;
+      if (resolvedHydration.fromServer && resolvedHydration.draftAddress) {
+        lastSyncedAddressJsonRef.current = JSON.stringify({
+          addressLine1: resolvedHydration.draftAddress.addressLine1 ?? nextBaseline.addressLine1 ?? '',
+          addressLine2: resolvedHydration.draftAddress.addressLine2 ?? nextBaseline.addressLine2 ?? '',
+          city: resolvedHydration.draftAddress.city ?? nextBaseline.city ?? '',
+          state: resolvedHydration.draftAddress.state ?? nextBaseline.state ?? '',
+          zipCode: resolvedHydration.draftAddress.zipCode ?? nextBaseline.zipCode ?? '',
+          country: resolvedHydration.draftAddress.country ?? nextBaseline.country ?? '',
+        });
+      }
+      dispatch({
+        type: 'VALIDATE_SUCCESS',
+        guestName: nextPreloaded.guestName || '',
+        code: nextCode,
+        householdName: nextPreloaded.householdName ?? null,
+        members: Array.isArray(nextPreloaded.members) ? nextPreloaded.members : [],
+        rsvpDraft: nextPreloaded.rsvpDraft ?? null,
+        schedule: nextPreloaded.schedule,
+        draftAddress: resolvedHydration.draftAddress,
+        address: nextBaseline,
+      });
+    } else {
+      if (locallyValidatedSessionRef.current) {
+        return;
+      }
+      if (stateRef.current.sessionActive) {
+        clearGuestDraftSessionStorage(stateRef.current.code);
+        clearAllGuestSurfaceDirty();
+        lastSyncedAddressJsonRef.current = '';
+      }
+      dispatch({
+        type: 'INIT_UNAUTHENTICATED',
+        sessionType: 'none',
+        hasPasscodeSession: false,
+      });
+    }
+  }, [cancelInFlightValidation, dispatch, options?.preloadedSession]);
 
   const handleValidateCode = useCallback(
     async (e?: SubmitEvent<HTMLFormElement>) => {
@@ -1138,6 +1382,10 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   useEffect(() => {
     return subscribeGuestSessionChanged(() => {
       if (isInternalSessionEmitRef.current) return;
+      locallyValidatedSessionRef.current = false;
+      if (optionsRef.current?.preloadedSession !== undefined && optionsRef.current?.preloadedSession !== null) {
+        return;
+      }
       cancelInFlightValidation();
       const controller = new AbortController();
       validationAbortControllerRef.current = controller;
@@ -1147,6 +1395,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
 
   const handleSwitchHousehold = useCallback(async () => {
     cancelInFlightValidation();
+    locallyValidatedSessionRef.current = false;
     const previousCode = stateRef.current.code;
     let nextHasPasscode = stateRef.current.hasPasscodeSession;
     let nextSessionType: GuestSessionType = nextHasPasscode ? 'passcode' : 'none';
@@ -1202,9 +1451,11 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     }
   }, [cancelInFlightValidation, checkInitialSession, validateCode]);
 
+  const enableAddressForm = options?.enableAddressForm !== false;
+
   const isAddressDirty = useMemo(
-    () => state.sessionActive && isAddressFormDirty(state.form, state.baseline),
-    [state.baseline, state.form, state.sessionActive]
+    () => enableAddressForm && state.sessionActive && isAddressFormDirty(state.form, state.baseline),
+    [enableAddressForm, state.baseline, state.form, state.sessionActive]
   );
 
   useEffect(() => {
@@ -1219,7 +1470,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   const addressFormJson = useMemo(() => JSON.stringify(state.form), [state.form]);
 
   useEffect(() => {
-    if (!state.sessionActive || !state.code) return;
+    if (!enableAddressForm || !state.sessionActive || !state.code) return;
     const storageKey = getGuestAddressStorageKey(state.code);
     if (!isAddressDirty) {
       safeWriteSessionJson(storageKey, null);
@@ -1229,10 +1480,10 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       updatedAt: new Date().toISOString(),
       address: state.form,
     });
-  }, [addressFormJson, isAddressDirty, state.code, state.form, state.sessionActive]);
+  }, [addressFormJson, enableAddressForm, isAddressDirty, state.code, state.form, state.sessionActive]);
 
   useEffect(() => {
-    if (!state.sessionActive || !state.code || !isAddressDirty) return;
+    if (!enableAddressForm || !state.sessionActive || !state.code || !isAddressDirty) return;
     if (addressFormJson === lastSyncedAddressJsonRef.current) return;
 
     const timer = setTimeout(async () => {
@@ -1251,7 +1502,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     }, 600);
 
     return () => clearTimeout(timer);
-  }, [addressFormJson, isAddressDirty, state.code, state.sessionActive]);
+  }, [addressFormJson, enableAddressForm, isAddressDirty, state.code, state.sessionActive]);
 
   return {
     state,

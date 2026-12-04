@@ -1061,12 +1061,16 @@ function wizardReducer(
         partyGroupCol: action.suggestedPartyGroupCol,
         partyTagsCol: action.suggestedPartyTagsCol,
         selectedExtraCols: action.selectedExtraCols,
+        groupByHousehold: Boolean(action.suggestedHouseholdNameCol),
       };
     }
     case 'SET_COLUMN_MAPPING': {
       return {
         ...state,
         [action.field]: action.value,
+        ...(action.field === 'householdNameCol'
+          ? { groupByHousehold: Boolean(action.value) }
+          : {}),
       };
     }
     case 'TOGGLE_EXTRA_COL': {

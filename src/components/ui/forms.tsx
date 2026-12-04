@@ -184,7 +184,7 @@ export function FormGroup({
       registerControl,
       unregisterControl,
       registerMessage,
-    ]
+    ],
   );
 
   return (

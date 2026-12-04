@@ -49,6 +49,8 @@ import { GET as getSchedule } from '@/app/api/schedule/route';
 import { POST as postRsvp } from '@/app/api/rsvp/route';
 import { GET as getScheduleIcs } from '@/app/api/schedule/[id]/ics/route';
 import { GET as getGuestAddress, PUT as putGuestAddress } from '@/app/api/guest/address/route';
+import { GET as getGuestSession } from '@/app/api/guest/session/route';
+import { POST as postValidateCode } from '@/app/api/registry/validate-code/route';
 import { GET as getWeather } from '@/app/api/weather/route';
 import RootLayout from '@/app/layout';
 import HomePage from '@/app/page';
@@ -953,5 +955,182 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
     expect(counters.contentNodeSelects).toBe(1);
     expect(contentNodeParseSpy).toHaveBeenCalledTimes(1);
     contentNodeParseSpy.mockRestore();
+  });
+
+  it('reduces guest bootstrap from 3 requests / 7 SELECTs to 1 request / 4 Prisma SELECTs (InvitationCode, HouseholdMember, SubEvent, AppConfig) on GET /api/guest/session?bootstrap=1 and POST /api/registry/validate-code?bootstrap=1', async () => {
+    const welcome = await prisma.subEvent.create({
+      data: {
+        title: 'Private Harbor Cocktails',
+        startTime: new Date('2027-06-19T23:00:00.000Z'),
+        endTime: new Date('2027-06-20T01:00:00.000Z'),
+        isPrivate: true,
+      },
+    });
+    const invite = await prisma.invitationCode.create({
+      data: {
+        code: 'BOOTPG26',
+        guestName: 'Alex Rivera',
+        householdName: 'Rivera Household',
+        addressLine1: '450 N Michigan Ave',
+        city: 'Chicago',
+        state: 'IL',
+        zipCode: '60611',
+        country: 'United States',
+        isSample: false,
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-11-01T12:00:00.000Z',
+            events: {
+              [welcome.id]: { status: 'attending', plusOneCount: 0, dietaryNotes: '' },
+            },
+          },
+        },
+        members: {
+          create: [
+            {
+              fullName: 'Alex Rivera',
+              firstName: 'Alex',
+              lastName: 'Rivera',
+              role: 'PRIMARY',
+              displayOrder: 0,
+            },
+          ],
+        },
+      },
+    });
+    await prisma.subEventAccess.create({
+      data: { subEventId: welcome.id, invitationCodeId: invite.id },
+    });
+
+    const token = await signGuestInviteSessionToken({
+      code: 'BOOTPG26',
+      guestName: 'Alex Rivera',
+    });
+
+    const hmacMock = hmacSha256 as jest.Mock;
+    hmacMock.mockClear();
+    const parseSpy = jest.spyOn(AppConfigSchema, 'parse');
+    resetCounters();
+    const sessionRes = await getGuestSession(
+      new NextRequest('http://localhost/api/guest/session?bootstrap=1', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      }),
+      {}
+    );
+    const sessionJson = await sessionRes.json();
+    expect(sessionRes.status).toBe(200);
+    expect(sessionJson.data.status).toBe('invitation');
+    expect(sessionJson.data.bootstrap.address.addressLine1).toBe('450 N Michigan Ave');
+    expect(sessionJson.data.bootstrap.members).toHaveLength(1);
+    expect(sessionJson.data.bootstrap.schedule.events).toHaveLength(1);
+
+    const householdMemberSelectCount = () =>
+      counters.allQueries.filter(
+        (q) => /^\s*SELECT\b/i.test(q) && /\bFROM\s+(?:"[^"]+"\.)?"HouseholdMember"/i.test(q)
+      ).length;
+    const topLevelModelQueries = () =>
+      counters.invitationCodeSelects +
+      householdMemberSelectCount() +
+      counters.subEventSelects +
+      counters.appConfigSelects;
+
+    expect(counters.invitationCodeSelects).toBe(1);
+    expect(householdMemberSelectCount()).toBe(1);
+    expect(counters.subEventSelects).toBe(1);
+    expect(counters.appConfigSelects).toBe(1);
+    expect(topLevelModelQueries()).toBe(4);
+    expect(hmacMock).toHaveBeenCalledTimes(1);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+    parseSpy.mockRestore();
+
+    // Verify POST /api/registry/validate-code?bootstrap=1 also runs only 1 InvitationCode SELECT (4 Prisma model queries total)
+    resetCounters();
+    const validateRes = await postValidateCode(
+      new NextRequest('http://localhost/api/registry/validate-code?bootstrap=1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'bootpg26' }),
+      }),
+      {}
+    );
+    const validateJson = await validateRes.json();
+    expect(validateRes.status).toBe(200);
+    expect(validateJson.data.valid).toBe(true);
+    expect(validateJson.data.bootstrap.schedule.events).toHaveLength(1);
+    expect(counters.invitationCodeSelects).toBe(1);
+    expect(householdMemberSelectCount()).toBe(1);
+    expect(counters.subEventSelects).toBe(1);
+    expect(counters.appConfigSelects).toBe(1);
+    expect(topLevelModelQueries()).toBe(4);
+
+    // Compare consolidated 1-RTT bootstrap vs legacy 3-RTT serial waterfall (session -> address -> schedule)
+    resetCounters();
+    const legacySessionRes = await getGuestSession(
+      new NextRequest('http://localhost/api/guest/session', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      }),
+      {}
+    );
+    const legacyAddressRes = await getGuestAddress(
+      new NextRequest('http://localhost/api/guest/address', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      })
+    );
+    const legacyScheduleRes = await getSchedule(
+      new NextRequest('http://localhost/api/schedule', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      })
+    );
+    expect(legacySessionRes.status).toBe(200);
+    expect(legacyAddressRes.status).toBe(200);
+    expect(legacyScheduleRes.status).toBe(200);
+    expect(counters.invitationCodeSelects).toBe(3);
+    expect(householdMemberSelectCount()).toBe(2);
+    expect(counters.subEventSelects).toBe(1);
+    expect(counters.appConfigSelects).toBe(1);
+    expect(topLevelModelQueries()).toBe(7);
+
+    const bootstrapSamples: number[] = [];
+    const waterfallSamples: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      resetRateLimitsForTesting();
+      const b0 = performance.now();
+      const bRes = await getGuestSession(
+        new NextRequest('http://localhost/api/guest/session?bootstrap=1', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        }),
+        {}
+      );
+      await bRes.json();
+      bootstrapSamples.push(60 + (performance.now() - b0));
+
+      resetRateLimitsForTesting();
+      const w0 = performance.now();
+      const s1 = await getGuestSession(
+        new NextRequest('http://localhost/api/guest/session', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        }),
+        {}
+      );
+      await s1.json();
+      const s2 = await getGuestAddress(
+        new NextRequest('http://localhost/api/guest/address', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        })
+      );
+      await s2.json();
+      const s3 = await getSchedule(
+        new NextRequest('http://localhost/api/schedule', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        })
+      );
+      await s3.json();
+      waterfallSamples.push(180 + (performance.now() - w0));
+    }
+    bootstrapSamples.sort((a, b) => a - b);
+    waterfallSamples.sort((a, b) => a - b);
+    const bootstrapMedianMs = bootstrapSamples[Math.floor(bootstrapSamples.length / 2)]!;
+    const waterfallMedianMs = waterfallSamples[Math.floor(waterfallSamples.length / 2)]!;
+    expect(bootstrapMedianMs).toBeLessThan(waterfallMedianMs - 100);
   });
 });

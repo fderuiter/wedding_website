@@ -38,8 +38,10 @@ import {
   type ScheduleMemberRsvpItem,
 } from '@/hooks/useScheduleRsvpManager';
 import { withBasePath } from '@/lib/basePath';
+import type { GuestScheduleBootstrapSnapshot } from '@/types/guestBootstrap';
 import {
   getRsvpWorkspaceStorageKey,
+  safeReadSessionJson,
   setGuestSurfaceDirty,
   useGuestBeforeUnloadGuard,
 } from '@/utils/guestDraftSync';
@@ -103,6 +105,7 @@ export interface HouseholdRsvpWorkspaceProps {
   householdName?: string;
   initialMembers?: GuestHouseholdMemberItem[];
   initialDraft?: RsvpDraftData | null;
+  initialSchedule?: GuestScheduleBootstrapSnapshot | null;
   timezone?: string;
   mode?: 'inline' | 'drawer';
   onRsvpStatusChange?: (_status: ScheduleRsvpStatusInfo) => void;
@@ -191,12 +194,54 @@ function isPartyMemberDraftDirty(draft: PartyMemberDraft): boolean {
   );
 }
 
+function cleanPlusOneNamesList(rawSavedNames: unknown): string[] | null {
+  if (!Array.isArray(rawSavedNames)) return null;
+  return rawSavedNames.filter(
+    (n: unknown): n is string =>
+      typeof n === 'string' && n.trim().length > 0 && !isPlaceholderPlusOneName(n)
+  );
+}
+
+function mapRawEventsToWorkspaceItems(rawData: unknown[]): WorkspaceEventItem[] {
+  return rawData
+    .filter(
+      (item: unknown): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object')
+    )
+    .map((item: Record<string, unknown>) => ({
+      id: String(item.id || ''),
+      title: String(item.title || ''),
+      startTime: String(item.startTime || ''),
+      endTime: String(item.endTime || ''),
+      category: String(item.category || 'Events'),
+      locationName: String(item.locationName || ''),
+      location: String(item.location || ''),
+      attireRules: String(item.attireRules || ''),
+      description: String(item.description || ''),
+      isPrivate: Boolean(item.isPrivate),
+      isReadOnly: Boolean(item.isReadOnly),
+      mealOptions: normalizeMealOptions(item.mealOptions),
+      customQuestions: normalizeCustomQuestions(item.customQuestions),
+      userRsvp:
+        item.userRsvp !== undefined
+          ? (item.userRsvp as WorkspaceEventItem['userRsvp'])
+          : null,
+    }))
+    .filter((ev: WorkspaceEventItem) => Boolean(ev.id))
+    .sort((a: WorkspaceEventItem, b: WorkspaceEventItem) => {
+      const timeA = a.startTime ? new Date(a.startTime).getTime() : Infinity;
+      const timeB = b.startTime ? new Date(b.startTime).getTime() : Infinity;
+      return timeA - timeB;
+    });
+}
+
 export function HouseholdRsvpWorkspace({
   invitationCode = '',
   guestName: guestNameProp = '',
   householdName = '',
   initialMembers = [],
   initialDraft = null,
+  initialSchedule,
   timezone,
   mode = 'inline',
   onRsvpStatusChange,
@@ -210,16 +255,36 @@ export function HouseholdRsvpWorkspace({
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
   const isInternalRosterSaveRef = useRef(false);
-  const hasLoadedScheduleOnceRef = useRef(false);
+  const hasLoadedScheduleOnceRef = useRef(Boolean(initialSchedule));
   const { requestFocusHandoff } = useFocusHandoff();
 
-  const [events, setEvents] = useState<WorkspaceEventItem[]>([]);
-  const [isLoadingSchedule, setIsLoadingSchedule] = useState(true);
+  const initialMappedEvents = useMemo(
+    () =>
+      initialSchedule && Array.isArray(initialSchedule.events)
+        ? mapRawEventsToWorkspaceItems(initialSchedule.events)
+        : [],
+    // Only used for synchronous mount initialization; prop updates are synced via applySchedulePayload
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const [events, setEvents] = useState<WorkspaceEventItem[]>(() => initialMappedEvents);
+  const [isLoadingSchedule, setIsLoadingSchedule] = useState<boolean>(!initialSchedule);
   const [scheduleLoadError, setScheduleLoadError] = useState<string | null>(null);
   const [apiGuestName, setApiGuestName] = useState('');
   const resolvedGuestName = apiGuestName || guestNameProp;
-  const [apiMaxPlusOnes, setApiMaxPlusOnes] = useState<number | null | undefined>(undefined);
-  const [apiSavedPlusOneNames, setApiSavedPlusOneNames] = useState<string[] | null>(null);
+  const [apiMaxPlusOnes, setApiMaxPlusOnes] = useState<number | null | undefined>(() =>
+    initialSchedule
+      ? typeof initialSchedule.plusOneAllocations === 'number'
+        ? Math.max(0, initialSchedule.plusOneAllocations)
+        : initialSchedule.plusOneAllocations === null
+          ? null
+          : undefined
+      : undefined
+  );
+  const [apiSavedPlusOneNames, setApiSavedPlusOneNames] = useState<string[] | null>(() =>
+    initialSchedule ? cleanPlusOneNamesList(initialSchedule.savedPlusOneNames) : null
+  );
   const [partyDrafts, setPartyDrafts] = useState<PartyMemberDraft[]>(() =>
     buildPartyMemberDrafts(initialMembers)
   );
@@ -227,15 +292,39 @@ export function HouseholdRsvpWorkspace({
   const [partyFieldErrors, setPartyFieldErrors] = useState<Record<string, string>>({});
   const [isSavingRosterOnly, setIsSavingRosterOnly] = useState(false);
 
-  const [legacyStandingDietary, setLegacyStandingDietary] = useState('');
-  const [legacyBaselineStandingDietary, setLegacyBaselineStandingDietary] = useState('');
+  const [legacyStandingDietary, setLegacyStandingDietary] = useState(() => {
+    if (initialMembers.length > 0 || initialMappedEvents.length === 0) return '';
+    return (
+      initialMappedEvents.find((ev) => ev.userRsvp?.dietaryNotes?.trim())?.userRsvp?.dietaryNotes ??
+      ''
+    );
+  });
+  const [legacyBaselineStandingDietary, setLegacyBaselineStandingDietary] = useState(() => {
+    if (initialMembers.length > 0 || initialMappedEvents.length === 0) return '';
+    return (
+      initialMappedEvents.find((ev) => ev.userRsvp?.dietaryNotes?.trim())?.userRsvp?.dietaryNotes ??
+      ''
+    );
+  });
 
-  const [apiRsvpOpen, setApiRsvpOpen] = useState<boolean | undefined>(undefined);
-  const [apiDeadlineDate, setApiDeadlineDate] = useState<string | null>(null);
-  const [apiFormattedDeadline, setApiFormattedDeadline] = useState<string | null>(null);
-  const [apiTimezone, setApiTimezone] = useState<string | undefined>(undefined);
-  const [apiClosedMessage, setApiClosedMessage] = useState<string | undefined>(undefined);
-  const [hasResolvedStatus, setHasResolvedStatus] = useState(false);
+  const [apiRsvpOpen, setApiRsvpOpen] = useState<boolean | undefined>(() =>
+    initialSchedule ? initialSchedule.rsvpOpen : undefined
+  );
+  const [apiDeadlineDate, setApiDeadlineDate] = useState<string | null>(() =>
+    initialSchedule ? (initialSchedule.rsvpDeadlineDate ?? null) : null
+  );
+  const [apiFormattedDeadline, setApiFormattedDeadline] = useState<string | null>(() =>
+    initialSchedule ? (initialSchedule.rsvpFormattedDeadline ?? null) : null
+  );
+  const [apiTimezone, setApiTimezone] = useState<string | undefined>(() =>
+    initialSchedule?.timezone?.trim() ? initialSchedule.timezone.trim() : undefined
+  );
+  const [apiClosedMessage, setApiClosedMessage] = useState<string | undefined>(() =>
+    typeof initialSchedule?.rsvpClosedMessage === 'string'
+      ? initialSchedule.rsvpClosedMessage
+      : undefined
+  );
+  const [hasResolvedStatus, setHasResolvedStatus] = useState<boolean>(Boolean(initialSchedule));
 
   const [draftSyncStatus, setDraftSyncStatus] = useState<string | null>(null);
   const [validationAttemptSeq, setValidationAttemptSeq] = useState(0);
@@ -344,7 +433,7 @@ export function HouseholdRsvpWorkspace({
   }, []);
 
   const rsvpManager = useScheduleRsvpManager({
-    initialEvents: [],
+    initialEvents: initialMappedEvents,
     maxPlusOnes: resolvedMaxPlusOnes,
     defaultPlusOneNames: apiSavedPlusOneNames,
     householdMembers: scheduleMembersForManager,
@@ -398,139 +487,59 @@ export function HouseholdRsvpWorkspace({
     initialDraftRef.current = initialDraft;
   }, [initialDraft]);
 
-  const fetchSchedule = useCallback(async () => {
-    if (!hasLoadedScheduleOnceRef.current) {
-      setIsLoadingSchedule(true);
-    }
-    setScheduleLoadError(null);
-    try {
-      const res = await fetch(withBasePath('/api/schedule'));
-      if (!isMountedRef.current) return;
-      if (!res) {
-        setIsLoadingSchedule(false);
-        return;
-      }
-      if (!res.ok) {
-        if (res.status >= 500) {
-          const errJson = await res.json().catch(() => null);
-          if (isMountedRef.current) {
-            setScheduleLoadError(
-              errJson?.error || 'Unable to load your wedding schedule right now. Please try again.'
-            );
-          }
-        }
-        setIsLoadingSchedule(false);
-        return;
-      }
+  const hydratedCodeRef = useRef<string | null>(null);
+  const pendingServerDraftSyncLatchRef = useRef(false);
 
-      const json = await res.json().catch(() => null);
-      if (!isMountedRef.current || !json) {
-        setIsLoadingSchedule(false);
-        return;
+  const applySchedulePayload = useCallback(
+    (params: {
+      rawEvents: unknown[];
+      guestName?: string | null;
+      plusOneAllocations?: number | null;
+      savedPlusOneNames?: unknown;
+      rsvpOpen?: boolean;
+      hasDeadlineDate?: boolean;
+      rsvpDeadlineDate?: string | null;
+      hasFormattedDeadline?: boolean;
+      rsvpFormattedDeadline?: string | null;
+      timezone?: string | null;
+      rsvpClosedMessage?: string | null;
+      members?: Array<ScheduleHouseholdMember | GuestHouseholdMemberItem>;
+      serverDraft?: RsvpDraftData | null;
+    }) => {
+      if (typeof params.guestName === 'string' && params.guestName.trim()) {
+        setApiGuestName(params.guestName.trim());
       }
-
-      const rawData = Array.isArray(json.data)
-        ? json.data
-        : Array.isArray(json)
-          ? json
-          : [];
-
-      if (typeof json.guestName === 'string' && json.guestName.trim()) {
-        setApiGuestName(json.guestName.trim());
-      }
-      if (typeof json.plusOneAllocations === 'number') {
-        setApiMaxPlusOnes(Math.max(0, json.plusOneAllocations));
-      } else if (json.plusOneAllocations === null) {
+      if (typeof params.plusOneAllocations === 'number') {
+        setApiMaxPlusOnes(Math.max(0, params.plusOneAllocations));
+      } else if (params.plusOneAllocations === null) {
         setApiMaxPlusOnes(null);
       }
 
-      const rawSavedNames = Array.isArray(json.savedPlusOneNames)
-        ? json.savedPlusOneNames
-        : Array.isArray(json.plusOneNames)
-          ? json.plusOneNames
-          : null;
-      const cleanSavedNames = Array.isArray(rawSavedNames)
-        ? rawSavedNames.filter(
-          (n: unknown): n is string =>
-            typeof n === 'string' && n.trim().length > 0 && !isPlaceholderPlusOneName(n)
-        )
-        : null;
+      const cleanSavedNames = cleanPlusOneNamesList(params.savedPlusOneNames);
       setApiSavedPlusOneNames(cleanSavedNames);
 
-      if (typeof json.rsvpOpen === 'boolean') {
-        setApiRsvpOpen(json.rsvpOpen);
+      if (typeof params.rsvpOpen === 'boolean') {
+        setApiRsvpOpen(params.rsvpOpen);
         setHasResolvedStatus(true);
       }
-      if ('rsvpDeadlineDate' in json) {
-        setApiDeadlineDate(json.rsvpDeadlineDate ?? null);
+      if (params.hasDeadlineDate) {
+        setApiDeadlineDate(params.rsvpDeadlineDate ?? null);
       }
-      if ('rsvpFormattedDeadline' in json) {
-        setApiFormattedDeadline(json.rsvpFormattedDeadline ?? null);
+      if (params.hasFormattedDeadline) {
+        setApiFormattedDeadline(params.rsvpFormattedDeadline ?? null);
         setHasResolvedStatus(true);
       }
-      if (typeof json.timezone === 'string' && json.timezone.trim()) {
-        setApiTimezone(json.timezone.trim());
+      if (typeof params.timezone === 'string' && params.timezone.trim()) {
+        setApiTimezone(params.timezone.trim());
       }
-      if (typeof json.rsvpClosedMessage === 'string') {
-        setApiClosedMessage(json.rsvpClosedMessage);
+      if (typeof params.rsvpClosedMessage === 'string') {
+        setApiClosedMessage(params.rsvpClosedMessage);
       }
 
-      const apiMembers: ScheduleHouseholdMember[] = Array.isArray(json.householdMembers)
-        ? json.householdMembers
-          .filter(
-            (m: unknown): m is ScheduleHouseholdMember =>
-              Boolean(
-                m &&
-                    typeof m === 'object' &&
-                    typeof (m as ScheduleHouseholdMember).id === 'string'
-              )
-          )
-          .map((m: ScheduleHouseholdMember, idx: number) => ({
-            id: m.id,
-            fullName: m.fullName || '',
-            firstName: m.firstName,
-            lastName: m.lastName,
-            role: m.role || 'PLUS_ONE',
-            email: m.email ?? null,
-            phone: m.phone ?? null,
-            dietaryNotes: m.dietaryNotes ?? null,
-            tags: Array.isArray(m.tags) ? m.tags : [],
-            displayOrder: m.displayOrder ?? idx,
-          }))
-        : initialMembersRef.current;
+      const sourceMembers = params.members ?? initialMembersRef.current;
+      const mappedEvents = mapRawEventsToWorkspaceItems(params.rawEvents);
 
-      const mappedEvents: WorkspaceEventItem[] = rawData
-        .filter(
-          (item: unknown): item is Record<string, unknown> =>
-            Boolean(item && typeof item === 'object')
-        )
-        .map((item: Record<string, unknown>) => ({
-          id: String(item.id || ''),
-          title: String(item.title || ''),
-          startTime: String(item.startTime || ''),
-          endTime: String(item.endTime || ''),
-          category: String(item.category || 'Events'),
-          locationName: String(item.locationName || ''),
-          location: String(item.location || ''),
-          attireRules: String(item.attireRules || ''),
-          description: String(item.description || ''),
-          isPrivate: Boolean(item.isPrivate),
-          isReadOnly: Boolean(item.isReadOnly),
-          mealOptions: normalizeMealOptions(item.mealOptions),
-          customQuestions: normalizeCustomQuestions(item.customQuestions),
-          userRsvp:
-            item.userRsvp !== undefined
-              ? (item.userRsvp as WorkspaceEventItem['userRsvp'])
-              : null,
-        }))
-        .filter((ev: WorkspaceEventItem) => Boolean(ev.id))
-        .sort((a: WorkspaceEventItem, b: WorkspaceEventItem) => {
-          const timeA = a.startTime ? new Date(a.startTime).getTime() : Infinity;
-          const timeB = b.startTime ? new Date(b.startTime).getTime() : Infinity;
-          return timeA - timeB;
-        });
-
-      const baseDrafts = buildPartyMemberDrafts(apiMembers);
+      const baseDrafts = buildPartyMemberDrafts(sourceMembers);
       const managerMembers: ScheduleHouseholdMember[] = baseDrafts.map((m) => ({
         id: m.id,
         fullName: m.fullName,
@@ -557,12 +566,28 @@ export function HouseholdRsvpWorkspace({
         setLegacyBaselineStandingDietary(firstNote);
       }
 
+      const normalizedInviteKey = (invitationCode || 'SESSION').trim().toUpperCase();
+      if (hydratedCodeRef.current !== null && hydratedCodeRef.current !== normalizedInviteKey) {
+        hasHydratedDraftRef.current = false;
+        lastServerSyncedJsonRef.current = '';
+        pendingServerDraftSyncLatchRef.current = false;
+        setDraftSyncStatus(null);
+        onDraftStatusChangeRef.current?.(null);
+      }
+
       let finalPartyDrafts = baseDrafts;
       if (!hasHydratedDraftRef.current) {
+        const isFirstHydrationOnMount = hydratedCodeRef.current === null;
         hasHydratedDraftRef.current = true;
+        hydratedCodeRef.current = normalizedInviteKey;
         const serverDraft: RsvpDraftData | null =
-          (json.rsvpDraft as RsvpDraftData | null | undefined) ?? initialDraftRef.current ?? null;
-        const clientDraft = initialPersistedDraftRef.current;
+          params.serverDraft ?? initialDraftRef.current ?? null;
+        const freshSessionDraft = safeReadSessionJson<RsvpDraftData>(
+          getRsvpWorkspaceStorageKey(invitationCode || 'SESSION')
+        );
+        const clientDraft =
+          freshSessionDraft ??
+          (isFirstHydrationOnMount ? initialPersistedDraftRef.current : null);
 
         let chosenDraft: RsvpDraftData | null = null;
         let chosenFromServer = false;
@@ -606,6 +631,7 @@ export function HouseholdRsvpWorkspace({
               ...(chosenDraft.events ? { events: chosenDraft.events } : {}),
             };
             lastServerSyncedJsonRef.current = JSON.stringify(hydratedPatch);
+            pendingServerDraftSyncLatchRef.current = true;
             setDraftSyncStatus('Draft restored');
             onDraftStatusChangeRef.current?.('Draft restored');
           }
@@ -613,7 +639,105 @@ export function HouseholdRsvpWorkspace({
       }
 
       hasLoadedScheduleOnceRef.current = true;
+      setScheduleLoadError(null);
+      setIsLoadingSchedule(false);
       setPartyDrafts(finalPartyDrafts);
+    },
+    [
+      applyDraftSnapshot,
+      hydrateDraftEvents,
+      initializeEvents,
+      invitationCode,
+      syncHouseholdMembers,
+    ]
+  );
+
+  const fetchSchedule = useCallback(async () => {
+    if (!hasLoadedScheduleOnceRef.current) {
+      setIsLoadingSchedule(true);
+    }
+    setScheduleLoadError(null);
+    try {
+      const res = await fetch(withBasePath('/api/schedule'));
+      if (!isMountedRef.current) return;
+      if (!res) {
+        setIsLoadingSchedule(false);
+        return;
+      }
+      if (!res.ok) {
+        if (res.status >= 500) {
+          const errJson = await res.json().catch(() => null);
+          if (isMountedRef.current) {
+            setScheduleLoadError(
+              errJson?.error || 'Unable to load your wedding schedule right now. Please try again.'
+            );
+          }
+        }
+        setIsLoadingSchedule(false);
+        return;
+      }
+
+      const json = await res.json().catch(() => null);
+      if (!isMountedRef.current || !json) {
+        setIsLoadingSchedule(false);
+        return;
+      }
+
+      const rawData = Array.isArray(json.data)
+        ? json.data
+        : Array.isArray(json)
+          ? json
+          : [];
+
+      const rawSavedNames = Array.isArray(json.savedPlusOneNames)
+        ? json.savedPlusOneNames
+        : Array.isArray(json.plusOneNames)
+          ? json.plusOneNames
+          : null;
+
+      const apiMembers: ScheduleHouseholdMember[] = Array.isArray(json.householdMembers)
+        ? json.householdMembers
+          .filter(
+            (m: unknown): m is ScheduleHouseholdMember =>
+              Boolean(
+                m &&
+                    typeof m === 'object' &&
+                    typeof (m as ScheduleHouseholdMember).id === 'string'
+              )
+          )
+          .map((m: ScheduleHouseholdMember, idx: number) => ({
+            id: m.id,
+            fullName: m.fullName || '',
+            firstName: m.firstName,
+            lastName: m.lastName,
+            role: m.role || 'PLUS_ONE',
+            email: m.email ?? null,
+            phone: m.phone ?? null,
+            dietaryNotes: m.dietaryNotes ?? null,
+            tags: Array.isArray(m.tags) ? m.tags : [],
+            displayOrder: m.displayOrder ?? idx,
+          }))
+        : initialMembersRef.current;
+
+      applySchedulePayload({
+        rawEvents: rawData,
+        guestName: typeof json.guestName === 'string' ? json.guestName : null,
+        plusOneAllocations:
+          typeof json.plusOneAllocations === 'number' || json.plusOneAllocations === null
+            ? json.plusOneAllocations
+            : undefined,
+        savedPlusOneNames: rawSavedNames,
+        rsvpOpen: typeof json.rsvpOpen === 'boolean' ? json.rsvpOpen : undefined,
+        hasDeadlineDate: 'rsvpDeadlineDate' in json,
+        rsvpDeadlineDate: json.rsvpDeadlineDate ?? null,
+        hasFormattedDeadline: 'rsvpFormattedDeadline' in json,
+        rsvpFormattedDeadline: json.rsvpFormattedDeadline ?? null,
+        timezone: typeof json.timezone === 'string' ? json.timezone : null,
+        rsvpClosedMessage:
+          typeof json.rsvpClosedMessage === 'string' ? json.rsvpClosedMessage : null,
+        members: apiMembers,
+        serverDraft: (json.rsvpDraft as RsvpDraftData | null | undefined) ?? null,
+      });
     } catch (err) {
       if (isMountedRef.current) {
         setScheduleLoadError(
@@ -627,26 +751,7 @@ export function HouseholdRsvpWorkspace({
         setIsLoadingSchedule(false);
       }
     }
-  }, [applyDraftSnapshot, hydrateDraftEvents, initializeEvents, syncHouseholdMembers]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.resolve().then(() => {
-      if (!cancelled) {
-        void fetchSchedule();
-      }
-    });
-    const unsubscribe = subscribeGuestSessionChanged(() => {
-      if (isInternalRosterSaveRef.current) {
-        return;
-      }
-      void fetchSchedule();
-    });
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [fetchSchedule]);
+  }, [applySchedulePayload]);
 
   const invitedEvents = useMemo(
     () => events.filter((ev) => !ev.isReadOnly),
@@ -749,6 +854,12 @@ export function HouseholdRsvpWorkspace({
   }, [clearPersistedDraft, currentDraftPatch, currentDraftPatchJson, setPersistedDraft]);
 
   useEffect(() => {
+    if (!pendingServerDraftSyncLatchRef.current) return;
+    pendingServerDraftSyncLatchRef.current = false;
+    lastServerSyncedJsonRef.current = currentDraftPatchJson;
+  });
+
+  useEffect(() => {
     if (!hasHydratedDraftRef.current || !effectiveRsvpOpen) return;
     if (!currentDraftPatch || !currentDraftPatchJson) return;
     if (currentDraftPatchJson === lastServerSyncedJsonRef.current) return;
@@ -782,6 +893,54 @@ export function HouseholdRsvpWorkspace({
 
     return () => clearTimeout(timer);
   }, [currentDraftPatch, currentDraftPatchJson, effectiveRsvpOpen]);
+
+  const appliedInitialScheduleRef = useRef<GuestScheduleBootstrapSnapshot | null>(null);
+
+  useEffect(() => {
+    if (!initialSchedule) {
+      return;
+    }
+    if (appliedInitialScheduleRef.current === initialSchedule && hasHydratedDraftRef.current) {
+      return;
+    }
+    appliedInitialScheduleRef.current = initialSchedule;
+    applySchedulePayload({
+      rawEvents: Array.isArray(initialSchedule.events) ? initialSchedule.events : [],
+      plusOneAllocations: initialSchedule.plusOneAllocations,
+      savedPlusOneNames: initialSchedule.savedPlusOneNames,
+      rsvpOpen: initialSchedule.rsvpOpen,
+      hasDeadlineDate: true,
+      rsvpDeadlineDate: initialSchedule.rsvpDeadlineDate,
+      hasFormattedDeadline: true,
+      rsvpFormattedDeadline: initialSchedule.rsvpFormattedDeadline,
+      timezone: initialSchedule.timezone,
+      rsvpClosedMessage: initialSchedule.rsvpClosedMessage,
+      members: initialMembersRef.current,
+      serverDraft: initialDraftRef.current ?? null,
+    });
+  }, [applySchedulePayload, initialSchedule]);
+
+  useEffect(() => {
+    if (initialSchedule) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void fetchSchedule();
+      }
+    });
+    const unsubscribe = subscribeGuestSessionChanged(() => {
+      if (isInternalRosterSaveRef.current) {
+        return;
+      }
+      void fetchSchedule();
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [fetchSchedule, initialSchedule]);
 
   // Focus first invalid control deterministically after validation error commit
   useEffect(() => {

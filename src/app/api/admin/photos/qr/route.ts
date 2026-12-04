@@ -5,73 +5,13 @@ import { createAuditSnapshot } from '@/lib/audit';
 import { getAppConfig } from '@/lib/config';
 import { sanitizeAppConfigForBackup } from '@/lib/backupPersistence';
 import { DEFAULT_MODULE_CONFIG, isFeatureEnabled } from '@/lib/modules';
-import {
-  PHOTO_QR_QUERY_PARAM,
-  signPhotoQrLinkToken,
-} from '@/core/auth/photoUploadToken';
+import { buildDualOriginPhotoQrUrls } from '@/core/auth/photoUploadToken';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
-import type { TenantTokenClaims } from '@/core/auth/tenantClaims';
 import { AdminPhotoQrUpdateSchema } from '@/features/content';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { formatZodError } from '@/utils/validation';
-import {
-  isHostAllowed,
-  resolveRequestHost,
-  resolveRequestProtocol,
-} from '@/utils/hostValidation';
-
-function resolveActiveRequestOrigin(req: NextRequest): string {
-  try {
-    const parsedUrl = new URL(req.url);
-    const candidateHost = resolveRequestHost(req.headers, parsedUrl.host);
-    if (candidateHost && isHostAllowed(candidateHost)) {
-      const protocol =
-        resolveRequestProtocol(req.headers, parsedUrl.protocol) ?? 'http';
-      return `${protocol}://${candidateHost}`;
-    }
-  } catch {
-    // Fallback to empty origin when request URL cannot be parsed
-  }
-
-  return '';
-}
-
-function formatPhotoQrUrl(origin: string, token: string): string {
-  const cleanOrigin = origin.trim().replace(/\/+$/, '');
-  const query = `${PHOTO_QR_QUERY_PARAM}=${encodeURIComponent(token)}`;
-  return cleanOrigin ? `${cleanOrigin}/photos?${query}` : `/photos?${query}`;
-}
-
-async function buildDualOriginPhotoQrUrls(
-  req: NextRequest,
-  configuredBaseUrl: string | undefined,
-  version: number,
-  tenantClaims: TenantTokenClaims
-): Promise<{
-  uploadUrl: string;
-  activeUploadUrl: string;
-  configuredUploadUrl: string | null;
-}> {
-  const token = await signPhotoQrLinkToken({
-    v: version,
-    ...tenantClaims,
-  });
-  const cleanConfigured = configuredBaseUrl?.trim().replace(/\/+$/, '') || '';
-  const activeOrigin = resolveActiveRequestOrigin(req);
-  const configuredUploadUrl = cleanConfigured
-    ? formatPhotoQrUrl(cleanConfigured, token)
-    : null;
-  const activeUploadUrl = formatPhotoQrUrl(activeOrigin, token);
-  const uploadUrl = configuredUploadUrl ?? activeUploadUrl;
-
-  return {
-    uploadUrl,
-    activeUploadUrl,
-    configuredUploadUrl,
-  };
-}
 
 export const GET = withApiMiddleware(async (req: NextRequest) => {
   const config = await getAppConfig();

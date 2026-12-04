@@ -13,6 +13,7 @@ import {
 import {
   getSignedPhotoUploadSession,
   getSignedPhotoUploadSessionWithToken,
+  isPhotoScopedRoute,
   verifyPhotoUploadSessionToken,
   GUEST_PHOTO_COOKIE,
 } from '@/core/auth/photoUploadToken';
@@ -448,7 +449,7 @@ export function sanitizeIpToken(rawToken: string): string | null {
 }
 
 export function getClientIp(req: NextRequest): string {
-  if (req && typeof req === 'object' && 'ip' in req) {
+  if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'ip')) {
     try {
       delete (req as { ip?: string }).ip;
     } catch {
@@ -515,6 +516,15 @@ export function getClientIp(req: NextRequest): string {
 }
 
 async function resolveSessionPrincipal(req: NextRequest): Promise<string | null> {
+  const hasCookieHeader =
+    typeof req.headers?.get === 'function' && Boolean(req.headers.get('cookie'));
+  if (!hasCookieHeader) {
+    const cookieSize = (req.cookies as { size?: unknown } | undefined)?.size;
+    if (typeof cookieSize === 'number' && cookieSize === 0) {
+      return null;
+    }
+  }
+
   const adminCookieName = ADMIN_COOKIE || 'admin_auth';
   const adminCandidates = await readRequestCookieCandidates(adminCookieName, req, {
     suppressErrors: true,
@@ -678,6 +688,39 @@ async function resolveSessionPrincipal(req: NextRequest): Promise<string | null>
   }
 
   return null;
+}
+
+function isVenueGuestSessionPrincipal(principal: string): boolean {
+  return (
+    principal.startsWith('session:invite:') ||
+    principal.startsWith('session:guest:') ||
+    principal.startsWith('session:photo:')
+  );
+}
+
+function shouldUseVenuePhotoIpCeiling(
+  rawPathname: string,
+  method: string,
+  keyPrefix: string | undefined,
+  sessionPrincipal: string
+): boolean {
+  if (!isVenueGuestSessionPrincipal(sessionPrincipal)) {
+    return false;
+  }
+  if (sessionPrincipal.startsWith('session:photo:')) {
+    return true;
+  }
+  if (keyPrefix && keyPrefix.toLowerCase().includes('photo')) {
+    return true;
+  }
+  const normalizedPathname = normalizeApiPathname(rawPathname);
+  if (
+    normalizedPathname === '/api/uploads/:path' &&
+    (method === 'GET' || method === 'HEAD')
+  ) {
+    return true;
+  }
+  return isPhotoScopedRoute(rawPathname, method);
 }
 
 function extractRawPathname(req: NextRequest): string {
@@ -1088,7 +1131,12 @@ export async function rateLimit(
 
   const baseIpLimit =
     behavior?.ipLimit ?? Math.max(limit * GENERAL_IP_CEILING_MULTIPLIER, MIN_GENERAL_IP_CEILING);
-  const ipLimit = sessionPrincipal.startsWith('session:photo:')
+  const ipLimit = shouldUseVenuePhotoIpCeiling(
+    rawPathname,
+    method,
+    keyPrefix,
+    sessionPrincipal
+  )
     ? Math.max(baseIpLimit, limit * PHOTO_SESSION_IP_CEILING_MULTIPLIER, MIN_PHOTO_SESSION_IP_CEILING)
     : baseIpLimit;
   const sessionKey = buildRateLimitKey(rawPathname, sessionPrincipal, keyPrefix);

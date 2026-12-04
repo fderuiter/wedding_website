@@ -1,2 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Union-merge append-only single-line manifests and barrels across concurrent branches
+src/lib/readinessManifest.ts merge=union
+src/features/registry/index.ts merge=union
+src/features/content/index.ts merge=union
+src/features/seating/index.ts merge=union

@@ -1,14 +1,17 @@
 import { z } from 'zod';
 import { ModuleConfigSchema } from '@/lib/modules';
-import { MAX_PASSWORD_LENGTH } from './password';
 import {
   ACCEPTED_IMAGE_TYPES,
   ALLOWED_EXTENSIONS,
   FeatureSchema,
   GUEST_PHOTO_ACCEPTED_TYPES,
   GUEST_PHOTO_ALLOWED_EXTENSIONS,
+  type GuestPhotoFileValidationFailure,
+  type GuestPhotoFileValidationResult,
+  type GuestPhotoValidationCode,
   HEIC_EXTENSIONS,
   MAX_GUEST_PHOTO_SIZE,
+  MAX_PASSWORD_LENGTH,
   MAX_UPLOAD_SIZE,
   MIME_TO_EXTENSIONS,
   coordinateSchema,
@@ -20,6 +23,7 @@ import {
   isSafeMediaOrPhotoUrl,
   safeUrlSchema,
   sanitizeUrl,
+  validateSingleGuestPhotoFile,
 } from './validationPrimitives';
 
 export {
@@ -27,6 +31,9 @@ export {
   ALLOWED_EXTENSIONS,
   GUEST_PHOTO_ACCEPTED_TYPES,
   GUEST_PHOTO_ALLOWED_EXTENSIONS,
+  type GuestPhotoFileValidationFailure,
+  type GuestPhotoFileValidationResult,
+  type GuestPhotoValidationCode,
   HEIC_EXTENSIONS,
   MAX_GUEST_PHOTO_SIZE,
   MAX_UPLOAD_SIZE,
@@ -39,6 +46,7 @@ export {
   isSafeMediaOrPhotoUrl,
   safeUrlSchema,
   sanitizeUrl,
+  validateSingleGuestPhotoFile,
 };
 
 export const AdminLoginSchema = z.object({
@@ -201,40 +209,64 @@ function normalizeOptionalGuestCaptions(raw: unknown): unknown {
   return list.map((entry) => (typeof entry === 'string' ? entry.trim() : entry));
 }
 
-export const GuestPhotoUploadSchema = z.preprocess(
-  (val: any) => {
-    if (!val) return { files: [] };
-    if (Array.isArray(val)) return { files: val };
-    if (typeof val === 'object') {
-      const uploaderName = normalizeOptionalGuestText(val.uploaderName);
-      const caption = normalizeOptionalGuestText(val.caption);
-      const captions = normalizeOptionalGuestCaptions(val.captions);
-      const metadata = {
-        ...(uploaderName !== undefined ? { uploaderName } : {}),
-        ...(caption !== undefined ? { caption } : {}),
-        ...(captions !== undefined ? { captions } : {}),
-      };
-      if (val.files !== undefined) {
-        return {
-          files: Array.isArray(val.files) ? val.files : (val.files ? [val.files] : []),
-          ...metadata,
-        };
-      }
-      if (val.file !== undefined) {
-        return {
-          files: val.file ? [val.file] : [],
-          ...metadata,
-        };
-      }
+function normalizeGuestUploadPayload(val: any): unknown {
+  if (!val) return { files: [] };
+  if (Array.isArray(val)) return { files: val };
+  if (typeof val === 'object') {
+    const uploaderName = normalizeOptionalGuestText(val.uploaderName);
+    const caption = normalizeOptionalGuestText(val.caption);
+    const captions = normalizeOptionalGuestCaptions(val.captions);
+    const idempotencyKeys = normalizeOptionalGuestCaptions(val.idempotencyKeys);
+    const metadata = {
+      ...(uploaderName !== undefined ? { uploaderName } : {}),
+      ...(caption !== undefined ? { caption } : {}),
+      ...(captions !== undefined ? { captions } : {}),
+      ...(idempotencyKeys !== undefined ? { idempotencyKeys } : {}),
+    };
+    if (val.files !== undefined) {
       return {
-        ...val,
-        uploaderName,
-        caption,
-        ...(captions !== undefined ? { captions } : {}),
+        files: Array.isArray(val.files) ? val.files : (val.files ? [val.files] : []),
+        ...metadata,
       };
     }
-    return val;
-  },
+    if (val.file !== undefined) {
+      return {
+        files: val.file ? [val.file] : [],
+        ...metadata,
+      };
+    }
+    return {
+      ...val,
+      uploaderName,
+      caption,
+      ...(captions !== undefined ? { captions } : {}),
+      ...(idempotencyKeys !== undefined ? { idempotencyKeys } : {}),
+    };
+  }
+  return val;
+}
+
+export const GuestPhotoBatchEnvelopeSchema = z.preprocess(
+  normalizeGuestUploadPayload,
+  z.object({
+    files: z.array(z.any())
+      .min(1, 'No file provided')
+      .max(10, 'Maximum 10 photos allowed per upload'),
+    uploaderName: z.string().trim().max(100, 'Uploader name must be 100 characters or fewer').optional(),
+    caption: z.string().trim().max(500, 'Caption must be 500 characters or fewer').optional(),
+    captions: z
+      .array(z.string().trim().max(500, 'Caption must be 500 characters or fewer'))
+      .max(10, 'Maximum 10 captions allowed per upload')
+      .optional(),
+    idempotencyKeys: z
+      .array(z.string().trim().max(128, 'Idempotency key must be 128 characters or fewer'))
+      .max(10, 'Maximum 10 idempotency keys allowed per upload')
+      .optional(),
+  })
+);
+
+export const GuestPhotoUploadSchema = z.preprocess(
+  normalizeGuestUploadPayload,
   z.object({
     files: z.array(SingleGuestPhotoSchema)
       .min(1, 'No file provided')
@@ -244,6 +276,10 @@ export const GuestPhotoUploadSchema = z.preprocess(
     captions: z
       .array(z.string().trim().max(500, 'Caption must be 500 characters or fewer'))
       .max(10, 'Maximum 10 captions allowed per upload')
+      .optional(),
+    idempotencyKeys: z
+      .array(z.string().trim().max(128, 'Idempotency key must be 128 characters or fewer'))
+      .max(10, 'Maximum 10 idempotency keys allowed per upload')
       .optional(),
   })
 );

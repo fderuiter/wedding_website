@@ -539,16 +539,15 @@ describe('InvitationCodesDashboardPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Guest name is required.');
     expect(mockCreate).not.toHaveBeenCalled();
 
-    // Populate fields including whitespace code, duplicate tags, plusOneAllocations, and dietaryNotes
+    // Populate fields including whitespace code, duplicate tags, two open plus-ones, and dietaryNotes
     fireEvent.change(screen.getByPlaceholderText('e.g. John Doe'), {
       target: { value: '  Nora Valkyrie  ' },
     });
     fireEvent.change(screen.getByPlaceholderText('e.g. JOHN123'), {
       target: { value: '    ' },
     });
-    fireEvent.change(screen.getByLabelText('Plus-One Allocations'), {
-      target: { value: '2' },
-    });
+    fireEvent.click(screen.getByRole('button', { name: '+ Grant Open Plus-One' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Grant Open Plus-One' }));
     fireEvent.change(screen.getByLabelText('Dietary Notes'), {
       target: { value: '  Nut allergy  ' },
     });
@@ -569,13 +568,20 @@ describe('InvitationCodesDashboardPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
 
     await waitFor(() => {
-      expect(mockCreate).toHaveBeenCalledWith({
-        guestName: 'Nora Valkyrie',
-        used: false,
-        plusOneAllocations: 2,
-        dietaryNotes: 'Nut allergy',
-        partyTags: ['VIP', 'Family'],
-      });
+      expect(mockCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          guestName: 'Nora Valkyrie',
+          used: false,
+          plusOneAllocations: 2,
+          dietaryNotes: 'Nut allergy',
+          partyTags: ['VIP', 'Family'],
+          members: [
+            expect.objectContaining({ fullName: 'Nora Valkyrie', role: 'PRIMARY' }),
+            expect.objectContaining({ fullName: 'Open Plus-One Slot', role: 'PLUS_ONE' }),
+            expect.objectContaining({ fullName: 'Open Plus-One Slot', role: 'PLUS_ONE' }),
+          ],
+        })
+      );
       expect(mockCreate.mock.calls[0][0]).not.toHaveProperty('code');
       expect(screen.getByText('Invitation code created successfully.')).toBeInTheDocument();
       expect(
@@ -586,7 +592,7 @@ describe('InvitationCodesDashboardPage', () => {
     // Reopening starts with a clean reset draft
     fireEvent.click(screen.getByRole('button', { name: 'Generate New Code' }));
     expect(screen.getByPlaceholderText('e.g. John Doe')).toHaveValue('');
-    expect(screen.getByLabelText('Plus-One Allocations')).toHaveValue(0);
+    expect(screen.getByText('Canonical Party Roster (1 Seat)')).toBeInTheDocument();
     expect(screen.getByLabelText('Dietary Notes')).toHaveValue('');
   });
 
@@ -1092,16 +1098,18 @@ describe('InvitationCodesDashboardPage', () => {
       const dialog = screen.getByRole('dialog', { name: 'Edit Guest Details' });
       expect(dialog).toBeInTheDocument();
 
-      // Verify pre-filled values across profile and address fields
+      // Verify pre-filled values across profile, address, and canonical party roster
       expect(within(dialog).getByLabelText('Guest Name *')).toHaveValue('Alice Smith');
       expect(within(dialog).getByLabelText('Invitation Code *')).toHaveValue('ALICE123');
       expect(within(dialog).getByLabelText('Email')).toHaveValue('alice@example.com');
       expect(within(dialog).getByLabelText('Household Name')).toHaveValue('Smith Family');
       expect(within(dialog).getByLabelText('Party Group')).toHaveValue('Bridal Party');
       expect(within(dialog).getByLabelText('Party Tags (Comma-Separated)')).toHaveValue('VIP, Out of Town');
-      expect(within(dialog).getByLabelText('Plus-One Allocations')).toHaveValue(1);
-      expect(within(dialog).getByLabelText('Plus-One First Name')).toHaveValue('Jordan');
-      expect(within(dialog).getByLabelText('Plus-One Last Name')).toHaveValue('Smith');
+      expect(within(dialog).queryByLabelText('Plus-One Allocations')).not.toBeInTheDocument();
+      expect(within(dialog).queryByLabelText('Plus-One First Name')).not.toBeInTheDocument();
+      expect(within(dialog).queryByLabelText('Plus-One Last Name')).not.toBeInTheDocument();
+      expect(within(dialog).getByText('Canonical Party Roster (2 Seats)')).toBeInTheDocument();
+      expect(within(dialog).getByText('Jordan Smith')).toBeInTheDocument();
       expect(within(dialog).getByLabelText('Dietary Notes')).toHaveValue('Gluten Free');
       expect(within(dialog).getByLabelText('Address Line 1')).toHaveValue('123 Maple St');
       expect(within(dialog).getByLabelText('Address Line 2')).toHaveValue('Apt 2B');
@@ -1132,24 +1140,31 @@ describe('InvitationCodesDashboardPage', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save Guest Changes' }));
 
       await waitFor(() => {
-        expect(mockUpdate).toHaveBeenCalledWith('code-rich', {
-          guestName: 'Alice M. Smith',
-          code: 'ALICE999',
-          email: 'alice@example.com',
-          householdName: 'Smith Family',
-          partyGroup: 'Bridal Party',
-          partyTags: ['VIP', 'Out of Town'],
-          plusOneAllocations: 1,
-          plusOneFirstName: 'Jordan',
-          plusOneLastName: 'Smith',
-          dietaryNotes: 'Gluten Free',
-          addressLine1: '123 Maple St',
-          addressLine2: null,
-          city: 'Seattle',
-          state: 'WA',
-          zipCode: '98101',
-          country: 'USA',
-        });
+        expect(mockUpdate).toHaveBeenCalledWith(
+          'code-rich',
+          expect.objectContaining({
+            guestName: 'Alice M. Smith',
+            code: 'ALICE999',
+            email: 'alice@example.com',
+            householdName: 'Smith Family',
+            partyGroup: 'Bridal Party',
+            partyTags: ['VIP', 'Out of Town'],
+            plusOneAllocations: 1,
+            plusOneFirstName: 'Jordan',
+            plusOneLastName: 'Smith',
+            dietaryNotes: 'Gluten Free',
+            addressLine1: '123 Maple St',
+            addressLine2: null,
+            city: 'Seattle',
+            state: 'WA',
+            zipCode: '98101',
+            country: 'USA',
+            members: [
+              expect.objectContaining({ fullName: 'Alice M. Smith', role: 'PRIMARY' }),
+              expect.objectContaining({ fullName: 'Jordan Smith', role: 'PARTNER' }),
+            ],
+          })
+        );
         expect(screen.getByText('Guest details updated successfully.')).toBeInTheDocument();
       });
 
@@ -2045,6 +2060,160 @@ describe('InvitationCodesDashboardPage', () => {
 
       await waitFor(() => {
         expect(mockMergeDuplicates).toHaveBeenCalledWith('code-2', ['code-1']);
+      });
+    });
+
+    it('renders interactive Merge Resolution Matrix with dry-run preview, role promotion, and table conflict selector', async () => {
+      const mockPreviewMerge = jest.fn().mockResolvedValue({
+        primaryId: 'm-1',
+        secondaryIds: ['m-2'],
+        resolvedTableId: 'tbl-1',
+        resolvedTableName: 'Head Table',
+        availableTables: [
+          { id: 'tbl-1', name: 'Head Table', capacity: 8 },
+          { id: 'tbl-2', name: 'Garden Table', capacity: 8 },
+        ],
+        members: [
+          {
+            id: 'pm-1',
+            invitationCodeId: 'm-1',
+            invitationCode: 'MARCUS01',
+            isFromPrimary: true,
+            fullName: 'Marcus Vance',
+            firstName: 'Marcus',
+            lastName: 'Vance',
+            role: 'PRIMARY',
+            email: 'marcus@example.com',
+            phone: null,
+            dietaryNotes: null,
+            sourceTableId: 'tbl-1',
+            sourceTableName: 'Head Table',
+            sourceSeatNumber: 1,
+            rsvps: [
+              {
+                subEventId: 'se-1',
+                subEventTitle: 'Reception',
+                status: 'attending',
+                mealOptionId: 'salmon',
+                mealLabel: 'Herb Salmon',
+                dietaryNotes: null,
+              },
+            ],
+            suggestedAction: 'keep',
+            suggestedRole: 'PRIMARY',
+            resolvedSeatNumber: 1,
+            seatRemapped: false,
+            crossTableCleared: false,
+          },
+          {
+            id: 'sm-1',
+            invitationCodeId: 'm-2',
+            invitationCode: 'ELENA02',
+            isFromPrimary: false,
+            fullName: 'Elena Vance',
+            firstName: 'Elena',
+            lastName: 'Vance',
+            role: 'PRIMARY',
+            email: 'elena@example.com',
+            phone: null,
+            dietaryNotes: 'Vegetarian',
+            sourceTableId: 'tbl-2',
+            sourceTableName: 'Garden Table',
+            sourceSeatNumber: 2,
+            rsvps: [
+              {
+                subEventId: 'se-1',
+                subEventTitle: 'Reception',
+                status: 'attending',
+                mealOptionId: 'risotto',
+                mealLabel: 'Wild Mushroom Risotto',
+                dietaryNotes: 'Vegetarian',
+              },
+            ],
+            suggestedAction: 'keep',
+            suggestedRole: 'PARTNER',
+            resolvedSeatNumber: null,
+            seatRemapped: false,
+            crossTableCleared: true,
+          },
+        ],
+        rsvpConflicts: [],
+      });
+
+      mockMergeDuplicates.mockResolvedValueOnce({
+        success: true,
+        mergedCount: 1,
+        record: { id: 'm-1', guestName: 'Marcus Vance', code: 'MARCUS01', used: true },
+      });
+
+      (useAdminInvitationCodes as jest.Mock).mockReturnValue({
+        data: [
+          {
+            id: 'm-1',
+            guestName: 'Marcus Vance',
+            code: 'MARCUS01',
+            tableId: 'tbl-1',
+            seatNumber: 1,
+            used: true,
+          },
+          {
+            id: 'm-2',
+            guestName: 'Elena Vance',
+            code: 'ELENA02',
+            tableId: 'tbl-2',
+            seatNumber: 2,
+            used: true,
+          },
+        ],
+        isLoading: false,
+        error: null,
+        create: mockCreate,
+        update: mockUpdate,
+        remove: mockRemove,
+        removeBatch: mockRemoveBatch,
+        updateBatch: mockUpdateBatch,
+        batchUpdateTags: mockBatchUpdateTags,
+        mergeDuplicates: mockMergeDuplicates,
+        previewMergeDuplicates: mockPreviewMerge,
+        fetchAll: mockFetchAll,
+      });
+
+      const { container } = renderComponent();
+
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: 'Select invitation code for Marcus Vance' })
+      );
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: 'Select invitation code for Elena Vance' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Merge Duplicates' }));
+
+      const dialog = await screen.findByRole('dialog', {
+        name: /Merge Duplicate Guests \(2 Selected\)/i,
+      });
+      const matrix = await within(dialog).findByTestId('merge-member-resolution-matrix');
+      expect(matrix).toHaveTextContent('Elena Vance');
+      expect(
+        await within(matrix).findByText('Reception: attending (Wild Mushroom Risotto)')
+      ).toBeInTheDocument();
+
+      // Table conflict selector appears when records sit at different tables
+      const tableSelect = within(dialog).getByLabelText(/Target Seating Table/i);
+      fireEvent.change(tableSelect, { target: { value: 'tbl-2' } });
+
+      // Change resolution role for secondary member
+      const resolutionSelect = within(matrix).getByLabelText(/Resolution for Elena Vance/i);
+      fireEvent.change(resolutionSelect, { target: { value: 'keep:PARTNER' } });
+
+      expect(await axe(container)).toHaveNoViolations();
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Merge 2 Guests' }));
+
+      await waitFor(() => {
+        expect(mockMergeDuplicates).toHaveBeenCalledWith('m-1', ['m-2'], {
+          memberResolutions: [{ sourceMemberId: 'sm-1', action: 'keep', role: 'PARTNER' }],
+          targetTableId: 'tbl-2',
+        });
       });
     });
 

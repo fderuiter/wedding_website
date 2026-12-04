@@ -57,6 +57,13 @@ describe('tokenCookieHelpers', () => {
 
       const forgedData = base64urlEncode(JSON.stringify({ guest: false, elevated: true }));
       await expect(verifyCompactToken(`${forgedData}.${signature}`, testSecret)).resolves.toBeNull();
+
+      // Mutate only the unused low bit of the 43rd base64url character (which atob ignores)
+      const b64urlAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+      const lastCharIdx = b64urlAlphabet.indexOf(signature[signature.length - 1]);
+      const malleableTrailingChar = b64urlAlphabet[lastCharIdx ^ 1];
+      const nonCanonicalSigToken = `${data}.${signature.slice(0, -1)}${malleableTrailingChar}`;
+      await expect(verifyCompactToken(nonCanonicalSigToken, testSecret)).resolves.toBeNull();
     });
 
     it('returns null for malformed tokens', async () => {

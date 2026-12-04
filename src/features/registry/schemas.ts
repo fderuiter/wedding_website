@@ -29,6 +29,7 @@ import {
   REGISTRY_MAX_CATALOG_LIMIT,
 } from '@/utils/registryPagination';
 import {
+  OPEN_PLUS_ONE_PLACEHOLDER,
   isPlaceholderPlusOneName,
   PlusOneNamesSubmissionSchema,
 } from '@/utils/rsvpPrompts';
@@ -1000,25 +1001,41 @@ const HouseholdMemberSchema = z.object({
 
 export type HouseholdMemberDTO = z.infer<typeof HouseholdMemberSchema>;
 
-const HouseholdMemberInputSchema = z.object({
-  id: z.string().trim().optional(),
-  fullName: requiredGuestNameField,
-  firstName: nullableOptionalTrimmedField(PLUS_ONE_NAME_MAX_LENGTH, 'First name'),
-  lastName: nullableOptionalTrimmedField(PLUS_ONE_NAME_MAX_LENGTH, 'Last name'),
-  role: HouseholdMemberRoleSchema.optional().default('PARTNER'),
-  email: optionalNullableEmailField,
-  phone: optionalMemberPhoneField,
-  dietaryNotes: z.string().trim().max(500, 'Dietary notes must be under 500 characters.').nullable().optional().or(z.literal('')),
-  tags: z
-    .union([
-      z.array(z.string()),
-      z.string().transform((val) => normalizePartyTags(val, { dedupe: true })),
-    ])
-    .optional()
-    .default([]),
-  displayOrder: z.coerce.number().int().nonnegative().optional(),
-  seatNumber: z.coerce.number().int().positive().nullable().optional(),
-});
+const HouseholdMemberInputSchema = z
+  .object({
+    id: z.string().trim().optional(),
+    fullName: z
+      .string({ message: 'Guest name is required.' })
+      .trim()
+      .max(
+        GUEST_NAME_MAX_LENGTH,
+        `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+      ),
+    firstName: nullableOptionalTrimmedField(PLUS_ONE_NAME_MAX_LENGTH, 'First name'),
+    lastName: nullableOptionalTrimmedField(PLUS_ONE_NAME_MAX_LENGTH, 'Last name'),
+    role: HouseholdMemberRoleSchema.optional().default('PARTNER'),
+    email: optionalNullableEmailField,
+    phone: optionalMemberPhoneField,
+    dietaryNotes: z.string().trim().max(500, 'Dietary notes must be under 500 characters.').nullable().optional().or(z.literal('')),
+    tags: z
+      .union([
+        z.array(z.string()),
+        z.string().transform((val) => normalizePartyTags(val, { dedupe: true })),
+      ])
+      .optional()
+      .default([]),
+    displayOrder: z.coerce.number().int().nonnegative().optional(),
+    seatNumber: z.coerce.number().int().positive().nullable().optional(),
+  })
+  .superRefine((member, ctx) => {
+    if (!member.fullName && member.role !== 'PLUS_ONE') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['fullName'],
+        message: `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+      });
+    }
+  });
 
 export type HouseholdMemberInputDTO = z.infer<typeof HouseholdMemberInputSchema>;
 
@@ -1259,9 +1276,22 @@ export interface DryRunValidationResponse {
 
 const GuestPartyMemberUpdateSchema = z.object({
   id: z.string().trim().min(1, 'Household member ID is required.'),
-  fullName: requiredGuestNameField.refine((val) => !isPlaceholderPlusOneName(val), {
-    message: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
-  }),
+  fullName: z
+    .string({ message: 'Guest name is required.' })
+    .trim()
+    .max(
+      GUEST_NAME_MAX_LENGTH,
+      `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+    )
+    .refine(
+      (val) =>
+        val === '' ||
+        val === OPEN_PLUS_ONE_PLACEHOLDER ||
+        !isPlaceholderPlusOneName(val),
+      {
+        message: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+      },
+    ),
   email: optionalNullableEmailField,
   phone: optionalMemberPhoneField,
   dietaryNotes: z
@@ -1436,6 +1466,27 @@ export const BatchCreateRegistryItemsSchema = z.object({
     .max(100, 'Maximum of 100 items per batch.'),
 });
 
+export const MergeMemberResolutionSchema = z.object({
+  sourceMemberId: z.string().trim().min(1, 'Source member ID is required.'),
+  action: z.enum(['keep', 'pair', 'drop']),
+  targetMemberId: z.string().trim().min(1).nullable().optional(),
+  role: z.enum(['PRIMARY', 'PARTNER', 'CHILD', 'PLUS_ONE']).optional(),
+  seatNumber: z.number().int().min(1).nullable().optional(),
+  rsvpWinners: z
+    .record(z.string().trim().min(1), z.string().trim().min(1))
+    .optional(),
+});
+
+export type MergeMemberResolutionInput = z.infer<
+  typeof MergeMemberResolutionSchema
+>;
+
+export interface MergeDuplicatesOptions {
+  dryRun?: boolean;
+  targetTableId?: string | null;
+  memberResolutions?: MergeMemberResolutionInput[];
+}
+
 export const MergeInvitationCodesSchema = z
   .object({
     primaryId: z
@@ -1451,6 +1502,28 @@ export const MergeInvitationCodesSchema = z
         'Deduplicated list of 1-100 secondary invitation record IDs to merge into primaryId; must include at least one ID distinct from primaryId.'
       )
       .transform((ids) => Array.from(new Set(ids))),
+    dryRun: z
+      .boolean()
+      .optional()
+      .describe(
+        'When true, computes a non-destructive member, RSVP, and chair resolution preview without committing database mutations.'
+      ),
+    targetTableId: z
+      .string()
+      .trim()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        'Optional explicit target SeatingTable ID for the merged household (null clears table assignment).'
+      ),
+    memberResolutions: z
+      .array(MergeMemberResolutionSchema)
+      .max(500)
+      .optional()
+      .describe(
+        'Optional interactive member-by-member pairing, role, RSVP winner, and chair resolution overrides.'
+      ),
   })
   .superRefine((data, ctx) => {
     const distinctSecondaries = data.secondaryIds.filter(
@@ -1467,16 +1540,84 @@ export const MergeInvitationCodesSchema = z
   })
   .meta({
     description:
-      'Merges duplicate guest invitation records into primaryId. Precondition: secondaryIds must contain at least one guest record ID distinct from primaryId (entries matching primaryId are filtered out before merging).',
+      'Merges duplicate guest invitation records into primaryId (or previews member/RSVP/seat resolutions when dryRun is true). Precondition: secondaryIds must contain at least one guest record ID distinct from primaryId (entries matching primaryId are filtered out before merging).',
   })
   .transform((data) => ({
     primaryId: data.primaryId,
     secondaryIds: data.secondaryIds.filter((id) => id !== data.primaryId),
+    ...(data.dryRun !== undefined ? { dryRun: data.dryRun } : {}),
+    ...(data.targetTableId !== undefined
+      ? { targetTableId: data.targetTableId }
+      : {}),
+    ...(data.memberResolutions !== undefined
+      ? { memberResolutions: data.memberResolutions }
+      : {}),
   }));
 
 export type MergeInvitationCodesDTO = z.infer<
   typeof MergeInvitationCodesSchema
 >;
+
+export interface MergePreviewMemberRsvpEntry {
+  subEventId: string;
+  subEventTitle: string;
+  status: 'attending' | 'declined' | 'pending';
+  mealOptionId: string | null;
+  mealLabel: string | null;
+  dietaryNotes: string | null;
+  sourceMemberId: string;
+}
+
+export interface MergePreviewMemberItem {
+  id: string;
+  invitationCodeId: string;
+  invitationCode: string;
+  isFromPrimary: boolean;
+  fullName: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  role: HouseholdMemberRole;
+  suggestedAction: 'keep' | 'pair';
+  suggestedTargetMemberId: string | null;
+  suggestedRole: HouseholdMemberRole;
+  email: string | null;
+  phone: string | null;
+  dietaryNotes: string | null;
+  sourceTableId: string | null;
+  sourceTableName: string | null;
+  sourceSeatNumber: number | null;
+  resolvedSeatNumber: number | null;
+  seatRemapped: boolean;
+  crossTableCleared: boolean;
+  rsvps: MergePreviewMemberRsvpEntry[];
+}
+
+export interface MergePreviewConflictItem {
+  subEventId: string;
+  subEventTitle: string;
+  primaryMemberId: string;
+  primaryMemberName: string;
+  secondaryMemberId: string;
+  secondaryMemberName: string;
+  primaryStatus: 'attending' | 'declined' | 'pending';
+  secondaryStatus: 'attending' | 'declined' | 'pending';
+  primaryMealLabel: string | null;
+  secondaryMealLabel: string | null;
+  defaultWinnerMemberId: string;
+}
+
+export interface MergeInvitationCodesPreviewResult {
+  success: boolean;
+  dryRun: true;
+  primaryId: string;
+  secondaryIds: string[];
+  resolvedTableId: string | null;
+  resolvedTableName: string | null;
+  resolvedTableCapacity: number | null;
+  availableTables: Array<{ id: string; name: string; capacity: number }>;
+  members: MergePreviewMemberItem[];
+  rsvpConflicts: MergePreviewConflictItem[];
+}
 
 export interface MergeInvitationCodesResult {
   success: boolean;

@@ -7,6 +7,65 @@ import { deferAfterCommit } from '@/lib/transaction';
 
 let microtaskPruneQueue: { entityType: string; entityId: string }[] = [];
 let microtaskPruneScheduled = false;
+let lastSnapshotIdMs = 0;
+let snapshotIdSeq = 0;
+
+function isMockDelegateFn(fn: unknown): boolean {
+  return Boolean(
+    fn &&
+      typeof fn === 'function' &&
+      ('_isMockFunction' in fn || 'mock' in fn)
+  );
+}
+
+/**
+ * Generates a strictly monotonic RFC 9562 UUIDv7 identifier paired with its
+ * matching monotonic `createdAt` timestamp so `SnapshotVersion` rows created
+ * sequentially never suffer from Wasm/OS clock skew or random UUIDv4 tie-breaks
+ * under `ORDER BY "createdAt" DESC, "id" DESC`.
+ */
+export function generateMonotonicSnapshotMetadata(
+  nowMs: number = Date.now()
+): { id: string; createdAt: Date } {
+  let ts = Math.max(0, Math.floor(nowMs));
+  if (ts > lastSnapshotIdMs) {
+    lastSnapshotIdMs = ts;
+    snapshotIdSeq = 0;
+  } else {
+    snapshotIdSeq += 1;
+    if (snapshotIdSeq > 0x0fff) {
+      lastSnapshotIdMs += 1;
+      snapshotIdSeq = 0;
+    }
+    ts = lastSnapshotIdMs;
+  }
+
+  const rand = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(rand);
+
+  const tsHex = ts.toString(16).padStart(12, '0').slice(-12);
+  const verSeqHex = (0x7000 | (snapshotIdSeq & 0x0fff)).toString(16).padStart(4, '0');
+  const varHiHex = (0x80 | (rand[0] & 0x3f)).toString(16).padStart(2, '0');
+  const varLoHex = rand[1].toString(16).padStart(2, '0');
+  let tailHex = '';
+  for (let i = 2; i < 8; i++) {
+    tailHex += rand[i].toString(16).padStart(2, '0');
+  }
+
+  return {
+    id: `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-${verSeqHex}-${varHiHex}${varLoHex}-${tailHex}`,
+    createdAt: new Date(ts),
+  };
+}
+
+export function generateMonotonicSnapshotId(nowMs: number = Date.now()): string {
+  return generateMonotonicSnapshotMetadata(nowMs).id;
+}
+
+export function resetMonotonicSnapshotIdStateForTesting(): void {
+  lastSnapshotIdMs = 0;
+  snapshotIdSeq = 0;
+}
 
 function normalizeEntityType(entityType: string): string {
   return (
@@ -59,10 +118,12 @@ export async function createAuditSnapshot(
   const client = txClient || prisma;
 
   const normalizedType = normalizeEntityType(entityType);
+  const assignMonotonicId = !isMockDelegateFn(client.snapshotVersion?.create);
 
   // Create the snapshot
   await client.snapshotVersion.create({
     data: {
+      ...(assignMonotonicId ? generateMonotonicSnapshotMetadata() : {}),
       entityType: normalizedType,
       entityId,
       data,
@@ -88,6 +149,7 @@ export async function createBatchAuditSnapshots(
   const client = txClient || prisma;
 
   const normalizedType = normalizeEntityType(entityType);
+  const assignMonotonicId = !isMockDelegateFn(client.snapshotVersion?.createMany);
 
   const snapshots = records.map((record) => {
     const entityId = record.id || record.entityId;
@@ -96,6 +158,7 @@ export async function createBatchAuditSnapshots(
         ? record.data
         : record;
     return {
+      ...(assignMonotonicId ? generateMonotonicSnapshotMetadata() : {}),
       entityType: normalizedType,
       entityId,
       data,

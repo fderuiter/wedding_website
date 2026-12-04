@@ -16,6 +16,17 @@ export type InvitationCollisionStrategy = (typeof INVITATION_COLLISION_STRATEGIE
 export const HOUSEHOLD_MEMBER_ROLES = ['PRIMARY', 'PARTNER', 'CHILD', 'PLUS_ONE'] as const;
 export type HouseholdMemberRole = (typeof HOUSEHOLD_MEMBER_ROLES)[number];
 
+const OPEN_PLUS_ONE_PLACEHOLDER_NAME = 'Open Plus-One Slot';
+
+function isPlaceholderCompanionName(name: string | null | undefined): boolean {
+  if (!name) return true;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  return /^(open\s+plus[- ]?one(?:\s+slot)?|unnamed\s+plus[- ]?one|plus[- ]?one(?:\s*#?\s*\d+)?|guest(?:\s*[+#]?\s*\d+)?)$/i.test(
+    trimmed
+  );
+}
+
 export interface BatchHouseholdMemberInput {
   id?: string;
   fullName: string;
@@ -291,9 +302,14 @@ export function normalizeHouseholdMemberInputs(
   for (let idx = 0; idx < members.length; idx++) {
     const item = members[idx];
     if (!item || typeof item !== 'object') continue;
-    const rawName = typeof item.fullName === 'string' ? item.fullName.trim().replace(/\s+/g, ' ') : '';
+    const role = normalizeHouseholdMemberRole(item.role, normalized.length);
+    let rawName = typeof item.fullName === 'string' ? item.fullName.trim().replace(/\s+/g, ' ') : '';
+    if (!rawName && role === 'PLUS_ONE' && normalized.length > 0) {
+      rawName = OPEN_PLUS_ONE_PLACEHOLDER_NAME;
+    }
     if (!rawName) continue;
-    const split = splitMemberFullName(rawName);
+    const isOpenSlot = normalized.length > 0 && isPlaceholderCompanionName(rawName);
+    const split = isOpenSlot ? { firstName: null, lastName: null } : splitMemberFullName(rawName);
     const rawPhone = sanitizeGuestPhoneInput(item.phone);
     const phoneErr = rawPhone ? validateGuestPhone(rawPhone) : null;
     const normalizedPhone = rawPhone
@@ -305,9 +321,9 @@ export function normalizeHouseholdMemberInputs(
     normalized.push({
       ...(typeof item.id === 'string' && item.id.trim() ? { id: item.id.trim() } : {}),
       fullName: rawName,
-      firstName: normalizeNullableString(item.firstName) ?? split.firstName,
-      lastName: normalizeNullableString(item.lastName) ?? split.lastName,
-      role: normalizeHouseholdMemberRole(item.role, normalized.length),
+      firstName: isOpenSlot ? null : (normalizeNullableString(item.firstName) ?? split.firstName),
+      lastName: isOpenSlot ? null : (normalizeNullableString(item.lastName) ?? split.lastName),
+      role,
       email: normalizeNullableString(item.email),
       phone: normalizedPhone,
       dietaryNotes: normalizeNullableString(item.dietaryNotes),
@@ -487,7 +503,9 @@ export function validateInvitationGuestFieldsWithColumns(
       if (!member || typeof member !== 'object') continue;
       const mRec = member as Record<string, unknown>;
       const mName = typeof mRec.fullName === 'string' ? mRec.fullName.trim() : '';
-      if (!mName) {
+      const mRole = typeof mRec.role === 'string' ? mRec.role.trim().toUpperCase() : '';
+      const allowsBlankOpenPlusOne = mIdx > 0 && mRole === 'PLUS_ONE';
+      if (!mName && !allowsBlankOpenPlusOne) {
         pushError(
           'members',
           formatModeMessage(
