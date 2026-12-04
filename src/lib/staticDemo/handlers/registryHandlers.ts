@@ -5,6 +5,8 @@ import {
 } from '@/utils/externalRegistryPresets';
 import { findSeededRegistryItemById } from '@/lib/sampleData/builder';
 import { isValidStripePublishableKey } from '@/lib/stripe.client';
+import { isBootstrapFlagEnabled } from '@/types/guestBootstrap';
+import { buildStaticDemoGuestBootstrap } from './publicHandlers';
 import type {
   DemoContributorRecord,
   DemoExternalRegistryRecord,
@@ -1213,11 +1215,23 @@ export async function handleRegistryRoutes(
       typeof invite.email === 'string' && invite.email.trim().length > 0
         ? invite.email.trim()
         : null;
+    const includeBootstrap =
+      method === 'POST' && isBootstrapFlagEnabled(searchParams.get('bootstrap'));
+    const postMutateSnapshot = includeBootstrap ? store.getSnapshot() : snapshot;
+    const postMutateInvite =
+      includeBootstrap
+        ? (postMutateSnapshot.invitationCode.find(
+          (inv) => inv.code.toUpperCase() === invite.code.toUpperCase(),
+        ) ?? invite)
+        : invite;
     return wrapMiddlewareJson({
       valid: true,
       guestName: invite.guestName,
       code: invite.code,
       email: resolvedEmail,
+      ...(includeBootstrap
+        ? { bootstrap: buildStaticDemoGuestBootstrap(postMutateSnapshot, postMutateInvite) }
+        : {}),
     });
   }
 

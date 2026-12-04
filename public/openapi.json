@@ -24023,6 +24023,16 @@
         ],
         "summary": "GET /api/guest/session",
         "description": "Endpoint for /api/guest/session",
+        "parameters": [
+          {
+            "name": "bootstrap",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response",
@@ -24143,7 +24153,8 @@
                             "code",
                             "guestName",
                             "hasPasscodeSession"
-                          ]
+                          ],
+                          "additionalProperties": true
                         }
                       }
                     },
@@ -24205,6 +24216,16 @@
                       }
                     }
                   ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
                 }
               }
             }
@@ -30412,6 +30433,16 @@
         ],
         "summary": "POST /api/registry/validate-code",
         "description": "Endpoint for /api/registry/validate-code",
+        "parameters": [
+          {
+            "name": "bootstrap",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -30515,7 +30546,8 @@
                             "guestName",
                             "code",
                             "email"
-                          ]
+                          ],
+                          "additionalProperties": true
                         }
                       }
                     }
@@ -31571,6 +31603,10 @@
                     "isGuest": {
                       "type": "boolean"
                     },
+                    "invitationCode": {
+                      "type": "string",
+                      "nullable": true
+                    },
                     "guestName": {
                       "type": "string",
                       "nullable": true
@@ -31651,6 +31687,7 @@
                     "success",
                     "data",
                     "isGuest",
+                    "invitationCode",
                     "guestName",
                     "householdName",
                     "householdMembers",

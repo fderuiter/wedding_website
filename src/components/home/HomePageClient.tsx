@@ -47,6 +47,8 @@ import { sanitizeUrl } from '@/utils/validation';
 import { MediaImage } from '@/components/MediaImage';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import { withBasePath } from '@/lib/basePath';
+import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
+import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 import {
   cleanOptionalSetupText,
   formatCleanVenueParts,
@@ -101,9 +103,11 @@ const getAdminPreviewServerSnapshot = () => false;
 
 function ScheduleRsvpDrawerBody({
   timezone,
+  preloadedSession,
   onDirtyChange,
 }: {
   timezone?: string;
+  preloadedSession?: HomepageScheduleSessionSnapshot | null;
   onDirtyChange: (_dirty: boolean) => void;
 }) {
   const {
@@ -114,7 +118,7 @@ function ScheduleRsvpDrawerBody({
     isLoading,
     isValidating,
     isAuthenticated,
-  } = useGuestAddressPortal();
+  } = useGuestAddressPortal({ preloadedSession, enableAddressForm: false });
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -191,17 +195,29 @@ function ScheduleRsvpDrawerBody({
     );
   }
 
+  const resolvedDrawerSchedule =
+    state.schedule ??
+    (preloadedSession?.isGuest &&
+    (!state.code ||
+      !preloadedSession.invitationCode ||
+      state.code.toUpperCase() === preloadedSession.invitationCode.toUpperCase())
+      ? preloadedSession.schedule
+      : null);
+
   return (
     <HouseholdRsvpWorkspace
+      key={state.code || 'session'}
       invitationCode={state.code}
       guestName={state.guestName}
       householdName={state.householdName || undefined}
       initialMembers={state.members}
       initialDraft={state.rsvpDraft}
+      initialSchedule={resolvedDrawerSchedule}
       timezone={timezone}
       mode="drawer"
       onDirtyChange={onDirtyChange}
       onSaveRoster={handleSaveRoster}
+      onSubmitted={notifyGuestSessionChanged}
     />
   );
 }
@@ -232,6 +248,8 @@ export default function HomePageClient({
   const [draftAttractions, setDraftAttractions] = useState<AttractionDTO[] | null>(null);
   const [isRsvpDrawerOpen, setIsRsvpDrawerOpen] = useState(false);
   const [isRsvpDrawerDirty, setIsRsvpDrawerDirty] = useState(false);
+  const [sharedScheduleSession, setSharedScheduleSession] =
+    useState<HomepageScheduleSessionSnapshot | null>(null);
   const respondToEventsButtonRef = useRef<HTMLButtonElement | null>(null);
   const wasRsvpDrawerOpenRef = useRef(false);
   const hasDraftContent = draftContentNodes !== null;
@@ -496,6 +514,7 @@ export default function HomePageClient({
                   title={feature.title || 'Wedding Day Details'}
                   isPreview={hasDraftContent}
                   readOnlyRsvps
+                  onScheduleLoaded={setSharedScheduleSession}
                   showAddToCalendar={
                     config.showAddToCalendar &&
                     isFeatureEnabled('addToCalendar', config.modules)
@@ -840,12 +859,14 @@ export default function HomePageClient({
               <EnsureToastProvider>
                 <ScheduleRsvpDrawerBody
                   timezone={config.timezone}
+                  preloadedSession={sharedScheduleSession}
                   onDirtyChange={setIsRsvpDrawerDirty}
                 />
               </EnsureToastProvider>
             ) : (
               <ScheduleRsvpDrawerBody
                 timezone={config.timezone}
+                preloadedSession={sharedScheduleSession}
                 onDirtyChange={setIsRsvpDrawerDirty}
               />
             ))}

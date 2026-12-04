@@ -50,6 +50,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     success: true,
     data: schedule,
     isGuest: Boolean(session),
+    invitationCode: session?.code || null,
     guestName: session?.guestName || null,
     householdName: session ? (householdProfile?.householdName ?? null) : null,
     householdMembers: session ? (householdProfile?.members ?? []) : [],

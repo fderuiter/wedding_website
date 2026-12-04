@@ -620,4 +620,165 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       'true'
     );
   });
+
+  it('hydrates /guest in 1 bootstrap request without rendering rsvp-workspace-loading or calling /api/guest/address or /api/schedule', async () => {
+    const bootstrapPayload = {
+      address: {
+        addressLine1: '450 Magnificent Mile',
+        addressLine2: 'Suite 8',
+        city: 'Chicago',
+        state: 'IL',
+        zipCode: '60611',
+        country: 'United States',
+      },
+      householdName: 'The Rivera Household',
+      members: BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers,
+      rsvpDraft: {
+        updatedAt: '2026-07-01T12:00:00.000Z',
+        events: {
+          'se-welcome': {
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            memberRsvps: [
+              { householdMemberId: 'm-primary', status: 'attending', mealOptionId: null },
+              { householdMemberId: 'm-plusone', status: 'declined', mealOptionId: null },
+            ],
+          },
+        },
+      },
+      schedule: {
+        events: BASE_RELATIONAL_SCHEDULE_RESPONSE.data,
+        plusOneAllocations: 1,
+        savedPlusOneNames: [],
+        rsvpOpen: true,
+        rsvpDeadlineDate: '2026-10-01',
+        rsvpFormattedDeadline: 'October 1, 2026',
+        timezone: 'UTC',
+        rsvpClosedMessage: null,
+        showAddToCalendar: true,
+      },
+    };
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/guest/session?bootstrap=1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              isVerified: true,
+              invitationCode: 'RIVERA26',
+              code: 'RIVERA26',
+              guestName: 'Alex Rivera',
+              hasPasscodeSession: true,
+              bootstrap: bootstrapPayload,
+            },
+          }),
+        };
+      }
+      throw new Error(`Unexpected network request: ${url}`);
+    });
+
+    const { queryByTestId } = render(
+      <ToastProvider>
+        <GuestPortalClient />
+      </ToastProvider>
+    );
+
+    expect(queryByTestId('rsvp-workspace-loading')).not.toBeInTheDocument();
+
+    expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+    expect(queryByTestId('rsvp-workspace-loading')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('450 Magnificent Mile')).toBeInTheDocument();
+    expect(screen.getByTestId('rsvp-card-se-welcome')).toBeInTheDocument();
+    expect(screen.getByTestId('rsvp-card-se-reception')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('rsvp-member-row-se-welcome-m-primary')).getByRole('radio', {
+        name: 'Attending',
+      })
+    ).toHaveAttribute('aria-checked', 'true');
+
+    const calledUrls = mockFetch.mock.calls.map((c) => String(c[0]));
+    expect(calledUrls).toEqual(['/api/guest/session?bootstrap=1']);
+  });
+
+  it('hydrates /guest?code= in 1 validate-code?bootstrap=1 request and prefers newer sessionStorage draft over older server rsvpDraft', async () => {
+    window.history.pushState({}, '', '/guest?code=RIVERA26');
+    window.sessionStorage.setItem(
+      'wedding_guest_address_draft_RIVERA26',
+      JSON.stringify({
+        updatedAt: '2026-08-10T10:00:00.000Z',
+        address: {
+          addressLine1: '999 Newer Local Session Ave',
+          city: 'Evanston',
+        },
+      })
+    );
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/registry/validate-code?bootstrap=1') && init?.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              valid: true,
+              code: 'RIVERA26',
+              guestName: 'Alex Rivera',
+              bootstrap: {
+                address: {
+                  addressLine1: '100 Server Baseline St',
+                  addressLine2: '',
+                  city: 'Chicago',
+                  state: 'IL',
+                  zipCode: '60611',
+                  country: 'United States',
+                },
+                householdName: 'The Rivera Household',
+                members: BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers,
+                rsvpDraft: {
+                  updatedAt: '2026-07-01T12:00:00.000Z',
+                  address: {
+                    addressLine1: '200 Older Server Draft St',
+                  },
+                },
+                schedule: {
+                  events: BASE_RELATIONAL_SCHEDULE_RESPONSE.data,
+                  plusOneAllocations: 1,
+                  savedPlusOneNames: [],
+                  rsvpOpen: true,
+                  rsvpDeadlineDate: '2026-10-01',
+                  rsvpFormattedDeadline: 'October 1, 2026',
+                  timezone: 'UTC',
+                  rsvpClosedMessage: null,
+                  showAddToCalendar: true,
+                },
+              },
+            },
+          }),
+        };
+      }
+      throw new Error(`Unexpected network request: ${url}`);
+    });
+
+    render(
+      <ToastProvider>
+        <GuestPortalClient />
+      </ToastProvider>
+    );
+
+    expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+    expect(screen.queryByTestId('rsvp-workspace-loading')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('999 Newer Local Session Ave')).toBeInTheDocument();
+
+    const calledUrls = mockFetch.mock.calls.map((c) => String(c[0]));
+    expect(calledUrls).toEqual(['/api/registry/validate-code?bootstrap=1']);
+    window.history.pushState({}, '', '/guest');
+  });
 });

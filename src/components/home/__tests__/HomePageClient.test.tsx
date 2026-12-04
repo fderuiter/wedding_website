@@ -992,6 +992,272 @@ describe('HomePageClient', () => {
       global.fetch = originalFetch;
     }
   });
+
+  test('opens Respond to Events drawer with 0 network requests and 0 spinners for invited guest after InteractiveTimeline loads, and refreshes cleanly on household switch', async () => {
+    const originalFetch = global.fetch;
+    let activeHousehold: 'BROOKS' | 'NONE' = 'BROOKS';
+
+    const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/schedule')) {
+        if (activeHousehold === 'BROOKS') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              isGuest: true,
+              invitationCode: 'BROOKS26',
+              guestName: 'Taylor Brooks',
+              householdName: 'Brooks Household',
+              plusOneAllocations: 0,
+              savedPlusOneNames: [],
+              rsvpOpen: true,
+              rsvpDeadlineDate: '2026-12-01',
+              rsvpFormattedDeadline: 'December 1, 2026',
+              timezone: 'UTC',
+              rsvpDraft: {
+                updatedAt: '2026-07-01T12:00:00.000Z',
+                address: {
+                  addressLine1: '100 Saved Postal Draft Rd',
+                  city: 'Chicago',
+                },
+                events: {
+                  'se-ceremony': {
+                    status: 'attending',
+                    plusOneCount: 0,
+                    dietaryNotes: '',
+                    memberRsvps: [
+                      { householdMemberId: 'm-taylor', status: 'attending', mealOptionId: null },
+                    ],
+                  },
+                },
+              },
+              householdMembers: [
+                {
+                  id: 'm-taylor',
+                  fullName: 'Taylor Brooks',
+                  role: 'PRIMARY',
+                  email: null,
+                  phone: null,
+                  dietaryNotes: 'Dairy-Free',
+                  tags: [],
+                  displayOrder: 0,
+                },
+              ],
+              data: [
+                {
+                  id: 'se-ceremony',
+                  title: 'Garden Ceremony',
+                  startTime: '2026-12-31T17:00:00Z',
+                  endTime: '2026-12-31T18:00:00Z',
+                  category: 'Ceremony',
+                  locationName: 'Rose Lawn',
+                  isPrivate: false,
+                  isReadOnly: false,
+                  mealOptions: [],
+                  customQuestions: [],
+                  userRsvp: null,
+                },
+                {
+                  id: 'se-rehearsal',
+                  title: 'Private Rehearsal Dinner',
+                  startTime: '2026-12-30T23:00:00Z',
+                  endTime: '2026-12-31T02:00:00Z',
+                  category: 'Welcome',
+                  locationName: 'Wine Cellar',
+                  isPrivate: true,
+                  isReadOnly: false,
+                  mealOptions: [],
+                  customQuestions: [],
+                  userRsvp: null,
+                },
+              ],
+            }),
+          } as any;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: false,
+            invitationCode: null,
+            guestName: null,
+            householdName: null,
+            householdMembers: [],
+            plusOneAllocations: null,
+            savedPlusOneNames: [],
+            rsvpDraft: null,
+            rsvpOpen: true,
+            timezone: 'UTC',
+            data: [
+              {
+                id: 'se-ceremony',
+                title: 'Garden Ceremony',
+                startTime: '2026-12-31T17:00:00Z',
+                endTime: '2026-12-31T18:00:00Z',
+                category: 'Ceremony',
+                locationName: 'Rose Lawn',
+                isPrivate: false,
+                isReadOnly: false,
+                mealOptions: [],
+                customQuestions: [],
+                userRsvp: null,
+              },
+            ],
+          }),
+        } as any;
+      }
+
+      if (url.includes('/api/registry/validate-code?bootstrap=1') && init?.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              valid: true,
+              code: 'NEWHOUSE26',
+              guestName: 'Morgan Lee',
+              bootstrap: {
+                address: {
+                  addressLine1: '',
+                  addressLine2: '',
+                  city: '',
+                  state: '',
+                  zipCode: '',
+                  country: '',
+                },
+                householdName: 'Lee Household',
+                members: [
+                  {
+                    id: 'm-morgan',
+                    fullName: 'Morgan Lee',
+                    firstName: 'Morgan',
+                    lastName: 'Lee',
+                    role: 'PRIMARY',
+                    email: null,
+                    phone: null,
+                    dietaryNotes: '',
+                    tags: [],
+                    displayOrder: 0,
+                    seatNumber: null,
+                  },
+                ],
+                rsvpDraft: null,
+                schedule: {
+                  events: [
+                    {
+                      id: 'se-ceremony',
+                      title: 'Garden Ceremony',
+                      startTime: '2026-12-31T17:00:00Z',
+                      endTime: '2026-12-31T18:00:00Z',
+                      category: 'Ceremony',
+                      locationName: 'Rose Lawn',
+                      location: '',
+                      attireRules: null,
+                      description: '',
+                      isPrivate: false,
+                      isReadOnly: false,
+                      mealOptions: [],
+                      customQuestions: [],
+                      userRsvp: null,
+                    },
+                  ],
+                  plusOneAllocations: 0,
+                  savedPlusOneNames: [],
+                  rsvpOpen: true,
+                  rsvpDeadlineDate: '2026-12-01',
+                  rsvpFormattedDeadline: 'December 1, 2026',
+                  timezone: 'UTC',
+                  rsvpClosedMessage: null,
+                  showAddToCalendar: false,
+                },
+              },
+            },
+          }),
+        } as any;
+      }
+
+      throw new Error(`Unexpected network request: ${url}`);
+    });
+    global.fetch = fetchMock;
+
+    const scheduleNodes = [
+      {
+        id: 'se-ceremony',
+        type: 'Schedule' as const,
+        tags: ['Homepage', 'Schedule'],
+        data: {
+          title: 'Garden Ceremony',
+          startTime: '2026-12-31T17:00:00Z',
+          endTime: '2026-12-31T18:00:00Z',
+          locationName: 'Rose Lawn',
+          categoryTags: ['Ceremony'],
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ];
+
+    try {
+      render(
+        <ToastProvider>
+          <HomePageClient config={mockConfig} contentNodes={scheduleNodes as any} />
+        </ToastProvider>
+      );
+
+      // Wait for InteractiveTimeline's initial /api/schedule fetch to resolve (private event appears)
+      expect(await screen.findByText('Private Rehearsal Dinner')).toBeInTheDocument();
+      fetchMock.mockClear();
+
+      // Open Respond to Events drawer -> 0 network requests, 0 spinners, immediate workspace render!
+      fireEvent.click(screen.getByTestId('schedule-respond-to-events-button'));
+
+      expect(screen.queryByText(/Checking your household invitation/i)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('rsvp-workspace-loading')).not.toBeInTheDocument();
+      const workspace = screen.getByTestId('household-rsvp-workspace');
+      expect(within(workspace).getByTestId('rsvp-card-se-ceremony')).toBeInTheDocument();
+      expect(within(workspace).getByTestId('rsvp-card-se-rehearsal')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('rsvp-member-row-se-ceremony-m-taylor')).getByRole('radio', {
+          name: 'Attending',
+        })
+      ).toHaveAttribute('aria-checked', 'true');
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(0);
+
+      // Simulate external Switch Household / session clear -> refreshes timeline and prompts for invitation code
+      const { notifyGuestSessionChanged } = await import('@/utils/guestSessionEvents');
+      activeHousehold = 'NONE';
+      await act(async () => {
+        notifyGuestSessionChanged();
+      });
+
+      expect(await screen.findByTestId('schedule-rsvp-drawer-signin')).toBeInTheDocument();
+      expect(screen.queryByTestId('household-rsvp-workspace')).not.toBeInTheDocument();
+
+      // Submitting a valid code inside the drawer unlocks the new household workspace without extra address/schedule fetches
+      fetchMock.mockClear();
+      fireEvent.change(screen.getByLabelText('Invitation Code'), {
+        target: { value: 'NEWHOUSE26' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Continue to Household RSVPs/i }));
+
+      expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('rsvp-member-row-se-ceremony-m-morgan')).getByText('Morgan Lee')
+      ).toBeInTheDocument();
+      const drawerCalls = fetchMock.mock.calls.map((c) => String(c[0]));
+      expect(drawerCalls.some((u) => u.includes('/api/guest/address'))).toBe(false);
+      expect(drawerCalls[0]).toBe('/api/registry/validate-code?bootstrap=1');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });
 
 

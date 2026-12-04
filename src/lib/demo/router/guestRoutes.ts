@@ -3,6 +3,10 @@ import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
 import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
 import { isFeatureEnabled } from '@/lib/modules';
 import {
+  isBootstrapFlagEnabled,
+  type GuestWorkspaceBootstrapSnapshot,
+} from '@/types/guestBootstrap';
+import {
   DEFAULT_RSVP_CLOSED_MESSAGE,
   evaluateRsvpCutoff,
 } from '@/utils/rsvpDeadline';
@@ -261,8 +265,75 @@ function buildScheduleForGuest(invitationCode?: string | null) {
   });
 }
 
+export function buildDemoGuestBootstrap(
+  matchedGuest: InvitationCodeDTO
+): GuestWorkspaceBootstrapSnapshot {
+  const settings = getEffectiveDemoSettings();
+  const cutoff = evaluateRsvpCutoff({
+    rsvpOpen: Boolean(settings.rsvpOpen),
+    rsvpDeadlineDate:
+      typeof settings.rsvpDeadlineDate === 'string' ? settings.rsvpDeadlineDate : null,
+    rsvpGracePeriodHours: Number(settings.rsvpGracePeriodHours ?? 0),
+    rsvpClosedMessage:
+      typeof settings.rsvpClosedMessage === 'string'
+        ? settings.rsvpClosedMessage
+        : DEFAULT_RSVP_CLOSED_MESSAGE,
+    timezone: typeof settings.timezone === 'string' ? settings.timezone : 'America/Chicago',
+  });
+  const dataset = getActiveArchetypeDataset();
+  const savedPlusOneNames = Array.from(
+    new Set(
+      dataset.subEventRsvps
+        .filter((r) => r.invitationCodeId === matchedGuest.id)
+        .flatMap((r) => r.plusOneNames || [])
+        .filter((n) => Boolean(n) && !isPlaceholderPlusOneName(n))
+    )
+  );
+  const events = buildScheduleForGuest(matchedGuest.code);
+  const members = buildDemoHouseholdMembersForGuest(matchedGuest).map((member, idx) => ({
+    id: member.id,
+    fullName: member.fullName,
+    firstName: member.firstName ?? '',
+    lastName: member.lastName ?? '',
+    role: member.role,
+    email: member.email ?? null,
+    phone: member.phone ?? null,
+    dietaryNotes: member.dietaryNotes ?? null,
+    tags: Array.isArray(member.tags) ? member.tags : [],
+    displayOrder: typeof member.displayOrder === 'number' ? member.displayOrder : idx,
+    seatNumber: member.seatNumber ?? null,
+  }));
+
+  return {
+    address: {
+      addressLine1: matchedGuest.addressLine1 || '',
+      addressLine2: matchedGuest.addressLine2 || '',
+      city: matchedGuest.city || '',
+      state: matchedGuest.state || '',
+      zipCode: matchedGuest.zipCode || '',
+      country: matchedGuest.country || '',
+    },
+    householdName: matchedGuest.householdName || '',
+    members,
+    rsvpDraft: extractRsvpDraft(matchedGuest.extraFields),
+    schedule: {
+      events: events as unknown as GuestWorkspaceBootstrapSnapshot['schedule']['events'],
+      plusOneAllocations: Math.max(0, matchedGuest.plusOneAllocations ?? 0),
+      savedPlusOneNames,
+      rsvpOpen: cutoff.isOpen,
+      rsvpDeadlineDate: cutoff.deadlineDate,
+      rsvpFormattedDeadline: cutoff.formattedDeadline,
+      timezone: cutoff.timezone,
+      rsvpClosedMessage: cutoff.closedMessage,
+      showAddToCalendar:
+        (settings.showAddToCalendar !== false) &&
+        isFeatureEnabled('addToCalendar', settings.modules),
+    },
+  };
+}
+
 export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response | null> {
-  const { path, method, init, rawInput } = ctx;
+  const { path, method, init, rawInput, url } = ctx;
 
   // 1. Unified Guest Session Endpoint (#1277)
   if (path === '/api/guest/session') {
@@ -278,6 +349,7 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       });
     }
     if (method === 'GET') {
+      const includeBootstrap = isBootstrapFlagEnabled(url.searchParams.get('bootstrap'));
       const session = getDemoState().guestSession;
       const activeGuest = session ? findDemoGuestByCode(session.invitationCode) : null;
       if (!session || !activeGuest) {
@@ -297,6 +369,7 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
         code: activeGuest.code,
         guestName: activeGuest.guestName || session.guestName,
         hasPasscodeSession: false,
+        ...(includeBootstrap ? { bootstrap: buildDemoGuestBootstrap(activeGuest) } : {}),
       });
     }
   }
@@ -967,6 +1040,7 @@ export async function handleGuestRoutes(ctx: DemoRouteContext): Promise<Response
       success: true,
       data: schedule,
       isGuest: Boolean(matchedGuest),
+      invitationCode: matchedGuest?.code ?? null,
       guestName: matchedGuest?.guestName ?? null,
       householdName: matchedGuest?.householdName ?? null,
       householdMembers,

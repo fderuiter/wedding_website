@@ -52,6 +52,7 @@ import {
   sanitizeRsvpClosedMessage,
 } from '@/utils/rsvpDeadline';
 import { withBasePath } from '@/lib/basePath';
+import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
 
 interface CategoryColorStyle {
   bg?: string;
@@ -114,6 +115,7 @@ interface InteractiveTimelineProps {
   showAddToCalendar?: boolean;
   headerAction?: React.ReactNode;
   onRsvpStatusChange?: (_status: ScheduleRsvpStatusInfo) => void;
+  onScheduleLoaded?: (_snapshot: HomepageScheduleSessionSnapshot) => void;
   onRequestInvitationCode?: () => void;
 }
 
@@ -376,6 +378,7 @@ export default function InteractiveTimeline({
   showAddToCalendar: showAddToCalendarProp,
   headerAction,
   onRsvpStatusChange,
+  onScheduleLoaded,
   onRequestInvitationCode,
 }: InteractiveTimelineProps) {
   const theme = useTheme();
@@ -417,6 +420,40 @@ export default function InteractiveTimeline({
   useEffect(() => {
     onRsvpStatusChangeRef.current = onRsvpStatusChange;
   }, [onRsvpStatusChange]);
+
+  const onScheduleLoadedRef = useRef(onScheduleLoaded);
+  useEffect(() => {
+    onScheduleLoadedRef.current = onScheduleLoaded;
+  }, [onScheduleLoaded]);
+
+  const scheduleSnapshotDefaultsRef = useRef({
+    initialNodes,
+    rsvpOpenProp,
+    rsvpFormattedDeadlineProp,
+    rsvpClosedMessageProp,
+    showAddToCalendarProp,
+    timezone,
+    themeTimezone: theme.timezone,
+  });
+  useEffect(() => {
+    scheduleSnapshotDefaultsRef.current = {
+      initialNodes,
+      rsvpOpenProp,
+      rsvpFormattedDeadlineProp,
+      rsvpClosedMessageProp,
+      showAddToCalendarProp,
+      timezone,
+      themeTimezone: theme.timezone,
+    };
+  }, [
+    initialNodes,
+    rsvpOpenProp,
+    rsvpFormattedDeadlineProp,
+    rsvpClosedMessageProp,
+    showAddToCalendarProp,
+    timezone,
+    theme.timezone,
+  ]);
 
   const effectiveRsvpOpen =
     apiRsvpOpen !== undefined ? apiRsvpOpen : (rsvpOpenProp ?? true);
@@ -727,6 +764,93 @@ export default function InteractiveTimeline({
           });
           setSubEventsFromApi(mapped);
           initializeEvents(mapped, resolvedSavedNames, effectiveMembersForInit);
+        }
+
+        if (onScheduleLoadedRef.current) {
+          const snapshotDefaults = scheduleSnapshotDefaultsRef.current;
+          const hasExplicitInviteField = 'invitationCode' in json;
+          const resolvedInvitationCode =
+            typeof json.invitationCode === 'string' && json.invitationCode.trim()
+              ? json.invitationCode.trim()
+              : null;
+          const isAuthenticatedHousehold = hasExplicitInviteField
+            ? Boolean(json.isGuest && resolvedInvitationCode)
+            : typeof json.isGuest === 'boolean'
+              ? json.isGuest
+              : Boolean(json.guestName);
+          const snapshotEvents =
+            Array.isArray(data) && (data.length > 0 || snapshotDefaults.initialNodes.length === 0)
+              ? data
+              : normalizeEvents(snapshotDefaults.initialNodes).map((ev) => ({
+                id: ev.id,
+                title: ev.title,
+                startTime: ev.startTime,
+                endTime: ev.endTime || '',
+                category: ev.categoryTags[0] || 'Events',
+                locationName: ev.locationName || '',
+                location: ev.location || '',
+                attireRules: ev.attireRules || null,
+                description: ev.description || '',
+                isPrivate: Boolean(ev.isPrivate),
+                isReadOnly: Boolean(ev.isReadOnly),
+                mealOptions: ev.mealOptions ?? [],
+                customQuestions: ev.customQuestions ?? [],
+                userRsvp: ev.userRsvp ?? null,
+              }));
+
+          onScheduleLoadedRef.current({
+            isGuest: isAuthenticatedHousehold,
+            invitationCode: isAuthenticatedHousehold ? resolvedInvitationCode : null,
+            guestName: isAuthenticatedHousehold ? (json.guestName || null) : null,
+            householdName: isAuthenticatedHousehold ? (json.householdName ?? null) : null,
+            members: isAuthenticatedHousehold
+              ? (resolvedHouseholdMembers ?? []).map((m, idx) => ({
+                id: m.id,
+                fullName: m.fullName,
+                firstName: m.firstName ?? '',
+                lastName: m.lastName ?? '',
+                role: m.role,
+                email: m.email ?? null,
+                phone: m.phone ?? null,
+                dietaryNotes: m.dietaryNotes ?? null,
+                tags: Array.isArray(m.tags) ? m.tags : [],
+                displayOrder: m.displayOrder ?? idx,
+                seatNumber: null,
+              }))
+              : [],
+            rsvpDraft: isAuthenticatedHousehold ? (json.rsvpDraft ?? null) : null,
+            schedule: {
+              events: snapshotEvents,
+              plusOneAllocations:
+                typeof json.plusOneAllocations === 'number'
+                  ? Math.max(0, json.plusOneAllocations)
+                  : null,
+              savedPlusOneNames: resolvedSavedNames ?? [],
+              rsvpOpen:
+                typeof json.rsvpOpen === 'boolean'
+                  ? json.rsvpOpen
+                  : (snapshotDefaults.rsvpOpenProp ?? true),
+              rsvpDeadlineDate:
+                'rsvpDeadlineDate' in json ? (json.rsvpDeadlineDate ?? null) : null,
+              rsvpFormattedDeadline:
+                'rsvpFormattedDeadline' in json
+                  ? (json.rsvpFormattedDeadline ?? null)
+                  : (snapshotDefaults.rsvpFormattedDeadlineProp ?? null),
+              timezone:
+                (typeof json.timezone === 'string' && json.timezone.trim()) ||
+                snapshotDefaults.timezone ||
+                snapshotDefaults.themeTimezone ||
+                'UTC',
+              rsvpClosedMessage:
+                typeof json.rsvpClosedMessage === 'string'
+                  ? json.rsvpClosedMessage
+                  : (snapshotDefaults.rsvpClosedMessageProp ?? null),
+              showAddToCalendar:
+                typeof json.showAddToCalendar === 'boolean'
+                  ? json.showAddToCalendar
+                  : Boolean(snapshotDefaults.showAddToCalendarProp),
+            },
+          });
         }
         setScheduleLoadError(null);
       } else if (res.status >= 500 && initialNodes.length === 0 && emptyStateMessage) {
