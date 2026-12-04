@@ -2,13 +2,25 @@ import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { MediaDTO, MediaSchema } from './schemas';
-import { ContentNodeSchema, type ContentNodeDTO } from '@/features/content';
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
 import { logger } from '@/lib/logger';
 import { ApiError } from '@/utils/ApiError';
-import { generateSecureUUID } from '@/utils/uuid';
+import {
+  applyPhotoMetadataOverrides,
+  buildGalleryPhotoData,
+  isManagedStorageAssetUrl,
+  isNodePublishedToGallery,
+  normalizeRawRecordDates,
+  resolveNodeModerationStatus,
+  type ModerationStatus,
+} from './photoMetadataHelpers';
+import {
+  persistGuestPhotosBatchInTx,
+  type GuestPhotoBatchCreatedItem,
+  type GuestPhotoBatchItemInput,
+} from './guestPhotoBatchPersistence';
 
 export interface MediaPaginationOptions {
   page?: number;
@@ -33,181 +45,12 @@ type MediaWriteInput = Omit<
   uploaderName?: string;
 };
 
-interface PhotoMetadataOverrides {
-  caption?: string;
-  uploaderName?: string;
-}
-
-interface GuestPhotoBatchItemInput {
-  url: string;
-  altText?: string | null;
-  title?: string;
-  isDecorative?: boolean;
-  isSample?: boolean;
-  status?: 'APPROVED' | 'PENDING';
-  isVisible?: boolean;
-  uploaderName?: string;
-  caption?: string;
-  originalFilename?: string;
-  tags?: string[];
-}
-
-interface GuestPhotoBatchCreatedItem {
-  media: MediaDTO;
-  node: ContentNodeDTO;
-}
-
-function isMockDelegateFn(fn: unknown): boolean {
-  return Boolean(
-    fn &&
-      typeof fn === 'function' &&
-      ('_isMockFunction' in fn || 'mock' in fn)
-  );
-}
-
-function applyPhotoMetadataOverrides(
-  baseData: Record<string, any>,
-  overrides?: PhotoMetadataOverrides
-): Record<string, any> {
-  const next = { ...baseData };
-  if (!overrides) {
-    return next;
-  }
-  if (overrides.caption !== undefined) {
-    const trimmed = overrides.caption.trim();
-    if (trimmed) {
-      next.caption = trimmed;
-    } else {
-      delete next.caption;
-    }
-  }
-  if (overrides.uploaderName !== undefined) {
-    const trimmed = overrides.uploaderName.trim();
-    if (trimmed) {
-      next.uploaderName = trimmed;
-    } else {
-      delete next.uploaderName;
-    }
-  }
-  return next;
-}
-
-function buildGalleryPhotoData(
-  media: { id: string; url: string; altText: string | null; isDecorative: boolean },
-  existingData?: Record<string, any>,
-  overrides?: PhotoMetadataOverrides
-): Record<string, any> {
-  const withMetadata = applyPhotoMetadataOverrides(existingData || {}, overrides);
-  const effectiveCaption =
-    typeof withMetadata.caption === 'string' && withMetadata.caption.trim()
-      ? withMetadata.caption.trim()
-      : undefined;
-  const effectiveUploader =
-    typeof withMetadata.uploaderName === 'string' && withMetadata.uploaderName.trim()
-      ? withMetadata.uploaderName.trim()
-      : undefined;
-  const effectiveLabel = !media.isDecorative && media.altText ? media.altText : undefined;
-  const fallbackGuestLabel =
-    effectiveCaption || (effectiveUploader ? `Photo by ${effectiveUploader}` : undefined);
-
-  return {
-    ...withMetadata,
-    url: media.url,
-    title:
-      effectiveLabel ??
-      (media.isDecorative ? undefined : fallbackGuestLabel ?? withMetadata.title),
-    altText: effectiveLabel ?? (media.isDecorative ? undefined : fallbackGuestLabel),
-    status: 'APPROVED' as const,
-    isVisible: true,
-    mediaId: media.id,
-    publishToGallery: true,
-  };
-}
-
-function isNodePublishedToGallery(nodeData: Record<string, any> | null | undefined): boolean {
-  if (!nodeData) return false;
-  if (nodeData.status === 'PENDING' || nodeData.status === 'REJECTED') {
-    return false;
-  }
-  return nodeData.isVisible !== false;
-}
-
-type ModerationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
-
-function resolveNodeModerationStatus(
-  nodeData: Record<string, any> | null | undefined
-): ModerationStatus | undefined {
-  if (!nodeData || typeof nodeData !== 'object') return undefined;
-  const raw = typeof nodeData.status === 'string' ? nodeData.status.toUpperCase() : undefined;
-  if (raw === 'PENDING' || raw === 'APPROVED' || raw === 'REJECTED') {
-    return raw;
-  }
-  return 'APPROVED';
-}
-
-function isManagedStorageAssetUrl(rawUrl: string | null | undefined): boolean {
-  if (!rawUrl || typeof rawUrl !== 'string') {
-    return false;
-  }
-  const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.startsWith('data:')) {
-    return false;
-  }
-  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('uploads/')) {
-    return true;
-  }
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.pathname.startsWith('/uploads/')) {
-        return true;
-      }
-      const s3PublicUrl = process.env.S3_PUBLIC_URL?.trim().replace(/\/$/, '');
-      if (s3PublicUrl && (trimmed === s3PublicUrl || trimmed.startsWith(`${s3PublicUrl}/`))) {
-        return true;
-      }
-      const s3Bucket = process.env.S3_BUCKET?.trim();
-      if (s3Bucket) {
-        if (
-          parsed.hostname.toLowerCase().startsWith(`${s3Bucket.toLowerCase()}.`) ||
-          parsed.pathname.startsWith(`/${s3Bucket}/`)
-        ) {
-          return true;
-        }
-      }
-      const s3Endpoint = process.env.S3_ENDPOINT?.trim().replace(/\/$/, '');
-      if (s3Endpoint && trimmed.startsWith(`${s3Endpoint}/`)) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 const STORAGE_DELETE_CONCURRENCY = 8;
 
 interface DeleteMediaBatchOptions {
   tx?: any;
   skipLinkedNodeCleanup?: boolean;
   skipStorageCleanup?: boolean;
-}
-
-function normalizeRawRecordDates<T extends Record<string, any>>(record: T): T {
-  if (!record || typeof record !== 'object') {
-    return record;
-  }
-  return {
-    ...record,
-    ...('tags' in record && !Array.isArray(record.tags) ? { tags: [] } : {}),
-    ...(record.createdAt !== undefined && !(record.createdAt instanceof Date)
-      ? { createdAt: new Date(record.createdAt) }
-      : {}),
-    ...(record.updatedAt !== undefined && !(record.updatedAt instanceof Date)
-      ? { updatedAt: new Date(record.updatedAt) }
-      : {}),
-  };
 }
 
 export async function unlinkManagedStorageUrls(
@@ -425,150 +268,9 @@ export class MediaRepository {
       return [];
     }
 
-    return executeInTransaction(this.client, async (tx) => {
-      const baseNowMs = Date.now();
-      const preparedEntries = items.map((item, index) => {
-        const mediaId = generateSecureUUID();
-        const nodeId = generateSecureUUID();
-        const timestamp = new Date(baseNowMs + index);
-        const trimmedCaption = item.caption?.trim() || undefined;
-        const trimmedUploader = item.uploaderName?.trim() || undefined;
-        const isDecorative = item.isDecorative ?? false;
-        const isSample = item.isSample ?? false;
-        const publicTitle =
-          item.title?.trim() ||
-          (typeof item.altText === 'string' && item.altText.trim()
-            ? item.altText.trim()
-            : undefined) ||
-          trimmedCaption ||
-          (trimmedUploader ? `Photo by ${trimmedUploader}` : 'Guest Photo');
-        const resolvedAltText =
-          item.altText !== undefined ? item.altText : isDecorative ? null : publicTitle;
-        const resolvedStatus: 'APPROVED' | 'PENDING' =
-          item.status ?? (item.isVisible ? 'APPROVED' : 'PENDING');
-        const resolvedVisible = item.isVisible ?? resolvedStatus === 'APPROVED';
-        const resolvedTags = Array.isArray(item.tags)
-          ? [...item.tags]
-          : ['gallery', 'guest-upload'];
-
-        const mediaRow = {
-          id: mediaId,
-          url: item.url,
-          altText: resolvedAltText,
-          isDecorative,
-          isSample,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        };
-
-        const buildNodeRow = (persistedMediaId: string) => ({
-          id: nodeId,
-          type: 'Photo' as const,
-          tags: resolvedTags,
-          data: {
-            url: item.url,
-            isVisible: resolvedVisible,
-            status: resolvedStatus,
-            title: publicTitle,
-            ...(typeof resolvedAltText === 'string' && resolvedAltText
-              ? { altText: resolvedAltText }
-              : {}),
-            mediaId: persistedMediaId,
-            ...(trimmedUploader ? { uploaderName: trimmedUploader } : {}),
-            ...(trimmedCaption ? { caption: trimmedCaption } : {}),
-            ...(item.originalFilename ? { originalFilename: item.originalFilename } : {}),
-          },
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        });
-
-        return {
-          mediaRow,
-          nodeRow: buildNodeRow(mediaId),
-          buildNodeRow,
-          trimmedCaption,
-          trimmedUploader,
-          resolvedStatus,
-        };
-      });
-
-      let persistedMediaRows: Array<Record<string, any>>;
-      if (typeof tx?.media?.createMany === 'function') {
-        const mediaRowsToInsert = preparedEntries.map((entry) => entry.mediaRow);
-        await tx.media.createMany({ data: mediaRowsToInsert });
-        persistedMediaRows = mediaRowsToInsert;
-      } else {
-        persistedMediaRows = [];
-        for (const entry of preparedEntries) {
-          const created = await tx.media.create({ data: entry.mediaRow });
-          persistedMediaRows.push(normalizeRawRecordDates({ ...entry.mediaRow, ...created }));
-        }
-      }
-
-      const nodeRowsToInsert = preparedEntries.map((entry, index) => {
-        const persistedMediaId = String(persistedMediaRows[index]!.id);
-        return persistedMediaId === entry.mediaRow.id
-          ? entry.nodeRow
-          : entry.buildNodeRow(persistedMediaId);
-      });
-
-      let persistedNodeRows: Array<Record<string, any>>;
-      if (typeof tx?.contentNode?.createMany === 'function') {
-        await tx.contentNode.createMany({ data: nodeRowsToInsert });
-        persistedNodeRows = nodeRowsToInsert;
-      } else {
-        persistedNodeRows = [];
-        for (const nodeRow of nodeRowsToInsert) {
-          const created = await tx.contentNode.create({ data: nodeRow });
-          persistedNodeRows.push(normalizeRawRecordDates({ ...nodeRow, ...created }));
-        }
-      }
-
-      const snapshotClient = tx || prisma;
-      if (
-        typeof snapshotClient?.snapshotVersion?.createMany === 'function' ||
-        isMockDelegateFn(createBatchAuditSnapshots)
-      ) {
-        await createBatchAuditSnapshots('Media', persistedMediaRows, author, tx, {
-          skipPrune: true,
-        });
-        await createBatchAuditSnapshots('ContentNode', persistedNodeRows, author, tx, {
-          skipPrune: true,
-        });
-      } else if (
-        typeof snapshotClient?.snapshotVersion?.create === 'function' ||
-        isMockDelegateFn(createAuditSnapshot)
-      ) {
-        for (const mediaRow of persistedMediaRows) {
-          await createAuditSnapshot('Media', mediaRow.id, mediaRow, author, tx, {
-            skipPrune: true,
-          });
-        }
-        for (const nodeRow of persistedNodeRows) {
-          await createAuditSnapshot('ContentNode', nodeRow.id, nodeRow, author, tx, {
-            skipPrune: true,
-          });
-        }
-      }
-
-      return preparedEntries.map((entry, index) => {
-        const parsedMedia = MediaSchema.parse({
-          ...persistedMediaRows[index],
-          moderationStatus: entry.resolvedStatus,
-          ...(entry.trimmedCaption ? { caption: entry.trimmedCaption } : {}),
-          ...(entry.trimmedUploader ? { uploaderName: entry.trimmedUploader } : {}),
-        });
-        const rawNode = persistedNodeRows[index]!;
-        const parsedNode =
-          typeof ContentNodeSchema?.parse === 'function'
-            ? ContentNodeSchema.parse(rawNode)
-            : (rawNode as ContentNodeDTO);
-        return {
-          media: parsedMedia,
-          node: parsedNode,
-        };
-      });
-    });
+    return executeInTransaction(this.client, (tx) =>
+      persistGuestPhotosBatchInTx(tx, items, author)
+    );
   }
 
   async updateMedia(id: string, data: Partial<MediaWriteInput>, author: string = 'System') {
