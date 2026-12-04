@@ -19,6 +19,19 @@ import {
 } from '@/core/auth/tenantClaims.node';
 import { findVerifiedRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import { hasAddressCollectionTag } from '@/features/registry';
+import {
+  buildGuestWorkspaceBootstrap,
+  isBootstrapFlagEnabled,
+} from '@/lib/guestPortalBootstrap';
+import {
+  buildHydratedGuestInvitation,
+  setHydratedGuestInvitation,
+} from '@/lib/requestContext';
+
+const PRIVATE_SESSION_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  Vary: 'Cookie',
+} as const;
 
 function safeComparePasscode(a: string, b: string): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -113,6 +126,9 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
 export const POST = withApiMiddleware(async (request: NextRequest) => {
   assertJsonContentType(request);
+  const { searchParams } = new URL(request.url);
+  const bootstrapParam = searchParams.get('bootstrap');
+  const includeBootstrap = isBootstrapFlagEnabled(bootstrapParam);
 
   let rawBody: unknown;
   try {
@@ -190,12 +206,29 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       ? invite.email.trim()
       : null;
 
-  const response = NextResponse.json({
-    valid: true,
-    guestName: invite.guestName,
-    code: invite.code,
-    email: resolvedEmail,
-  });
+  let bootstrap;
+  if (includeBootstrap) {
+    setHydratedGuestInvitation(
+      buildHydratedGuestInvitation(
+        invite as unknown as Record<string, unknown>,
+        invite.code,
+        invite.guestName
+      ),
+      request
+    );
+    bootstrap = await buildGuestWorkspaceBootstrap(invite.code, request);
+  }
+
+  const response = NextResponse.json(
+    {
+      valid: true,
+      guestName: invite.guestName,
+      code: invite.code,
+      email: resolvedEmail,
+      ...(bootstrap ? { bootstrap } : {}),
+    },
+    bootstrap ? { headers: PRIVATE_SESSION_HEADERS } : undefined
+  );
 
   setGuestInviteSessionCookie(response, token, request);
   return response;

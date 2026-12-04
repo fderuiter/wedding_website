@@ -542,22 +542,69 @@ export function hasExportModifier(node: ts.Node): boolean {
   );
 }
 
+interface AstTraversalCache {
+  resolvedModules: Map<string, string | null>;
+  moduleExports: Map<string, { values: Set<string>; types: Set<string> }>;
+  exportOrigins: Map<string, { filePath: string; originalName: string } | null>;
+  apiRouteEntries: Map<string, ApiRouteEntry[]>;
+}
+
+const parsedSourceFileCache = new Map<
+  string,
+  { sourceText: string; sourceFile: ts.SourceFile }
+>();
+
+let activeTraversalCache: AstTraversalCache | null = null;
+
+function withAstTraversalCache<T>(fn: () => T): T {
+  if (activeTraversalCache) {
+    return fn();
+  }
+  activeTraversalCache = {
+    resolvedModules: new Map(),
+    moduleExports: new Map(),
+    exportOrigins: new Map(),
+    apiRouteEntries: new Map(),
+  };
+  try {
+    return fn();
+  } finally {
+    activeTraversalCache = null;
+  }
+}
+
 export function parseTsSourceFile(filePath: string): ts.SourceFile {
   const sourceText = fs.readFileSync(filePath, 'utf8');
+  const cached = parsedSourceFileCache.get(filePath);
+  if (cached && cached.sourceText === sourceText) {
+    return cached.sourceFile;
+  }
   const scriptKind =
     filePath.endsWith('.tsx') || filePath.endsWith('.jsx')
       ? ts.ScriptKind.TSX
       : ts.ScriptKind.TS;
-  return ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind);
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind);
+  parsedSourceFileCache.set(filePath, { sourceText, sourceFile });
+  return sourceFile;
 }
 
 export function resolveLocalTsModule(fromFile: string, specifier: string, rootDir: string): string | null {
+  const cacheKey = activeTraversalCache
+    ? `${rootDir}\0${path.dirname(fromFile)}\0${specifier}`
+    : null;
+  if (cacheKey && activeTraversalCache!.resolvedModules.has(cacheKey)) {
+    return activeTraversalCache!.resolvedModules.get(cacheKey)!;
+  }
+
   let base: string;
   if (specifier.startsWith('@/')) {
     base = path.join(rootDir, 'src', specifier.slice(2));
   } else if (specifier.startsWith('.')) {
     base = path.resolve(path.dirname(fromFile), specifier);
   } else {
+    if (cacheKey) {
+      activeTraversalCache!.resolvedModules.set(cacheKey, null);
+    }
     return null;
   }
 
@@ -574,10 +621,16 @@ export function resolveLocalTsModule(fromFile: string, specifier: string, rootDi
 
   for (const candidate of candidates) {
     if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      if (cacheKey) {
+        activeTraversalCache!.resolvedModules.set(cacheKey, candidate);
+      }
       return candidate;
     }
   }
 
+  if (cacheKey) {
+    activeTraversalCache!.resolvedModules.set(cacheKey, null);
+  }
   return null;
 }
 
@@ -602,6 +655,13 @@ export function collectModuleExports(
   rootDir: string,
   visited: Set<string> = new Set(),
 ): { values: Set<string>; types: Set<string> } {
+  const cacheKey =
+    activeTraversalCache && visited.size === 0 ? `${rootDir}\0${filePath}` : null;
+  if (cacheKey && activeTraversalCache!.moduleExports.has(cacheKey)) {
+    const cached = activeTraversalCache!.moduleExports.get(cacheKey)!;
+    return { values: new Set(cached.values), types: new Set(cached.types) };
+  }
+
   const values = new Set<string>();
   const types = new Set<string>();
 
@@ -697,6 +757,13 @@ export function collectModuleExports(
     types.delete(v);
   }
 
+  if (cacheKey) {
+    activeTraversalCache!.moduleExports.set(cacheKey, {
+      values: new Set(values),
+      types: new Set(types),
+    });
+  }
+
   return { values, types };
 }
 
@@ -729,10 +796,27 @@ export function findExportOriginFile(
   rootDir: string,
   visited: Set<string> = new Set(),
 ): { filePath: string; originalName: string } | null {
+  const cacheKey =
+    activeTraversalCache && visited.size === 0
+      ? `${rootDir}\0${entryFile}\0${symbolName}`
+      : null;
+  if (cacheKey && activeTraversalCache!.exportOrigins.has(cacheKey)) {
+    return activeTraversalCache!.exportOrigins.get(cacheKey)!;
+  }
+
   const visitKey = `${entryFile}::${symbolName}`;
   if (visited.has(visitKey) || !fs.existsSync(entryFile)) {
     return null;
   }
+
+  const remember = (
+    res: { filePath: string; originalName: string } | null,
+  ): { filePath: string; originalName: string } | null => {
+    if (cacheKey) {
+      activeTraversalCache!.exportOrigins.set(cacheKey, res);
+    }
+    return res;
+  };
 
   const nextVisited = new Set(visited);
   nextVisited.add(visitKey);
@@ -750,7 +834,7 @@ export function findExportOriginFile(
         ts.isEnumDeclaration(stmt)) &&
       stmt.name?.text === symbolName
     ) {
-      return { filePath: entryFile, originalName: symbolName };
+      return remember({ filePath: entryFile, originalName: symbolName });
     }
     if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
@@ -762,16 +846,16 @@ export function findExportOriginFile(
             if (imported) {
               const target = resolveLocalTsModule(entryFile, imported.specifier, rootDir);
               if (target) {
-                return (
+                return remember(
                   findExportOriginFile(target, imported.importedName, rootDir, nextVisited) ?? {
                     filePath: target,
                     originalName: imported.importedName,
-                  }
+                  },
                 );
               }
             }
           }
-          return { filePath: entryFile, originalName: symbolName };
+          return remember({ filePath: entryFile, originalName: symbolName });
         }
       }
     }
@@ -788,17 +872,17 @@ export function findExportOriginFile(
         for (const el of stmt.exportClause.elements) {
           if (el.name.text === symbolName) {
             const origName = el.propertyName ? el.propertyName.text : el.name.text;
-            return (
+            return remember(
               findExportOriginFile(resolvedTarget, origName, rootDir, nextVisited) ?? {
                 filePath: resolvedTarget,
                 originalName: origName,
-              }
+              },
             );
           }
         }
       } else if (!stmt.exportClause) {
         const found = findExportOriginFile(resolvedTarget, symbolName, rootDir, nextVisited);
-        if (found) return found;
+        if (found) return remember(found);
       }
     } else if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
       for (const el of stmt.exportClause.elements) {
@@ -808,21 +892,21 @@ export function findExportOriginFile(
           if (imported) {
             const target = resolveLocalTsModule(entryFile, imported.specifier, rootDir);
             if (target) {
-              return (
+              return remember(
                 findExportOriginFile(target, imported.importedName, rootDir, nextVisited) ?? {
                   filePath: target,
                   originalName: imported.importedName,
-                }
+                },
               );
             }
           }
-          return { filePath: entryFile, originalName: localName };
+          return remember({ filePath: entryFile, originalName: localName });
         }
       }
     }
   }
 
-  return null;
+  return remember(null);
 }
 
 function unwrapAstExpression(expr: ts.Expression): ts.Expression {
@@ -1465,72 +1549,80 @@ function resolveRouteAccessTier(
 }
 
 export function collectApiRouteEntries(rootDir: string = ROOT_DIR): ApiRouteEntry[] {
-  const apiRoot = path.join(rootDir, 'src/app/api');
-  const routeFiles = collectApiRouteFiles(apiRoot);
-  const publicApiExclusions = getMiddlewarePublicApiExclusions(rootDir);
-
-  const entries: ApiRouteEntry[] = routeFiles.map((fullPath) => {
-    const relFromRoot = path.relative(rootDir, fullPath).replace(/\\/g, '/');
-    const routePath = '/' + relFromRoot
-      .replace(/^src\/app\//, '')
-      .replace(/\/route\.(tsx|ts|jsx|js)$/, '');
-    const segments = routePath.replace(/^\/api\//, '').split('/');
-    const group = segments[0] || 'root';
-    const methods = extractExportedHttpMethods(fullPath, rootDir);
-
-    const methodAnalyses: Record<string, MethodHandlerAnalysis> = {};
-    const featureChecksByMethod: Record<string, RouteFeatureCheck[]> = {};
-    const unwrappedMethods: string[] = [];
-    let checksInviteSession = false;
-    let checksStripeSignature = false;
-    let importsCalendarHelper = false;
-
-    for (const method of methods) {
-      const analysis = analyzeMethodHandler(fullPath, method, rootDir);
-      methodAnalyses[method] = analysis;
-      featureChecksByMethod[method] = analysis.featureChecks;
-      if (!analysis.usesApiMiddleware) {
-        unwrappedMethods.push(method);
-      }
-      if (analysis.requiresInviteSession) {
-        checksInviteSession = true;
-      }
-      if (analysis.checksStripeSignature) {
-        checksStripeSignature = true;
-      }
-      if (analysis.importsCalendarHelper) {
-        importsCalendarHelper = true;
-      }
+  return withAstTraversalCache(() => {
+    const cachedEntries = activeTraversalCache?.apiRouteEntries.get(rootDir);
+    if (cachedEntries) {
+      return cachedEntries.slice();
     }
 
-    const edgeCookieBypassMethods = HTTP_METHODS.filter((m) =>
-      isMiddlewarePublicApiMethod(routePath, m, publicApiExclusions),
-    );
-    const accessTier = resolveRouteAccessTier(
-      routePath,
-      methods,
-      methodAnalyses,
-      publicApiExclusions,
-    );
+    const apiRoot = path.join(rootDir, 'src/app/api');
+    const routeFiles = collectApiRouteFiles(apiRoot);
+    const publicApiExclusions = getMiddlewarePublicApiExclusions(rootDir);
 
-    return {
-      group,
-      routePath,
-      handlerPath: relFromRoot,
-      methods,
-      accessTier,
-      usesApiMiddleware: methods.length > 0 && unwrappedMethods.length === 0,
-      unwrappedMethods,
-      checksInviteSession,
-      checksStripeSignature,
-      edgeCookieBypassMethods,
-      featureChecksByMethod,
-      importsCalendarHelper,
-    };
+    const entries: ApiRouteEntry[] = routeFiles.map((fullPath) => {
+      const relFromRoot = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+      const routePath = '/' + relFromRoot
+        .replace(/^src\/app\//, '')
+        .replace(/\/route\.(tsx|ts|jsx|js)$/, '');
+      const segments = routePath.replace(/^\/api\//, '').split('/');
+      const group = segments[0] || 'root';
+      const methods = extractExportedHttpMethods(fullPath, rootDir);
+
+      const methodAnalyses: Record<string, MethodHandlerAnalysis> = {};
+      const featureChecksByMethod: Record<string, RouteFeatureCheck[]> = {};
+      const unwrappedMethods: string[] = [];
+      let checksInviteSession = false;
+      let checksStripeSignature = false;
+      let importsCalendarHelper = false;
+
+      for (const method of methods) {
+        const analysis = analyzeMethodHandler(fullPath, method, rootDir);
+        methodAnalyses[method] = analysis;
+        featureChecksByMethod[method] = analysis.featureChecks;
+        if (!analysis.usesApiMiddleware) {
+          unwrappedMethods.push(method);
+        }
+        if (analysis.requiresInviteSession) {
+          checksInviteSession = true;
+        }
+        if (analysis.checksStripeSignature) {
+          checksStripeSignature = true;
+        }
+        if (analysis.importsCalendarHelper) {
+          importsCalendarHelper = true;
+        }
+      }
+
+      const edgeCookieBypassMethods = HTTP_METHODS.filter((m) =>
+        isMiddlewarePublicApiMethod(routePath, m, publicApiExclusions),
+      );
+      const accessTier = resolveRouteAccessTier(
+        routePath,
+        methods,
+        methodAnalyses,
+        publicApiExclusions,
+      );
+
+      return {
+        group,
+        routePath,
+        handlerPath: relFromRoot,
+        methods,
+        accessTier,
+        usesApiMiddleware: methods.length > 0 && unwrappedMethods.length === 0,
+        unwrappedMethods,
+        checksInviteSession,
+        checksStripeSignature,
+        edgeCookieBypassMethods,
+        featureChecksByMethod,
+        importsCalendarHelper,
+      };
+    });
+
+    entries.sort((a, b) => compareAscii(a.group, b.group) || compareAscii(a.routePath, b.routePath));
+    activeTraversalCache?.apiRouteEntries.set(rootDir, entries);
+    return entries.slice();
   });
-
-  entries.sort((a, b) => compareAscii(a.group, b.group) || compareAscii(a.routePath, b.routePath));
-  return entries;
 }
 
 export function generateApiRoutesSection(rootDir: string = ROOT_DIR): string {
@@ -2298,35 +2390,37 @@ export function generateFeatureMetadataTable(
   defaults: Record<string, boolean> = DEFAULT_MODULE_CONFIG,
   rootDir: string = ROOT_DIR,
 ): string {
-  const enforcementByFeature = extractFeatureRuntimeEnforcement(rootDir, metadata);
-  let markdown =
-    '| Feature Identifier | Title | Category | Default | Persistence | Dependencies | UI Route & Render Coverage | API Route Coverage | Description |\n' +
-    '|---|---|---|---|---|---|---|---|---|\n';
+  return withAstTraversalCache(() => {
+    const enforcementByFeature = extractFeatureRuntimeEnforcement(rootDir, metadata);
+    let markdown =
+      '| Feature Identifier | Title | Category | Default | Persistence | Dependencies | UI Route & Render Coverage | API Route Coverage | Description |\n' +
+      '|---|---|---|---|---|---|---|---|---|\n';
 
-  for (const [key, meta] of Object.entries(metadata)) {
-    const defaultVal = defaults[key] ?? true;
-    const enforcement = enforcementByFeature[key] ?? {
-      persistence: '`Virtual DTO`',
-      uiCoverage: 'N/A',
-      apiCoverage: 'N/A',
-    };
-    const deps =
-      meta.dependencies && meta.dependencies.length > 0
-        ? meta.dependencies.map((d) => `Requires \`${escapeMarkdownTableCell(d)}\``).join(', ')
-        : 'None';
+    for (const [key, meta] of Object.entries(metadata)) {
+      const defaultVal = defaults[key] ?? true;
+      const enforcement = enforcementByFeature[key] ?? {
+        persistence: '`Virtual DTO`',
+        uiCoverage: 'N/A',
+        apiCoverage: 'N/A',
+      };
+      const deps =
+        meta.dependencies && meta.dependencies.length > 0
+          ? meta.dependencies.map((d) => `Requires \`${escapeMarkdownTableCell(d)}\``).join(', ')
+          : 'None';
 
-    const title = escapeMarkdownTableCell(meta.title.replace(/\r?\n/g, ' ').trim());
-    const category = escapeMarkdownTableCell(meta.category);
-    const persistence = escapeMarkdownTableCell(enforcement.persistence);
-    const uiCoverage = escapeMarkdownTableCell(enforcement.uiCoverage);
-    const apiCoverage = escapeMarkdownTableCell(enforcement.apiCoverage);
-    const desc = escapeMarkdownTableCell(meta.description.replace(/\r?\n/g, ' ').trim());
+      const title = escapeMarkdownTableCell(meta.title.replace(/\r?\n/g, ' ').trim());
+      const category = escapeMarkdownTableCell(meta.category);
+      const persistence = escapeMarkdownTableCell(enforcement.persistence);
+      const uiCoverage = escapeMarkdownTableCell(enforcement.uiCoverage);
+      const apiCoverage = escapeMarkdownTableCell(enforcement.apiCoverage);
+      const desc = escapeMarkdownTableCell(meta.description.replace(/\r?\n/g, ' ').trim());
 
-    markdown +=
-      `| \`${escapeMarkdownTableCell(key)}\` | ${title} | \`${category}\` | \`${defaultVal}\` | ${persistence} | ${deps} | ${uiCoverage} | ${apiCoverage} | ${desc} |\n`;
-  }
+      markdown +=
+        `| \`${escapeMarkdownTableCell(key)}\` | ${title} | \`${category}\` | \`${defaultVal}\` | ${persistence} | ${deps} | ${uiCoverage} | ${apiCoverage} | ${desc} |\n`;
+    }
 
-  return markdown;
+    return markdown;
+  });
 }
 
 function extractAdminServiceClassInfo(
@@ -2664,74 +2758,76 @@ export function updateFeatureModulesMd(
   rootDir: string = ROOT_DIR,
   options: { check?: boolean } = {},
 ): boolean {
-  const filePath = path.join(rootDir, 'FEATURE_MODULES.md');
-  if (!fs.existsSync(filePath)) {
-    if (options.check) {
-      console.error('Drift detected in FEATURE_MODULES.md');
-      return false;
+  return withAstTraversalCache(() => {
+    const filePath = path.join(rootDir, 'FEATURE_MODULES.md');
+    if (!fs.existsSync(filePath)) {
+      if (options.check) {
+        console.error('Drift detected in FEATURE_MODULES.md');
+        return false;
+      }
+      throw new Error(`FEATURE_MODULES.md not found at ${filePath}`);
     }
-    throw new Error(`FEATURE_MODULES.md not found at ${filePath}`);
-  }
-  const originalContent = fs.readFileSync(filePath, 'utf8');
-  let content = originalContent;
+    const originalContent = fs.readFileSync(filePath, 'utf8');
+    let content = originalContent;
 
-  const metadataRegex =
-    /<!-- BEGIN AUTOGENERATED FEATURE_METADATA -->[\s\S]*?<!-- END AUTOGENERATED FEATURE_METADATA -->/;
-  const registryGuardsRegex =
-    /<!-- BEGIN AUTOGENERATED REGISTRY_GUARDS -->[\s\S]*?<!-- END AUTOGENERATED REGISTRY_GUARDS -->/;
-  const entitiesRegex =
-    /<!-- BEGIN AUTOGENERATED ADMIN_ENTITIES -->[\s\S]*?<!-- END AUTOGENERATED ADMIN_ENTITIES -->/;
-  const barrelsRegex =
-    /<!-- BEGIN AUTOGENERATED FEATURE_BARRELS -->[\s\S]*?<!-- END AUTOGENERATED FEATURE_BARRELS -->/;
+    const metadataRegex =
+      /<!-- BEGIN AUTOGENERATED FEATURE_METADATA -->[\s\S]*?<!-- END AUTOGENERATED FEATURE_METADATA -->/;
+    const registryGuardsRegex =
+      /<!-- BEGIN AUTOGENERATED REGISTRY_GUARDS -->[\s\S]*?<!-- END AUTOGENERATED REGISTRY_GUARDS -->/;
+    const entitiesRegex =
+      /<!-- BEGIN AUTOGENERATED ADMIN_ENTITIES -->[\s\S]*?<!-- END AUTOGENERATED ADMIN_ENTITIES -->/;
+    const barrelsRegex =
+      /<!-- BEGIN AUTOGENERATED FEATURE_BARRELS -->[\s\S]*?<!-- END AUTOGENERATED FEATURE_BARRELS -->/;
 
-  const requiresRegistryGuards = fs.existsSync(path.join(rootDir, 'src/app/api/registry'));
+    const requiresRegistryGuards = fs.existsSync(path.join(rootDir, 'src/app/api/registry'));
 
-  if (
-    !metadataRegex.test(content) ||
-    !entitiesRegex.test(content) ||
-    !barrelsRegex.test(content) ||
-    (requiresRegistryGuards && !registryGuardsRegex.test(content))
-  ) {
-    if (options.check) {
-      console.error('Drift detected in FEATURE_MODULES.md');
-      return false;
+    if (
+      !metadataRegex.test(content) ||
+      !entitiesRegex.test(content) ||
+      !barrelsRegex.test(content) ||
+      (requiresRegistryGuards && !registryGuardsRegex.test(content))
+    ) {
+      if (options.check) {
+        console.error('Drift detected in FEATURE_MODULES.md');
+        return false;
+      }
+      throw new Error(
+        'FEATURE_MODULES.md is missing one or more required AUTOGENERATED HTML marker blocks (FEATURE_METADATA, REGISTRY_GUARDS, ADMIN_ENTITIES, FEATURE_BARRELS).',
+      );
     }
-    throw new Error(
-      'FEATURE_MODULES.md is missing one or more required AUTOGENERATED HTML marker blocks (FEATURE_METADATA, REGISTRY_GUARDS, ADMIN_ENTITIES, FEATURE_BARRELS).',
-    );
-  }
 
-  content = content.replace(
-    metadataRegex,
-    `<!-- BEGIN AUTOGENERATED FEATURE_METADATA -->\n${generateFeatureMetadataTable(FEATURE_METADATA, DEFAULT_MODULE_CONFIG, rootDir)}\n<!-- END AUTOGENERATED FEATURE_METADATA -->`,
-  );
-  if (registryGuardsRegex.test(content)) {
     content = content.replace(
-      registryGuardsRegex,
-      `<!-- BEGIN AUTOGENERATED REGISTRY_GUARDS -->\n${generateRegistryGuardsSection(rootDir)}\n<!-- END AUTOGENERATED REGISTRY_GUARDS -->`,
+      metadataRegex,
+      `<!-- BEGIN AUTOGENERATED FEATURE_METADATA -->\n${generateFeatureMetadataTable(FEATURE_METADATA, DEFAULT_MODULE_CONFIG, rootDir)}\n<!-- END AUTOGENERATED FEATURE_METADATA -->`,
     );
-  }
-  content = content.replace(
-    entitiesRegex,
-    `<!-- BEGIN AUTOGENERATED ADMIN_ENTITIES -->\n${generateAdminEntityTable(rootDir)}\n<!-- END AUTOGENERATED ADMIN_ENTITIES -->`,
-  );
-  content = content.replace(
-    barrelsRegex,
-    `<!-- BEGIN AUTOGENERATED FEATURE_BARRELS -->\n${generateFeatureBarrelsTable(rootDir)}\n<!-- END AUTOGENERATED FEATURE_BARRELS -->`,
-  );
-
-  if (options.check) {
-    if (content !== originalContent) {
-      console.error('Drift detected in FEATURE_MODULES.md');
-      return false;
+    if (registryGuardsRegex.test(content)) {
+      content = content.replace(
+        registryGuardsRegex,
+        `<!-- BEGIN AUTOGENERATED REGISTRY_GUARDS -->\n${generateRegistryGuardsSection(rootDir)}\n<!-- END AUTOGENERATED REGISTRY_GUARDS -->`,
+      );
     }
-    console.log('Verified FEATURE_MODULES.md is in sync');
-    return true;
-  }
+    content = content.replace(
+      entitiesRegex,
+      `<!-- BEGIN AUTOGENERATED ADMIN_ENTITIES -->\n${generateAdminEntityTable(rootDir)}\n<!-- END AUTOGENERATED ADMIN_ENTITIES -->`,
+    );
+    content = content.replace(
+      barrelsRegex,
+      `<!-- BEGIN AUTOGENERATED FEATURE_BARRELS -->\n${generateFeatureBarrelsTable(rootDir)}\n<!-- END AUTOGENERATED FEATURE_BARRELS -->`,
+    );
 
-  fs.writeFileSync(filePath, content);
-  console.log('Successfully updated FEATURE_MODULES.md');
-  return true;
+    if (options.check) {
+      if (content !== originalContent) {
+        console.error('Drift detected in FEATURE_MODULES.md');
+        return false;
+      }
+      console.log('Verified FEATURE_MODULES.md is in sync');
+      return true;
+    }
+
+    fs.writeFileSync(filePath, content);
+    console.log('Successfully updated FEATURE_MODULES.md');
+    return true;
+  });
 }
 
 export async function generateOpenApiSpec() {

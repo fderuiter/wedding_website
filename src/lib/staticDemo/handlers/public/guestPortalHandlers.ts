@@ -1,3 +1,4 @@
+import { isBootstrapFlagEnabled } from '@/types/guestBootstrap';
 import {
   RECOVERY_CONFIRMATION_MESSAGE,
   claimRecoveryCooldown,
@@ -36,6 +37,7 @@ import type {
   StaticDemoStore,
 } from '../../types';
 import {
+  buildStaticDemoGuestBootstrap,
   hasUnpromotedAddressCollectionTag,
   resolveActiveInvitation,
 } from './shared';
@@ -58,7 +60,7 @@ export async function handleGuestPortalPublicRoutes(
   req: NormalizedDemoRequest,
   store: StaticDemoStore,
 ): Promise<Response | null> {
-  const { method, pathname, request } = req;
+  const { method, pathname, request, searchParams } = req;
 
   if (pathname === '/api/guest/session' && (method === 'GET' || method === 'DELETE')) {
     if (method === 'DELETE') {
@@ -115,6 +117,7 @@ export async function handleGuestPortalPublicRoutes(
           hasPasscodeSession: false,
         });
       }
+      const includeBootstrap = isBootstrapFlagEnabled(searchParams.get('bootstrap'));
       return wrapMiddlewareJson({
         status: 'invitation',
         isVerified: true,
@@ -122,6 +125,9 @@ export async function handleGuestPortalPublicRoutes(
         code: matchedInvite.code,
         guestName: matchedInvite.guestName,
         hasPasscodeSession: false,
+        ...(includeBootstrap
+          ? { bootstrap: buildStaticDemoGuestBootstrap(snapshot, matchedInvite) }
+          : {}),
       });
     }
 
@@ -450,10 +456,37 @@ export async function handleGuestPortalPublicRoutes(
       }
     }
     if (Array.isArray(body.members)) {
+      const snap = store.getSnapshot();
+      const currentInvite = resolveActiveInvitation(snap);
+      const existingMembers = currentInvite
+        ? getOrderedDemoHouseholdMembers(snap, currentInvite)
+        : [];
+      const existingById = new Map(existingMembers.map((m) => [m.id, m]));
+      if (currentInvite) {
+        const hasExtraOrUnknown =
+          body.members.length > existingMembers.length ||
+          body.members.some(
+            (raw) =>
+              !raw ||
+              typeof raw !== 'object' ||
+              typeof (raw as Record<string, unknown>).id !== 'string' ||
+              !existingById.has(String((raw as Record<string, unknown>).id))
+          );
+        if (hasExtraOrUnknown) {
+          return errorJson(
+            400,
+            'Cannot add household members beyond your allocated invitation slots.'
+          );
+        }
+      }
       for (const rawMember of body.members) {
         if (!rawMember || typeof rawMember !== 'object') continue;
-        const fullName = String((rawMember as Record<string, unknown>).fullName ?? '').trim();
-        if (fullName && isPlaceholderPlusOneName(fullName)) {
+        const rec = rawMember as Record<string, unknown>;
+        const existing = typeof rec.id === 'string' ? existingById.get(rec.id) : undefined;
+        const role = existing?.role ?? 'PLUS_ONE';
+        const fullName = String(rec.fullName ?? '').trim();
+        const isAllowedOpenSlot = role === 'PLUS_ONE' && fullName === 'Open Plus-One Slot';
+        if (fullName && !isAllowedOpenSlot && isPlaceholderPlusOneName(fullName)) {
           return errorJson(
             400,
             'Please enter a real full name instead of a placeholder like "Plus-One #1".',
@@ -490,12 +523,19 @@ export async function handleGuestPortalPublicRoutes(
         body.members.forEach((raw, idx) => {
           if (!raw || typeof raw !== 'object') return;
           const rec = raw as Record<string, unknown>;
-          const fullName =
-            typeof rec.fullName === 'string' ? rec.fullName.trim() : '';
-          if (!fullName) return;
           const existing =
             typeof rec.id === 'string' ? existingById.get(rec.id) : undefined;
-          const parts = splitMemberFullName(fullName);
+          const rawName =
+            typeof rec.fullName === 'string' ? rec.fullName.trim() : '';
+          const fullName =
+            !rawName && existing?.role === 'PLUS_ONE'
+              ? 'Open Plus-One Slot'
+              : rawName;
+          if (!fullName) return;
+          const isOpenPlusOne = isPlaceholderPlusOneName(fullName);
+          const parts = isOpenPlusOne
+            ? { firstName: '', lastName: '' }
+            : splitMemberFullName(fullName);
           const roleRaw = typeof rec.role === 'string' ? rec.role.toUpperCase() : '';
           const role: DemoHouseholdRole =
             idx === 0

@@ -129,10 +129,19 @@ function hasSettingsDraftChanges(
   for (const key of keys) {
     const currVal = normalizeComparableConfigValue(currentConfig, key);
     const baseVal = normalizeComparableConfigValue(baseConfig, key);
-    if (Object.is(currVal, baseVal)) continue;
-    if (JSON.stringify(currVal) !== JSON.stringify(baseVal)) {
-      return true;
+    if (Object.is(currVal, baseVal)) {
+      continue;
     }
+    if (
+      typeof currVal === 'object' &&
+      currVal !== null &&
+      typeof baseVal === 'object' &&
+      baseVal !== null &&
+      JSON.stringify(currVal) === JSON.stringify(baseVal)
+    ) {
+      continue;
+    }
+    return true;
   }
   return false;
 }

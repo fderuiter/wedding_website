@@ -927,9 +927,19 @@ describe('SQL Migration Backwards Compatibility Linter', () => {
     });
 
     it('passes across all repository migrations in prisma/migrations without modifying historical files', () => {
+      const migrationsRoot = path.join(process.cwd(), 'prisma/migrations');
+      const expectedSqlFiles = fs
+        .readdirSync(migrationsRoot, { withFileTypes: true })
+        .filter(
+          (entry) =>
+            entry.isDirectory() &&
+            fs.existsSync(path.join(migrationsRoot, entry.name, 'migration.sql')),
+        ).length;
+
       const result = verifyMigrations();
       expect(result.valid).toBe(true);
-      expect(result.totalFiles).toBe(53);
+      expect(expectedSqlFiles).toBeGreaterThanOrEqual(54);
+      expect(result.totalFiles).toBe(expectedSqlFiles);
       expect(result.violations).toEqual([]);
       expect(result.errors).toEqual([]);
     });

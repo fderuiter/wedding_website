@@ -1837,4 +1837,57 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(zipText).toContain('manifest.csv');
     expect(zipText).toContain("'=Approved Toast");
   });
+
+  it('supports ?bootstrap=1 on /api/guest/session and /api/registry/validate-code and exposes invitationCode on /api/schedule', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+    const firstInvite = store.getSnapshot().invitationCode[0]!;
+
+    // Unauthenticated guest session omits bootstrap
+    const unauthSessionRes = await router(
+      'http://localhost:3000/api/guest/session?bootstrap=1',
+      { method: 'GET' }
+    );
+    const unauthSessionJson = await unauthSessionRes!.json();
+    expect(unauthSessionJson.data.bootstrap).toBeUndefined();
+
+    // POST /api/registry/validate-code?bootstrap=1 returns complete workspace bootstrap and activates session
+    const validateRes = await router(
+      'http://localhost:3000/api/registry/validate-code?bootstrap=1',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: firstInvite.code }),
+      }
+    );
+    expect(validateRes?.status).toBe(200);
+    const validateJson = await validateRes!.json();
+    expect(validateJson.data.valid).toBe(true);
+    expect(validateJson.data.bootstrap).toEqual(
+      expect.objectContaining({
+        address: expect.objectContaining({
+          addressLine1: expect.any(String),
+        }),
+        members: expect.any(Array),
+        schedule: expect.objectContaining({
+          events: expect.any(Array),
+          rsvpOpen: expect.any(Boolean),
+        }),
+      })
+    );
+
+    // Subsequent GET /api/guest/session?bootstrap=1 and GET /api/schedule reflect authenticated household
+    const authSessionRes = await router(
+      'http://localhost:3000/api/guest/session?bootstrap=1',
+      { method: 'GET' }
+    );
+    const authSessionJson = await authSessionRes!.json();
+    expect(authSessionJson.data.status).toBe('invitation');
+    expect(authSessionJson.data.bootstrap.schedule.events.length).toBeGreaterThan(0);
+
+    const scheduleRes = await router('http://localhost:3000/api/schedule', { method: 'GET' });
+    const scheduleJson = await scheduleRes!.json();
+    expect(scheduleJson.isGuest).toBe(true);
+    expect(scheduleJson.invitationCode).toBe(firstInvite.code);
+  });
 });

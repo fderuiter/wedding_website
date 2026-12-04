@@ -12,9 +12,11 @@ export const DIETARY_TAG_OPTIONS = [
 ] as const;
 
 export const MAX_RSVP_PLUS_ONE_COUNT = 20;
+export const OPEN_PLUS_ONE_PLACEHOLDER = 'Open Plus-One Slot';
 const MAX_PLUS_ONE_NAME_LENGTH = 120;
 
-const PLACEHOLDER_PLUS_ONE_NAME_PATTERN = /^(?:plus[- ]?one(?:\s*#?\d+)?|guest\s*\+\d+)$/i;
+const PLACEHOLDER_PLUS_ONE_NAME_PATTERN =
+  /^(?:open\s+plus[- ]?one(?:\s+slot)?|unnamed\s+plus[- ]?one|plus[- ]?one(?:\s*#?\s*\d+)?|guest(?:\s*[+#]?\s*\d+)?)$/i;
 const DISALLOWED_COMPANION_TEXT_PATTERN = /[<>]|\p{Cc}/u;
 
 export function isPlaceholderPlusOneName(name: string | null | undefined): boolean {

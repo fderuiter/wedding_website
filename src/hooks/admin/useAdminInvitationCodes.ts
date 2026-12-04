@@ -1,6 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/features/admin';
-import type { InvitationCodeDTO, MergeInvitationCodesResult } from '@/features/registry';
+import type {
+  InvitationCodeDTO,
+  MergeDuplicatesOptions,
+  MergeInvitationCodesPreviewResult,
+  MergeInvitationCodesResult,
+} from '@/features/registry';
 import type {
   AdminSingleGuestRsvpOverrideDTO,
   AdminBatchAttendanceOverrideDTO,
@@ -209,13 +214,16 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
     mutationFn: async ({
       primaryId,
       secondaryIds,
+      mergeOptions,
     }: {
       primaryId: string;
       secondaryIds: string[];
+      mergeOptions?: MergeDuplicatesOptions;
     }) =>
       apiClient.post<MergeInvitationCodesResult>(`${INVITATION_CODES_ENDPOINT}/merge`, {
         primaryId,
         secondaryIds,
+        ...(mergeOptions ?? {}),
       }),
     onSuccess: (response, { primaryId, secondaryIds }) => {
       const secondarySet = new Set(secondaryIds);
@@ -238,6 +246,18 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
       showErrorToast: false,
     },
   });
+
+  const previewMergeDuplicates = (
+    primaryId: string,
+    secondaryIds: string[],
+    mergeOptions?: MergeDuplicatesOptions
+  ) =>
+    apiClient.post<MergeInvitationCodesPreviewResult>(`${INVITATION_CODES_ENDPOINT}/merge`, {
+      primaryId,
+      secondaryIds,
+      dryRun: true,
+      ...(mergeOptions ?? {}),
+    });
 
   const { mutateAsync: mutateUpdateGuestRsvps } = useMutation({
     mutationFn: async (payload: AdminSingleGuestRsvpOverrideDTO) =>
@@ -300,8 +320,12 @@ export function useAdminInvitationCodes(options?: AdminHookOptions) {
       tags: string[],
       action: TagUpdateAction = 'add'
     ) => mutateBatchUpdateTags({ ids, tags, action }),
-    mergeDuplicates: (primaryId: string, secondaryIds: string[]) =>
-      mutateMergeDuplicates({ primaryId, secondaryIds }),
+    mergeDuplicates: (
+      primaryId: string,
+      secondaryIds: string[],
+      mergeOptions?: MergeDuplicatesOptions
+    ) => mutateMergeDuplicates({ primaryId, secondaryIds, mergeOptions }),
+    previewMergeDuplicates,
     updateGuestRsvps: (payload: AdminSingleGuestRsvpOverrideDTO) =>
       mutateUpdateGuestRsvps(payload),
     batchUpdateAttendance: (

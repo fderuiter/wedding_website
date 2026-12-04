@@ -146,10 +146,9 @@ export function FormGroup({
   const isRequired = Boolean(groupRequired || controls.some((item) => item.required));
 
   const describedByValue = describedByIds.length > 0 ? describedByIds.join(' ') : undefined;
-
   const normalizedGroupRequired = Boolean(groupRequired);
   const normalizedBusy = Boolean(busy);
-  const contextValue = React.useMemo(
+  const contextValue = React.useMemo<FormItemContextValue>(
     () => ({
       id,
       controlId,
@@ -185,7 +184,7 @@ export function FormGroup({
       registerControl,
       unregisterControl,
       registerMessage,
-    ]
+    ],
   );
 
   return (

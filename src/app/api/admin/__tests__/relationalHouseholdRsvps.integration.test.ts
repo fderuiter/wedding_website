@@ -10,12 +10,19 @@ import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { SubEventService } from '@/features/sub-events';
-import { getAttendanceStatus } from '@/features/registry';
+import {
+  InvitationCodeAdminService,
+  OPEN_PLUS_ONE_PLACEHOLDER,
+  getAttendanceStatus,
+  projectHouseholdScalarsInTx,
+} from '@/features/registry';
 import { POST as submitPublicAddress } from '@/app/api/guest/address/public/route';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 
 describe('Relational Household Members & Per-Member RSVPs (DB Integration)', () => {
+  jest.setTimeout(30_000);
   const subEventService = new SubEventService();
+  const invitationAdminService = new InvitationCodeAdminService();
 
   beforeEach(async () => {
     resetRateLimitsForTesting();
@@ -333,5 +340,430 @@ describe('Relational Household Members & Per-Member RSVPs (DB Integration)', () 
     expect(created?.members[1]?.email).toBe('daniel@example.com');
     expect(created?.members[1]?.phone).toBe('+15550301');
     expect(created?.members[2]?.dietaryNotes).toBe('Dairy allergy');
+  });
+
+  it(
+    'enforces HouseholdMember <-> plusOneAllocations parity across parity backfill SQL, create, update, updateBatch, importBatch, and projectHouseholdScalarsInTx',
+    async () => {
+      const table = await prisma.seatingTable.create({
+        data: { name: 'Table Willow', capacity: 10 },
+      });
+
+      // 1. Seed a drifted invitation with 1 PRIMARY member but plusOneAllocations = 2
+      const drifted = await prisma.invitationCode.create({
+        data: {
+          code: 'DRIFT001',
+          guestName: 'Sofia Alvarez',
+          plusOneAllocations: 2,
+          plusOneFirstName: 'Mateo',
+          plusOneLastName: 'Alvarez',
+          tableId: table.id,
+          seatNumber: 4,
+          plusOneSeatNumbers: [5, 6],
+          members: {
+            create: [
+              {
+                fullName: 'Sofia Alvarez',
+                firstName: 'Sofia',
+                lastName: 'Alvarez',
+                role: 'PRIMARY',
+                displayOrder: 0,
+                seatNumber: 4,
+              },
+            ],
+          },
+        },
+      });
+
+      const paritySqlPath = path.join(
+        process.cwd(),
+        'prisma/migrations/20261201000000_backfill_household_roster_parity/migration.sql'
+      );
+      const parityStatements = readFileSync(paritySqlPath, 'utf8')
+        .split(/;\s*\n/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+
+      for (let pass = 0; pass < 2; pass += 1) {
+        for (const stmt of parityStatements) {
+          await prisma.$executeRawUnsafe(`${stmt};`);
+        }
+      }
+
+      const backfilledMembers = await prisma.householdMember.findMany({
+        where: { invitationCodeId: drifted.id },
+        orderBy: [{ displayOrder: 'asc' }],
+      });
+      expect(backfilledMembers).toHaveLength(3);
+      expect(backfilledMembers.map((m) => `${m.role}:${m.fullName}:${m.seatNumber}`)).toEqual([
+        'PRIMARY:Sofia Alvarez:4',
+        'PARTNER:Mateo Alvarez:5',
+        `PLUS_ONE:${OPEN_PLUS_ONE_PLACEHOLDER}:6`,
+      ]);
+
+      // 2. Direct projectHouseholdScalarsInTx verification after adding a named child member
+      await prisma.$transaction(async (tx) => {
+        await tx.householdMember.create({
+          data: {
+            invitationCodeId: drifted.id,
+            fullName: 'Lucia Alvarez',
+            firstName: 'Lucia',
+            lastName: 'Alvarez',
+            role: 'CHILD',
+            displayOrder: 3,
+            seatNumber: 7,
+          },
+        });
+        await projectHouseholdScalarsInTx(tx as any, drifted.id);
+      });
+
+      const projected = await prisma.invitationCode.findUniqueOrThrow({
+        where: { id: drifted.id },
+        include: { members: { orderBy: [{ displayOrder: 'asc' }] } },
+      });
+      expect(projected.members).toHaveLength(4);
+      expect(projected.plusOneAllocations).toBe(3);
+      expect(projected.plusOneFirstName).toBe('Mateo');
+      expect(projected.plusOneLastName).toBe('Alvarez');
+      expect(projected.seatNumber).toBe(4);
+      expect(projected.plusOneSeatNumbers).toEqual([5, 6, 7]);
+      expect((projected.extraFields as Record<string, unknown>)?.plusOneNames).toEqual([
+        'Mateo Alvarez',
+        'Lucia Alvarez',
+      ]);
+
+      // 3. Service create, update, updateBatch, and importBatch parity
+      const createdViaService = await invitationAdminService.create({
+        code: 'CREATE01',
+        guestName: 'Liam Chen',
+        members: [
+          { id: '', fullName: 'Liam Chen', role: 'PRIMARY', tags: [], displayOrder: 0 },
+          { id: '', fullName: 'Mei Chen', role: 'PARTNER', tags: [], displayOrder: 1 },
+          { id: '', fullName: OPEN_PLUS_ONE_PLACEHOLDER, role: 'PLUS_ONE', tags: [], displayOrder: 2 },
+        ],
+      });
+      expect(createdViaService.plusOneAllocations).toBe(2);
+      expect(createdViaService.members).toHaveLength(3);
+
+      const updatedViaService = await invitationAdminService.update(createdViaService.id, {
+        members: [
+          {
+            id: createdViaService.members![0]!.id,
+            fullName: 'Liam Chen',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+          },
+          {
+            id: createdViaService.members![1]!.id,
+            fullName: 'Mei Chen',
+            role: 'PARTNER',
+            tags: [],
+            displayOrder: 1,
+          },
+        ],
+      });
+      expect(updatedViaService.plusOneAllocations).toBe(1);
+      expect(updatedViaService.members).toHaveLength(2);
+
+      await invitationAdminService.updateBatch([createdViaService.id], {
+        plusOneAllocations: 2,
+      });
+      const afterBatch = await prisma.invitationCode.findUniqueOrThrow({
+        where: { id: createdViaService.id },
+        include: { members: { orderBy: [{ displayOrder: 'asc' }] } },
+      });
+      expect(afterBatch.plusOneAllocations).toBe(2);
+      expect(afterBatch.members).toHaveLength(3);
+
+      const imported = await invitationAdminService.importBatch([
+        {
+          code: 'IMPGRP01',
+          guestName: 'Noah Patel',
+          householdName: 'Patel Household',
+          members: [
+            { fullName: 'Noah Patel', role: 'PRIMARY' },
+            { fullName: 'Priya Patel', role: 'PARTNER' },
+          ],
+        },
+      ]);
+      expect(imported.imported).toBe(1);
+      const importedRow = await prisma.invitationCode.findFirstOrThrow({
+        where: { code: 'IMPGRP01' },
+        include: { members: true },
+      });
+      expect(importedRow.plusOneAllocations).toBe(1);
+      expect(importedRow.members).toHaveLength(2);
+    },
+    30000
+  );
+
+  it('merges duplicate and separate household invitations without SubEventMemberRsvp cascade loss, remaps colliding chairs, clears cross-table seats, and resyncs catering summaries', async () => {
+    const winningTable = await prisma.seatingTable.create({
+      data: { name: 'Table Cedar', capacity: 6 },
+    });
+    const otherTable = await prisma.seatingTable.create({
+      data: { name: 'Table Birch', capacity: 6 },
+    });
+
+    // Occupy chair #2 on winningTable with an unrelated bystander so chair #1 collision remaps to chair #3
+    await prisma.invitationCode.create({
+      data: {
+        code: 'BYSTAND1',
+        guestName: 'Bystander Guest',
+        tableId: winningTable.id,
+        seatNumber: 2,
+        members: {
+          create: [
+            {
+              fullName: 'Bystander Guest',
+              firstName: 'Bystander',
+              lastName: 'Guest',
+              role: 'PRIMARY',
+              displayOrder: 0,
+              seatNumber: 2,
+            },
+          ],
+        },
+      },
+    });
+
+    const dinner = await prisma.subEvent.create({
+      data: {
+        title: 'Plated Gala',
+        location: 'Conservatory',
+        isPrivate: false,
+        mealOptions: [
+          { id: 'opt-duck', label: 'Crispy Duck Confit', dietaryTags: ['gluten-free'] },
+          { id: 'opt-gnocchi', label: 'Truffle Gnocchi', dietaryTags: ['vegetarian'] },
+          { id: 'opt-kids', label: 'Kids Chicken Tenders', dietaryTags: ['kids'] },
+        ],
+      },
+    });
+
+    const primaryInv = await prisma.invitationCode.create({
+      data: {
+        code: 'PRIMARY1',
+        guestName: 'Marcus Vance',
+        householdName: 'Vance Household',
+        tableId: winningTable.id,
+        seatNumber: 1,
+        used: true,
+        members: {
+          create: [
+            {
+              fullName: 'Marcus Vance',
+              firstName: 'Marcus',
+              lastName: 'Vance',
+              role: 'PRIMARY',
+              displayOrder: 0,
+              seatNumber: 1,
+            },
+          ],
+        },
+      },
+      include: { members: true },
+    });
+
+    // Secondary 1: Partner on the SAME winningTable with colliding chair #1 and her own SubEventMemberRsvp
+    const partnerInv = await prisma.invitationCode.create({
+      data: {
+        code: 'PARTNER2',
+        guestName: 'Elena Vance',
+        tableId: winningTable.id,
+        seatNumber: 1,
+        used: true,
+        members: {
+          create: [
+            {
+              fullName: 'Elena Vance',
+              firstName: 'Elena',
+              lastName: 'Vance',
+              role: 'PRIMARY',
+              displayOrder: 0,
+              seatNumber: 1,
+              dietaryNotes: 'Vegetarian',
+            },
+          ],
+        },
+      },
+      include: { members: true },
+    });
+
+    // Secondary 2: Duplicate record for Marcus + a Child sitting at a DIFFERENT table (cross-table seat must clear)
+    const dupAndChildInv = await prisma.invitationCode.create({
+      data: {
+        code: 'DUPCHLD3',
+        guestName: 'Marcus Vance',
+        plusOneAllocations: 1,
+        tableId: otherTable.id,
+        seatNumber: 4,
+        plusOneSeatNumbers: [5],
+        used: true,
+        members: {
+          create: [
+            {
+              fullName: 'Marcus Vance',
+              firstName: 'Marcus',
+              lastName: 'Vance',
+              role: 'PRIMARY',
+              displayOrder: 0,
+              seatNumber: 4,
+            },
+            {
+              fullName: 'Leo Vance',
+              firstName: 'Leo',
+              lastName: 'Vance',
+              role: 'CHILD',
+              tags: ['kids'],
+              displayOrder: 1,
+              seatNumber: 5,
+            },
+          ],
+        },
+      },
+      include: { members: { orderBy: [{ displayOrder: 'asc' }] } },
+    });
+
+    const marcusPrimaryMember = primaryInv.members[0]!;
+    const elenaSourceMember = partnerInv.members[0]!;
+    const marcusDupMember = dupAndChildInv.members[0]!;
+    const leoChildMember = dupAndChildInv.members[1]!;
+
+    await prisma.subEventRsvp.create({
+      data: {
+        invitationCodeId: primaryInv.id,
+        subEventId: dinner.id,
+        status: 'attending',
+        plusOneCount: 0,
+        mealSelections: ['opt-duck'],
+        memberRsvps: {
+          create: [
+            {
+              householdMemberId: marcusPrimaryMember.id,
+              status: 'attending',
+              mealOptionId: 'opt-duck',
+            },
+          ],
+        },
+      },
+    });
+
+    await prisma.subEventRsvp.create({
+      data: {
+        invitationCodeId: partnerInv.id,
+        subEventId: dinner.id,
+        status: 'attending',
+        plusOneCount: 0,
+        mealSelections: ['opt-gnocchi'],
+        memberRsvps: {
+          create: [
+            {
+              householdMemberId: elenaSourceMember.id,
+              status: 'attending',
+              mealOptionId: 'opt-gnocchi',
+              dietaryNotes: 'No mushrooms',
+            },
+          ],
+        },
+      },
+    });
+
+    await prisma.subEventRsvp.create({
+      data: {
+        invitationCodeId: dupAndChildInv.id,
+        subEventId: dinner.id,
+        status: 'attending',
+        plusOneCount: 1,
+        mealSelections: ['opt-duck', 'opt-kids'],
+        memberRsvps: {
+          create: [
+            {
+              householdMemberId: marcusDupMember.id,
+              status: 'attending',
+              mealOptionId: 'opt-duck',
+            },
+            {
+              householdMemberId: leoChildMember.id,
+              status: 'attending',
+              mealOptionId: 'opt-kids',
+            },
+          ],
+        },
+      },
+    });
+
+    const resolutions = [
+      { sourceMemberId: elenaSourceMember.id, action: 'keep' as const, role: 'PARTNER' as const },
+      {
+        sourceMemberId: marcusDupMember.id,
+        action: 'pair' as const,
+        targetMemberId: marcusPrimaryMember.id,
+      },
+      { sourceMemberId: leoChildMember.id, action: 'keep' as const, role: 'CHILD' as const },
+    ];
+
+    const dryRun = await invitationAdminService.previewMergeDuplicates(
+      primaryInv.id,
+      [partnerInv.id, dupAndChildInv.id],
+      { memberResolutions: resolutions, targetTableId: winningTable.id }
+    );
+    const elenaPreview = dryRun.members.find((m) => m.id === elenaSourceMember.id);
+    const leoPreview = dryRun.members.find((m) => m.id === leoChildMember.id);
+    expect(elenaPreview?.seatRemapped).toBe(true);
+    expect(elenaPreview?.resolvedSeatNumber).toBe(3); // Chair #1 taken by Marcus, Chair #2 taken by Bystander -> Chair #3!
+    expect(leoPreview?.crossTableCleared).toBe(true);
+    expect(leoPreview?.resolvedSeatNumber).toBeNull();
+
+    const mergeResult = await invitationAdminService.mergeDuplicates(
+      primaryInv.id,
+      [partnerInv.id, dupAndChildInv.id],
+      { memberResolutions: resolutions, targetTableId: winningTable.id }
+    );
+    expect(mergeResult.mergedCount).toBe(2);
+
+    const unified = await prisma.invitationCode.findUniqueOrThrow({
+      where: { id: primaryInv.id },
+      include: {
+        members: { orderBy: [{ displayOrder: 'asc' }] },
+        subEventRsvps: { include: { memberRsvps: true } },
+      },
+    });
+
+    // 3 unified members: Marcus (PRIMARY, Chair #1), Elena (PARTNER, Chair #3), Leo (CHILD, null cross-table cleared)
+    expect(unified.members).toHaveLength(3);
+    expect(unified.plusOneAllocations).toBe(2);
+    expect(unified.members.map((m) => `${m.role}:${m.fullName}:${m.seatNumber}`)).toEqual([
+      'PRIMARY:Marcus Vance:1',
+      'PARTNER:Elena Vance:3',
+      'CHILD:Leo Vance:null',
+    ]);
+
+    // All 3 per-member RSVPs survived repointing onto the winning SubEventRsvp with zero cascade loss
+    expect(unified.subEventRsvps).toHaveLength(1);
+    const survivingMemberRsvps = unified.subEventRsvps[0]!.memberRsvps;
+    expect(survivingMemberRsvps).toHaveLength(3);
+    expect(survivingMemberRsvps.map((mr) => mr.mealOptionId).sort()).toEqual([
+      'opt-duck',
+      'opt-gnocchi',
+      'opt-kids',
+    ]);
+
+    // resyncInvitationCodesByIds updated extraFields mealSelections & catering summary
+    const extra = unified.extraFields as Record<string, unknown>;
+    expect(extra.attendanceStatus).toBe('attending');
+    expect(extra.mealSummary).toEqual(expect.stringContaining('Truffle Gnocchi'));
+    expect(extra.mealSummary).toEqual(expect.stringContaining('Kids Chicken Tenders'));
+
+    const summary = await subEventService.getRsvpSummary();
+    const galaSummary = summary.subEvents.find((s) => s.subEventId === dinner.id);
+    expect(galaSummary?.attendingHeadcount).toBe(3);
+    expect(galaSummary?.mealCounts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ optionId: 'opt-duck', count: 1 }),
+        expect.objectContaining({ optionId: 'opt-gnocchi', count: 1 }),
+        expect.objectContaining({ optionId: 'opt-kids', count: 1 }),
+      ])
+    );
   });
 });

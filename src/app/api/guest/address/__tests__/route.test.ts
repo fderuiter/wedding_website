@@ -25,6 +25,7 @@ const mockPrisma = prisma as jest.Mocked<typeof prisma>;
 describe('Guest Postal Address API (/api/guest/address)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    delete (mockPrisma as unknown as Record<string, unknown>).householdMember;
   });
 
   describe('GET', () => {
@@ -200,6 +201,141 @@ describe('Guest Postal Address API (/api/guest/address)', () => {
       expect(mockPrisma.invitationCode.findUnique).toHaveBeenCalledWith({
         where: { code: 'SMITH2026', isSample: false },
       });
+      expect(mockPrisma.invitationCode.update).not.toHaveBeenCalled();
+    });
+
+    test('allows guest to claim an admin-allocated open PLUS_ONE slot and syncs legacy scalar plus-one names', async () => {
+      const mockMemberFindMany = jest.fn().mockResolvedValue([
+        {
+          id: 'hm-primary',
+          invitationCodeId: 'code-1',
+          fullName: 'Alice Vance',
+          firstName: 'Alice',
+          lastName: 'Vance',
+          role: 'PRIMARY',
+          email: 'alice@example.com',
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 0,
+          seatNumber: 1,
+        },
+        {
+          id: 'hm-plus-1',
+          invitationCodeId: 'code-1',
+          fullName: 'Open Plus-One Slot',
+          firstName: null,
+          lastName: null,
+          role: 'PLUS_ONE',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 1,
+          seatNumber: 2,
+        },
+      ]);
+      const mockMemberUpdate = jest.fn().mockResolvedValue({});
+      (mockPrisma as unknown as Record<string, unknown>).householdMember = {
+        findMany: mockMemberFindMany,
+        update: mockMemberUpdate,
+        create: jest.fn(),
+      };
+
+      mockGetGuestInviteSession.mockResolvedValue({ code: 'VALID100', guestName: 'Alice Vance' });
+      (mockPrisma.invitationCode.findUnique as jest.Mock).mockResolvedValue({
+        id: 'code-1',
+        code: 'VALID100',
+        guestName: 'Alice Vance',
+        plusOneAllocations: 1,
+        extraFields: {},
+      });
+      (mockPrisma.invitationCode.update as jest.Mock).mockImplementation(async ({ data }) => ({
+        id: 'code-1',
+        code: 'VALID100',
+        ...data,
+      }));
+
+      const req = new NextRequest('http://localhost/api/guest/address', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          householdName: 'The Vance Household',
+          members: [
+            { id: 'hm-primary', fullName: 'Alice Vance', email: 'alice@example.com' },
+            { id: 'hm-plus-1', fullName: 'Riley Morgan', dietaryNotes: 'Gluten-free' },
+          ],
+        }),
+      });
+
+      const res = await PUT(req);
+      expect(res.status).toBe(200);
+      expect(mockMemberUpdate).toHaveBeenCalledWith({
+        where: { id: 'hm-plus-1' },
+        data: expect.objectContaining({
+          fullName: 'Riley Morgan',
+          firstName: 'Riley',
+          lastName: 'Morgan',
+          dietaryNotes: 'Gluten-free',
+        }),
+      });
+      expect(mockPrisma.invitationCode.update).toHaveBeenCalledWith({
+        where: { code: 'VALID100' },
+        data: expect.objectContaining({
+          plusOneFirstName: 'Riley',
+          plusOneLastName: 'Morgan',
+          extraFields: expect.objectContaining({
+            plusOneNames: ['Riley Morgan'],
+          }),
+        }),
+      });
+    });
+
+    test('rejects attempts to add extra HouseholdMember rows beyond allocated slots with 400', async () => {
+      (mockPrisma as unknown as Record<string, unknown>).householdMember = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'hm-primary',
+            invitationCodeId: 'code-solo',
+            fullName: 'Solo Guest',
+            firstName: 'Solo',
+            lastName: 'Guest',
+            role: 'PRIMARY',
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: null,
+          },
+        ]),
+        update: jest.fn(),
+        create: jest.fn(),
+      };
+
+      mockGetGuestInviteSession.mockResolvedValue({ code: 'SOLO100', guestName: 'Solo Guest' });
+      (mockPrisma.invitationCode.findUnique as jest.Mock).mockResolvedValue({
+        id: 'code-solo',
+        code: 'SOLO100',
+        guestName: 'Solo Guest',
+        plusOneAllocations: 0,
+      });
+
+      const req = new NextRequest('http://localhost/api/guest/address', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          members: [
+            { id: 'hm-primary', fullName: 'Solo Guest' },
+            { id: 'unallocated-plus-one', fullName: 'Sneaky Guest' },
+          ],
+        }),
+      });
+
+      const res = await PUT(req);
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.error).toMatch(/allocated invitation slots/i);
       expect(mockPrisma.invitationCode.update).not.toHaveBeenCalled();
     });
   });

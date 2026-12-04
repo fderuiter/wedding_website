@@ -583,34 +583,45 @@ jest.mock('next/server', () => {
 
     let baseRequest = clonedState?.baseRequest || null;
     let fallbackFormData = clonedState?.fallbackFormData || null;
-    if (!baseRequest) {
-      const requestMethod =
-        hasBody && (method === 'GET' || method === 'HEAD') ? 'POST' : method;
-      const cleanHeaders = new Headers();
-      headers.forEach((value, key) => {
-        cleanHeaders.append(key, value);
-      });
-      baseRequest = new Request(
-        resolvedUrl,
-        hasBody
-          ? {
-            method: requestMethod,
-            headers: cleanHeaders,
-            body: rawBody,
-            duplex: 'half',
-          }
-          : {
-            method: requestMethod,
-            headers: cleanHeaders,
-          }
-      );
-      if (
-        isFormDataBody &&
-        !(baseRequest.headers.get('content-type') || '').includes('multipart/form-data')
-      ) {
-        fallbackFormData = rawBody;
-      }
+    if (
+      !clonedState &&
+      isFormDataBody &&
+      !(headers.get('content-type') || '').includes('multipart/form-data')
+    ) {
+      fallbackFormData = rawBody;
     }
+
+    const ensureBaseRequest = () => {
+      if (!baseRequest) {
+        const requestMethod =
+          hasBody && (method === 'GET' || method === 'HEAD') ? 'POST' : method;
+        const cleanHeaders = new Headers();
+        headers.forEach((value, key) => {
+          cleanHeaders.append(key, value);
+        });
+        baseRequest = new Request(
+          resolvedUrl,
+          hasBody
+            ? {
+              method: requestMethod,
+              headers: cleanHeaders,
+              body: rawBody,
+              duplex: 'half',
+            }
+            : {
+              method: requestMethod,
+              headers: cleanHeaders,
+            }
+        );
+        if (
+          isFormDataBody &&
+          !(baseRequest.headers.get('content-type') || '').includes('multipart/form-data')
+        ) {
+          fallbackFormData = rawBody;
+        }
+      }
+      return baseRequest;
+    };
 
     const cloneFallbackFormData = (fd) => {
       if (!fd || typeof fd.constructor !== 'function') return fd;
@@ -632,16 +643,18 @@ jest.mock('next/server', () => {
       nextUrl: urlObj,
       headers,
       cookies: {
-        get: jest.fn((key) => requestCookies.get(key)),
-        getAll: jest.fn((key) =>
+        get size() {
+          return requestCookies.size;
+        },
+        get: (key) => requestCookies.get(key),
+        getAll: (key) =>
           key !== undefined
             ? requestCookies.has(key)
               ? [requestCookies.get(key)]
               : []
-            : Array.from(requestCookies.values())
-        ),
-        has: jest.fn((key) => requestCookies.has(key)),
-        set: jest.fn((keyOrCookie, value) => {
+            : Array.from(requestCookies.values()),
+        has: (key) => requestCookies.has(key),
+        set: (keyOrCookie, value) => {
           if (typeof keyOrCookie === 'object' && keyOrCookie !== null) {
             requestCookies.set(String(keyOrCookie.name), {
               name: String(keyOrCookie.name),
@@ -654,8 +667,8 @@ jest.mock('next/server', () => {
             });
           }
           syncCookieHeader();
-        }),
-        delete: jest.fn((keys) => {
+        },
+        delete: (keys) => {
           if (Array.isArray(keys)) {
             const deleted = keys.map((k) => requestCookies.delete(k));
             syncCookieHeader();
@@ -664,15 +677,16 @@ jest.mock('next/server', () => {
           const deleted = requestCookies.delete(keys);
           syncCookieHeader();
           return deleted;
-        }),
+        },
       },
-      json: () => (hasBody ? baseRequest.json() : Promise.resolve({})),
-      text: () => baseRequest.text(),
+      json: () => (hasBody ? ensureBaseRequest().json() : Promise.resolve({})),
+      text: () => (hasBody ? ensureBaseRequest().text() : Promise.resolve('')),
       formData: () =>
         fallbackFormData
           ? Promise.resolve(cloneFallbackFormData(fallbackFormData))
-          : baseRequest.formData(),
-      arrayBuffer: () => baseRequest.arrayBuffer(),
+          : ensureBaseRequest().formData(),
+      arrayBuffer: () =>
+        hasBody ? ensureBaseRequest().arrayBuffer() : Promise.resolve(new ArrayBuffer(0)),
       clone: () =>
         buildMockNextRequest(
           resolvedUrl,
@@ -682,7 +696,7 @@ jest.mock('next/server', () => {
             headers,
           },
           {
-            baseRequest: baseRequest.clone(),
+            baseRequest: hasBody ? ensureBaseRequest().clone() : null,
             hasBody,
             invalidHeaders: new Map(invalidHeaders),
             fallbackFormData: fallbackFormData
@@ -693,10 +707,14 @@ jest.mock('next/server', () => {
     };
   };
 
+  function MockNextRequest(input, init) {
+    return buildMockNextRequest(input, init);
+  }
+
   return {
     after: mockAfter,
     NextResponse: MockNextResponse,
-    NextRequest: jest.fn((input, init) => buildMockNextRequest(input, init)),
+    NextRequest: MockNextRequest,
   };
 });
 

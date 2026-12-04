@@ -693,9 +693,7 @@ export class BroadcastService {
       if (!Array.isArray(allRecords)) {
         return allRecords;
       }
-      return filterTargetGuestsInMemory(allRecords, undefined, {
-        excludeSampleGuests,
-      });
+      return filterTargetGuestsInMemory(allRecords, undefined, { excludeSampleGuests });
     }
 
     const where: any = {};

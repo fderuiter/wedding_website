@@ -171,6 +171,7 @@ export const SubEventMemberRsvpItemSchema = z.object({
   }),
   mealOptionId: z.string().trim().max(100).nullable().optional(),
   dietaryNotes: z.string().trim().max(500).nullable().optional(),
+  fullName: z.string().trim().max(120).nullable().optional(),
 });
 
 export type SubEventMemberRsvpItem = z.infer<typeof SubEventMemberRsvpItemSchema>;

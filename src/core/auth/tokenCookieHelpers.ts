@@ -4,7 +4,6 @@ import { env } from '@/env';
 import {
   base64urlEncode,
   base64urlDecode,
-  base64urlDecodeToBytes,
   hmacSha256,
   timingSafeEqualJS,
 } from '@/utils/crypto';
@@ -188,8 +187,9 @@ export async function verifyCompactToken<T extends object = Record<string, unkno
 
   try {
     const expectedSignature = await hmacSha256(secret, data);
-    const signatureBuffer = base64urlDecodeToBytes(signature);
-    const expectedSignatureBuffer = base64urlDecodeToBytes(expectedSignature);
+    const encoder = new TextEncoder();
+    const signatureBuffer = encoder.encode(signature);
+    const expectedSignatureBuffer = encoder.encode(expectedSignature);
 
     if (!timingSafeEqualJS(signatureBuffer, expectedSignatureBuffer)) {
       return null;

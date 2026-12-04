@@ -6,6 +6,8 @@ import {
   formatGuestPlusOneNames,
   formatGuestMealSelections,
   formatGuestCustomAnswers,
+  deriveHouseholdMembersFromInvitation,
+  OPEN_PLUS_ONE_PLACEHOLDER,
   isAddressComplete,
   generateRandomCode,
   AttendanceStatus,
@@ -375,6 +377,65 @@ describe('invitation utils', () => {
       expect(
         formatGuestPlusOneNames({ plusOneFirstName: 'Legacy', plusOneLastName: 'Guest', extraFields: null })
       ).toBe('Legacy Guest');
+    });
+  });
+
+  describe('deriveHouseholdMembersFromInvitation relational parity', () => {
+    it('returns relational HouseholdMember rows directly and appends missing PLUS_ONE slots up to 1 + plusOneAllocations without legacy scalar overwrite', () => {
+      const result = deriveHouseholdMembersFromInvitation({
+        id: 'inv-rel-1',
+        guestName: 'Outdated Scalar Name',
+        plusOneAllocations: 2,
+        plusOneFirstName: 'Ignored',
+        plusOneLastName: 'Scalar',
+        extraFields: { plusOneNames: ['Ignored Scalar 1', 'Ignored Scalar 2'] },
+        members: [
+          {
+            id: 'hm-1',
+            invitationCodeId: 'inv-rel-1',
+            fullName: 'Canonical Primary',
+            firstName: 'Canonical',
+            lastName: 'Primary',
+            role: 'PRIMARY',
+            email: 'primary@example.com',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: 1,
+          },
+          {
+            id: 'hm-2',
+            invitationCodeId: 'inv-rel-1',
+            fullName: 'Canonical Partner',
+            firstName: 'Canonical',
+            lastName: 'Partner',
+            role: 'PARTNER',
+            email: null,
+            phone: null,
+            dietaryNotes: 'Vegan',
+            tags: [],
+            displayOrder: 1,
+            seatNumber: 2,
+          },
+        ],
+      });
+
+      expect(result).toHaveLength(3);
+      expect(result[0]).toMatchObject({
+        id: 'hm-1',
+        fullName: 'Canonical Primary',
+        role: 'PRIMARY',
+      });
+      expect(result[1]).toMatchObject({
+        id: 'hm-2',
+        fullName: 'Canonical Partner',
+        role: 'PARTNER',
+      });
+      expect(result[2]).toMatchObject({
+        role: 'PLUS_ONE',
+        fullName: OPEN_PLUS_ONE_PLACEHOLDER,
+      });
     });
   });
 });

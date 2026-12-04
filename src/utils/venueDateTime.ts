@@ -22,7 +22,10 @@ interface ZonedDateTimeParts {
   second: string;
 }
 
-const VALID_TIMEZONE_CACHE = new Map<string, boolean>();
+const VALID_TIMEZONE_CACHE = new Map<string, boolean>([
+  ['UTC', true],
+  ['GMT', true],
+]);
 const ZONED_PARTS_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 const CEREMONY_CONFIRMATION_FORMATTER_CACHE = new Map<
   string,
@@ -90,7 +93,6 @@ export function resolveVenueTimezone(
   if (!timeZone || typeof timeZone !== 'string') return fallback;
   const trimmed = timeZone.trim();
   if (!trimmed) return fallback;
-  if (trimmed === 'UTC' || trimmed === 'GMT') return trimmed;
   const cachedValid = VALID_TIMEZONE_CACHE.get(trimmed);
   if (cachedValid !== undefined) {
     return cachedValid ? trimmed : fallback;

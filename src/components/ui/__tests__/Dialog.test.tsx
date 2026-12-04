@@ -20,6 +20,19 @@ describe('Dialog', () => {
     expect(ref.current).toBeInstanceOf(HTMLDivElement);
     expect(ref.current).toHaveClass('custom-dialog-class');
     expect(ref.current).toHaveClass('bg-white');
+    expect(ref.current).toHaveClass('max-w-md');
+  });
+
+  test('omits default max-w-md when custom max-w-* className is supplied', () => {
+    const ref = React.createRef<HTMLDivElement>();
+    render(
+      <Dialog ref={ref} isOpen={true} onClose={() => {}} className="max-w-5xl w-full">
+        Wide Workspace
+      </Dialog>
+    );
+
+    expect(ref.current).toHaveClass('max-w-5xl');
+    expect(ref.current).not.toHaveClass('max-w-md');
   });
 
   test('renders with a single dialog role and modal attributes', () => {

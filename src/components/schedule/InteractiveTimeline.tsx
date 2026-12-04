@@ -3,14 +3,22 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import type { ContentNodeDTO } from '@/features/content';
+import {
+  OPEN_PLUS_ONE_PLACEHOLDER,
+  deriveHouseholdMembersFromInvitation,
+  isPlaceholderPlusOneName,
+  type HouseholdMemberDTO,
+} from '@/features/registry';
 import AddToCalendar from '@/components/AddToCalendar';
 import EmptyState from '@/components/EmptyState';
 import { useTheme } from '@/components/ThemeProvider';
 import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
-import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import {
-  MAX_RSVP_PLUS_ONE_COUNT,
+  notifyGuestSessionChanged,
+  subscribeGuestSessionChanged,
+} from '@/utils/guestSessionEvents';
+import {
   normalizeMealOptions,
   normalizeCustomQuestions,
 } from '@/utils/rsvpPrompts';
@@ -44,6 +52,7 @@ import {
   sanitizeRsvpClosedMessage,
 } from '@/utils/rsvpDeadline';
 import { withBasePath } from '@/lib/basePath';
+import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
 
 interface CategoryColorStyle {
   bg?: string;
@@ -106,6 +115,7 @@ interface InteractiveTimelineProps {
   showAddToCalendar?: boolean;
   headerAction?: React.ReactNode;
   onRsvpStatusChange?: (_status: ScheduleRsvpStatusInfo) => void;
+  onScheduleLoaded?: (_snapshot: HomepageScheduleSessionSnapshot) => void;
   onRequestInvitationCode?: () => void;
 }
 
@@ -121,6 +131,21 @@ function formatHouseholdMemberRole(role: ScheduleHouseholdMember['role']): strin
     default:
       return 'Plus-One';
   }
+}
+
+function mapDtoToScheduleHouseholdMember(member: HouseholdMemberDTO): ScheduleHouseholdMember {
+  return {
+    id: member.id,
+    fullName: member.fullName,
+    firstName: member.firstName ?? undefined,
+    lastName: member.lastName ?? undefined,
+    role: member.role || 'PLUS_ONE',
+    email: member.email ?? null,
+    phone: member.phone ?? null,
+    dietaryNotes: member.dietaryNotes ?? null,
+    tags: Array.isArray(member.tags) ? member.tags : [],
+    displayOrder: member.displayOrder ?? 0,
+  };
 }
 
 /**
@@ -253,6 +278,88 @@ function normalizeEvents(nodes: ContentNodeDTO[]): ScheduleEventItem[] {
     });
 }
 
+function buildEffectiveScheduleMembers(params: {
+  explicitMembers?: ScheduleHouseholdMember[] | null;
+  guestName?: string | null;
+  resolvedMaxPlusOnes?: number;
+  savedPlusOneNames?: string[] | null;
+  eventsForInference: Array<{ userRsvp?: { plusOneCount?: number; plusOneNames?: string[] } | null }>;
+  hasRsvpContext: boolean;
+}): ScheduleHouseholdMember[] {
+  const {
+    explicitMembers,
+    guestName,
+    resolvedMaxPlusOnes,
+    savedPlusOneNames,
+    eventsForInference,
+    hasRsvpContext,
+  } = params;
+
+  const nonEmptyExplicit =
+    Array.isArray(explicitMembers) && explicitMembers.length > 0 ? explicitMembers : null;
+
+  if (!nonEmptyExplicit && !hasRsvpContext) {
+    return [];
+  }
+
+  const discoveredNames: string[] = [];
+  if (Array.isArray(savedPlusOneNames)) {
+    savedPlusOneNames.forEach((raw, idx) => {
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      if (trimmed && !isPlaceholderPlusOneName(trimmed) && !discoveredNames[idx]) {
+        discoveredNames[idx] = trimmed;
+      }
+    });
+  }
+  for (const ev of eventsForInference) {
+    if (Array.isArray(ev.userRsvp?.plusOneNames)) {
+      ev.userRsvp.plusOneNames.forEach((raw, idx) => {
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (trimmed && !isPlaceholderPlusOneName(trimmed) && !discoveredNames[idx]) {
+          discoveredNames[idx] = trimmed;
+        }
+      });
+    }
+  }
+
+  const inferredMaxFromEvents = eventsForInference.reduce(
+    (max, ev) => Math.max(max, Math.max(0, ev.userRsvp?.plusOneCount ?? 0)),
+    discoveredNames.length
+  );
+
+  const effectiveAllocations =
+    typeof resolvedMaxPlusOnes === 'number'
+      ? Math.max(0, resolvedMaxPlusOnes)
+      : nonEmptyExplicit
+        ? Math.max(0, nonEmptyExplicit.length - 1, inferredMaxFromEvents)
+        : inferredMaxFromEvents;
+
+  const mappedExplicit: HouseholdMemberDTO[] | undefined = nonEmptyExplicit
+    ? nonEmptyExplicit.map((m, idx) => ({
+      id: m.id,
+      fullName: m.fullName,
+      firstName: m.firstName ?? '',
+      lastName: m.lastName ?? '',
+      role: m.role || 'PLUS_ONE',
+      email: m.email ?? null,
+      phone: m.phone ?? null,
+      dietaryNotes: m.dietaryNotes ?? null,
+      tags: Array.isArray(m.tags) ? m.tags : [],
+      displayOrder: m.displayOrder ?? idx,
+    }))
+    : undefined;
+
+  return deriveHouseholdMembersFromInvitation({
+    id: 'guest',
+    guestName: guestName || nonEmptyExplicit?.[0]?.fullName || 'Primary Guest',
+    plusOneAllocations: effectiveAllocations,
+    extraFields: discoveredNames.length > 0 ? { plusOneNames: discoveredNames } : undefined,
+    members: mappedExplicit,
+  }).map((dto, idx) =>
+    mapDtoToScheduleHouseholdMember(!mappedExplicit && idx > 0 ? { ...dto, role: 'PLUS_ONE' } : dto)
+  );
+}
+
 export default function InteractiveTimeline({
   events: initialNodes,
   timezone,
@@ -271,6 +378,7 @@ export default function InteractiveTimeline({
   showAddToCalendar: showAddToCalendarProp,
   headerAction,
   onRsvpStatusChange,
+  onScheduleLoaded,
   onRequestInvitationCode,
 }: InteractiveTimelineProps) {
   const theme = useTheme();
@@ -300,6 +408,7 @@ export default function InteractiveTimeline({
     () => initialNodes.length === 0 && Boolean(emptyStateMessage)
   );
   const [scheduleLoadError, setScheduleLoadError] = useState<string | null>(null);
+  const suppressSelfSessionRefreshRef = useRef(false);
 
   const guestHelp = useGuestHelp();
   const syncLiveHelpRef = useRef(guestHelp.syncLiveConfig);
@@ -311,6 +420,40 @@ export default function InteractiveTimeline({
   useEffect(() => {
     onRsvpStatusChangeRef.current = onRsvpStatusChange;
   }, [onRsvpStatusChange]);
+
+  const onScheduleLoadedRef = useRef(onScheduleLoaded);
+  useEffect(() => {
+    onScheduleLoadedRef.current = onScheduleLoaded;
+  }, [onScheduleLoaded]);
+
+  const scheduleSnapshotDefaultsRef = useRef({
+    initialNodes,
+    rsvpOpenProp,
+    rsvpFormattedDeadlineProp,
+    rsvpClosedMessageProp,
+    showAddToCalendarProp,
+    timezone,
+    themeTimezone: theme.timezone,
+  });
+  useEffect(() => {
+    scheduleSnapshotDefaultsRef.current = {
+      initialNodes,
+      rsvpOpenProp,
+      rsvpFormattedDeadlineProp,
+      rsvpClosedMessageProp,
+      showAddToCalendarProp,
+      timezone,
+      themeTimezone: theme.timezone,
+    };
+  }, [
+    initialNodes,
+    rsvpOpenProp,
+    rsvpFormattedDeadlineProp,
+    rsvpClosedMessageProp,
+    showAddToCalendarProp,
+    timezone,
+    theme.timezone,
+  ]);
 
   const effectiveRsvpOpen =
     apiRsvpOpen !== undefined ? apiRsvpOpen : (rsvpOpenProp ?? true);
@@ -393,21 +536,83 @@ export default function InteractiveTimeline({
     [requestFocusHandoff]
   );
 
-  const effectiveHouseholdMembers = useMemo(
-    () =>
-      Array.isArray(apiHouseholdMembers)
+  const effectiveHouseholdMembers = useMemo(() => {
+    const explicitMembers =
+      Array.isArray(apiHouseholdMembers) && apiHouseholdMembers.length > 0
         ? apiHouseholdMembers
-        : Array.isArray(householdMembersProp)
+        : Array.isArray(householdMembersProp) && householdMembersProp.length > 0
           ? householdMembersProp
-          : [],
-    [apiHouseholdMembers, householdMembersProp]
-  );
+          : null;
+    const eventsForInference = subEventsFromApi ?? initialEvents;
+    const hasRsvpContext =
+      isGuest ||
+      Boolean(explicitMembers) ||
+      eventsForInference.some((ev) => ev.userRsvp !== undefined && ev.userRsvp !== null);
+
+    return buildEffectiveScheduleMembers({
+      explicitMembers,
+      guestName,
+      resolvedMaxPlusOnes,
+      savedPlusOneNames: apiSavedPlusOneNames,
+      eventsForInference,
+      hasRsvpContext,
+    });
+  }, [
+    apiHouseholdMembers,
+    apiSavedPlusOneNames,
+    guestName,
+    householdMembersProp,
+    initialEvents,
+    isGuest,
+    resolvedMaxPlusOnes,
+    subEventsFromApi,
+  ]);
+
+  const handleRsvpSaveSuccess = useCallback((updatedRsvps: any[]) => {
+    if (Array.isArray(updatedRsvps)) {
+      const claimedNameByMemberId = new Map<string, string>();
+      for (const r of updatedRsvps) {
+        if (r && Array.isArray(r.memberRsvps)) {
+          for (const mr of r.memberRsvps) {
+            if (
+              mr &&
+              typeof mr.householdMemberId === 'string' &&
+              typeof mr.fullName === 'string' &&
+              mr.fullName.trim() &&
+              !isPlaceholderPlusOneName(mr.fullName)
+            ) {
+              claimedNameByMemberId.set(mr.householdMemberId, mr.fullName.trim());
+            }
+          }
+        }
+      }
+      if (claimedNameByMemberId.size > 0) {
+        setApiHouseholdMembers((prev) =>
+          Array.isArray(prev)
+            ? prev.map((m) =>
+              claimedNameByMemberId.has(m.id)
+                ? { ...m, fullName: claimedNameByMemberId.get(m.id)! }
+                : m
+            )
+            : prev
+        );
+      }
+    }
+
+    suppressSelfSessionRefreshRef.current = true;
+    try {
+      notifyGuestSessionChanged();
+    } finally {
+      suppressSelfSessionRefreshRef.current = false;
+    }
+  }, []);
 
   const rsvpManager = useScheduleRsvpManager({
     initialEvents,
     maxPlusOnes: resolvedMaxPlusOnes,
     defaultPlusOneNames: apiSavedPlusOneNames,
     householdMembers: effectiveHouseholdMembers,
+    onSuccess: handleRsvpSaveSuccess,
     onRsvpClosed: handleRsvpClosedMidSession,
   });
   const { initializeEvents } = rsvpManager;
@@ -432,14 +637,22 @@ export default function InteractiveTimeline({
         const json = await res.json();
         if (!isMountedRef.current) return;
         const data = json.data || json;
+        let fetchedMaxPlusOnes: number | undefined;
         if (typeof json.plusOneAllocations === 'number') {
-          setApiMaxPlusOnes(Math.max(0, json.plusOneAllocations));
+          fetchedMaxPlusOnes = Math.max(0, json.plusOneAllocations);
+          setApiMaxPlusOnes(fetchedMaxPlusOnes);
         } else if (json.plusOneAllocations === null) {
+          fetchedMaxPlusOnes = 0;
           setApiMaxPlusOnes(null);
         }
+
+        let fetchedIsGuest = false;
+        let fetchedGuestName: string | null = null;
         if (json.isGuest) {
+          fetchedIsGuest = true;
+          fetchedGuestName = json.guestName || null;
           setIsGuest(true);
-          setGuestName(json.guestName || null);
+          setGuestName(fetchedGuestName);
         } else if ('isGuest' in json) {
           setIsGuest(false);
           setGuestName(null);
@@ -531,8 +744,113 @@ export default function InteractiveTimeline({
             customQuestions: normalizeCustomQuestions(item.customQuestions),
             userRsvp: item.userRsvp !== undefined ? item.userRsvp : null,
           }));
+          const effectiveMembersForInit = buildEffectiveScheduleMembers({
+            explicitMembers: resolvedHouseholdMembers ?? householdMembersProp,
+            guestName: fetchedGuestName,
+            resolvedMaxPlusOnes:
+              fetchedMaxPlusOnes !== undefined
+                ? fetchedMaxPlusOnes
+                : maxPlusOnes === null
+                  ? 0
+                  : typeof maxPlusOnes === 'number'
+                    ? Math.max(0, maxPlusOnes)
+                    : undefined,
+            savedPlusOneNames: resolvedSavedNames,
+            eventsForInference: mapped,
+            hasRsvpContext:
+              fetchedIsGuest ||
+              Boolean(resolvedHouseholdMembers?.length || householdMembersProp?.length) ||
+              mapped.some((ev) => ev.userRsvp !== undefined && ev.userRsvp !== null),
+          });
           setSubEventsFromApi(mapped);
-          initializeEvents(mapped, resolvedSavedNames, resolvedHouseholdMembers ?? undefined);
+          initializeEvents(mapped, resolvedSavedNames, effectiveMembersForInit);
+        }
+
+        if (onScheduleLoadedRef.current) {
+          const snapshotDefaults = scheduleSnapshotDefaultsRef.current;
+          const hasExplicitInviteField = 'invitationCode' in json;
+          const resolvedInvitationCode =
+            typeof json.invitationCode === 'string' && json.invitationCode.trim()
+              ? json.invitationCode.trim()
+              : null;
+          const isAuthenticatedHousehold = hasExplicitInviteField
+            ? Boolean(json.isGuest && resolvedInvitationCode)
+            : typeof json.isGuest === 'boolean'
+              ? json.isGuest
+              : Boolean(json.guestName);
+          const snapshotEvents =
+            Array.isArray(data) && (data.length > 0 || snapshotDefaults.initialNodes.length === 0)
+              ? data
+              : normalizeEvents(snapshotDefaults.initialNodes).map((ev) => ({
+                id: ev.id,
+                title: ev.title,
+                startTime: ev.startTime,
+                endTime: ev.endTime || '',
+                category: ev.categoryTags[0] || 'Events',
+                locationName: ev.locationName || '',
+                location: ev.location || '',
+                attireRules: ev.attireRules || null,
+                description: ev.description || '',
+                isPrivate: Boolean(ev.isPrivate),
+                isReadOnly: Boolean(ev.isReadOnly),
+                mealOptions: ev.mealOptions ?? [],
+                customQuestions: ev.customQuestions ?? [],
+                userRsvp: ev.userRsvp ?? null,
+              }));
+
+          onScheduleLoadedRef.current({
+            isGuest: isAuthenticatedHousehold,
+            invitationCode: isAuthenticatedHousehold ? resolvedInvitationCode : null,
+            guestName: isAuthenticatedHousehold ? (json.guestName || null) : null,
+            householdName: isAuthenticatedHousehold ? (json.householdName ?? null) : null,
+            members: isAuthenticatedHousehold
+              ? (resolvedHouseholdMembers ?? []).map((m, idx) => ({
+                id: m.id,
+                fullName: m.fullName,
+                firstName: m.firstName ?? '',
+                lastName: m.lastName ?? '',
+                role: m.role,
+                email: m.email ?? null,
+                phone: m.phone ?? null,
+                dietaryNotes: m.dietaryNotes ?? null,
+                tags: Array.isArray(m.tags) ? m.tags : [],
+                displayOrder: m.displayOrder ?? idx,
+                seatNumber: null,
+              }))
+              : [],
+            rsvpDraft: isAuthenticatedHousehold ? (json.rsvpDraft ?? null) : null,
+            schedule: {
+              events: snapshotEvents,
+              plusOneAllocations:
+                typeof json.plusOneAllocations === 'number'
+                  ? Math.max(0, json.plusOneAllocations)
+                  : null,
+              savedPlusOneNames: resolvedSavedNames ?? [],
+              rsvpOpen:
+                typeof json.rsvpOpen === 'boolean'
+                  ? json.rsvpOpen
+                  : (snapshotDefaults.rsvpOpenProp ?? true),
+              rsvpDeadlineDate:
+                'rsvpDeadlineDate' in json ? (json.rsvpDeadlineDate ?? null) : null,
+              rsvpFormattedDeadline:
+                'rsvpFormattedDeadline' in json
+                  ? (json.rsvpFormattedDeadline ?? null)
+                  : (snapshotDefaults.rsvpFormattedDeadlineProp ?? null),
+              timezone:
+                (typeof json.timezone === 'string' && json.timezone.trim()) ||
+                snapshotDefaults.timezone ||
+                snapshotDefaults.themeTimezone ||
+                'UTC',
+              rsvpClosedMessage:
+                typeof json.rsvpClosedMessage === 'string'
+                  ? json.rsvpClosedMessage
+                  : (snapshotDefaults.rsvpClosedMessageProp ?? null),
+              showAddToCalendar:
+                typeof json.showAddToCalendar === 'boolean'
+                  ? json.showAddToCalendar
+                  : Boolean(snapshotDefaults.showAddToCalendarProp),
+            },
+          });
         }
         setScheduleLoadError(null);
       } else if (res.status >= 500 && initialNodes.length === 0 && emptyStateMessage) {
@@ -556,7 +874,7 @@ export default function InteractiveTimeline({
         setIsLoadingSchedule(false);
       }
     }
-  }, [emptyStateMessage, initialNodes.length, initializeEvents]);
+  }, [emptyStateMessage, householdMembersProp, initialNodes.length, initializeEvents, maxPlusOnes]);
 
   const loadSchedule = useCallback(async () => {
     if (initialNodes.length === 0 && emptyStateMessage) {
@@ -582,6 +900,7 @@ export default function InteractiveTimeline({
 
   useEffect(() => {
     return subscribeGuestSessionChanged(() => {
+      if (suppressSelfSessionRefreshRef.current) return;
       void fetchAndApplySchedule();
     });
   }, [fetchAndApplySchedule]);
@@ -678,7 +997,6 @@ export default function InteractiveTimeline({
       tabRefs.current[nextIndex]?.focus();
     }
   };
-
 
   if (normalizedEvents.length === 0) {
     if (!emptyStateMessage) {
@@ -871,9 +1189,9 @@ export default function InteractiveTimeline({
                   ref={batchStatusSummaryRef}
                   tabIndex={-1}
                   data-testid="rsvp-batch-status-summary"
-                  className="text-sm font-semibold text-status-success-text rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  className="text-sm font-semibold text-status-success-text focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
                 >
-                  {rsvpManager.batchSuccessMessage || 'All RSVPs up to date'}
+                  {rsvpManager.batchSuccessMessage || 'All event RSVPs are up to date'}
                 </span>
               )}
             </div>
@@ -897,10 +1215,12 @@ export default function InteractiveTimeline({
                 onClick={() => {
                   void handleBatchRsvpSubmit();
                 }}
-                className="px-4 py-2 h-auto bg-primary text-white font-semibold text-xs rounded-lg shadow hover:opacity-90 transition-opacity"
                 data-testid="rsvp-save-all-button"
+                className="px-5 py-2 h-auto bg-primary text-white font-semibold text-xs rounded-lg shadow hover:opacity-90 transition-opacity self-start sm:self-auto"
               >
-                {rsvpManager.isBatchSubmitting ? 'Saving All...' : 'Save All modified events'}
+                {rsvpManager.isBatchSubmitting
+                  ? 'Saving All...'
+                  : `Save All modified events (${rsvpManager.dirtyCount})`}
               </Button>
             )}
             {rsvpManager.batchError && (
@@ -1021,8 +1341,15 @@ export default function InteractiveTimeline({
                     {event.categoryTags.length > 0 && (
                       <div className="flex flex-wrap gap-2 mb-4">
                         {event.categoryTags.map((tag) => {
-                          const tagColor = event.categoryColors?.[tag] || globalCategoryColors[tag] || globalCategoryColors[tag.toLowerCase()];
-                          const tagBg = tagColor?.bg || tagColor?.accent || tagColor?.color || 'var(--schedule-tag-bg)';
+                          const tagColor =
+                            event.categoryColors?.[tag] ||
+                            globalCategoryColors[tag] ||
+                            globalCategoryColors[tag.toLowerCase()];
+                          const tagBg =
+                            tagColor?.bg ||
+                            tagColor?.accent ||
+                            tagColor?.color ||
+                            'var(--schedule-tag-bg)';
                           const tagText = tagColor?.text || 'var(--schedule-tag-text)';
                           const tagBorder = tagColor?.border ? `1px solid ${tagColor.border}` : undefined;
 
@@ -1156,7 +1483,6 @@ export default function InteractiveTimeline({
                       const itemState = rsvpManager.getRsvpState(event.id);
                       const eventMealOptions = event.mealOptions ?? [];
                       const eventCustomQuestions = event.customQuestions ?? [];
-                      const isRelationalHouseholdMode = effectiveHouseholdMembers.length > 0;
 
                       if (!effectiveRsvpOpen) {
                         const savedRsvp = itemState.baseline;
@@ -1177,10 +1503,13 @@ export default function InteractiveTimeline({
                         const savedPlusOneNames =
                           savedRsvp.status === 'declined'
                             ? []
-                            : savedRsvp.plusOneNames.filter((n) => n.trim().length > 0);
+                            : savedRsvp.plusOneNames.filter(
+                              (n) => n.trim().length > 0 && !isPlaceholderPlusOneName(n)
+                            );
                         const mealMap = new Map(eventMealOptions.map((m) => [m.id, m]));
                         const savedMealsSummary =
-                          isRelationalHouseholdMode && Array.isArray(savedRsvp.memberRsvps)
+                          effectiveHouseholdMembers.length > 0 &&
+                          Array.isArray(savedRsvp.memberRsvps)
                             ? effectiveHouseholdMembers
                               .map((member) => {
                                 const mr = savedRsvp.memberRsvps?.find(
@@ -1188,26 +1517,17 @@ export default function InteractiveTimeline({
                                 );
                                 if (!mr || mr.status !== 'attending') return null;
                                 const opt = mr.mealOptionId ? mealMap.get(mr.mealOptionId) : null;
+                                const displayWho =
+                                  (mr.fullName && !isPlaceholderPlusOneName(mr.fullName)
+                                    ? mr.fullName
+                                    : null) || member.fullName;
                                 return opt
-                                  ? `${member.fullName}: ${opt.label}`
-                                  : `${member.fullName}: Attending`;
+                                  ? `${displayWho}: ${opt.label}`
+                                  : `${displayWho}: Attending`;
                               })
                               .filter(Boolean)
                               .join('; ')
-                            : savedRsvp.status === 'attending' && eventMealOptions.length > 0
-                              ? savedRsvp.mealSelections
-                                .map((optId, idx) => {
-                                  if (!optId) return null;
-                                  const opt = mealMap.get(optId);
-                                  const who =
-                                    idx === 0
-                                      ? guestName || 'Primary Guest'
-                                      : savedPlusOneNames[idx - 1] || `Plus-One #${idx}`;
-                                  return `${who}: ${opt?.label || optId}`;
-                                })
-                                .filter(Boolean)
-                                .join('; ')
-                              : '';
+                            : '';
                         const savedAnswersSummary =
                           savedRsvp.status === 'attending' && eventCustomQuestions.length > 0
                             ? eventCustomQuestions
@@ -1234,7 +1554,7 @@ export default function InteractiveTimeline({
                             </div>
                             <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                               <div>
-                                <dt className="font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                                <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
                                   Attendance Status
                                 </dt>
                                 <dd>
@@ -1246,7 +1566,7 @@ export default function InteractiveTimeline({
                                 </dd>
                               </div>
                               <div>
-                                <dt className="font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                                <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
                                   Plus-One Guests
                                 </dt>
                                 <dd className="font-medium text-gray-900 dark:text-zinc-100">
@@ -1255,7 +1575,7 @@ export default function InteractiveTimeline({
                                 </dd>
                               </div>
                               <div>
-                                <dt className="font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                                <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
                                   Dietary Notes
                                 </dt>
                                 <dd className="font-medium text-gray-900 dark:text-zinc-100">
@@ -1264,7 +1584,7 @@ export default function InteractiveTimeline({
                               </div>
                               {savedMealsSummary && (
                                 <div className="sm:col-span-3">
-                                  <dt className="font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                                  <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
                                     Entrée Selections
                                   </dt>
                                   <dd className="font-medium text-gray-900 dark:text-zinc-100">
@@ -1274,7 +1594,7 @@ export default function InteractiveTimeline({
                               )}
                               {savedAnswersSummary && (
                                 <div className="sm:col-span-3">
-                                  <dt className="font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                                  <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
                                     Additional Responses
                                   </dt>
                                   <dd className="font-medium text-gray-900 dark:text-zinc-100">
@@ -1288,60 +1608,56 @@ export default function InteractiveTimeline({
                       }
 
                       const isControlDisabled = rsvpManager.isAnySubmitting || itemState.isSubmitting;
-                      const isZeroPlusOneAllowance = resolvedMaxPlusOnes === 0;
-                      const isDeclined = itemState.current.status === 'declined';
-                      const isAttending = itemState.current.status === 'attending';
-                      const isPlusOneNonTransientlyDisabled = isZeroPlusOneAllowance || isDeclined;
-                      const plusOneMaxAttr =
-                        typeof resolvedMaxPlusOnes === 'number'
-                          ? Math.min(MAX_RSVP_PLUS_ONE_COUNT, Math.max(0, resolvedMaxPlusOnes))
-                          : MAX_RSVP_PLUS_ONE_COUNT;
-                      const attendingPlusOneCount =
-                        isZeroPlusOneAllowance || !isAttending ? 0 : itemState.current.plusOneCount;
-                      const attendingPartySize = isAttending ? 1 + attendingPlusOneCount : 0;
                       const hasCardOrBatchAlert = Boolean(itemState.error || rsvpManager.batchError);
                       const isPrimaryErrorAlertCard =
                         Boolean(itemState.error) && firstVisibleErrorEventId === event.id;
-                      const statusFieldError = itemState.fieldErrors.status;
-                      const plusOneFieldError = itemState.fieldErrors.plusOneCount;
 
-                      if (isRelationalHouseholdMode) {
-                        const memberRsvpList = Array.isArray(itemState.current.memberRsvps)
-                          ? itemState.current.memberRsvps
-                          : [];
-                        const memberRsvpById = new Map(
-                          memberRsvpList.map((mr) => [mr.householdMemberId, mr])
-                        );
-                        const relationalAttendingCount = effectiveHouseholdMembers.filter(
-                          (m) => memberRsvpById.get(m.id)?.status === 'attending'
-                        ).length;
-                        const anyRelationalAttending = relationalAttendingCount > 0;
+                      const memberRsvpList = Array.isArray(itemState.current.memberRsvps)
+                        ? itemState.current.memberRsvps
+                        : [];
+                      const memberRsvpById = new Map(
+                        memberRsvpList.map((mr) => [mr.householdMemberId, mr])
+                      );
+                      const relationalAttendingCount = effectiveHouseholdMembers.filter(
+                        (m) => memberRsvpById.get(m.id)?.status === 'attending'
+                      ).length;
+                      const anyRelationalAttending = relationalAttendingCount > 0;
+                      const plusOneMembersInRoster = effectiveHouseholdMembers.filter(
+                        (m) => m.role === 'PLUS_ONE'
+                      );
+                      const isSoloHousehold = effectiveHouseholdMembers.length === 1;
 
-                        return (
-                          <div
-                            className={`mb-6 p-4 sm:p-5 rounded-xl border text-gray-900 dark:text-white transition-all ${
-                              itemState.state === 'error'
-                                ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
-                                : itemState.isDirty
-                                  ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700 ring-1 ring-amber-300 dark:ring-amber-700'
-                                  : 'bg-gray-50 dark:bg-gray-800/80 border-gray-200 dark:border-gray-700'
-                            }`}
-                            data-testid={`rsvp-card-${event.id}`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  id={`rsvp-heading-${event.id}`}
-                                  className="font-bold text-sm sm:text-base"
-                                >
-                                  Your RSVP for {event.title}
+                      return (
+                        <div
+                          className={`mb-6 p-4 sm:p-5 rounded-xl border text-gray-900 dark:text-white transition-all ${
+                            itemState.state === 'error'
+                              ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
+                              : itemState.isDirty
+                                ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700 ring-1 ring-amber-300 dark:ring-amber-700'
+                                : 'bg-gray-50 dark:bg-gray-800/80 border-gray-200 dark:border-gray-700'
+                          }`}
+                          data-testid={`rsvp-card-${event.id}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                id={`rsvp-heading-${event.id}`}
+                                className="font-bold text-sm sm:text-base"
+                              >
+                                Your RSVP for {event.title}
+                              </span>
+                              {itemState.isDirty && (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
+                                  Unsaved changes
                                 </span>
-                                {itemState.isDirty && (
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
-                                    Unsaved changes
-                                  </span>
-                                )}
-                              </div>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {guestName && (
+                                <span className="text-xs text-gray-600 dark:text-zinc-300 font-normal">
+                                  Welcome, {guestName}
+                                </span>
+                              )}
                               <span
                                 data-testid={`rsvp-attending-counter-${event.id}`}
                                 className="inline-flex items-center rounded-full bg-white dark:bg-zinc-900 px-3 py-1 text-xs font-semibold text-gray-700 dark:text-zinc-200 border border-gray-200 dark:border-zinc-700"
@@ -1351,664 +1667,303 @@ export default function InteractiveTimeline({
                                 } attending`}
                               </span>
                             </div>
+                          </div>
 
-                            <div className="overflow-x-auto mb-3 rounded-xl border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/60">
-                              <table
-                                className="w-full text-left border-collapse"
-                                aria-labelledby={`rsvp-heading-${event.id}`}
-                              >
-                                <thead>
-                                  <tr className="border-b border-gray-200 dark:border-zinc-700 bg-gray-100/80 dark:bg-zinc-800/80 text-[11px] font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-200">
-                                    <th scope="col" className="py-2.5 px-3 sm:px-4">
-                                      Attendee &amp; Standing Profile
+                          <div className="overflow-x-auto mb-3 rounded-xl border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/60">
+                            <table
+                              className="w-full text-left border-collapse"
+                              aria-labelledby={`rsvp-heading-${event.id}`}
+                            >
+                              <thead>
+                                <tr className="border-b border-gray-200 dark:border-zinc-700 bg-gray-100/80 dark:bg-zinc-800/80 text-[11px] font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-200">
+                                  <th scope="col" className="py-2.5 px-3 sm:px-4">
+                                    Attendee &amp; Standing Profile
+                                  </th>
+                                  <th scope="col" className="py-2.5 px-3 sm:px-4">
+                                    Response
+                                  </th>
+                                  {eventMealOptions.length > 0 && (
+                                    <th
+                                      scope="col"
+                                      className="py-2.5 px-3 sm:px-4"
+                                      data-testid={
+                                        anyRelationalAttending
+                                          ? `rsvp-meals-${event.id}`
+                                          : undefined
+                                      }
+                                    >
+                                      Entrée Selection
+                                      {anyRelationalAttending && (
+                                        <span
+                                          aria-hidden="true"
+                                          className="ml-0.5 text-[var(--form-error-text,var(--color-error-text,#dc2626))]"
+                                        >
+                                          *
+                                        </span>
+                                      )}
                                     </th>
-                                    <th scope="col" className="py-2.5 px-3 sm:px-4">
-                                      Response
-                                    </th>
-                                    {eventMealOptions.length > 0 && (
-                                      <th scope="col" className="py-2.5 px-3 sm:px-4">
-                                        Entrée Selection
-                                      </th>
-                                    )}
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-200/80 dark:divide-zinc-700/80">
-                                  {effectiveHouseholdMembers.map((member) => {
-                                    const mr = memberRsvpById.get(member.id);
-                                    const memberStatus = mr?.status ?? 'pending';
-                                    const memberMealId = mr?.mealOptionId ?? '';
-                                    const memberStatusError =
-                                      itemState.fieldErrors[`memberStatus.${member.id}`];
-                                    const memberMealError =
-                                      itemState.fieldErrors[`memberMeal.${member.id}`];
-                                    const selectedMealObj = eventMealOptions.find(
-                                      (m) => m.id === memberMealId
-                                    );
-                                    const mealSelectId = `rsvp-member-meal-${event.id}-${member.id}`;
+                                  )}
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-200/80 dark:divide-zinc-700/80">
+                                {effectiveHouseholdMembers.map((member) => {
+                                  const mr = memberRsvpById.get(member.id);
+                                  const memberStatus = mr?.status ?? 'pending';
+                                  const memberMealId = mr?.mealOptionId ?? '';
+                                  const memberStatusError =
+                                    itemState.fieldErrors[`memberStatus.${member.id}`];
+                                  const memberMealError =
+                                    itemState.fieldErrors[`memberMeal.${member.id}`];
+                                  const memberNameError =
+                                    itemState.fieldErrors[`memberName.${member.id}`];
+                                  const selectedMealObj = eventMealOptions.find(
+                                    (m) => m.id === memberMealId
+                                  );
+                                  const mealSelectId = `rsvp-member-meal-${event.id}-${member.id}`;
+                                  const plusOneOrd =
+                                    member.role === 'PLUS_ONE'
+                                      ? plusOneMembersInRoster.findIndex((p) => p.id === member.id)
+                                      : -1;
+                                  const nameInputValue =
+                                    member.role === 'PLUS_ONE'
+                                      ? mr?.fullName !== undefined
+                                        ? mr.fullName
+                                        : isPlaceholderPlusOneName(member.fullName)
+                                          ? ''
+                                          : member.fullName
+                                      : member.fullName;
+                                  const trimmedNameValue = nameInputValue.trim();
+                                  const isOpenPlusOne =
+                                    member.role === 'PLUS_ONE' &&
+                                    (!trimmedNameValue || isPlaceholderPlusOneName(trimmedNameValue));
+                                  const displayMemberLabel =
+                                    member.role === 'PLUS_ONE'
+                                      ? !isOpenPlusOne
+                                        ? trimmedNameValue
+                                        : plusOneMembersInRoster.length === 1
+                                          ? 'Plus-One Guest'
+                                          : `Plus-One #${plusOneOrd + 1}`
+                                      : member.fullName;
+                                  const plusOneInputId = `rsvp-plus-one-name-${event.id}-${member.id}`;
+                                  const plusOneInputLabel =
+                                    plusOneMembersInRoster.length === 1
+                                      ? 'Plus-One Full Name'
+                                      : `Plus-One #${plusOneOrd + 1} Full Name`;
 
-                                    return (
-                                      <tr
-                                        key={member.id}
-                                        data-testid={`rsvp-member-row-${event.id}-${member.id}`}
-                                        className="align-top"
-                                      >
-                                        <TableRowHeader className="py-3 px-3 sm:px-4 font-normal">
-                                          <div className="font-semibold text-xs sm:text-sm text-gray-900 dark:text-zinc-100">
-                                            {member.fullName}
-                                          </div>
-                                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-zinc-300">
-                                            <span className="font-medium">
-                                              {formatHouseholdMemberRole(member.role)}
+                                  return (
+                                    <tr
+                                      key={member.id}
+                                      data-testid={`rsvp-member-row-${event.id}-${member.id}`}
+                                      className="align-top"
+                                    >
+                                      <TableRowHeader className="py-3 px-3 sm:px-4 font-normal">
+                                        <div className="font-semibold text-xs sm:text-sm text-gray-900 dark:text-zinc-100">
+                                          {member.role === 'PLUS_ONE'
+                                            ? isOpenPlusOne
+                                              ? OPEN_PLUS_ONE_PLACEHOLDER
+                                              : trimmedNameValue
+                                            : member.fullName}
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-zinc-300">
+                                          <span className="font-medium">
+                                            {formatHouseholdMemberRole(member.role)}
+                                          </span>
+                                          {isOpenPlusOne && (
+                                            <span className="inline-flex items-center rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                              Open Slot
                                             </span>
-                                            {member.role === 'CHILD' && (
-                                              <span className="inline-flex items-center rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                                                Kids Meal
-                                              </span>
-                                            )}
-                                            {member.dietaryNotes && member.dietaryNotes.trim() && (
-                                              <span className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
-                                                {member.dietaryNotes}
-                                              </span>
-                                            )}
-                                          </div>
-                                        </TableRowHeader>
+                                          )}
+                                          {member.role === 'CHILD' && (
+                                            <span className="inline-flex items-center rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                              Kids Meal
+                                            </span>
+                                          )}
+                                          {member.dietaryNotes && member.dietaryNotes.trim() && (
+                                            <span className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
+                                              {member.dietaryNotes}
+                                            </span>
+                                          )}
+                                        </div>
 
-                                        <td className="py-3 px-3 sm:px-4">
+                                        {member.role === 'PLUS_ONE' && (
                                           <FormGroup
-                                            state={memberStatusError ? 'error' : 'default'}
+                                            state={memberNameError ? 'error' : 'default'}
                                             busy={isControlDisabled}
-                                            className="space-y-1"
+                                            className="mt-2 max-w-xs"
                                           >
-                                            <ToggleButtonGroup
-                                              mode="radiogroup"
-                                              aria-label={`Attendance for ${member.fullName} at ${event.title}`}
-                                              aria-invalid={memberStatusError ? true : undefined}
-                                              data-rsvp-status-invalid={
-                                                memberStatusError ? 'true' : undefined
-                                              }
+                                            <Label
+                                              htmlFor={plusOneInputId}
+                                              className="text-[11px] font-medium text-gray-700 dark:text-zinc-200 mb-1"
+                                            >
+                                              {plusOneInputLabel}
+                                            </Label>
+                                            <Input
+                                              id={plusOneInputId}
+                                              type="text"
+                                              sizeVariant="compact"
+                                              required={memberStatus === 'attending'}
+                                              disabled={memberStatus === 'declined'}
+                                              placeholder="e.g. Jordan Taylor"
                                               busy={isControlDisabled}
-                                              value={
-                                                memberStatus === 'pending' ? null : memberStatus
-                                              }
-                                              onChange={(st) =>
-                                                rsvpManager.updateMemberRsvp(event.id, member.id, {
-                                                  status: st,
-                                                })
-                                              }
-                                              className="flex flex-wrap gap-1.5 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
-                                              options={(['attending', 'declined'] as const).map(
-                                                (st) => ({
-                                                  value: st,
-                                                  label: st === 'attending' ? 'Attending' : 'Declined',
-                                                  className:
-                                                    'px-2.5 py-1 rounded-lg text-xs font-semibold',
-                                                  activeClassName:
-                                                    st === 'attending'
-                                                      ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
-                                                      : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
-                                                  inactiveClassName:
-                                                    'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
-                                                })
-                                              )}
+                                              value={nameInputValue}
+                                              onChange={(e) => {
+                                                if (isControlDisabled) return;
+                                                rsvpManager.updateMemberRsvp(
+                                                  event.id,
+                                                  member.id,
+                                                  {
+                                                    fullName: e.target.value,
+                                                    ...(memberStatus === 'pending' &&
+                                                    e.target.value.trim().length > 0
+                                                      ? { status: 'attending' }
+                                                      : {}),
+                                                  }
+                                                );
+                                              }}
+                                              style={{ borderRadius: '0.5rem' }}
+                                              className="h-auto px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                                             />
-                                            {memberStatusError && (
+                                            {memberNameError && (
                                               <FormMessage
                                                 role={hasCardOrBatchAlert ? 'none' : undefined}
-                                                className="mt-1"
                                               >
-                                                {memberStatusError}
+                                                {memberNameError}
                                               </FormMessage>
                                             )}
                                           </FormGroup>
-                                        </td>
-
-                                        {eventMealOptions.length > 0 && (
-                                          <td className="py-3 px-3 sm:px-4 min-w-[190px]">
-                                            {memberStatus === 'attending' ? (
-                                              <FormGroup
-                                                required
-                                                state={memberMealError ? 'error' : 'default'}
-                                                busy={isControlDisabled}
-                                                className="mb-0"
-                                              >
-                                                <Label htmlFor={mealSelectId} className="sr-only">
-                                                  {`Entrée selection for ${member.fullName} at ${event.title}`}
-                                                </Label>
-                                                <Select
-                                                  id={mealSelectId}
-                                                  aria-label={`Entrée selection for ${member.fullName} at ${event.title}`}
-                                                  busy={isControlDisabled}
-                                                  value={memberMealId}
-                                                  onChange={(e) => {
-                                                    if (isControlDisabled) return;
-                                                    rsvpManager.updateMemberRsvp(
-                                                      event.id,
-                                                      member.id,
-                                                      { mealOptionId: e.target.value }
-                                                    );
-                                                  }}
-                                                  style={{ borderRadius: '0.5rem' }}
-                                                  className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                                >
-                                                  <option value="">Select an entrée...</option>
-                                                  {memberMealId && !selectedMealObj && (
-                                                    <option value={memberMealId}>
-                                                      {`${memberMealId} (Unavailable — previously selected)`}
-                                                    </option>
-                                                  )}
-                                                  {eventMealOptions.map((opt) => (
-                                                    <option key={opt.id} value={opt.id}>
-                                                      {opt.dietaryTags.length > 0
-                                                        ? `${opt.label} (${opt.dietaryTags.join(', ')})`
-                                                        : opt.label}
-                                                    </option>
-                                                  ))}
-                                                </Select>
-                                                {selectedMealObj?.description && (
-                                                  <p className="mt-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300">
-                                                    {selectedMealObj.description}
-                                                  </p>
-                                                )}
-                                                {memberMealError && (
-                                                  <FormMessage
-                                                    role={hasCardOrBatchAlert ? 'none' : undefined}
-                                                  >
-                                                    {memberMealError}
-                                                  </FormMessage>
-                                                )}
-                                              </FormGroup>
-                                            ) : memberStatus === 'declined' ? (
-                                              <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 border border-gray-200 dark:border-zinc-700">
-                                                Not attending
-                                              </span>
-                                            ) : (
-                                              <span className="text-xs text-gray-600 dark:text-zinc-300 italic">
-                                                Select attendance first
-                                              </span>
-                                            )}
-                                          </td>
                                         )}
-                                      </tr>
-                                    );
-                                  })}
-                                </tbody>
-                              </table>
-                            </div>
+                                      </TableRowHeader>
 
-                            {anyRelationalAttending && eventCustomQuestions.length > 0 && (
-                              <div
-                                className="mb-3 space-y-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/60 p-3"
-                                data-testid={`rsvp-questions-${event.id}`}
-                              >
-                                <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">
-                                  Additional RSVP Questions
-                                </p>
-                                <div className="space-y-2.5">
-                                  {eventCustomQuestions.map((question) => {
-                                    const qControlId = `rsvp-question-${event.id}-${question.id}`;
-                                    const currentAnswer =
-                                      itemState.current.customAnswers[question.id] ?? '';
-                                    const questionFieldError =
-                                      itemState.fieldErrors[`customAnswers.${question.id}`];
-
-                                    return (
-                                      <FormGroup
-                                        key={question.id}
-                                        required={question.required}
-                                        state={questionFieldError ? 'error' : 'default'}
-                                        busy={isControlDisabled}
-                                      >
-                                        <Label
-                                          htmlFor={qControlId}
-                                          className="text-xs font-medium text-gray-700 dark:text-gray-300 mb-1"
+                                      <td className="py-3 px-3 sm:px-4">
+                                        <FormGroup
+                                          state={memberStatusError ? 'error' : 'default'}
+                                          busy={isControlDisabled}
+                                          className="space-y-1"
                                         >
-                                          {question.prompt}
-                                        </Label>
-                                        {question.type === 'choice' ? (
-                                          <Select
-                                            id={qControlId}
+                                          <ToggleButtonGroup
+                                            mode="radiogroup"
+                                            {...(isSoloHousehold
+                                              ? { 'aria-labelledby': `rsvp-heading-${event.id}` }
+                                              : {
+                                                'aria-label': `Attendance for ${displayMemberLabel} at ${event.title}`,
+                                              })}
+                                            aria-invalid={memberStatusError ? true : undefined}
+                                            data-rsvp-status-invalid={
+                                              memberStatusError ? 'true' : undefined
+                                            }
                                             busy={isControlDisabled}
-                                            value={currentAnswer}
-                                            onChange={(e) => {
-                                              if (isControlDisabled) return;
-                                              rsvpManager.updateRsvp(event.id, {
-                                                customAnswers: {
-                                                  ...itemState.current.customAnswers,
-                                                  [question.id]: e.target.value,
-                                                },
-                                              });
-                                            }}
-                                            style={{ borderRadius: '0.5rem' }}
-                                            className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                          >
-                                            <option value="">Select an option...</option>
-                                            {currentAnswer &&
-                                              !question.options.includes(currentAnswer) && (
-                                              <option value={currentAnswer}>
-                                                {`${currentAnswer} (Unavailable — previously selected)`}
-                                              </option>
+                                            value={
+                                              memberStatus === 'pending' ? null : memberStatus
+                                            }
+                                            onChange={(st) =>
+                                              rsvpManager.updateMemberRsvp(event.id, member.id, {
+                                                status: st,
+                                              })
+                                            }
+                                            className="flex flex-wrap gap-1.5 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
+                                            options={(['attending', 'declined'] as const).map(
+                                              (st) => ({
+                                                value: st,
+                                                label: st === 'attending' ? 'Attending' : 'Declined',
+                                                className:
+                                                  'px-2.5 py-1 rounded-lg text-xs font-semibold',
+                                                activeClassName:
+                                                  st === 'attending'
+                                                    ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
+                                                    : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
+                                                inactiveClassName:
+                                                  'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
+                                              })
                                             )}
-                                            {question.options.map((choice) => (
-                                              <option key={choice} value={choice}>
-                                                {choice}
-                                              </option>
-                                            ))}
-                                          </Select>
-                                        ) : (
-                                          <Input
-                                            id={qControlId}
-                                            type="text"
-                                            sizeVariant="compact"
-                                            busy={isControlDisabled}
-                                            value={currentAnswer}
-                                            onChange={(e) => {
-                                              if (isControlDisabled) return;
-                                              rsvpManager.updateRsvp(event.id, {
-                                                customAnswers: {
-                                                  ...itemState.current.customAnswers,
-                                                  [question.id]: e.target.value,
-                                                },
-                                              });
-                                            }}
-                                            style={{ borderRadius: '0.5rem' }}
-                                            className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                                           />
-                                        )}
-                                        {questionFieldError && (
-                                          <FormMessage role={hasCardOrBatchAlert ? 'none' : undefined}>
-                                            {questionFieldError}
-                                          </FormMessage>
-                                        )}
-                                      </FormGroup>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
+                                          {memberStatusError && (
+                                            <FormMessage
+                                              role={hasCardOrBatchAlert ? 'none' : undefined}
+                                              className="mt-1"
+                                            >
+                                              {memberStatusError}
+                                            </FormMessage>
+                                          )}
+                                        </FormGroup>
+                                      </td>
 
-                            <div className="mb-3">
-                              <FormGroup busy={isControlDisabled}>
-                                <Label
-                                  htmlFor={`rsvp-dietary-notes-${event.id}`}
-                                  className="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                                >
-                                  Event-Specific Dietary / Catering Note (Optional)
-                                </Label>
-                                <Input
-                                  id={`rsvp-dietary-notes-${event.id}`}
-                                  type="text"
-                                  sizeVariant="compact"
-                                  placeholder="Standing allergies carry over automatically; add any event-specific note here"
-                                  busy={isControlDisabled}
-                                  value={itemState.current.dietaryNotes}
-                                  onChange={(e) => {
-                                    if (isControlDisabled) return;
-                                    rsvpManager.updateRsvp(event.id, {
-                                      dietaryNotes: e.target.value,
-                                    });
-                                  }}
-                                  style={{ borderRadius: '0.5rem' }}
-                                  className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                />
-                              </FormGroup>
-                            </div>
-
-                            <div className="flex flex-wrap justify-between items-center gap-2">
-                              <Button
-                                type="button"
-                                variant="primary"
-                                size="sm"
-                                busy={isControlDisabled}
-                                aria-label={
-                                  itemState.isSubmitting
-                                    ? `Submitting... Save RSVP for ${event.title}`
-                                    : `Save RSVP for ${event.title}`
-                                }
-                                onClick={() => {
-                                  void handleSingleRsvpSubmit(event.id);
-                                }}
-                                className="px-4 py-1.5 h-auto bg-primary text-white font-semibold text-xs rounded-lg shadow hover:opacity-90 transition-opacity"
-                              >
-                                {itemState.isSubmitting ? 'Submitting...' : 'Save RSVP'}
-                              </Button>
-
-                              {itemState.message && !itemState.error && (
-                                <span className="text-xs font-medium text-status-success-text">
-                                  {itemState.message}
-                                </span>
-                              )}
-                            </div>
-
-                            {itemState.error && (
-                              <div
-                                role={isPrimaryErrorAlertCard ? 'alert' : undefined}
-                                className="mt-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between"
-                              >
-                                <span>{itemState.error}</span>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  busy={isControlDisabled}
-                                  onClick={() => {
-                                    void handleSingleRsvpSubmit(event.id);
-                                  }}
-                                  className="h-auto px-1 py-0.5 text-xs text-rose-700 dark:text-rose-300 underline font-medium hover:text-rose-800 dark:hover:text-rose-200 ml-2"
-                                >
-                                  Retry
-                                </Button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div
-                          className={`mb-6 p-4 rounded-xl border text-gray-900 dark:text-white transition-all ${
-                            itemState.state === 'error'
-                              ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
-                              : itemState.isDirty
-                                ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700 ring-1 ring-amber-300 dark:ring-amber-700'
-                                : 'bg-gray-50 dark:bg-gray-800/80 border-gray-200 dark:border-gray-700'
-                          }`}
-                          data-testid={`rsvp-card-${event.id}`}
-                        >
-                          <div className="font-bold text-sm mb-2 flex justify-between items-center">
-                            <div className="flex items-center gap-2">
-                              <span id={`rsvp-heading-${event.id}`}>Your RSVP for {event.title}</span>
-                              {itemState.isDirty && (
-                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
-                                  Unsaved changes
-                                </span>
-                              )}
-                            </div>
-                            {guestName && (
-                              <span className="text-xs text-gray-600 dark:text-gray-300 font-normal">
-                                Welcome, {guestName}
-                              </span>
-                            )}
-                          </div>
-
-                          <FormGroup
-                            state={statusFieldError ? 'error' : 'default'}
-                            busy={isControlDisabled}
-                            className="mb-3"
-                          >
-                            <ToggleButtonGroup
-                              mode="radiogroup"
-                              aria-labelledby={`rsvp-heading-${event.id}`}
-                              aria-invalid={statusFieldError ? true : undefined}
-                              data-rsvp-status-invalid={statusFieldError ? 'true' : undefined}
-                              busy={isControlDisabled}
-                              value={
-                                itemState.current.status === 'pending'
-                                  ? null
-                                  : itemState.current.status
-                              }
-                              onChange={(st) => rsvpManager.updateRsvp(event.id, { status: st })}
-                              className="flex flex-wrap gap-2 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
-                              options={(['attending', 'declined'] as const).map((st) => ({
-                                value: st,
-                                label: st,
-                                className: 'px-3 py-1.5 rounded-lg text-xs font-semibold capitalize',
-                                activeClassName:
-                                  st === 'attending'
-                                    ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
-                                    : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
-                                inactiveClassName:
-                                  'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
-                              }))}
-                            />
-                            {statusFieldError && (
-                              <FormMessage
-                                role={hasCardOrBatchAlert ? 'none' : undefined}
-                                className="mt-1"
-                              >
-                                {statusFieldError}
-                              </FormMessage>
-                            )}
-                          </FormGroup>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                            <FormGroup
-                              state={plusOneFieldError ? 'error' : 'default'}
-                              busy={isControlDisabled}
-                            >
-                              <Label
-                                htmlFor={`rsvp-plus-one-${event.id}`}
-                                className="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                              >
-                                Plus-One Count
-                                {typeof resolvedMaxPlusOnes === 'number' && (
-                                  <span className="ml-1 font-normal text-gray-600 dark:text-gray-400">
-                                    {resolvedMaxPlusOnes === 0
-                                      ? '(No plus-ones allocated)'
-                                      : `(Max ${resolvedMaxPlusOnes})`}
-                                  </span>
-                                )}
-                              </Label>
-                              <Input
-                                id={`rsvp-plus-one-${event.id}`}
-                                type="number"
-                                sizeVariant="compact"
-                                min={0}
-                                max={plusOneMaxAttr}
-                                disabled={isPlusOneNonTransientlyDisabled}
-                                busy={isControlDisabled}
-                                value={
-                                  isPlusOneNonTransientlyDisabled
-                                    ? 0
-                                    : itemState.current.plusOneCount
-                                }
-                                onChange={(e) => {
-                                  if (isPlusOneNonTransientlyDisabled || isControlDisabled) return;
-                                  rsvpManager.updateRsvp(event.id, {
-                                    ...(itemState.current.status === 'pending'
-                                      ? { status: 'attending' }
-                                      : {}),
-                                    plusOneCount: Math.max(0, parseInt(e.target.value, 10) || 0),
-                                  });
-                                }}
-                                style={{ borderRadius: '0.5rem' }}
-                                className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                              />
-                              {plusOneFieldError && (
-                                <FormMessage role={hasCardOrBatchAlert ? 'none' : undefined}>
-                                  {plusOneFieldError}
-                                </FormMessage>
-                              )}
-                            </FormGroup>
-
-                            <FormGroup busy={isControlDisabled}>
-                              <Label
-                                htmlFor={`rsvp-dietary-notes-${event.id}`}
-                                className="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                              >
-                                Dietary Requirements / Notes
-                              </Label>
-                              <Input
-                                id={`rsvp-dietary-notes-${event.id}`}
-                                type="text"
-                                sizeVariant="compact"
-                                placeholder="e.g. Vegetarian, Nut allergy"
-                                busy={isControlDisabled}
-                                value={itemState.current.dietaryNotes}
-                                onChange={(e) => {
-                                  if (isControlDisabled) return;
-                                  rsvpManager.updateRsvp(event.id, {
-                                    dietaryNotes: e.target.value,
-                                  });
-                                }}
-                                style={{ borderRadius: '0.5rem' }}
-                                className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                              />
-                            </FormGroup>
-                          </div>
-
-                          {/* Conditional Plus-One Name Inputs for Attending Guests */}
-                          {isAttending && attendingPlusOneCount > 0 && (
-                            <div
-                              className="mb-3 space-y-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-900/40 p-3"
-                              data-testid={`rsvp-plus-one-names-${event.id}`}
-                            >
-                              <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">
-                                Plus-One Guest {attendingPlusOneCount === 1 ? 'Name' : 'Names'}
-                              </p>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                {Array.from({ length: attendingPlusOneCount }, (_, idx) => {
-                                  const nameInputId = `rsvp-plus-one-name-${event.id}-${idx}`;
-                                  const nameFieldError =
-                                    itemState.fieldErrors[`plusOneNames.${idx}`];
-                                  return (
-                                    <FormGroup
-                                      key={nameInputId}
-                                      state={nameFieldError ? 'error' : 'default'}
-                                      busy={isControlDisabled}
-                                    >
-                                      <Label
-                                        htmlFor={nameInputId}
-                                        className="text-xs font-medium text-gray-700 dark:text-gray-300 mb-1"
-                                      >
-                                        {attendingPlusOneCount === 1
-                                          ? 'Plus-One Full Name'
-                                          : `Plus-One #${idx + 1} Full Name`}
-                                      </Label>
-                                      <Input
-                                        id={nameInputId}
-                                        type="text"
-                                        sizeVariant="compact"
-                                        required
-                                        placeholder="e.g. Jordan Taylor"
-                                        busy={isControlDisabled}
-                                        value={itemState.current.plusOneNames[idx] ?? ''}
-                                        onChange={(e) => {
-                                          if (isControlDisabled) return;
-                                          const nextNames = Array.from(
-                                            { length: attendingPlusOneCount },
-                                            (__, nIdx) =>
-                                              nIdx === idx
-                                                ? e.target.value
-                                                : (itemState.current.plusOneNames[nIdx] ?? '')
-                                          );
-                                          rsvpManager.updateRsvp(event.id, {
-                                            plusOneNames: nextNames,
-                                          });
-                                        }}
-                                        style={{ borderRadius: '0.5rem' }}
-                                        className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                      />
-                                      {nameFieldError && (
-                                        <FormMessage role={hasCardOrBatchAlert ? 'none' : undefined}>
-                                          {nameFieldError}
-                                        </FormMessage>
+                                      {eventMealOptions.length > 0 && (
+                                        <td className="py-3 px-3 sm:px-4 min-w-[190px]">
+                                          {memberStatus === 'attending' ? (
+                                            <FormGroup
+                                              required
+                                              state={memberMealError ? 'error' : 'default'}
+                                              busy={isControlDisabled}
+                                              className="mb-0"
+                                            >
+                                              <Label htmlFor={mealSelectId} className="sr-only">
+                                                {`Entrée for ${displayMemberLabel} (${event.title})`}
+                                              </Label>
+                                              <Select
+                                                id={mealSelectId}
+                                                required
+                                                aria-label={`Entrée for ${displayMemberLabel} (${event.title})`}
+                                                busy={isControlDisabled}
+                                                value={memberMealId}
+                                                onChange={(e) => {
+                                                  if (isControlDisabled) return;
+                                                  rsvpManager.updateMemberRsvp(
+                                                    event.id,
+                                                    member.id,
+                                                    { mealOptionId: e.target.value }
+                                                  );
+                                                }}
+                                                style={{ borderRadius: '0.5rem' }}
+                                                className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                                              >
+                                                <option value="">Select an entrée...</option>
+                                                {memberMealId && !selectedMealObj && (
+                                                  <option value={memberMealId}>
+                                                    {`${memberMealId} (Unavailable — previously selected)`}
+                                                  </option>
+                                                )}
+                                                {eventMealOptions.map((opt) => (
+                                                  <option key={opt.id} value={opt.id}>
+                                                    {opt.dietaryTags.length > 0
+                                                      ? `${opt.label} (${opt.dietaryTags.join(', ')})`
+                                                      : opt.label}
+                                                  </option>
+                                                ))}
+                                              </Select>
+                                              {selectedMealObj?.description && (
+                                                <p className="mt-1 text-[11px] leading-snug text-gray-600 dark:text-zinc-300">
+                                                  {selectedMealObj.description}
+                                                </p>
+                                              )}
+                                              {memberMealError && (
+                                                <FormMessage
+                                                  role={hasCardOrBatchAlert ? 'none' : undefined}
+                                                >
+                                                  {memberMealError}
+                                                </FormMessage>
+                                              )}
+                                            </FormGroup>
+                                          ) : memberStatus === 'declined' ? (
+                                            <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 border border-gray-200 dark:border-zinc-700">
+                                              Not attending
+                                            </span>
+                                          ) : (
+                                            <span className="text-xs text-gray-600 dark:text-zinc-300 italic">
+                                              Select attendance first
+                                            </span>
+                                          )}
+                                        </td>
                                       )}
-                                    </FormGroup>
+                                    </tr>
                                   );
                                 })}
-                              </div>
-                            </div>
-                          )}
+                              </tbody>
+                            </table>
+                          </div>
 
-                          {/* Conditional Per-Attendee Meal Selectors for Attending Guests */}
-                          {isAttending && eventMealOptions.length > 0 && (
+                          {anyRelationalAttending && eventCustomQuestions.length > 0 && (
                             <div
-                              className="mb-3 space-y-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-900/40 p-3"
-                              data-testid={`rsvp-meals-${event.id}`}
-                            >
-                              <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">
-                                Entrée Selections{' '}
-                                <span
-                                  aria-hidden="true"
-                                  className="text-[var(--form-error-text,var(--color-error-text,#dc2626))]"
-                                >
-                                  *
-                                </span>
-                              </p>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                {Array.from({ length: attendingPartySize }, (_, attendeeIdx) => {
-                                  const selectId = `rsvp-meal-${event.id}-${attendeeIdx}`;
-                                  const attendeeLabel =
-                                    attendeeIdx === 0
-                                      ? guestName || 'Primary Guest'
-                                      : (itemState.current.plusOneNames[attendeeIdx - 1] ?? '').trim() ||
-                                        `Plus-One #${attendeeIdx}`;
-                                  const selectedMealId =
-                                    itemState.current.mealSelections[attendeeIdx] ?? '';
-                                  const selectedMealObj = eventMealOptions.find(
-                                    (m) => m.id === selectedMealId
-                                  );
-                                  const mealFieldError =
-                                    itemState.fieldErrors[`mealSelections.${attendeeIdx}`];
-
-                                  return (
-                                    <FormGroup
-                                      key={selectId}
-                                      required
-                                      state={mealFieldError ? 'error' : 'default'}
-                                      busy={isControlDisabled}
-                                    >
-                                      <Label
-                                        htmlFor={selectId}
-                                        className="text-xs font-medium text-gray-700 dark:text-gray-300 mb-1"
-                                      >
-                                        {`Entrée for ${attendeeLabel}`}
-                                      </Label>
-                                      <Select
-                                        id={selectId}
-                                        busy={isControlDisabled}
-                                        value={selectedMealId}
-                                        onChange={(e) => {
-                                          if (isControlDisabled) return;
-                                          const nextMeals = Array.from(
-                                            { length: attendingPartySize },
-                                            (__, mIdx) =>
-                                              mIdx === attendeeIdx
-                                                ? e.target.value
-                                                : (itemState.current.mealSelections[mIdx] ?? '')
-                                          );
-                                          rsvpManager.updateRsvp(event.id, {
-                                            mealSelections: nextMeals,
-                                          });
-                                        }}
-                                        style={{ borderRadius: '0.5rem' }}
-                                        className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                      >
-                                        <option value="">Select an entrée...</option>
-                                        {selectedMealId && !selectedMealObj && (
-                                          <option value={selectedMealId}>
-                                            {`${selectedMealId} (Unavailable — previously selected)`}
-                                          </option>
-                                        )}
-                                        {eventMealOptions.map((opt) => (
-                                          <option key={opt.id} value={opt.id}>
-                                            {opt.dietaryTags.length > 0
-                                              ? `${opt.label} (${opt.dietaryTags.join(', ')})`
-                                              : opt.label}
-                                          </option>
-                                        ))}
-                                      </Select>
-                                      {selectedMealObj?.description && (
-                                        <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-400">
-                                          {selectedMealObj.description}
-                                        </p>
-                                      )}
-                                      {mealFieldError && (
-                                        <FormMessage role={hasCardOrBatchAlert ? 'none' : undefined}>
-                                          {mealFieldError}
-                                        </FormMessage>
-                                      )}
-                                    </FormGroup>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Conditional Custom RSVP Prompts for Attending Guests */}
-                          {isAttending && eventCustomQuestions.length > 0 && (
-                            <div
-                              className="mb-3 space-y-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-900/40 p-3"
+                              className="mb-3 space-y-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/60 p-3"
                               data-testid={`rsvp-questions-${event.id}`}
                             >
                               <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">
@@ -2053,7 +2008,8 @@ export default function InteractiveTimeline({
                                           className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                                         >
                                           <option value="">Select an option...</option>
-                                          {currentAnswer && !question.options.includes(currentAnswer) && (
+                                          {currentAnswer &&
+                                            !question.options.includes(currentAnswer) && (
                                             <option value={currentAnswer}>
                                               {`${currentAnswer} (Unavailable — previously selected)`}
                                             </option>
@@ -2096,7 +2052,34 @@ export default function InteractiveTimeline({
                             </div>
                           )}
 
-                          <div className="flex justify-between items-center">
+                          <div className="mb-3">
+                            <FormGroup busy={isControlDisabled}>
+                              <Label
+                                htmlFor={`rsvp-dietary-notes-${event.id}`}
+                                className="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
+                              >
+                                Dietary Requirements / Notes (Optional)
+                              </Label>
+                              <Input
+                                id={`rsvp-dietary-notes-${event.id}`}
+                                type="text"
+                                sizeVariant="compact"
+                                placeholder="Standing allergies carry over automatically; add any event-specific note here"
+                                busy={isControlDisabled}
+                                value={itemState.current.dietaryNotes}
+                                onChange={(e) => {
+                                  if (isControlDisabled) return;
+                                  rsvpManager.updateRsvp(event.id, {
+                                    dietaryNotes: e.target.value,
+                                  });
+                                }}
+                                style={{ borderRadius: '0.5rem' }}
+                                className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+                              />
+                            </FormGroup>
+                          </div>
+
+                          <div className="flex flex-wrap justify-between items-center gap-2">
                             <Button
                               type="button"
                               variant="primary"
@@ -2145,7 +2128,6 @@ export default function InteractiveTimeline({
                         </div>
                       );
                     })()}
-
 
                     {/* Per-Event Calendar Export Dropdown */}
                     {effectiveShowAddToCalendar && calendarEvent && (

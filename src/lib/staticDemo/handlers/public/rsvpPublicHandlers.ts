@@ -148,9 +148,17 @@ export async function handleRsvpPublicRoutes(
         if (hasMemberRsvps) {
           for (const rawMr of itemRec.memberRsvps as Array<Record<string, unknown>>) {
             if (!rawMr || typeof rawMr !== 'object') continue;
+            const inlineName = typeof rawMr.fullName === 'string' ? rawMr.fullName.trim() : '';
+            if (inlineName && isPlaceholderPlusOneName(inlineName)) {
+              return errorJson(
+                400,
+                'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+              );
+            }
             if (String(rawMr.status ?? '').trim().toLowerCase() === 'attending') {
               const member = preCheckMemberById.get(String(rawMr.householdMemberId ?? ''));
-              if (member && isPlaceholderPlusOneName(member.fullName)) {
+              const effectiveName = inlineName || member?.fullName || '';
+              if (member && isPlaceholderPlusOneName(effectiveName)) {
                 return errorJson(
                   400,
                   'Please enter the real full name for each attending plus-one guest before submitting.',
@@ -261,6 +269,22 @@ export async function handleRsvpPublicRoutes(
           : [];
 
         const hasExplicitMembers = rawMemberRsvps.length > 0;
+        for (const mr of rawMemberRsvps) {
+          const targetMember = inviteMembers.find((m) => m.id === mr.householdMemberId);
+          if (!targetMember) continue;
+          const inlineName = typeof mr.fullName === 'string' ? mr.fullName.trim() : '';
+          if (
+            targetMember.role !== 'PRIMARY' &&
+            inlineName &&
+            !isPlaceholderPlusOneName(inlineName)
+          ) {
+            const parts = splitMemberFullName(inlineName);
+            targetMember.fullName = inlineName;
+            targetMember.firstName = parts.firstName;
+            targetMember.lastName = parts.lastName;
+            targetMember.updatedAt = nowIso;
+          }
+        }
         const attendingMemberEntries = rawMemberRsvps.filter(
           (mr) => String(mr.status ?? '').toLowerCase() === 'attending',
         );

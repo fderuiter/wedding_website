@@ -13,6 +13,10 @@ import {
 } from '@/core/auth/photoUploadToken';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
+import {
+  buildGuestWorkspaceBootstrap,
+  isBootstrapFlagEnabled,
+} from '@/lib/guestPortalBootstrap';
 
 type GuestPortalSessionStatus = 'invitation' | 'passcode' | 'photo_qr' | 'none';
 
@@ -51,6 +55,10 @@ function requestCarriesPhotoCookie(request: NextRequest, cookieVal: string | und
 }
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
+  const { searchParams } = new URL(request.url);
+  const bootstrapParam = searchParams.get('bootstrap');
+  const includeBootstrap = isBootstrapFlagEnabled(bootstrapParam);
+
   if (isStaticExportBuild()) {
     return NextResponse.json(
       {
@@ -86,6 +94,10 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   ]);
 
   if (inviteSession) {
+    const bootstrap = includeBootstrap
+      ? await buildGuestWorkspaceBootstrap(inviteSession.code, request)
+      : undefined;
+
     const inviteResponse = NextResponse.json(
       {
         status: 'invitation' as GuestPortalSessionStatus,
@@ -94,6 +106,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         code: inviteSession.code,
         guestName: inviteSession.guestName,
         hasPasscodeSession,
+        ...(bootstrap ? { bootstrap } : {}),
       },
       { headers: PRIVATE_SESSION_HEADERS }
     );

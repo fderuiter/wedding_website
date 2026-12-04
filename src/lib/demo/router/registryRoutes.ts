@@ -7,6 +7,7 @@ import { ARCHETYPE_PRESETS } from '@/lib/sampleData/archetypes';
 import { findSeededRegistryItemById } from '@/lib/sampleData/builder';
 import { timingSafeEqualJS } from '@/utils/crypto';
 import { formatCurrency } from '@/utils/intl';
+import { isBootstrapFlagEnabled } from '@/types/guestBootstrap';
 import type {
   ContributorRecord,
   ExternalRegistry,
@@ -36,6 +37,7 @@ import {
   nextDemoId,
   parseJsonBody,
 } from './http';
+import { buildDemoGuestBootstrap } from './guestRoutes';
 
 interface DemoStoredPaymentIntent {
   id: string;
@@ -1154,17 +1156,22 @@ export async function handleRegistryAndThankYouRoutes(
         guestName: matched.guestName,
       });
     }
+    const includeBootstrap =
+      method === 'POST' && isBootstrapFlagEnabled(url.searchParams.get('bootstrap'));
+    const bootstrap = includeBootstrap ? buildDemoGuestBootstrap(matched) : undefined;
     return jsonResponse({
       valid: true,
       success: true,
       code: matched.code,
       guestName: matched.guestName,
       email: resolvedEmail,
+      ...(bootstrap ? { bootstrap } : {}),
       data: {
         valid: true,
         code: matched.code,
         guestName: matched.guestName,
         email: resolvedEmail,
+        ...(bootstrap ? { bootstrap } : {}),
       },
     });
   }

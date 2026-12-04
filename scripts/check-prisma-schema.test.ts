@@ -116,9 +116,16 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
     expect(res.stderr).toContain('npm run migrate:dev');
   }, 20000);
 
-  it('verifies readiness manifest covers all 19 schema models and all 53 migration directories', () => {
+  it('verifies readiness manifest covers all persisted schema models and all prisma/migrations directories', () => {
+    const onDiskMigrationNames = fs
+      .readdirSync(path.join(process.cwd(), 'prisma/migrations'), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+
     expect(REQUIRED_SCHEMA_TABLES).toHaveLength(19);
-    expect(REQUIRED_MIGRATION_NAMES).toHaveLength(53);
+    expect(onDiskMigrationNames.length).toBeGreaterThanOrEqual(54);
+    expect(REQUIRED_MIGRATION_NAMES).toEqual(onDiskMigrationNames);
     expect(verifyReadinessManifestParity({ cwd: process.cwd() })).toEqual([]);
 
     const missingTableIssues = verifyReadinessManifestParity({
