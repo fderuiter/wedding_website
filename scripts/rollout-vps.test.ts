@@ -533,11 +533,7 @@ describe('scripts/rollout-vps.sh', () => {
               .subarray(0, raw[raw.length - 1] === 0 ? raw.length - 1 : raw.length)
               .toString('utf8')
               .split('\0');
-        const targetState =
-          typeof req.headers['x-mock-state-file'] === 'string' && req.headers['x-mock-state-file']
-            ? req.headers['x-mock-state-file']
-            : statePath;
-        const result = executeMockDockerCommand(targetState, args);
+        const result = executeMockDockerCommand(statePath, args);
         res.statusCode = 200;
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.end(`${result.code}\n${result.stdout}\n${result.stderr}\n`);
@@ -620,7 +616,7 @@ describe('scripts/rollout-vps.sh', () => {
         '    IFS= read -r exit_code',
         '    IFS= read -r out_line',
         '    IFS= read -r err_line',
-        '  } < <({ if [ "$#" -gt 0 ]; then printf \'%s\\0\' "$@"; fi; } | "${MOCK_DOCKER_CURL}" -fsS -X POST -H "X-Mock-State-File: ${MOCK_DOCKER_STATE_FILE:-}" "${MOCK_DOCKER_TARGET_URL}" --data-binary @-)',
+        '  } < <({ if [ "$#" -gt 0 ]; then printf \'%s\\0\' "$@"; fi; } | "${MOCK_DOCKER_CURL}" -fsS -X POST "${MOCK_DOCKER_TARGET_URL}" --data-binary @-)',
         '  [ -n "${out_line}" ] && printf \'%s\\n\' "${out_line}"',
         '  [ -n "${err_line}" ] && printf \'%s\\n\' "${err_line}" >&2',
         '  exit "${exit_code:-1}"',
