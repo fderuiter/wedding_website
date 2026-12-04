@@ -3,21 +3,12 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import type { ContentNodeDTO } from '@/features/content';
-import {
-  OPEN_PLUS_ONE_PLACEHOLDER,
-  deriveHouseholdMembersFromInvitation,
-  isPlaceholderPlusOneName,
-  type HouseholdMemberDTO,
-} from '@/features/registry';
 import AddToCalendar from '@/components/AddToCalendar';
 import EmptyState from '@/components/EmptyState';
 import { useTheme } from '@/components/ThemeProvider';
 import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
-import {
-  notifyGuestSessionChanged,
-  subscribeGuestSessionChanged,
-} from '@/utils/guestSessionEvents';
+import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import {
   normalizeMealOptions,
   normalizeCustomQuestions,
@@ -25,26 +16,10 @@ import {
 import type {
   MealOptionDTO,
   CustomRsvpQuestionDTO,
+  ScheduleEventWithRsvp,
 } from '@/features/sub-events';
-import {
-  useScheduleRsvpManager,
-  type ScheduleHouseholdMember,
-  type ScheduleMemberRsvpItem,
-} from '@/hooks/useScheduleRsvpManager';
-import { Button } from '@/components/ui/Button';
-import {
-  FormGroup,
-  FormMessage,
-  Input,
-  Label,
-  Select,
-  focusFirstInvalidControl,
-} from '@/components/ui/forms';
-import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
-import { TableRowHeader } from '@/components/ui/Table';
 import { Icon } from '@/components/ui/Icon';
-import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { useGuestHelp } from '@/components/guest/GuestHelpModal';
 import { joinEventLocations, resolveDirectionsUrl } from '@/utils/maps';
 import {
@@ -52,7 +27,10 @@ import {
   sanitizeRsvpClosedMessage,
 } from '@/utils/rsvpDeadline';
 import { withBasePath } from '@/lib/basePath';
-import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
+import type {
+  GuestBootstrapHouseholdMember,
+  HomepageScheduleSessionSnapshot,
+} from '@/types/guestBootstrap';
 
 interface CategoryColorStyle {
   bg?: string;
@@ -77,15 +55,7 @@ interface ScheduleEventItem {
   isReadOnly?: boolean;
   mealOptions?: MealOptionDTO[];
   customQuestions?: CustomRsvpQuestionDTO[];
-  userRsvp?: {
-    status: 'attending' | 'declined' | 'pending';
-    plusOneCount: number;
-    dietaryNotes: string;
-    mealSelections?: string[];
-    customAnswers?: Record<string, string>;
-    plusOneNames?: string[];
-    memberRsvps?: ScheduleMemberRsvpItem[];
-  } | null;
+  userRsvp?: ScheduleEventWithRsvp['userRsvp'];
   createdAt?: Date;
 }
 
@@ -102,14 +72,8 @@ interface InteractiveTimelineProps {
   timezone?: string;
   title?: string;
   className?: string;
-  sectionId?: string;
   isPreview?: boolean;
-  maxPlusOnes?: number | null;
-  householdMembers?: ScheduleHouseholdMember[] | null;
   emptyStateMessage?: string;
-  rsvpOpen?: boolean;
-  rsvpFormattedDeadline?: string | null;
-  rsvpClosedMessage?: string;
   hideStatusBanner?: boolean;
   readOnlyRsvps?: boolean;
   showAddToCalendar?: boolean;
@@ -119,33 +83,56 @@ interface InteractiveTimelineProps {
   onRequestInvitationCode?: () => void;
 }
 
-function formatHouseholdMemberRole(role: ScheduleHouseholdMember['role']): string {
-  switch (role) {
-    case 'PRIMARY':
-      return 'Primary Adult';
-    case 'PARTNER':
-      return 'Partner';
-    case 'CHILD':
-      return 'Child';
-    case 'PLUS_ONE':
-    default:
-      return 'Plus-One';
+function deriveSavedRsvpStatus(
+  userRsvp: ScheduleEventItem['userRsvp'],
+  householdMembers: GuestBootstrapHouseholdMember[] | null
+): 'attending' | 'declined' | 'pending' {
+  const activeMembers = Array.isArray(householdMembers) ? householdMembers : [];
+  if (activeMembers.length > 0) {
+    const rawMemberRsvps = Array.isArray(userRsvp?.memberRsvps) ? userRsvp.memberRsvps : null;
+    if (rawMemberRsvps && rawMemberRsvps.length > 0) {
+      const byMemberId = new Map<string, string>();
+      for (const raw of rawMemberRsvps) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rawObj = raw as unknown as Record<string, unknown>;
+        const resolvedId =
+          raw.householdMemberId ||
+          (typeof rawObj.memberId === 'string' ? rawObj.memberId : '');
+        if (resolvedId) {
+          byMemberId.set(resolvedId, typeof raw.status === 'string' ? raw.status : 'pending');
+        }
+      }
+      const fallbackStatus: 'declined' | 'pending' =
+        userRsvp?.status === 'declined' ? 'declined' : 'pending';
+      const statuses = activeMembers.map((member) => {
+        const existingStatus = byMemberId.get(member.id);
+        if (existingStatus === undefined) {
+          return fallbackStatus;
+        }
+        return existingStatus === 'attending' || existingStatus === 'declined'
+          ? existingStatus
+          : 'pending';
+      });
+      if (statuses.some((st) => st === 'attending')) {
+        return 'attending';
+      }
+      if (statuses.every((st) => st === 'declined')) {
+        return 'declined';
+      }
+      return 'pending';
+    }
+    if (userRsvp?.status === 'declined') {
+      return 'declined';
+    }
+    if (userRsvp?.status === 'attending') {
+      return 'attending';
+    }
+    return 'pending';
   }
-}
 
-function mapDtoToScheduleHouseholdMember(member: HouseholdMemberDTO): ScheduleHouseholdMember {
-  return {
-    id: member.id,
-    fullName: member.fullName,
-    firstName: member.firstName ?? undefined,
-    lastName: member.lastName ?? undefined,
-    role: member.role || 'PLUS_ONE',
-    email: member.email ?? null,
-    phone: member.phone ?? null,
-    dietaryNotes: member.dietaryNotes ?? null,
-    tags: Array.isArray(member.tags) ? member.tags : [],
-    displayOrder: member.displayOrder ?? 0,
-  };
+  return userRsvp?.status === 'attending' || userRsvp?.status === 'declined'
+    ? userRsvp.status
+    : 'pending';
 }
 
 /**
@@ -278,101 +265,13 @@ function normalizeEvents(nodes: ContentNodeDTO[]): ScheduleEventItem[] {
     });
 }
 
-function buildEffectiveScheduleMembers(params: {
-  explicitMembers?: ScheduleHouseholdMember[] | null;
-  guestName?: string | null;
-  resolvedMaxPlusOnes?: number;
-  savedPlusOneNames?: string[] | null;
-  eventsForInference: Array<{ userRsvp?: { plusOneCount?: number; plusOneNames?: string[] } | null }>;
-  hasRsvpContext: boolean;
-}): ScheduleHouseholdMember[] {
-  const {
-    explicitMembers,
-    guestName,
-    resolvedMaxPlusOnes,
-    savedPlusOneNames,
-    eventsForInference,
-    hasRsvpContext,
-  } = params;
-
-  const nonEmptyExplicit =
-    Array.isArray(explicitMembers) && explicitMembers.length > 0 ? explicitMembers : null;
-
-  if (!nonEmptyExplicit && !hasRsvpContext) {
-    return [];
-  }
-
-  const discoveredNames: string[] = [];
-  if (Array.isArray(savedPlusOneNames)) {
-    savedPlusOneNames.forEach((raw, idx) => {
-      const trimmed = typeof raw === 'string' ? raw.trim() : '';
-      if (trimmed && !isPlaceholderPlusOneName(trimmed) && !discoveredNames[idx]) {
-        discoveredNames[idx] = trimmed;
-      }
-    });
-  }
-  for (const ev of eventsForInference) {
-    if (Array.isArray(ev.userRsvp?.plusOneNames)) {
-      ev.userRsvp.plusOneNames.forEach((raw, idx) => {
-        const trimmed = typeof raw === 'string' ? raw.trim() : '';
-        if (trimmed && !isPlaceholderPlusOneName(trimmed) && !discoveredNames[idx]) {
-          discoveredNames[idx] = trimmed;
-        }
-      });
-    }
-  }
-
-  const inferredMaxFromEvents = eventsForInference.reduce(
-    (max, ev) => Math.max(max, Math.max(0, ev.userRsvp?.plusOneCount ?? 0)),
-    discoveredNames.length
-  );
-
-  const effectiveAllocations =
-    typeof resolvedMaxPlusOnes === 'number'
-      ? Math.max(0, resolvedMaxPlusOnes)
-      : nonEmptyExplicit
-        ? Math.max(0, nonEmptyExplicit.length - 1, inferredMaxFromEvents)
-        : inferredMaxFromEvents;
-
-  const mappedExplicit: HouseholdMemberDTO[] | undefined = nonEmptyExplicit
-    ? nonEmptyExplicit.map((m, idx) => ({
-      id: m.id,
-      fullName: m.fullName,
-      firstName: m.firstName ?? '',
-      lastName: m.lastName ?? '',
-      role: m.role || 'PLUS_ONE',
-      email: m.email ?? null,
-      phone: m.phone ?? null,
-      dietaryNotes: m.dietaryNotes ?? null,
-      tags: Array.isArray(m.tags) ? m.tags : [],
-      displayOrder: m.displayOrder ?? idx,
-    }))
-    : undefined;
-
-  return deriveHouseholdMembersFromInvitation({
-    id: 'guest',
-    guestName: guestName || nonEmptyExplicit?.[0]?.fullName || 'Primary Guest',
-    plusOneAllocations: effectiveAllocations,
-    extraFields: discoveredNames.length > 0 ? { plusOneNames: discoveredNames } : undefined,
-    members: mappedExplicit,
-  }).map((dto, idx) =>
-    mapDtoToScheduleHouseholdMember(!mappedExplicit && idx > 0 ? { ...dto, role: 'PLUS_ONE' } : dto)
-  );
-}
-
 export default function InteractiveTimeline({
   events: initialNodes,
   timezone,
   title = 'Schedule of Events',
   className = '',
-  sectionId = 'schedule-timeline',
   isPreview = false,
-  maxPlusOnes,
-  householdMembers: householdMembersProp,
   emptyStateMessage,
-  rsvpOpen: rsvpOpenProp,
-  rsvpFormattedDeadline: rsvpFormattedDeadlineProp,
-  rsvpClosedMessage: rsvpClosedMessageProp,
   hideStatusBanner = false,
   readOnlyRsvps = false,
   showAddToCalendar: showAddToCalendarProp,
@@ -384,12 +283,9 @@ export default function InteractiveTimeline({
   const theme = useTheme();
   const [subEventsFromApi, setSubEventsFromApi] = useState<ScheduleEventItem[] | null>(null);
   const [isGuest, setIsGuest] = useState(false);
-  const [guestName, setGuestName] = useState<string | null>(null);
-  const [apiMaxPlusOnes, setApiMaxPlusOnes] = useState<number | null | undefined>(undefined);
-  const [apiSavedPlusOneNames, setApiSavedPlusOneNames] = useState<string[] | null>(null);
-  const [apiHouseholdMembers, setApiHouseholdMembers] = useState<ScheduleHouseholdMember[] | null>(
-    null
-  );
+  const [apiHouseholdMembers, setApiHouseholdMembers] = useState<
+    GuestBootstrapHouseholdMember[] | null
+  >(null);
   const [apiRsvpOpen, setApiRsvpOpen] = useState<boolean | undefined>(undefined);
   const [apiDeadlineDate, setApiDeadlineDate] = useState<string | null | undefined>(undefined);
   const [apiFormattedDeadline, setApiFormattedDeadline] = useState<string | null | undefined>(
@@ -398,17 +294,11 @@ export default function InteractiveTimeline({
   const [apiTimezone, setApiTimezone] = useState<string | undefined>(undefined);
   const [apiClosedMessage, setApiClosedMessage] = useState<string | undefined>(undefined);
   const [apiShowAddToCalendar, setApiShowAddToCalendar] = useState<boolean | undefined>(undefined);
-  const [hasResolvedRsvpStatus, setHasResolvedRsvpStatus] = useState<boolean>(
-    () =>
-      rsvpOpenProp !== undefined ||
-      rsvpFormattedDeadlineProp !== undefined ||
-      rsvpClosedMessageProp !== undefined
-  );
+  const [hasResolvedRsvpStatus, setHasResolvedRsvpStatus] = useState<boolean>(false);
   const [isLoadingSchedule, setIsLoadingSchedule] = useState<boolean>(
     () => initialNodes.length === 0 && Boolean(emptyStateMessage)
   );
   const [scheduleLoadError, setScheduleLoadError] = useState<string | null>(null);
-  const suppressSelfSessionRefreshRef = useRef(false);
 
   const guestHelp = useGuestHelp();
   const syncLiveHelpRef = useRef(guestHelp.syncLiveConfig);
@@ -428,9 +318,6 @@ export default function InteractiveTimeline({
 
   const scheduleSnapshotDefaultsRef = useRef({
     initialNodes,
-    rsvpOpenProp,
-    rsvpFormattedDeadlineProp,
-    rsvpClosedMessageProp,
     showAddToCalendarProp,
     timezone,
     themeTimezone: theme.timezone,
@@ -438,33 +325,18 @@ export default function InteractiveTimeline({
   useEffect(() => {
     scheduleSnapshotDefaultsRef.current = {
       initialNodes,
-      rsvpOpenProp,
-      rsvpFormattedDeadlineProp,
-      rsvpClosedMessageProp,
       showAddToCalendarProp,
       timezone,
       themeTimezone: theme.timezone,
     };
-  }, [
-    initialNodes,
-    rsvpOpenProp,
-    rsvpFormattedDeadlineProp,
-    rsvpClosedMessageProp,
-    showAddToCalendarProp,
-    timezone,
-    theme.timezone,
-  ]);
+  }, [initialNodes, showAddToCalendarProp, timezone, theme.timezone]);
 
-  const effectiveRsvpOpen =
-    apiRsvpOpen !== undefined ? apiRsvpOpen : (rsvpOpenProp ?? true);
+  const effectiveRsvpOpen = apiRsvpOpen !== undefined ? apiRsvpOpen : true;
   const effectiveFormattedDeadline =
-    apiFormattedDeadline !== undefined
-      ? apiFormattedDeadline
-      : (rsvpFormattedDeadlineProp ?? null);
+    apiFormattedDeadline !== undefined ? apiFormattedDeadline : null;
   const effectiveTimezone = apiTimezone || timezone || theme.timezone || 'UTC';
   const effectiveClosedMessage =
-    sanitizeRsvpClosedMessage(apiClosedMessage ?? rsvpClosedMessageProp) ||
-    DEFAULT_RSVP_CLOSED_MESSAGE;
+    sanitizeRsvpClosedMessage(apiClosedMessage) || DEFAULT_RSVP_CLOSED_MESSAGE;
   const effectiveShowAddToCalendar =
     isPreview && showAddToCalendarProp !== undefined
       ? showAddToCalendarProp
@@ -497,126 +369,6 @@ export default function InteractiveTimeline({
     effectiveClosedMessage,
   ]);
 
-  const effectiveMaxPlusOnes =
-    apiMaxPlusOnes !== undefined
-      ? apiMaxPlusOnes
-      : maxPlusOnes === null
-        ? 0
-        : typeof maxPlusOnes === 'number'
-          ? Math.max(0, maxPlusOnes)
-          : undefined;
-  const resolvedMaxPlusOnes = effectiveMaxPlusOnes === null ? 0 : effectiveMaxPlusOnes;
-
-  const initialEvents = useMemo(() => {
-    return initialNodes.map((node) => {
-      const data = node.data as any;
-      return {
-        id: node.id,
-        title: data?.title || '',
-        isReadOnly: Boolean(data?.isReadOnly),
-        mealOptions: normalizeMealOptions(data?.mealOptions),
-        customQuestions: normalizeCustomQuestions(data?.customQuestions),
-        userRsvp: data?.userRsvp || null,
-      };
-    });
-  }, [initialNodes]);
-
-  const batchStatusSummaryRef = useRef<HTMLSpanElement | null>(null);
-  const { requestFocusHandoff } = useFocusHandoff();
-
-  const handleRsvpClosedMidSession = useCallback(
-    (closedMessage: string) => {
-      setApiRsvpOpen(false);
-      if (closedMessage) {
-        setApiClosedMessage(closedMessage);
-      }
-      setHasResolvedRsvpStatus(true);
-      requestFocusHandoff('[data-testid="schedule-rsvp-closed-banner"]');
-    },
-    [requestFocusHandoff]
-  );
-
-  const effectiveHouseholdMembers = useMemo(() => {
-    const explicitMembers =
-      Array.isArray(apiHouseholdMembers) && apiHouseholdMembers.length > 0
-        ? apiHouseholdMembers
-        : Array.isArray(householdMembersProp) && householdMembersProp.length > 0
-          ? householdMembersProp
-          : null;
-    const eventsForInference = subEventsFromApi ?? initialEvents;
-    const hasRsvpContext =
-      isGuest ||
-      Boolean(explicitMembers) ||
-      eventsForInference.some((ev) => ev.userRsvp !== undefined && ev.userRsvp !== null);
-
-    return buildEffectiveScheduleMembers({
-      explicitMembers,
-      guestName,
-      resolvedMaxPlusOnes,
-      savedPlusOneNames: apiSavedPlusOneNames,
-      eventsForInference,
-      hasRsvpContext,
-    });
-  }, [
-    apiHouseholdMembers,
-    apiSavedPlusOneNames,
-    guestName,
-    householdMembersProp,
-    initialEvents,
-    isGuest,
-    resolvedMaxPlusOnes,
-    subEventsFromApi,
-  ]);
-
-  const handleRsvpSaveSuccess = useCallback((updatedRsvps: any[]) => {
-    if (Array.isArray(updatedRsvps)) {
-      const claimedNameByMemberId = new Map<string, string>();
-      for (const r of updatedRsvps) {
-        if (r && Array.isArray(r.memberRsvps)) {
-          for (const mr of r.memberRsvps) {
-            if (
-              mr &&
-              typeof mr.householdMemberId === 'string' &&
-              typeof mr.fullName === 'string' &&
-              mr.fullName.trim() &&
-              !isPlaceholderPlusOneName(mr.fullName)
-            ) {
-              claimedNameByMemberId.set(mr.householdMemberId, mr.fullName.trim());
-            }
-          }
-        }
-      }
-      if (claimedNameByMemberId.size > 0) {
-        setApiHouseholdMembers((prev) =>
-          Array.isArray(prev)
-            ? prev.map((m) =>
-              claimedNameByMemberId.has(m.id)
-                ? { ...m, fullName: claimedNameByMemberId.get(m.id)! }
-                : m
-            )
-            : prev
-        );
-      }
-    }
-
-    suppressSelfSessionRefreshRef.current = true;
-    try {
-      notifyGuestSessionChanged();
-    } finally {
-      suppressSelfSessionRefreshRef.current = false;
-    }
-  }, []);
-
-  const rsvpManager = useScheduleRsvpManager({
-    initialEvents,
-    maxPlusOnes: resolvedMaxPlusOnes,
-    defaultPlusOneNames: apiSavedPlusOneNames,
-    householdMembers: effectiveHouseholdMembers,
-    onSuccess: handleRsvpSaveSuccess,
-    onRsvpClosed: handleRsvpClosedMidSession,
-  });
-  const { initializeEvents } = rsvpManager;
-
   const isMountedRef = useRef(true);
   useEffect(() => {
     isMountedRef.current = true;
@@ -637,54 +389,47 @@ export default function InteractiveTimeline({
         const json = await res.json();
         if (!isMountedRef.current) return;
         const data = json.data || json;
-        let fetchedMaxPlusOnes: number | undefined;
-        if (typeof json.plusOneAllocations === 'number') {
-          fetchedMaxPlusOnes = Math.max(0, json.plusOneAllocations);
-          setApiMaxPlusOnes(fetchedMaxPlusOnes);
-        } else if (json.plusOneAllocations === null) {
-          fetchedMaxPlusOnes = 0;
-          setApiMaxPlusOnes(null);
-        }
 
-        let fetchedIsGuest = false;
-        let fetchedGuestName: string | null = null;
         if (json.isGuest) {
-          fetchedIsGuest = true;
-          fetchedGuestName = json.guestName || null;
           setIsGuest(true);
-          setGuestName(fetchedGuestName);
         } else if ('isGuest' in json) {
           setIsGuest(false);
-          setGuestName(null);
           setApiHouseholdMembers(null);
-          if (json.plusOneAllocations === undefined) {
-            setApiMaxPlusOnes(undefined);
-          }
         }
-        const resolvedHouseholdMembers: ScheduleHouseholdMember[] | null = Array.isArray(
+
+        const resolvedHouseholdMembers: GuestBootstrapHouseholdMember[] | null = Array.isArray(
           json.householdMembers
         )
-          ? json.householdMembers
+          ? (json.householdMembers as unknown[])
             .filter(
-              (m: unknown): m is ScheduleHouseholdMember =>
+              (m: unknown): m is Record<string, unknown> & { id: string; fullName: string } =>
                 Boolean(
                   m &&
                     typeof m === 'object' &&
-                    typeof (m as ScheduleHouseholdMember).id === 'string' &&
-                    typeof (m as ScheduleHouseholdMember).fullName === 'string'
+                    typeof (m as Record<string, unknown>).id === 'string' &&
+                    typeof (m as Record<string, unknown>).fullName === 'string'
                 )
             )
-            .map((m: ScheduleHouseholdMember) => ({
+            .map((m, idx) => ({
               id: m.id,
               fullName: m.fullName,
-              firstName: m.firstName,
-              lastName: m.lastName,
-              role: m.role || 'PLUS_ONE',
-              email: m.email ?? null,
-              phone: m.phone ?? null,
-              dietaryNotes: m.dietaryNotes ?? null,
-              tags: Array.isArray(m.tags) ? m.tags : [],
-              displayOrder: m.displayOrder ?? 0,
+              firstName: typeof m.firstName === 'string' ? m.firstName : '',
+              lastName: typeof m.lastName === 'string' ? m.lastName : '',
+              role:
+                m.role === 'PRIMARY' ||
+                m.role === 'PARTNER' ||
+                m.role === 'CHILD' ||
+                m.role === 'PLUS_ONE'
+                  ? m.role
+                  : 'PLUS_ONE',
+              email: typeof m.email === 'string' ? m.email : null,
+              phone: typeof m.phone === 'string' ? m.phone : null,
+              dietaryNotes: typeof m.dietaryNotes === 'string' ? m.dietaryNotes : null,
+              tags: Array.isArray(m.tags)
+                ? m.tags.filter((t: unknown): t is string => typeof t === 'string')
+                : [],
+              displayOrder: typeof m.displayOrder === 'number' ? m.displayOrder : idx,
+              seatNumber: typeof m.seatNumber === 'number' ? m.seatNumber : null,
             }))
           : null;
         if (resolvedHouseholdMembers !== null) {
@@ -692,6 +437,7 @@ export default function InteractiveTimeline({
         } else if (json.householdMembers === null) {
           setApiHouseholdMembers(null);
         }
+
         const rawSavedNames = Array.isArray(json.savedPlusOneNames)
           ? json.savedPlusOneNames
           : Array.isArray(json.plusOneNames)
@@ -702,11 +448,7 @@ export default function InteractiveTimeline({
             (n: unknown): n is string => typeof n === 'string' && n.trim().length > 0
           )
           : null;
-        if (resolvedSavedNames !== null) {
-          setApiSavedPlusOneNames(resolvedSavedNames);
-        } else if (json.savedPlusOneNames === null || json.plusOneNames === null) {
-          setApiSavedPlusOneNames(null);
-        }
+
         if (typeof json.rsvpOpen === 'boolean') {
           setApiRsvpOpen(json.rsvpOpen);
           setHasResolvedRsvpStatus(true);
@@ -744,26 +486,7 @@ export default function InteractiveTimeline({
             customQuestions: normalizeCustomQuestions(item.customQuestions),
             userRsvp: item.userRsvp !== undefined ? item.userRsvp : null,
           }));
-          const effectiveMembersForInit = buildEffectiveScheduleMembers({
-            explicitMembers: resolvedHouseholdMembers ?? householdMembersProp,
-            guestName: fetchedGuestName,
-            resolvedMaxPlusOnes:
-              fetchedMaxPlusOnes !== undefined
-                ? fetchedMaxPlusOnes
-                : maxPlusOnes === null
-                  ? 0
-                  : typeof maxPlusOnes === 'number'
-                    ? Math.max(0, maxPlusOnes)
-                    : undefined,
-            savedPlusOneNames: resolvedSavedNames,
-            eventsForInference: mapped,
-            hasRsvpContext:
-              fetchedIsGuest ||
-              Boolean(resolvedHouseholdMembers?.length || householdMembersProp?.length) ||
-              mapped.some((ev) => ev.userRsvp !== undefined && ev.userRsvp !== null),
-          });
           setSubEventsFromApi(mapped);
-          initializeEvents(mapped, resolvedSavedNames, effectiveMembersForInit);
         }
 
         if (onScheduleLoadedRef.current) {
@@ -803,21 +526,7 @@ export default function InteractiveTimeline({
             invitationCode: isAuthenticatedHousehold ? resolvedInvitationCode : null,
             guestName: isAuthenticatedHousehold ? (json.guestName || null) : null,
             householdName: isAuthenticatedHousehold ? (json.householdName ?? null) : null,
-            members: isAuthenticatedHousehold
-              ? (resolvedHouseholdMembers ?? []).map((m, idx) => ({
-                id: m.id,
-                fullName: m.fullName,
-                firstName: m.firstName ?? '',
-                lastName: m.lastName ?? '',
-                role: m.role,
-                email: m.email ?? null,
-                phone: m.phone ?? null,
-                dietaryNotes: m.dietaryNotes ?? null,
-                tags: Array.isArray(m.tags) ? m.tags : [],
-                displayOrder: m.displayOrder ?? idx,
-                seatNumber: null,
-              }))
-              : [],
+            members: isAuthenticatedHousehold ? (resolvedHouseholdMembers ?? []) : [],
             rsvpDraft: isAuthenticatedHousehold ? (json.rsvpDraft ?? null) : null,
             schedule: {
               events: snapshotEvents,
@@ -826,25 +535,18 @@ export default function InteractiveTimeline({
                   ? Math.max(0, json.plusOneAllocations)
                   : null,
               savedPlusOneNames: resolvedSavedNames ?? [],
-              rsvpOpen:
-                typeof json.rsvpOpen === 'boolean'
-                  ? json.rsvpOpen
-                  : (snapshotDefaults.rsvpOpenProp ?? true),
+              rsvpOpen: typeof json.rsvpOpen === 'boolean' ? json.rsvpOpen : true,
               rsvpDeadlineDate:
                 'rsvpDeadlineDate' in json ? (json.rsvpDeadlineDate ?? null) : null,
               rsvpFormattedDeadline:
-                'rsvpFormattedDeadline' in json
-                  ? (json.rsvpFormattedDeadline ?? null)
-                  : (snapshotDefaults.rsvpFormattedDeadlineProp ?? null),
+                'rsvpFormattedDeadline' in json ? (json.rsvpFormattedDeadline ?? null) : null,
               timezone:
                 (typeof json.timezone === 'string' && json.timezone.trim()) ||
                 snapshotDefaults.timezone ||
                 snapshotDefaults.themeTimezone ||
                 'UTC',
               rsvpClosedMessage:
-                typeof json.rsvpClosedMessage === 'string'
-                  ? json.rsvpClosedMessage
-                  : (snapshotDefaults.rsvpClosedMessageProp ?? null),
+                typeof json.rsvpClosedMessage === 'string' ? json.rsvpClosedMessage : null,
               showAddToCalendar:
                 typeof json.showAddToCalendar === 'boolean'
                   ? json.showAddToCalendar
@@ -874,7 +576,7 @@ export default function InteractiveTimeline({
         setIsLoadingSchedule(false);
       }
     }
-  }, [emptyStateMessage, householdMembersProp, initialNodes.length, initializeEvents, maxPlusOnes]);
+  }, [emptyStateMessage, initialNodes.length]);
 
   const loadSchedule = useCallback(async () => {
     if (initialNodes.length === 0 && emptyStateMessage) {
@@ -900,7 +602,6 @@ export default function InteractiveTimeline({
 
   useEffect(() => {
     return subscribeGuestSessionChanged(() => {
-      if (suppressSelfSessionRefreshRef.current) return;
       void fetchAndApplySchedule();
     });
   }, [fetchAndApplySchedule]);
@@ -942,29 +643,6 @@ export default function InteractiveTimeline({
 
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const timelinePanelRef = useRef<HTMLDivElement | null>(null);
-  const [invalidFocusRequest, setInvalidFocusRequest] = useState<{
-    selector: string;
-    tick: number;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!invalidFocusRequest) return;
-    const scope =
-      invalidFocusRequest.selector === '#timeline-events-panel'
-        ? timelinePanelRef.current
-        : typeof document !== 'undefined'
-          ? document.querySelector(invalidFocusRequest.selector)
-          : null;
-    if (scope) {
-      if (!focusFirstInvalidControl(scope)) {
-        const pendingStatusRadio = scope.querySelector<HTMLElement>(
-          '[data-rsvp-status-invalid="true"] button[role="radio"]:not([disabled])'
-        );
-        pendingStatusRadio?.focus();
-      }
-    }
-  }, [invalidFocusRequest]);
 
   const activeCategorySlug = useMemo(() => slugifyCategory(activeCategory), [activeCategory]);
 
@@ -1003,7 +681,10 @@ export default function InteractiveTimeline({
       return null;
     }
     return (
-      <section className={`mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 ${className}`} id={sectionId}>
+      <section
+        className={`mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 ${className}`}
+        id="schedule-timeline"
+      >
         <h2 className="text-center type-h2 text-[var(--color-primary-text)] mb-6">{title}</h2>
         {isLoadingSchedule ? (
           <p className="text-center text-sm text-gray-600 dark:text-zinc-300" role="status">
@@ -1032,40 +713,11 @@ export default function InteractiveTimeline({
 
   const categoryLabelText = activeCategory.toLowerCase() === 'all' ? 'All categories' : activeCategory;
 
-  const handleSingleRsvpSubmit = async (eventId: string) => {
-    const ok = await rsvpManager.submitSingle(eventId);
-    if (!ok) {
-      setInvalidFocusRequest((prev) => ({
-        selector: `[data-testid="rsvp-card-${eventId}"]`,
-        tick: (prev?.tick ?? 0) + 1,
-      }));
-    }
-  };
-
-  const handleBatchRsvpSubmit = async () => {
-    const ok = await rsvpManager.submitBatch();
-    if (ok) {
-      requestFocusHandoff(() => batchStatusSummaryRef.current, {
-        fallback: '[data-testid="schedule-rsvp-closed-banner"]',
-      });
-      return;
-    }
-    setInvalidFocusRequest((prev) => ({
-      selector: '#timeline-events-panel',
-      tick: (prev?.tick ?? 0) + 1,
-    }));
-  };
-
-  const firstVisibleErrorEventId = effectiveRsvpOpen
-    ? filteredEvents.find((ev) => {
-      const hasExplicitUserRsvp = ev.userRsvp !== undefined && ev.userRsvp !== null;
-      if (ev.isReadOnly || !(isGuest || hasExplicitUserRsvp)) return false;
-      return Boolean(rsvpManager.getRsvpState(ev.id).error);
-    })?.id ?? null
-    : null;
-
   return (
-    <section className={`mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 ${className}`} id={sectionId}>
+    <section
+      className={`mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 ${className}`}
+      id="schedule-timeline"
+    >
       <div className="mb-8 flex flex-col items-center gap-4 text-center">
         <h2 className="type-h2 text-[var(--color-primary-text)]">{title}</h2>
         {headerAction && <div className="flex flex-wrap items-center justify-center gap-3">{headerAction}</div>}
@@ -1127,13 +779,6 @@ export default function InteractiveTimeline({
         </div>
       )}
 
-      {/* ARIA Live Region for RSVP Notifications */}
-      {rsvpManager.liveMessage && (
-        <div role="status" aria-live="polite" className="sr-only" data-testid="rsvp-live-status">
-          {rsvpManager.liveMessage}
-        </div>
-      )}
-
       {/* Schedule RSVP Deadline or Closed Notice (when not hoisted by parent portal) */}
       {!hideStatusBanner && effectiveRsvpOpen && effectiveFormattedDeadline && (
         <div
@@ -1165,85 +810,8 @@ export default function InteractiveTimeline({
         </div>
       )}
 
-      {/* Batch Coordination Action Bar */}
-      {!readOnlyRsvps &&
-        effectiveRsvpOpen &&
-        (rsvpManager.dirtyCount > 0 ||
-          rsvpManager.isBatchSubmitting ||
-          rsvpManager.batchError ||
-          rsvpManager.batchSuccessMessage) && (
-        <div
-          role="region"
-          aria-label="RSVP batch coordination"
-          className="mb-8 p-4 rounded-xl border bg-gray-50 dark:bg-gray-800/80 border-gray-200 dark:border-gray-700 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
-          data-testid="rsvp-batch-bar"
-        >
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              {rsvpManager.dirtyCount > 0 ? (
-                <span className="text-sm font-semibold text-[var(--color-primary-text)]">
-                  {rsvpManager.dirtyCount} {rsvpManager.dirtyCount === 1 ? 'event has' : 'events have'} unsaved changes
-                </span>
-              ) : (
-                <span
-                  ref={batchStatusSummaryRef}
-                  tabIndex={-1}
-                  data-testid="rsvp-batch-status-summary"
-                  className="text-sm font-semibold text-status-success-text focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
-                >
-                  {rsvpManager.batchSuccessMessage || 'All event RSVPs are up to date'}
-                </span>
-              )}
-            </div>
-            {rsvpManager.batchError && (
-              <span
-                role={firstVisibleErrorEventId === null ? 'alert' : undefined}
-                className="text-xs text-rose-700 dark:text-rose-300"
-              >
-                {rsvpManager.batchError}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {rsvpManager.dirtyCount > 0 && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                busy={rsvpManager.isAnySubmitting}
-                onClick={() => {
-                  void handleBatchRsvpSubmit();
-                }}
-                data-testid="rsvp-save-all-button"
-                className="px-5 py-2 h-auto bg-primary text-white font-semibold text-xs rounded-lg shadow hover:opacity-90 transition-opacity self-start sm:self-auto"
-              >
-                {rsvpManager.isBatchSubmitting
-                  ? 'Saving All...'
-                  : `Save All modified events (${rsvpManager.dirtyCount})`}
-              </Button>
-            )}
-            {rsvpManager.batchError && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                busy={rsvpManager.isAnySubmitting}
-                onClick={() => {
-                  void handleBatchRsvpSubmit();
-                }}
-                className="px-3 py-1.5 h-auto border border-rose-600 text-rose-700 dark:text-rose-300 font-semibold text-xs rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors"
-              >
-                Retry Batch
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Timeline Event Cards or EmptyState */}
       <div
-        ref={timelinePanelRef}
         id="timeline-events-panel"
         role="tabpanel"
         aria-labelledby={`timeline-tab-${activeCategorySlug}`}
@@ -1401,7 +969,7 @@ export default function InteractiveTimeline({
                       {event.description && <p className="pt-2 opacity-80">{event.description}</p>}
                     </div>
 
-                    {/* Inline Callout for Shared-Passcode Visitors to Unlock Household RSVPs */}
+                    {/* Saved RSVP Summary Badge or Shared-Passcode Invite Prompt */}
                     {(() => {
                       const hasExplicitUserRsvp =
                         event.userRsvp !== undefined && event.userRsvp !== null;
@@ -1409,20 +977,23 @@ export default function InteractiveTimeline({
 
                       if (readOnlyRsvps) {
                         if (!canShowRsvp) return null;
-                        const savedRsvp = rsvpManager.getRsvpState(event.id).baseline;
-                        if (savedRsvp.status === 'pending' && effectiveRsvpOpen) {
+                        const savedStatus = deriveSavedRsvpStatus(
+                          event.userRsvp,
+                          apiHouseholdMembers
+                        );
+                        if (savedStatus === 'pending' && effectiveRsvpOpen) {
                           return null;
                         }
                         const statusLabel =
-                          savedRsvp.status === 'attending'
+                          savedStatus === 'attending'
                             ? 'Attending'
-                            : savedRsvp.status === 'declined'
+                            : savedStatus === 'declined'
                               ? 'Declined'
                               : 'Pending';
                         const statusBadgeClass =
-                          savedRsvp.status === 'attending'
+                          savedStatus === 'attending'
                             ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
-                            : savedRsvp.status === 'declined'
+                            : savedStatus === 'declined'
                               ? 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
                               : 'bg-gray-200 text-gray-800 dark:bg-zinc-700 dark:text-zinc-200 border-gray-300 dark:border-zinc-600';
                         return (
@@ -1476,657 +1047,7 @@ export default function InteractiveTimeline({
                         );
                       }
 
-                      if (!canShowRsvp) {
-                        return null;
-                      }
-
-                      const itemState = rsvpManager.getRsvpState(event.id);
-                      const eventMealOptions = event.mealOptions ?? [];
-                      const eventCustomQuestions = event.customQuestions ?? [];
-
-                      if (!effectiveRsvpOpen) {
-                        const savedRsvp = itemState.baseline;
-                        const statusLabel =
-                          savedRsvp.status === 'attending'
-                            ? 'Attending'
-                            : savedRsvp.status === 'declined'
-                              ? 'Declined'
-                              : 'Pending';
-                        const statusBadgeClass =
-                          savedRsvp.status === 'attending'
-                            ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
-                            : savedRsvp.status === 'declined'
-                              ? 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
-                              : 'bg-gray-200 text-gray-800 dark:bg-zinc-700 dark:text-zinc-200 border-gray-300 dark:border-zinc-600';
-                        const savedPlusOnes =
-                          savedRsvp.status === 'declined' ? 0 : savedRsvp.plusOneCount;
-                        const savedPlusOneNames =
-                          savedRsvp.status === 'declined'
-                            ? []
-                            : savedRsvp.plusOneNames.filter(
-                              (n) => n.trim().length > 0 && !isPlaceholderPlusOneName(n)
-                            );
-                        const mealMap = new Map(eventMealOptions.map((m) => [m.id, m]));
-                        const savedMealsSummary =
-                          effectiveHouseholdMembers.length > 0 &&
-                          Array.isArray(savedRsvp.memberRsvps)
-                            ? effectiveHouseholdMembers
-                              .map((member) => {
-                                const mr = savedRsvp.memberRsvps?.find(
-                                  (r) => r.householdMemberId === member.id
-                                );
-                                if (!mr || mr.status !== 'attending') return null;
-                                const opt = mr.mealOptionId ? mealMap.get(mr.mealOptionId) : null;
-                                const displayWho =
-                                  (mr.fullName && !isPlaceholderPlusOneName(mr.fullName)
-                                    ? mr.fullName
-                                    : null) || member.fullName;
-                                return opt
-                                  ? `${displayWho}: ${opt.label}`
-                                  : `${displayWho}: Attending`;
-                              })
-                              .filter(Boolean)
-                              .join('; ')
-                            : '';
-                        const savedAnswersSummary =
-                          savedRsvp.status === 'attending' && eventCustomQuestions.length > 0
-                            ? eventCustomQuestions
-                              .map((q) => {
-                                const ans = savedRsvp.customAnswers[q.id];
-                                return ans ? `${q.prompt}: ${ans}` : null;
-                              })
-                              .filter(Boolean)
-                              .join('; ')
-                            : '';
-
-                        return (
-                          <div
-                            className="mb-6 p-4 rounded-xl border bg-gray-50 dark:bg-gray-800/80 border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white"
-                            data-testid={`rsvp-readonly-${event.id}`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                              <span className="font-bold text-sm">
-                                Your Saved RSVP for {event.title}
-                              </span>
-                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-200 dark:bg-zinc-700 text-gray-700 dark:text-zinc-200">
-                                RSVPs Closed
-                              </span>
-                            </div>
-                            <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                              <div>
-                                <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
-                                  Attendance Status
-                                </dt>
-                                <dd>
-                                  <span
-                                    className={`inline-flex items-center px-2.5 py-0.5 rounded-md font-semibold border ${statusBadgeClass}`}
-                                  >
-                                    {statusLabel}
-                                  </span>
-                                </dd>
-                              </div>
-                              <div>
-                                <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
-                                  Plus-One Guests
-                                </dt>
-                                <dd className="font-medium text-gray-900 dark:text-zinc-100">
-                                  {savedPlusOnes}
-                                  {savedPlusOneNames.length > 0 && ` (${savedPlusOneNames.join(', ')})`}
-                                </dd>
-                              </div>
-                              <div>
-                                <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
-                                  Dietary Notes
-                                </dt>
-                                <dd className="font-medium text-gray-900 dark:text-zinc-100">
-                                  {savedRsvp.dietaryNotes ? savedRsvp.dietaryNotes : 'None noted'}
-                                </dd>
-                              </div>
-                              {savedMealsSummary && (
-                                <div className="sm:col-span-3">
-                                  <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
-                                    Entrée Selections
-                                  </dt>
-                                  <dd className="font-medium text-gray-900 dark:text-zinc-100">
-                                    {savedMealsSummary}
-                                  </dd>
-                                </div>
-                              )}
-                              {savedAnswersSummary && (
-                                <div className="sm:col-span-3">
-                                  <dt className="font-semibold text-gray-600 dark:text-zinc-300 mb-1">
-                                    Additional Responses
-                                  </dt>
-                                  <dd className="font-medium text-gray-900 dark:text-zinc-100">
-                                    {savedAnswersSummary}
-                                  </dd>
-                                </div>
-                              )}
-                            </dl>
-                          </div>
-                        );
-                      }
-
-                      const isControlDisabled = rsvpManager.isAnySubmitting || itemState.isSubmitting;
-                      const hasCardOrBatchAlert = Boolean(itemState.error || rsvpManager.batchError);
-                      const isPrimaryErrorAlertCard =
-                        Boolean(itemState.error) && firstVisibleErrorEventId === event.id;
-
-                      const memberRsvpList = Array.isArray(itemState.current.memberRsvps)
-                        ? itemState.current.memberRsvps
-                        : [];
-                      const memberRsvpById = new Map(
-                        memberRsvpList.map((mr) => [mr.householdMemberId, mr])
-                      );
-                      const relationalAttendingCount = effectiveHouseholdMembers.filter(
-                        (m) => memberRsvpById.get(m.id)?.status === 'attending'
-                      ).length;
-                      const anyRelationalAttending = relationalAttendingCount > 0;
-                      const plusOneMembersInRoster = effectiveHouseholdMembers.filter(
-                        (m) => m.role === 'PLUS_ONE'
-                      );
-                      const isSoloHousehold = effectiveHouseholdMembers.length === 1;
-
-                      return (
-                        <div
-                          className={`mb-6 p-4 sm:p-5 rounded-xl border text-gray-900 dark:text-white transition-all ${
-                            itemState.state === 'error'
-                              ? 'bg-rose-50/50 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
-                              : itemState.isDirty
-                                ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700 ring-1 ring-amber-300 dark:ring-amber-700'
-                                : 'bg-gray-50 dark:bg-gray-800/80 border-gray-200 dark:border-gray-700'
-                          }`}
-                          data-testid={`rsvp-card-${event.id}`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                id={`rsvp-heading-${event.id}`}
-                                className="font-bold text-sm sm:text-base"
-                              >
-                                Your RSVP for {event.title}
-                              </span>
-                              {itemState.isDirty && (
-                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
-                                  Unsaved changes
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              {guestName && (
-                                <span className="text-xs text-gray-600 dark:text-zinc-300 font-normal">
-                                  Welcome, {guestName}
-                                </span>
-                              )}
-                              <span
-                                data-testid={`rsvp-attending-counter-${event.id}`}
-                                className="inline-flex items-center rounded-full bg-white dark:bg-zinc-900 px-3 py-1 text-xs font-semibold text-gray-700 dark:text-zinc-200 border border-gray-200 dark:border-zinc-700"
-                              >
-                                {`${relationalAttendingCount} of ${effectiveHouseholdMembers.length} household ${
-                                  effectiveHouseholdMembers.length === 1 ? 'guest' : 'guests'
-                                } attending`}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="overflow-x-auto mb-3 rounded-xl border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/60">
-                            <table
-                              className="w-full text-left border-collapse"
-                              aria-labelledby={`rsvp-heading-${event.id}`}
-                            >
-                              <thead>
-                                <tr className="border-b border-gray-200 dark:border-zinc-700 bg-gray-100/80 dark:bg-zinc-800/80 text-[11px] font-bold uppercase tracking-wider text-gray-700 dark:text-zinc-200">
-                                  <th scope="col" className="py-2.5 px-3 sm:px-4">
-                                    Attendee &amp; Standing Profile
-                                  </th>
-                                  <th scope="col" className="py-2.5 px-3 sm:px-4">
-                                    Response
-                                  </th>
-                                  {eventMealOptions.length > 0 && (
-                                    <th
-                                      scope="col"
-                                      className="py-2.5 px-3 sm:px-4"
-                                      data-testid={
-                                        anyRelationalAttending
-                                          ? `rsvp-meals-${event.id}`
-                                          : undefined
-                                      }
-                                    >
-                                      Entrée Selection
-                                      {anyRelationalAttending && (
-                                        <span
-                                          aria-hidden="true"
-                                          className="ml-0.5 text-[var(--form-error-text,var(--color-error-text,#dc2626))]"
-                                        >
-                                          *
-                                        </span>
-                                      )}
-                                    </th>
-                                  )}
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-gray-200/80 dark:divide-zinc-700/80">
-                                {effectiveHouseholdMembers.map((member) => {
-                                  const mr = memberRsvpById.get(member.id);
-                                  const memberStatus = mr?.status ?? 'pending';
-                                  const memberMealId = mr?.mealOptionId ?? '';
-                                  const memberStatusError =
-                                    itemState.fieldErrors[`memberStatus.${member.id}`];
-                                  const memberMealError =
-                                    itemState.fieldErrors[`memberMeal.${member.id}`];
-                                  const memberNameError =
-                                    itemState.fieldErrors[`memberName.${member.id}`];
-                                  const selectedMealObj = eventMealOptions.find(
-                                    (m) => m.id === memberMealId
-                                  );
-                                  const mealSelectId = `rsvp-member-meal-${event.id}-${member.id}`;
-                                  const plusOneOrd =
-                                    member.role === 'PLUS_ONE'
-                                      ? plusOneMembersInRoster.findIndex((p) => p.id === member.id)
-                                      : -1;
-                                  const nameInputValue =
-                                    member.role === 'PLUS_ONE'
-                                      ? mr?.fullName !== undefined
-                                        ? mr.fullName
-                                        : isPlaceholderPlusOneName(member.fullName)
-                                          ? ''
-                                          : member.fullName
-                                      : member.fullName;
-                                  const trimmedNameValue = nameInputValue.trim();
-                                  const isOpenPlusOne =
-                                    member.role === 'PLUS_ONE' &&
-                                    (!trimmedNameValue || isPlaceholderPlusOneName(trimmedNameValue));
-                                  const displayMemberLabel =
-                                    member.role === 'PLUS_ONE'
-                                      ? !isOpenPlusOne
-                                        ? trimmedNameValue
-                                        : plusOneMembersInRoster.length === 1
-                                          ? 'Plus-One Guest'
-                                          : `Plus-One #${plusOneOrd + 1}`
-                                      : member.fullName;
-                                  const plusOneInputId = `rsvp-plus-one-name-${event.id}-${member.id}`;
-                                  const plusOneInputLabel =
-                                    plusOneMembersInRoster.length === 1
-                                      ? 'Plus-One Full Name'
-                                      : `Plus-One #${plusOneOrd + 1} Full Name`;
-
-                                  return (
-                                    <tr
-                                      key={member.id}
-                                      data-testid={`rsvp-member-row-${event.id}-${member.id}`}
-                                      className="align-top"
-                                    >
-                                      <TableRowHeader className="py-3 px-3 sm:px-4 font-normal">
-                                        <div className="font-semibold text-xs sm:text-sm text-gray-900 dark:text-zinc-100">
-                                          {member.role === 'PLUS_ONE'
-                                            ? isOpenPlusOne
-                                              ? OPEN_PLUS_ONE_PLACEHOLDER
-                                              : trimmedNameValue
-                                            : member.fullName}
-                                        </div>
-                                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-zinc-300">
-                                          <span className="font-medium">
-                                            {formatHouseholdMemberRole(member.role)}
-                                          </span>
-                                          {isOpenPlusOne && (
-                                            <span className="inline-flex items-center rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                                              Open Slot
-                                            </span>
-                                          )}
-                                          {member.role === 'CHILD' && (
-                                            <span className="inline-flex items-center rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                                              Kids Meal
-                                            </span>
-                                          )}
-                                          {member.dietaryNotes && member.dietaryNotes.trim() && (
-                                            <span className="inline-flex items-center rounded bg-rose-50 dark:bg-rose-950/50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800">
-                                              {member.dietaryNotes}
-                                            </span>
-                                          )}
-                                        </div>
-
-                                        {member.role === 'PLUS_ONE' && (
-                                          <FormGroup
-                                            state={memberNameError ? 'error' : 'default'}
-                                            busy={isControlDisabled}
-                                            className="mt-2 max-w-xs"
-                                          >
-                                            <Label
-                                              htmlFor={plusOneInputId}
-                                              className="text-[11px] font-medium text-gray-700 dark:text-zinc-200 mb-1"
-                                            >
-                                              {plusOneInputLabel}
-                                            </Label>
-                                            <Input
-                                              id={plusOneInputId}
-                                              type="text"
-                                              sizeVariant="compact"
-                                              required={memberStatus === 'attending'}
-                                              disabled={memberStatus === 'declined'}
-                                              placeholder="e.g. Jordan Taylor"
-                                              busy={isControlDisabled}
-                                              value={nameInputValue}
-                                              onChange={(e) => {
-                                                if (isControlDisabled) return;
-                                                rsvpManager.updateMemberRsvp(
-                                                  event.id,
-                                                  member.id,
-                                                  {
-                                                    fullName: e.target.value,
-                                                    ...(memberStatus === 'pending' &&
-                                                    e.target.value.trim().length > 0
-                                                      ? { status: 'attending' }
-                                                      : {}),
-                                                  }
-                                                );
-                                              }}
-                                              style={{ borderRadius: '0.5rem' }}
-                                              className="h-auto px-2.5 py-1 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                            />
-                                            {memberNameError && (
-                                              <FormMessage
-                                                role={hasCardOrBatchAlert ? 'none' : undefined}
-                                              >
-                                                {memberNameError}
-                                              </FormMessage>
-                                            )}
-                                          </FormGroup>
-                                        )}
-                                      </TableRowHeader>
-
-                                      <td className="py-3 px-3 sm:px-4">
-                                        <FormGroup
-                                          state={memberStatusError ? 'error' : 'default'}
-                                          busy={isControlDisabled}
-                                          className="space-y-1"
-                                        >
-                                          <ToggleButtonGroup
-                                            mode="radiogroup"
-                                            {...(isSoloHousehold
-                                              ? { 'aria-labelledby': `rsvp-heading-${event.id}` }
-                                              : {
-                                                'aria-label': `Attendance for ${displayMemberLabel} at ${event.title}`,
-                                              })}
-                                            aria-invalid={memberStatusError ? true : undefined}
-                                            data-rsvp-status-invalid={
-                                              memberStatusError ? 'true' : undefined
-                                            }
-                                            busy={isControlDisabled}
-                                            value={
-                                              memberStatus === 'pending' ? null : memberStatus
-                                            }
-                                            onChange={(st) =>
-                                              rsvpManager.updateMemberRsvp(event.id, member.id, {
-                                                status: st,
-                                              })
-                                            }
-                                            className="flex flex-wrap gap-1.5 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
-                                            options={(['attending', 'declined'] as const).map(
-                                              (st) => ({
-                                                value: st,
-                                                label: st === 'attending' ? 'Attending' : 'Declined',
-                                                className:
-                                                  'px-2.5 py-1 rounded-lg text-xs font-semibold',
-                                                activeClassName:
-                                                  st === 'attending'
-                                                    ? 'bg-emerald-700 text-white border border-emerald-900 ring-2 ring-offset-1 ring-emerald-700 dark:ring-emerald-400 shadow-sm'
-                                                    : 'bg-rose-700 text-white border border-rose-900 ring-2 ring-offset-1 ring-rose-700 dark:ring-rose-400 shadow-sm',
-                                                inactiveClassName:
-                                                  'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-100',
-                                              })
-                                            )}
-                                          />
-                                          {memberStatusError && (
-                                            <FormMessage
-                                              role={hasCardOrBatchAlert ? 'none' : undefined}
-                                              className="mt-1"
-                                            >
-                                              {memberStatusError}
-                                            </FormMessage>
-                                          )}
-                                        </FormGroup>
-                                      </td>
-
-                                      {eventMealOptions.length > 0 && (
-                                        <td className="py-3 px-3 sm:px-4 min-w-[190px]">
-                                          {memberStatus === 'attending' ? (
-                                            <FormGroup
-                                              required
-                                              state={memberMealError ? 'error' : 'default'}
-                                              busy={isControlDisabled}
-                                              className="mb-0"
-                                            >
-                                              <Label htmlFor={mealSelectId} className="sr-only">
-                                                {`Entrée for ${displayMemberLabel} (${event.title})`}
-                                              </Label>
-                                              <Select
-                                                id={mealSelectId}
-                                                required
-                                                aria-label={`Entrée for ${displayMemberLabel} (${event.title})`}
-                                                busy={isControlDisabled}
-                                                value={memberMealId}
-                                                onChange={(e) => {
-                                                  if (isControlDisabled) return;
-                                                  rsvpManager.updateMemberRsvp(
-                                                    event.id,
-                                                    member.id,
-                                                    { mealOptionId: e.target.value }
-                                                  );
-                                                }}
-                                                style={{ borderRadius: '0.5rem' }}
-                                                className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                              >
-                                                <option value="">Select an entrée...</option>
-                                                {memberMealId && !selectedMealObj && (
-                                                  <option value={memberMealId}>
-                                                    {`${memberMealId} (Unavailable — previously selected)`}
-                                                  </option>
-                                                )}
-                                                {eventMealOptions.map((opt) => (
-                                                  <option key={opt.id} value={opt.id}>
-                                                    {opt.dietaryTags.length > 0
-                                                      ? `${opt.label} (${opt.dietaryTags.join(', ')})`
-                                                      : opt.label}
-                                                  </option>
-                                                ))}
-                                              </Select>
-                                              {selectedMealObj?.description && (
-                                                <p className="mt-1 text-[11px] leading-snug text-gray-600 dark:text-zinc-300">
-                                                  {selectedMealObj.description}
-                                                </p>
-                                              )}
-                                              {memberMealError && (
-                                                <FormMessage
-                                                  role={hasCardOrBatchAlert ? 'none' : undefined}
-                                                >
-                                                  {memberMealError}
-                                                </FormMessage>
-                                              )}
-                                            </FormGroup>
-                                          ) : memberStatus === 'declined' ? (
-                                            <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium bg-gray-100 dark:bg-zinc-800 text-gray-600 dark:text-zinc-300 border border-gray-200 dark:border-zinc-700">
-                                              Not attending
-                                            </span>
-                                          ) : (
-                                            <span className="text-xs text-gray-600 dark:text-zinc-300 italic">
-                                              Select attendance first
-                                            </span>
-                                          )}
-                                        </td>
-                                      )}
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-
-                          {anyRelationalAttending && eventCustomQuestions.length > 0 && (
-                            <div
-                              className="mb-3 space-y-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900/60 p-3"
-                              data-testid={`rsvp-questions-${event.id}`}
-                            >
-                              <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">
-                                Additional RSVP Questions
-                              </p>
-                              <div className="space-y-2.5">
-                                {eventCustomQuestions.map((question) => {
-                                  const qControlId = `rsvp-question-${event.id}-${question.id}`;
-                                  const currentAnswer =
-                                    itemState.current.customAnswers[question.id] ?? '';
-                                  const questionFieldError =
-                                    itemState.fieldErrors[`customAnswers.${question.id}`];
-
-                                  return (
-                                    <FormGroup
-                                      key={question.id}
-                                      required={question.required}
-                                      state={questionFieldError ? 'error' : 'default'}
-                                      busy={isControlDisabled}
-                                    >
-                                      <Label
-                                        htmlFor={qControlId}
-                                        className="text-xs font-medium text-gray-700 dark:text-gray-300 mb-1"
-                                      >
-                                        {question.prompt}
-                                      </Label>
-                                      {question.type === 'choice' ? (
-                                        <Select
-                                          id={qControlId}
-                                          busy={isControlDisabled}
-                                          value={currentAnswer}
-                                          onChange={(e) => {
-                                            if (isControlDisabled) return;
-                                            rsvpManager.updateRsvp(event.id, {
-                                              customAnswers: {
-                                                ...itemState.current.customAnswers,
-                                                [question.id]: e.target.value,
-                                              },
-                                            });
-                                          }}
-                                          style={{ borderRadius: '0.5rem' }}
-                                          className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                        >
-                                          <option value="">Select an option...</option>
-                                          {currentAnswer &&
-                                            !question.options.includes(currentAnswer) && (
-                                            <option value={currentAnswer}>
-                                              {`${currentAnswer} (Unavailable — previously selected)`}
-                                            </option>
-                                          )}
-                                          {question.options.map((choice) => (
-                                            <option key={choice} value={choice}>
-                                              {choice}
-                                            </option>
-                                          ))}
-                                        </Select>
-                                      ) : (
-                                        <Input
-                                          id={qControlId}
-                                          type="text"
-                                          sizeVariant="compact"
-                                          busy={isControlDisabled}
-                                          value={currentAnswer}
-                                          onChange={(e) => {
-                                            if (isControlDisabled) return;
-                                            rsvpManager.updateRsvp(event.id, {
-                                              customAnswers: {
-                                                ...itemState.current.customAnswers,
-                                                [question.id]: e.target.value,
-                                              },
-                                            });
-                                          }}
-                                          style={{ borderRadius: '0.5rem' }}
-                                          className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                        />
-                                      )}
-                                      {questionFieldError && (
-                                        <FormMessage role={hasCardOrBatchAlert ? 'none' : undefined}>
-                                          {questionFieldError}
-                                        </FormMessage>
-                                      )}
-                                    </FormGroup>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-
-                          <div className="mb-3">
-                            <FormGroup busy={isControlDisabled}>
-                              <Label
-                                htmlFor={`rsvp-dietary-notes-${event.id}`}
-                                className="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1"
-                              >
-                                Dietary Requirements / Notes (Optional)
-                              </Label>
-                              <Input
-                                id={`rsvp-dietary-notes-${event.id}`}
-                                type="text"
-                                sizeVariant="compact"
-                                placeholder="Standing allergies carry over automatically; add any event-specific note here"
-                                busy={isControlDisabled}
-                                value={itemState.current.dietaryNotes}
-                                onChange={(e) => {
-                                  if (isControlDisabled) return;
-                                  rsvpManager.updateRsvp(event.id, {
-                                    dietaryNotes: e.target.value,
-                                  });
-                                }}
-                                style={{ borderRadius: '0.5rem' }}
-                                className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                              />
-                            </FormGroup>
-                          </div>
-
-                          <div className="flex flex-wrap justify-between items-center gap-2">
-                            <Button
-                              type="button"
-                              variant="primary"
-                              size="sm"
-                              busy={isControlDisabled}
-                              aria-label={
-                                itemState.isSubmitting
-                                  ? `Submitting... Save RSVP for ${event.title}`
-                                  : `Save RSVP for ${event.title}`
-                              }
-                              onClick={() => {
-                                void handleSingleRsvpSubmit(event.id);
-                              }}
-                              className="px-4 py-1.5 h-auto bg-primary text-white font-semibold text-xs rounded-lg shadow hover:opacity-90 transition-opacity"
-                            >
-                              {itemState.isSubmitting ? 'Submitting...' : 'Save RSVP'}
-                            </Button>
-
-                            {itemState.message && !itemState.error && (
-                              <span className="text-xs font-medium text-status-success-text">
-                                {itemState.message}
-                              </span>
-                            )}
-                          </div>
-
-                          {itemState.error && (
-                            <div
-                              role={isPrimaryErrorAlertCard ? 'alert' : undefined}
-                              className="mt-2 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between"
-                            >
-                              <span>{itemState.error}</span>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                busy={isControlDisabled}
-                                onClick={() => {
-                                  void handleSingleRsvpSubmit(event.id);
-                                }}
-                                className="h-auto px-1 py-0.5 text-xs text-rose-700 dark:text-rose-300 underline font-medium hover:text-rose-800 dark:hover:text-rose-200 ml-2"
-                              >
-                                Retry
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      );
+                      return null;
                     })()}
 
                     {/* Per-Event Calendar Export Dropdown */}

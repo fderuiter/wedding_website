@@ -2,13 +2,53 @@ import { Profiler } from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
-import { HouseholdRsvpWorkspace } from '../HouseholdRsvpWorkspace';
+import {
+  HouseholdRsvpWorkspace,
+  deriveMemberDietaryBadges,
+  formatRoleLabel,
+} from '../HouseholdRsvpWorkspace';
 import GuestPortalClient from '@/app/guest/GuestPortalClient';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { clearAllGuestSurfaceDirty } from '@/utils/guestDraftSync';
 import { clearIntlCaches, getIntlCacheSizes } from '@/utils/intl';
 
 expect.extend(toHaveNoViolations);
+
+describe('HouseholdRsvpWorkspace formatting helpers', () => {
+  it('formats role labels across adult, child, and plus-one household roles', () => {
+    expect(formatRoleLabel('PRIMARY')).toBe('Primary Adult');
+    expect(formatRoleLabel('PARTNER')).toBe('Partner');
+    expect(formatRoleLabel('CHILD')).toBe('Child');
+    expect(formatRoleLabel('PLUS_ONE')).toBe('Plus-One');
+  });
+
+  it('derives deduplicated dietary badges across child, adult, and plus-one roles', () => {
+    expect(
+      deriveMemberDietaryBadges(
+        ['Kids Meal', 'Other', 'Nut-Free', ' kids-meal '],
+        'Tree nut allergy and lactose intolerance',
+        'CHILD'
+      )
+    ).toEqual(['Nut-Free', 'Dairy-Free']);
+
+    expect(
+      deriveMemberDietaryBadges(
+        ['Kids Meal', 'Kosher', 'kosher'],
+        'Celiac gluten-free, vegan, and shellfish allergy',
+        'PRIMARY'
+      )
+    ).toEqual(['Kids Meal', 'Kosher', 'Gluten-Free', 'Vegan', 'Shellfish-Free']);
+
+    expect(
+      deriveMemberDietaryBadges(undefined, 'Vegetarian diet', 'PARTNER')
+    ).toEqual(['Vegetarian']);
+
+    expect(deriveMemberDietaryBadges(undefined, null, 'PLUS_ONE')).toEqual([]);
+    expect(
+      deriveMemberDietaryBadges(['Halal'], 'Peanut allergy', 'PLUS_ONE')
+    ).toEqual(['Halal', 'Nut-Free']);
+  });
+});
 
 const mockFetch = jest.fn();
 
