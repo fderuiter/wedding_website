@@ -1,5 +1,10 @@
-import { registryRepository } from '../repository';
+import { createRegistryRepository, registryRepository } from '../repository';
 import { prisma } from '@/lib/prisma';
+import {
+  type HydratedGuestInvitation,
+  runWithRequestContext,
+  setHydratedGuestInvitation,
+} from '@/lib/requestContext';
 import { RegistryItem } from '../types';
 import { createMockCreateRegistryItemInput } from '@/testing/factories/registryFactory';
 
@@ -13,6 +18,11 @@ jest.mock('@/lib/prisma', () => ({
       update: jest.fn(),
       delete: jest.fn(),
       count: jest.fn(),
+    },
+    contributor: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      update: jest.fn(),
     },
     media: {
       create: jest.fn(),
@@ -2127,6 +2137,327 @@ describe('RegistryRepository', () => {
         hasActivePhysicalItems: false,
         hasActiveFundsOrGroupGifts: true,
       });
+    });
+  });
+
+  describe('getContributorWithItem, getReservedContributionsByInvitationCode, and getClaimHubContributions', () => {
+    beforeEach(() => {
+      (prisma as unknown as { contributor: Record<string, jest.Mock> }).contributor = {
+        findFirst: jest.fn(),
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+        update: jest.fn(),
+      };
+    });
+
+    const baseRawItem = {
+      id: 'item-a',
+      itemType: 'PHYSICAL',
+      name: 'Cast Iron Dutch Oven',
+      price: 220,
+      description: 'Enameled cast iron',
+      vendorUrl: 'https://example.com/dutch-oven',
+      imageId: 'media1',
+      image: mockRegistryItem.image,
+      category: 'Kitchen',
+      amountContributed: 220,
+      purchased: true,
+      quantity: 1,
+      isGroupGift: false,
+      isMostWanted: false,
+      isSample: false,
+      displayOrder: 0,
+    };
+
+    const makeContributor = (overrides: Record<string, unknown> = {}) => ({
+      id: 'contrib-1',
+      registryItemId: 'item-a',
+      invitationCodeId: null,
+      name: 'Aunt Clara',
+      email: 'clara@example.com',
+      amount: 220,
+      status: 'RESERVED',
+      coverFee: false,
+      feeAmount: 0,
+      date: new Date('2026-06-01T12:00:00.000Z'),
+      ...overrides,
+    });
+
+    const makeHydratedInvite = (
+      overrides: Partial<HydratedGuestInvitation> = {}
+    ): HydratedGuestInvitation => ({
+      id: 'inv-hydrated',
+      code: 'CLARA2027',
+      guestName: 'Aunt Clara',
+      householdName: null,
+      partyGroup: null,
+      partyTags: [],
+      email: 'clara@example.com',
+      plusOneAllocations: 0,
+      plusOneFirstName: null,
+      plusOneLastName: null,
+      savedPlusOneNames: [],
+      used: true,
+      usedAt: null,
+      dietaryNotes: null,
+      extraFields: null,
+      addressLine1: null,
+      addressLine2: null,
+      city: null,
+      state: null,
+      zipCode: null,
+      country: null,
+      isSample: false,
+      ...overrides,
+    });
+
+    it('loads registryItem with image only in getContributorWithItem and falls back to registryItem.findUnique for partial mocks', async () => {
+      (prisma.contributor.findUnique as jest.Mock).mockResolvedValueOnce({
+        ...makeContributor({ id: 'contrib-joined' }),
+        registryItem: baseRawItem,
+      });
+
+      const joinedResult = await registryRepository.getContributorWithItem!('contrib-joined');
+      expect(prisma.contributor.findUnique).toHaveBeenCalledWith({
+        where: { id: 'contrib-joined' },
+        include: { registryItem: { include: { image: true } } },
+      });
+      expect(prisma.registryItem.findUnique).not.toHaveBeenCalled();
+      expect(joinedResult?.contributor.id).toBe('contrib-joined');
+      expect(joinedResult?.item?.id).toBe('item-a');
+      expect(joinedResult?.item?.contributors).toEqual([]);
+
+      jest.clearAllMocks();
+
+      // Fallback when a unit-test mock returns a contributor without an embedded registryItem property
+      (prisma.contributor.findUnique as jest.Mock).mockResolvedValueOnce(
+        makeContributor({ id: 'contrib-fallback' })
+      );
+      (prisma.registryItem.findUnique as jest.Mock).mockResolvedValueOnce(baseRawItem);
+
+      const fallbackResult = await registryRepository.getContributorWithItem!('contrib-fallback');
+      expect(prisma.registryItem.findUnique).toHaveBeenCalledWith({
+        where: { id: 'item-a' },
+        include: { image: true },
+      });
+      expect(fallbackResult?.item?.contributors).toEqual([]);
+    });
+
+    it('reuses hydrated guest invitations in getReservedContributionsByInvitationCode and omits contributors: true', async () => {
+      (prisma.contributor.findMany as jest.Mock).mockResolvedValueOnce([
+        makeContributor({ id: 'contrib-hh-1', invitationCodeId: 'inv-hydrated' }),
+      ]);
+      (prisma.registryItem.findMany as jest.Mock).mockResolvedValueOnce([baseRawItem]);
+
+      const results = await runWithRequestContext(undefined, async () => {
+        setHydratedGuestInvitation(
+          makeHydratedInvite({
+            id: 'inv-hydrated',
+            code: 'CLARA2027',
+            householdName: 'Clara Household',
+          })
+        );
+        return registryRepository.getReservedContributionsByInvitationCode!('clara2027');
+      });
+
+      expect(prisma.invitationCode.findUnique).not.toHaveBeenCalled();
+      expect(prisma.registryItem.findMany).toHaveBeenCalledWith({
+        where: { id: { in: ['item-a'] }, isSample: false },
+        include: { image: true },
+      });
+      expect(results).toHaveLength(1);
+      expect(results[0].item.contributors).toEqual([]);
+    });
+
+    it('rejects address-collection invites and falls back to invitationCode.findUnique when unhydrated or using a custom client', async () => {
+      // Hydrated address-collection invite is rejected without hitting invitationCode.findUnique
+      const rejectedHydrated = await runWithRequestContext(undefined, async () => {
+        setHydratedGuestInvitation(
+          makeHydratedInvite({
+            id: 'inv-addr',
+            code: 'ADDR2027',
+            guestName: 'Address Only',
+            partyTags: ['address-collection'],
+            email: null,
+            used: false,
+          })
+        );
+        return registryRepository.getReservedContributionsByInvitationCode!('ADDR2027');
+      });
+      expect(rejectedHydrated).toEqual([]);
+      expect(prisma.invitationCode.findUnique).not.toHaveBeenCalled();
+      expect(prisma.contributor.findMany).not.toHaveBeenCalled();
+
+      // Custom client ignores requestContext hydration and queries customClient.invitationCode.findUnique
+      const customInviteFindUnique = jest.fn().mockResolvedValueOnce({
+        id: 'inv-custom',
+        code: 'CLARA2027',
+        isSample: false,
+        partyTags: [],
+        source: 'address-collection',
+      });
+      const customRepo = createRegistryRepository({
+        invitationCode: { findUnique: customInviteFindUnique },
+        contributor: { findMany: jest.fn() },
+        registryItem: { findMany: jest.fn() },
+      });
+
+      const rejectedCustom = await runWithRequestContext(undefined, async () => {
+        setHydratedGuestInvitation(
+          makeHydratedInvite({
+            id: 'inv-hydrated',
+            code: 'CLARA2027',
+            email: null,
+          })
+        );
+        return customRepo.getClaimHubContributions!({ invitationCode: 'CLARA2027' });
+      });
+
+      expect(customInviteFindUnique).toHaveBeenCalledWith({
+        where: { code: 'CLARA2027', isSample: false },
+      });
+      expect(rejectedCustom).toEqual([]);
+    });
+
+    it('batches primary, household, and extra claim lookups in getClaimHubContributions with deduplication and deterministic ordering', async () => {
+      const itemB = { ...baseRawItem, id: 'item-b', name: 'Espresso Machine' };
+      const itemC = { ...baseRawItem, id: 'item-c', name: 'Stand Mixer' };
+      const itemD = { ...baseRawItem, id: 'item-d', name: 'Chef Knife' };
+
+      const primaryConfirmed = makeContributor({
+        id: 'c-primary',
+        registryItemId: 'item-a',
+        invitationCodeId: 'inv-1',
+        status: 'CONFIRMED',
+        date: new Date('2026-05-01T10:00:00.000Z'),
+      });
+      const hhOlder = makeContributor({
+        id: 'c-hh-older',
+        registryItemId: 'item-b',
+        invitationCodeId: 'inv-1',
+        status: 'RESERVED',
+        date: new Date('2026-06-01T10:00:00.000Z'),
+      });
+      const hhNewer = makeContributor({
+        id: 'c-hh-newer',
+        registryItemId: 'item-c',
+        invitationCodeId: 'inv-1',
+        status: 'RESERVED',
+        date: new Date('2026-06-05T10:00:00.000Z'),
+      });
+      const extraReserved1 = makeContributor({
+        id: 'c-extra-1',
+        registryItemId: 'item-d',
+        status: 'RESERVED',
+        date: new Date('2026-06-10T10:00:00.000Z'),
+      });
+      const extraReserved2 = makeContributor({
+        id: 'c-extra-2',
+        registryItemId: 'item-b',
+        status: 'RESERVED',
+        date: new Date('2026-05-15T10:00:00.000Z'),
+      });
+      const extraConfirmedIgnored = makeContributor({
+        id: 'c-extra-confirmed',
+        registryItemId: 'item-c',
+        status: 'CONFIRMED',
+        date: new Date('2026-06-11T10:00:00.000Z'),
+      });
+
+      (prisma.contributor.findMany as jest.Mock).mockResolvedValueOnce([
+        hhOlder,
+        extraReserved1,
+        primaryConfirmed,
+        hhNewer,
+        extraReserved2,
+        extraConfirmedIgnored,
+      ]);
+      (prisma.registryItem.findMany as jest.Mock).mockResolvedValueOnce([
+        baseRawItem,
+        itemB,
+        itemC,
+        itemD,
+      ]);
+
+      const records = await runWithRequestContext(undefined, async () => {
+        setHydratedGuestInvitation(
+          makeHydratedInvite({
+            id: 'inv-1',
+            code: 'HOUSEHOLD1',
+            email: null,
+          })
+        );
+
+        return registryRepository.getClaimHubContributions!({
+          primaryContributorId: 'c-primary',
+          invitationCode: 'household1',
+          extraContributorIds: [
+            'c-primary',
+            'c-hh-older',
+            'c-extra-2',
+            'c-extra-confirmed',
+            'c-extra-1',
+            'c-extra-2',
+          ],
+        });
+      });
+
+      expect(prisma.invitationCode.findUnique).not.toHaveBeenCalled();
+      expect(prisma.contributor.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.contributor.findMany).toHaveBeenCalledWith({
+        where: {
+          OR: [
+            { id: 'c-primary' },
+            { invitationCodeId: 'inv-1', status: 'RESERVED' },
+            {
+              id: { in: ['c-hh-older', 'c-extra-2', 'c-extra-confirmed', 'c-extra-1'] },
+              status: 'RESERVED',
+            },
+          ],
+        },
+        orderBy: { date: 'desc' },
+      });
+      expect(prisma.registryItem.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.registryItem.findMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['item-a', 'item-c', 'item-b', 'item-d'] },
+          isSample: false,
+        },
+        include: { image: true },
+      });
+
+      // Order: primary first (even CONFIRMED) -> household RESERVED by date desc -> RESERVED extras in token input order
+      expect(records.map((r) => r.contributor.id)).toEqual([
+        'c-primary',
+        'c-hh-newer',
+        'c-hh-older',
+        'c-extra-2',
+        'c-extra-1',
+      ]);
+      expect(records.every((r) => Array.isArray(r.item.contributors) && r.item.contributors.length === 0)).toBe(true);
+    });
+
+    it('resolves seeded static export contributions without querying Prisma when STATIC_EXPORT=true', async () => {
+      const originalStaticExport = process.env.STATIC_EXPORT;
+      process.env.STATIC_EXPORT = 'true';
+      try {
+        const records = await registryRepository.getClaimHubContributions!({
+          primaryContributorId: 'sample-contributor-classic-1',
+          extraContributorIds: ['sample-contributor-classic-1'],
+          invitationCode: 'SMITH2026',
+        });
+
+        expect(prisma.contributor.findMany).not.toHaveBeenCalled();
+        expect(prisma.registryItem.findMany).not.toHaveBeenCalled();
+        expect(prisma.invitationCode.findUnique).not.toHaveBeenCalled();
+        expect(records).toEqual([]);
+      } finally {
+        if (originalStaticExport === undefined) {
+          delete process.env.STATIC_EXPORT;
+        } else {
+          process.env.STATIC_EXPORT = originalStaticExport;
+        }
+      }
     });
   });
 });

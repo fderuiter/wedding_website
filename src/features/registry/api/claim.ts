@@ -96,7 +96,6 @@ export const GET = withApiMiddleware(
     const isHubMode = parsedQuery.data.hub === '1' || parsedQuery.data.hub === 'true';
 
     if (isHubMode) {
-      const inviteSession = await getGuestInviteSession(request);
       const primaryToken = parsedQuery.data.token?.trim() || '';
       const extraTokens = (parsedQuery.data.tokens || '')
         .split(',')
@@ -105,77 +104,51 @@ export const GET = withApiMiddleware(
         .slice(0, 25);
 
       const hasSuppliedTokens = Boolean(primaryToken || extraTokens.length > 0);
+
+      const [inviteSession, primaryPayload, verifiedExtras] = await Promise.all([
+        getGuestInviteSession(request),
+        primaryToken ? verifyContributorActionToken(primaryToken) : Promise.resolve(null),
+        extraTokens.length > 0
+          ? Promise.all(extraTokens.map((candidate) => verifyContributorActionToken(candidate)))
+          : Promise.resolve([]),
+      ]);
+
       if (!inviteSession?.code && !hasSuppliedTokens) {
         throw new ApiError(400, 'Missing or invalid claim token.');
       }
 
-      const recordsByContributorId = new Map<string, ContributorWithItemRecord>();
-      let selectedContributorId: string | null = null;
-      let selectedAction: 'confirm' | 'cancel' | null = null;
-      let verifiedAnyToken = false;
-      let validTokenMissingItem = false;
-
-      if (primaryToken) {
-        const primaryPayload = await verifyContributorActionToken(primaryToken);
-        if (primaryPayload) {
-          verifiedAnyToken = true;
-          selectedAction = primaryPayload.action;
-          const record = await registryService.getContributorWithItem(primaryPayload.contributorId);
-          if (record && record.item && !record.item.isSample && record.contributor.id) {
-            recordsByContributorId.set(record.contributor.id, record);
-            selectedContributorId = record.contributor.id;
-          } else {
-            validTokenMissingItem = true;
-          }
+      const selectedAction: 'confirm' | 'cancel' | null = primaryPayload?.action ?? null;
+      const extraContributorIds: string[] = [];
+      for (const extraPayload of verifiedExtras) {
+        if (extraPayload) {
+          extraContributorIds.push(extraPayload.contributorId);
         }
       }
+      const verifiedAnyToken = Boolean(primaryPayload) || extraContributorIds.length > 0;
 
-      if (inviteSession?.code) {
-        const householdHolds = await registryService.getReservedContributionsByInvitationCode(
-          inviteSession.code
-        );
-        for (const record of householdHolds) {
-          if (record.item && !record.item.isSample && record.contributor.id) {
-            if (!recordsByContributorId.has(record.contributor.id)) {
-              recordsByContributorId.set(record.contributor.id, record);
-            }
-          }
-        }
+      if (!inviteSession?.code && hasSuppliedTokens && !verifiedAnyToken) {
+        throw new ApiError(401, 'This gift link is invalid or has expired.');
       }
 
-      if (extraTokens.length > 0) {
-        const verifiedExtras = await Promise.all(
-          extraTokens.map((candidate) => verifyContributorActionToken(candidate))
-        );
-        for (const extraPayload of verifiedExtras) {
-          if (!extraPayload) continue;
-          verifiedAnyToken = true;
-          if (recordsByContributorId.has(extraPayload.contributorId)) continue;
-          const record = await registryService.getContributorWithItem(extraPayload.contributorId);
-          if (
-            record &&
-            record.item &&
-            !record.item.isSample &&
-            record.contributor.id &&
-            record.contributor.status === 'RESERVED'
-          ) {
-            recordsByContributorId.set(record.contributor.id, record);
-          }
-        }
-      }
+      const records = await registryService.getClaimHubContributions({
+        primaryContributorId: primaryPayload?.contributorId ?? null,
+        extraContributorIds,
+        invitationCode: inviteSession?.code ?? null,
+      });
 
-      if (!inviteSession?.code && hasSuppliedTokens) {
-        if (!verifiedAnyToken) {
-          throw new ApiError(401, 'This gift link is invalid or has expired.');
-        }
-        if (recordsByContributorId.size === 0 && validTokenMissingItem) {
-          throw new ApiError(404, 'Gift reservation not found.');
-        }
-      }
-
-      const holds = await Promise.all(
-        Array.from(recordsByContributorId.values()).map((rec) => toClaimHubHold(rec, config))
+      const primaryResolved = Boolean(
+        primaryPayload &&
+          records.some((record) => record.contributor.id === primaryPayload.contributorId)
       );
+      const selectedContributorId =
+        primaryResolved && primaryPayload ? primaryPayload.contributorId : null;
+      const validTokenMissingItem = Boolean(primaryPayload && !primaryResolved);
+
+      if (records.length === 0 && validTokenMissingItem) {
+        throw new ApiError(404, 'Gift reservation not found.');
+      }
+
+      const holds = await Promise.all(records.map((rec) => toClaimHubHold(rec, config)));
 
       const { shippingCandidate, hasShippingAddress } = extractShippingAddressFromConfig(config);
       const hasPhysicalHold = holds.some(
