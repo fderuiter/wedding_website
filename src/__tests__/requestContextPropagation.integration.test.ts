@@ -49,6 +49,8 @@ import { GET as getSchedule } from '@/app/api/schedule/route';
 import { POST as postRsvp } from '@/app/api/rsvp/route';
 import { GET as getScheduleIcs } from '@/app/api/schedule/[id]/ics/route';
 import { GET as getGuestAddress, PUT as putGuestAddress } from '@/app/api/guest/address/route';
+import { GET as getGuestSession } from '@/app/api/guest/session/route';
+import { POST as postValidateCode } from '@/app/api/registry/validate-code/route';
 import { GET as getWeather } from '@/app/api/weather/route';
 import RootLayout from '@/app/layout';
 import HomePage from '@/app/page';
@@ -953,5 +955,112 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
     expect(counters.contentNodeSelects).toBe(1);
     expect(contentNodeParseSpy).toHaveBeenCalledTimes(1);
     contentNodeParseSpy.mockRestore();
+  });
+
+  it('executes 4 Prisma SELECTs (InvitationCode, HouseholdMember, SubEvent, AppConfig) and stays under 75ms median at 60ms RTT on GET /api/guest/session?bootstrap=1 and POST /api/registry/validate-code?bootstrap=1', async () => {
+    const welcome = await prisma.subEvent.create({
+      data: {
+        title: 'Private Harbor Cocktails',
+        startTime: new Date('2027-06-19T23:00:00.000Z'),
+        endTime: new Date('2027-06-20T01:00:00.000Z'),
+        isPrivate: true,
+      },
+    });
+    const invite = await prisma.invitationCode.create({
+      data: {
+        code: 'BOOTPG26',
+        guestName: 'Alex Rivera',
+        householdName: 'Rivera Household',
+        addressLine1: '450 N Michigan Ave',
+        city: 'Chicago',
+        state: 'IL',
+        zipCode: '60611',
+        country: 'United States',
+        isSample: false,
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-11-01T12:00:00.000Z',
+            events: {
+              [welcome.id]: { status: 'attending', plusOneCount: 0, dietaryNotes: '' },
+            },
+          },
+        },
+        members: {
+          create: [
+            {
+              fullName: 'Alex Rivera',
+              firstName: 'Alex',
+              lastName: 'Rivera',
+              role: 'PRIMARY',
+              displayOrder: 0,
+            },
+          ],
+        },
+      },
+    });
+    await prisma.subEventAccess.create({
+      data: { subEventId: welcome.id, invitationCodeId: invite.id },
+    });
+
+    const token = await signGuestInviteSessionToken({
+      code: 'BOOTPG26',
+      guestName: 'Alex Rivera',
+    });
+
+    resetCounters();
+    const sessionRes = await getGuestSession(
+      new NextRequest('http://localhost/api/guest/session?bootstrap=1', {
+        headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+      }),
+      {}
+    );
+    const sessionJson = await sessionRes.json();
+    expect(sessionRes.status).toBe(200);
+    expect(sessionJson.data.status).toBe('invitation');
+    expect(sessionJson.data.bootstrap.address.addressLine1).toBe('450 N Michigan Ave');
+    expect(sessionJson.data.bootstrap.members).toHaveLength(1);
+    expect(sessionJson.data.bootstrap.schedule.events).toHaveLength(1);
+
+    const selectStatements = counters.allQueries.filter((q) => /^\s*SELECT\b/i.test(q));
+    expect(counters.invitationCodeSelects).toBe(1);
+    expect(counters.subEventSelects).toBe(1);
+    expect(counters.appConfigSelects).toBe(1);
+    expect(
+      selectStatements.filter((q) => /\bFROM\s+(?:"[^"]+"\.)?"HouseholdMember"/i.test(q))
+    ).toHaveLength(1);
+
+    // Verify POST /api/registry/validate-code?bootstrap=1 also runs only 1 InvitationCode SELECT
+    resetCounters();
+    const validateRes = await postValidateCode(
+      new NextRequest('http://localhost/api/registry/validate-code?bootstrap=1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'bootpg26' }),
+      }),
+      {}
+    );
+    const validateJson = await validateRes.json();
+    expect(validateRes.status).toBe(200);
+    expect(validateJson.data.valid).toBe(true);
+    expect(validateJson.data.bootstrap.schedule.events).toHaveLength(1);
+    expect(counters.invitationCodeSelects).toBe(1);
+
+    // Measure median hydration latency at 60 ms simulated mobile RTT (< 75 ms target)
+    const samples: number[] = [];
+    for (let i = 0; i < 11; i++) {
+      resetRateLimitsForTesting();
+      const t0 = performance.now();
+      const res = await getGuestSession(
+        new NextRequest('http://localhost/api/guest/session?bootstrap=1', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        }),
+        {}
+      );
+      await res.json();
+      samples.push(60 + (performance.now() - t0));
+    }
+    samples.sort((a, b) => a - b);
+    const medianMs = samples[Math.floor(samples.length / 2)]!;
+    expect(medianMs).toBeLessThan(75);
   });
 });

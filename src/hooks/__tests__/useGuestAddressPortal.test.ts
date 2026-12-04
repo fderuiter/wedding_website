@@ -671,7 +671,7 @@ describe('useGuestAddressPortal hook', () => {
     expect(result.current.state.hasPasscodeSession).toBe(true);
 
     const calledUrls = globalFetch.mock.calls.map((c) => String(c[0]));
-    expect(calledUrls).toEqual(['/api/guest/session']);
+    expect(calledUrls).toEqual(['/api/guest/session?bootstrap=1']);
     expect(calledUrls.some((u) => u.includes('/api/guest/address'))).toBe(false);
   });
 
@@ -891,7 +891,7 @@ describe('useGuestAddressPortal hook', () => {
 
       const getUrl = String(globalFetch.mock.calls[0]?.[0] ?? '');
       const addrUrl = String(globalFetch.mock.calls[1]?.[0] ?? '');
-      expect(getUrl).toBe('/wedding_website/demo/api/guest/session');
+      expect(getUrl).toBe('/wedding_website/demo/api/guest/session?bootstrap=1');
       expect(addrUrl).toBe('/wedding_website/demo/api/guest/address');
 
       await act(async () => {

@@ -87,6 +87,7 @@ function GuestAddressPageInner() {
     householdName,
     members,
     rsvpDraft,
+    schedule,
     error,
     codeGuidance,
     status,
@@ -442,11 +443,13 @@ function GuestAddressPageInner() {
           className="bg-white dark:bg-zinc-800 rounded-3xl shadow-xl p-6 sm:p-8 border border-gray-100 dark:border-zinc-700"
         >
           <HouseholdRsvpWorkspace
+            key={code || 'session'}
             invitationCode={code}
             guestName={guestName}
             householdName={householdName || undefined}
             initialMembers={members}
             initialDraft={rsvpDraft}
+            initialSchedule={schedule}
             timezone={theme.timezone || undefined}
             mode="inline"
             onRsvpStatusChange={setRsvpStatus}

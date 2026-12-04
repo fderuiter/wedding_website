@@ -2232,14 +2232,41 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
       expect(updatedGuest?.used).toBe(false);
       expect((updatedGuest?.extraFields as Record<string, unknown>)?.rsvpDraft).toBeDefined();
 
-      // /api/schedule hydrates rsvpDraft for cross-session recovery
+      // /api/schedule hydrates rsvpDraft and invitationCode for cross-session recovery
       const scheduleRes = await dispatchDemoApiRequest('http://localhost/api/schedule', {
         method: 'GET',
       });
       const scheduleJson = await scheduleRes!.json();
+      expect(scheduleJson.invitationCode).toBe(targetGuest.code);
       expect(scheduleJson.rsvpDraft?.events?.[dataset.subEvents[0].id]?.dietaryNotes).toBe(
         'No sesame'
       );
+
+      // /api/guest/session?bootstrap=1 and /api/registry/validate-code?bootstrap=1 return full workspace bootstrap
+      const sessionBootstrapRes = await dispatchDemoApiRequest(
+        'http://localhost/api/guest/session?bootstrap=1',
+        { method: 'GET' }
+      );
+      const sessionBootstrapJson = await sessionBootstrapRes!.json();
+      expect(sessionBootstrapJson.status).toBe('invitation');
+      expect(sessionBootstrapJson.bootstrap.householdName).toBeDefined();
+      expect(Array.isArray(sessionBootstrapJson.bootstrap.members)).toBe(true);
+      expect(Array.isArray(sessionBootstrapJson.bootstrap.schedule.events)).toBe(true);
+      expect(
+        sessionBootstrapJson.bootstrap.rsvpDraft?.address?.addressLine1
+      ).toBe('999 Draft Ln');
+
+      const validateBootstrapRes = await dispatchDemoApiRequest(
+        'http://localhost/api/registry/validate-code?bootstrap=1',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: targetGuest.code }),
+        }
+      );
+      const validateBootstrapJson = await validateBootstrapRes!.json();
+      expect(validateBootstrapJson.data.valid).toBe(true);
+      expect(Array.isArray(validateBootstrapJson.data.bootstrap.schedule.events)).toBe(true);
 
       // Demo backup strips transient rsvpDraft keys from InvitationCode exports
       const { buildDemoDatabaseBackup } = await import('../demoStore');
