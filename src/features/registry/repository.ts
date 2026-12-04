@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { getHydratedGuestInvitation } from '@/lib/requestContext';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { createAuditSnapshot } from '@/lib/audit';
 import { executeInTransaction } from '@/lib/transaction';
@@ -17,6 +18,7 @@ import {
 import type {
   ActiveCatalogCapabilitiesSummary,
   IRegistryRepository,
+  GetClaimHubContributionsParams,
   GetItemsOptions,
   GetExternalRegistriesOptions,
   PaginatedRegistryItems,
@@ -890,6 +892,37 @@ class RegistryRepository implements IRegistryRepository {
     return recomputeRegistryItemLedger(txClient, itemId, { parseOutput: true });
   }
 
+  private async resolveInvitationForHolds(
+    normalizedCode: string
+  ): Promise<{ id: string } | null> {
+    if (!normalizedCode) {
+      return null;
+    }
+
+    const hydratedInvite =
+      this.client === prisma ? getHydratedGuestInvitation(normalizedCode) : null;
+    const inviteRecord =
+      hydratedInvite ??
+      (await this.client.invitationCode?.findUnique?.({
+        where: { code: normalizedCode, isSample: false },
+      }));
+
+    if (
+      !inviteRecord ||
+      typeof inviteRecord.id !== 'string' ||
+      !inviteRecord.id ||
+      inviteRecord.isSample ||
+      hasAddressCollectionTag(inviteRecord.partyTags) ||
+      (typeof (inviteRecord as { source?: unknown }).source === 'string' &&
+        (inviteRecord as { source: string }).source.trim().toLowerCase() ===
+          'address-collection')
+    ) {
+      return null;
+    }
+
+    return { id: inviteRecord.id };
+  }
+
   async getContributorWithItem(
     contributorId: string
   ): Promise<{ contributor: ContributorRecord; item: RegistryItemDTO | null } | null> {
@@ -899,30 +932,37 @@ class RegistryRepository implements IRegistryRepository {
       if (!found) return null;
       return {
         contributor: ContributorSchema.parse(found.contributor),
-        item: found.item ? RegistryItemSchema.parse(found.item) : null,
+        item: found.item
+          ? RegistryItemSchema.parse({ ...found.item, contributors: [] })
+          : null,
       };
     }
 
     const contributor = await this.client.contributor.findUnique({
       where: { id: contributorId },
+      include: { registryItem: { include: { image: true } } },
     });
     if (!contributor) {
       return null;
     }
 
     let item: RegistryItemDTO | null = null;
-    if (contributor.registryItemId) {
-      const rawItem = await this.client.registryItem.findUnique({
+    let rawItem = contributor.registryItem;
+    if (rawItem === undefined && contributor.registryItemId) {
+      rawItem = await this.client.registryItem?.findUnique?.({
         where: { id: contributor.registryItemId },
-        include: { image: true, contributors: true },
+        include: { image: true },
       });
-      if (rawItem) {
-        item = RegistryItemSchema.parse(rawItem);
-      }
+    }
+    if (rawItem) {
+      item = RegistryItemSchema.parse(rawItem);
     }
 
+    const { registryItem: _omittedRegistryItem, ...contributorFields } = contributor;
+    void _omittedRegistryItem;
+
     return {
-      contributor: ContributorSchema.parse(contributor),
+      contributor: ContributorSchema.parse(contributorFields),
       item,
     };
   }
@@ -936,16 +976,8 @@ class RegistryRepository implements IRegistryRepository {
       return [];
     }
 
-    const inviteRecord = await this.client.invitationCode?.findUnique?.({
-      where: { code: normalizedCode, isSample: false },
-    });
-    if (
-      !inviteRecord ||
-      inviteRecord.isSample ||
-      hasAddressCollectionTag(inviteRecord.partyTags) ||
-      (typeof inviteRecord.source === 'string' &&
-        inviteRecord.source.trim().toLowerCase() === 'address-collection')
-    ) {
+    const inviteRecord = await this.resolveInvitationForHolds(normalizedCode);
+    if (!inviteRecord) {
       return [];
     }
 
@@ -980,13 +1012,13 @@ class RegistryRepository implements IRegistryRepository {
       typeof this.client.registryItem?.findMany === 'function'
         ? await this.client.registryItem.findMany({
           where: { id: { in: itemIds }, isSample: false },
-          include: { image: true, contributors: true },
+          include: { image: true },
         })
         : await Promise.all(
           itemIds.map((id) =>
             this.client.registryItem.findUnique({
               where: { id },
-              include: { image: true, contributors: true },
+              include: { image: true },
             })
           )
         );
@@ -1009,6 +1041,208 @@ class RegistryRepository implements IRegistryRepository {
         item,
       });
     }
+    return results;
+  }
+
+  async getClaimHubContributions(
+    params: GetClaimHubContributionsParams
+  ): Promise<Array<{ contributor: ContributorRecord; item: RegistryItemDTO }>> {
+    const primaryId = params.primaryContributorId?.trim() || '';
+    const extraIds: string[] = [];
+    const seenExtraIds = new Set<string>();
+    for (const rawId of params.extraContributorIds ?? []) {
+      const trimmed = rawId?.trim() || '';
+      if (!trimmed || trimmed === primaryId || seenExtraIds.has(trimmed)) {
+        continue;
+      }
+      seenExtraIds.add(trimmed);
+      extraIds.push(trimmed);
+    }
+    const normalizedCode = params.invitationCode?.trim().toUpperCase() || '';
+
+    const isReservedStatus = (status: unknown): boolean =>
+      typeof status === 'string' && status.trim().toUpperCase() === 'RESERVED';
+
+    if (isStaticExportBuild()) {
+      const staticResults: Array<{ contributor: ContributorRecord; item: RegistryItemDTO }> = [];
+      const seenStaticIds = new Set<string>();
+
+      if (primaryId) {
+        const found = findSeededContributorWithItem(primaryId);
+        if (found?.item && !found.item.isSample) {
+          const parsedContributor = ContributorSchema.parse(found.contributor);
+          if (parsedContributor.id) {
+            seenStaticIds.add(parsedContributor.id);
+          }
+          staticResults.push({
+            contributor: parsedContributor,
+            item: RegistryItemSchema.parse({ ...found.item, contributors: [] }),
+          });
+        }
+      }
+
+      for (const extraId of extraIds) {
+        if (seenStaticIds.has(extraId)) continue;
+        const found = findSeededContributorWithItem(extraId);
+        if (
+          found?.item &&
+          !found.item.isSample &&
+          isReservedStatus(found.contributor.status)
+        ) {
+          const parsedContributor = ContributorSchema.parse(found.contributor);
+          if (parsedContributor.id) {
+            seenStaticIds.add(parsedContributor.id);
+          }
+          staticResults.push({
+            contributor: parsedContributor,
+            item: RegistryItemSchema.parse({ ...found.item, contributors: [] }),
+          });
+        }
+      }
+
+      return staticResults;
+    }
+
+    const inviteRecord = normalizedCode
+      ? await this.resolveInvitationForHolds(normalizedCode)
+      : null;
+
+    const orClauses: Array<Record<string, unknown>> = [];
+    if (primaryId) {
+      orClauses.push({ id: primaryId });
+    }
+    if (inviteRecord) {
+      orClauses.push({
+        invitationCodeId: inviteRecord.id,
+        status: 'RESERVED',
+      });
+    }
+    if (extraIds.length > 0) {
+      orClauses.push({
+        id: { in: extraIds },
+        status: 'RESERVED',
+      });
+    }
+
+    if (orClauses.length === 0 || typeof this.client.contributor?.findMany !== 'function') {
+      return [];
+    }
+
+    const rawContributors = await this.client.contributor.findMany({
+      where: orClauses.length === 1 ? orClauses[0] : { OR: orClauses },
+      orderBy: { date: 'desc' },
+    });
+
+    if (!Array.isArray(rawContributors) || rawContributors.length === 0) {
+      return [];
+    }
+
+    const toDateMillis = (value: unknown): number => {
+      if (value instanceof Date) {
+        return value.getTime();
+      }
+      if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        return Number.isNaN(parsed) ? 0 : parsed;
+      }
+      return 0;
+    };
+
+    const byId = new Map<string, (typeof rawContributors)[number]>();
+    for (const rawContributor of rawContributors) {
+      if (rawContributor && typeof rawContributor.id === 'string' && rawContributor.id) {
+        byId.set(rawContributor.id, rawContributor);
+      }
+    }
+
+    const orderedContributors: typeof rawContributors = [];
+    const seenContributorIds = new Set<string>();
+
+    if (primaryId) {
+      const primary = byId.get(primaryId);
+      if (primary) {
+        seenContributorIds.add(primaryId);
+        orderedContributors.push(primary);
+      }
+    }
+
+    if (inviteRecord) {
+      const householdContributors = rawContributors
+        .filter(
+          (c) =>
+            c &&
+            typeof c.id === 'string' &&
+            c.id &&
+            !seenContributorIds.has(c.id) &&
+            c.invitationCodeId === inviteRecord.id &&
+            isReservedStatus(c.status)
+        )
+        .sort((a, b) => toDateMillis(b.date) - toDateMillis(a.date));
+
+      for (const householdContributor of householdContributors) {
+        seenContributorIds.add(householdContributor.id);
+        orderedContributors.push(householdContributor);
+      }
+    }
+
+    for (const extraId of extraIds) {
+      if (seenContributorIds.has(extraId)) continue;
+      const extraContributor = byId.get(extraId);
+      if (extraContributor && isReservedStatus(extraContributor.status)) {
+        seenContributorIds.add(extraId);
+        orderedContributors.push(extraContributor);
+      }
+    }
+
+    if (orderedContributors.length === 0) {
+      return [];
+    }
+
+    const itemIds = Array.from(
+      new Set(
+        orderedContributors
+          .map((c: { registryItemId?: string | null }) => c.registryItemId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    if (itemIds.length === 0) {
+      return [];
+    }
+
+    const rawItems =
+      typeof this.client.registryItem?.findMany === 'function'
+        ? await this.client.registryItem.findMany({
+          where: { id: { in: itemIds }, isSample: false },
+          include: { image: true },
+        })
+        : await Promise.all(
+          itemIds.map((id) =>
+            this.client.registryItem.findUnique({
+              where: { id },
+              include: { image: true },
+            })
+          )
+        );
+
+    const parsedItemsById = new Map<string, RegistryItemDTO>();
+    for (const rawItem of rawItems ?? []) {
+      if (rawItem && !rawItem.isSample) {
+        const parsed = RegistryItemSchema.parse(rawItem);
+        parsedItemsById.set(parsed.id, parsed);
+      }
+    }
+
+    const results: Array<{ contributor: ContributorRecord; item: RegistryItemDTO }> = [];
+    for (const rawContributor of orderedContributors) {
+      if (!rawContributor.registryItemId) continue;
+      const item = parsedItemsById.get(rawContributor.registryItemId);
+      if (!item) continue;
+      results.push({
+        contributor: ContributorSchema.parse(rawContributor),
+        item,
+      });
+    }
+
     return results;
   }
 

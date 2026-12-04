@@ -555,4 +555,98 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
       expect(uploadMwRes.headers.get('Content-Security-Policy')).toBeNull();
     }
   });
+
+  it('authorizes guest_photo_session for brandLogoUrl and approved curated Photo nodes while blocking non-photo Media rows and other site assets', async () => {
+    const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    fs.writeFileSync(path.join(testSubdirPath, 'brand-logo.png'), imgBytes);
+    fs.writeFileSync(path.join(testSubdirPath, 'curated-photo.png'), imgBytes);
+    fs.writeFileSync(path.join(testSubdirPath, 'hero-banner.png'), imgBytes);
+    fs.writeFileSync(path.join(testSubdirPath, 'non-photo-media.png'), imgBytes);
+
+    mockGetAppConfig.mockResolvedValue({
+      ogImageUrl: null,
+      faviconUrl: null,
+      brandLogoUrl: `/uploads/${testSubdirName}/brand-logo.png`,
+      heroImageUrl: `/uploads/${testSubdirName}/hero-banner.png`,
+      brandWatermarkUrl: `/uploads/${testSubdirName}/hero-banner.png`,
+      badgeGraphicUrl: `/uploads/${testSubdirName}/hero-banner.png`,
+      guestPhotoQrTokenVersion: 1,
+    });
+
+    mockFindManyMedia.mockImplementation(async () => [
+      { id: 'media-curated-1', url: `/uploads/${testSubdirName}/curated-photo.png` },
+      { id: 'media-doc-1', url: `/uploads/${testSubdirName}/non-photo-media.png` },
+    ]);
+
+    mockFindManyContentNode.mockImplementation(async (query: { where?: { OR?: Array<Record<string, unknown>> } }) => {
+      const serialized = JSON.stringify(query?.where?.OR ?? []);
+      if (serialized.includes('curated-photo.png') || serialized.includes('media-curated-1')) {
+        return [
+          {
+            id: 'photo-curated-1',
+            type: 'Photo',
+            data: {
+              mediaId: 'media-curated-1',
+              url: `/uploads/${testSubdirName}/curated-photo.png`,
+              status: 'APPROVED',
+              isVisible: true,
+            },
+          },
+        ];
+      }
+      return [];
+    });
+
+    // 1. brandLogoUrl -> HTTP 200 for QR session
+    const logoRes = await GET(
+      new NextRequest(`http://localhost:3000/uploads/${testSubdirName}/brand-logo.png`, {
+        headers: { cookie: photoCookieHeader },
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, 'brand-logo.png'] }) }
+    );
+    expect(logoRes.status).toBe(200);
+
+    // 2. Approved curated Photo node at uploads/<hash> -> HTTP 200 (and download=1 sets attachment filename)
+    const curatedRes = await GET(
+      new NextRequest(
+        `http://localhost:3000/uploads/${testSubdirName}/curated-photo.png?download=1&filename=Garden_Vows.png`,
+        { headers: { cookie: photoCookieHeader } }
+      ),
+      { params: Promise.resolve({ path: [testSubdirName, 'curated-photo.png'] }) }
+    );
+    expect(curatedRes.status).toBe(200);
+    expect(curatedRes.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="Garden_Vows.png"'
+    );
+
+    // 3. heroImageUrl / brandWatermarkUrl / badgeGraphicUrl -> HTTP 404 for QR session
+    const heroRes = await GET(
+      new NextRequest(`http://localhost:3000/uploads/${testSubdirName}/hero-banner.png`, {
+        headers: { cookie: photoCookieHeader },
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, 'hero-banner.png'] }) }
+    );
+    expect(heroRes.status).toBe(404);
+
+    // 4. Non-photo Media row -> HTTP 404 for QR session (even though full guest session gets 200)
+    const qrMediaRes = await GET(
+      new NextRequest(`http://localhost:3000/uploads/${testSubdirName}/non-photo-media.png`, {
+        headers: { cookie: photoCookieHeader },
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, 'non-photo-media.png'] }) }
+    );
+    expect(qrMediaRes.status).toBe(404);
+
+    // 5. Rotated QR session -> HTTP 401 and clears stale guest_photo_session cookie
+    mockFindUniqueAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 2 });
+    mockFindFirstAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 2 });
+    const rotatedRes = await GET(
+      new NextRequest(`http://localhost:3000/uploads/${testSubdirName}/curated-photo.png`, {
+        headers: { cookie: photoCookieHeader },
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, 'curated-photo.png'] }) }
+    );
+    expect(rotatedRes.status).toBe(401);
+    expect(rotatedRes.headers.get('set-cookie') ?? '').toContain(`${GUEST_PHOTO_COOKIE}=;`);
+  });
 });

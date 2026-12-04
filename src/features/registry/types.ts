@@ -199,6 +199,12 @@ export interface GetExternalRegistriesOptions {
   includeHidden?: boolean;
 }
 
+export interface GetClaimHubContributionsParams {
+  primaryContributorId?: string | null;
+  extraContributorIds?: string[];
+  invitationCode?: string | null;
+}
+
 export interface IRegistryRepository {
   getAllItems(options?: GetItemsOptions): Promise<PaginatedRegistryItems>;
   getItemById(id: string, options?: { includeContributors?: boolean }): Promise<RegistryItemDTO | null>;
@@ -259,6 +265,9 @@ export interface IRegistryRepository {
   ): Promise<{ contributor: ContributorRecord; item: RegistryItemDTO | null } | null>;
   getReservedContributionsByInvitationCode?(
     code: string
+  ): Promise<Array<{ contributor: ContributorRecord; item: RegistryItemDTO }>>;
+  getClaimHubContributions?(
+    params: GetClaimHubContributionsParams
   ): Promise<Array<{ contributor: ContributorRecord; item: RegistryItemDTO }>>;
   markContributorReminderSent?(
     contributorId: string

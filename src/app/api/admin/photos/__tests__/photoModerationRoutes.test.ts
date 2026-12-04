@@ -1,5 +1,10 @@
 /** @jest-environment node */
 
+const mockRevalidatePath = jest.fn();
+jest.mock('next/cache', () => ({
+  revalidatePath: (...args: unknown[]) => mockRevalidatePath(...args),
+}));
+
 import { GET as getModerationQueue, PATCH as patchModerationQueue } from '../moderation/route';
 import { POST as postBatchModeration } from '../moderation/batch/route';
 import { PATCH as patchPhotoById } from '../[id]/route';
@@ -206,6 +211,8 @@ describe('Admin Photo Moderation Routes', () => {
       expect(res.status).toBe(200);
       expect(json.success).toBe(true);
       expect(mockContentService.moderatePhoto).toHaveBeenCalledWith('p1', 'approve', 'Admin');
+      expect(mockRevalidatePath).toHaveBeenCalledWith('/photos');
+      expect(mockRevalidatePath).toHaveBeenCalledWith('/photos/slideshow');
     });
 
     it('forwards inline caption and uploaderName overrides when approving a photo', async () => {
@@ -626,6 +633,8 @@ describe('Admin Photo Moderation Routes', () => {
         'Admin',
         batchEdits
       );
+      expect(mockRevalidatePath).toHaveBeenCalledWith('/photos');
+      expect(mockRevalidatePath).toHaveBeenCalledWith('/photos/slideshow');
     });
   });
 });

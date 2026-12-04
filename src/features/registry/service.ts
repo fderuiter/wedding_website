@@ -10,6 +10,7 @@ import type {
   ContributorLifecycleResult,
   ContributorRecord,
   CreateRegistryItemInput,
+  GetClaimHubContributionsParams,
   GetExternalRegistriesOptions,
   GetItemsOptions,
   IRegistryRepository,
@@ -263,6 +264,22 @@ class RegistryService {
     }
     if (typeof registryRepository.getReservedContributionsByInvitationCode === 'function') {
       return registryRepository.getReservedContributionsByInvitationCode(code);
+    }
+    return [];
+  }
+
+  /**
+   * Batch-loads claim hub contributions for a primary claim token, verified household invitation code,
+   * and stored device claim tokens without loading sibling item contributors.
+   */
+  async getClaimHubContributions(
+    params: GetClaimHubContributionsParams
+  ): Promise<Array<{ contributor: ContributorRecord; item: RegistryItem }>> {
+    if (typeof this.repository.getClaimHubContributions === 'function') {
+      return this.repository.getClaimHubContributions(params);
+    }
+    if (typeof registryRepository.getClaimHubContributions === 'function') {
+      return registryRepository.getClaimHubContributions(params);
     }
     return [];
   }

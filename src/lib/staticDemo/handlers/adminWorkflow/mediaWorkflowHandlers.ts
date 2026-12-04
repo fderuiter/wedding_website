@@ -757,9 +757,14 @@ export async function handleMediaWorkflowRoutes(
       const cfg = getActiveAppConfig(snapshot);
       const tokenVersion = cfg.guestPhotoQrTokenVersion || 1;
       const autoApproveGuestPhotos = Boolean(cfg.autoApproveGuestPhotos);
+      const activeUploadUrl = `${origin}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`;
+      const configuredBase = (cfg.baseUrl || origin).trim().replace(/\/+$/, '');
+      const configuredUploadUrl = `${configuredBase}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`;
       return wrapMiddlewareJson({
         success: true,
-        uploadUrl: `${origin}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`,
+        uploadUrl: configuredUploadUrl,
+        activeUploadUrl,
+        configuredUploadUrl,
         tokenVersion,
         autoApproveGuestPhotos,
       });
@@ -786,12 +791,19 @@ export async function handleMediaWorkflowRoutes(
         return {
           tokenVersion: cfg.guestPhotoQrTokenVersion || 1,
           autoApproveGuestPhotos: Boolean(cfg.autoApproveGuestPhotos),
+          baseUrl: cfg.baseUrl,
         };
       });
 
+      const activeUploadUrl = `${origin}${photosPath}?qr=demo-signed-qr-v${result.tokenVersion}`;
+      const configuredBase = (result.baseUrl || origin).trim().replace(/\/+$/, '');
+      const configuredUploadUrl = `${configuredBase}${photosPath}?qr=demo-signed-qr-v${result.tokenVersion}`;
+
       return wrapMiddlewareJson({
         success: true,
-        uploadUrl: `${origin}${photosPath}?qr=demo-signed-qr-v${result.tokenVersion}`,
+        uploadUrl: configuredUploadUrl,
+        activeUploadUrl,
+        configuredUploadUrl,
         tokenVersion: result.tokenVersion,
         autoApproveGuestPhotos: result.autoApproveGuestPhotos,
       });

@@ -1,4 +1,5 @@
 import { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
@@ -15,7 +16,10 @@ import {
   getActivePhotoUploadSession,
   getGuestInviteSession,
 } from '@/core/auth/guestInviteSession';
-import { getSignedPhotoUploadSession } from '@/core/auth/photoUploadToken';
+import {
+  GUEST_PHOTO_COOKIE,
+  getSignedPhotoUploadSession,
+} from '@/core/auth/photoUploadToken';
 
 import {
   PhotoCategory,
@@ -34,9 +38,24 @@ interface PhotosPageProps {
   searchParams?: Promise<{ tab?: string | string[] }>;
 }
 
-function redirectToGuestLogin(): never {
+async function clearStaleServerPhotoSessionCookie(): Promise<void> {
   try {
-    redirect('/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest');
+    const cookieStore = await cookies();
+    if (cookieStore && typeof cookieStore.delete === 'function') {
+      cookieStore.delete(GUEST_PHOTO_COOKIE);
+      cookieStore.delete(`__Host-${GUEST_PHOTO_COOKIE}`);
+    }
+  } catch {
+    // Server Components cannot mutate response cookies directly; clearPhotoSession=1 + /api/guest/session handle HTTP Set-Cookie
+  }
+}
+
+function redirectToGuestLogin(clearPhotoSession = false): never {
+  const target = clearPhotoSession
+    ? '/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest&clearPhotoSession=1'
+    : '/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest';
+  try {
+    redirect(target);
   } catch (err: unknown) {
     if (
       err &&
@@ -95,7 +114,8 @@ export default async function PhotosPage(props?: PhotosPageProps) {
           config.guestPhotoQrTokenVersion
         );
         if (!activePhotoSession) {
-          redirectToGuestLogin();
+          await clearStaleServerPhotoSessionCookie();
+          redirectToGuestLogin(true);
         }
         isPhotoScopedVisitor = true;
       }

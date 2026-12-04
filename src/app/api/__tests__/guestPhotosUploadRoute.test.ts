@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { NextRequest } from 'next/server';
 import { POST } from '../guest/photos/upload/route';
 import { resetStorageProvider } from '@/utils/storage';
 import { writeFile } from 'fs/promises';
@@ -229,37 +230,72 @@ describe('POST /api/guest/photos/upload', () => {
       expect(mockWriteFile).not.toHaveBeenCalled();
     });
 
-    it('returns 400 and writes zero files when any file in a multi-file batch fails sanitization', async () => {
-      const validPng = {
-        name: 'valid-first.png',
+    it('returns 207 partial batch success, saves valid files, and reports corrupt files with filename and recoveryHint', async () => {
+      const validFiles = Array.from({ length: 9 }, (_, idx) => ({
+        name: `valid-${idx + 1}.png`,
         size: 1024,
         type: 'image/png',
         arrayBuffer: async () =>
-          VALID_PNG_BUF.buffer.slice(VALID_PNG_BUF.byteOffset, VALID_PNG_BUF.byteOffset + VALID_PNG_BUF.byteLength),
-      };
-      const validJpeg = {
-        name: 'valid-second.jpg',
-        size: 1024,
-        type: 'image/jpeg',
-        arrayBuffer: async () =>
-          VALID_JPEG_BUF.buffer.slice(VALID_JPEG_BUF.byteOffset, VALID_JPEG_BUF.byteOffset + VALID_JPEG_BUF.byteLength),
-      };
-      const corruptThird = {
-        name: 'corrupt-third.jpg',
+          VALID_PNG_BUF.buffer.slice(
+            VALID_PNG_BUF.byteOffset,
+            VALID_PNG_BUF.byteOffset + VALID_PNG_BUF.byteLength
+          ),
+      }));
+      const corruptTenth = {
+        name: 'corrupt-10.jpg',
         size: 1024,
         type: 'image/jpeg',
         arrayBuffer: async () => new Uint8Array([255, 216, 255, 224, 0, 0, 0]).buffer,
       };
 
-      const req = makeRequest({ files: [validPng, validJpeg, corruptThird] as Partial<File>[] });
+      const req = makeRequest({
+        files: [...validFiles, corruptTenth] as Partial<File>[],
+      });
       const res = await POST(req);
 
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(207);
       const json = await res.json();
-      expect(json.error).toBe('Image sanitization failed. The file may be corrupt or invalid.');
-      expect(mockWriteFile).not.toHaveBeenCalled();
-      expect(mediaRepository.createMedia).not.toHaveBeenCalled();
-      expect(contentRepository.createNode).not.toHaveBeenCalled();
+      expect(json.success).toBe(true);
+      expect(json.partial).toBe(true);
+      expect(json.uploadedCount).toBe(9);
+      expect(json.failedCount).toBe(1);
+      expect(json.data).toHaveLength(9);
+      expect(json.failed).toEqual([
+        expect.objectContaining({
+          index: 9,
+          filename: 'corrupt-10.jpg',
+          code: 'CORRUPT_IMAGE',
+          recoveryHint: expect.stringMatching(/Choose another|Re-export|photo|10 MB/i),
+        }),
+      ]);
+      expect(mockWriteFile).toHaveBeenCalledTimes(9);
+      expect(mediaRepository.createMedia).toHaveBeenCalledTimes(9);
+      expect(contentRepository.createNode).toHaveBeenCalledTimes(9);
+    });
+
+    it('deduplicates retried uploads sharing the same client idempotencyKeys value', async () => {
+      const makePngFile = () =>
+        new File([VALID_PNG_BUF], 'idempotent-photo.png', { type: 'image/png' });
+
+      const buildIdemReq = () => {
+        const fd = new FormData();
+        fd.append('files', makePngFile());
+        fd.append('idempotencyKeys', 'idem-client-key-001');
+        const req = new NextRequest('http://localhost/api/guest/photos/upload', {
+          method: 'POST',
+          headers: { host: 'localhost' },
+        });
+        Object.defineProperty(req, 'formData', { value: async () => fd });
+        return req;
+      };
+
+      const firstRes = await POST(buildIdemReq());
+      expect(firstRes.status).toBe(201);
+      expect(mediaRepository.createMedia).toHaveBeenCalledTimes(1);
+
+      const secondRes = await POST(buildIdemReq());
+      expect(secondRes.status).toBe(201);
+      expect(mediaRepository.createMedia).toHaveBeenCalledTimes(1);
     });
 
     it('returns 400 when batch payload exceeds 10 files limit', async () => {

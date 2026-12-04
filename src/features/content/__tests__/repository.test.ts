@@ -1,4 +1,5 @@
 import { ContentRepository } from '../repository';
+import { PhotoNodeSchema } from '../schemas';
 
 describe('ContentRepository.getPendingPhotos', () => {
   let mockPrisma: any;
@@ -380,6 +381,164 @@ describe('ContentRepository.getPublicPhotos', () => {
       select: { id: true },
     });
     expect(result.map((n) => n.id)).toEqual(['legacy-approved', 'bound-published']);
+  });
+});
+
+describe('ContentRepository.getActivePublicPhotoIds', () => {
+  it('projects approved visible photo IDs via $queryRaw with schema-qualified tables and zero Zod parses', async () => {
+    const prevDatabaseUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = 'postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=custom_gallery';
+
+    const queryRaw = jest.fn().mockResolvedValueOnce([{ id: 'photo-newest' }, { id: 'photo-older' }]);
+    const findMany = jest.fn();
+    const mediaFindMany = jest.fn();
+    const safeParseSpy = jest.spyOn(PhotoNodeSchema, 'safeParse');
+
+    const repo = new ContentRepository({
+      $queryRaw: queryRaw,
+      contentNode: { findMany },
+      media: { findMany: mediaFindMany },
+    });
+
+    try {
+      const ids = await repo.getActivePublicPhotoIds();
+
+      expect(ids).toEqual(['photo-newest', 'photo-older']);
+      expect(queryRaw).toHaveBeenCalledTimes(1);
+      expect(findMany).not.toHaveBeenCalled();
+      expect(mediaFindMany).not.toHaveBeenCalled();
+      expect(safeParseSpy).not.toHaveBeenCalled();
+
+      const sqlArg = queryRaw.mock.calls[0][0];
+      const sqlText = Array.isArray(sqlArg?.strings) ? sqlArg.strings.join('') : String(sqlArg?.sql ?? '');
+      expect(sqlText).toContain('"custom_gallery"."ContentNode"');
+      expect(sqlText).toContain('"custom_gallery"."WeddingPartyMember"');
+      expect(sqlText).toContain('"custom_gallery"."Attraction"');
+      expect(sqlText).toContain('"custom_gallery"."RegistryItem"');
+      expect(sqlText).toContain('jsonb_typeof(cn."data") = \'object\'');
+      expect(sqlText).toContain('ORDER BY cn."createdAt" DESC');
+    } finally {
+      safeParseSpy.mockRestore();
+      if (prevDatabaseUrl === undefined) {
+        delete process.env.DATABASE_URL;
+      } else {
+        process.env.DATABASE_URL = prevDatabaseUrl;
+      }
+    }
+  });
+
+  it('returns seeded publicPhotos IDs during STATIC_EXPORT builds without querying Prisma or parsing Zod schemas', async () => {
+    const prevStaticExport = process.env.STATIC_EXPORT;
+    process.env.STATIC_EXPORT = 'true';
+
+    const queryRaw = jest.fn();
+    const findMany = jest.fn();
+    const safeParseSpy = jest.spyOn(PhotoNodeSchema, 'safeParse');
+
+    const repo = new ContentRepository({
+      $queryRaw: queryRaw,
+      contentNode: { findMany },
+    });
+
+    try {
+      const ids = await repo.getActivePublicPhotoIds();
+      expect(ids.length).toBeGreaterThan(0);
+      expect(ids.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
+      expect(queryRaw).not.toHaveBeenCalled();
+      expect(findMany).not.toHaveBeenCalled();
+      expect(safeParseSpy).not.toHaveBeenCalled();
+    } finally {
+      safeParseSpy.mockRestore();
+      if (prevStaticExport === undefined) {
+        delete process.env.STATIC_EXPORT;
+      } else {
+        process.env.STATIC_EXPORT = prevStaticExport;
+      }
+    }
+  });
+
+  it('falls back to projected contentNode.findMany and filters entity-bound media via getEntityBoundMediaIds when $queryRaw is absent', async () => {
+    const safeParseSpy = jest.spyOn(PhotoNodeSchema, 'safeParse');
+    const mockClient = {
+      contentNode: {
+        findMany: jest.fn().mockResolvedValueOnce([
+          {
+            id: 'standalone-1',
+            tags: ['gallery'],
+            data: { status: 'APPROVED', isVisible: true },
+          },
+          {
+            id: 'bound-hidden',
+            tags: null,
+            data: { status: 'APPROVED', isVisible: true, mediaId: 'reg-media-1' },
+          },
+          {
+            id: 'bound-published',
+            tags: ['gallery'],
+            data: {
+              status: 'APPROVED',
+              isVisible: true,
+              mediaId: 'party-media-1',
+              publishToGallery: true,
+            },
+          },
+          {
+            id: 'bound-guest-upload',
+            tags: ['gallery', 'guest-upload'],
+            data: {
+              status: 'APPROVED',
+              isVisible: true,
+              mediaId: 'reg-media-1',
+            },
+          },
+          {
+            id: 'malformed-array-data',
+            tags: ['gallery'],
+            data: ['not-an-object'],
+          },
+        ]),
+      },
+      media: {
+        findMany: jest.fn().mockResolvedValueOnce([{ id: 'reg-media-1' }]),
+      },
+    };
+
+    const repo = new ContentRepository(mockClient);
+
+    try {
+      const ids = await repo.getActivePublicPhotoIds();
+
+      expect(mockClient.contentNode.findMany).toHaveBeenCalledWith({
+        where: {
+          type: 'Photo',
+          AND: [
+            { data: { path: ['status'], equals: 'APPROVED' } },
+            { data: { path: ['isVisible'], equals: true } },
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          tags: true,
+          data: true,
+        },
+      });
+      expect(mockClient.media.findMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['reg-media-1'] },
+          OR: [
+            { weddingPartyMembers: { some: {} } },
+            { attractions: { some: {} } },
+            { registryItems: { some: {} } },
+          ],
+        },
+        select: { id: true },
+      });
+      expect(safeParseSpy).not.toHaveBeenCalled();
+      expect(ids).toEqual(['standalone-1', 'bound-published', 'bound-guest-upload']);
+    } finally {
+      safeParseSpy.mockRestore();
+    }
   });
 });
 

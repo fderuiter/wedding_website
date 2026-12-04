@@ -41,7 +41,8 @@ function GuestAddressPageInner() {
   } = useGuestAddressPortal();
   const theme = useTheme();
   const toastContext = useOptionalToast();
-  const isAnyDraftDirty = useIsAnyGuestDraftDirty();
+  const isOtherDraftDirty = useIsAnyGuestDraftDirty(!isAddressDirty);
+  const isAnyDraftDirty = isAddressDirty || isOtherDraftDirty;
   const [rsvpStatus, setRsvpStatus] = useState<ScheduleRsvpStatusInfo | null>(null);
   const [draftStatusLabel, setDraftStatusLabel] = useState<string | null>(null);
   const [fallbackSwitchStatus, setFallbackSwitchStatus] = useState('');

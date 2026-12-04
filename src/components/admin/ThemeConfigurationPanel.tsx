@@ -50,11 +50,13 @@ interface ThemeConfigurationPanelProps {
   mode?: 'full' | 'essentials';
 }
 
+const EMPTY_ERRORS: Record<string, string> = {};
+
 export const ThemeConfigurationPanel = React.memo(function ThemeConfigurationPanel({
   values,
   onChange,
   className = '',
-  errors: externalErrors = {},
+  errors: externalErrors = EMPTY_ERRORS,
   mode = 'full',
 }: ThemeConfigurationPanelProps) {
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
