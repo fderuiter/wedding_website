@@ -113,7 +113,8 @@ export async function createAuditSnapshot(
   entityId: string,
   data: any,
   author: string = 'System',
-  txClient?: any
+  txClient?: any,
+  options?: { skipPrune?: boolean }
 ) {
   const client = txClient || prisma;
 
@@ -131,7 +132,7 @@ export async function createAuditSnapshot(
     },
   });
 
-  if (entityId) {
+  if (entityId && !options?.skipPrune) {
     enqueueSnapshotPrune([{ entityType: normalizedType, entityId }], txClient);
   }
 }
@@ -140,7 +141,8 @@ export async function createBatchAuditSnapshots(
   entityType: string,
   records: any[],
   author: string = 'System',
-  txClient?: any
+  txClient?: any,
+  options?: { skipPrune?: boolean }
 ) {
   if (!records || records.length === 0) {
     return;
@@ -169,6 +171,10 @@ export async function createBatchAuditSnapshots(
   await client.snapshotVersion.createMany({
     data: snapshots,
   });
+
+  if (options?.skipPrune) {
+    return;
+  }
 
   const entitiesToPrune = records
     .map((record) => ({

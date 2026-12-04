@@ -9,6 +9,7 @@ import { useAdminRegistry, useAdminRegistryItem } from '../useAdminRegistry';
 import { useAdminSubEvents } from '../useAdminSubEvents';
 import { useAdminInvitationCodes } from '../useAdminInvitationCodes';
 import { apiClient } from '@/features/admin';
+import { ADMIN_ONBOARDING_MILESTONES_QUERY_KEY } from '@/lib/adminCacheSync';
 
 jest.mock('@/features/admin/apiClient', () => ({
   apiClient: {
@@ -227,13 +228,33 @@ describe('useAdminEntityOrchestration', () => {
       expect(mockApiClient.get).toHaveBeenCalledWith('/api/admin/attractions');
     });
 
-    it('useAdminWeddingParty queries /api/admin/wedding-party', async () => {
-      mockApiClient.get.mockResolvedValueOnce([]);
+    it('useAdminWeddingParty queries /api/admin/wedding-party and updates order field on reorder', async () => {
+      mockApiClient.get.mockResolvedValueOnce([
+        { id: 'wp-1', name: 'Alice', order: 0 },
+        { id: 'wp-2', name: 'Bob', order: 1 },
+      ]);
+      mockApiClient.put.mockResolvedValueOnce({ success: true });
+
       const { result } = renderHook(() => useAdminWeddingParty(), {
         wrapper: createWrapper(queryClient),
       });
       await waitFor(() => expect(result.current.isLoading).toBe(false));
       expect(mockApiClient.get).toHaveBeenCalledWith('/api/admin/wedding-party');
+
+      await act(async () => {
+        await result.current.reorder(['wp-2', 'wp-1']);
+      });
+
+      expect(mockApiClient.put).toHaveBeenCalledWith('/api/admin/wedding-party', {
+        action: 'reorder',
+        orderedIds: ['wp-2', 'wp-1'],
+      });
+      await waitFor(() => {
+        expect(result.current.data).toEqual([
+          { id: 'wp-2', name: 'Bob', order: 0 },
+          { id: 'wp-1', name: 'Alice', order: 1 },
+        ]);
+      });
     });
 
     it('useAdminContent queries /api/admin/content-nodes', async () => {
@@ -258,6 +279,120 @@ describe('useAdminEntityOrchestration', () => {
         await result.current.update('35', { name: 'Gift 35' });
       });
       expect(mockApiClient.put).toHaveBeenCalledWith('/api/registry/items/35', { name: 'Gift 35' });
+    });
+
+    it('useAdminRegistry reorders items and store registries via orchestration, preserves pagination metadata, and invalidates onboarding milestones', async () => {
+      const { attachResponsePaginationMeta } = await import('@/lib/apiClient');
+      const successMessages: string[] = [];
+      const customQueryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+        mutationCache: new (await import('@tanstack/react-query')).MutationCache({
+          onSuccess: (_data, _vars, _ctx, mutation) => {
+            if (typeof mutation.meta?.successMessage === 'string') {
+              successMessages.push(mutation.meta.successMessage);
+            }
+          },
+        }),
+      });
+      const invalidateSpy = jest.spyOn(customQueryClient, 'invalidateQueries');
+
+      const itemsWithMeta = attachResponsePaginationMeta(
+        [
+          { id: 'item-1', name: 'Kettle', displayOrder: 0 },
+          { id: 'item-2', name: 'Toaster', displayOrder: 1 },
+        ],
+        {
+          totalCount: 42,
+          page: 1,
+          limit: 500,
+          totalPages: 1,
+          nextCursor: 'cursor-2',
+        }
+      );
+      const storeEnvelope = {
+        items: [
+          { id: 'store-1', name: 'Crate & Barrel', url: 'https://cb.example', displayOrder: 0 },
+          { id: 'store-2', name: 'Heath Ceramics', url: 'https://heath.example', displayOrder: 1 },
+        ],
+        total: 2,
+        page: 1,
+        limit: 100,
+        totalPages: 1,
+      };
+
+      mockApiClient.get.mockImplementation(async (url: string) => {
+        if (url.startsWith('/api/registry/items')) return itemsWithMeta;
+        if (url.startsWith('/api/admin/external-registries')) return storeEnvelope;
+        return [];
+      });
+      mockApiClient.put.mockResolvedValue({ success: true });
+
+      const { result } = renderHook(() => useAdminRegistry(), {
+        wrapper: createWrapper(customQueryClient),
+      });
+
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+        expect(result.current.isLoadingStores).toBe(false);
+        expect(result.current.externalStores).toHaveLength(2);
+      });
+
+      expect(result.current.totalCount).toBe(42);
+      invalidateSpy.mockClear();
+
+      await act(async () => {
+        await result.current.reorderItems(['item-2', 'item-1']);
+      });
+
+      expect(mockApiClient.put).toHaveBeenCalledWith('/api/admin/registry-items', {
+        action: 'reorder',
+        orderedIds: ['item-2', 'item-1'],
+      });
+      await waitFor(() => {
+        expect(result.current.data).toEqual([
+          { id: 'item-2', name: 'Toaster', displayOrder: 0 },
+          { id: 'item-1', name: 'Kettle', displayOrder: 1 },
+        ]);
+      });
+      expect(result.current.totalCount).toBe(42);
+      expect(result.current.paginationMeta).toMatchObject({
+        totalCount: 42,
+        page: 1,
+        limit: 500,
+        totalPages: 1,
+        nextCursor: 'cursor-2',
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ADMIN_ONBOARDING_MILESTONES_QUERY_KEY,
+      });
+
+      invalidateSpy.mockClear();
+
+      await act(async () => {
+        await result.current.reorderStoreRegistries(['store-2', 'store-1']);
+      });
+
+      expect(mockApiClient.put).toHaveBeenCalledWith('/api/admin/external-registries', {
+        action: 'reorder',
+        orderedIds: ['store-2', 'store-1'],
+      });
+      await waitFor(() => {
+        expect(result.current.externalStores).toEqual([
+          { id: 'store-2', name: 'Heath Ceramics', url: 'https://heath.example', displayOrder: 0 },
+          { id: 'store-1', name: 'Crate & Barrel', url: 'https://cb.example', displayOrder: 1 },
+        ]);
+        expect(result.current.isReorderStoresPending).toBe(false);
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ADMIN_ONBOARDING_MILESTONES_QUERY_KEY,
+      });
+      expect(successMessages).toEqual([
+        'Reordered registry items successfully.',
+        'Reordered linked store registries.',
+      ]);
     });
 
     it('useAdminRegistryItem fetches target item directly via /api/registry/items/:id and unwraps { item } envelopes', async () => {

@@ -215,14 +215,185 @@ function resolveExecutableInPath(cmdName: string): string | null {
   return null;
 }
 
+function executeMockDockerCommand(
+  targetStatePath: string,
+  args: string[]
+): { code: number; stdout: string; stderr: string } {
+  if (!targetStatePath) {
+    return { code: 2, stdout: '', stderr: 'Missing MOCK_DOCKER_STATE_FILE' };
+  }
+  const state = JSON.parse(fs.readFileSync(targetStatePath, 'utf8')) as MockDockerState;
+  const finish = (code: number, stdout = '', stderr = '') => {
+    state.events.push({
+      args,
+      images: JSON.parse(JSON.stringify(state.images)) as Record<string, string>,
+      containers: JSON.parse(JSON.stringify(state.containers)) as Record<string, ContainerRecord>,
+    });
+    fs.writeFileSync(targetStatePath, JSON.stringify(state, null, 2));
+    return { code, stdout, stderr };
+  };
+
+  if (args[0] === 'image' && args[1] === 'inspect') {
+    const ref = args[2];
+    if (state.images[ref]) {
+      return finish(0, state.images[ref]);
+    }
+    return finish(1);
+  }
+  if (args[0] === 'tag') {
+    const src = args[1];
+    const dest = args[2];
+    if (!state.images[src]) {
+      return finish(1, '', `No such image: ${src}`);
+    }
+    state.images[dest] = state.images[src];
+    return finish(0);
+  }
+  if (args[0] === 'inspect') {
+    const fmtIdx = args.indexOf('-f');
+    const fmt = fmtIdx !== -1 ? args[fmtIdx + 1] : '';
+    const targetCid = args[args.length - 1];
+    const found = Object.values(state.containers).find((c) => c.cid === targetCid);
+    if (!found) {
+      return finish(1);
+    }
+    if (fmt.includes('|')) {
+      return finish(
+        0,
+        [
+          found.status || '',
+          String(found.restartCount || 0),
+          String(found.exitCode || 0),
+          found.health || '',
+        ].join('|')
+      );
+    }
+    if (fmt.includes('Health')) {
+      return finish(0, found.health || found.status);
+    }
+    return finish(0, found.status);
+  }
+  if (args[0] === 'compose') {
+    let i = 1;
+    while (i < args.length) {
+      if (args[i] === '-f' || args[i] === '--env-file' || args[i] === '-p') {
+        i += 2;
+        continue;
+      }
+      break;
+    }
+    const sub = args[i];
+    const rest = args.slice(i + 1);
+    if (sub === 'ps') {
+      const showAll = rest.includes('-a') || rest.includes('--all');
+      const nonFlags = rest.filter((token) => !token.startsWith('-'));
+      const svc = nonFlags[nonFlags.length - 1];
+      const c = state.containers[svc];
+      if (c && (showAll || (c.status !== 'exited' && c.status !== 'dead'))) {
+        return finish(0, c.cid);
+      }
+      return finish(0);
+    }
+    if (sub === 'build') {
+      if (state.failOn.buildApp) {
+        return finish(1, '', 'Build failed');
+      }
+      state.images['wedding-website:latest'] = state.builtImageId;
+      return finish(0);
+    }
+    if (sub === 'run') {
+      const svc = rest[rest.length - 1];
+      if (svc === 'migration' && state.failOn.migration) {
+        return finish(1, '', 'Migration failed');
+      }
+      return finish(0);
+    }
+    if (sub === 'up') {
+      const svc = rest[rest.length - 1];
+      if (svc === 'db') {
+        state.containers.db = {
+          cid: 'cid-db',
+          imageId: 'postgres:15-alpine',
+          status: 'running',
+          health: 'healthy',
+        };
+        return finish(0);
+      }
+      const latestImage = state.images['wedding-website:latest'] || 'missing-image';
+      if (svc === 'app-standby') {
+        if (state.failOn.upStandby) {
+          state.containers['app-standby'] = {
+            cid: 'cid-standby-failed',
+            imageId: latestImage,
+            status: 'exited',
+            exitCode: 1,
+          };
+          return finish(1, '', 'Standby up failed');
+        }
+        const standbyPatch = state.failOn.standbyContainerPatch || {};
+        state.containers['app-standby'] = {
+          cid: `cid-standby-${latestImage}`,
+          imageId: latestImage,
+          status: state.failOn.standbyStatus || 'running',
+          ...standbyPatch,
+        };
+        return finish(0);
+      }
+      if (svc === 'app') {
+        if (
+          Array.isArray(state.failOn.upAppImages) &&
+          state.failOn.upAppImages.includes(latestImage)
+        ) {
+          state.containers.app = {
+            cid: `cid-app-failed-${latestImage}`,
+            imageId: latestImage,
+            status: 'exited',
+            exitCode: 1,
+          };
+          return finish(1, '', `Primary up failed for ${latestImage}`);
+        }
+        const customStatus = state.failOn.appStatusByImage?.[latestImage];
+        const appPatch = state.failOn.appContainerPatchByImage?.[latestImage] || {};
+        state.containers.app = {
+          cid: `cid-app-${latestImage}`,
+          imageId: latestImage,
+          status: customStatus || 'running',
+          ...appPatch,
+        };
+        return finish(0);
+      }
+      return finish(0);
+    }
+    if (sub === 'stop') {
+      const svc = rest[rest.length - 1];
+      if (state.containers[svc]) {
+        state.containers[svc].status = 'exited';
+      }
+      return finish(0);
+    }
+    if (sub === 'rm') {
+      const svc = rest[rest.length - 1];
+      delete state.containers[svc];
+      return finish(0);
+    }
+    if (sub === 'logs') {
+      const svc = rest[rest.length - 1];
+      return finish(0, '', `container logs for ${svc}`);
+    }
+  }
+  return finish(0);
+}
+
 describe('scripts/rollout-vps.sh', () => {
   let tempDir: string;
   let statePath: string;
   let binDir: string;
   let primaryPort: number;
   let standbyPort: number;
+  let mockDockerPort: number;
   let primaryServer: http.Server;
   let standbyServer: http.Server;
+  let mockDockerServer: http.Server;
   let probeLog: RecordedHttpProbe[];
   let allowedHosts: string[];
   let slotHealth: {
@@ -349,6 +520,27 @@ describe('scripts/rollout-vps.sh', () => {
     });
   }
 
+  function createMockDockerServer(): http.Server {
+    return http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks);
+        const args =
+          raw.length === 0
+            ? []
+            : raw
+              .subarray(0, raw[raw.length - 1] === 0 ? raw.length - 1 : raw.length)
+              .toString('utf8')
+              .split('\0');
+        const result = executeMockDockerCommand(statePath, args);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.end(`${result.code}\n${result.stdout}\n${result.stderr}\n`);
+      });
+    });
+  }
+
   function runRollout(
     envOverrides: Record<string, string> = {}
   ): Promise<{ status: number | null; stdout: string; stderr: string }> {
@@ -360,6 +552,7 @@ describe('scripts/rollout-vps.sh', () => {
           ...process.env,
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           MOCK_DOCKER_STATE_FILE: statePath,
+          MOCK_DOCKER_URL: `http://127.0.0.1:${mockDockerPort}/docker`,
           PORT: String(primaryPort),
           STANDBY_PORT: String(standbyPort),
           ROLLOUT_WAIT_SECONDS: '3',
@@ -402,12 +595,35 @@ describe('scripts/rollout-vps.sh', () => {
       path.join(tempDir, 'docker-compose.rollout.yml')
     );
 
+    primaryPort = await allocateLoopbackPort();
+    standbyPort = await allocateLoopbackPort([primaryPort]);
+    mockDockerPort = await allocateLoopbackPort([primaryPort, standbyPort]);
+
     const mockDockerScriptPath = path.join(tempDir, 'mock-docker.cjs');
     fs.writeFileSync(mockDockerScriptPath, MOCK_DOCKER_JS);
+    const resolvedCurl = resolveExecutableInPath('curl') ?? '';
+    const defaultMockDockerUrl = `http://127.0.0.1:${mockDockerPort}/docker`;
     const dockerWrapperPath = path.join(binDir, 'docker');
     fs.writeFileSync(
       dockerWrapperPath,
-      `#!/usr/bin/env bash\nexec "${process.execPath}" "${mockDockerScriptPath}" "$@"\n`
+      [
+        '#!/usr/bin/env bash',
+        'unset NODE_OPTIONS',
+        `MOCK_DOCKER_CURL=${JSON.stringify(resolvedCurl)}`,
+        `MOCK_DOCKER_TARGET_URL="\${MOCK_DOCKER_URL:-${defaultMockDockerUrl}}"`,
+        'if [ -n "${MOCK_DOCKER_TARGET_URL}" ] && [ -x "${MOCK_DOCKER_CURL}" ]; then',
+        '  {',
+        '    IFS= read -r exit_code',
+        '    IFS= read -r out_line',
+        '    IFS= read -r err_line',
+        '  } < <({ if [ "$#" -gt 0 ]; then printf \'%s\\0\' "$@"; fi; } | "${MOCK_DOCKER_CURL}" -fsS -X POST "${MOCK_DOCKER_TARGET_URL}" --data-binary @-)',
+        '  [ -n "${out_line}" ] && printf \'%s\\n\' "${out_line}"',
+        '  [ -n "${err_line}" ] && printf \'%s\\n\' "${err_line}" >&2',
+        '  exit "${exit_code:-1}"',
+        'fi',
+        `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(mockDockerScriptPath)} "$@"`,
+        '',
+      ].join('\n')
     );
     fs.chmodSync(dockerWrapperPath, 0o755);
 
@@ -446,15 +662,14 @@ describe('scripts/rollout-vps.sh', () => {
       standby: () => true,
     };
 
-    primaryPort = await allocateLoopbackPort();
-    standbyPort = await allocateLoopbackPort([primaryPort]);
-
     primaryServer = createSlotServer('primary', 'app');
     standbyServer = createSlotServer('standby', 'app-standby');
+    mockDockerServer = createMockDockerServer();
 
     await Promise.all([
       new Promise<void>((resolve) => primaryServer.listen(primaryPort, '127.0.0.1', () => resolve())),
       new Promise<void>((resolve) => standbyServer.listen(standbyPort, '127.0.0.1', () => resolve())),
+      new Promise<void>((resolve) => mockDockerServer.listen(mockDockerPort, '127.0.0.1', () => resolve())),
     ]);
   });
 
@@ -462,6 +677,7 @@ describe('scripts/rollout-vps.sh', () => {
     await Promise.all([
       new Promise<void>((resolve) => primaryServer.close(() => resolve())),
       new Promise<void>((resolve) => standbyServer.close(() => resolve())),
+      new Promise<void>((resolve) => mockDockerServer.close(() => resolve())),
     ]);
     fs.rmSync(tempDir, { recursive: true, force: true });
   });

@@ -194,8 +194,20 @@ function pickRawAttendanceValue(extra: Record<string, unknown>): unknown {
  * Checks extraFields values first; falls back to item.used (or legacy isAttending) flag.
  */
 export function getAttendanceStatus(item: AttendanceStatusItem): AttendanceStatus {
-  if (item.extraFields) {
-    const extra = parseExtraFieldsObject(item.extraFields);
+  const rawExtra = item.extraFields;
+  if (rawExtra) {
+    if (typeof rawExtra === 'object' && !Array.isArray(rawExtra)) {
+      const directObjectStatus = (rawExtra as Record<string, unknown>).attendanceStatus;
+      if (
+        directObjectStatus === 'attending' ||
+        directObjectStatus === 'declined' ||
+        directObjectStatus === 'pending'
+      ) {
+        return directObjectStatus;
+      }
+    }
+
+    const extra = parseExtraFieldsObject(rawExtra);
     if (extra) {
       const directStatus = extra.attendanceStatus;
       if (

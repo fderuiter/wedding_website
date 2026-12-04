@@ -374,6 +374,47 @@ describe('High-Throughput Safe Backup Import & Audit Pruning Utilities', () => {
       expect(mockPrisma.$executeRaw).not.toHaveBeenCalled();
     });
 
+    it('skips deferred snapshot pruning when skipPrune is true while preserving bulk snapshot creation', async () => {
+      const mockTx = {
+        $executeRaw: jest.fn(),
+        snapshotVersion: {
+          createMany: jest.fn().mockResolvedValue({ count: 2 }),
+        },
+      };
+      mockPrisma.$transaction = jest.fn(async (cb: any) => cb(mockTx));
+
+      await createBatchAuditSnapshots(
+        'Media',
+        [
+          { id: 'm1', url: '/uploads/photos/1.jpg' },
+          { id: 'm2', url: '/uploads/photos/2.jpg' },
+        ],
+        'Guest',
+        undefined,
+        { skipPrune: true }
+      );
+
+      await executeInTransaction(mockPrisma, async (tx) => {
+        await createBatchAuditSnapshots(
+          'ContentNode',
+          [
+            { id: 'n1', type: 'Photo' },
+            { id: 'n2', type: 'Photo' },
+          ],
+          'Guest',
+          tx,
+          { skipPrune: true }
+        );
+      });
+
+      await flushDeferredPruning();
+
+      expect(mockPrisma.snapshotVersion.createMany).toHaveBeenCalledTimes(1);
+      expect(mockTx.snapshotVersion.createMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.$executeRaw).not.toHaveBeenCalled();
+      expect(mockTx.$executeRaw).not.toHaveBeenCalled();
+    });
+
     it('mints strictly monotonic RFC 9562 UUIDv7 IDs across 5,000 same-millisecond snapshots and passes them to non-mock Prisma delegates', async () => {
       resetMonotonicSnapshotIdStateForTesting();
       const fixedNow = 1_796_250_000_123;

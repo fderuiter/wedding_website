@@ -145,7 +145,9 @@ describe('scripts/jest/cli-options.mjs & jest.config.mjs coverageThreshold scopi
     expect(hasExplicitWorkerFlag(['--runInBand'])).toBe(true);
     expect(hasExplicitWorkerFlag(['-i'])).toBe(true);
 
-    expect(resolveDefaultMaxWorkers({ args: ['--coverage'], env: { NODE_ENV: 'test' } })).toBeUndefined();
+    expect(
+      resolveDefaultMaxWorkers({ args: ['--coverage'], env: { NODE_ENV: 'test' } })
+    ).toBeUndefined();
     expect(
       resolveDefaultMaxWorkers({
         args: ['--coverage'],

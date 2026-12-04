@@ -498,4 +498,272 @@ describe('Media Repository & Rollback Database Integration', () => {
 
     expect(await realPrisma.media.findUnique({ where: { id: boundMedia.id } })).not.toBeNull();
   });
+
+  test('createGuestPhotosBatch persists a 10-photo batch in one transaction with zero snapshot prunes and leaves zero orphans on rollback', async () => {
+    const sharedPrismaModule = await import('@/lib/prisma');
+    const originalTransaction = realPrisma.$transaction.bind(realPrisma);
+    const txSpy = jest.spyOn(realPrisma, '$transaction');
+    const realExecuteRawSpy = jest.spyOn(realPrisma, '$executeRaw');
+    const sharedExecuteRawSpy =
+      typeof sharedPrismaModule.prisma?.$executeRaw === 'function'
+        ? jest.spyOn(sharedPrismaModule.prisma, '$executeRaw')
+        : null;
+
+    try {
+      const batchInput = Array.from({ length: 10 }, (_, idx) => {
+        const num = idx + 1;
+        return {
+          url: `/uploads/photos/guest-batch-${String(num).padStart(2, '0')}.jpg`,
+          title: `Reception Moment ${num}`,
+          altText: `Reception Moment ${num}`,
+          isDecorative: false,
+          status: (idx % 2 === 0 ? 'PENDING' : 'APPROVED') as 'PENDING' | 'APPROVED',
+          isVisible: idx % 2 !== 0,
+          uploaderName: 'Cousin Maya',
+          caption: `Reception Moment ${num}`,
+          originalFilename: `IMG_${String(num).padStart(4, '0')}.JPG`,
+        };
+      });
+
+      const createdBatch = await realRepository.createGuestPhotosBatch(batchInput, 'Cousin Maya');
+
+      // Flush microtasks where deferred post-commit pruning would run if scheduled
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(realExecuteRawSpy).not.toHaveBeenCalled();
+      if (sharedExecuteRawSpy) {
+        expect(sharedExecuteRawSpy).not.toHaveBeenCalled();
+      }
+
+      expect(createdBatch).toHaveLength(10);
+      expect(createdBatch.map((entry) => entry.media.url)).toEqual(
+        batchInput.map((item) => item.url)
+      );
+
+      const dbMedia = await realPrisma.media.findMany({
+        orderBy: { createdAt: 'asc' },
+      });
+      const dbNodes = await realPrisma.contentNode.findMany({
+        where: { type: 'Photo' },
+        orderBy: { createdAt: 'asc' },
+      });
+      const dbSnapshots = await realPrisma.snapshotVersion.findMany();
+
+      expect(dbMedia).toHaveLength(10);
+      expect(dbNodes).toHaveLength(10);
+      expect(dbSnapshots).toHaveLength(20);
+
+      for (let i = 0; i < 10; i += 1) {
+        expect(dbMedia[i].id).toBe(createdBatch[i].media.id);
+        expect(dbNodes[i].id).toBe(createdBatch[i].node.id);
+        expect(dbNodes[i].tags).toEqual(['gallery', 'guest-upload']);
+        expect((dbNodes[i].data as Record<string, unknown>).mediaId).toBe(dbMedia[i].id);
+        expect((dbNodes[i].data as Record<string, unknown>).originalFilename).toBe(
+          batchInput[i].originalFilename
+        );
+      }
+
+      // Clean up committed rows before testing mid-transaction rollback
+      await realPrisma.snapshotVersion.deleteMany();
+      await realPrisma.contentNode.deleteMany();
+      await realPrisma.media.deleteMany();
+      txSpy.mockClear();
+      realExecuteRawSpy.mockClear();
+      sharedExecuteRawSpy?.mockClear();
+
+      // Simulate failure inside the single transaction AFTER tx.media.createMany has inserted 10 rows
+      txSpy.mockImplementationOnce(async (arg: any, ...rest: any[]) => {
+        if (typeof arg === 'function') {
+          return originalTransaction(async (tx: any) => {
+            const failingTx = Object.create(tx, {
+              contentNode: {
+                value: {
+                  ...tx.contentNode,
+                  createMany: async () => {
+                    throw new Error('Simulated ContentNode insert failure after Media insert');
+                  },
+                },
+              },
+            });
+            return arg(failingTx);
+          }, ...rest);
+        }
+        return originalTransaction(arg, ...rest);
+      });
+
+      await expect(
+        realRepository.createGuestPhotosBatch(batchInput, 'Cousin Maya')
+      ).rejects.toThrow('Simulated ContentNode insert failure after Media insert');
+
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(realExecuteRawSpy).not.toHaveBeenCalled();
+      if (sharedExecuteRawSpy) {
+        expect(sharedExecuteRawSpy).not.toHaveBeenCalled();
+      }
+      expect(await realPrisma.media.count()).toBe(0);
+      expect(await realPrisma.contentNode.count()).toBe(0);
+      expect(await realPrisma.snapshotVersion.count()).toBe(0);
+    } finally {
+      txSpy.mockRestore();
+      realExecuteRawSpy.mockRestore();
+      sharedExecuteRawSpy?.mockRestore();
+    }
+  });
+
+  test('POST /api/guest/photos/upload persists 10 photos in one transaction with zero prunes and removes uploaded files + DB rows on rollback', async () => {
+    const fs = await import('fs/promises');
+    const path = await import('path');
+    const { NextRequest } = await import('next/server');
+    const { POST: uploadPost } = await import('@/app/api/guest/photos/upload/route');
+    const { mediaRepository } = await import('../repository');
+    const { GUEST_COOKIE, signGuestToken } = await import('@/core/auth/guest.server');
+    const { resetStorageProvider } = await import('@/utils/storage');
+    const { resetRateLimitsForTesting } = await import('@/utils/rateLimit');
+    const sharedPrismaModule = await import('@/lib/prisma');
+
+    const prevMediaClient = mediaRepository.client;
+    mediaRepository.client = realPrisma;
+    resetStorageProvider();
+    resetRateLimitsForTesting();
+
+    const originalTransaction = realPrisma.$transaction.bind(realPrisma);
+    const txSpy = jest.spyOn(realPrisma, '$transaction');
+    const realExecuteRawSpy = jest.spyOn(realPrisma, '$executeRaw');
+    const sharedExecuteRawSpy =
+      typeof sharedPrismaModule.prisma?.$executeRaw === 'function'
+        ? jest.spyOn(sharedPrismaModule.prisma, '$executeRaw')
+        : null;
+
+    await realPrisma.appConfig.upsert({
+      where: { id: 'global' },
+      update: { autoApproveGuestPhotos: true, modules: { gallery: true } },
+      create: { id: 'global', autoApproveGuestPhotos: true, modules: { gallery: true } },
+    });
+
+    const validPngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const createdDiskPaths: string[] = [];
+
+    const buildTenPhotoRequest = async (): Promise<InstanceType<typeof NextRequest>> => {
+      const token = await signGuestToken({ guest: true });
+      const formData = new FormData();
+      for (let i = 1; i <= 10; i += 1) {
+        formData.append(
+          'files',
+          new File([validPngBytes], `upload-${String(i).padStart(2, '0')}.png`, {
+            type: 'image/png',
+          })
+        );
+        formData.append('captions', `Live Caption ${i}`);
+      }
+      formData.append('uploaderName', 'Uncle Leo');
+
+      const req = new NextRequest('http://localhost:3000/api/guest/photos/upload', {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${GUEST_COOKIE}=${token}`,
+        },
+      });
+      return Object.assign(req, { formData: async () => formData });
+    };
+
+    try {
+      const res = await uploadPost(await buildTenPhotoRequest());
+      const json = await res.json();
+
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(res.status).toBe(201);
+      expect(json.success).toBe(true);
+      expect(json.data).toHaveLength(10);
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(realExecuteRawSpy).not.toHaveBeenCalled();
+      if (sharedExecuteRawSpy) {
+        expect(sharedExecuteRawSpy).not.toHaveBeenCalled();
+      }
+
+      for (const item of json.data) {
+        const diskPath = path.join(process.cwd(), 'public', String(item.url).replace(/^\/+/, ''));
+        createdDiskPaths.push(diskPath);
+        await expect(fs.access(diskPath)).resolves.toBeUndefined();
+      }
+
+      expect(await realPrisma.media.count()).toBe(10);
+      expect(await realPrisma.contentNode.count({ where: { type: 'Photo' } })).toBe(10);
+      expect(await realPrisma.snapshotVersion.count()).toBe(20);
+
+      // Clean up before rollback verification
+      for (const diskPath of createdDiskPaths.splice(0)) {
+        await fs.rm(diskPath, { force: true });
+      }
+      await realPrisma.snapshotVersion.deleteMany();
+      await realPrisma.contentNode.deleteMany();
+      await realPrisma.media.deleteMany();
+      txSpy.mockClear();
+      realExecuteRawSpy.mockClear();
+      sharedExecuteRawSpy?.mockClear();
+
+      const photosDir = path.join(process.cwd(), 'public', 'uploads', 'photos');
+      await fs.mkdir(photosDir, { recursive: true });
+      const baselineFiles = new Set(await fs.readdir(photosDir));
+
+      txSpy.mockImplementationOnce(async (arg: any, ...rest: any[]) => {
+        if (typeof arg === 'function') {
+          return originalTransaction(async (tx: any) => {
+            const failingTx = Object.create(tx, {
+              contentNode: {
+                value: {
+                  ...tx.contentNode,
+                  createMany: async () => {
+                    throw new Error('Simulated DB failure during guest photo upload');
+                  },
+                },
+              },
+            });
+            return arg(failingTx);
+          }, ...rest);
+        }
+        return originalTransaction(arg, ...rest);
+      });
+
+      const failRes = await uploadPost(await buildTenPhotoRequest());
+      expect(failRes.status).toBe(500);
+
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(realExecuteRawSpy).not.toHaveBeenCalled();
+      expect(await realPrisma.media.count()).toBe(0);
+      expect(await realPrisma.contentNode.count()).toBe(0);
+      expect(await realPrisma.snapshotVersion.count()).toBe(0);
+
+      const postFailureFiles = (await fs.readdir(photosDir)).filter((f) => !baselineFiles.has(f));
+      expect(postFailureFiles).toEqual([]);
+    } finally {
+      mediaRepository.client = prevMediaClient;
+      txSpy.mockRestore();
+      realExecuteRawSpy.mockRestore();
+      sharedExecuteRawSpy?.mockRestore();
+      resetRateLimitsForTesting();
+      resetStorageProvider();
+      for (const diskPath of createdDiskPaths) {
+        await fs.rm(diskPath, { force: true });
+      }
+      await realPrisma.appConfig.deleteMany({ where: { id: 'global' } });
+    }
+  });
 });

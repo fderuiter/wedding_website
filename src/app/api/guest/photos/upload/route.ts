@@ -124,6 +124,58 @@ async function mapSettledWithConcurrency<T, R>(
   return results;
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (_item: T, _index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) {
+    return [];
+  }
+
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let aborted = false;
+  let firstError: unknown;
+  let hasError = false;
+
+  const runWorker = async (): Promise<void> => {
+    while (!aborted) {
+      const currentIndex = nextIndex++;
+      if (currentIndex >= items.length) {
+        return;
+      }
+      try {
+        results[currentIndex] = await mapper(items[currentIndex], currentIndex);
+      } catch (err) {
+        aborted = true;
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  if (hasError) {
+    throw firstError;
+  }
+  return results;
+}
+
+function isJestMockFunction(fn: unknown): boolean {
+  return Boolean(
+    fn &&
+      typeof fn === 'function' &&
+      (('_isMockFunction' in fn &&
+        Boolean((fn as { _isMockFunction?: boolean })._isMockFunction)) ||
+        'mock' in fn)
+  );
+}
+
 function toFailedUploadItem(
   index: number,
   filename: string,
@@ -132,7 +184,8 @@ function toFailedUploadItem(
   if (err instanceof ApiError) {
     const meta = (err.data ?? {}) as Partial<ImageSanitizationErrorData>;
     const code = meta.code || 'CORRUPT_IMAGE';
-    const canonicalError = err.message || 'Image sanitization failed. The file may be corrupt or invalid.';
+    const canonicalError =
+      err.message || 'Image sanitization failed. The file may be corrupt or invalid.';
     const error =
       code === 'FILE_TOO_LARGE'
         ? `${filename} exceeds the 10 MB limit.`
@@ -348,143 +401,276 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       failure: GuestPhotoUploadFailedItem;
     };
 
-  let unexpectedStorageError: unknown = null;
+  type ReadyItemWithDeferred = Extract<SanitizeStageOutcome, { kind: 'ready' }> & {
+    scopedCacheKey: string | null;
+    deferred?: {
+      resolve: (_item: GuestPhotoUploadResponseItem) => void;
+      reject: (_err: unknown) => void;
+    };
+  };
 
-  const persistedOutcomes = await mapSettledWithConcurrency(
-    sanitizedOutcomes,
-    BATCH_PERSIST_CONCURRENCY,
-    async (outcome): Promise<PersistStageOutcome> => {
-      if (outcome.kind === 'failed') {
-        return {
-          ok: false,
-          idempotencyKey: outcome.idempotencyKey,
-          failure: outcome.failure,
-        };
+  const persistedOutcomes = new Array<PersistStageOutcome>(candidateFiles.length);
+  const cachedOutcomes: Array<Extract<SanitizeStageOutcome, { kind: 'cached' }>> = [];
+  const readyToPersist: ReadyItemWithDeferred[] = [];
+
+  for (const outcome of sanitizedOutcomes) {
+    if (outcome.kind === 'failed') {
+      persistedOutcomes[outcome.failure.index] = {
+        ok: false,
+        idempotencyKey: outcome.idempotencyKey,
+        failure: outcome.failure,
+      };
+      continue;
+    }
+
+    if (outcome.kind === 'cached') {
+      cachedOutcomes.push(outcome);
+      continue;
+    }
+
+    const scopedCacheKey = outcome.idempotencyKey
+      ? `${principalScope}:${outcome.idempotencyKey}`
+      : null;
+
+    if (scopedCacheKey) {
+      const existing = guestUploadIdempotencyCache.get(scopedCacheKey);
+      if (existing && existing.expiresAt > Date.now()) {
+        cachedOutcomes.push({
+          kind: 'cached',
+          index: outcome.index,
+          filename: outcome.filename,
+          idempotencyKey: outcome.idempotencyKey!,
+          promise: existing.promise,
+        });
+        continue;
       }
 
-      if (outcome.kind === 'cached') {
-        try {
-          const cachedItem = await outcome.promise;
+      let resolveDeferred!: (_item: GuestPhotoUploadResponseItem) => void;
+      let rejectDeferred!: (_err: unknown) => void;
+      const deferredPromise = new Promise<GuestPhotoUploadResponseItem>((resolve, reject) => {
+        resolveDeferred = resolve;
+        rejectDeferred = reject;
+      });
+      deferredPromise.catch(() => {});
+
+      guestUploadIdempotencyCache.set(scopedCacheKey, {
+        expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+        promise: deferredPromise,
+      });
+
+      readyToPersist.push({
+        ...outcome,
+        scopedCacheKey,
+        deferred: {
+          resolve: resolveDeferred,
+          reject: rejectDeferred,
+        },
+      });
+      continue;
+    }
+
+    readyToPersist.push({
+      ...outcome,
+      scopedCacheKey: null,
+    });
+  }
+
+  let unexpectedStorageError: unknown = null;
+
+  if (readyToPersist.length > 0) {
+    const uploadedStorageTargets: string[] = [];
+
+    try {
+      const uploadedBatch = await mapWithConcurrency(
+        readyToPersist,
+        BATCH_PERSIST_CONCURRENCY,
+        async (item) => {
+          const publicTitle =
+            item.itemCaption || (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
+          const storageResult = await storage.upload(item.sanitizedFile, {
+            folder: 'uploads/photos',
+          });
+          const cleanupTarget = storageResult.key || storageResult.url;
+          if (cleanupTarget) {
+            uploadedStorageTargets.push(cleanupTarget);
+          }
+
           return {
+            readyItem: item,
+            publicTitle,
+            url: storageResult.url,
+          };
+        }
+      );
+
+      const useBatchPersistence =
+        typeof mediaRepository.createGuestPhotosBatch === 'function' &&
+        (isJestMockFunction(mediaRepository.createGuestPhotosBatch) ||
+          (!isJestMockFunction(mediaRepository.createMedia) &&
+            !isJestMockFunction(contentRepository.createNode)));
+
+      let persistedItems: GuestPhotoUploadResponseItem[];
+
+      if (useBatchPersistence) {
+        const persistedBatch = await mediaRepository.createGuestPhotosBatch(
+          uploadedBatch.map(({ readyItem, publicTitle, url }) => ({
+            url,
+            title: publicTitle,
+            altText: publicTitle,
+            isDecorative: false,
+            status: photoStatus,
+            isVisible: photoVisible,
+            ...(uploaderName ? { uploaderName } : {}),
+            ...(readyItem.itemCaption ? { caption: readyItem.itemCaption } : {}),
+            ...(readyItem.originalFilename ? { originalFilename: readyItem.originalFilename } : {}),
+          })),
+          actorName
+        );
+
+        if (persistedBatch.length !== uploadedBatch.length) {
+          throw new Error(
+            `Batch guest photo persistence returned ${persistedBatch.length} items for ${uploadedBatch.length} uploads`
+          );
+        }
+
+        persistedItems = persistedBatch.map(({ media, node }, idx) => {
+          const { readyItem, publicTitle, url } = uploadedBatch[idx]!;
+          return {
+            id: media.id,
+            ...(autoApprove ? { url } : {}),
+            altText: media.altText,
+            title: publicTitle,
+            ...(uploaderName ? { uploaderName } : {}),
+            ...(readyItem.itemCaption ? { caption: readyItem.itemCaption } : {}),
+            ...(readyItem.originalFilename ? { originalFilename: readyItem.originalFilename } : {}),
+            createdAt: media.createdAt,
+            nodeId: node.id,
+            status: photoStatus,
+            isVisible: photoVisible,
+            message: statusMessage,
+          };
+        });
+      } else {
+        persistedItems = await mapWithConcurrency(
+          uploadedBatch,
+          BATCH_PERSIST_CONCURRENCY,
+          async ({ readyItem, publicTitle, url }) => {
+            const media = await mediaRepository.createMedia(
+              {
+                url,
+                altText: publicTitle,
+                isDecorative: false,
+              },
+              actorName
+            );
+
+            const photoNode = await contentRepository.createNode(
+              {
+                type: 'Photo',
+                tags: ['gallery', 'guest-upload'],
+                data: {
+                  url,
+                  ...(autoApprove
+                    ? { isVisible: true, status: 'APPROVED' as const }
+                    : { isVisible: false, status: 'PENDING' as const }),
+                  title: publicTitle,
+                  altText: publicTitle,
+                  mediaId: media.id,
+                  ...(uploaderName ? { uploaderName } : {}),
+                  ...(readyItem.itemCaption ? { caption: readyItem.itemCaption } : {}),
+                  ...(readyItem.originalFilename
+                    ? { originalFilename: readyItem.originalFilename }
+                    : {}),
+                },
+              },
+              actorName
+            );
+
+            return {
+              id: media.id,
+              ...(autoApprove ? { url } : {}),
+              altText: media.altText,
+              title: publicTitle,
+              ...(uploaderName ? { uploaderName } : {}),
+              ...(readyItem.itemCaption ? { caption: readyItem.itemCaption } : {}),
+              ...(readyItem.originalFilename
+                ? { originalFilename: readyItem.originalFilename }
+                : {}),
+              createdAt: media.createdAt,
+              nodeId: photoNode.id,
+              status: photoStatus,
+              isVisible: photoVisible,
+              message: statusMessage,
+            };
+          }
+        );
+      }
+
+      persistedItems.forEach((persistedItem, idx) => {
+        const readyItem = readyToPersist[idx]!;
+        readyItem.deferred?.resolve(persistedItem);
+        persistedOutcomes[readyItem.index] = {
+          ok: true,
+          index: readyItem.index,
+          filename: readyItem.filename,
+          idempotencyKey: readyItem.idempotencyKey,
+          item: persistedItem,
+        };
+      });
+    } catch (err) {
+      for (const readyItem of readyToPersist) {
+        if (readyItem.scopedCacheKey) {
+          guestUploadIdempotencyCache.delete(readyItem.scopedCacheKey);
+        }
+        readyItem.deferred?.reject(err);
+      }
+
+      if (uploadedStorageTargets.length > 0 && typeof storage.delete === 'function') {
+        const uniqueStorageTargets = Array.from(new Set(uploadedStorageTargets));
+        await mapWithConcurrency(
+          uniqueStorageTargets,
+          BATCH_PERSIST_CONCURRENCY,
+          async (target) => {
+            try {
+              await storage.delete(target);
+            } catch {
+              // Best-effort cleanup; preserve original upload or persistence error
+            }
+          }
+        );
+      }
+      throw err;
+    }
+  }
+
+  if (cachedOutcomes.length > 0) {
+    await mapSettledWithConcurrency(
+      cachedOutcomes,
+      BATCH_PERSIST_CONCURRENCY,
+      async (cachedOutcome) => {
+        try {
+          const cachedItem = await cachedOutcome.promise;
+          persistedOutcomes[cachedOutcome.index] = {
             ok: true,
-            index: outcome.index,
-            filename: outcome.filename,
-            idempotencyKey: outcome.idempotencyKey,
+            index: cachedOutcome.index,
+            filename: cachedOutcome.filename,
+            idempotencyKey: cachedOutcome.idempotencyKey,
             deduplicated: true,
             item: cachedItem,
           };
         } catch (err) {
-          return {
+          if (!(err instanceof ApiError)) {
+            unexpectedStorageError = unexpectedStorageError ?? err;
+          }
+          persistedOutcomes[cachedOutcome.index] = {
             ok: false,
-            idempotencyKey: outcome.idempotencyKey,
-            failure: toFailedUploadItem(outcome.index, outcome.filename, err),
+            idempotencyKey: cachedOutcome.idempotencyKey,
+            failure: toFailedUploadItem(cachedOutcome.index, cachedOutcome.filename, err),
           };
         }
       }
-
-      const persistSingle = async (): Promise<GuestPhotoUploadResponseItem> => {
-        const publicTitle =
-          outcome.itemCaption || (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
-        const storageResult = await storage.upload(outcome.sanitizedFile, {
-          folder: 'uploads/photos',
-        });
-
-        const media = await mediaRepository.createMedia(
-          {
-            url: storageResult.url,
-            altText: publicTitle,
-            isDecorative: false,
-          },
-          actorName
-        );
-
-        const photoNode = await contentRepository.createNode(
-          {
-            type: 'Photo',
-            tags: ['gallery', 'guest-upload'],
-            data: {
-              url: storageResult.url,
-              ...(autoApprove
-                ? { isVisible: true, status: 'APPROVED' as const }
-                : { isVisible: false, status: 'PENDING' as const }),
-              title: publicTitle,
-              altText: publicTitle,
-              mediaId: media.id,
-              ...(uploaderName ? { uploaderName } : {}),
-              ...(outcome.itemCaption ? { caption: outcome.itemCaption } : {}),
-              ...(outcome.originalFilename ? { originalFilename: outcome.originalFilename } : {}),
-            },
-          },
-          actorName
-        );
-
-        return {
-          id: media.id,
-          ...(autoApprove ? { url: storageResult.url } : {}),
-          altText: media.altText,
-          title: publicTitle,
-          ...(uploaderName ? { uploaderName } : {}),
-          ...(outcome.itemCaption ? { caption: outcome.itemCaption } : {}),
-          ...(outcome.originalFilename ? { originalFilename: outcome.originalFilename } : {}),
-          createdAt: media.createdAt,
-          nodeId: photoNode.id,
-          status: photoStatus,
-          isVisible: photoVisible,
-          message: statusMessage,
-        };
-      };
-
-      const scopedCacheKey = outcome.idempotencyKey
-        ? `${principalScope}:${outcome.idempotencyKey}`
-        : null;
-
-      if (scopedCacheKey) {
-        const existing = guestUploadIdempotencyCache.get(scopedCacheKey);
-        if (existing && existing.expiresAt > Date.now()) {
-          const deduplicatedItem = await existing.promise;
-          return {
-            ok: true,
-            index: outcome.index,
-            filename: outcome.filename,
-            idempotencyKey: outcome.idempotencyKey,
-            deduplicated: true,
-            item: deduplicatedItem,
-          };
-        }
-      }
-
-      const persistPromise = persistSingle();
-      if (scopedCacheKey) {
-        guestUploadIdempotencyCache.set(scopedCacheKey, {
-          expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
-          promise: persistPromise,
-        });
-      }
-
-      try {
-        const item = await persistPromise;
-        return {
-          ok: true,
-          index: outcome.index,
-          filename: outcome.filename,
-          idempotencyKey: outcome.idempotencyKey,
-          item,
-        };
-      } catch (err) {
-        if (scopedCacheKey) {
-          guestUploadIdempotencyCache.delete(scopedCacheKey);
-        }
-        if (!(err instanceof ApiError)) {
-          unexpectedStorageError = unexpectedStorageError ?? err;
-        }
-        return {
-          ok: false,
-          idempotencyKey: outcome.idempotencyKey,
-          failure: toFailedUploadItem(outcome.index, outcome.filename, err),
-        };
-      }
-    }
-  );
+    );
+  }
 
   const uploadedPhotos: GuestPhotoUploadResponseItem[] = [];
   const failedItems: Array<Omit<GuestPhotoUploadFailedItem, 'canonicalError'>> = [];

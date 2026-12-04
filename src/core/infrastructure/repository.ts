@@ -5,7 +5,7 @@ import { qualifyPostgresTable, quotePostgresIdentifier } from '@/lib/postgres-ur
 import { executeInTransaction } from '@/lib/transaction';
 
 type DbClient = any;
-type ReorderColumn = 'order' | 'displayOrder';
+export type ReorderColumn = 'order' | 'displayOrder';
 
 const ALLOWED_REORDER_COLUMNS = new Set<ReorderColumn>(['order', 'displayOrder']);
 

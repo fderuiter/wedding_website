@@ -581,6 +581,8 @@ function sanitizeBatchUpdateExtraFields(
 export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
   static ENTITY_KEY = 'invitation-codes';
 
+  protected override reorderColumn = null;
+
   constructor() {
     super(new BaseRepository<InvitationCodeDTO>('invitationCode'), 'InvitationCode');
   }

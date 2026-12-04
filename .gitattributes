@@ -3,8 +3,14 @@
 
 # Union-merge append-only single-line manifests and barrels across concurrent branches
 src/lib/readinessManifest.ts merge=union
+src/features/admin/index.ts merge=union
 src/features/attractions/index.ts merge=union
+src/features/broadcast/index.ts merge=union
 src/features/content/index.ts merge=union
+src/features/logistics/index.ts merge=union
+src/features/media/index.ts merge=union
 src/features/registry/index.ts merge=union
 src/features/seating/index.ts merge=union
+src/features/sub-events/index.ts merge=union
+src/features/weather/index.ts merge=union
 src/features/wedding-party/index.ts merge=union
