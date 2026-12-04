@@ -6,7 +6,7 @@ import {
 import { findSeededRegistryItemById } from '@/lib/sampleData/builder';
 import { isValidStripePublishableKey } from '@/lib/stripe.client';
 import { isBootstrapFlagEnabled } from '@/types/guestBootstrap';
-import { buildStaticDemoGuestBootstrap } from './publicHandlers';
+import { buildStaticDemoGuestBootstrap } from './public/shared';
 import type {
   DemoContributorRecord,
   DemoExternalRegistryRecord,

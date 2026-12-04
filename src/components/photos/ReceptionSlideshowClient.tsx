@@ -55,6 +55,24 @@ function normalizePhotos(items?: (SlideshowPhoto | string)[]): SlideshowPhoto[] 
     .filter((p) => Boolean(p.url));
 }
 
+function extractCompactQrVersion(candidateUrl?: string | null): number | null {
+  if (!candidateUrl || typeof atob !== 'function') return null;
+  try {
+    const queryIdx = candidateUrl.indexOf('?');
+    if (queryIdx < 0) return null;
+    const qrToken = new URLSearchParams(candidateUrl.slice(queryIdx + 1)).get('qr');
+    if (!qrToken) return null;
+    const dotIdx = qrToken.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const base64 = qrToken.slice(0, dotIdx).replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
+    const decoded = JSON.parse(atob(padded)) as { v?: unknown };
+    return typeof decoded?.v === 'number' && Number.isInteger(decoded.v) ? decoded.v : null;
+  } catch {
+    return null;
+  }
+}
+
 export function ReceptionSlideshowClient({
   initialPhotos,
   uploadUrl,
@@ -159,6 +177,38 @@ export function ReceptionSlideshowClient({
     () => ''
   );
 
+  const propQrSourceKey = `${uploadUrl ?? ''}|${activeUploadUrl ?? ''}|${configuredUploadUrl ?? ''}`;
+  const propTokenVersion = useMemo(
+    () =>
+      extractCompactQrVersion(activeUploadUrl) ??
+      extractCompactQrVersion(uploadUrl) ??
+      extractCompactQrVersion(configuredUploadUrl),
+    [activeUploadUrl, configuredUploadUrl, uploadUrl]
+  );
+  const [polledQrState, setPolledQrState] = useState<{
+    sourceKey: string;
+    tokenVersion?: number;
+    uploadUrl?: string;
+    activeUploadUrl?: string;
+    configuredUploadUrl?: string | null;
+  } | null>(null);
+
+  const effectiveQrUrls =
+    polledQrState && polledQrState.sourceKey === propQrSourceKey
+      ? {
+        uploadUrl: polledQrState.uploadUrl ?? uploadUrl,
+        activeUploadUrl: polledQrState.activeUploadUrl ?? activeUploadUrl,
+        configuredUploadUrl:
+          polledQrState.configuredUploadUrl !== undefined
+            ? polledQrState.configuredUploadUrl
+            : configuredUploadUrl,
+      }
+      : {
+        uploadUrl,
+        activeUploadUrl,
+        configuredUploadUrl,
+      };
+
   // Derive resolved upload URL (preferring activeUploadUrl when its origin matches clientOrigin, and upgrading relative paths)
   const resolvedUploadUrl = useMemo(() => {
     const normalizeCandidate = (candidate?: string | null): string => {
@@ -170,7 +220,7 @@ export function ReceptionSlideshowClient({
       return candidate;
     };
 
-    const normalizedActive = normalizeCandidate(activeUploadUrl);
+    const normalizedActive = normalizeCandidate(effectiveQrUrls.activeUploadUrl);
     if (normalizedActive && clientOrigin) {
       try {
         if (new URL(normalizedActive).origin === clientOrigin) {
@@ -181,7 +231,9 @@ export function ReceptionSlideshowClient({
       }
     }
 
-    const primaryUrl = normalizeCandidate(uploadUrl ?? configuredUploadUrl);
+    const primaryUrl = normalizeCandidate(
+      effectiveQrUrls.uploadUrl ?? effectiveQrUrls.configuredUploadUrl
+    );
     if (primaryUrl) {
       return primaryUrl;
     }
@@ -191,7 +243,12 @@ export function ReceptionSlideshowClient({
       return `${clientOrigin}${photosPath}`;
     }
     return photosPath;
-  }, [activeUploadUrl, clientOrigin, configuredUploadUrl, uploadUrl]);
+  }, [
+    clientOrigin,
+    effectiveQrUrls.activeUploadUrl,
+    effectiveQrUrls.configuredUploadUrl,
+    effectiveQrUrls.uploadUrl,
+  ]);
 
   // Helper to determine whether an element is an interactive control in the slideshow
   const isInteractiveControl = useCallback((node: Node | null): boolean => {
@@ -372,7 +429,63 @@ export function ReceptionSlideshowClient({
       const response = await fetch(withBasePath(endpoint));
       if (!response.ok) return;
 
-      const data = await response.json();
+      const rawPayload = await response.json();
+      const data =
+        rawPayload &&
+        typeof rawPayload === 'object' &&
+        'data' in rawPayload &&
+        rawPayload.data &&
+        typeof rawPayload.data === 'object' &&
+        !Array.isArray(rawPayload.data)
+          ? (rawPayload.data as Record<string, unknown>)
+          : rawPayload;
+      if (
+        typeof data?.uploadUrl === 'string' ||
+        typeof data?.activeUploadUrl === 'string' ||
+        data?.configuredUploadUrl !== undefined
+      ) {
+        const nextTokenVersion =
+          typeof data.tokenVersion === 'number' && Number.isInteger(data.tokenVersion)
+            ? data.tokenVersion
+            : undefined;
+        setPolledQrState((prev) => {
+          const activePrev = prev && prev.sourceKey === propQrSourceKey ? prev : null;
+          const currentVersion = activePrev?.tokenVersion ?? propTokenVersion ?? undefined;
+          if (
+            nextTokenVersion !== undefined &&
+            currentVersion !== undefined &&
+            nextTokenVersion === currentVersion
+          ) {
+            return prev;
+          }
+          const nextUploadUrl =
+            typeof data.uploadUrl === 'string' ? data.uploadUrl : activePrev?.uploadUrl;
+          const nextActiveUploadUrl =
+            typeof data.activeUploadUrl === 'string'
+              ? data.activeUploadUrl
+              : activePrev?.activeUploadUrl;
+          const nextConfiguredUploadUrl =
+            data.configuredUploadUrl === null || typeof data.configuredUploadUrl === 'string'
+              ? data.configuredUploadUrl
+              : activePrev?.configuredUploadUrl;
+          if (
+            activePrev &&
+            activePrev.tokenVersion === nextTokenVersion &&
+            activePrev.uploadUrl === nextUploadUrl &&
+            activePrev.activeUploadUrl === nextActiveUploadUrl &&
+            activePrev.configuredUploadUrl === nextConfiguredUploadUrl
+          ) {
+            return prev;
+          }
+          return {
+            sourceKey: propQrSourceKey,
+            tokenVersion: nextTokenVersion,
+            uploadUrl: nextUploadUrl,
+            activeUploadUrl: nextActiveUploadUrl,
+            configuredUploadUrl: nextConfiguredUploadUrl,
+          };
+        });
+      }
       const polledPhotos: SlideshowPhoto[] = Array.isArray(data?.photos) ? data.photos : [];
       const activeIdSet: Set<string> | null = Array.isArray(data?.activeIds)
         ? new Set(
@@ -501,7 +614,7 @@ export function ReceptionSlideshowClient({
       // Network disconnection or failure handled gracefully without crashing
       console.warn('Unable to fetch latest photos from API, continuing with cached photos:', err);
     }
-  }, [failedUrls]);
+  }, [failedUrls, propQrSourceKey, propTokenVersion]);
 
   useEffect(() => {
     // 30 seconds background polling to conserve server resources

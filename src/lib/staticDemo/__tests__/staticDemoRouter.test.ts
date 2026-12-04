@@ -337,6 +337,7 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(mocksSource).not.toMatch(/['"]@\/lib\/prisma['"]/);
 
     const staticDemoDir = path.join(process.cwd(), 'src/lib/staticDemo');
+    const demoDir = path.join(process.cwd(), 'src/lib/demo');
     const walkFiles = (dir: string): string[] =>
       fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
         const full = path.join(dir, entry.name);
@@ -344,12 +345,14 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
         return entry.isDirectory() ? walkFiles(full) : [full];
       });
 
-    for (const filePath of walkFiles(staticDemoDir)) {
+    for (const filePath of [...walkFiles(staticDemoDir), ...walkFiles(demoDir)]) {
       const content = fs.readFileSync(filePath, 'utf8');
       expect(content).not.toMatch(/from\s+['"]@\/lib\/stripe['"]/);
       expect(content).not.toMatch(/from\s+['"]@\/lib\/prisma['"]/);
       expect(content).not.toMatch(/from\s+['"]pdfkit['"]/);
       expect(content).not.toMatch(/from\s+['"]archiver['"]/);
+      expect(content).not.toMatch(/from\s+['"]node:/);
+      expect(content).not.toMatch(/from\s+['"]@\/utils\/validation['"]/);
     }
   });
 

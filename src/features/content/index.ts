@@ -1,42 +1,38 @@
-export {
-  AppConfigSchema,
-  PublicAppConfigSchema,
-  RawUpdateAppConfigSchema,
-  UpdateAppConfigSchema,
-  CreateAppConfigProfileSchema,
-  FeatureSchema,
-  deriveBrandMonogram,
-  TypographyScaleSchema,
-  SpacingScaleSchema,
-  BorderTreatmentSchema,
-  BrandDimensionsSchema,
-  ThemeTokensSchema,
-  layoutTokenSchema,
-  cssTokenKeyRegex,
-  isValidCssTokenValue,
-  toAppConfigDbPayload,
-  translateAppConfigSnapshot,
-  PhotoDataSchema,
-  PhotoModerationSchema,
-  AdminPhotoQrUpdateSchema,
-  QueuePhotoModerationSchema,
-  BatchPhotoModerationSchema,
-  ContentNodeSchema,
-  ContentNodeInputSchema,
-  ContentNodeUpdateInputSchema,
-  isPrivateContentNode,
-  isFaqNodeVisible,
-  compareFaqNodesByOrder,
-} from './schemas';
-export { ContentService, contentService } from './service';
-export { ContentRepository, contentRepository } from './repository';
+// Self-contained single-line named exports (paired with `merge=union` in `.gitattributes`)
+// so concurrent content, media, and theme PRs merge cleanly without multi-line block conflicts.
+export { AdminPhotoQrUpdateSchema } from './schemas';
+export { AppConfigSchema } from './schemas';
+export { BatchPhotoModerationSchema } from './schemas';
+export { BorderTreatmentSchema } from './schemas';
+export { BrandDimensionsSchema } from './schemas';
+export { compareFaqNodesByOrder } from './schemas';
 export { ContentNodeAdminService } from './admin.service';
-export type {
-  ContentNodeDTO,
-  AppConfigDTO,
-  PublicAppConfigDTO,
-} from './schemas';
-export type {
-  IContentRepository,
-  BatchPhotoModerationOverrides,
-} from './types';
+export { ContentNodeInputSchema } from './schemas';
+export { ContentNodeSchema } from './schemas';
+export { ContentNodeUpdateInputSchema } from './schemas';
+export { ContentRepository, contentRepository } from './repository';
+export { ContentService, contentService } from './service';
+export { CreateAppConfigProfileSchema } from './schemas';
+export { cssTokenKeyRegex } from './schemas';
+export { deriveBrandMonogram } from './schemas';
+export { FeatureSchema } from './schemas';
+export { isFaqNodeVisible } from './schemas';
+export { isPrivateContentNode } from './schemas';
+export { isValidCssTokenValue } from './schemas';
+export { layoutTokenSchema } from './schemas';
+export { PhotoDataSchema } from './schemas';
+export { PhotoModerationSchema } from './schemas';
+export { PublicAppConfigSchema } from './schemas';
+export { QueuePhotoModerationSchema } from './schemas';
+export { RawUpdateAppConfigSchema } from './schemas';
+export { SpacingScaleSchema } from './schemas';
+export { ThemeTokensSchema } from './schemas';
+export { toAppConfigDbPayload } from './schemas';
+export { translateAppConfigSnapshot } from './schemas';
+export { TypographyScaleSchema } from './schemas';
+export { UpdateAppConfigSchema } from './schemas';
+export type { AppConfigDTO } from './schemas';
+export type { BatchPhotoModerationOverrides } from './types';
+export type { ContentNodeDTO } from './schemas';
+export type { IContentRepository } from './types';
+export type { PublicAppConfigDTO } from './schemas';

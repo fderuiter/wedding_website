@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { contentService, QueuePhotoModerationSchema } from '@/features/content';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
@@ -91,6 +92,13 @@ export const PATCH = withApiMiddleware(async (request: NextRequest) => {
       uploaderName: parsed.data.uploaderName,
     })
     : await contentService.moderatePhoto(id, action, 'Admin');
+
+  try {
+    revalidatePath('/photos');
+    revalidatePath('/photos/slideshow');
+  } catch {
+    // Ignore outside Next.js request context
+  }
 
   return NextResponse.json({
     success: true,

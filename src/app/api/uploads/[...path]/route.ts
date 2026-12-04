@@ -7,6 +7,11 @@ import {
   getActivePhotoUploadSession,
   getGuestInviteSession,
 } from '@/core/auth/guestInviteSession';
+import {
+  GUEST_PHOTO_COOKIE,
+  clearPhotoUploadSessionCookie,
+} from '@/core/auth/photoUploadToken';
+import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import { getAppConfig } from '@/lib/config';
 import { stripBasePath } from '@/lib/basePath';
 import { prisma } from '@/lib/prisma';
@@ -116,6 +121,35 @@ function normalizeCandidateAssetPath(rawUrl: string | null | undefined): string 
   return stripped;
 }
 
+const MIME_CANONICAL_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/x-icon': '.ico',
+};
+
+function buildSafeDownloadFilename(
+  requestedFilename: string | null,
+  storageKey: string,
+  mimeType: string
+): string {
+  const fallbackName = storageKey.split('/').pop() || 'wedding-photo';
+  const rawCandidate = (requestedFilename ?? '').trim() || fallbackName;
+  const canonicalExt =
+    MIME_CANONICAL_EXTENSIONS[mimeType] ??
+    (fallbackName.match(/\.(jpe?g|png|webp|ico)$/i)?.[0].toLowerCase() || '.bin');
+
+  const withoutExt = rawCandidate.replace(/\.[a-z0-9]{1,5}$/i, '');
+  const sanitizedStem = withoutExt
+    .replace(/[^a-zA-Z0-9._ -]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 80);
+
+  return `${sanitizedStem || 'wedding-photo'}${canonicalExt}`;
+}
+
 interface UploadAccessResolution {
   allowed: boolean;
   cacheControl: string;
@@ -126,6 +160,7 @@ async function resolveUploadAccessAndCachePolicy(options: {
   normalizedUploadUrl: string;
   isPhotoUploadPath: boolean;
   isAdmin: boolean;
+  isPhotoOnlySession: boolean;
   isPublicBrandingAsset: boolean;
   isConfiguredSiteAsset: boolean;
 }): Promise<UploadAccessResolution> {
@@ -134,6 +169,7 @@ async function resolveUploadAccessAndCachePolicy(options: {
     normalizedUploadUrl,
     isPhotoUploadPath,
     isAdmin,
+    isPhotoOnlySession,
     isPublicBrandingAsset,
     isConfiguredSiteAsset,
   } = options;
@@ -150,7 +186,7 @@ async function resolveUploadAccessAndCachePolicy(options: {
       },
       select: { data: true },
     }),
-    isAdmin
+    isAdmin || isPhotoOnlySession
       ? Promise.resolve([])
       : prisma.media.findMany({
         where: {
@@ -213,9 +249,10 @@ async function resolveUploadAccessAndCachePolicy(options: {
     };
   }
 
-  const hasMatchingMediaRow = mediaRows.some(
-    (row) => normalizeCandidateAssetPath(row.url) === normalizedUploadUrl
-  );
+  // QR photo sessions may only access public branding, brandLogoUrl, or approved Photo nodes
+  const hasMatchingMediaRow =
+    !isPhotoOnlySession &&
+    mediaRows.some((row) => normalizeCandidateAssetPath(row.url) === normalizedUploadUrl);
 
   const allowed =
     isPublicBrandingAsset ||
@@ -241,15 +278,21 @@ async function handleUploadRequest(
     const normalizedUploadUrl = `/${storageKey}`;
     const isPhotoUploadPath =
       storageKey === 'uploads/photos' || storageKey.startsWith('uploads/photos/');
+    const downloadParam = request.nextUrl.searchParams.get('download');
+    const requestedFilename = request.nextUrl.searchParams.get('filename');
+    const isExplicitDownload = downloadParam === '1' || downloadParam === 'true';
 
     const isAdmin = await isAdminRequest(request);
     const isPasscodeGuest = !isAdmin && (await isGuestRequest(request));
     const activeInviteSession =
       !isAdmin && !isPasscodeGuest ? await getGuestInviteSession(request) : null;
     const activePhotoSession =
-      !isAdmin && !isPasscodeGuest && !activeInviteSession && isPhotoUploadPath
+      !isAdmin && !isPasscodeGuest && !activeInviteSession
         ? await getActivePhotoUploadSession(request)
         : null;
+    const isPhotoOnlySession = Boolean(
+      activePhotoSession && !isAdmin && !isPasscodeGuest && !activeInviteSession
+    );
     const hasAuthorizedSession = Boolean(
       isAdmin || isPasscodeGuest || activeInviteSession || activePhotoSession
     );
@@ -265,12 +308,15 @@ async function handleUploadRequest(
       isPublicBrandingAsset = publicBrandingPaths.includes(normalizedUploadUrl);
 
       if (hasAuthorizedSession) {
-        const siteAssetPaths = [
-          appConfig.brandLogoUrl,
-          appConfig.heroImageUrl,
-          appConfig.brandWatermarkUrl,
-          appConfig.badgeGraphicUrl,
-        ]
+        const siteAssetCandidates = isPhotoOnlySession
+          ? [appConfig.brandLogoUrl]
+          : [
+            appConfig.brandLogoUrl,
+            appConfig.heroImageUrl,
+            appConfig.brandWatermarkUrl,
+            appConfig.badgeGraphicUrl,
+          ];
+        const siteAssetPaths = siteAssetCandidates
           .map((candidate) => normalizeCandidateAssetPath(candidate))
           .filter((candidate): candidate is string => candidate !== null);
         isConfiguredSiteAsset = siteAssetPaths.includes(normalizedUploadUrl);
@@ -278,7 +324,14 @@ async function handleUploadRequest(
     }
 
     if (!hasAuthorizedSession && (isPhotoUploadPath || !isPublicBrandingAsset)) {
-      return createErrorResponse(401, 'Unauthorized', headOnly);
+      const unauthorizedResponse = createErrorResponse(401, 'Unauthorized', headOnly);
+      const rawPhotoCookie = await readRequestCookie(GUEST_PHOTO_COOKIE, request, {
+        suppressErrors: true,
+      });
+      if (rawPhotoCookie) {
+        clearPhotoUploadSessionCookie(unauthorizedResponse, request);
+      }
+      return unauthorizedResponse;
     }
 
     const access = await resolveUploadAccessAndCachePolicy({
@@ -286,6 +339,7 @@ async function handleUploadRequest(
       normalizedUploadUrl,
       isPhotoUploadPath,
       isAdmin,
+      isPhotoOnlySession,
       isPublicBrandingAsset,
       isConfiguredSiteAsset,
     });
@@ -312,7 +366,14 @@ async function handleUploadRequest(
       Vary: 'Cookie',
     };
 
-    if (!SAFE_INLINE_UPLOAD_MIME_TYPES.has(asset.mimeType)) {
+    if (isExplicitDownload) {
+      const safeFilename = buildSafeDownloadFilename(
+        requestedFilename,
+        storageKey,
+        asset.mimeType
+      );
+      headers['Content-Disposition'] = `attachment; filename="${safeFilename}"`;
+    } else if (!SAFE_INLINE_UPLOAD_MIME_TYPES.has(asset.mimeType)) {
       headers['Content-Disposition'] = 'attachment';
     }
 
