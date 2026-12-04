@@ -40,6 +40,7 @@ import {
 } from '@/core/auth/guestInviteSession';
 import {
   GUEST_PHOTO_COOKIE,
+  PHOTO_QR_EXCHANGE_HEADER,
   PHOTO_QR_QUERY_PARAM,
   signPhotoUploadSessionToken,
   verifyPhotoQrLinkToken,
@@ -362,12 +363,30 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
         subdomain: 'alice',
       });
 
-      // Exchanging Alice's QR link succeeds on alice.wedding.example and stamps tenant claims on guest_photo_session
+      // Exchanging Alice's QR link delegates from Edge middleware to Node /api/guest/session and stamps tenant claims on guest_photo_session
       const aliceQrExchangeReq = new NextRequest(
         `http://alice.wedding.example/photos?qr=${encodeURIComponent(aliceQrToken || '')}`,
         { headers: { host: 'alice.wedding.example' } }
       );
-      const aliceQrExchangeRes = await middleware(aliceQrExchangeReq);
+      const aliceEdgeRewriteRes = await middleware(aliceQrExchangeReq);
+      expect(aliceEdgeRewriteRes.status).toBe(200);
+      expect(aliceEdgeRewriteRes.headers.get('set-cookie')).toBeNull();
+      const rewrittenSessionUrl = aliceEdgeRewriteRes.headers.get('x-middleware-rewrite');
+      expect(rewrittenSessionUrl).toBe(
+        `http://alice.wedding.example/api/guest/session?qr=${encodeURIComponent(aliceQrToken || '')}`
+      );
+      expect(
+        aliceEdgeRewriteRes.headers.get(`x-middleware-request-${PHOTO_QR_EXCHANGE_HEADER}`)
+      ).toBe('1');
+
+      const aliceQrExchangeRes = await getGuestSession(
+        new NextRequest(rewrittenSessionUrl!, {
+          headers: {
+            host: 'alice.wedding.example',
+            [PHOTO_QR_EXCHANGE_HEADER]: '1',
+          },
+        })
+      );
       expect(aliceQrExchangeRes.status).toBe(303);
       expect(aliceQrExchangeRes.headers.get('location')).toBe(
         'http://alice.wedding.example/photos?tab=guest'

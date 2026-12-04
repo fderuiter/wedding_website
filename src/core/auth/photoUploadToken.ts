@@ -1,5 +1,10 @@
-import { NextRequest } from 'next/server';
-import { normalizeTenantSubdomain } from '@/utils/hostValidation';
+import { NextRequest, type NextResponse } from 'next/server';
+import {
+  isHostAllowed,
+  normalizeTenantSubdomain,
+  resolveRequestHost,
+  resolveRequestProtocol,
+} from '@/utils/hostValidation';
 import { getGuestSessionSecret } from './guestInviteToken';
 import {
   resolveEdgeRequestSubdomain,
@@ -7,13 +12,17 @@ import {
   verifyEdgeTenantClaims,
 } from './tenantClaims';
 import {
+  clearSessionCookie,
+  getSessionCookieOptions,
   readRequestCookieCandidates,
+  resolveSessionCookieName,
   signCompactToken,
   verifyCompactToken,
 } from './tokenCookieHelpers';
 
 export const GUEST_PHOTO_COOKIE = 'guest_photo_session';
 export const PHOTO_QR_QUERY_PARAM = 'qr';
+export const PHOTO_QR_EXCHANGE_HEADER = 'x-photo-qr-exchange';
 export const PHOTO_QR_LINK_TTL_MS = 180 * 24 * 60 * 60 * 1000; // 180 days for printed reception cards
 export const GUEST_PHOTO_SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
 
@@ -323,6 +332,113 @@ export async function buildSignedPhotoUploadUrl(
   return { token, uploadUrl };
 }
 
+function resolveActiveRequestOrigin(req: NextRequest): string {
+  try {
+    const parsedUrl = new URL(req.url);
+    const candidateHost = resolveRequestHost(req.headers, parsedUrl.host);
+    if (candidateHost && isHostAllowed(candidateHost)) {
+      const protocol =
+        resolveRequestProtocol(req.headers, parsedUrl.protocol) ?? 'http';
+      return `${protocol}://${candidateHost}`;
+    }
+  } catch {
+    // Fallback to empty origin when request URL cannot be parsed
+  }
+
+  return '';
+}
+
+function formatPhotoQrUrl(origin: string, token: string): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+  const query = `${PHOTO_QR_QUERY_PARAM}=${encodeURIComponent(token)}`;
+  return cleanOrigin ? `${cleanOrigin}/photos?${query}` : `/photos?${query}`;
+}
+
+/**
+ * Signs a QR deep-link URL using the active database token version and resolves both
+ * the request-derived origin and optional configured `baseUrl` origin.
+ */
+export async function buildDualOriginPhotoQrUrls(
+  req: NextRequest,
+  configuredBaseUrl: string | undefined,
+  version: number,
+  tenantClaims: TenantTokenClaims
+): Promise<{
+  uploadUrl: string;
+  activeUploadUrl: string;
+  configuredUploadUrl: string | null;
+}> {
+  const token = await signPhotoQrLinkToken({
+    v: version,
+    ...tenantClaims,
+  });
+  const cleanConfigured = configuredBaseUrl?.trim().replace(/\/+$/, '') || '';
+  const activeOrigin = resolveActiveRequestOrigin(req);
+  const configuredUploadUrl = cleanConfigured
+    ? formatPhotoQrUrl(cleanConfigured, token)
+    : null;
+  const activeUploadUrl = formatPhotoQrUrl(activeOrigin, token);
+  const uploadUrl = configuredUploadUrl ?? activeUploadUrl;
+
+  return {
+    uploadUrl,
+    activeUploadUrl,
+    configuredUploadUrl,
+  };
+}
+
+/**
+ * Writes the signed `guest_photo_session` (`__Host-guest_photo_session` over HTTPS in production)
+ * HttpOnly cookie onto a `NextResponse`.
+ */
+export function setPhotoUploadSessionCookie(
+  response: NextResponse,
+  sessionToken: string,
+  req?: NextRequest
+): NextResponse {
+  const cookieName = resolveSessionCookieName(GUEST_PHOTO_COOKIE, req);
+  const options = getSessionCookieOptions(GUEST_PHOTO_SESSION_MAX_AGE_SECONDS, req);
+  if (response.cookies && typeof response.cookies.set === 'function') {
+    response.cookies.set(cookieName, sessionToken, options);
+    return response;
+  }
+  const cookieParts = [
+    `${cookieName}=${sessionToken}`,
+    'Path=/',
+    `Max-Age=${GUEST_PHOTO_SESSION_MAX_AGE_SECONDS}`,
+    'HttpOnly',
+    'SameSite=Lax',
+    ...(options.secure ? ['Secure'] : []),
+  ];
+  response.headers.append('set-cookie', cookieParts.join('; '));
+  return response;
+}
+
+/**
+ * Expires the `guest_photo_session` (`__Host-guest_photo_session` and unprefixed fallback)
+ * cookie on a `NextResponse`.
+ */
+export function clearPhotoUploadSessionCookie(
+  response: NextResponse,
+  req?: NextRequest
+): NextResponse {
+  if (response.cookies && typeof response.cookies.set === 'function') {
+    return clearSessionCookie(response, GUEST_PHOTO_COOKIE, req);
+  }
+  const cookieName = resolveSessionCookieName(GUEST_PHOTO_COOKIE, req);
+  const options = getSessionCookieOptions(0, req);
+  const cookieParts = [
+    `${cookieName}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    'SameSite=Lax',
+    ...(options.secure ? ['Secure'] : []),
+  ];
+  response.headers.append('set-cookie', cookieParts.join('; '));
+  return response;
+}
+
 /**
  * Checks whether a normalized UI page pathname is accessible to photo-scoped sessions.
  */
@@ -339,8 +455,7 @@ export function isPhotoScopedApiRoute(normalizedPath: string, method?: string): 
     return true;
   }
   if (
-    (normalizedPath === '/api/uploads/photos' ||
-      normalizedPath.startsWith('/api/uploads/photos/')) &&
+    (normalizedPath === '/api/uploads' || normalizedPath.startsWith('/api/uploads/')) &&
     (upperMethod === 'GET' || upperMethod === 'HEAD')
   ) {
     return true;
@@ -359,12 +474,12 @@ export function isPhotoScopedApiRoute(normalizedPath: string, method?: string): 
  */
 export function isPhotoScopedRoute(normalizedPath: string, method?: string): boolean {
   const upperMethod = (method || 'GET').toUpperCase();
-  const isPhotoUploadAssetRead =
-    (normalizedPath === '/uploads/photos' || normalizedPath.startsWith('/uploads/photos/')) &&
+  const isUploadAssetRead =
+    (normalizedPath === '/uploads' || normalizedPath.startsWith('/uploads/')) &&
     (upperMethod === 'GET' || upperMethod === 'HEAD');
   return (
     isPhotoScopedPagePath(normalizedPath) ||
     isPhotoScopedApiRoute(normalizedPath, method) ||
-    isPhotoUploadAssetRead
+    isUploadAssetRead
   );
 }

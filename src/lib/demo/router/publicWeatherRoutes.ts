@@ -1,3 +1,4 @@
+import { withBasePath } from '@/lib/basePath';
 import { ARCHETYPE_PRESETS } from '@/lib/sampleData/archetypes';
 import {
   computeLiveForecastAvailableDate,
@@ -6,6 +7,7 @@ import {
 } from '@/utils/climateFallback';
 import { getActiveArchetypeDataset, getDemoState } from '../demoStore';
 import { jsonResponse, type DemoRouteContext } from './http';
+import { getDemoPhotoQrTokenVersion } from './mediaRoutes';
 
 function buildDemoWeatherPayload() {
   const demoState = getDemoState();
@@ -140,10 +142,19 @@ export async function handlePublicAndWeatherRoutes(
         updatedAt: p.updatedAt,
       }));
 
+    const tokenVersion = getDemoPhotoQrTokenVersion();
+    const activeUploadUrl = `${url.origin}${withBasePath('/photos')}?tab=guest&v=${tokenVersion}`;
+    const configuredBase = (dataset.siteConfig.baseUrl || url.origin).trim().replace(/\/+$/, '');
+    const configuredUploadUrl = `${configuredBase}${withBasePath('/photos')}?tab=guest&v=${tokenVersion}`;
+
     return jsonResponse({
       success: true,
       photos: approvedPhotos,
       data: approvedPhotos,
+      uploadUrl: configuredUploadUrl,
+      activeUploadUrl,
+      configuredUploadUrl,
+      tokenVersion,
       ...(sinceTime > 0 ? { activeIds: allActivePhotos.map((p) => p.nodeId) } : {}),
     });
   }

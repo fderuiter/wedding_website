@@ -110,45 +110,46 @@ export function hasBroadcastChannelContact(
   return Boolean(getGuestPhone(guest));
 }
 
-function matchesGuestSearchQuery(item: Record<string, any>, rawQuery: string): boolean {
-  const query = rawQuery.trim().toLowerCase();
+function matchesNormalizedGuestSearchQuery(item: Record<string, any>, query: string): boolean {
   if (!query) return true;
 
-  const matchesName = item.guestName ? String(item.guestName).toLowerCase().includes(query) : false;
-  const matchesCode = item.code ? String(item.code).toLowerCase().includes(query) : false;
-  const matchesEmail = item.email ? String(item.email).toLowerCase().includes(query) : false;
-  const matchesPlusOneFirstName = item.plusOneFirstName
-    ? String(item.plusOneFirstName).toLowerCase().includes(query)
-    : false;
-  const matchesPlusOneLastName = item.plusOneLastName
-    ? String(item.plusOneLastName).toLowerCase().includes(query)
-    : false;
-  const matchesAddress = [
-    item.addressLine1,
-    item.addressLine2,
-    item.city,
-    item.state,
-    item.zipCode,
-    item.country,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
-    .includes(query);
-  const matchesDietary = item.dietaryNotes
-    ? String(item.dietaryNotes).toLowerCase().includes(query)
-    : false;
-  const matchesHousehold = item.householdName
-    ? String(item.householdName).toLowerCase().includes(query)
-    : false;
-  const matchesPartyGroup = item.partyGroup
-    ? String(item.partyGroup).toLowerCase().includes(query)
-    : false;
-  const matchesTags = Array.isArray(item.partyTags)
-    ? item.partyTags.some((t: unknown) => String(t).toLowerCase().includes(query))
-    : false;
+  if (item.guestName && String(item.guestName).toLowerCase().includes(query)) return true;
+  if (item.code && String(item.code).toLowerCase().includes(query)) return true;
+  if (item.email && String(item.email).toLowerCase().includes(query)) return true;
+  if (item.plusOneFirstName && String(item.plusOneFirstName).toLowerCase().includes(query)) {
+    return true;
+  }
+  if (item.plusOneLastName && String(item.plusOneLastName).toLowerCase().includes(query)) {
+    return true;
+  }
+  if (
+    [
+      item.addressLine1,
+      item.addressLine2,
+      item.city,
+      item.state,
+      item.zipCode,
+      item.country,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+      .includes(query)
+  ) {
+    return true;
+  }
+  if (item.dietaryNotes && String(item.dietaryNotes).toLowerCase().includes(query)) return true;
+  if (item.householdName && String(item.householdName).toLowerCase().includes(query)) return true;
+  if (item.partyGroup && String(item.partyGroup).toLowerCase().includes(query)) return true;
+  if (
+    Array.isArray(item.partyTags) &&
+    item.partyTags.some((t: unknown) => String(t).toLowerCase().includes(query))
+  ) {
+    return true;
+  }
+
   const adultMembers = getAdultHouseholdMembers(item);
-  const matchesAdultMember = adultMembers.some((member) => {
+  return adultMembers.some((member) => {
     const fields = [
       member.fullName,
       member.firstName,
@@ -160,20 +161,6 @@ function matchesGuestSearchQuery(item: Record<string, any>, rawQuery: string): b
       (field) => typeof field === 'string' && field.toLowerCase().includes(query)
     );
   });
-
-  return (
-    matchesName ||
-    matchesCode ||
-    matchesEmail ||
-    matchesPlusOneFirstName ||
-    matchesPlusOneLastName ||
-    matchesAddress ||
-    matchesDietary ||
-    matchesHousehold ||
-    matchesPartyGroup ||
-    matchesTags ||
-    matchesAdultMember
-  );
 }
 
 /**
@@ -192,7 +179,8 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
   if (!Array.isArray(records)) return records;
 
   const applyDbPredicates = options?.applyDbPredicates ?? true;
-  const excludeSampleGuests = options?.excludeSampleGuests ?? false;
+  const excludeSampleGuests = options?.excludeSampleGuests === true;
+  const isPublicSubEvent = Boolean(options?.isPublicSubEvent);
 
   if (!filters) {
     const out: T[] = [];
@@ -241,13 +229,12 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
     !hasSelectedIds && applyDbPredicates && filters.householdName && filters.householdName.trim()
       ? filters.householdName.trim().toLowerCase()
       : null;
-  const searchQuery =
+  const normalizedSearchQuery =
     !hasSelectedIds && filters.searchQuery && filters.searchQuery.trim()
-      ? filters.searchQuery
+      ? filters.searchQuery.trim().toLowerCase()
       : null;
   const subEventId = !hasSelectedIds && filters.subEventId ? filters.subEventId : null;
   const subEventRsvpStatus = subEventId ? filters.subEventRsvpStatus || 'all' : 'all';
-  const isPublicSubEvent = Boolean(options?.isPublicSubEvent);
   const hasSecondaryFilters = Boolean(
     filterStatus ||
       effectiveAddressStatus ||
@@ -255,7 +242,7 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
       effectivePartyGroup ||
       effectivePartyTags ||
       targetHouseholdLower ||
-      searchQuery ||
+      normalizedSearchQuery ||
       subEventId
   );
   const targetAttendanceStatus =
@@ -335,7 +322,10 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
         if (!itemHh.includes(targetHouseholdLower)) continue;
       }
 
-      if (searchQuery && !matchesGuestSearchQuery(item, searchQuery)) {
+      if (
+        normalizedSearchQuery &&
+        !matchesNormalizedGuestSearchQuery(item, normalizedSearchQuery)
+      ) {
         continue;
       }
 
