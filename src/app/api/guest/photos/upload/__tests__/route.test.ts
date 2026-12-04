@@ -56,11 +56,20 @@ jest.mock('@/lib/prisma', () => ({
       findUnique: (...args: unknown[]) => mockFindUniqueAppConfig(...args),
       findFirst: (...args: unknown[]) => mockFindFirstAppConfig(...args),
     },
+    invitationCode: {
+      findUnique: jest.fn().mockImplementation(async ({ where }: { where?: { code?: string } }) =>
+        where?.code ? { id: `inv-${where.code}`, code: where.code, guestName: 'Invited Guest', isSample: false } : null
+      ),
+    },
   },
 }));
 
 import { POST as uploadGuestPhoto } from '../route';
 import { GUEST_COOKIE, signGuestToken } from '@/core/auth/guest.server';
+import {
+  GUEST_INVITE_COOKIE,
+  signGuestInviteSessionToken,
+} from '@/core/auth/guestInviteToken';
 import {
   GUEST_PHOTO_COOKIE,
   signPhotoUploadSessionToken,
@@ -259,9 +268,9 @@ describe('POST /api/guest/photos/upload (Scoped Auth, Sanitization, & Auto-Appro
     expect(rotatedRes.status).toBe(401);
   });
 
-  it('caps per-IP uploads at 20 requests per minute across rotated guest_auth jti tokens', async () => {
-    const buildGuestJtiUploadRequest = async (ip: string, jti: string): Promise<NextRequest> => {
-      const token = await signGuestToken({ guest: true, jti });
+  it('allows 20 QR uploads plus invited and passcode guest uploads on a shared venue IP under the 300-req/min ceiling while capping above 300', async () => {
+    const venueIp = '203.0.113.44';
+    const buildCookieUploadReq = (ip: string, cookieHeader: string): NextRequest => {
       const formData = new FormData();
       formData.append(
         'files',
@@ -271,7 +280,7 @@ describe('POST /api/guest/photos/upload (Scoped Auth, Sanitization, & Auto-Appro
         method: 'POST',
         headers: createVerifiedSocketIpHeaders(ip, {
           host: 'localhost:3000',
-          cookie: `${GUEST_COOKIE}=${token}`,
+          cookie: cookieHeader,
         }),
       });
       return Object.assign(req, {
@@ -279,27 +288,64 @@ describe('POST /api/guest/photos/upload (Scoped Auth, Sanitization, & Auto-Appro
       });
     };
 
-    // Rotate a brand-new guest_auth jti on every request so per-session limit (15) is never hit
-    for (let i = 1; i <= 20; i += 1) {
-      const req = await buildGuestJtiUploadRequest('203.0.113.44', `rotated-jti-${i}`);
-      const res = await uploadGuestPhoto(req);
+    // 1. 20 QR uploads across two QR guests (10 + 10) on shared venueIp succeed without 429
+    const qrTokenA = await signPhotoUploadSessionToken({ v: 1 });
+    const qrTokenB = await signPhotoUploadSessionToken({ v: 1 });
+    for (let i = 1; i <= 10; i += 1) {
+      const resA = await uploadGuestPhoto(
+        buildCookieUploadReq(venueIp, `${GUEST_PHOTO_COOKIE}=${qrTokenA}`)
+      );
+      const resB = await uploadGuestPhoto(
+        buildCookieUploadReq(venueIp, `${GUEST_PHOTO_COOKIE}=${qrTokenB}`)
+      );
+      expect(resA.status).toBe(201);
+      expect(resB.status).toBe(201);
+    }
+
+    // 2. Invited (session:invite:*) and passcode (session:guest:*) guests on the same venueIp also succeed (previously blocked at >20!)
+    const inviteToken = await signGuestInviteSessionToken({
+      code: 'BENNET26',
+      guestName: 'Elizabeth Bennet',
+    });
+    const inviteRes = await uploadGuestPhoto(
+      buildCookieUploadReq(venueIp, `${GUEST_INVITE_COOKIE}=${inviteToken}`)
+    );
+    expect(inviteRes.status).toBe(201);
+
+    const passcodeToken = await signGuestToken({ guest: true, jti: 'venue-passcode-1' });
+    const passcodeRes = await uploadGuestPhoto(
+      buildCookieUploadReq(venueIp, `${GUEST_COOKIE}=${passcodeToken}`)
+    );
+    expect(passcodeRes.status).toBe(201);
+    expect(mockSanitizeImage).toHaveBeenCalledTimes(22);
+
+    // 3. Exhaust remaining 278 requests on venueIp across distinct jti tokens up to 300 total
+    for (let i = 23; i <= 300; i += 1) {
+      const tok = await signGuestToken({ guest: true, jti: `rotated-jti-${i}` });
+      const res = await uploadGuestPhoto(
+        buildCookieUploadReq(venueIp, `${GUEST_COOKIE}=${tok}`)
+      );
       expect(res.status).toBe(201);
     }
-    expect(mockSanitizeImage).toHaveBeenCalledTimes(20);
+    expect(mockSanitizeImage).toHaveBeenCalledTimes(300);
 
-    // 21st request from the same IP with another fresh jti is blocked by ipLimit: 20
-    const blockedReq = await buildGuestJtiUploadRequest('203.0.113.44', 'rotated-jti-21');
-    const blockedRes = await uploadGuestPhoto(blockedReq);
+    // 301st request from the same IP with another fresh jti is blocked by ipLimit: 300
+    const blockedTok = await signGuestToken({ guest: true, jti: 'rotated-jti-301' });
+    const blockedRes = await uploadGuestPhoto(
+      buildCookieUploadReq(venueIp, `${GUEST_COOKIE}=${blockedTok}`)
+    );
     const blockedJson = await blockedRes.json();
     expect(blockedRes.status).toBe(429);
     expect(blockedJson.success).toBe(false);
-    expect(mockSanitizeImage).toHaveBeenCalledTimes(20);
+    expect(mockSanitizeImage).toHaveBeenCalledTimes(300);
 
     // A distinct client IP remains unaffected
-    const otherIpReq = await buildGuestJtiUploadRequest('203.0.113.45', 'distinct-ip-jti-1');
-    const otherIpRes = await uploadGuestPhoto(otherIpReq);
+    const otherIpTok = await signGuestToken({ guest: true, jti: 'distinct-ip-jti-1' });
+    const otherIpRes = await uploadGuestPhoto(
+      buildCookieUploadReq('203.0.113.45', `${GUEST_COOKIE}=${otherIpTok}`)
+    );
     expect(otherIpRes.status).toBe(201);
-    expect(mockSanitizeImage).toHaveBeenCalledTimes(21);
+    expect(mockSanitizeImage).toHaveBeenCalledTimes(301);
   });
 
   it('applies aligned per-file captions in a multi-file batch while preserving fallback attribution for empty captions', async () => {
@@ -549,6 +595,76 @@ describe('POST /api/guest/photos/upload (Scoped Auth, Sanitization, & Auto-Appro
       expect(mockCreateGuestPhotosBatch).not.toHaveBeenCalled();
       const deletedTargets = mockStorageDelete.mock.calls.map((call) => call[0]).sort();
       expect(deletedTargets).toEqual(['uploads/photos/ok-1.jpg', 'uploads/photos/ok-2.jpg']);
+    });
+
+    it('returns 207 partial batch success while persisting all valid files in one createGuestPhotosBatch call and preserving result indices', async () => {
+      mockMediaRepository.createGuestPhotosBatch = mockCreateGuestPhotosBatch;
+      mockSanitizeImage.mockImplementation(async (file: File) => {
+        if (file.name === 'corrupt-mid.jpg') {
+          throw new Error('Corrupt JPEG marker');
+        }
+        return file;
+      });
+      mockStorageUpload.mockImplementation(async (file: File) => ({
+        key: `uploads/photos/${file.name}`,
+        url: `/uploads/photos/${file.name}`,
+      }));
+      mockCreateGuestPhotosBatch.mockImplementation(
+        async (items: Array<Record<string, unknown>>) =>
+          items.map((item, idx) => ({
+            media: {
+              id: `partial-media-${idx + 1}`,
+              url: item.url,
+              altText: item.altText,
+              isDecorative: false,
+              createdAt: new Date(`2026-06-20T22:00:0${idx + 1}Z`),
+            },
+            node: {
+              id: `partial-node-${idx + 1}`,
+              type: 'Photo',
+              tags: ['gallery', 'guest-upload'],
+              data: {
+                ...item,
+                mediaId: `partial-media-${idx + 1}`,
+              },
+            },
+          }))
+      );
+
+      const formData = new FormData();
+      formData.append('files', new File([Buffer.from('1')], 'valid-1.jpg', { type: 'image/jpeg' }));
+      formData.append(
+        'files',
+        new File([Buffer.from('bad')], 'corrupt-mid.jpg', { type: 'image/jpeg' })
+      );
+      formData.append('files', new File([Buffer.from('3')], 'valid-3.jpg', { type: 'image/jpeg' }));
+
+      const req = await buildScopedUploadRequest(formData);
+      const res = await uploadGuestPhoto(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(207);
+      expect(json.partial).toBe(true);
+      expect(json.uploadedCount).toBe(2);
+      expect(json.failedCount).toBe(1);
+      expect(mockStorageUpload).toHaveBeenCalledTimes(2);
+      expect(mockCreateGuestPhotosBatch).toHaveBeenCalledTimes(1);
+      expect(mockStorageDelete).not.toHaveBeenCalled();
+      expect(json.data.map((d: { originalFilename: string }) => d.originalFilename)).toEqual([
+        'valid-1.jpg',
+        'valid-3.jpg',
+      ]);
+      expect(json.failed).toEqual([
+        expect.objectContaining({
+          index: 1,
+          filename: 'corrupt-mid.jpg',
+        }),
+      ]);
+      expect(json.results.map((r: { index: number; ok: boolean }) => [r.index, r.ok])).toEqual([
+        [0, true],
+        [1, false],
+        [2, true],
+      ]);
     });
   });
 });

@@ -1,0 +1,306 @@
+import { withBasePath } from '@/lib/basePath';
+import { validateSingleGuestPhotoFile } from '@/utils/validationPrimitives';
+import { getActiveAppConfig, toPhotoDto } from '../../dtoMappers';
+import {
+  errorJson,
+  generateDemoId,
+  readJsonBody,
+  wrapMiddlewareJson,
+} from '../../responseHelpers';
+import { createCompactUploadThumbnail } from '../../svgAssets';
+import type {
+  DemoContentNodeRecord,
+  NormalizedDemoRequest,
+  StaticDemoStore,
+} from '../../types';
+
+export async function handlePhotoPublicRoutes(
+  req: NormalizedDemoRequest,
+  store: StaticDemoStore,
+): Promise<Response | null> {
+  const { method, pathname, searchParams, request } = req;
+
+  if (pathname === '/api/photos' && method === 'GET') {
+    const snapshot = store.getSnapshot();
+    const categoryFilter = searchParams.get('category')?.trim().toLowerCase();
+    const hasExplicitPagination =
+      searchParams.has('page') || searchParams.has('limit');
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+
+    const allPhotos = snapshot.contentNode
+      .filter((node) => {
+        if (node.type.toUpperCase() !== 'PHOTO') return false;
+        const st = String(node.data?.status ?? 'APPROVED').toUpperCase();
+        if (st === 'PENDING' || st === 'REJECTED') return false;
+        if (node.data?.isVisible === false) return false;
+        if (categoryFilter && categoryFilter !== 'all') {
+          const cat = String(node.data?.category ?? 'curated').toLowerCase();
+          return cat === categoryFilter;
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((node) => toPhotoDto(snapshot, node));
+
+    const total = allPhotos.length;
+    const limit = hasExplicitPagination
+      ? Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50))
+      : Math.max(1, total);
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const paged = hasExplicitPagination
+      ? allPhotos.slice((page - 1) * limit, page * limit)
+      : allPhotos;
+
+    const cfg = getActiveAppConfig(snapshot);
+    const tokenVersion = cfg.guestPhotoQrTokenVersion || 1;
+    const origin = new URL(request.url).origin;
+    const photosPath = withBasePath('/photos');
+    const activeUploadUrl = `${origin}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`;
+    const configuredBase = (cfg.baseUrl || origin).trim().replace(/\/+$/, '');
+    const configuredUploadUrl = `${configuredBase}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`;
+
+    return wrapMiddlewareJson({
+      success: true,
+      data: paged,
+      photos: paged,
+      total,
+      page,
+      limit,
+      totalPages,
+      hasMore: page < totalPages,
+      uploadUrl: configuredUploadUrl,
+      activeUploadUrl,
+      configuredUploadUrl,
+      tokenVersion,
+    });
+  }
+
+  if (
+    (pathname === '/api/photos/upload' ||
+      pathname === '/api/guest/photos/upload') &&
+    method === 'POST'
+  ) {
+    const contentType = request.headers.get('content-type') || '';
+    let uploaderName = store.getSnapshot().guestSession?.guestName || 'Guest';
+    let caption = '';
+    let rawCaptions: string[] = [];
+    const files: Array<Blob | { name?: string }> = [];
+    const filenames: string[] = [];
+
+    if (contentType.includes('multipart/form-data')) {
+      try {
+        const formData = await request.formData();
+        const rawUploader = formData.get('uploaderName');
+        const rawCaption = formData.get('caption');
+        if (typeof rawUploader === 'string' && rawUploader.trim()) {
+          uploaderName = rawUploader.trim();
+        }
+        if (typeof rawCaption === 'string' && rawCaption.trim()) {
+          caption = rawCaption.trim();
+        }
+        rawCaptions = formData
+          .getAll('captions')
+          .map((entry) => (typeof entry === 'string' ? entry.trim() : ''));
+        const multiFiles = [
+          ...formData.getAll('files'),
+          ...formData.getAll('file'),
+        ];
+        for (const item of multiFiles) {
+          if (item && typeof item === 'object' && 'size' in item) {
+            files.push(item as Blob);
+            filenames.push(
+              'name' in item && typeof item.name === 'string'
+                ? item.name
+                : 'upload.jpg',
+            );
+          }
+        }
+      } catch {
+        files.push({ name: 'upload.jpg' });
+        filenames.push('upload.jpg');
+      }
+    } else {
+      const body = await readJsonBody(request);
+      if (typeof body.uploaderName === 'string' && body.uploaderName.trim()) {
+        uploaderName = body.uploaderName.trim();
+      }
+      if (typeof body.caption === 'string' && body.caption.trim()) {
+        caption = body.caption.trim();
+      }
+      files.push({ name: 'upload.jpg' });
+      filenames.push('upload.jpg');
+    }
+
+    if (files.length === 0) {
+      return errorJson(400, 'Please select at least one photo to upload.');
+    }
+
+    const validEntries: Array<{
+      index: number;
+      file: Blob | { name?: string };
+      filename: string;
+      caption: string;
+      thumbnail: string;
+    }> = [];
+    const failedItems: Array<{
+      index: number;
+      filename: string;
+      code: string;
+      error: string;
+      recoveryHint: string;
+    }> = [];
+
+    for (let i = 0; i < files.length; i += 1) {
+      const candidate = files[i];
+      const fname = filenames[i] || `photo-${i + 1}.jpg`;
+      const itemCaption = (i < rawCaptions.length ? rawCaptions[i] : '') || caption;
+      const isRealFile = typeof File !== 'undefined' && candidate instanceof File;
+      if (isRealFile) {
+        const validation = validateSingleGuestPhotoFile(candidate, i);
+        if (!validation.ok) {
+          failedItems.push({
+            index: i,
+            filename: validation.filename,
+            code: validation.code,
+            error: validation.error,
+            recoveryHint: validation.recoveryHint,
+          });
+          continue;
+        }
+        if (candidate.size === 0) {
+          failedItems.push({
+            index: i,
+            filename: fname,
+            code: 'CORRUPT_IMAGE',
+            error: `${fname} appears to be empty or corrupted and could not be decoded.`,
+            recoveryHint: 'Re-export or choose a different photo under 10 MB and try again.',
+          });
+          continue;
+        }
+      }
+      const label = itemCaption || fname || `Photo ${i + 1}`;
+      const thumbnail = await createCompactUploadThumbnail(candidate, label);
+      validEntries.push({
+        index: i,
+        file: candidate,
+        filename: fname,
+        caption: itemCaption,
+        thumbnail,
+      });
+    }
+
+    if (validEntries.length === 0) {
+      const firstFail = failedItems[0];
+      return wrapMiddlewareJson(
+        {
+          success: false,
+          partial: false,
+          uploadedCount: 0,
+          failedCount: failedItems.length,
+          error: firstFail?.error || 'Photo upload failed.',
+          failed: failedItems,
+          results: failedItems.map((f) => ({ ok: false, status: 'FAILED' as const, ...f })),
+        },
+        { status: 400 },
+      );
+    }
+
+    const createdByIndex = new Map<number, Record<string, unknown>>();
+    const createdItems = store.mutate((draft) => {
+      const nowIso = new Date().toISOString();
+      const autoApproved = Boolean(getActiveAppConfig(draft).autoApproveGuestPhotos);
+      const nextStatus = autoApproved ? 'APPROVED' : 'PENDING';
+      return validEntries.map((entry) => {
+        const mediaId = generateDemoId('media-guest');
+        const nodeId = generateDemoId('photo-guest');
+        const publicTitle = entry.caption || `Photo by ${uploaderName}`;
+        draft.media.unshift({
+          id: mediaId,
+          url: entry.thumbnail,
+          altText: publicTitle,
+          isDecorative: false,
+          isSample: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        const newNode: DemoContentNodeRecord = {
+          id: nodeId,
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: {
+            mediaId,
+            url: entry.thumbnail,
+            isVisible: autoApproved,
+            status: nextStatus,
+            title: publicTitle,
+            altText: publicTitle,
+            category: 'Guest',
+            uploaderName,
+            caption: entry.caption,
+            originalFilename: entry.filename,
+            isSample: false,
+          },
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        draft.contentNode.unshift(newNode);
+        const created = {
+          id: mediaId,
+          url: entry.thumbnail,
+          altText: publicTitle,
+          title: publicTitle,
+          uploaderName,
+          caption: entry.caption,
+          originalFilename: entry.filename,
+          createdAt: nowIso,
+          nodeId,
+          status: nextStatus,
+          isVisible: autoApproved,
+          autoApproved,
+          message: autoApproved
+            ? 'Photo uploaded and published to the live gallery.'
+            : 'Photo submitted successfully. It will be reviewed by the couple before appearing in the gallery.',
+        };
+        createdByIndex.set(entry.index, created);
+        return created;
+      });
+    });
+
+    const isPartial = failedItems.length > 0;
+    const results = files.map((_, idx) => {
+      const created = createdByIndex.get(idx);
+      if (created) {
+        return {
+          index: idx,
+          filename: filenames[idx] || `photo-${idx + 1}.jpg`,
+          ok: true,
+          status: (created.status as 'APPROVED' | 'PENDING') || 'PENDING',
+          data: created,
+          photo: created,
+        };
+      }
+      const fail = failedItems.find((f) => f.index === idx)!;
+      return {
+        ok: false,
+        status: 'FAILED' as const,
+        ...fail,
+      };
+    });
+
+    return wrapMiddlewareJson(
+      {
+        success: true,
+        partial: isPartial,
+        uploadedCount: createdItems.length,
+        failedCount: failedItems.length,
+        failed: failedItems,
+        results,
+        photos: createdItems,
+        data: createdItems,
+      },
+      { status: isPartial ? 207 : 201 },
+    );
+  }
+
+  return null;
+}

@@ -11,6 +11,7 @@ import { clearSessionCookie } from '@/core/auth/tokenCookieHelpers';
 import { validateMutatingRequestOrigin } from './hostValidation';
 import {
   GUEST_PHOTO_COOKIE,
+  PHOTO_QR_QUERY_PARAM,
   getRawSignedPhotoUploadSession,
   isPhotoScopedApiRoute,
 } from '@/core/auth/photoUploadToken';
@@ -77,6 +78,24 @@ function shouldRecordAuthLockoutAttempt(
   );
 }
 
+function isPhotoQrExchangeRewriteRequest(
+  normalizedPathname: string,
+  method: string,
+  req: NextRequest
+): boolean {
+  const upperMethod = method.toUpperCase();
+  if (normalizedPathname !== '/photos' || (upperMethod !== 'GET' && upperMethod !== 'HEAD')) {
+    return false;
+  }
+  if (req.nextUrl?.searchParams?.has(PHOTO_QR_QUERY_PARAM)) {
+    return true;
+  }
+  try {
+    return req.url ? new URL(req.url, 'http://localhost').searchParams.has(PHOTO_QR_QUERY_PARAM) : false;
+  } catch {
+    return false;
+  }
+}
 function isInviteRevocationExcludedApiPath(normalizedPathname: string): boolean {
   return (
     normalizedPathname === '/api/cron' ||
@@ -242,7 +261,11 @@ export function withApiMiddleware(
         if (!isAdmin) {
           throw new ApiError(401, 'Unauthorized');
         }
-      } else if (req && !isInviteRevocationExcludedApiPath(normalizedPathname)) {
+      } else if (
+        req &&
+        !isInviteRevocationExcludedApiPath(normalizedPathname) &&
+        !isPhotoQrExchangeRewriteRequest(normalizedPathname, method, req)
+      ) {
         const signedInvite = await getRawSignedGuestInviteSession(req);
         const signedPhoto = await getRawSignedPhotoUploadSession(req);
         if (signedInvite || signedPhoto) {
@@ -295,12 +318,16 @@ export function withApiMiddleware(
         );
       }
       
-      // Pass-through attachments (e.g. backup files)
+      // Pass-through attachments (e.g. backup files) and HTTP redirects
       const contentType = response.headers?.get?.('content-type') || 'application/json';
       const isAttachment = response.headers?.get?.('content-disposition')?.includes('attachment');
+      const isRedirect =
+        response.status >= 300 &&
+        response.status < 400 &&
+        Boolean(response.headers?.get?.('location'));
       
       // We assume it's JSON unless it's explicitly something else, to handle test mocks
-      if ((contentType && !contentType.includes('application/json')) || isAttachment) {
+      if ((contentType && !contentType.includes('application/json')) || isAttachment || isRedirect) {
         if (shouldClearRevokedInviteCookie) {
           if (
             'cookies' in response &&
@@ -375,7 +402,13 @@ export function withApiMiddleware(
               success: false, 
               error: data.error || data.message || 'API Error',
               ...(data.details ? { details: data.details } : {}),
-              ...(data.helpPrompt ? { helpPrompt: data.helpPrompt } : {})
+              ...(data.helpPrompt ? { helpPrompt: data.helpPrompt } : {}),
+              ...(typeof data.partial === 'boolean' ? { partial: data.partial } : {}),
+              ...(typeof data.uploadedCount === 'number' ? { uploadedCount: data.uploadedCount } : {}),
+              ...(typeof data.failedCount === 'number' ? { failedCount: data.failedCount } : {}),
+              ...(Array.isArray(data.data) ? { data: data.data } : {}),
+              ...(Array.isArray(data.failed) ? { failed: data.failed } : {}),
+              ...(Array.isArray(data.results) ? { results: data.results } : {}),
             },
             { status: response.status, headers: response.headers }
           );
