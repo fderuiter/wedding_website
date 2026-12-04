@@ -566,6 +566,13 @@ describe('Media Repository & Rollback Database Integration', () => {
         );
       }
 
+      const activePublicPhotoIds = await realContentRepository.getActivePublicPhotoIds();
+      const expectedApprovedNodeIdsDesc = createdBatch
+        .filter((_, idx) => idx % 2 !== 0)
+        .map((entry) => entry.node.id)
+        .reverse();
+      expect(activePublicPhotoIds).toEqual(expectedApprovedNodeIdsDesc);
+
       // Clean up committed rows before testing mid-transaction rollback
       await realPrisma.snapshotVersion.deleteMany();
       await realPrisma.contentNode.deleteMany();
