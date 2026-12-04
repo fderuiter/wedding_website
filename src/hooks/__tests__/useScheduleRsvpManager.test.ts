@@ -886,4 +886,195 @@ describe('useScheduleRsvpManager', () => {
     expect(result.current.isAnySubmitting).toBe(false);
     expect(result.current.liveMessage).toBe('Successfully saved RSVP.');
   });
+
+  it('skips setEventsMap and preserves memberRsvps references when syncHouseholdMembers receives non-companion edits, while propagating companion updates', async () => {
+    const initialMembers = [
+      {
+        id: 'm-primary',
+        fullName: 'Alex Rivera',
+        role: 'PRIMARY' as const,
+        email: 'alex@example.com',
+        phone: null,
+        dietaryNotes: 'Gluten-Free',
+        tags: [],
+        displayOrder: 0,
+      },
+      {
+        id: 'm-spouse',
+        fullName: 'Sam Rivera',
+        role: 'PARTNER' as const,
+        email: null,
+        phone: null,
+        dietaryNotes: '',
+        tags: [],
+        displayOrder: 1,
+      },
+      {
+        id: 'm-plusone',
+        fullName: 'Plus-One #1',
+        role: 'PLUS_ONE' as const,
+        email: null,
+        phone: null,
+        dietaryNotes: '',
+        tags: [],
+        displayOrder: 2,
+      },
+    ];
+
+    const relationalEvents = [
+      {
+        id: 'se-welcome',
+        title: 'Welcome Drinks',
+        mealOptions: [],
+        customQuestions: [],
+        userRsvp: {
+          status: 'attending' as const,
+          plusOneCount: 0,
+          dietaryNotes: '',
+          memberRsvps: [
+            {
+              householdMemberId: 'm-primary',
+              status: 'attending' as const,
+              mealOptionId: '',
+              dietaryNotes: '',
+            },
+            {
+              householdMemberId: 'm-spouse',
+              status: 'attending' as const,
+              mealOptionId: '',
+              dietaryNotes: '',
+            },
+            {
+              householdMemberId: 'm-plusone',
+              status: 'declined' as const,
+              mealOptionId: '',
+              dietaryNotes: '',
+            },
+          ],
+        },
+      },
+      {
+        id: 'se-dinner',
+        title: 'Reception Dinner',
+        mealOptions: [{ id: 'meal-1', label: 'Salmon', dietaryTags: [] }],
+        customQuestions: [],
+        userRsvp: {
+          status: 'attending' as const,
+          plusOneCount: 0,
+          dietaryNotes: '',
+          memberRsvps: [
+            {
+              householdMemberId: 'm-primary',
+              status: 'attending' as const,
+              mealOptionId: 'meal-1',
+              dietaryNotes: '',
+            },
+            {
+              householdMemberId: 'm-spouse',
+              status: 'attending' as const,
+              mealOptionId: 'meal-1',
+              dietaryNotes: '',
+            },
+            {
+              householdMemberId: 'm-plusone',
+              status: 'declined' as const,
+              mealOptionId: '',
+              dietaryNotes: '',
+            },
+          ],
+        },
+      },
+    ];
+
+    let hookRenderCount = 0;
+    const { result } = renderHook(() => {
+      hookRenderCount += 1;
+      return useScheduleRsvpManager({
+        initialEvents: relationalEvents,
+        householdMembers: initialMembers,
+      });
+    });
+
+    const initialEventsMap = result.current.eventsMap;
+    const initialWelcomeMemberRsvps = initialEventsMap['se-welcome'].current.memberRsvps;
+    const initialDinnerMemberRsvps = initialEventsMap['se-dinner'].current.memberRsvps;
+    const rendersBeforeNoopSync = hookRenderCount;
+
+    // 1. Editing email, phone, standing dietaryNotes, or PRIMARY fullName is a no-op for eventsMap
+    act(() => {
+      result.current.syncHouseholdMembers([
+        {
+          ...initialMembers[0],
+          fullName: 'Alexander Rivera',
+          email: 'alexander@example.com',
+          phone: '+1 555-0199',
+          dietaryNotes: 'Severe peanut allergy',
+        },
+        {
+          ...initialMembers[1],
+          dietaryNotes: 'Vegan',
+        },
+        initialMembers[2],
+      ]);
+    });
+
+    expect(hookRenderCount).toBe(rendersBeforeNoopSync);
+    expect(result.current.eventsMap).toBe(initialEventsMap);
+    expect(result.current.eventsMap['se-welcome'].current.memberRsvps).toBe(
+      initialWelcomeMemberRsvps
+    );
+    expect(result.current.eventsMap['se-dinner'].current.memberRsvps).toBe(
+      initialDinnerMemberRsvps
+    );
+
+    // 2. Updating event-level dietaryNotes in relational mode preserves memberRsvps array & untouched events
+    act(() => {
+      result.current.updateRsvp('se-welcome', { dietaryNotes: 'Mocktails please' });
+    });
+    expect(result.current.eventsMap['se-welcome'].current.memberRsvps).toBe(
+      initialWelcomeMemberRsvps
+    );
+    expect(result.current.eventsMap['se-dinner']).toBe(initialEventsMap['se-dinner']);
+
+    // 3. Updating one member RSVP row preserves sibling member row object references
+    const spouseDinnerRowBefore = result.current.eventsMap['se-dinner'].current.memberRsvps?.[1];
+    act(() => {
+      result.current.updateMemberRsvp('se-dinner', 'm-plusone', {
+        status: 'attending',
+        mealOptionId: 'meal-1',
+      });
+    });
+    expect(result.current.eventsMap['se-dinner'].current.memberRsvps?.[1]).toBe(
+      spouseDinnerRowBefore
+    );
+
+    // 4. Updating PLUS_ONE fullName propagates companion fullName and preserves non-plus-one row references
+    const primaryWelcomeRowBefore =
+      result.current.eventsMap['se-welcome'].current.memberRsvps?.[0];
+    act(() => {
+      result.current.syncHouseholdMembers([
+        {
+          ...initialMembers[0],
+          fullName: 'Alexander Rivera',
+          email: 'alexander@example.com',
+        },
+        initialMembers[1],
+        {
+          ...initialMembers[2],
+          fullName: 'Jordan Taylor',
+        },
+      ]);
+    });
+
+    expect(result.current.eventsMap['se-welcome'].current.memberRsvps?.[0]).toBe(
+      primaryWelcomeRowBefore
+    );
+    expect(result.current.eventsMap['se-dinner'].current.plusOneNames).toEqual([
+      'Sam Rivera',
+      'Jordan Taylor',
+    ]);
+    expect(result.current.eventsMap['se-dinner'].current.memberRsvps?.[2]?.fullName).toBe(
+      'Jordan Taylor'
+    );
+  });
 });
