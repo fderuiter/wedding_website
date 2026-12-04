@@ -105,36 +105,62 @@ function subscribeGuestDirty(listener: () => void): () => void {
   };
 }
 
+function subscribeGuestDirtyNoop(): () => void {
+  return () => {};
+}
+
 function getGuestDirtySnapshot(): boolean {
   return dirtySurfaces.size > 0;
+}
+
+function getGuestDirtyFalseSnapshot(): boolean {
+  return false;
 }
 
 function getGuestDirtyServerSnapshot(): boolean {
   return false;
 }
 
-export function useIsAnyGuestDraftDirty(): boolean {
+export function useIsAnyGuestDraftDirty(enabled = true): boolean {
   return useSyncExternalStore(
-    subscribeGuestDirty,
-    getGuestDirtySnapshot,
+    enabled ? subscribeGuestDirty : subscribeGuestDirtyNoop,
+    enabled ? getGuestDirtySnapshot : getGuestDirtyFalseSnapshot,
     getGuestDirtyServerSnapshot
   );
 }
 
 export function useGuestBeforeUnloadGuard(enabled = true): void {
-  const isAnyDirty = useIsAnyGuestDraftDirty();
-
   useEffect(() => {
-    if (!enabled || !isAnyDirty || typeof window === 'undefined') {
+    if (!enabled || typeof window === 'undefined') {
       return;
     }
+
+    let attached = false;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = '';
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+
+    const syncListener = () => {
+      const shouldAttach = getGuestDirtySnapshot();
+      if (shouldAttach && !attached) {
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        attached = true;
+      } else if (!shouldAttach && attached) {
+        window.removeEventListener('beforeunload', handleBeforeUnload);
+        attached = false;
+      }
     };
-  }, [enabled, isAnyDirty]);
+
+    syncListener();
+    const unsubscribe = subscribeGuestDirty(syncListener);
+
+    return () => {
+      unsubscribe();
+      if (attached) {
+        window.removeEventListener('beforeunload', handleBeforeUnload);
+        attached = false;
+      }
+    };
+  }, [enabled]);
 }

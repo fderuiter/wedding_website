@@ -589,6 +589,42 @@ function normalizeRsvpData(
   };
 }
 
+function areExactStringsEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function getCompanionComparableName(member: ScheduleHouseholdMember): string {
+  if (member.role === 'PRIMARY') return '';
+  if (member.role === 'PLUS_ONE') {
+    return createDefaultMemberFullName(member) ?? '';
+  }
+  const trimmed = member.fullName.trim();
+  return isPlaceholderPlusOneName(trimmed) ? '' : trimmed;
+}
+
+function haveSyncedMemberKeysChanged(
+  prevMembers: ScheduleHouseholdMember[],
+  nextMembers: ScheduleHouseholdMember[]
+): boolean {
+  if (prevMembers.length !== nextMembers.length) return true;
+  for (let i = 0; i < nextMembers.length; i++) {
+    const prev = prevMembers[i];
+    const next = nextMembers[i];
+    if (
+      prev.id !== next.id ||
+      prev.role !== next.role ||
+      getCompanionComparableName(prev) !== getCompanionComparableName(next)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function areStringArraysEqual(a: string[], b: string[]): boolean {
   const maxLen = Math.max(a.length, b.length);
   for (let i = 0; i < maxLen; i++) {
@@ -820,21 +856,28 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
   const householdMembersRef = useRef<ScheduleHouseholdMember[]>(
     Array.isArray(options?.householdMembers) ? options.householdMembers : []
   );
-  const initialSharedPlusOneNames = extractSharedPlusOneNames(
-    options?.initialEvents,
-    options?.defaultPlusOneNames
+  const syncedMembersRef = useRef<ScheduleHouseholdMember[]>(
+    Array.isArray(options?.householdMembers) ? options.householdMembers : []
   );
-  const sharedPlusOneNamesRef = useRef<string[]>(initialSharedPlusOneNames);
+  const sharedPlusOneNamesRef = useRef<string[] | null>(null);
+  if (sharedPlusOneNamesRef.current === null) {
+    sharedPlusOneNamesRef.current = extractSharedPlusOneNames(
+      options?.initialEvents,
+      options?.defaultPlusOneNames
+    );
+  }
   const sharedMemberNamesRef = useRef<Record<string, string>>({});
   const sharedDietaryNotesRef = useRef<string>('');
-  const readOnlyIdsRef = useRef<Set<string>>(
-    new Set(
+  const readOnlyIdsRef = useRef<Set<string> | null>(null);
+  if (readOnlyIdsRef.current === null) {
+    readOnlyIdsRef.current = new Set(
       (options?.initialEvents ?? [])
         .filter((ev) => Boolean(ev.isReadOnly))
         .map((ev) => ev.id)
-    )
-  );
-  const eventMetaRef = useRef<Record<string, EventPromptMeta>>((() => {
+    );
+  }
+  const eventMetaRef = useRef<Record<string, EventPromptMeta> | null>(null);
+  if (eventMetaRef.current === null) {
     const meta: Record<string, EventPromptMeta> = {};
     if (options?.initialEvents) {
       options.initialEvents.forEach((ev) => {
@@ -846,11 +889,15 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         };
       });
     }
-    return meta;
-  })());
+    eventMetaRef.current = meta;
+  }
 
   const [eventsMap, setEventsMap] = useState<Record<string, SubEventRsvpItemState>>(() => {
     const map: Record<string, SubEventRsvpItemState> = {};
+    const initialSharedPlusOneNames = extractSharedPlusOneNames(
+      options?.initialEvents,
+      options?.defaultPlusOneNames
+    );
     if (options?.initialEvents) {
       options.initialEvents.forEach((ev) => {
         if (ev.isReadOnly) return;
@@ -874,6 +921,10 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     }
     return map;
   });
+  const eventsMapRef = useRef(eventsMap);
+  useEffect(() => {
+    eventsMapRef.current = eventsMap;
+  }, [eventsMap]);
 
   const [isBatchSubmitting, setIsBatchSubmitting] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
@@ -888,10 +939,12 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       householdMembersRef.current = options.householdMembers;
     }
     if (Array.isArray(options?.defaultPlusOneNames)) {
+      const sharedNames = sharedPlusOneNamesRef.current ?? [];
+      sharedPlusOneNamesRef.current = sharedNames;
       options.defaultPlusOneNames.forEach((raw, idx) => {
         const trimmed = typeof raw === 'string' ? raw.trim() : '';
-        if (trimmed && !isPlaceholderPlusOneName(trimmed) && !sharedPlusOneNamesRef.current[idx]) {
-          sharedPlusOneNamesRef.current[idx] = trimmed;
+        if (trimmed && !isPlaceholderPlusOneName(trimmed) && !sharedNames[idx]) {
+          sharedNames[idx] = trimmed;
         }
       });
     }
@@ -909,6 +962,14 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           : [];
       }
       const activeMembers = householdMembersRef.current;
+      syncedMembersRef.current = activeMembers;
+
+      const sharedNames = sharedPlusOneNamesRef.current ?? [];
+      sharedPlusOneNamesRef.current = sharedNames;
+      const readOnlySet = readOnlyIdsRef.current ?? new Set<string>();
+      readOnlyIdsRef.current = readOnlySet;
+      const metaMap = eventMetaRef.current ?? {};
+      eventMetaRef.current = metaMap;
 
       const discovered = extractSharedPlusOneNames(
         events,
@@ -917,19 +978,19 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           : optionsRef.current?.defaultPlusOneNames
       );
       discovered.forEach((name, idx) => {
-        if (name && !sharedPlusOneNamesRef.current[idx]) {
-          sharedPlusOneNamesRef.current[idx] = name;
+        if (name && !sharedNames[idx]) {
+          sharedNames[idx] = name;
         }
       });
 
       events.forEach((ev) => {
         if (ev.isReadOnly) {
-          readOnlyIdsRef.current.add(ev.id);
-          delete eventMetaRef.current[ev.id];
+          readOnlySet.add(ev.id);
+          delete metaMap[ev.id];
           return;
         }
-        readOnlyIdsRef.current.delete(ev.id);
-        eventMetaRef.current[ev.id] = {
+        readOnlySet.delete(ev.id);
+        metaMap[ev.id] = {
           title: ev.title,
           mealOptions: normalizeMealOptions(ev.mealOptions),
           customQuestions: normalizeCustomQuestions(ev.customQuestions),
@@ -946,7 +1007,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           const newBaseline = normalizeRsvpData(
             ev.userRsvp,
             activeMembers,
-            sharedPlusOneNamesRef.current
+            sharedNames
           );
           const existing = prev[ev.id];
           if (!existing) {
@@ -997,17 +1058,30 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     householdMembersRef.current = activeMembers;
     if (activeMembers.length === 0) return;
 
+    const targetIds = activeMembers.map((m) => m.id).join('|');
+    const needsRebuild = Object.values(eventsMapRef.current).some((item) => {
+      if (item.isDirty) return false;
+      const currentIds = (item.baseline.memberRsvps ?? [])
+        .map((m) => m.householdMemberId)
+        .join('|');
+      return currentIds !== targetIds;
+    });
+    if (!needsRebuild) {
+      return;
+    }
+
     setEventsMap((prev) => {
       let changed = false;
-      const next = { ...prev };
+      let next: Record<string, SubEventRsvpItemState> | null = null;
+      const targetIds = activeMembers.map((m) => m.id).join('|');
       for (const [id, item] of Object.entries(prev)) {
         const currentIds = (item.baseline.memberRsvps ?? []).map((m) => m.householdMemberId).join('|');
-        const targetIds = activeMembers.map((m) => m.id).join('|');
         if (currentIds !== targetIds && !item.isDirty) {
+          if (!next) next = { ...prev };
           const rebuilt = normalizeRsvpData(
             item.baseline,
             activeMembers,
-            sharedPlusOneNamesRef.current
+            sharedPlusOneNamesRef.current ?? []
           );
           next[id] = {
             ...item,
@@ -1017,22 +1091,27 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           changed = true;
         }
       }
-      return changed ? next : prev;
+      if (changed) {
+        syncedMembersRef.current = activeMembers;
+      }
+      return changed && next ? next : prev;
     });
   }, [options?.householdMembers]);
 
   const updateRsvp = useCallback(
     (subEventId: string, updates: Partial<SubEventRsvpData>) => {
-      if (readOnlyIdsRef.current.has(subEventId)) return;
+      if (readOnlyIdsRef.current?.has(subEventId)) return;
       setBatchError(null);
       setBatchSuccessMessage(null);
 
       setEventsMap((prev) => {
         const activeMembers = householdMembersRef.current;
+        const sharedNames = sharedPlusOneNamesRef.current ?? [];
+        sharedPlusOneNamesRef.current = sharedNames;
         const existing = prev[subEventId] || {
           id: subEventId,
-          baseline: createEmptyRsvpData(activeMembers, sharedPlusOneNamesRef.current),
-          current: createEmptyRsvpData(activeMembers, sharedPlusOneNamesRef.current),
+          baseline: createEmptyRsvpData(activeMembers, sharedNames),
+          current: createEmptyRsvpData(activeMembers, sharedNames),
           state: 'idle' as const,
           isDirty: false,
           isSubmitting: false,
@@ -1042,6 +1121,44 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         };
 
         if (activeMembers.length > 0) {
+          const isMemberStatusSweep =
+            updates.memberRsvps === undefined &&
+            (updates.status === 'attending' || updates.status === 'declined');
+
+          if (
+            updates.memberRsvps === undefined &&
+            !isMemberStatusSweep &&
+            Array.isArray(existing.current.memberRsvps)
+          ) {
+            const nextCustomAnswers =
+              existing.current.status === 'declined'
+                ? {}
+                : updates.customAnswers !== undefined
+                  ? { ...updates.customAnswers }
+                  : existing.current.customAnswers;
+            const newCurrent: SubEventRsvpData = {
+              ...existing.current,
+              dietaryNotes:
+                updates.dietaryNotes !== undefined
+                  ? updates.dietaryNotes
+                  : existing.current.dietaryNotes,
+              customAnswers: nextCustomAnswers,
+            };
+            const dirty = isRsvpDirty(newCurrent, existing.baseline);
+            return {
+              ...prev,
+              [subEventId]: {
+                ...existing,
+                current: newCurrent,
+                isDirty: dirty,
+                state: dirty ? 'dirty' : 'idle',
+                message: null,
+                error: null,
+                fieldErrors: {},
+              },
+            };
+          }
+
           let plusOneIdx = 0;
           const baseMemberRsvps =
             updates.memberRsvps !== undefined
@@ -1053,7 +1170,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
                     m.role === 'PLUS_ONE'
                       ? createDefaultMemberFullName(
                         m,
-                        sharedPlusOneNamesRef.current[plusOneIdx++]
+                        sharedNames[plusOneIdx++]
                       )
                       : undefined;
                   return {
@@ -1125,7 +1242,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           };
         }
 
-        const prevSharedSnapshot = [...sharedPlusOneNamesRef.current];
+        const prevSharedSnapshot = [...sharedNames];
         const prevSharedDietary = sharedDietaryNotesRef.current;
         const nextStatus = updates.status ?? existing.current.status;
         if (
@@ -1166,7 +1283,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           } else if (updates.plusOneNames !== undefined) {
             nextPlusOneNames = updates.plusOneNames.slice(0, nextPlusOnes);
             nextPlusOneNames.forEach((val, idx) => {
-              sharedPlusOneNamesRef.current[idx] = val;
+              sharedNames[idx] = val;
             });
           } else {
             const baseNames = existing.current.plusOneNames.slice(0, nextPlusOnes);
@@ -1174,11 +1291,11 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             for (let idx = 0; idx < nextPlusOnes; idx++) {
               if (!baseNames[idx]?.trim()) {
                 const candidate =
-                  sharedPlusOneNamesRef.current[idx]?.trim() ||
+                  sharedNames[idx]?.trim() ||
                   (Array.isArray(defaults) ? defaults[idx]?.trim() : '');
                 if (candidate) {
                   baseNames[idx] = candidate;
-                  sharedPlusOneNamesRef.current[idx] = candidate;
+                  sharedNames[idx] = candidate;
                 }
               }
             }
@@ -1310,7 +1427,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       householdMemberId: string,
       patch: Partial<Omit<ScheduleMemberRsvpItem, 'householdMemberId'>>
     ) => {
-      if (readOnlyIdsRef.current.has(subEventId)) return;
+      if (readOnlyIdsRef.current?.has(subEventId)) return;
       const activeMembers = householdMembersRef.current;
       if (activeMembers.length === 0) return;
 
@@ -1318,6 +1435,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       setBatchSuccessMessage(null);
 
       setEventsMap((prev) => {
+        const sharedNames = sharedPlusOneNamesRef.current ?? [];
+        sharedPlusOneNamesRef.current = sharedNames;
         const prevSharedForMember = sharedMemberNamesRef.current[householdMemberId] ?? '';
         const plusOneMembers = activeMembers.filter((m) => m.role === 'PLUS_ONE');
         const plusOneOrd = plusOneMembers.findIndex((m) => m.id === householdMemberId);
@@ -1325,14 +1444,14 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         if (patch.fullName !== undefined) {
           sharedMemberNamesRef.current[householdMemberId] = patch.fullName;
           if (plusOneOrd >= 0) {
-            sharedPlusOneNamesRef.current[plusOneOrd] = patch.fullName;
+            sharedNames[plusOneOrd] = patch.fullName;
           }
         }
 
         const existing = prev[subEventId] || {
           id: subEventId,
-          baseline: createEmptyRsvpData(activeMembers, sharedPlusOneNamesRef.current),
-          current: createEmptyRsvpData(activeMembers, sharedPlusOneNamesRef.current),
+          baseline: createEmptyRsvpData(activeMembers, sharedNames),
+          current: createEmptyRsvpData(activeMembers, sharedNames),
           state: 'idle' as const,
           isDirty: false,
           isSubmitting: false,
@@ -1349,7 +1468,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
               m.role === 'PLUS_ONE'
                 ? createDefaultMemberFullName(
                   m,
-                  sharedPlusOneNamesRef.current[initPlusOneIdx++]
+                  sharedNames[initPlusOneIdx++]
                 )
                 : undefined;
             return {
@@ -1365,7 +1484,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         const prevTargetName = prevTargetRow?.fullName ?? '';
 
         const nextMemberRsvps = activeMembers.map((member) => {
-          const cur = currentRows.find((r) => r.householdMemberId === member.id) ?? {
+          const existingRow = currentRows.find((r) => r.householdMemberId === member.id);
+          const cur = existingRow ?? {
             householdMemberId: member.id,
             status: 'pending' as const,
             mealOptionId: '',
@@ -1380,7 +1500,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
               : {}),
           };
           if (member.id !== householdMemberId) {
-            return { ...cur };
+            return existingRow ?? cur;
           }
           const nextStatus = patch.status ?? cur.status;
           let resolvedFullName = patch.fullName !== undefined ? patch.fullName : cur.fullName;
@@ -1392,7 +1512,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           ) {
             const candidate =
               sharedMemberNamesRef.current[member.id]?.trim() ||
-              (plusOneOrd >= 0 ? sharedPlusOneNamesRef.current[plusOneOrd]?.trim() : '');
+              (plusOneOrd >= 0 ? sharedNames[plusOneOrd]?.trim() : '');
             if (candidate) {
               resolvedFullName = candidate;
             }
@@ -1494,11 +1614,11 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           id: subEventId,
           baseline: createEmptyRsvpData(
             householdMembersRef.current,
-            sharedPlusOneNamesRef.current
+            sharedPlusOneNamesRef.current ?? []
           ),
           current: createEmptyRsvpData(
             householdMembersRef.current,
-            sharedPlusOneNamesRef.current
+            sharedPlusOneNamesRef.current ?? []
           ),
           state: 'idle',
           isDirty: false,
@@ -1534,7 +1654,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
 
       const effectivePlusOneCount =
         item.current.status === 'declined' ? 0 : item.current.plusOneCount;
-      const meta = eventMetaRef.current[subEventId];
+      const meta = eventMetaRef.current?.[subEventId];
       const activeMembers = householdMembersRef.current;
       const { summaryError: validationError, fieldErrors } = validateEventRsvp(
         item.current,
@@ -1608,7 +1728,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
               memberRsvps: record.memberRsvps ?? item.current.memberRsvps,
             },
             activeMembers,
-            sharedPlusOneNamesRef.current
+            sharedPlusOneNamesRef.current ?? []
           )
           : cloneRsvpData(item.current);
 
@@ -1677,7 +1797,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       .map((item) => {
         const effectiveCount =
           item.current.status === 'declined' ? 0 : item.current.plusOneCount;
-        const meta = eventMetaRef.current[item.id];
+        const meta = eventMetaRef.current?.[item.id];
         const { summaryError, fieldErrors } = validateEventRsvp(
           item.current,
           effectiveCount,
@@ -1742,7 +1862,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
 
     const payload: { rsvps: SubEventRsvpSubmissionItem[] } = {
       rsvps: dirtyItems.map((item) =>
-        buildSubmissionPayloadItem(item, eventMetaRef.current[item.id], activeMembers)
+        buildSubmissionPayloadItem(item, eventMetaRef.current?.[item.id], activeMembers)
       ),
     };
 
@@ -1782,7 +1902,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
                 memberRsvps: record.memberRsvps ?? item.current.memberRsvps,
               },
               activeMembers,
-              sharedPlusOneNamesRef.current
+              sharedPlusOneNamesRef.current ?? []
             )
             : cloneRsvpData(item.current);
 
@@ -1842,7 +1962,12 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
 
   const syncHouseholdMembers = useCallback((nextMembers: ScheduleHouseholdMember[]) => {
     householdMembersRef.current = nextMembers;
+    if (!haveSyncedMemberKeysChanged(syncedMembersRef.current, nextMembers)) {
+      return;
+    }
+    syncedMembersRef.current = nextMembers;
     setEventsMap((prev) => {
+      let anyChanged = false;
       const next: Record<string, SubEventRsvpItemState> = {};
       for (const [eventId, item] of Object.entries(prev)) {
         if (!Array.isArray(item.current.memberRsvps)) {
@@ -1855,16 +1980,27 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         const baseByMember = new Map(
           (item.baseline.memberRsvps ?? []).map((mr) => [mr.householdMemberId, mr])
         );
-        const nextMemberRsvps = nextMembers.map((member) => {
+        let curRowsChanged = item.current.memberRsvps.length !== nextMembers.length;
+        const nextMemberRsvps = nextMembers.map((member, idx) => {
           const cur = curByMember.get(member.id);
           const syncedFullName =
             member.role === 'PLUS_ONE' ? createDefaultMemberFullName(member) : undefined;
           if (cur) {
+            const expectedFullName =
+              syncedFullName !== undefined ? syncedFullName : cur.fullName;
+            if (
+              item.current.memberRsvps?.[idx] === cur &&
+              cur.fullName === expectedFullName
+            ) {
+              return cur;
+            }
+            curRowsChanged = true;
             return {
               ...cur,
               ...(syncedFullName !== undefined ? { fullName: syncedFullName } : {}),
             };
           }
+          curRowsChanged = true;
           return {
             householdMemberId: member.id,
             status: 'pending' as const,
@@ -1873,17 +2009,31 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             ...(syncedFullName !== undefined ? { fullName: syncedFullName } : {}),
           };
         });
+
+        let baseRowsChanged =
+          Array.isArray(item.baseline.memberRsvps) &&
+          item.baseline.memberRsvps.length !== nextMembers.length;
         const nextBaseMemberRsvps = Array.isArray(item.baseline.memberRsvps)
-          ? nextMembers.map((member) => {
+          ? nextMembers.map((member, idx) => {
             const base = baseByMember.get(member.id);
             const syncedFullName =
               member.role === 'PLUS_ONE' ? createDefaultMemberFullName(member) : undefined;
             if (base) {
+              const expectedFullName =
+                syncedFullName !== undefined ? syncedFullName : base.fullName;
+              if (
+                item.baseline.memberRsvps?.[idx] === base &&
+                base.fullName === expectedFullName
+              ) {
+                return base;
+              }
+              baseRowsChanged = true;
               return {
                 ...base,
                 ...(syncedFullName !== undefined ? { fullName: syncedFullName } : {}),
               };
             }
+            baseRowsChanged = true;
             return {
               householdMemberId: member.id,
               status: 'pending' as const,
@@ -1893,38 +2043,75 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             };
           })
           : undefined;
-        const derived = deriveSummaryFromMemberRsvps(nextMemberRsvps, nextMembers);
-        const updatedCurrent: SubEventRsvpData = {
-          ...item.current,
-          status: derived.status,
-          plusOneCount: derived.plusOneCount,
-          mealSelections: derived.mealSelections,
-          plusOneNames: derived.plusOneNames,
-          memberRsvps: nextMemberRsvps,
-        };
-        const updatedBaseline: SubEventRsvpData = nextBaseMemberRsvps
-          ? (() => {
-            const baseDerived = deriveSummaryFromMemberRsvps(nextBaseMemberRsvps, nextMembers);
-            return {
+
+        const resolvedCurMemberRsvps = curRowsChanged
+          ? nextMemberRsvps
+          : item.current.memberRsvps;
+        const resolvedBaseMemberRsvps =
+          nextBaseMemberRsvps && !baseRowsChanged
+            ? item.baseline.memberRsvps
+            : nextBaseMemberRsvps;
+
+        const derived = deriveSummaryFromMemberRsvps(resolvedCurMemberRsvps, nextMembers);
+        const curSummaryChanged =
+          derived.status !== item.current.status ||
+          derived.plusOneCount !== item.current.plusOneCount ||
+          !areExactStringsEqual(derived.mealSelections, item.current.mealSelections) ||
+          !areExactStringsEqual(derived.plusOneNames, item.current.plusOneNames);
+
+        const updatedCurrent: SubEventRsvpData =
+          curRowsChanged || curSummaryChanged
+            ? {
+              ...item.current,
+              status: derived.status,
+              plusOneCount: derived.plusOneCount,
+              mealSelections: derived.mealSelections,
+              plusOneNames: derived.plusOneNames,
+              memberRsvps: resolvedCurMemberRsvps,
+            }
+            : item.current;
+
+        let updatedBaseline: SubEventRsvpData = item.baseline;
+        if (resolvedBaseMemberRsvps) {
+          const baseDerived = deriveSummaryFromMemberRsvps(resolvedBaseMemberRsvps, nextMembers);
+          const baseSummaryChanged =
+            baseDerived.status !== item.baseline.status ||
+            baseDerived.plusOneCount !== item.baseline.plusOneCount ||
+            !areExactStringsEqual(baseDerived.mealSelections, item.baseline.mealSelections) ||
+            !areExactStringsEqual(baseDerived.plusOneNames, item.baseline.plusOneNames);
+          if (baseRowsChanged || baseSummaryChanged) {
+            updatedBaseline = {
               ...item.baseline,
               status: baseDerived.status,
               plusOneCount: baseDerived.plusOneCount,
               mealSelections: baseDerived.mealSelections,
               plusOneNames: baseDerived.plusOneNames,
-              memberRsvps: nextBaseMemberRsvps,
+              memberRsvps: resolvedBaseMemberRsvps,
             };
-          })()
-          : item.baseline;
+          }
+        }
+
         const dirty = isRsvpDirty(updatedCurrent, updatedBaseline);
-        next[eventId] = {
-          ...item,
-          baseline: updatedBaseline,
-          current: updatedCurrent,
-          isDirty: dirty,
-          state: dirty ? 'dirty' : 'idle',
-        };
+        const nextState: EventRsvpFiniteState = dirty ? 'dirty' : 'idle';
+        if (
+          updatedCurrent === item.current &&
+          updatedBaseline === item.baseline &&
+          dirty === item.isDirty &&
+          nextState === item.state
+        ) {
+          next[eventId] = item;
+        } else {
+          anyChanged = true;
+          next[eventId] = {
+            ...item,
+            baseline: updatedBaseline,
+            current: updatedCurrent,
+            isDirty: dirty,
+            state: nextState,
+          };
+        }
       }
-      return next;
+      return anyChanged ? next : prev;
     });
   }, []);
 
@@ -1935,7 +2122,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       setEventsMap((prev) => {
         const next = { ...prev };
         for (const [eventId, draftItem] of Object.entries(draftEvents)) {
-          if (readOnlyIdsRef.current.has(eventId) || !draftItem) continue;
+          if (readOnlyIdsRef.current?.has(eventId) || !draftItem) continue;
           const existing = next[eventId];
           const base = existing ? existing.baseline : createEmptyRsvpData(activeMembers);
           const mergedCandidate = normalizeRsvpData(
@@ -2044,7 +2231,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       for (const item of allItems) {
         const effectiveCount =
           item.current.status === 'declined' ? 0 : item.current.plusOneCount;
-        const meta = eventMetaRef.current[item.id];
+        const meta = eventMetaRef.current?.[item.id];
         const { summaryError, fieldErrors, namedIssues } = validateEventRsvp(
           item.current,
           effectiveCount,
@@ -2125,7 +2312,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         partyMembers?: SubEventRsvpPartyMemberUpdate[];
       } = {
         rsvps: allItems.map((item) =>
-          buildSubmissionPayloadItem(item, eventMetaRef.current[item.id], activeMembers)
+          buildSubmissionPayloadItem(item, eventMetaRef.current?.[item.id], activeMembers)
         ),
         ...(submitOptions?.partyMembers && submitOptions.partyMembers.length > 0
           ? { partyMembers: submitOptions.partyMembers }
@@ -2149,6 +2336,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         }
 
         householdMembersRef.current = activeMembers;
+        syncedMembersRef.current = activeMembers;
         const returnedRecords: any[] = Array.isArray(json.data) ? json.data : [];
 
         setEventsMap((prev) => {
