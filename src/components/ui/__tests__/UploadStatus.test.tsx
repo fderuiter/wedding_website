@@ -82,4 +82,36 @@ describe('UploadStatus primitives', () => {
     progressbar = screen.getByRole('progressbar', { name: 'Uploading ceremony.jpg' });
     expect(progressbar).toHaveAttribute('aria-valuenow', '0');
   });
+
+  test('UploadAlert renders recoveryHint and suppresses role="alert" when announce={false} to prevent multi-error announcement floods', async () => {
+    const { container, rerender } = render(
+      <UploadAlert
+        id="err-1"
+        announce
+        recoveryHint="Re-export the image under 10 MB and retry."
+      >
+        corrupt-10.jpg could not be decoded.
+      </UploadAlert>
+    );
+
+    const liveAlert = screen.getByRole('alert');
+    expect(liveAlert).toHaveAttribute('id', 'err-1');
+    expect(liveAlert).toHaveTextContent('corrupt-10.jpg could not be decoded.');
+    expect(liveAlert).toHaveTextContent('Re-export the image under 10 MB and retry.');
+    expect(await axe(container)).toHaveNoViolations();
+
+    rerender(
+      <UploadAlert
+        id="err-1"
+        announce={false}
+        recoveryHint="Re-export the image under 10 MB and retry."
+      >
+        corrupt-10.jpg could not be decoded.
+      </UploadAlert>
+    );
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('corrupt-10.jpg could not be decoded.')).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

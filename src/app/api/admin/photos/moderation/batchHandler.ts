@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import {
   contentService,
   BatchPhotoModerationSchema,
@@ -62,6 +63,13 @@ export async function handleBatchPhotoModeration(body: unknown): Promise<NextRes
   const result = hasPendingEdits
     ? await contentService.moderatePhotosBatch(ids, action, 'Admin', pendingEdits)
     : await contentService.moderatePhotosBatch(ids, action, 'Admin');
+
+  try {
+    revalidatePath('/photos');
+    revalidatePath('/photos/slideshow');
+  } catch {
+    // Ignore outside Next.js request context
+  }
 
   return NextResponse.json({
     success: true,

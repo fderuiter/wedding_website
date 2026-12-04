@@ -22,10 +22,65 @@ interface ZonedDateTimeParts {
   second: string;
 }
 
-const validatedTimeZones = new Set<string>(['UTC', 'GMT']);
-const zonedPartsFormatterCache = new Map<string, Intl.DateTimeFormat>();
-const confirmationDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
-const confirmationTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const VALID_TIMEZONE_CACHE = new Map<string, boolean>([
+  ['UTC', true],
+  ['GMT', true],
+]);
+const ZONED_PARTS_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const CEREMONY_CONFIRMATION_FORMATTER_CACHE = new Map<
+  string,
+  { dateFormatter: Intl.DateTimeFormat; timeFormatter: Intl.DateTimeFormat }
+>();
+const DEFAULT_WEDDING_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'long',
+  day: 'numeric',
+  year: 'numeric',
+};
+const WEDDING_DATE_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedPartsFormatter(validTimeZone: string): Intl.DateTimeFormat {
+  let formatter = ZONED_PARTS_FORMATTER_CACHE.get(validTimeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: validTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    ZONED_PARTS_FORMATTER_CACHE.set(validTimeZone, formatter);
+  }
+  return formatter;
+}
+
+function getCeremonyConfirmationFormatters(validTimeZone: string): {
+  dateFormatter: Intl.DateTimeFormat;
+  timeFormatter: Intl.DateTimeFormat;
+} {
+  let cached = CEREMONY_CONFIRMATION_FORMATTER_CACHE.get(validTimeZone);
+  if (!cached) {
+    cached = {
+      dateFormatter: new Intl.DateTimeFormat('en-US', {
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: validTimeZone,
+      }),
+      timeFormatter: new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: 'short',
+        timeZone: validTimeZone,
+      }),
+    };
+    CEREMONY_CONFIRMATION_FORMATTER_CACHE.set(validTimeZone, cached);
+  }
+  return cached;
+}
 
 /**
  * Resolves a safe IANA timezone identifier, falling back to `fallback` (default `'UTC'`)
@@ -38,12 +93,16 @@ export function resolveVenueTimezone(
   if (!timeZone || typeof timeZone !== 'string') return fallback;
   const trimmed = timeZone.trim();
   if (!trimmed) return fallback;
-  if (validatedTimeZones.has(trimmed)) return trimmed;
+  const cachedValid = VALID_TIMEZONE_CACHE.get(trimmed);
+  if (cachedValid !== undefined) {
+    return cachedValid ? trimmed : fallback;
+  }
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
-    validatedTimeZones.add(trimmed);
+    VALID_TIMEZONE_CACHE.set(trimmed, true);
     return trimmed;
   } catch {
+    VALID_TIMEZONE_CACHE.set(trimmed, false);
     return fallback;
   }
 }
@@ -99,23 +158,6 @@ function isLegacyUtcMidnightDate(date: Date): boolean {
     date.getUTCSeconds() === 0 &&
     date.getUTCMilliseconds() === 0
   );
-}
-
-function getZonedPartsFormatter(validTimeZone: string): Intl.DateTimeFormat {
-  const cached = zonedPartsFormatterCache.get(validTimeZone);
-  if (cached) return cached;
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: validTimeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-  zonedPartsFormatterCache.set(validTimeZone, formatter);
-  return formatter;
 }
 
 function getZonedDateTimeParts(
@@ -319,15 +361,23 @@ export function extractVenueDateAndTime(
 export function formatVenueWeddingDate(
   value: Date | string | null | undefined,
   timeZone?: string | null,
-  options: Intl.DateTimeFormatOptions = {
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  },
+  options: Intl.DateTimeFormatOptions = DEFAULT_WEDDING_DATE_OPTIONS,
 ): string {
   const validTimeZone = resolveVenueTimezone(timeZone);
   const normalized = normalizeVenueWeddingDate(value, validTimeZone);
   if (!normalized) return '';
+
+  if (options === DEFAULT_WEDDING_DATE_OPTIONS) {
+    let formatter = WEDDING_DATE_FORMATTER_CACHE.get(validTimeZone);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        ...DEFAULT_WEDDING_DATE_OPTIONS,
+        timeZone: validTimeZone,
+      });
+      WEDDING_DATE_FORMATTER_CACHE.set(validTimeZone, formatter);
+    }
+    return formatter.format(normalized);
+  }
 
   return new Intl.DateTimeFormat('en-US', {
     ...options,
@@ -355,29 +405,9 @@ export function formatVenueCeremonyConfirmation(
   );
   if (!instant) return null;
 
-  let dateFormatter = confirmationDateFormatterCache.get(validTimeZone);
-  if (!dateFormatter) {
-    dateFormatter = new Intl.DateTimeFormat('en-US', {
-      weekday: 'long',
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-      timeZone: validTimeZone,
-    });
-    confirmationDateFormatterCache.set(validTimeZone, dateFormatter);
-  }
+  const { dateFormatter, timeFormatter } =
+    getCeremonyConfirmationFormatters(validTimeZone);
   const formattedDate = dateFormatter.format(instant);
-
-  let timeFormatter = confirmationTimeFormatterCache.get(validTimeZone);
-  if (!timeFormatter) {
-    timeFormatter = new Intl.DateTimeFormat('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-      timeZoneName: 'short',
-      timeZone: validTimeZone,
-    });
-    confirmationTimeFormatterCache.set(validTimeZone, timeFormatter);
-  }
   const formattedTime = timeFormatter.format(instant);
 
   const tzSuffix =

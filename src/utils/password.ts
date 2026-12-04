@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { MAX_PASSWORD_LENGTH } from './validationPrimitives';
 
 const KEY_LENGTH = 64;
 const SCRYPT_PARAMS = {
@@ -8,7 +9,7 @@ const SCRYPT_PARAMS = {
   maxmem: 32 * 1024 * 1024,
 };
 
-export const MAX_PASSWORD_LENGTH = 256;
+export { MAX_PASSWORD_LENGTH };
 
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
   if (typeof password !== 'string' || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
