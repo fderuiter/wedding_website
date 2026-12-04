@@ -1,36 +1,33 @@
-export {
-  AssignSeatSchema,
-  AutoAssignSchema,
-  SeatingTableInputSchema,
-  SeatingTableUpdateInputSchema,
-} from './schemas';
-export type { SeatingTableDTO } from './schemas';
-export { SeatingTableAdminService } from './admin.service';
-export type { AutoAssignOptions } from './admin.service';
-export { PrintableFloorplan } from './components/PrintableFloorplan';
+// Self-contained single-line named exports (paired with `merge=union` in `.gitattributes`)
+// so concurrent seating PRs merge cleanly without multi-line block boundary conflicts.
+export { ADDRESS_COLLECTION_TAG } from './utils/seatingHelpers';
+export { AssignSeatSchema } from './schemas';
+export { AutoAssignSchema } from './schemas';
+export { computeTableMealCounts } from './utils/seatingHelpers';
+export { computeTableMinBounds } from './seatLayout';
 export { FloorplanCanvas } from './components/FloorplanCanvas';
-export { UnassignedGuestPanel } from './components/UnassignedGuestPanel';
+export { generateAveryCardsPdf } from './pdf.service';
+export { generateSeatingChartPdf } from './pdf.service';
+export { getDietaryBadges } from './utils/seatingHelpers';
+export { getGuestAttendanceStatus } from './utils/seatingHelpers';
+export { getGuestCompanionNames } from './utils/seatingHelpers';
+export { getGuestPartySize } from './utils/seatingHelpers';
+export { getGuestPlusOneNamesList } from './utils/seatingHelpers';
+export { getGuestsHeadcount } from './utils/seatingHelpers';
+export { getInvitationPartyMembers } from './utils/seatingHelpers';
+export { getSeatingShapeLabel } from './utils/seatingHelpers';
+export { getTableOccupiedChairCount } from './utils/seatingHelpers';
+export { isGuestEligibleForSeating } from './utils/seatingHelpers';
+export { isLandmarkTable } from './utils/seatingHelpers';
+export { PrintableFloorplan } from './components/PrintableFloorplan';
+export { resolveDetailedSeatAssignments } from './seatLayout';
+export { resolveSeatAssignments } from './seatLayout';
+export { SeatingTableAdminService } from './admin.service';
+export { SeatingTableInputSchema } from './schemas';
+export { SeatingTableUpdateInputSchema } from './schemas';
+export { summarizeAttendeeMeals } from './utils/seatingHelpers';
 export { TableModal } from './components/TableModal';
+export { UnassignedGuestPanel } from './components/UnassignedGuestPanel';
 export { useSeatingState } from './hooks/useSeatingState';
-export { generateAveryCardsPdf, generateSeatingChartPdf } from './pdf.service';
-export {
-  computeTableMinBounds,
-  resolveDetailedSeatAssignments,
-  resolveSeatAssignments,
-} from './seatLayout';
-export {
-  ADDRESS_COLLECTION_TAG,
-  computeTableMealCounts,
-  getDietaryBadges,
-  getGuestAttendanceStatus,
-  getGuestCompanionNames,
-  getGuestPartySize,
-  getGuestPlusOneNamesList,
-  getGuestsHeadcount,
-  getInvitationPartyMembers,
-  getSeatingShapeLabel,
-  getTableOccupiedChairCount,
-  isGuestEligibleForSeating,
-  isLandmarkTable,
-  summarizeAttendeeMeals,
-} from './utils/seatingHelpers';
+export type { AutoAssignOptions } from './admin.service';
+export type { SeatingTableDTO } from './schemas';

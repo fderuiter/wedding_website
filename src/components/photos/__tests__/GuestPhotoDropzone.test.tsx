@@ -11,6 +11,7 @@ const originalFetch = global.fetch;
 describe('GuestPhotoDropzone', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    window.localStorage.clear();
     global.fetch = jest.fn();
   });
 
@@ -794,5 +795,191 @@ describe('GuestPhotoDropzone', () => {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+  });
+
+  it('handles HTTP 207 partial batch (9 valid + corrupt-10.jpg), renders Retry Failed (1) + aria-invalid/aria-describedby, suppresses multi-alert floods, and retries only failed files with idempotencyKeys', async () => {
+    const postedFormData: FormData[] = [];
+    (global.fetch as jest.Mock)
+      .mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+        const fd = init?.body as FormData;
+        postedFormData.push(fd);
+        const uploaded = Array.from({ length: 9 }, (_, i) => ({
+          id: `media-ok-${i + 1}`,
+          nodeId: `node-ok-${i + 1}`,
+          status: 'PENDING',
+          isVisible: false,
+          createdAt: '2026-06-20T20:00:00.000Z',
+        }));
+        return {
+          status: 207,
+          ok: true,
+          json: async () => ({
+            success: true,
+            partial: true,
+            uploadedCount: 9,
+            failedCount: 1,
+            data: uploaded,
+            failed: [
+              {
+                index: 9,
+                filename: 'corrupt-10.jpg',
+                code: 'CORRUPT_IMAGE',
+                error: 'corrupt-10.jpg could not be processed because the image file is corrupted or unreadable.',
+                recoveryHint: 'Re-export or choose a different JPEG, PNG, WebP, or HEIC photo under 10 MB and try again.',
+              },
+            ],
+            results: [
+              ...uploaded.map((p, idx) => ({
+                index: idx,
+                filename: `valid-${idx + 1}.jpg`,
+                status: 'uploaded',
+                photo: p,
+              })),
+              {
+                index: 9,
+                filename: 'corrupt-10.jpg',
+                status: 'failed',
+                code: 'CORRUPT_IMAGE',
+                error: 'corrupt-10.jpg could not be processed because the image file is corrupted or unreadable.',
+                recoveryHint: 'Re-export or choose a different JPEG, PNG, WebP, or HEIC photo under 10 MB and try again.',
+              },
+            ],
+          }),
+        };
+      })
+      .mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+        const fd = init?.body as FormData;
+        postedFormData.push(fd);
+        return {
+          status: 201,
+          ok: true,
+          json: async () => ({
+            success: true,
+            partial: false,
+            uploadedCount: 1,
+            failedCount: 0,
+            data: [
+              {
+                id: 'media-retried-10',
+                nodeId: 'node-retried-10',
+                status: 'PENDING',
+                isVisible: false,
+              },
+            ],
+          }),
+        };
+      });
+
+    const { container } = render(<GuestPhotoDropzone />);
+    const fileInput = screen.getByTestId('guest-photo-file-input');
+
+    const tenFiles = [
+      ...Array.from({ length: 9 }, (_, i) =>
+        new File([`ok-${i + 1}`], `valid-${i + 1}.jpg`, { type: 'image/jpeg' })
+      ),
+      new File(['bad'], 'corrupt-10.jpg', { type: 'image/jpeg' }),
+    ];
+
+    fireEvent.change(fileInput, { target: { files: tenFiles } });
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-batch-summary')).toHaveTextContent(
+        '9 uploaded, 1 failed'
+      );
+    });
+
+    expect(screen.getAllByTestId('upload-success-badge')).toHaveLength(9);
+    const retryBatchBtn = screen.getByTestId('retry-failed-button');
+    expect(retryBatchBtn).toHaveTextContent('Retry Failed (1)');
+
+    // Failed item exposes filename, recoveryHint, single role="alert", and aria-invalid + aria-describedby on caption input
+    const singleAlert = screen.getByRole('alert');
+    expect(singleAlert).toHaveTextContent('corrupt-10.jpg');
+    expect(singleAlert).toHaveTextContent('Re-export or choose a different');
+    const failedCaptionInput = screen.getByLabelText('Caption for corrupt-10.jpg');
+    expect(failedCaptionInput).toHaveAttribute('aria-invalid', 'true');
+    expect(failedCaptionInput).toHaveAttribute('aria-describedby', singleAlert.getAttribute('id'));
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Clicking Retry Failed (1) re-submits only corrupt-10.jpg with its idempotencyKey
+    const initialIdemKeys = postedFormData[0].getAll('idempotencyKeys');
+    expect(initialIdemKeys).toHaveLength(10);
+
+    fireEvent.click(retryBatchBtn);
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('upload-success-badge')).toHaveLength(10);
+    });
+    expect(postedFormData).toHaveLength(2);
+    const retriedFiles = postedFormData[1].getAll('files') as File[];
+    expect(retriedFiles.map((f) => f.name)).toEqual(['corrupt-10.jpg']);
+    expect(postedFormData[1].getAll('idempotencyKeys')).toEqual([initialIdemKeys[9]]);
+
+    // Also verify multi-error batch (>1 failure) suppresses per-card role="alert" so upload-batch-summary announces politely once
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          new File(['pdf1'], 'bad-1.pdf', { type: 'application/pdf' }),
+          new File(['pdf2'], 'bad-2.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getAllByTestId('upload-error-message')).toHaveLength(2);
+    });
+    expect(screen.queryAllByRole('alert')).toHaveLength(0);
+    expect(screen.getByTestId('upload-batch-summary')).toHaveAttribute('aria-live', 'polite');
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('persists pending upload metadata receipts across page reloads and clears reconciled receipts when approved', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      status: 201,
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'media-receipt-1',
+            nodeId: 'node-receipt-1',
+            caption: 'Golden hour vows',
+            uploaderName: 'Cousin Sam',
+            status: 'PENDING',
+            isVisible: false,
+            createdAt: '2026-06-20T21:00:00.000Z',
+          },
+        ],
+      }),
+    });
+
+    const { unmount } = render(<GuestPhotoDropzone />);
+    fireEvent.change(screen.getByTestId('guest-photo-file-input'), {
+      target: { files: [new File(['jpeg-bytes'], 'golden-hour.jpg', { type: 'image/jpeg' })] },
+    });
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-pending-notice')).toBeInTheDocument();
+    });
+
+    // Simulate reload: unmount and mount a fresh GuestPhotoDropzone instance
+    unmount();
+    const { rerender, container } = render(<GuestPhotoDropzone approvedPhotoIds={[]} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('golden-hour.jpg')).toBeInTheDocument();
+      expect(screen.getByTestId('upload-pending-notice')).toBeInTheDocument();
+    });
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Reconcile when gallery poll reports node-receipt-1 as approved
+    rerender(<GuestPhotoDropzone approvedPhotoIds={['node-receipt-1']} />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('golden-hour.jpg')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('upload-pending-notice')).not.toBeInTheDocument();
+    });
+    expect(window.localStorage.getItem('wedding_guest_pending_uploads_v1')).toBeNull();
   });
 });

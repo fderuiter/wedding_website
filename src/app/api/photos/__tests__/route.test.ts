@@ -16,6 +16,15 @@ jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
 }));
 
+const mockFindFirstPrismaAppConfig = jest.fn();
+jest.mock('@/lib/prisma', () => ({
+  prisma: {
+    appConfig: {
+      findFirst: (...args: unknown[]) => mockFindFirstPrismaAppConfig(...args),
+    },
+  },
+}));
+
 const mockGetPublicPhotos = contentService.getPublicPhotos as jest.MockedFunction<
   typeof contentService.getPublicPhotos
 >;
@@ -27,9 +36,12 @@ const mockGetAppConfig = getAppConfig as jest.MockedFunction<typeof getAppConfig
 describe('GET /api/photos', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    process.env.GUEST_SESSION_SECRET = 'test-photos-route-secret-at-least-32-characters';
     mockGetAppConfig.mockResolvedValue({
       modules: { gallery: true },
+      baseUrl: 'https://wedding.example.com',
     } as any);
+    mockFindFirstPrismaAppConfig.mockResolvedValue({ guestPhotoQrTokenVersion: 1 });
     mockGetActivePublicPhotoIds.mockResolvedValue(['photo-1', 'photo-2']);
   });
 
@@ -71,7 +83,7 @@ describe('GET /api/photos', () => {
     const json = await res.json();
     expect(json.success).toBe(true);
     expect(json.data).toBeUndefined(); // Verifies duplicate raw nodes are excluded
-    expect(mockGetPublicPhotos).toHaveBeenCalledWith({ limit: 50 });
+    expect(mockGetPublicPhotos).toHaveBeenCalledWith();
     expect(json.photos).toHaveLength(2);
     expect(json.photos[0]).toEqual({
       id: 'photo-1',
@@ -181,5 +193,40 @@ describe('GET /api/photos', () => {
     const res = await GET(req);
 
     expect(res.status).toBe(404);
+  });
+
+  it('returns >50 approved photos without truncation, includes mediaId, and refreshes QR URLs when guestPhotoQrTokenVersion rotates', async () => {
+    const sixtyFiveNodes = Array.from({ length: 65 }, (_, i) => ({
+      id: `photo-node-${i + 1}`,
+      type: 'Photo',
+      createdAt: new Date('2026-06-20T18:00:00.000Z'),
+      updatedAt: new Date('2026-06-20T18:00:00.000Z'),
+      data: {
+        mediaId: `media-${i + 1}`,
+        url: `/uploads/photos/photo-${i + 1}.jpg`,
+        title: `Photo ${i + 1}`,
+        status: 'APPROVED',
+        isVisible: true,
+      },
+    }));
+    mockGetPublicPhotos.mockResolvedValue(sixtyFiveNodes as any);
+    mockFindFirstPrismaAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 1 });
+
+    const resV1 = await GET(new NextRequest('http://localhost:3000/api/photos'));
+    const jsonV1 = await resV1.json();
+    expect(resV1.status).toBe(200);
+    expect(jsonV1.photos).toHaveLength(65);
+    expect(jsonV1.photos[0].mediaId).toBe('media-1');
+    expect(jsonV1.tokenVersion).toBe(1);
+    expect(jsonV1.activeUploadUrl).toContain('http://localhost:3000/photos?qr=');
+    expect(jsonV1.configuredUploadUrl).toContain('https://wedding.example.com/photos?qr=');
+
+    // Rotate guestPhotoQrTokenVersion to 2 -> poll returns updated signed QR URLs
+    mockFindFirstPrismaAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 2 });
+    const resV2 = await GET(new NextRequest('http://localhost:3000/api/photos'));
+    const jsonV2 = await resV2.json();
+    expect(jsonV2.tokenVersion).toBe(2);
+    expect(jsonV2.activeUploadUrl).not.toBe(jsonV1.activeUploadUrl);
+    expect(jsonV2.uploadUrl).toBe(jsonV2.configuredUploadUrl);
   });
 });
