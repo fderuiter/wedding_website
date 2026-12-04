@@ -541,15 +541,43 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   const isSavingRef = useRef(false);
   const pendingCodeFocusRef = useRef(false);
   const isInternalSessionEmitRef = useRef(false);
-  const lastSyncedAddressJsonRef = useRef<string>(
-    options?.enableAddressForm !== false &&
-      options?.preloadedSession?.isGuest &&
-      options.preloadedSession.rsvpDraft?.address &&
-      state.sessionActive &&
-      isAddressFormDirty(state.form, state.baseline)
-      ? JSON.stringify(state.form)
-      : ''
-  );
+  const addressSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const addressServerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasInitSyncedAddressRef = useRef(false);
+  const lastSyncedAddressJsonRef = useRef<string>('');
+
+  useEffect(() => {
+    if (hasInitSyncedAddressRef.current) return;
+    hasInitSyncedAddressRef.current = true;
+    const preloaded = options?.preloadedSession;
+    if (
+      options?.enableAddressForm !== false &&
+      preloaded?.isGuest &&
+      preloaded.rsvpDraft?.address &&
+      stateRef.current.sessionActive
+    ) {
+      const code = preloaded.invitationCode || options?.initialCode || '';
+      const resolvedHydration = resolveHydratedAddressDraft(code, preloaded.rsvpDraft);
+      if (
+        resolvedHydration.fromServer &&
+        isAddressFormDirty(stateRef.current.form, stateRef.current.baseline)
+      ) {
+        lastSyncedAddressJsonRef.current = JSON.stringify(stateRef.current.form);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const cancelPendingAddressDraftTimers = useCallback(() => {
+    if (addressSessionTimerRef.current !== null) {
+      clearTimeout(addressSessionTimerRef.current);
+      addressSessionTimerRef.current = null;
+    }
+    if (addressServerTimerRef.current !== null) {
+      clearTimeout(addressServerTimerRef.current);
+      addressServerTimerRef.current = null;
+    }
+  }, []);
 
   const focusCodeInputNow = useCallback((): boolean => {
     if (typeof document === 'undefined') return false;
@@ -1117,6 +1145,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       }
       if (stateRef.current.code && nextCode && stateRef.current.code !== nextCode) {
         locallyValidatedSessionRef.current = false;
+        cancelPendingAddressDraftTimers();
         clearGuestDraftSessionStorage(stateRef.current.code);
         clearAllGuestSurfaceDirty();
         lastSyncedAddressJsonRef.current = '';
@@ -1154,6 +1183,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         return;
       }
       if (stateRef.current.sessionActive) {
+        cancelPendingAddressDraftTimers();
         clearGuestDraftSessionStorage(stateRef.current.code);
         clearAllGuestSurfaceDirty();
         lastSyncedAddressJsonRef.current = '';
@@ -1164,7 +1194,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         hasPasscodeSession: false,
       });
     }
-  }, [cancelInFlightValidation, dispatch, options?.preloadedSession]);
+  }, [cancelInFlightValidation, cancelPendingAddressDraftTimers, dispatch, options?.preloadedSession]);
 
   const handleValidateCode = useCallback(
     async (e?: SubmitEvent<HTMLFormElement>) => {
@@ -1263,6 +1293,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
           country: data.data?.country ?? stateRef.current.form.country,
         };
 
+        cancelPendingAddressDraftTimers();
         safeWriteSessionJson(getGuestAddressStorageKey(stateRef.current.code), null);
         lastSyncedAddressJsonRef.current = '';
 
@@ -1289,7 +1320,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         isSavingRef.current = false;
       }
     },
-    [addToast, dispatch, requestCodeInputFocus]
+    [addToast, cancelPendingAddressDraftTimers, dispatch, requestCodeInputFocus]
   );
 
   const handleSaveRoster = useCallback(
@@ -1416,6 +1447,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       // Clear local portal state even if network request fails
     }
 
+    cancelPendingAddressDraftTimers();
     clearGuestDraftSessionStorage(previousCode);
     clearAllGuestSurfaceDirty();
     lastSyncedAddressJsonRef.current = '';
@@ -1428,7 +1460,14 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     requestCodeInputFocus();
     emitSessionChanged();
     addToast('Switched out of household invitation. Enter another invitation code anytime.', 'info');
-  }, [addToast, cancelInFlightValidation, dispatch, emitSessionChanged, requestCodeInputFocus]);
+  }, [
+    addToast,
+    cancelInFlightValidation,
+    cancelPendingAddressDraftTimers,
+    dispatch,
+    emitSessionChanged,
+    requestCodeInputFocus,
+  ]);
 
   const handleRetry = useCallback(async () => {
     if (
@@ -1467,42 +1506,89 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
 
   useGuestBeforeUnloadGuard(isAddressDirty);
 
-  const addressFormJson = useMemo(() => JSON.stringify(state.form), [state.form]);
+  useEffect(() => {
+    return () => {
+      cancelPendingAddressDraftTimers();
+    };
+  }, [cancelPendingAddressDraftTimers]);
 
   useEffect(() => {
-    if (!enableAddressForm || !state.sessionActive || !state.code) return;
+    if (!enableAddressForm || !state.sessionActive || !state.code) {
+      cancelPendingAddressDraftTimers();
+      return;
+    }
     const storageKey = getGuestAddressStorageKey(state.code);
     if (!isAddressDirty) {
+      cancelPendingAddressDraftTimers();
       safeWriteSessionJson(storageKey, null);
       return;
     }
-    safeWriteSessionJson<PersistedAddressDraft>(storageKey, {
-      updatedAt: new Date().toISOString(),
-      address: state.form,
-    });
-  }, [addressFormJson, enableAddressForm, isAddressDirty, state.code, state.form, state.sessionActive]);
+
+    if (addressSessionTimerRef.current !== null) {
+      clearTimeout(addressSessionTimerRef.current);
+    }
+    const formSnapshot = state.form;
+    addressSessionTimerRef.current = setTimeout(() => {
+      addressSessionTimerRef.current = null;
+      safeWriteSessionJson<PersistedAddressDraft>(storageKey, {
+        updatedAt: new Date().toISOString(),
+        address: formSnapshot,
+      });
+    }, 120);
+
+    return () => {
+      if (addressSessionTimerRef.current !== null) {
+        clearTimeout(addressSessionTimerRef.current);
+        addressSessionTimerRef.current = null;
+      }
+    };
+  }, [
+    cancelPendingAddressDraftTimers,
+    enableAddressForm,
+    isAddressDirty,
+    state.code,
+    state.form,
+    state.sessionActive,
+  ]);
 
   useEffect(() => {
-    if (!enableAddressForm || !state.sessionActive || !state.code || !isAddressDirty) return;
-    if (addressFormJson === lastSyncedAddressJsonRef.current) return;
+    if (!enableAddressForm || !state.sessionActive || !state.code || !isAddressDirty) {
+      if (addressServerTimerRef.current !== null) {
+        clearTimeout(addressServerTimerRef.current);
+        addressServerTimerRef.current = null;
+      }
+      return;
+    }
 
-    const timer = setTimeout(async () => {
+    if (addressServerTimerRef.current !== null) {
+      clearTimeout(addressServerTimerRef.current);
+    }
+    addressServerTimerRef.current = setTimeout(async () => {
+      addressServerTimerRef.current = null;
+      const currentForm = stateRef.current.form;
+      const currentFormJson = JSON.stringify(currentForm);
+      if (currentFormJson === lastSyncedAddressJsonRef.current) return;
       try {
         const res = await fetch(withBasePath('/api/rsvp/draft'), {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ address: stateRef.current.form }),
+          body: JSON.stringify({ address: currentForm }),
         });
         if (res && res.ok) {
-          lastSyncedAddressJsonRef.current = addressFormJson;
+          lastSyncedAddressJsonRef.current = currentFormJson;
         }
       } catch {
         // Best-effort background server draft sync
       }
     }, 600);
 
-    return () => clearTimeout(timer);
-  }, [addressFormJson, enableAddressForm, isAddressDirty, state.code, state.sessionActive]);
+    return () => {
+      if (addressServerTimerRef.current !== null) {
+        clearTimeout(addressServerTimerRef.current);
+        addressServerTimerRef.current = null;
+      }
+    };
+  }, [enableAddressForm, isAddressDirty, state.code, state.form, state.sessionActive]);
 
   return {
     state,

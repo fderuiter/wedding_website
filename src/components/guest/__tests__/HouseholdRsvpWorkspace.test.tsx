@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
@@ -5,6 +6,7 @@ import { HouseholdRsvpWorkspace } from '../HouseholdRsvpWorkspace';
 import GuestPortalClient from '@/app/guest/GuestPortalClient';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { clearAllGuestSurfaceDirty } from '@/utils/guestDraftSync';
+import { clearIntlCaches, getIntlCacheSizes } from '@/utils/intl';
 
 expect.extend(toHaveNoViolations);
 
@@ -780,5 +782,324 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     const calledUrls = mockFetch.mock.calls.map((c) => String(c[0]));
     expect(calledUrls).toEqual(['/api/registry/validate-code?bootstrap=1']);
     window.history.pushState({}, '', '/guest');
+  });
+
+  it('commits once per keystroke with zero render-phase JSON.stringify calls and reuses 2 cached Intl.DateTimeFormat instances across 6x6 events and 20 keystrokes', async () => {
+    jest.useFakeTimers();
+    clearIntlCaches();
+
+    const sixMembers = Array.from({ length: 6 }, (_, idx) => ({
+      id: `m-${idx}`,
+      fullName: idx === 5 ? 'Plus-One #1' : `Member ${idx + 1}`,
+      firstName: idx === 5 ? '' : 'Member',
+      lastName: idx === 5 ? '' : `${idx + 1}`,
+      role: (idx === 0 ? 'PRIMARY' : idx === 5 ? 'PLUS_ONE' : 'PARTNER') as
+        | 'PRIMARY'
+        | 'PLUS_ONE'
+        | 'PARTNER',
+      email: idx === 0 ? 'member1@example.com' : null,
+      phone: null,
+      dietaryNotes: '',
+      seatNumber: null,
+      tags: [],
+      displayOrder: idx,
+    }));
+
+    const sixEvents = Array.from({ length: 6 }, (_, idx) => ({
+      id: `se-${idx}`,
+      title: `Event ${idx + 1}`,
+      startTime: `2026-10-${String(15 + idx).padStart(2, '0')}T18:00:00.000Z`,
+      endTime: `2026-10-${String(15 + idx).padStart(2, '0')}T21:00:00.000Z`,
+      category: 'Celebration',
+      locationName: `Venue ${idx + 1}`,
+      location: `${100 + idx} Harbor Way`,
+      attireRules: 'Cocktail',
+      description: 'Celebration event.',
+      isPrivate: false,
+      isReadOnly: false,
+      mealOptions: [
+        { id: 'meal-a', label: 'Herb Chicken', description: '', dietaryTags: ['GF'] },
+        { id: 'meal-b', label: 'Truffle Pasta', description: '', dietaryTags: ['V'] },
+      ],
+      customQuestions: [],
+      userRsvp: null,
+    }));
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/rsvp/draft')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { rsvpDraft: { updatedAt: '2026-08-01T00:00:00.000Z' } },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    let commitCount = 0;
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    try {
+      render(
+        <ToastProvider>
+          <Profiler
+            id="workspace-profiler"
+            onRender={() => {
+              commitCount += 1;
+            }}
+          >
+            <HouseholdRsvpWorkspace
+              invitationCode="PERF26"
+              guestName="Member 1"
+              householdName="Perf Household"
+              initialMembers={sixMembers}
+              initialSchedule={{
+                events: sixEvents,
+                plusOneAllocations: 1,
+                savedPlusOneNames: [],
+                rsvpOpen: true,
+                rsvpDeadlineDate: '2026-10-01',
+                rsvpFormattedDeadline: 'October 1, 2026',
+                timezone: 'America/New_York',
+                rsvpClosedMessage: null,
+                showAddToCalendar: true,
+              }}
+            />
+          </Profiler>
+        </ToastProvider>
+      );
+
+      expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+
+      // Formatting 6 events with start + end times allocates only 2 cached Intl.DateTimeFormat instances
+      expect(getIntlCacheSizes().dateTimeFormat).toBe(2);
+
+      const partyRail = screen.getByTestId('household-party-rail');
+      const primaryDietaryInput = within(partyRail).getAllByLabelText(
+        /Standing Allergies & Dietary Notes/i
+      )[0];
+      const companionNameInput = screen.getByLabelText(/Companion Full Name/i);
+      const firstEventNoteInput = within(screen.getByTestId('rsvp-card-se-0')).getByLabelText(
+        /Event-Specific Catering Note/i
+      );
+
+      commitCount = 0;
+      stringifySpy.mockClear();
+
+      // 20 rapid keystrokes across standing dietary, companion fullName, and event catering note
+      for (let i = 1; i <= 8; i += 1) {
+        fireEvent.change(primaryDietaryInput, {
+          target: { value: 'Gluten-Free'.slice(0, i) },
+        });
+      }
+      for (let i = 1; i <= 6; i += 1) {
+        fireEvent.change(companionNameInput, {
+          target: { value: 'Jordan'.slice(0, i) },
+        });
+      }
+      for (let i = 1; i <= 6; i += 1) {
+        fireEvent.change(firstEventNoteInput, {
+          target: { value: 'No ice'.slice(0, i) },
+        });
+      }
+
+      // Exactly 1 commit per keystroke, 0 JSON.stringify calls before debounce timers fire, and 2 cached formatters
+      expect(commitCount).toBe(20);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(getIntlCacheSizes().dateTimeFormat).toBe(2);
+
+      // Advancing past 120ms persists sessionStorage without triggering any React commit
+      const commitsBeforeSessionFlush = commitCount;
+      act(() => {
+        jest.advanceTimersByTime(150);
+      });
+      expect(commitCount).toBe(commitsBeforeSessionFlush);
+      expect(window.sessionStorage.getItem('wedding_rsvp_workspace_draft_PERF26')).toBeTruthy();
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('isolates mailing-address keystrokes in GuestPortalClient so HouseholdRsvpWorkspace skips rendering completely', async () => {
+    jest.useFakeTimers();
+    clearIntlCaches();
+
+    const bootstrapPayload = {
+      address: {
+        addressLine1: '100 Main St',
+        addressLine2: '',
+        city: 'Chicago',
+        state: 'IL',
+        zipCode: '60611',
+        country: 'United States',
+      },
+      householdName: 'The Rivera Household',
+      members: BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers,
+      rsvpDraft: null,
+      schedule: {
+        events: BASE_RELATIONAL_SCHEDULE_RESPONSE.data,
+        plusOneAllocations: 1,
+        savedPlusOneNames: [],
+        rsvpOpen: true,
+        rsvpDeadlineDate: '2026-10-01',
+        rsvpFormattedDeadline: 'October 1, 2026',
+        timezone: 'UTC',
+        rsvpClosedMessage: null,
+        showAddToCalendar: true,
+      },
+    };
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/guest/session?bootstrap=1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              isVerified: true,
+              invitationCode: 'RIVERA26',
+              code: 'RIVERA26',
+              guestName: 'Alex Rivera',
+              hasPasscodeSession: true,
+              bootstrap: bootstrapPayload,
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    let portalCommits = 0;
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    try {
+      render(
+        <ToastProvider>
+          <Profiler
+            id="portal-profiler"
+            onRender={() => {
+              portalCommits += 1;
+            }}
+          >
+            <GuestPortalClient />
+          </Profiler>
+        </ToastProvider>
+      );
+
+      expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+      expect(getIntlCacheSizes().dateTimeFormat).toBe(2);
+
+      // Clear Intl caches after mount: if HouseholdRsvpWorkspace re-rendered during address edits,
+      // WorkspaceEventCard would repopulate dateTimeFormat cache back to 2.
+      clearIntlCaches();
+      expect(getIntlCacheSizes().dateTimeFormat).toBe(0);
+
+      const addressLine1 = screen.getByLabelText(/Address Line 1/i);
+      const cityInput = screen.getByLabelText(/^City$/i);
+
+      portalCommits = 0;
+      stringifySpy.mockClear();
+
+      fireEvent.change(addressLine1, { target: { value: '101 Main St' } });
+      fireEvent.change(addressLine1, { target: { value: '102 Main St' } });
+      fireEvent.change(addressLine1, { target: { value: '103 Main St' } });
+      fireEvent.change(cityInput, { target: { value: 'Evanst' } });
+      fireEvent.change(cityInput, { target: { value: 'Evansto' } });
+      fireEvent.change(cityInput, { target: { value: 'Evanston' } });
+
+      // Single commit per address keystroke, zero render JSON.stringify, zero HouseholdRsvpWorkspace renders
+      expect(portalCommits).toBe(6);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(getIntlCacheSizes().dateTimeFormat).toBe(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('returns empty date labels for invalid timezones and cancels pending 120ms/600ms draft timers on submit', async () => {
+    jest.useFakeTimers();
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/rsvp') && !url.includes('/draft') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: body.rsvps.map((r: any, idx: number) => ({ id: `saved-${idx}`, ...r })),
+          }),
+        };
+      }
+      if (url.includes('/api/rsvp/draft')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { rsvpDraft: { updatedAt: '2026-08-01T00:00:00.000Z' } },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="TZTEST26"
+          guestName="Alex Rivera"
+          initialMembers={[
+            {
+              ...BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers[0],
+              firstName: 'Alex',
+              lastName: 'Rivera',
+              seatNumber: null,
+            },
+          ]}
+          initialSchedule={{
+            events: [BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0]],
+            plusOneAllocations: 0,
+            savedPlusOneNames: [],
+            rsvpOpen: true,
+            rsvpDeadlineDate: '2026-10-01',
+            rsvpFormattedDeadline: 'October 1, 2026',
+            timezone: 'Invalid/Not_A_Real_Timezone',
+            rsvpClosedMessage: null,
+            showAddToCalendar: true,
+          }}
+        />
+      </ToastProvider>
+    );
+
+    expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+    const welcomeCard = screen.getByTestId('rsvp-card-se-welcome');
+    expect(welcomeCard).toHaveTextContent('Harbor Patio — 100 Pier Way · Smart Casual');
+
+    // Mark Attending (starts 120ms sessionStorage and 600ms /api/rsvp/draft timers) then immediately submit
+    const alexRow = screen.getByTestId('rsvp-member-row-se-welcome-m-primary');
+    fireEvent.click(within(alexRow).getByRole('radio', { name: 'Attending' }));
+    fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('rsvp-workspace-success-banner')).toBeInTheDocument();
+    });
+
+    // Advance past both 120ms and 600ms windows: cancelled timers must not repopulate sessionStorage or PATCH /api/rsvp/draft
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+
+    expect(window.sessionStorage.getItem('wedding_rsvp_workspace_draft_TZTEST26')).toBeNull();
+    const draftCalls = mockFetch.mock.calls.filter(([u]) => String(u).includes('/api/rsvp/draft'));
+    expect(draftCalls).toHaveLength(0);
   });
 });
