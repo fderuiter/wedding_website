@@ -91,8 +91,8 @@
     "postinstall": "([ \"$SKIP_NEXT_TYPEGEN\" = \"true\" ] || [ \"$STATIC_EXPORT\" = \"true\" ] || next typegen) && prisma generate && node scripts/pretest.mjs --record-install-state || node -e \"process.exit(process.env.npm_config_package_lock_only === 'true' ? 0 : 1)\""
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1177.0",
-    "@dimforge/rapier3d-compat": "0.19.2",
+    "@aws-sdk/client-s3": "^3.1183.0",
+    "@dimforge/rapier3d-compat": "0.19.3",
     "@hello-pangea/dnd": "^18.0.1",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
@@ -102,7 +102,7 @@
     "@react-three/postprocessing": "^3.2.2",
     "@react-three/rapier": "^2.2.0",
     "@stripe/react-stripe-js": "^7.1.0",
-    "@stripe/stripe-js": "^10.4.0",
+    "@stripe/stripe-js": "^10.5.0",
     "@tanstack/react-query": "^5.108.4",
     "archiver": "^8.0.0",
     "dotenv-cli": "^11.1.0",
@@ -119,10 +119,10 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-leaflet": "^5.0.0",
-    "sharp": "0.35.5",
+    "sharp": "0.35.6",
     "stripe": "^23.2.0",
     "three": "^0.187.0",
-    "undici": "^8.13.1",
+    "undici": "^8.14.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
