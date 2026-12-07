@@ -13,15 +13,21 @@ import { createMockContributor, createMockRegistryItem } from '@/testing/factori
 import { setDemoRuntimeFlag } from '@/lib/demo/runtimeFlag';
 
 let capturedDragEndHandlers: Array<(_result: DropResult) => void> = [];
+let draggableRenderCount = 0;
 
 jest.mock('@hello-pangea/dnd', () => {
   const actual = jest.requireActual('@hello-pangea/dnd');
   const ActualDragDropContext = actual.DragDropContext;
+  const ActualDraggable = actual.Draggable;
   return {
     ...actual,
     DragDropContext: (props: React.ComponentProps<typeof ActualDragDropContext>) => {
       capturedDragEndHandlers.push(props.onDragEnd);
       return <ActualDragDropContext {...props} />;
+    },
+    Draggable: (props: React.ComponentProps<typeof ActualDraggable>) => {
+      draggableRenderCount += 1;
+      return <ActualDraggable {...props} />;
     },
   };
 });
@@ -54,15 +60,77 @@ const mockItem: RegistryItem = createMockRegistryItem({
 });
 
 const mockFetch = jest.fn();
+const originalMatchMedia = window.matchMedia;
+
+function mockViewportMatchMedia(initialMatches: boolean) {
+  let currentMatches = initialMatches;
+  const listeners = new Set<(_event: MediaQueryListEvent) => void>();
+  const addEventListener = jest.fn(
+    (type: string, listener: (_event: MediaQueryListEvent) => void) => {
+      if (type === 'change') {
+        listeners.add(listener);
+      }
+    }
+  );
+  const removeEventListener = jest.fn(
+    (type: string, listener: (_event: MediaQueryListEvent) => void) => {
+      if (type === 'change') {
+        listeners.delete(listener);
+      }
+    }
+  );
+
+  const matchMediaMock = jest.fn((query: string) => ({
+    get matches() {
+      return currentMatches;
+    },
+    media: query,
+    onchange: null,
+    addListener: jest.fn(),
+    removeListener: jest.fn(),
+    addEventListener,
+    removeEventListener,
+    dispatchEvent: jest.fn(),
+  }));
+
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: matchMediaMock,
+  });
+
+  return {
+    matchMediaMock,
+    addEventListener,
+    removeEventListener,
+    setViewportMatches: (nextMatches: boolean) => {
+      currentMatches = nextMatches;
+      for (const listener of listeners) {
+        listener({ matches: nextMatches, media: '(min-width: 768px)' } as MediaQueryListEvent);
+      }
+    },
+  };
+}
 
 beforeEach(() => {
   capturedDragEndHandlers = [];
+  draggableRenderCount = 0;
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: originalMatchMedia,
+  });
   (global.fetch as unknown) = mockFetch as unknown as typeof fetch;
   (window.fetch as unknown) = mockFetch as unknown as typeof fetch;
   (mockCheckAdminClient as jest.Mock).mockResolvedValue(true);
 });
 
 afterEach(() => {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: originalMatchMedia,
+  });
   jest.clearAllMocks();
 });
 
@@ -577,7 +645,7 @@ describe('AdminRegistryPage', () => {
     expect(results).toHaveNoViolations();
   });
 
-  it('supports priority toggling, arrow reordering, edit, delete, and desktop-scoped fund badges across mobile and desktop trees', async () => {
+  it('mounts desktop layout by default and mobile layout when matchMedia is below 768px with priority toggling, arrow reordering, edit, delete, and fund badges', async () => {
     const std1 = createMockRegistryItem({
       id: 'mob-1',
       name: 'Mobile Gift One',
@@ -623,20 +691,37 @@ describe('AdminRegistryPage', () => {
       return Promise.reject(new Error(`Unhandled request: ${url}`));
     });
 
-    renderWithProviders(<AdminRegistryPage />);
+    const desktopView = renderWithProviders(<AdminRegistryPage />);
 
-    const moveDownButtons = await screen.findAllByRole('button', {
-      name: 'Move Mobile Gift One down',
-    });
+    expect(
+      await screen.findAllByRole('button', { name: 'Move Mobile Gift One down' })
+    ).toHaveLength(1);
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.queryByTestId('funding-status-mobile-mob-1')).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByTestId('unconfigured-fund-badge-mob-2')).toHaveTextContent(
         'Checkout Disabled'
       );
     });
-    expect(screen.getAllByText('Checkout Disabled')).toHaveLength(2);
+    expect(screen.getAllByText('Checkout Disabled')).toHaveLength(1);
+    desktopView.unmount();
 
-    fireEvent.click(moveDownButtons[1]);
+    mockViewportMatchMedia(false);
+    renderWithProviders(<AdminRegistryPage />);
+
+    const moveDownButtons = await screen.findAllByRole('button', {
+      name: 'Move Mobile Gift One down',
+    });
+    expect(moveDownButtons).toHaveLength(1);
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unconfigured-fund-badge-mob-2')).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Checkout Disabled')).toHaveLength(1);
+    });
+
+    fireEvent.click(moveDownButtons[0]);
 
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalledWith(
@@ -649,7 +734,8 @@ describe('AdminRegistryPage', () => {
     });
 
     const moveUpButtons = screen.getAllByRole('button', { name: 'Move Mobile Gift One up' });
-    fireEvent.click(moveUpButtons[1]);
+    expect(moveUpButtons).toHaveLength(1);
+    fireEvent.click(moveUpButtons[0]);
 
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalledWith(
@@ -661,10 +747,11 @@ describe('AdminRegistryPage', () => {
       );
     });
 
-    const mobilePriorityBtn = screen.getAllByRole('button', {
+    const mobilePriorityButtons = screen.getAllByRole('button', {
       name: 'Most Wanted: Mobile Gift Two',
-    })[1];
-    fireEvent.click(mobilePriorityBtn);
+    });
+    expect(mobilePriorityButtons).toHaveLength(1);
+    fireEvent.click(mobilePriorityButtons[0]);
 
     await waitFor(() => {
       expect(mockFetch).toHaveBeenCalledWith(
@@ -676,18 +763,20 @@ describe('AdminRegistryPage', () => {
       );
     });
 
-    const mobileEditBtn = screen.getAllByRole('button', {
+    const mobileEditButtons = screen.getAllByRole('button', {
       name: 'Edit registry item: Mobile Gift Two',
-    })[1];
-    expect(mobileEditBtn).toHaveClass('flex-1');
-    fireEvent.click(mobileEditBtn);
+    });
+    expect(mobileEditButtons).toHaveLength(1);
+    expect(mobileEditButtons[0]).toHaveClass('flex-1');
+    fireEvent.click(mobileEditButtons[0]);
     expect(mockPush).toHaveBeenCalledWith('/registry/edit-item/mob-2');
 
-    const mobileDeleteBtn = screen.getAllByRole('button', {
+    const mobileDeleteButtons = screen.getAllByRole('button', {
       name: 'Delete registry item: Mobile Gift One',
-    })[1];
-    expect(mobileDeleteBtn).toHaveClass('flex-1');
-    fireEvent.click(mobileDeleteBtn);
+    });
+    expect(mobileDeleteButtons).toHaveLength(1);
+    expect(mobileDeleteButtons[0]).toHaveClass('flex-1');
+    fireEvent.click(mobileDeleteButtons[0]);
 
     const confirmButton = await screen.findByRole('button', { name: 'Confirm' });
     fireEvent.click(confirmButton);
@@ -703,7 +792,7 @@ describe('AdminRegistryPage', () => {
     });
   });
 
-  it('uses fallback aria-labels and item ID announcements when item name is empty', async () => {
+  it('uses fallback aria-labels and item ID announcements when item name is empty across desktop and mobile viewports', async () => {
     const unnamedA = createMockRegistryItem({
       id: 'unnamed-a',
       name: '',
@@ -729,22 +818,187 @@ describe('AdminRegistryPage', () => {
       return Promise.reject(new Error(`Unhandled request: ${url}`));
     });
 
+    const desktopView = renderWithProviders(<AdminRegistryPage />);
+
+    expect(await screen.findAllByRole('button', { name: 'Most Wanted: unnamed item' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Edit unnamed item' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Delete unnamed item' })).toHaveLength(2);
+    expect(screen.getAllByLabelText('Reorder unnamed-a')).toHaveLength(1);
+    expect(screen.getAllByText('Sample')).toHaveLength(1);
+    desktopView.unmount();
+
+    mockViewportMatchMedia(false);
     renderWithProviders(<AdminRegistryPage />);
 
-    expect(await screen.findAllByRole('button', { name: 'Most Wanted: unnamed item' })).toHaveLength(4);
-    expect(screen.getAllByRole('button', { name: 'Edit unnamed item' })).toHaveLength(4);
-    expect(screen.getAllByRole('button', { name: 'Delete unnamed item' })).toHaveLength(4);
-    expect(screen.getAllByLabelText('Reorder unnamed-a')).toHaveLength(2);
-    expect(screen.getAllByText('Sample')).toHaveLength(2);
+    expect(await screen.findAllByRole('button', { name: 'Most Wanted: unnamed item' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Edit unnamed item' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Delete unnamed item' })).toHaveLength(2);
+    expect(screen.getAllByLabelText('Reorder unnamed-a')).toHaveLength(1);
+    expect(screen.getAllByText('Sample')).toHaveLength(1);
     expect(screen.getByText('Claimed')).toBeInTheDocument();
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Move unnamed-a down' })[1]);
+    fireEvent.click(screen.getByRole('button', { name: 'Move unnamed-a down' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('registry-live-announcement')).toHaveTextContent(
         'Moved unnamed-a down to position 2 of 2'
       );
     });
+  });
+
+  it('mounts only one DragDropContext tree at a time and switches cleanly on viewport resize', async () => {
+    const { setViewportMatches, removeEventListener } = mockViewportMatchMedia(true);
+    const items = [
+      createMockRegistryItem({ id: 'resize-1', name: 'Resize Item One', displayOrder: 0 }),
+      createMockRegistryItem({ id: 'resize-2', name: 'Resize Item Two', displayOrder: 1 }),
+      createMockRegistryItem({ id: 'resize-3', name: 'Resize Item Three', displayOrder: 2 }),
+    ];
+
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/api/registry/items?limit=500') {
+        return Promise.resolve({ ok: true, json: async () => items });
+      }
+      return Promise.resolve({ ok: true, json: async () => [] });
+    });
+
+    const { unmount } = renderWithProviders(<AdminRegistryPage />);
+
+    await screen.findByText('Resize Item One');
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByTestId('funding-status-desktop-resize-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('funding-status-mobile-resize-1')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Edit registry item: Resize Item One' })).toHaveLength(1);
+    expect(draggableRenderCount).toBe(3);
+
+    act(() => {
+      setViewportMatches(false);
+    });
+
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('funding-status-desktop-resize-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('funding-status-mobile-resize-1')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Edit registry item: Resize Item One' })).toHaveLength(1);
+
+    act(() => {
+      setViewportMatches(true);
+    });
+
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByTestId('funding-status-desktop-resize-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('funding-status-mobile-resize-1')).not.toBeInTheDocument();
+
+    unmount();
+    expect(removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+  });
+
+  it('triggers zero Draggable rerenders while typing in Edit Contribution dialog and resets fields when switching contributors', async () => {
+    const catalogItems = [
+      createMockRegistryItem({
+        id: 'perf-item-1',
+        name: 'Perf Gift One',
+        price: 300,
+        amountContributed: 150,
+        isGroupGift: true,
+        contributors: [
+          createMockContributor({
+            id: 'contrib-alpha',
+            name: 'Alpha Guest',
+            email: 'alpha@example.com',
+            amount: 100,
+            status: 'CONFIRMED',
+            message: 'Congrats Alpha',
+          }),
+          createMockContributor({
+            id: 'contrib-beta',
+            name: 'Beta Guest',
+            email: 'beta@example.com',
+            amount: 50,
+            status: 'RESERVED',
+            message: 'Congrats Beta',
+          }),
+        ],
+      }),
+      createMockRegistryItem({
+        id: 'perf-item-2',
+        name: 'Perf Gift Two',
+        price: 180,
+      }),
+      createMockRegistryItem({
+        id: 'perf-item-3',
+        name: 'Perf Gift Three',
+        price: 220,
+      }),
+    ];
+
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/api/registry/items?limit=500') {
+        return Promise.resolve({ ok: true, json: async () => catalogItems });
+      }
+      return Promise.resolve({ ok: true, json: async () => [] });
+    });
+
+    renderWithProviders(<AdminRegistryPage />);
+
+    const editAlphaBtn = await screen.findByRole('button', {
+      name: 'Edit contribution from Alpha Guest',
+    });
+    expect(draggableRenderCount).toBe(3);
+
+    draggableRenderCount = 0;
+    fireEvent.click(editAlphaBtn);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Contribution' });
+    expect(draggableRenderCount).toBe(0);
+
+    const nameInput = within(dialog).getByLabelText('Contributor Name') as HTMLInputElement;
+    const amountInput = within(dialog).getByLabelText('Contribution Amount ($)') as HTMLInputElement;
+    const emailInput = within(dialog).getByLabelText('Contributor Email (Optional)') as HTMLInputElement;
+    const statusSelect = within(dialog).getByLabelText('Claim Status') as HTMLSelectElement;
+    const messageInput = within(dialog).getByLabelText('Personal Message (Optional)') as HTMLTextAreaElement;
+
+    expect(nameInput.value).toBe('Alpha Guest');
+    expect(amountInput.value).toBe('100');
+    expect(emailInput.value).toBe('alpha@example.com');
+    expect(statusSelect.value).toBe('CONFIRMED');
+    expect(messageInput.value).toBe('Congrats Alpha');
+
+    draggableRenderCount = 0;
+
+    for (let i = 1; i <= 10; i += 1) {
+      fireEvent.change(nameInput, { target: { value: `Alpha Guest ${i}` } });
+      fireEvent.change(messageInput, { target: { value: `Updated message ${i}` } });
+    }
+    fireEvent.change(amountInput, { target: { value: '125.50' } });
+    fireEvent.change(emailInput, { target: { value: 'alpha.updated@example.com' } });
+    fireEvent.change(statusSelect, { target: { value: 'RESERVED' } });
+
+    expect(draggableRenderCount).toBe(0);
+    expect(nameInput.value).toBe('Alpha Guest 10');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Edit Contribution' })).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit contribution from Beta Guest' }));
+    const betaDialog = await screen.findByRole('dialog', { name: 'Edit Contribution' });
+    expect((within(betaDialog).getByLabelText('Contributor Name') as HTMLInputElement).value).toBe(
+      'Beta Guest'
+    );
+    expect(
+      (within(betaDialog).getByLabelText('Contribution Amount ($)') as HTMLInputElement).value
+    ).toBe('50');
+    expect(
+      (within(betaDialog).getByLabelText('Contributor Email (Optional)') as HTMLInputElement).value
+    ).toBe('beta@example.com');
+    expect((within(betaDialog).getByLabelText('Claim Status') as HTMLSelectElement).value).toBe(
+      'RESERVED'
+    );
+    expect(
+      (within(betaDialog).getByLabelText('Personal Message (Optional)') as HTMLTextAreaElement)
+        .value
+    ).toBe('Congrats Beta');
+    expect(draggableRenderCount).toBe(0);
   });
 
   it('displays contributor lifecycle badges and executes Confirm, Polite Reminder, and Void actions without deleting records', async () => {
