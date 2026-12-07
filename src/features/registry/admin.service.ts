@@ -6,6 +6,8 @@ import {
   assertGroupGiftMutationAllowed,
   lockRegistryItemRows,
   recomputeRegistryItemLedger,
+  recomputeRegistryItemLedgersBatch,
+  touchesRegistryLedgerFields,
 } from './repository';
 
 function hasMediaFields(data: Record<string, unknown>): boolean {
@@ -81,9 +83,17 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
   async update(id: string, data: any, author: string = 'Admin'): Promise<RegistryItemDTO> {
     return this.repo.transaction(async (txRepo) => {
       await this.validate(data, txRepo.client);
-      await lockRegistryItemRows(txRepo.client, [id]);
 
       const rawPatch = (data ?? {}) as Record<string, unknown>;
+      if (!touchesRegistryLedgerFields(rawPatch)) {
+        const processedData = await this.preSave({ ...rawPatch }, txRepo.client, author, true);
+        const record = await txRepo.update(id, processedData);
+        await this.createSnapshot(record.id, record, author, txRepo.client);
+        return record;
+      }
+
+      await lockRegistryItemRows(txRepo.client, [id]);
+
       const needsExistingCheck =
         rawPatch.isGroupGift !== undefined ||
         rawPatch.price !== undefined ||
@@ -151,16 +161,23 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
     }
     return this.repo.transaction(async (txRepo) => {
       await this.validate(data, txRepo.client);
-      await lockRegistryItemRows(txRepo.client, ids);
 
       const rawPatch = (data ?? {}) as Record<string, unknown>;
-      const needsExistingCheck =
-        rawPatch.isGroupGift !== undefined ||
-        rawPatch.price !== undefined ||
-        rawPatch.itemType !== undefined;
+      if (!touchesRegistryLedgerFields(rawPatch)) {
+        const processedData = await this.preSave({ ...rawPatch }, txRepo.client, author, true);
+        const records = await txRepo.updateManyAndReturn({
+          where: { id: { in: ids } },
+          data: processedData,
+        });
+        await this.createBatchSnapshots(records, author, txRepo.client);
+        return records;
+      }
+
+      await lockRegistryItemRows(txRepo.client, ids);
 
       let existingVerified = false;
-      if (needsExistingCheck && typeof txRepo.model?.findMany === 'function') {
+      const contributorsByItemId = new Map<string, any[]>();
+      if (typeof txRepo.model?.findMany === 'function') {
         const existingRows = await txRepo.model.findMany({
           where: { id: { in: ids } },
           include: { contributors: true },
@@ -169,6 +186,9 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
           existingVerified = true;
           for (const existing of existingRows) {
             assertGroupGiftMutationAllowed(existing, rawPatch);
+            if (existing?.id && Array.isArray(existing.contributors)) {
+              contributorsByItemId.set(existing.id, existing.contributors);
+            }
           }
         }
       }
@@ -188,19 +208,18 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
         data: processedData,
       });
 
-      const syncedRecords: RegistryItemDTO[] = [];
-      for (const record of records) {
-        if (!existingVerified && record) {
-          assertGroupGiftMutationAllowed(record, normalizedInput);
+      if (!existingVerified) {
+        for (const record of records) {
+          if (record) {
+            assertGroupGiftMutationAllowed(record, normalizedInput);
+          }
         }
-        const synced =
-          (await recomputeRegistryItemLedger(txRepo.client, record.id, {
-            skipLock: true,
-            fallbackItem: record,
-            parseOutput: false,
-          })) ?? record;
-        syncedRecords.push(synced);
       }
+
+      const syncedRecords = await recomputeRegistryItemLedgersBatch(txRepo.client, records, {
+        contributorsByItemId: existingVerified ? contributorsByItemId : undefined,
+        parseOutput: false,
+      });
 
       await this.createBatchSnapshots(syncedRecords, author, txRepo.client);
       return syncedRecords;
