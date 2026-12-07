@@ -7,6 +7,26 @@ import {
 } from './types';
 import { ContentNodeDTO } from './schemas';
 import { contentRepository } from './repository';
+import {
+  buildApprovedPhotoNodeData,
+  type PhotoMetadataOverrides,
+} from '@/utils/photoMetadata';
+
+type BatchModerationItemResult<TData = any> =
+  | {
+    id: string;
+    success: true;
+    action: 'approve' | 'reject';
+    data: TData;
+    error?: undefined;
+  }
+  | {
+    id: string;
+    success: false;
+    action: 'approve' | 'reject';
+    error: string;
+    data?: undefined;
+  };
 
 export class ContentService {
   constructor(private readonly repo: IContentRepository) {}
@@ -147,7 +167,7 @@ export class ContentService {
     nodeId: string,
     action: 'approve' | 'reject',
     author: string = 'Admin',
-    metadata?: { caption?: string; uploaderName?: string }
+    metadata?: PhotoMetadataOverrides
   ) {
     let node: any = null;
     if (typeof this.repo.getNodeById === 'function') {
@@ -164,64 +184,20 @@ export class ContentService {
     const data = (node.data as any) || {};
 
     if (action === 'approve') {
-      const updatedData: Record<string, any> = {
-        ...data,
-        status: 'APPROVED',
-        isVisible: true,
-      };
-
       const hasMetadataOverrides =
         metadata !== undefined &&
         (metadata.caption !== undefined || metadata.uploaderName !== undefined);
+      const updatedData = buildApprovedPhotoNodeData(node, metadata);
 
-      if (hasMetadataOverrides) {
-        if (metadata.caption !== undefined) {
-          const trimmedCaption = metadata.caption.trim();
-          if (trimmedCaption) {
-            updatedData.caption = trimmedCaption;
-          } else {
-            delete updatedData.caption;
-          }
-        }
-        if (metadata.uploaderName !== undefined) {
-          const trimmedUploader = metadata.uploaderName.trim();
-          if (trimmedUploader) {
-            updatedData.uploaderName = trimmedUploader;
-          } else {
-            delete updatedData.uploaderName;
-          }
-        }
-
-        const effectiveCaption =
-          typeof updatedData.caption === 'string' && updatedData.caption.trim()
-            ? updatedData.caption.trim()
-            : undefined;
-        const effectiveUploader =
-          typeof updatedData.uploaderName === 'string' && updatedData.uploaderName.trim()
-            ? updatedData.uploaderName.trim()
-            : undefined;
-        const isGuestNode = Boolean(node.tags?.includes('guest-upload'));
-        const previousAutoLabel =
-          data.caption || (data.uploaderName ? `Photo by ${data.uploaderName}` : 'Guest Photo');
-
-        if (isGuestNode || !data.title || data.title === previousAutoLabel) {
-          const nextTitle =
-            effectiveCaption ||
-            (effectiveUploader ? `Photo by ${effectiveUploader}` : 'Guest Photo');
-          updatedData.title = nextTitle;
-          updatedData.altText = nextTitle;
-        }
-
-        if (data.mediaId && updatedData.altText) {
-          try {
-            const { mediaRepository } = await import('@/features/media');
-            await mediaRepository.client?.media?.update?.({
-              where: { id: data.mediaId },
-              data: { altText: String(updatedData.altText) },
-            });
-          } catch {
-            // Ignore optional media altText sync failure
-          }
+      if (hasMetadataOverrides && data.mediaId && updatedData.altText) {
+        try {
+          const { mediaRepository } = await import('@/features/media');
+          await mediaRepository.client?.media?.update?.({
+            where: { id: data.mediaId },
+            data: { altText: String(updatedData.altText) },
+          });
+        } catch {
+          // Ignore optional media altText sync failure
         }
       }
 
@@ -326,70 +302,19 @@ export class ContentService {
       const approvedById = new Map<string, ContentNodeDTO>(
         approvedNodes.map((node) => [node.id, node])
       );
-
-      const results = ids.map((id) => {
-        const approvedNode = approvedById.get(id);
-        if (approvedNode) {
-          return {
-            id,
-            success: true,
-            action,
-            data: approvedNode,
-          };
-        }
-        return {
-          id,
-          success: false,
-          action,
-          error: `Photo node with ID ${id} not found`,
-        };
-      });
-
-      const succeededCount = results.filter((r) => r.success).length;
-      const failedCount = results.length - succeededCount;
-
-      return {
-        total: ids.length,
-        succeededCount,
-        failedCount,
-        results,
-      };
+      return this.mapBatchLookupResults(ids, action, (id) => approvedById.get(id));
     }
 
     if (action === 'reject' && typeof this.repo.rejectPhotosBatch === 'function') {
       const deletedIds = await this.repo.rejectPhotosBatch(ids, author);
       const deletedIdSet = new Set<string>(deletedIds);
-
-      const results = ids.map((id) => {
-        if (deletedIdSet.has(id)) {
-          return {
-            id,
-            success: true,
-            action,
-            data: { id, deleted: true, status: 'REJECTED' as const },
-          };
-        }
-        return {
-          id,
-          success: false,
-          action,
-          error: `Photo node with ID ${id} not found`,
-        };
-      });
-
-      const succeededCount = results.filter((r) => r.success).length;
-      const failedCount = results.length - succeededCount;
-
-      return {
-        total: ids.length,
-        succeededCount,
-        failedCount,
-        results,
-      };
+      return this.mapBatchLookupResults(ids, action, (id) =>
+        deletedIdSet.has(id) ? { id, deleted: true, status: 'REJECTED' as const } : undefined
+      );
     }
 
     const results = await Promise.all(
-      ids.map(async (id) => {
+      ids.map(async (id): Promise<BatchModerationItemResult> => {
         try {
           const itemOverride = hasPendingEdits ? pendingEdits?.[id] : undefined;
           const result =
@@ -413,15 +338,45 @@ export class ContentService {
       })
     );
 
-    const succeededCount = results.filter((r) => r.success).length;
-    const failedCount = results.filter((r) => !r.success).length;
+    return this.summarizeBatchModerationResults(ids.length, results);
+  }
 
+  private summarizeBatchModerationResults<TData>(
+    total: number,
+    results: BatchModerationItemResult<TData>[]
+  ) {
+    const succeededCount = results.filter((r) => r.success).length;
     return {
-      total: ids.length,
+      total,
       succeededCount,
-      failedCount,
+      failedCount: results.length - succeededCount,
       results,
     };
+  }
+
+  private mapBatchLookupResults<TData>(
+    ids: string[],
+    action: 'approve' | 'reject',
+    resolveData: (id: string) => TData | undefined
+  ) {
+    const results: BatchModerationItemResult<TData>[] = ids.map((id) => {
+      const data = resolveData(id);
+      if (data !== undefined) {
+        return {
+          id,
+          success: true,
+          action,
+          data,
+        };
+      }
+      return {
+        id,
+        success: false,
+        action,
+        error: `Photo node with ID ${id} not found`,
+      };
+    });
+    return this.summarizeBatchModerationResults(ids.length, results);
   }
 }
 

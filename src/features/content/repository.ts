@@ -7,6 +7,11 @@ import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
+import {
+  buildApprovedPhotoNodeData,
+  normalizeRawRecordDates,
+  type PhotoMetadataOverrides,
+} from '@/utils/photoMetadata';
 
 function isMultisiteEnabled(): boolean {
   return process.env.MULTISITE_ENABLED === 'true' || process.env.MULTISITE_ENABLED === '1';
@@ -18,26 +23,10 @@ const StoredLegacyPhotoNodeSchema = PhotoNodeSchema.extend({
   }),
 });
 
-function normalizeStoredNodeTimestamps<T extends Record<string, any>>(node: T): T {
-  if (!node || typeof node !== 'object') {
-    return node;
-  }
-  return {
-    ...node,
-    ...('tags' in node && !Array.isArray(node.tags) ? { tags: [] } : {}),
-    ...(node.createdAt !== undefined && !(node.createdAt instanceof Date)
-      ? { createdAt: new Date(node.createdAt) }
-      : {}),
-    ...(node.updatedAt !== undefined && !(node.updatedAt instanceof Date)
-      ? { updatedAt: new Date(node.updatedAt) }
-      : {}),
-  };
-}
-
 function parseStoredPhotoNode(node: unknown): ContentNodeDTO {
   const normalized =
     node && typeof node === 'object'
-      ? normalizeStoredNodeTimestamps(node as Record<string, any>)
+      ? normalizeRawRecordDates(node as Record<string, any>)
       : node;
   const parsed = PhotoNodeSchema.safeParse(normalized);
   if (parsed.success) {
@@ -578,7 +567,7 @@ export class ContentRepository implements IContentRepository {
   async approvePhotosBatch(
     ids: string[],
     author: string = 'System',
-    pendingEdits?: Record<string, { caption?: string; uploaderName?: string }>
+    pendingEdits?: Record<string, PhotoMetadataOverrides>
   ): Promise<ContentNodeDTO[]> {
     const uniqueIds = Array.from(
       new Set((ids || []).filter((id): id is string => typeof id === 'string' && id.length > 0))
@@ -586,69 +575,6 @@ export class ContentRepository implements IContentRepository {
     if (uniqueIds.length === 0) {
       return [];
     }
-
-    const buildApprovedNodeData = (
-      node: { tags?: string[] | null; data?: unknown },
-      override?: { caption?: string; uploaderName?: string }
-    ): Record<string, any> => {
-      const currentData =
-        node.data && typeof node.data === 'object' && !Array.isArray(node.data)
-          ? (node.data as Record<string, any>)
-          : {};
-      const updatedData: Record<string, any> = {
-        ...currentData,
-        status: 'APPROVED',
-        isVisible: true,
-      };
-
-      const hasOverride =
-        override !== undefined &&
-        (override.caption !== undefined || override.uploaderName !== undefined);
-
-      if (hasOverride) {
-        if (override.caption !== undefined) {
-          const trimmedCaption = override.caption.trim();
-          if (trimmedCaption) {
-            updatedData.caption = trimmedCaption;
-          } else {
-            delete updatedData.caption;
-          }
-        }
-        if (override.uploaderName !== undefined) {
-          const trimmedUploader = override.uploaderName.trim();
-          if (trimmedUploader) {
-            updatedData.uploaderName = trimmedUploader;
-          } else {
-            delete updatedData.uploaderName;
-          }
-        }
-
-        const effectiveCaption =
-          typeof updatedData.caption === 'string' && updatedData.caption.trim()
-            ? updatedData.caption.trim()
-            : undefined;
-        const effectiveUploader =
-          typeof updatedData.uploaderName === 'string' && updatedData.uploaderName.trim()
-            ? updatedData.uploaderName.trim()
-            : undefined;
-        const isGuestNode = Boolean(
-          Array.isArray(node.tags) && node.tags.includes('guest-upload')
-        );
-        const previousAutoLabel =
-          currentData.caption ||
-          (currentData.uploaderName ? `Photo by ${currentData.uploaderName}` : 'Guest Photo');
-
-        if (isGuestNode || !currentData.title || currentData.title === previousAutoLabel) {
-          const nextTitle =
-            effectiveCaption ||
-            (effectiveUploader ? `Photo by ${effectiveUploader}` : 'Guest Photo');
-          updatedData.title = nextTitle;
-          updatedData.altText = nextTitle;
-        }
-      }
-
-      return updatedData;
-    };
 
     const editedIds = uniqueIds.filter((id) => {
       const edit = pendingEdits?.[id];
@@ -677,7 +603,7 @@ export class ContentRepository implements IContentRepository {
           `);
           if (Array.isArray(rows)) {
             for (const row of rows) {
-              updatedRawNodes.push(normalizeStoredNodeTimestamps(row));
+              updatedRawNodes.push(normalizeRawRecordDates(row));
             }
           }
         } else if (typeof tx.contentNode?.findMany === 'function') {
@@ -688,12 +614,12 @@ export class ContentRepository implements IContentRepository {
             },
           });
           for (const node of existingNodes) {
-            const nextData = buildApprovedNodeData(node);
+            const nextData = buildApprovedPhotoNodeData(node);
             const updated = await tx.contentNode.update({
               where: { id: node.id },
               data: { data: nextData },
             });
-            updatedRawNodes.push(normalizeStoredNodeTimestamps(updated));
+            updatedRawNodes.push(normalizeRawRecordDates(updated));
           }
         }
       }
@@ -710,7 +636,7 @@ export class ContentRepository implements IContentRepository {
             },
           });
           for (const node of existingEditedNodes) {
-            const nextData = buildApprovedNodeData(node, pendingEdits?.[node.id]);
+            const nextData = buildApprovedPhotoNodeData(node, pendingEdits?.[node.id]);
             const updated = await tx.contentNode.update({
               where: { id: node.id },
               data: { data: nextData },
@@ -725,7 +651,7 @@ export class ContentRepository implements IContentRepository {
                 // Ignore optional media altText sync failure
               }
             }
-            updatedRawNodes.push(normalizeStoredNodeTimestamps(updated));
+            updatedRawNodes.push(normalizeRawRecordDates(updated));
           }
         } else if (typeof tx.$queryRaw === 'function') {
           const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
@@ -737,7 +663,7 @@ export class ContentRepository implements IContentRepository {
           `);
           if (Array.isArray(existingRows)) {
             for (const row of existingRows) {
-              const nextData = buildApprovedNodeData(row, pendingEdits?.[String(row.id)]);
+              const nextData = buildApprovedPhotoNodeData(row, pendingEdits?.[String(row.id)]);
               const nextJson = JSON.stringify(nextData);
               const updatedRows = await tx.$queryRaw(Prisma.sql`
                 UPDATE ${contentNodeTable}
@@ -747,7 +673,7 @@ export class ContentRepository implements IContentRepository {
                 RETURNING "id", "type", COALESCE("tags", ARRAY[]::text[]) AS "tags", "data", "createdAt", "updatedAt"
               `);
               if (Array.isArray(updatedRows) && updatedRows[0]) {
-                updatedRawNodes.push(normalizeStoredNodeTimestamps(updatedRows[0]));
+                updatedRawNodes.push(normalizeRawRecordDates(updatedRows[0]));
               }
             }
           }
@@ -796,7 +722,7 @@ export class ContentRepository implements IContentRepository {
             RETURNING "id", "type", COALESCE("tags", ARRAY[]::text[]) AS "tags", "data", "createdAt", "updatedAt"
           `);
           deletedRawNodes = Array.isArray(rows)
-            ? rows.map((row) => normalizeStoredNodeTimestamps(row))
+            ? rows.map((row) => normalizeRawRecordDates(row))
             : [];
         } else if (typeof tx.contentNode?.findMany === 'function') {
           const existingNodes = await tx.contentNode.findMany({
@@ -817,7 +743,7 @@ export class ContentRepository implements IContentRepository {
               }
             }
             deletedRawNodes = existingNodes.map((node: any) =>
-              normalizeStoredNodeTimestamps(node)
+              normalizeRawRecordDates(node)
             );
           }
         }

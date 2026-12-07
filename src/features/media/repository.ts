@@ -9,12 +9,16 @@ import { logger } from '@/lib/logger';
 import { ApiError } from '@/utils/ApiError';
 import {
   applyPhotoMetadataOverrides,
+  formatGuestPhotoFallbackLabel,
+  normalizeRawRecordDates,
+  type ModerationStatus,
+  type PhotoMetadataOverrides,
+} from '@/utils/photoMetadata';
+import {
   buildGalleryPhotoData,
   isManagedStorageAssetUrl,
   isNodePublishedToGallery,
-  normalizeRawRecordDates,
   resolveNodeModerationStatus,
-  type ModerationStatus,
 } from './photoMetadataHelpers';
 import {
   persistGuestPhotosBatchInTx,
@@ -106,6 +110,131 @@ export async function unlinkManagedStorageUrls(
   });
 
   await Promise.all(workers);
+}
+
+interface SyncLinkedPhotoNodesOptions {
+  tx: any;
+  mediaId: string;
+  media: any;
+  linkedNodes: any[];
+  publishToGallery: boolean | undefined;
+  requestedAltText: string | null | undefined;
+  overrides?: PhotoMetadataOverrides;
+  author: string;
+}
+
+async function syncLinkedPhotoNodesInTx(options: SyncLinkedPhotoNodesOptions): Promise<{
+  media: any;
+  moderationStatus: ModerationStatus | undefined;
+  caption: string | undefined;
+  uploaderName: string | undefined;
+}> {
+  const { tx, mediaId, linkedNodes, publishToGallery, requestedAltText, overrides, author } = options;
+  let currentMedia = options.media;
+  let moderationStatus: ModerationStatus | undefined =
+    publishToGallery === true ? 'APPROVED' : undefined;
+  let resolvedCaption: string | undefined = overrides?.caption?.trim() || undefined;
+  let resolvedUploaderName: string | undefined = overrides?.uploaderName?.trim() || undefined;
+
+  for (const existingNode of linkedNodes) {
+    const existingData = (existingNode.data as Record<string, any>) || {};
+    const withMetadata = applyPhotoMetadataOverrides(existingData, overrides);
+    const effectiveCaption =
+      typeof withMetadata.caption === 'string' && withMetadata.caption.trim()
+        ? withMetadata.caption.trim()
+        : undefined;
+    const effectiveUploader =
+      typeof withMetadata.uploaderName === 'string' && withMetadata.uploaderName.trim()
+        ? withMetadata.uploaderName.trim()
+        : undefined;
+
+    if (overrides && !currentMedia.isDecorative) {
+      const previousAutoLabel = formatGuestPhotoFallbackLabel(
+        existingData.caption,
+        existingData.uploaderName
+      );
+      const altWasAutoDerived =
+        currentMedia.altText === existingData.title || currentMedia.altText === previousAutoLabel;
+      const callerDidNotChangeAlt =
+        requestedAltText === undefined || requestedAltText === existingData.altText;
+      if (altWasAutoDerived && callerDidNotChangeAlt) {
+        const nextAutoAlt = formatGuestPhotoFallbackLabel(effectiveCaption, effectiveUploader);
+        currentMedia = await tx.media.update({
+          where: { id: mediaId },
+          data: { altText: nextAutoAlt },
+        });
+      }
+    }
+
+    let nextNodeData: Record<string, unknown>;
+    let nextTags: string[] | undefined;
+
+    if (publishToGallery === true) {
+      const existingTags = Array.isArray(existingNode.tags) ? existingNode.tags : [];
+      nextTags = existingTags.includes('gallery') ? existingTags : ['gallery', ...existingTags];
+      nextNodeData = buildGalleryPhotoData(currentMedia, existingData, overrides);
+      moderationStatus = 'APPROVED';
+    } else if (publishToGallery === false) {
+      const existingStatus = resolveNodeModerationStatus(existingData) ?? 'APPROVED';
+      const effectiveLabel =
+        !currentMedia.isDecorative && currentMedia.altText ? currentMedia.altText : undefined;
+      const fallbackGuestLabel = formatGuestPhotoFallbackLabel(
+        effectiveCaption,
+        effectiveUploader,
+        undefined
+      );
+      nextNodeData = {
+        ...withMetadata,
+        url: currentMedia.url,
+        mediaId,
+        altText: effectiveLabel ?? (currentMedia.isDecorative ? undefined : fallbackGuestLabel),
+        ...(effectiveLabel !== undefined
+          ? { title: effectiveLabel }
+          : currentMedia.isDecorative
+            ? { title: undefined }
+            : fallbackGuestLabel !== undefined
+              ? { title: fallbackGuestLabel }
+              : {}),
+        status: existingStatus,
+        isVisible: false,
+        ...(existingStatus === 'APPROVED' ? { publishToGallery: false } : {}),
+      };
+      moderationStatus = existingStatus;
+    } else {
+      const effectiveLabel =
+        !currentMedia.isDecorative && currentMedia.altText ? currentMedia.altText : undefined;
+      nextNodeData = {
+        ...withMetadata,
+        url: currentMedia.url,
+        altText: effectiveLabel,
+        ...(effectiveLabel !== undefined
+          ? { title: effectiveLabel }
+          : currentMedia.isDecorative
+            ? { title: undefined }
+            : {}),
+      };
+      moderationStatus = resolveNodeModerationStatus(nextNodeData);
+    }
+
+    resolvedCaption = effectiveCaption;
+    resolvedUploaderName = effectiveUploader;
+
+    const updatedNode = await tx.contentNode.update({
+      where: { id: existingNode.id },
+      data: {
+        ...(nextTags !== undefined ? { tags: nextTags } : {}),
+        data: nextNodeData,
+      },
+    });
+    await createAuditSnapshot('ContentNode:Photo', updatedNode.id, updatedNode, author, tx);
+  }
+
+  return {
+    media: currentMedia,
+    moderationStatus,
+    caption: resolvedCaption,
+    uploaderName: resolvedUploaderName,
+  };
 }
 
 export class MediaRepository {
@@ -301,201 +430,36 @@ export class MediaRepository {
           },
         });
 
-        if (publishToGallery === true) {
+        if (publishToGallery === true && linkedNodes.length === 0) {
           resolvedModerationStatus = 'APPROVED';
-          if (linkedNodes.length === 0) {
-            const createdNode = await tx.contentNode.create({
-              data: {
-                type: 'Photo',
-                tags: ['gallery', 'curated'],
-                data: buildGalleryPhotoData(media, undefined, { caption, uploaderName }),
-              },
-            });
-            await createAuditSnapshot('ContentNode:Photo', createdNode.id, createdNode, author, tx);
-          } else {
-            for (const existingNode of linkedNodes) {
-              const existingData = (existingNode.data as Record<string, any>) || {};
-              const existingTags = Array.isArray(existingNode.tags) ? existingNode.tags : [];
-              const nextTags = existingTags.includes('gallery')
-                ? existingTags
-                : ['gallery', ...existingTags];
-
-              let mediaForSync = media;
-              if (hasMetadataOverrides && !media.isDecorative) {
-                const previousAutoLabel =
-                  existingData.caption ||
-                  (existingData.uploaderName
-                    ? `Photo by ${existingData.uploaderName}`
-                    : 'Guest Photo');
-                const altWasAutoDerived =
-                  media.altText === existingData.title || media.altText === previousAutoLabel;
-                const callerDidNotChangeAlt =
-                  data.altText === undefined || data.altText === existingData.altText;
-                if (altWasAutoDerived && callerDidNotChangeAlt) {
-                  const nextAutoAlt =
-                    caption?.trim() ||
-                    (uploaderName?.trim() ? `Photo by ${uploaderName.trim()}` : 'Guest Photo');
-                  media = await tx.media.update({
-                    where: { id },
-                    data: { altText: nextAutoAlt },
-                  });
-                  mediaForSync = media;
-                }
-              }
-
-              const nextNodeData = buildGalleryPhotoData(mediaForSync, existingData, {
-                caption,
-                uploaderName,
-              });
-              resolvedCaption =
-                typeof nextNodeData.caption === 'string' && nextNodeData.caption.trim()
-                  ? nextNodeData.caption.trim()
-                  : undefined;
-              resolvedUploaderName =
-                typeof nextNodeData.uploaderName === 'string' && nextNodeData.uploaderName.trim()
-                  ? nextNodeData.uploaderName.trim()
-                  : undefined;
-
-              const updatedNode = await tx.contentNode.update({
-                where: { id: existingNode.id },
-                data: {
-                  tags: nextTags,
-                  data: nextNodeData,
-                },
-              });
-              await createAuditSnapshot('ContentNode:Photo', updatedNode.id, updatedNode, author, tx);
-            }
-          }
-        } else if (publishToGallery === false) {
-          for (const existingNode of linkedNodes) {
-            const existingData = (existingNode.data as Record<string, any>) || {};
-            const existingStatus = resolveNodeModerationStatus(existingData) ?? 'APPROVED';
-            const withMetadata = applyPhotoMetadataOverrides(
-              existingData,
-              hasMetadataOverrides ? { caption, uploaderName } : undefined
-            );
-            const effectiveCaption =
-              typeof withMetadata.caption === 'string' && withMetadata.caption.trim()
-                ? withMetadata.caption.trim()
-                : undefined;
-            const effectiveUploader =
-              typeof withMetadata.uploaderName === 'string' && withMetadata.uploaderName.trim()
-                ? withMetadata.uploaderName.trim()
-                : undefined;
-
-            const previousAutoLabel =
-              existingData.caption ||
-              (existingData.uploaderName ? `Photo by ${existingData.uploaderName}` : 'Guest Photo');
-            const altWasAutoDerived =
-              media.altText === existingData.title || media.altText === previousAutoLabel;
-            const callerDidNotChangeAlt =
-              data.altText === undefined || data.altText === existingData.altText;
-
-            if (
-              hasMetadataOverrides &&
-              !media.isDecorative &&
-              altWasAutoDerived &&
-              callerDidNotChangeAlt
-            ) {
-              const nextAutoAlt =
-                effectiveCaption ||
-                (effectiveUploader ? `Photo by ${effectiveUploader}` : 'Guest Photo');
-              media = await tx.media.update({
-                where: { id },
-                data: { altText: nextAutoAlt },
-              });
-            }
-
-            const effectiveLabel = !media.isDecorative && media.altText ? media.altText : undefined;
-            const fallbackGuestLabel =
-              effectiveCaption ||
-              (effectiveUploader ? `Photo by ${effectiveUploader}` : undefined);
-
-            const nextNodeData: Record<string, any> = {
-              ...withMetadata,
-              url: media.url,
-              mediaId: id,
-              altText: effectiveLabel ?? (media.isDecorative ? undefined : fallbackGuestLabel),
-              ...(effectiveLabel !== undefined
-                ? { title: effectiveLabel }
-                : media.isDecorative
-                  ? { title: undefined }
-                  : fallbackGuestLabel !== undefined
-                    ? { title: fallbackGuestLabel }
-                    : {}),
-              status: existingStatus,
-              isVisible: false,
-              ...(existingStatus === 'APPROVED' ? { publishToGallery: false } : {}),
-            };
-
-            resolvedModerationStatus = existingStatus;
-            resolvedCaption = effectiveCaption;
-            resolvedUploaderName = effectiveUploader;
-
-            const updatedNode = await tx.contentNode.update({
-              where: { id: existingNode.id },
-              data: { data: nextNodeData },
-            });
-            await createAuditSnapshot('ContentNode:Photo', updatedNode.id, updatedNode, author, tx);
-          }
+          const createdNode = await tx.contentNode.create({
+            data: {
+              type: 'Photo',
+              tags: ['gallery', 'curated'],
+              data: buildGalleryPhotoData(media, undefined, { caption, uploaderName }),
+            },
+          });
+          await createAuditSnapshot('ContentNode:Photo', createdNode.id, createdNode, author, tx);
         } else if (linkedNodes.length > 0) {
-          resolvedPublishState = linkedNodes.some((n: any) =>
-            isNodePublishedToGallery(n.data as Record<string, any> | null)
-          );
-          for (const existingNode of linkedNodes) {
-            const existingData = (existingNode.data as Record<string, any>) || {};
-            const withMetadata = applyPhotoMetadataOverrides(
-              existingData,
-              hasMetadataOverrides ? { caption, uploaderName } : undefined
+          if (publishToGallery === undefined) {
+            resolvedPublishState = linkedNodes.some((n: any) =>
+              isNodePublishedToGallery(n.data as Record<string, any> | null)
             );
-            const effectiveCaption =
-              typeof withMetadata.caption === 'string' && withMetadata.caption.trim()
-                ? withMetadata.caption.trim()
-                : undefined;
-            const effectiveUploader =
-              typeof withMetadata.uploaderName === 'string' && withMetadata.uploaderName.trim()
-                ? withMetadata.uploaderName.trim()
-                : undefined;
-
-            const previousAutoLabel =
-              existingData.caption ||
-              (existingData.uploaderName ? `Photo by ${existingData.uploaderName}` : 'Guest Photo');
-            const altWasAutoDerived =
-              media.altText === existingData.title || media.altText === previousAutoLabel;
-            const callerDidNotChangeAlt =
-              data.altText === undefined || data.altText === existingData.altText;
-
-            if (hasMetadataOverrides && !media.isDecorative && altWasAutoDerived && callerDidNotChangeAlt) {
-              const nextAutoAlt =
-                effectiveCaption ||
-                (effectiveUploader ? `Photo by ${effectiveUploader}` : 'Guest Photo');
-              media = await tx.media.update({
-                where: { id },
-                data: { altText: nextAutoAlt },
-              });
-            }
-
-            const effectiveLabel = !media.isDecorative && media.altText ? media.altText : undefined;
-            const syncedData = {
-              ...withMetadata,
-              url: media.url,
-              altText: effectiveLabel,
-              ...(effectiveLabel !== undefined
-                ? { title: effectiveLabel }
-                : media.isDecorative
-                  ? { title: undefined }
-                  : {}),
-            };
-            resolvedModerationStatus = resolveNodeModerationStatus(syncedData);
-            resolvedCaption = effectiveCaption;
-            resolvedUploaderName = effectiveUploader;
-
-            const updatedNode = await tx.contentNode.update({
-              where: { id: existingNode.id },
-              data: { data: syncedData },
-            });
-            await createAuditSnapshot('ContentNode:Photo', updatedNode.id, updatedNode, author, tx);
           }
+          const synced = await syncLinkedPhotoNodesInTx({
+            tx,
+            mediaId: id,
+            media,
+            linkedNodes,
+            publishToGallery,
+            requestedAltText: data.altText,
+            overrides: hasMetadataOverrides ? { caption, uploaderName } : undefined,
+            author,
+          });
+          media = synced.media;
+          resolvedModerationStatus = synced.moderationStatus;
+          resolvedCaption = synced.caption;
+          resolvedUploaderName = synced.uploaderName;
         }
       }
 

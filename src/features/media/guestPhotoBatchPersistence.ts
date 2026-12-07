@@ -3,7 +3,8 @@ import { MediaSchema, type MediaDTO } from './schemas';
 import { ContentNodeSchema, type ContentNodeDTO } from '@/features/content';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { generateSecureUUID } from '@/utils/uuid';
-import { isMockDelegateFn, normalizeRawRecordDates } from './photoMetadataHelpers';
+import { formatGuestPhotoFallbackLabel, normalizeRawRecordDates } from '@/utils/photoMetadata';
+import { isMockDelegateFn } from './photoMetadataHelpers';
 
 export interface GuestPhotoBatchItemInput {
   url: string;
@@ -62,8 +63,7 @@ export async function persistGuestPhotosBatchInTx(
       (typeof item.altText === 'string' && item.altText.trim()
         ? item.altText.trim()
         : undefined) ||
-      trimmedCaption ||
-      (trimmedUploader ? `Photo by ${trimmedUploader}` : 'Guest Photo');
+      formatGuestPhotoFallbackLabel(trimmedCaption, trimmedUploader);
     const resolvedAltText =
       item.altText !== undefined ? item.altText : isDecorative ? null : publicTitle;
     const resolvedStatus: 'APPROVED' | 'PENDING' =
