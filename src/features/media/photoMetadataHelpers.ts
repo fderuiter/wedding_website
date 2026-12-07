@@ -1,9 +1,9 @@
-export interface PhotoMetadataOverrides {
-  caption?: string;
-  uploaderName?: string;
-}
-
-export type ModerationStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+import {
+  applyPhotoMetadataOverrides,
+  formatGuestPhotoFallbackLabel,
+  type ModerationStatus,
+  type PhotoMetadataOverrides,
+} from '@/utils/photoMetadata';
 
 export function isMockDelegateFn(fn: unknown): boolean {
   return Boolean(
@@ -13,50 +13,18 @@ export function isMockDelegateFn(fn: unknown): boolean {
   );
 }
 
-export function applyPhotoMetadataOverrides(
-  baseData: Record<string, unknown>,
-  overrides?: PhotoMetadataOverrides
-): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...baseData };
-  if (!overrides) {
-    return next;
-  }
-  if (overrides.caption !== undefined) {
-    const trimmed = overrides.caption.trim();
-    if (trimmed) {
-      next.caption = trimmed;
-    } else {
-      delete next.caption;
-    }
-  }
-  if (overrides.uploaderName !== undefined) {
-    const trimmed = overrides.uploaderName.trim();
-    if (trimmed) {
-      next.uploaderName = trimmed;
-    } else {
-      delete next.uploaderName;
-    }
-  }
-  return next;
-}
-
 export function buildGalleryPhotoData(
   media: { id: string; url: string; altText: string | null; isDecorative: boolean },
   existingData?: Record<string, unknown>,
   overrides?: PhotoMetadataOverrides
 ): Record<string, unknown> {
   const withMetadata = applyPhotoMetadataOverrides(existingData || {}, overrides);
-  const effectiveCaption =
-    typeof withMetadata.caption === 'string' && withMetadata.caption.trim()
-      ? withMetadata.caption.trim()
-      : undefined;
-  const effectiveUploader =
-    typeof withMetadata.uploaderName === 'string' && withMetadata.uploaderName.trim()
-      ? withMetadata.uploaderName.trim()
-      : undefined;
   const effectiveLabel = !media.isDecorative && media.altText ? media.altText : undefined;
-  const fallbackGuestLabel =
-    effectiveCaption || (effectiveUploader ? `Photo by ${effectiveUploader}` : undefined);
+  const fallbackGuestLabel = formatGuestPhotoFallbackLabel(
+    withMetadata.caption,
+    withMetadata.uploaderName,
+    undefined
+  );
 
   return {
     ...withMetadata,
@@ -130,30 +98,4 @@ export function isManagedStorageAssetUrl(rawUrl: string | null | undefined): boo
     }
   }
   return false;
-}
-
-function toNormalizedDate(value: unknown): Date {
-  if (value instanceof Date) {
-    return value;
-  }
-  if (typeof value === 'string' || typeof value === 'number') {
-    return new Date(value);
-  }
-  return new Date(String(value));
-}
-
-export function normalizeRawRecordDates<T extends Record<string, unknown>>(record: T): T {
-  if (!record || typeof record !== 'object') {
-    return record;
-  }
-  return {
-    ...record,
-    ...('tags' in record && !Array.isArray(record.tags) ? { tags: [] } : {}),
-    ...(record.createdAt !== undefined && !(record.createdAt instanceof Date)
-      ? { createdAt: toNormalizedDate(record.createdAt) }
-      : {}),
-    ...(record.updatedAt !== undefined && !(record.updatedAt instanceof Date)
-      ? { updatedAt: toNormalizedDate(record.updatedAt) }
-      : {}),
-  };
 }
