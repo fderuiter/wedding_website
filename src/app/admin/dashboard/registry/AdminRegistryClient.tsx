@@ -1,6 +1,14 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import {
   DragDropContext,
@@ -43,24 +51,162 @@ interface PreparedRegistryItem {
   canMoveDown: boolean;
   itemLabel: string;
   isUnconfiguredFund: boolean;
+  canResetClaims: boolean;
 }
 
-function mergeRefs<T>(...refs: Array<React.Ref<T> | undefined>): React.RefCallback<T> {
-  return (node: T | null) => {
-    for (const ref of refs) {
-      if (!ref) continue;
-      if (typeof ref === 'function') {
-        ref(node);
-      } else {
-        ref.current = node;
-      }
+const DESKTOP_REGISTRY_MEDIA_QUERY = '(min-width: 768px)';
+const subscribeNoop = () => () => {};
+const getHydratedClientSnapshot = () => true;
+const getHydratedServerSnapshot = () => false;
+
+function getViewportLayoutVariant(): RegistryLayoutVariant {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return 'desktop';
+  }
+  const mediaQuery = window.matchMedia(DESKTOP_REGISTRY_MEDIA_QUERY);
+  if (!mediaQuery || typeof mediaQuery.matches !== 'boolean') {
+    return 'desktop';
+  }
+  return mediaQuery.matches ? 'desktop' : 'mobile';
+}
+
+function useRegistryLayoutVariant(): RegistryLayoutVariant {
+  const isHydrated = useSyncExternalStore(
+    subscribeNoop,
+    getHydratedClientSnapshot,
+    getHydratedServerSnapshot
+  );
+  const [viewportVariant, setViewportVariant] = useState<RegistryLayoutVariant | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
     }
+
+    const mediaQuery = window.matchMedia(DESKTOP_REGISTRY_MEDIA_QUERY);
+    if (!mediaQuery) {
+      return;
+    }
+
+    const handleChange = (event: MediaQueryListEvent) => {
+      const matches =
+        typeof event?.matches === 'boolean' ? event.matches : Boolean(mediaQuery.matches);
+      setViewportVariant(matches ? 'desktop' : 'mobile');
+    };
+
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange);
+      return () => {
+        mediaQuery.removeEventListener?.('change', handleChange);
+      };
+    }
+
+    if (typeof mediaQuery.addListener === 'function') {
+      mediaQuery.addListener(handleChange);
+      return () => {
+        mediaQuery.removeListener?.(handleChange);
+      };
+    }
+  }, []);
+
+  if (!isHydrated) {
+    return 'desktop';
+  }
+
+  return viewportVariant ?? getViewportLayoutVariant();
+}
+
+const EMPTY_REF_SENTINEL: object = {};
+const mergedRefCache = new WeakMap<object, WeakMap<object, React.RefCallback<unknown>>>();
+
+function assignRef<T>(ref: React.Ref<T> | undefined, node: T | null): void {
+  if (!ref) return;
+  if (typeof ref === 'function') {
+    ref(node);
+  } else {
+    ref.current = node;
+  }
+}
+
+function getMergedRefCallback<T>(
+  firstRef: React.Ref<T> | undefined,
+  secondRef: React.Ref<T> | undefined
+): React.RefCallback<T> {
+  const firstKey: object =
+    typeof firstRef === 'function' || (typeof firstRef === 'object' && firstRef !== null)
+      ? firstRef
+      : EMPTY_REF_SENTINEL;
+  const secondKey: object =
+    typeof secondRef === 'function' || (typeof secondRef === 'object' && secondRef !== null)
+      ? secondRef
+      : EMPTY_REF_SENTINEL;
+
+  let innerMap = mergedRefCache.get(firstKey);
+  if (!innerMap) {
+    innerMap = new WeakMap<object, React.RefCallback<unknown>>();
+    mergedRefCache.set(firstKey, innerMap);
+  }
+
+  const cached = innerMap.get(secondKey) as React.RefCallback<T> | undefined;
+  if (cached) {
+    return cached;
+  }
+
+  const callback: React.RefCallback<T> = (node: T | null) => {
+    assignRef(firstRef, node);
+    assignRef(secondRef, node);
   };
+
+  innerMap.set(secondKey, callback as React.RefCallback<unknown>);
+  return callback;
 }
 
 type AdminContributorEntry = RegistryItem['contributors'][number];
 
-const ContributionsList = ({
+function isFundMissingPaymentHandle(item: RegistryItem): boolean {
+  return (
+    !item.isSample &&
+    !item.purchased &&
+    (item.itemType === 'CASH_FUND' ||
+      item.itemType === 'EXPERIENCE_FUND' ||
+      Boolean(item.isGroupGift)) &&
+    !(item.paymentHandle && item.paymentHandle.trim())
+  );
+}
+
+function hasActiveClaimsOrFunding(item: RegistryItem): boolean {
+  if (item.purchased || (Number(item.amountContributed) || 0) > 0) {
+    return true;
+  }
+  return (item.contributors || []).some((c) => {
+    const st = (c.status || 'CONFIRMED').toUpperCase();
+    return st === 'RESERVED' || st === 'CONFIRMED';
+  });
+}
+
+function getRowScopedPendingContributorId(
+  item: RegistryItem,
+  pendingContributorId: string | null
+): string | null {
+  if (!pendingContributorId || !item.contributors || item.contributors.length === 0) {
+    return null;
+  }
+  return item.contributors.some((c) => c.id === pendingContributorId)
+    ? pendingContributorId
+    : null;
+}
+
+function normalizeContributorStatus(status?: string | null): ContributorStatus {
+  const normalized = (status || 'CONFIRMED').toUpperCase();
+  return normalized === 'RESERVED' ||
+    normalized === 'CONFIRMED' ||
+    normalized === 'CANCELLED' ||
+    normalized === 'REFUNDED'
+    ? (normalized as ContributorStatus)
+    : 'CONFIRMED';
+}
+
+const ContributionsList = memo(function ContributionsList({
   contributors,
   onContributorAction,
   onEditContributor,
@@ -69,14 +215,14 @@ const ContributionsList = ({
 }: {
   contributors?: AdminContributorEntry[];
   onContributorAction?: (
-    contributorId: string,
-    contributorName: string,
-    action: 'confirm' | 'remind' | 'void'
+    _contributorId: string,
+    _contributorName: string,
+    _action: 'confirm' | 'remind' | 'void'
   ) => Promise<void>;
-  onEditContributor?: (contributor: AdminContributorEntry) => void;
-  onDeleteContributor?: (contributor: AdminContributorEntry) => Promise<void>;
+  onEditContributor?: (_contributor: AdminContributorEntry) => void;
+  onDeleteContributor?: (_contributor: AdminContributorEntry) => Promise<void>;
   pendingContributorId?: string | null;
-}) => {
+}) {
   if (!contributors || contributors.length === 0) {
     return <span className="text-gray-500 dark:text-gray-400">None</span>;
   }
@@ -186,25 +332,27 @@ const ContributionsList = ({
       })}
     </ul>
   );
-};
+});
 
-const RegistryItemDragHandle = ({
+const RegistryItemDragHandle = memo(function RegistryItemDragHandle({
   dragHandleProps,
   itemLabel,
 }: {
   dragHandleProps: DraggableProvidedDragHandleProps | null | undefined;
   itemLabel: string;
-}) => (
-  <div
-    {...dragHandleProps}
-    aria-label={`Reorder ${itemLabel}`}
-    className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded p-1 transition-colors"
-  >
-    <Icon name="DragHandle" className="h-5 w-5" />
-  </div>
-);
+}) {
+  return (
+    <div
+      {...dragHandleProps}
+      aria-label={`Reorder ${itemLabel}`}
+      className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded p-1 transition-colors"
+    >
+      <Icon name="DragHandle" className="h-5 w-5" />
+    </div>
+  );
+});
 
-const RegistryItemMoveButtons = ({
+const RegistryItemMoveButtons = memo(function RegistryItemMoveButtons({
   itemLabel,
   canMoveUp,
   canMoveDown,
@@ -214,38 +362,40 @@ const RegistryItemMoveButtons = ({
   canMoveUp: boolean;
   canMoveDown: boolean;
   onMove: (_direction: 'up' | 'down') => void;
-}) => (
-  <>
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      aria-label={`Move ${itemLabel} up`}
-      disabled={!canMoveUp}
-      onClick={(e) => {
-        e.stopPropagation();
-        onMove('up');
-      }}
-    >
-      <Icon name="ArrowUp" className="h-4 w-4" />
-    </Button>
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      aria-label={`Move ${itemLabel} down`}
-      disabled={!canMoveDown}
-      onClick={(e) => {
-        e.stopPropagation();
-        onMove('down');
-      }}
-    >
-      <Icon name="ArrowDown" className="h-4 w-4" />
-    </Button>
-  </>
-);
+}) {
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label={`Move ${itemLabel} up`}
+        disabled={!canMoveUp}
+        onClick={(e) => {
+          e.stopPropagation();
+          onMove('up');
+        }}
+      >
+        <Icon name="ArrowUp" className="h-4 w-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-label={`Move ${itemLabel} down`}
+        disabled={!canMoveDown}
+        onClick={(e) => {
+          e.stopPropagation();
+          onMove('down');
+        }}
+      >
+        <Icon name="ArrowDown" className="h-4 w-4" />
+      </Button>
+    </>
+  );
+});
 
-const RegistryItemPriorityToggle = ({
+const RegistryItemPriorityToggle = memo(function RegistryItemPriorityToggle({
   itemName,
   isPriority,
   onToggle,
@@ -253,32 +403,34 @@ const RegistryItemPriorityToggle = ({
   itemName: string;
   isPriority: boolean;
   onToggle: () => void;
-}) => (
-  <Button
-    type="button"
-    variant="outline"
-    size="sm"
-    pressed={isPriority}
-    aria-label={itemName ? `Most Wanted: ${itemName}` : 'Most Wanted: unnamed item'}
-    onClick={(e) => {
-      e.stopPropagation();
-      onToggle();
-    }}
-    className={
-      isPriority
-        ? 'bg-amber-100 text-amber-900 border-amber-400 hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200 dark:border-amber-600'
-        : ''
-    }
-  >
-    <Icon
-      name="Star"
-      className={isPriority ? 'h-4 w-4 fill-current mr-1' : 'h-4 w-4 mr-1'}
-    />
-    Most Wanted
-  </Button>
-);
+}) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      pressed={isPriority}
+      aria-label={itemName ? `Most Wanted: ${itemName}` : 'Most Wanted: unnamed item'}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      className={
+        isPriority
+          ? 'bg-amber-100 text-amber-900 border-amber-400 hover:bg-amber-200 dark:bg-amber-900/50 dark:text-amber-200 dark:border-amber-600'
+          : ''
+      }
+    >
+      <Icon
+        name="Star"
+        className={isPriority ? 'h-4 w-4 fill-current mr-1' : 'h-4 w-4 mr-1'}
+      />
+      Most Wanted
+    </Button>
+  );
+});
 
-const RegistryItemBadges = ({
+const RegistryItemBadges = memo(function RegistryItemBadges({
   itemId,
   isSample,
   isUnconfiguredFund,
@@ -288,7 +440,7 @@ const RegistryItemBadges = ({
   isSample?: boolean;
   isUnconfiguredFund: boolean;
   variant: RegistryLayoutVariant;
-}) => {
+}) {
   const badgeLayoutClass =
     variant === 'desktop'
       ? 'ml-2 inline-flex items-center text-xs font-medium px-2 py-0.5 rounded'
@@ -313,9 +465,13 @@ const RegistryItemBadges = ({
       )}
     </>
   );
-};
+});
 
-const RegistryItemPaymentHandlePill = ({ item }: { item: RegistryItem }) => {
+const RegistryItemPaymentHandlePill = memo(function RegistryItemPaymentHandlePill({
+  item,
+}: {
+  item: RegistryItem;
+}) {
   const rawHandle = item.paymentHandle?.trim();
   if (!rawHandle) return null;
 
@@ -337,15 +493,15 @@ const RegistryItemPaymentHandlePill = ({ item }: { item: RegistryItem }) => {
       </span>
     </div>
   );
-};
+});
 
-const RegistryItemPriceAndTarget = ({
+const RegistryItemPriceAndTarget = memo(function RegistryItemPriceAndTarget({
   item,
   variant,
 }: {
   item: RegistryItem;
   variant: RegistryLayoutVariant;
-}) => {
+}) {
   const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
   const { requestedUnits } = getItemUnitCounts(item);
   const totalTargetAmount = getItemTotalTargetAmount(item);
@@ -370,15 +526,15 @@ const RegistryItemPriceAndTarget = ({
   }
 
   return <span className="font-semibold">{formatCurrency(item.price)}</span>;
-};
+});
 
-const RegistryItemFundingStatus = ({
+const RegistryItemFundingStatus = memo(function RegistryItemFundingStatus({
   item,
   variant,
 }: {
   item: RegistryItem;
   variant: RegistryLayoutVariant;
-}) => {
+}) {
   const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
   const { requestedUnits, claimedUnits } = getItemUnitCounts(item);
   const totalTargetAmount = getItemTotalTargetAmount(item);
@@ -447,9 +603,9 @@ const RegistryItemFundingStatus = ({
       )}
     </div>
   );
-};
+});
 
-const RegistryItemActions = ({
+const RegistryItemActions = memo(function RegistryItemActions({
   itemName,
   variant,
   canResetClaims,
@@ -465,7 +621,7 @@ const RegistryItemActions = ({
   onResetClaims?: () => void;
   onEdit: () => void;
   onDelete: (_event: React.MouseEvent<HTMLButtonElement>) => void;
-}) => {
+}) {
   const buttonClassName = variant === 'mobile' ? 'flex-1' : undefined;
 
   return (
@@ -504,7 +660,517 @@ const RegistryItemActions = ({
       </Button>
     </>
   );
-};
+});
+
+interface RegistryItemRowProps {
+  item: RegistryItem;
+  index: number;
+  isPriority: boolean;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  itemLabel: string;
+  isUnconfiguredFund: boolean;
+  canResetClaims: boolean;
+  isUnclaimPending: boolean;
+  pendingContributorId: string | null;
+  onMoveItem: (_index: number, _direction: 'up' | 'down') => Promise<void>;
+  onTogglePriority: (_item: RegistryItem) => Promise<void>;
+  onResetClaims: (_item: RegistryItem) => Promise<void>;
+  onEditItem: (_itemId: string) => void;
+  onDeleteItem: (
+    _event: React.MouseEvent<HTMLButtonElement>,
+    _itemId: string,
+    _variant: RegistryLayoutVariant
+  ) => Promise<void>;
+  onContributorAction: (
+    _contributorId: string,
+    _contributorName: string,
+    _action: 'confirm' | 'remind' | 'void'
+  ) => Promise<void>;
+  onEditContributor: (_contributor: AdminContributorEntry) => void;
+  onDeleteContributor: (_contributor: AdminContributorEntry) => Promise<void>;
+}
+
+const DesktopRegistryItemRow = memo(function DesktopRegistryItemRow({
+  item,
+  index,
+  isPriority,
+  canMoveUp,
+  canMoveDown,
+  itemLabel,
+  isUnconfiguredFund,
+  canResetClaims,
+  isUnclaimPending,
+  pendingContributorId,
+  onMoveItem,
+  onTogglePriority,
+  onResetClaims,
+  onEditItem,
+  onDeleteItem,
+  onContributorAction,
+  onEditContributor,
+  onDeleteContributor,
+}: RegistryItemRowProps) {
+  const handleMove = useCallback(
+    (direction: 'up' | 'down') => {
+      void onMoveItem(index, direction);
+    },
+    [onMoveItem, index]
+  );
+
+  const handleToggle = useCallback(() => {
+    void onTogglePriority(item);
+  }, [onTogglePriority, item]);
+
+  const handleReset = useCallback(() => {
+    void onResetClaims(item);
+  }, [onResetClaims, item]);
+
+  const handleEdit = useCallback(() => {
+    onEditItem(item.id);
+  }, [onEditItem, item.id]);
+
+  const handleDelete = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      void onDeleteItem(event, item.id, 'desktop');
+    },
+    [onDeleteItem, item.id]
+  );
+
+  return (
+    <Draggable draggableId={item.id} index={index}>
+      {(draggableProvided) => (
+        <TableRow
+          ref={draggableProvided.innerRef}
+          {...draggableProvided.draggableProps}
+        >
+          <TableCell>
+            <div className="flex items-center gap-1">
+              <RegistryItemDragHandle
+                dragHandleProps={draggableProvided.dragHandleProps}
+                itemLabel={itemLabel}
+              />
+              <RegistryItemMoveButtons
+                itemLabel={itemLabel}
+                canMoveUp={canMoveUp}
+                canMoveDown={canMoveDown}
+                onMove={handleMove}
+              />
+            </div>
+          </TableCell>
+          <TableCell className="font-semibold">
+            <div>
+              <span>{item.name}</span>
+              <RegistryItemBadges
+                itemId={item.id}
+                isSample={item.isSample}
+                isUnconfiguredFund={isUnconfiguredFund}
+                variant="desktop"
+              />
+            </div>
+            <RegistryItemPaymentHandlePill item={item} />
+          </TableCell>
+          <TableCell>
+            <RegistryItemPriorityToggle
+              itemName={item.name}
+              isPriority={isPriority}
+              onToggle={handleToggle}
+            />
+          </TableCell>
+          <TableCell>
+            <RegistryItemPriceAndTarget item={item} variant="desktop" />
+          </TableCell>
+          <TableCell>
+            <RegistryItemFundingStatus item={item} variant="desktop" />
+          </TableCell>
+          <TableCell>
+            <ContributionsList
+              contributors={item.contributors}
+              onContributorAction={onContributorAction}
+              onEditContributor={onEditContributor}
+              onDeleteContributor={onDeleteContributor}
+              pendingContributorId={pendingContributorId}
+            />
+          </TableCell>
+          <TableCell className="space-x-2">
+            <RegistryItemActions
+              itemName={item.name}
+              variant="desktop"
+              canResetClaims={canResetClaims}
+              isUnclaimPending={isUnclaimPending}
+              onResetClaims={handleReset}
+              onEdit={handleEdit}
+              onDelete={handleDelete}
+            />
+          </TableCell>
+        </TableRow>
+      )}
+    </Draggable>
+  );
+});
+
+const MobileRegistryItemRow = memo(function MobileRegistryItemRow({
+  item,
+  index,
+  isPriority,
+  canMoveUp,
+  canMoveDown,
+  itemLabel,
+  isUnconfiguredFund,
+  canResetClaims,
+  isUnclaimPending,
+  pendingContributorId,
+  onMoveItem,
+  onTogglePriority,
+  onResetClaims,
+  onEditItem,
+  onDeleteItem,
+  onContributorAction,
+  onEditContributor,
+  onDeleteContributor,
+}: RegistryItemRowProps) {
+  const handleMove = useCallback(
+    (direction: 'up' | 'down') => {
+      void onMoveItem(index, direction);
+    },
+    [onMoveItem, index]
+  );
+
+  const handleToggle = useCallback(() => {
+    void onTogglePriority(item);
+  }, [onTogglePriority, item]);
+
+  const handleReset = useCallback(() => {
+    void onResetClaims(item);
+  }, [onResetClaims, item]);
+
+  const handleEdit = useCallback(() => {
+    onEditItem(item.id);
+  }, [onEditItem, item.id]);
+
+  const handleDelete = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      void onDeleteItem(event, item.id, 'mobile');
+    },
+    [onDeleteItem, item.id]
+  );
+
+  return (
+    <Draggable draggableId={item.id} index={index}>
+      {(draggableProvided) => (
+        <div
+          ref={draggableProvided.innerRef}
+          {...draggableProvided.draggableProps}
+          className="rounded-xl shadow-lg bg-white dark:bg-gray-800 p-4 flex flex-col gap-2 border border-primary dark:border-gray-700"
+        >
+          <div className="flex justify-between items-start mb-1 gap-2">
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <RegistryItemDragHandle
+                  dragHandleProps={draggableProvided.dragHandleProps}
+                  itemLabel={itemLabel}
+                />
+                <span className="font-bold text-lg text-primary">{item.name}</span>
+              </div>
+              <RegistryItemPaymentHandlePill item={item} />
+            </div>
+            <RegistryItemPriceAndTarget item={item} variant="mobile" />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <div className="flex flex-wrap gap-2 text-xs">
+              <RegistryItemBadges
+                itemId={item.id}
+                isSample={item.isSample}
+                isUnconfiguredFund={isUnconfiguredFund}
+                variant="mobile"
+              />
+              <span
+                className={`px-2 py-1 rounded-full ${item.purchased ? 'bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-200' : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/50 dark:text-yellow-200'}`}
+              >
+                {item.purchased ? 'Claimed' : 'Available'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <RegistryItemPriorityToggle
+                itemName={item.name}
+                isPriority={isPriority}
+                onToggle={handleToggle}
+              />
+              <RegistryItemMoveButtons
+                itemLabel={itemLabel}
+                canMoveUp={canMoveUp}
+                canMoveDown={canMoveDown}
+                onMove={handleMove}
+              />
+            </div>
+          </div>
+          <RegistryItemFundingStatus item={item} variant="mobile" />
+          <div className="mb-2">
+            <span className="font-semibold">Contributions:</span>
+            <div className="ml-2 mt-1">
+              <ContributionsList
+                contributors={item.contributors}
+                onContributorAction={onContributorAction}
+                onEditContributor={onEditContributor}
+                onDeleteContributor={onDeleteContributor}
+                pendingContributorId={pendingContributorId}
+              />
+            </div>
+          </div>
+          <div className="flex gap-2 mt-2">
+            <RegistryItemActions
+              itemName={item.name}
+              variant="mobile"
+              canResetClaims={canResetClaims}
+              isUnclaimPending={isUnclaimPending}
+              onResetClaims={handleReset}
+              onEdit={handleEdit}
+              onDelete={handleDelete}
+            />
+          </div>
+        </div>
+      )}
+    </Draggable>
+  );
+});
+
+interface EditContributionFormProps {
+  contributor: AdminContributorEntry;
+  isSavingRef: React.RefObject<boolean>;
+  onClose: () => void;
+  onUpdateContributor: (
+    _contributorId: string,
+    _data: {
+      name?: string;
+      email?: string | null;
+      amount?: number;
+      status?: ContributorStatus;
+      message?: string | null;
+      confirmVerifiedPayment?: boolean;
+    }
+  ) => Promise<unknown>;
+  onPendingContributorChange: (_contributorId: string | null) => void;
+  onAnnounce: (_message: string) => void;
+}
+
+function EditContributionForm({
+  contributor,
+  isSavingRef,
+  onClose,
+  onUpdateContributor,
+  onPendingContributorChange,
+  onAnnounce,
+}: EditContributionFormProps) {
+  const { addToast, confirm } = useToast();
+  const [editContributorName, setEditContributorName] = useState<string>(
+    () => contributor.name || ''
+  );
+  const [editContributorEmail, setEditContributorEmail] = useState<string>(
+    () => contributor.email || ''
+  );
+  const [editContributorAmount, setEditContributorAmount] = useState<string>(
+    () => String(contributor.amount ?? '')
+  );
+  const [editContributorStatus, setEditContributorStatus] = useState<ContributorStatus>(() =>
+    normalizeContributorStatus(contributor.status)
+  );
+  const [editContributorMessage, setEditContributorMessage] = useState<string>(
+    () => contributor.message || ''
+  );
+  const [isSavingContributorEdit, setIsSavingContributorEdit] = useState<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      isSavingRef.current = false;
+    };
+  }, [isSavingRef]);
+
+  const handleSaveContributorEdit = async (e: React.SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!contributor.id) return;
+
+    const trimmedName = editContributorName.trim();
+    const parsedAmount = Number(editContributorAmount);
+    if (!trimmedName) {
+      addToast('Contributor name is required.', 'error');
+      return;
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      addToast('Contribution amount must be a positive number.', 'error');
+      return;
+    }
+
+    const verifiedRef = contributor.stripeChargeId || contributor.stripePaymentIntentId;
+    const hasVerifiedPayment = Boolean(verifiedRef);
+
+    if (hasVerifiedPayment) {
+      const confirmed = await confirm(
+        `Warning: ${contributor.name} has a verified Stripe payment (${verifiedRef}). Editing this claim will NOT automatically refund or adjust the Stripe payment. Proceed with saving changes?`
+      );
+      if (!confirmed) return;
+    }
+
+    isSavingRef.current = true;
+    setIsSavingContributorEdit(true);
+    onPendingContributorChange(contributor.id);
+    try {
+      await onUpdateContributor(contributor.id, {
+        name: trimmedName,
+        email: editContributorEmail.trim() || null,
+        amount: parsedAmount,
+        status: editContributorStatus,
+        message: editContributorMessage.trim() || null,
+        confirmVerifiedPayment: hasVerifiedPayment,
+      });
+      const feedback = `Updated contribution from ${trimmedName}.`;
+      onAnnounce(feedback);
+      addToast(feedback, 'success');
+      onClose();
+    } catch (err: unknown) {
+      addToast(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to update contributor record.',
+        'error'
+      );
+    } finally {
+      isSavingRef.current = false;
+      setIsSavingContributorEdit(false);
+      onPendingContributorChange(null);
+    }
+  };
+
+  const verifiedRef = contributor.stripeChargeId || contributor.stripePaymentIntentId;
+
+  return (
+    <div className="space-y-4">
+      {verifiedRef && (
+        <div
+          role="alert"
+          className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 text-xs"
+        >
+          Verified Stripe payment ({verifiedRef}) is linked to this record. Saving changes updates the registry ledger only and will require confirmation.
+        </div>
+      )}
+      <form onSubmit={handleSaveContributorEdit} className="space-y-3">
+        <FormGroup>
+          <Label htmlFor="edit-contributor-name">Contributor Name</Label>
+          <Input
+            id="edit-contributor-name"
+            type="text"
+            value={editContributorName}
+            onChange={(e) => setEditContributorName(e.target.value)}
+            required
+          />
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="edit-contributor-amount">Contribution Amount ($)</Label>
+          <Input
+            id="edit-contributor-amount"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={editContributorAmount}
+            onChange={(e) => setEditContributorAmount(e.target.value)}
+            required
+          />
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="edit-contributor-email">Contributor Email (Optional)</Label>
+          <Input
+            id="edit-contributor-email"
+            type="email"
+            value={editContributorEmail}
+            onChange={(e) => setEditContributorEmail(e.target.value)}
+          />
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="edit-contributor-status">Claim Status</Label>
+          <select
+            id="edit-contributor-status"
+            value={editContributorStatus}
+            onChange={(e) => setEditContributorStatus(e.target.value as ContributorStatus)}
+            className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
+          >
+            <option value="RESERVED">RESERVED</option>
+            <option value="CONFIRMED">CONFIRMED</option>
+            <option value="CANCELLED">CANCELLED</option>
+            <option value="REFUNDED">REFUNDED</option>
+          </select>
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="edit-contributor-message">Personal Message (Optional)</Label>
+          <Textarea
+            id="edit-contributor-message"
+            rows={2}
+            value={editContributorMessage}
+            onChange={(e) => setEditContributorMessage(e.target.value)}
+          />
+        </FormGroup>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={isSavingContributorEdit}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={isSavingContributorEdit}
+          >
+            {isSavingContributorEdit ? 'Saving...' : 'Save Changes'}
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+const EditContributionDialog = memo(function EditContributionDialog({
+  contributor,
+  onClose,
+  onUpdateContributor,
+  onPendingContributorChange,
+  onAnnounce,
+}: {
+  contributor: AdminContributorEntry | null;
+  onClose: () => void;
+  onUpdateContributor: EditContributionFormProps['onUpdateContributor'];
+  onPendingContributorChange: (_contributorId: string | null) => void;
+  onAnnounce: (_message: string) => void;
+}) {
+  const isSavingRef = useRef<boolean>(false);
+
+  const handleDialogClose = useCallback(() => {
+    if (!isSavingRef.current) {
+      onClose();
+    }
+  }, [onClose]);
+
+  return (
+    <Dialog
+      isOpen={Boolean(contributor)}
+      onClose={handleDialogClose}
+      title="Edit Contribution"
+      className="max-w-md w-full"
+    >
+      {contributor && (
+        <EditContributionForm
+          key={contributor.id || `${contributor.name}-${contributor.date}`}
+          contributor={contributor}
+          isSavingRef={isSavingRef}
+          onClose={onClose}
+          onUpdateContributor={onUpdateContributor}
+          onPendingContributorChange={onPendingContributorChange}
+          onAnnounce={onAnnounce}
+        />
+      )}
+    </Dialog>
+  );
+});
 
 /**
  * @page AdminRegistryPage
@@ -513,6 +1179,13 @@ const RegistryItemActions = ({
  */
 export default function AdminRegistryPage() {
   const router = useRouter();
+  const routerRef = useRef(router);
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
+
+  const layoutVariant = useRegistryLayoutVariant();
+
   const {
     data: items,
     externalStores = [],
@@ -534,364 +1207,351 @@ export default function AdminRegistryPage() {
   const [announcement, setAnnouncement] = useState<string>('');
   const [pendingContributorId, setPendingContributorId] = useState<string | null>(null);
   const [pendingUnclaimItemId, setPendingUnclaimItemId] = useState<string | null>(null);
-
   const [editingContributor, setEditingContributor] = useState<AdminContributorEntry | null>(null);
-  const [editContributorName, setEditContributorName] = useState<string>('');
-  const [editContributorEmail, setEditContributorEmail] = useState<string>('');
-  const [editContributorAmount, setEditContributorAmount] = useState<string>('');
-  const [editContributorStatus, setEditContributorStatus] =
-    useState<ContributorStatus>('CONFIRMED');
-  const [editContributorMessage, setEditContributorMessage] = useState<string>('');
-  const [isSavingContributorEdit, setIsSavingContributorEdit] = useState<boolean>(false);
 
-  const openEditContributor = (contributor: AdminContributorEntry) => {
+  const openEditContributor = useCallback((contributor: AdminContributorEntry) => {
     setEditingContributor(contributor);
-    setEditContributorName(contributor.name || '');
-    setEditContributorEmail(contributor.email || '');
-    setEditContributorAmount(String(contributor.amount ?? ''));
-    const normalized = (contributor.status || 'CONFIRMED').toUpperCase();
-    setEditContributorStatus(
-      normalized === 'RESERVED' ||
-        normalized === 'CONFIRMED' ||
-        normalized === 'CANCELLED' ||
-        normalized === 'REFUNDED'
-        ? (normalized as ContributorStatus)
-        : 'CONFIRMED'
-    );
-    setEditContributorMessage(contributor.message || '');
-  };
+  }, []);
 
-  const closeEditContributor = () => {
+  const closeEditContributor = useCallback(() => {
     setEditingContributor(null);
-  };
+  }, []);
 
-  const handleSaveContributorEdit = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!editingContributor?.id) return;
+  const handleDeleteContributor = useCallback(
+    async (contributor: AdminContributorEntry) => {
+      if (!contributor.id) return;
+      const verifiedRef = contributor.stripeChargeId || contributor.stripePaymentIntentId;
+      const hasVerifiedPayment = Boolean(verifiedRef);
 
-    const trimmedName = editContributorName.trim();
-    const parsedAmount = Number(editContributorAmount);
-    if (!trimmedName) {
-      addToast('Contributor name is required.', 'error');
-      return;
-    }
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      addToast('Contribution amount must be a positive number.', 'error');
-      return;
-    }
+      const promptMessage = hasVerifiedPayment
+        ? `Warning: ${contributor.name} has a verified Stripe payment (${verifiedRef}). Deleting this contribution will permanently remove the claim record without issuing a Stripe refund. Are you sure you want to delete it?`
+        : `Delete the contribution from ${contributor.name}? This will permanently remove the claim record and recalculate the item balance.`;
 
-    const verifiedRef =
-      editingContributor.stripeChargeId || editingContributor.stripePaymentIntentId;
-    const hasVerifiedPayment = Boolean(verifiedRef);
-
-    if (hasVerifiedPayment) {
-      const confirmed = await confirm(
-        `Warning: ${editingContributor.name} has a verified Stripe payment (${verifiedRef}). Editing this claim will NOT automatically refund or adjust the Stripe payment. Proceed with saving changes?`
-      );
+      const confirmed = await confirm(promptMessage);
       if (!confirmed) return;
-    }
 
-    setIsSavingContributorEdit(true);
-    setPendingContributorId(editingContributor.id);
-    try {
-      await updateContributor(editingContributor.id, {
-        name: trimmedName,
-        email: editContributorEmail.trim() || null,
-        amount: parsedAmount,
-        status: editContributorStatus,
-        message: editContributorMessage.trim() || null,
-        confirmVerifiedPayment: hasVerifiedPayment,
+      setPendingContributorId(contributor.id);
+      try {
+        await deleteContributor(contributor.id, hasVerifiedPayment);
+        const feedback = `Deleted contribution from ${contributor.name}.`;
+        setAnnouncement(feedback);
+        addToast(feedback, 'success');
+      } catch (err: unknown) {
+        addToast(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to delete contributor record.',
+          'error'
+        );
+      } finally {
+        setPendingContributorId(null);
+      }
+    },
+    [confirm, deleteContributor, addToast]
+  );
+
+  const handleResetClaims = useCallback(
+    async (item: RegistryItem) => {
+      const itemLabel = item.name || item.id;
+      const activeContributors = (item.contributors || []).filter((c) => {
+        const st = (c.status || 'CONFIRMED').toUpperCase();
+        return st === 'RESERVED' || st === 'CONFIRMED';
       });
-      const feedback = `Updated contribution from ${trimmedName}.`;
-      setAnnouncement(feedback);
-      addToast(feedback, 'success');
-      closeEditContributor();
-    } catch (err: unknown) {
-      addToast(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Failed to update contributor record.',
-        'error'
+      const hasVerifiedPayment = activeContributors.some((c) =>
+        Boolean(c.stripePaymentIntentId || c.stripeChargeId)
       );
-    } finally {
-      setIsSavingContributorEdit(false);
-      setPendingContributorId(null);
-    }
-  };
+      const activeNames = activeContributors
+        .map((c) => c.name?.trim())
+        .filter((name): name is string => Boolean(name));
+      const contributorDetails =
+        activeContributors.length > 0
+          ? `${activeContributors.length} active ${activeContributors.length === 1 ? 'claim' : 'claims'}${
+            activeNames.length > 0 ? ` (${activeNames.join(', ')})` : ''
+          } totaling ${formatCurrency(item.amountContributed)}`
+          : `the claimed balance (${formatCurrency(item.amountContributed)})`;
 
-  const handleDeleteContributor = async (contributor: AdminContributorEntry) => {
-    if (!contributor.id) return;
-    const verifiedRef = contributor.stripeChargeId || contributor.stripePaymentIntentId;
-    const hasVerifiedPayment = Boolean(verifiedRef);
+      const promptMessage = hasVerifiedPayment
+        ? `Warning: "${itemLabel}" has ${contributorDetails} including a verified Stripe payment on file. Resetting claims will cancel active contributor records and reopen the gift WITHOUT automatically refunding the Stripe payment. Are you sure you want to reset claims on this gift?`
+        : `Reset claims on "${itemLabel}"? This will cancel ${contributorDetails}, reset the funded balance to $0.00, and reopen the gift for guests.`;
 
-    const promptMessage = hasVerifiedPayment
-      ? `Warning: ${contributor.name} has a verified Stripe payment (${verifiedRef}). Deleting this contribution will permanently remove the claim record without issuing a Stripe refund. Are you sure you want to delete it?`
-      : `Delete the contribution from ${contributor.name}? This will permanently remove the claim record and recalculate the item balance.`;
-
-    const confirmed = await confirm(promptMessage);
-    if (!confirmed) return;
-
-    setPendingContributorId(contributor.id);
-    try {
-      await deleteContributor(contributor.id, hasVerifiedPayment);
-      const feedback = `Deleted contribution from ${contributor.name}.`;
-      setAnnouncement(feedback);
-      addToast(feedback, 'success');
-    } catch (err: unknown) {
-      addToast(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Failed to delete contributor record.',
-        'error'
-      );
-    } finally {
-      setPendingContributorId(null);
-    }
-  };
-
-  const hasActiveClaimsOrFunding = (item: RegistryItem): boolean => {
-    if (item.purchased || (Number(item.amountContributed) || 0) > 0) {
-      return true;
-    }
-    return (item.contributors || []).some((c) => {
-      const st = (c.status || 'CONFIRMED').toUpperCase();
-      return st === 'RESERVED' || st === 'CONFIRMED';
-    });
-  };
-
-  const handleResetClaims = async (item: RegistryItem) => {
-    const itemLabel = item.name || item.id;
-    const activeContributors = (item.contributors || []).filter((c) => {
-      const st = (c.status || 'CONFIRMED').toUpperCase();
-      return st === 'RESERVED' || st === 'CONFIRMED';
-    });
-    const hasVerifiedPayment = activeContributors.some((c) =>
-      Boolean(c.stripePaymentIntentId || c.stripeChargeId)
-    );
-    const activeNames = activeContributors
-      .map((c) => c.name?.trim())
-      .filter((name): name is string => Boolean(name));
-    const contributorDetails =
-      activeContributors.length > 0
-        ? `${activeContributors.length} active ${activeContributors.length === 1 ? 'claim' : 'claims'}${
-          activeNames.length > 0 ? ` (${activeNames.join(', ')})` : ''
-        } totaling ${formatCurrency(item.amountContributed)}`
-        : `the claimed balance (${formatCurrency(item.amountContributed)})`;
-
-    const promptMessage = hasVerifiedPayment
-      ? `Warning: "${itemLabel}" has ${contributorDetails} including a verified Stripe payment on file. Resetting claims will cancel active contributor records and reopen the gift WITHOUT automatically refunding the Stripe payment. Are you sure you want to reset claims on this gift?`
-      : `Reset claims on "${itemLabel}"? This will cancel ${contributorDetails}, reset the funded balance to $0.00, and reopen the gift for guests.`;
-
-    const confirmed = await confirm(promptMessage);
-    if (!confirmed) return;
-
-    setPendingUnclaimItemId(item.id);
-    try {
-      await unclaimItem(item.id, hasVerifiedPayment);
-      const feedback = `Reset claims on ${itemLabel}.`;
-      setAnnouncement(feedback);
-      addToast(feedback, 'success');
-    } catch (err: unknown) {
-      addToast(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Failed to reset claims on registry item.',
-        'error'
-      );
-    } finally {
-      setPendingUnclaimItemId(null);
-    }
-  };
-
-  const handleContributorAction = async (
-    contributorId: string,
-    contributorName: string,
-    action: 'confirm' | 'remind' | 'void'
-  ) => {
-    if (action === 'void') {
-      const confirmed = await confirm(
-        `Void the contribution from ${contributorName}? This keeps the contributor record for history while reopening the gift balance.`
-      );
+      const confirmed = await confirm(promptMessage);
       if (!confirmed) return;
-    }
 
-    setPendingContributorId(contributorId);
-    try {
-      await performContributorAction(contributorId, action);
-      const feedback =
-        action === 'confirm'
-          ? `Confirmed contribution from ${contributorName}.`
-          : action === 'remind'
-            ? `Sent polite reminder email to ${contributorName}.`
-            : `Voided contribution from ${contributorName}.`;
-      setAnnouncement(feedback);
-      addToast(feedback, 'success');
-    } catch (err: unknown) {
-      addToast(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Failed to update contributor record.',
-        'error'
-      );
-    } finally {
-      setPendingContributorId(null);
-    }
-  };
+      setPendingUnclaimItemId(item.id);
+      try {
+        await unclaimItem(item.id, hasVerifiedPayment);
+        const feedback = `Reset claims on ${itemLabel}.`;
+        setAnnouncement(feedback);
+        addToast(feedback, 'success');
+      } catch (err: unknown) {
+        addToast(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to reset claims on registry item.',
+          'error'
+        );
+      } finally {
+        setPendingUnclaimItemId(null);
+      }
+    },
+    [confirm, unclaimItem, addToast]
+  );
 
-  const safeItems = Array.isArray(items) ? items : [];
-  const mostWantedItems = safeItems.filter((item) => Boolean(item.isMostWanted));
-  const standardItems = safeItems.filter((item) => !item.isMostWanted);
-  const orderedItems = [...mostWantedItems, ...standardItems];
+  const handleContributorAction = useCallback(
+    async (
+      contributorId: string,
+      contributorName: string,
+      action: 'confirm' | 'remind' | 'void'
+    ) => {
+      if (action === 'void') {
+        const confirmed = await confirm(
+          `Void the contribution from ${contributorName}? This keeps the contributor record for history while reopening the gift balance.`
+        );
+        if (!confirmed) return;
+      }
 
-  const hasFundWithoutHandle = safeItems.some(
-    (item) =>
-      !item.isSample &&
-      !item.purchased &&
-      (item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND' || item.isGroupGift) &&
-      !(item.paymentHandle && item.paymentHandle.trim())
+      setPendingContributorId(contributorId);
+      try {
+        await performContributorAction(contributorId, action);
+        const feedback =
+          action === 'confirm'
+            ? `Confirmed contribution from ${contributorName}.`
+            : action === 'remind'
+              ? `Sent polite reminder email to ${contributorName}.`
+              : `Voided contribution from ${contributorName}.`;
+        setAnnouncement(feedback);
+        addToast(feedback, 'success');
+      } catch (err: unknown) {
+        addToast(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to update contributor record.',
+          'error'
+        );
+      } finally {
+        setPendingContributorId(null);
+      }
+    },
+    [confirm, performContributorAction, addToast]
+  );
+
+  const safeItems = useMemo<RegistryItem[]>(
+    () => (Array.isArray(items) ? items : []),
+    [items]
+  );
+  const mostWantedItems = useMemo(
+    () => safeItems.filter((item) => Boolean(item.isMostWanted)),
+    [safeItems]
+  );
+  const standardItems = useMemo(
+    () => safeItems.filter((item) => !item.isMostWanted),
+    [safeItems]
+  );
+  const orderedItems = useMemo(
+    () => [...mostWantedItems, ...standardItems],
+    [mostWantedItems, standardItems]
+  );
+
+  const hasFundWithoutHandle = useMemo(
+    () => safeItems.some(isFundMissingPaymentHandle),
+    [safeItems]
   );
   const { cardCheckoutEnabled, defaultPaymentHandle, isCapabilitiesLoading } =
     useRegistryCapabilities({
       enabled: !isLoading && !error && hasFundWithoutHandle,
     });
   const hasDefaultHandle = Boolean(defaultPaymentHandle && defaultPaymentHandle.trim());
-  const isUnconfiguredFundItem = (item: (typeof safeItems)[number]) =>
-    !isCapabilitiesLoading &&
-    !cardCheckoutEnabled &&
-    !hasDefaultHandle &&
-    !item.isSample &&
-    !item.purchased &&
-    (item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND' || item.isGroupGift) &&
-    !(item.paymentHandle && item.paymentHandle.trim());
-  const unconfiguredFunds = safeItems.filter(isUnconfiguredFundItem);
+  const showUnconfiguredFundWarning =
+    !isCapabilitiesLoading && !cardCheckoutEnabled && !hasDefaultHandle;
 
-  const preparedItems: PreparedRegistryItem[] = orderedItems.map((item, index) => {
-    const isPriority = Boolean(item.isMostWanted);
-    const groupLength = isPriority ? mostWantedItems.length : standardItems.length;
-    const groupIndex = isPriority ? index : index - mostWantedItems.length;
+  const unconfiguredFunds = useMemo(
+    () =>
+      showUnconfiguredFundWarning
+        ? safeItems.filter(isFundMissingPaymentHandle)
+        : [],
+    [safeItems, showUnconfiguredFundWarning]
+  );
 
-    return {
-      item,
-      index,
-      isPriority,
-      groupIndex,
-      canMoveUp: groupIndex > 0,
-      canMoveDown: groupIndex < groupLength - 1,
-      itemLabel: item.name || item.id,
-      isUnconfiguredFund: isUnconfiguredFundItem(item),
-    };
+  const preparedItems = useMemo<PreparedRegistryItem[]>(
+    () =>
+      orderedItems.map((item, index) => {
+        const isPriority = Boolean(item.isMostWanted);
+        const groupLength = isPriority ? mostWantedItems.length : standardItems.length;
+        const groupIndex = isPriority ? index : index - mostWantedItems.length;
+
+        return {
+          item,
+          index,
+          isPriority,
+          groupIndex,
+          canMoveUp: groupIndex > 0,
+          canMoveDown: groupIndex < groupLength - 1,
+          itemLabel: item.name || item.id,
+          isUnconfiguredFund:
+            showUnconfiguredFundWarning && isFundMissingPaymentHandle(item),
+          canResetClaims: hasActiveClaimsOrFunding(item),
+        };
+      }),
+    [orderedItems, mostWantedItems.length, standardItems.length, showUnconfiguredFundWarning]
+  );
+
+  const catalogOrderRef = useRef({
+    orderedItems,
+    mostWantedCount: mostWantedItems.length,
+    standardCount: standardItems.length,
   });
+  useEffect(() => {
+    catalogOrderRef.current = {
+      orderedItems,
+      mostWantedCount: mostWantedItems.length,
+      standardCount: standardItems.length,
+    };
+  }, [orderedItems, mostWantedItems.length, standardItems.length]);
 
-  const { containerRef: desktopContainerRef, captureFocusTarget: captureDesktopFocus } = useFocusSuccessor<HTMLTableSectionElement>();
-  const { containerRef: mobileContainerRef, captureFocusTarget: captureMobileFocus } = useFocusSuccessor<HTMLDivElement>();
+  const { containerRef: desktopContainerRef, captureFocusTarget: captureDesktopFocus } =
+    useFocusSuccessor<HTMLTableSectionElement>();
+  const { containerRef: mobileContainerRef, captureFocusTarget: captureMobileFocus } =
+    useFocusSuccessor<HTMLDivElement>();
 
-  const handleMoveItem = async (index: number, direction: 'up' | 'down') => {
-    const currentItem = orderedItems[index];
-    if (!currentItem) return;
+  const handleMoveItem = useCallback(
+    async (index: number, direction: 'up' | 'down') => {
+      const {
+        orderedItems: currentOrderedItems,
+        mostWantedCount,
+        standardCount,
+      } = catalogOrderRef.current;
+      const currentItem = currentOrderedItems[index];
+      if (!currentItem) return;
 
-    const isPriority = Boolean(currentItem.isMostWanted);
-    const groupStart = isPriority ? 0 : mostWantedItems.length;
-    const groupLength = isPriority ? mostWantedItems.length : standardItems.length;
-    const groupIndex = index - groupStart;
-    const targetGroupIndex = direction === 'up' ? groupIndex - 1 : groupIndex + 1;
+      const isPriority = Boolean(currentItem.isMostWanted);
+      const groupStart = isPriority ? 0 : mostWantedCount;
+      const groupLength = isPriority ? mostWantedCount : standardCount;
+      const groupIndex = index - groupStart;
+      const targetGroupIndex = direction === 'up' ? groupIndex - 1 : groupIndex + 1;
 
-    if (targetGroupIndex < 0 || targetGroupIndex >= groupLength) return;
+      if (targetGroupIndex < 0 || targetGroupIndex >= groupLength) return;
 
-    const targetIndex = groupStart + targetGroupIndex;
-    const nextItems = Array.from(orderedItems);
-    const [movedItem] = nextItems.splice(index, 1);
-    nextItems.splice(targetIndex, 0, movedItem);
+      const targetIndex = groupStart + targetGroupIndex;
+      const nextItems = Array.from(currentOrderedItems);
+      const [movedItem] = nextItems.splice(index, 1);
+      nextItems.splice(targetIndex, 0, movedItem);
 
-    const itemLabel = movedItem.name || movedItem.id;
-    setAnnouncement(
-      `Moved ${itemLabel} ${direction} to position ${targetGroupIndex + 1} of ${groupLength}`
-    );
+      const itemLabel = movedItem.name || movedItem.id;
+      setAnnouncement(
+        `Moved ${itemLabel} ${direction} to position ${targetGroupIndex + 1} of ${groupLength}`
+      );
 
-    try {
-      await reorderItems(nextItems.map((entry) => entry.id));
-    } catch {
-      // Rollback and error feedback are handled by useAdminRegistry hook
-    }
-  };
-
-  const handleDragEnd = async (result: DropResult) => {
-    if (!result.destination) return;
-
-    const sourceIndex = result.source.index;
-    const destinationIndex = result.destination.index;
-
-    if (sourceIndex === destinationIndex) return;
-
-    const draggedItem = orderedItems[sourceIndex];
-    const destinationSlotItem = orderedItems[destinationIndex];
-    if (!draggedItem || !destinationSlotItem) return;
-
-    const isPriority = Boolean(draggedItem.isMostWanted);
-    if (Boolean(destinationSlotItem.isMostWanted) !== isPriority) {
-      return;
-    }
-
-    const groupStart = isPriority ? 0 : mostWantedItems.length;
-    const groupLength = isPriority ? mostWantedItems.length : standardItems.length;
-    const targetGroupIndex = destinationIndex - groupStart;
-
-    const nextItems = Array.from(orderedItems);
-    const [movedItem] = nextItems.splice(sourceIndex, 1);
-    nextItems.splice(destinationIndex, 0, movedItem);
-
-    const itemLabel = movedItem.name || movedItem.id;
-    setAnnouncement(
-      `Moved ${itemLabel} to position ${targetGroupIndex + 1} of ${groupLength}`
-    );
-
-    try {
-      await reorderItems(nextItems.map((entry) => entry.id));
-    } catch {
-      // Rollback and error feedback are handled by useAdminRegistry hook
-    }
-  };
-
-  const handleTogglePriority = async (item: (typeof orderedItems)[number]) => {
-    const nextMostWanted = !item.isMostWanted;
-    const itemLabel = item.name || item.id;
-    setAnnouncement(
-      nextMostWanted
-        ? `Marked ${itemLabel} as Most Wanted`
-        : `Removed Most Wanted from ${itemLabel}`
-    );
-
-    try {
-      await toggleMostWanted(item.id, nextMostWanted);
-    } catch {
-      // Rollback and error feedback are handled by useAdminRegistry hook
-    }
-  };
-
-  const handleDeleteItem = async (
-    event: React.MouseEvent<HTMLButtonElement>,
-    itemId: string,
-    variant: RegistryLayoutVariant
-  ) => {
-    const container = event.currentTarget.closest<HTMLElement>(
-      variant === 'desktop' ? 'tr' : '.rounded-xl'
-    );
-    if (!(await confirm('Are you sure you want to delete this item?'))) return;
-
-    if (container) {
-      if (variant === 'desktop') {
-        captureDesktopFocus(container);
-      } else {
-        captureMobileFocus(container);
+      try {
+        await reorderItems(nextItems.map((entry) => entry.id));
+      } catch {
+        // Rollback and error feedback are handled by useAdminRegistry hook
       }
-    }
+    },
+    [reorderItems]
+  );
 
-    try {
-      await remove(itemId);
-      addToast('Item deleted successfully.', 'success');
-    } catch {
-      // Error is handled by useAdminRegistry hook
-    }
-  };
+  const handleDragEnd = useCallback(
+    async (result: DropResult) => {
+      if (!result.destination) return;
+
+      const sourceIndex = result.source.index;
+      const destinationIndex = result.destination.index;
+
+      if (sourceIndex === destinationIndex) return;
+
+      const {
+        orderedItems: currentOrderedItems,
+        mostWantedCount,
+        standardCount,
+      } = catalogOrderRef.current;
+      const draggedItem = currentOrderedItems[sourceIndex];
+      const destinationSlotItem = currentOrderedItems[destinationIndex];
+      if (!draggedItem || !destinationSlotItem) return;
+
+      const isPriority = Boolean(draggedItem.isMostWanted);
+      if (Boolean(destinationSlotItem.isMostWanted) !== isPriority) {
+        return;
+      }
+
+      const groupStart = isPriority ? 0 : mostWantedCount;
+      const groupLength = isPriority ? mostWantedCount : standardCount;
+      const targetGroupIndex = destinationIndex - groupStart;
+
+      const nextItems = Array.from(currentOrderedItems);
+      const [movedItem] = nextItems.splice(sourceIndex, 1);
+      nextItems.splice(destinationIndex, 0, movedItem);
+
+      const itemLabel = movedItem.name || movedItem.id;
+      setAnnouncement(
+        `Moved ${itemLabel} to position ${targetGroupIndex + 1} of ${groupLength}`
+      );
+
+      try {
+        await reorderItems(nextItems.map((entry) => entry.id));
+      } catch {
+        // Rollback and error feedback are handled by useAdminRegistry hook
+      }
+    },
+    [reorderItems]
+  );
+
+  const handleTogglePriority = useCallback(
+    async (item: RegistryItem) => {
+      const nextMostWanted = !item.isMostWanted;
+      const itemLabel = item.name || item.id;
+      setAnnouncement(
+        nextMostWanted
+          ? `Marked ${itemLabel} as Most Wanted`
+          : `Removed Most Wanted from ${itemLabel}`
+      );
+
+      try {
+        await toggleMostWanted(item.id, nextMostWanted);
+      } catch {
+        // Rollback and error feedback are handled by useAdminRegistry hook
+      }
+    },
+    [toggleMostWanted]
+  );
+
+  const handleEditItem = useCallback((itemId: string) => {
+    routerRef.current.push(
+      buildRegistryEditItemHref(itemId, isDemoRuntimeFlagActive())
+    );
+  }, []);
+
+  const handleAddNewItem = useCallback(() => {
+    routerRef.current.push('/registry/add-item');
+  }, []);
+
+  const handleDeleteItem = useCallback(
+    async (
+      event: React.MouseEvent<HTMLButtonElement>,
+      itemId: string,
+      variant: RegistryLayoutVariant
+    ) => {
+      const container = event.currentTarget.closest<HTMLElement>(
+        variant === 'desktop' ? 'tr' : '.rounded-xl'
+      );
+      if (!(await confirm('Are you sure you want to delete this item?'))) return;
+
+      if (container) {
+        if (variant === 'desktop') {
+          captureDesktopFocus(container);
+        } else {
+          captureMobileFocus(container);
+        }
+      }
+
+      try {
+        await remove(itemId);
+        addToast('Item deleted successfully.', 'success');
+      } catch {
+        // Error is handled by useAdminRegistry hook
+      }
+    },
+    [confirm, captureDesktopFocus, captureMobileFocus, remove, addToast]
+  );
 
   if (isLoading) {
     return (
@@ -923,7 +1583,7 @@ export default function AdminRegistryPage() {
               Manage gifts, cash funds, linked store registries, priority ordering, and verified guest contributions.
             </p>
           </div>
-          <Button onClick={() => router.push('/registry/add-item')}>
+          <Button onClick={handleAddNewItem}>
             Add New Item
           </Button>
         </div>
@@ -966,329 +1626,134 @@ export default function AdminRegistryPage() {
           onAnnounce={setAnnouncement}
         />
 
-        {/* Responsive Table for Desktop, Cards for Mobile */}
-        <div className="hidden md:block">
-          <div className="overflow-x-auto rounded-xl shadow-lg bg-white dark:bg-gray-800 border border-primary dark:border-gray-700">
-            <DragDropContext onDragEnd={handleDragEnd}>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Order</TableHead>
-                    <TableHead>Item</TableHead>
-                    <TableHead>Priority</TableHead>
-                    <TableHead>Price &amp; Target</TableHead>
-                    <TableHead>Claimed/Funded</TableHead>
-                    <TableHead>Contributions</TableHead>
-                    <TableHead>Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <Droppable droppableId="desktop-registry-items">
-                  {(droppableProvided) => (
-                    <TableBody
-                      ref={mergeRefs(desktopContainerRef, droppableProvided.innerRef)}
-                      {...droppableProvided.droppableProps}
-                    >
-                      {preparedItems.map(
-                        ({
-                          item,
-                          index,
-                          isPriority,
-                          canMoveUp,
-                          canMoveDown,
-                          itemLabel,
-                          isUnconfiguredFund,
-                        }) => (
-                          <Draggable key={item.id} draggableId={item.id} index={index}>
-                            {(draggableProvided) => (
-                              <TableRow
-                                ref={draggableProvided.innerRef}
-                                {...draggableProvided.draggableProps}
-                              >
-                                <TableCell>
-                                  <div className="flex items-center gap-1">
-                                    <RegistryItemDragHandle
-                                      dragHandleProps={draggableProvided.dragHandleProps}
-                                      itemLabel={itemLabel}
-                                    />
-                                    <RegistryItemMoveButtons
-                                      itemLabel={itemLabel}
-                                      canMoveUp={canMoveUp}
-                                      canMoveDown={canMoveDown}
-                                      onMove={(direction) => void handleMoveItem(index, direction)}
-                                    />
-                                  </div>
-                                </TableCell>
-                                <TableCell className="font-semibold">
-                                  <div>
-                                    <span>{item.name}</span>
-                                    <RegistryItemBadges
-                                      itemId={item.id}
-                                      isSample={item.isSample}
-                                      isUnconfiguredFund={isUnconfiguredFund}
-                                      variant="desktop"
-                                    />
-                                  </div>
-                                  <RegistryItemPaymentHandlePill item={item} />
-                                </TableCell>
-                                <TableCell>
-                                  <RegistryItemPriorityToggle
-                                    itemName={item.name}
-                                    isPriority={isPriority}
-                                    onToggle={() => void handleTogglePriority(item)}
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <RegistryItemPriceAndTarget item={item} variant="desktop" />
-                                </TableCell>
-                                <TableCell>
-                                  <RegistryItemFundingStatus item={item} variant="desktop" />
-                                </TableCell>
-                                <TableCell>
-                                  <ContributionsList
-                                    contributors={item.contributors}
-                                    onContributorAction={handleContributorAction}
-                                    onEditContributor={openEditContributor}
-                                    onDeleteContributor={handleDeleteContributor}
-                                    pendingContributorId={pendingContributorId}
-                                  />
-                                </TableCell>
-                                <TableCell className="space-x-2">
-                                  <RegistryItemActions
-                                    itemName={item.name}
-                                    variant="desktop"
-                                    canResetClaims={hasActiveClaimsOrFunding(item)}
-                                    isUnclaimPending={pendingUnclaimItemId === item.id}
-                                    onResetClaims={() => void handleResetClaims(item)}
-                                    onEdit={() =>
-                                      router.push(
-                                        buildRegistryEditItemHref(
-                                          item.id,
-                                          isDemoRuntimeFlagActive()
-                                        )
-                                      )
-                                    }
-                                    onDelete={(e) => void handleDeleteItem(e, item.id, 'desktop')}
-                                  />
-                                </TableCell>
-                              </TableRow>
-                            )}
-                          </Draggable>
-                        )
-                      )}
-                      {droppableProvided.placeholder}
-                    </TableBody>
-                  )}
-                </Droppable>
-              </Table>
-            </DragDropContext>
-          </div>
-        </div>
-
-        {/* Card Layout for Mobile */}
-        <DragDropContext onDragEnd={handleDragEnd}>
-          <Droppable droppableId="mobile-registry-items">
-            {(droppableProvided) => (
-              <div
-                className="md:hidden space-y-6"
-                ref={mergeRefs(mobileContainerRef, droppableProvided.innerRef)}
-                {...droppableProvided.droppableProps}
-              >
-                {preparedItems.map(
-                  ({
-                    item,
-                    index,
-                    isPriority,
-                    canMoveUp,
-                    canMoveDown,
-                    itemLabel,
-                    isUnconfiguredFund,
-                  }) => (
-                    <Draggable key={item.id} draggableId={item.id} index={index}>
-                      {(draggableProvided) => (
-                        <div
-                          ref={draggableProvided.innerRef}
-                          {...draggableProvided.draggableProps}
-                          className="rounded-xl shadow-lg bg-white dark:bg-gray-800 p-4 flex flex-col gap-2 border border-primary dark:border-gray-700"
-                        >
-                          <div className="flex justify-between items-start mb-1 gap-2">
-                            <div className="flex flex-col gap-0.5">
-                              <div className="flex items-center gap-2">
-                                <RegistryItemDragHandle
-                                  dragHandleProps={draggableProvided.dragHandleProps}
-                                  itemLabel={itemLabel}
-                                />
-                                <span className="font-bold text-lg text-primary">{item.name}</span>
-                              </div>
-                              <RegistryItemPaymentHandlePill item={item} />
-                            </div>
-                            <RegistryItemPriceAndTarget item={item} variant="mobile" />
-                          </div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                            <div className="flex flex-wrap gap-2 text-xs">
-                              <RegistryItemBadges
-                                itemId={item.id}
-                                isSample={item.isSample}
-                                isUnconfiguredFund={isUnconfiguredFund}
-                                variant="mobile"
-                              />
-                              <span
-                                className={`px-2 py-1 rounded-full ${item.purchased ? 'bg-green-100 text-green-800 dark:bg-green-900/50 dark:text-green-200' : 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/50 dark:text-yellow-200'}`}
-                              >
-                                {item.purchased ? 'Claimed' : 'Available'}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <RegistryItemPriorityToggle
-                                itemName={item.name}
-                                isPriority={isPriority}
-                                onToggle={() => void handleTogglePriority(item)}
-                              />
-                              <RegistryItemMoveButtons
-                                itemLabel={itemLabel}
-                                canMoveUp={canMoveUp}
-                                canMoveDown={canMoveDown}
-                                onMove={(direction) => void handleMoveItem(index, direction)}
-                              />
-                            </div>
-                          </div>
-                          <RegistryItemFundingStatus item={item} variant="mobile" />
-                          <div className="mb-2">
-                            <span className="font-semibold">Contributions:</span>
-                            <div className="ml-2 mt-1">
-                              <ContributionsList
-                                contributors={item.contributors}
-                                onContributorAction={handleContributorAction}
-                                onEditContributor={openEditContributor}
-                                onDeleteContributor={handleDeleteContributor}
-                                pendingContributorId={pendingContributorId}
-                              />
-                            </div>
-                          </div>
-                          <div className="flex gap-2 mt-2">
-                            <RegistryItemActions
-                              itemName={item.name}
-                              variant="mobile"
-                              canResetClaims={hasActiveClaimsOrFunding(item)}
+        {/* Active Viewport Drag-and-Drop Layout: Table for Desktop, Cards for Mobile */}
+        {layoutVariant === 'desktop' ? (
+          <div className="hidden md:block">
+            <div className="overflow-x-auto rounded-xl shadow-lg bg-white dark:bg-gray-800 border border-primary dark:border-gray-700">
+              <DragDropContext onDragEnd={handleDragEnd}>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Order</TableHead>
+                      <TableHead>Item</TableHead>
+                      <TableHead>Priority</TableHead>
+                      <TableHead>Price &amp; Target</TableHead>
+                      <TableHead>Claimed/Funded</TableHead>
+                      <TableHead>Contributions</TableHead>
+                      <TableHead>Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <Droppable droppableId="desktop-registry-items">
+                    {(droppableProvided) => (
+                      <TableBody
+                        ref={getMergedRefCallback(desktopContainerRef, droppableProvided.innerRef)}
+                        {...droppableProvided.droppableProps}
+                      >
+                        {preparedItems.map(
+                          ({
+                            item,
+                            index,
+                            isPriority,
+                            canMoveUp,
+                            canMoveDown,
+                            itemLabel,
+                            isUnconfiguredFund,
+                            canResetClaims,
+                          }) => (
+                            <DesktopRegistryItemRow
+                              key={item.id}
+                              item={item}
+                              index={index}
+                              isPriority={isPriority}
+                              canMoveUp={canMoveUp}
+                              canMoveDown={canMoveDown}
+                              itemLabel={itemLabel}
+                              isUnconfiguredFund={isUnconfiguredFund}
+                              canResetClaims={canResetClaims}
                               isUnclaimPending={pendingUnclaimItemId === item.id}
-                              onResetClaims={() => void handleResetClaims(item)}
-                              onEdit={() =>
-                                router.push(
-                                  buildRegistryEditItemHref(
-                                    item.id,
-                                    isDemoRuntimeFlagActive()
-                                  )
-                                )
-                              }
-                              onDelete={(e) => void handleDeleteItem(e, item.id, 'mobile')}
+                              pendingContributorId={getRowScopedPendingContributorId(
+                                item,
+                                pendingContributorId
+                              )}
+                              onMoveItem={handleMoveItem}
+                              onTogglePriority={handleTogglePriority}
+                              onResetClaims={handleResetClaims}
+                              onEditItem={handleEditItem}
+                              onDeleteItem={handleDeleteItem}
+                              onContributorAction={handleContributorAction}
+                              onEditContributor={openEditContributor}
+                              onDeleteContributor={handleDeleteContributor}
                             />
-                          </div>
-                        </div>
-                      )}
-                    </Draggable>
-                  )
-                )}
-                {droppableProvided.placeholder}
-              </div>
-            )}
-          </Droppable>
-        </DragDropContext>
-
-        <Dialog
-          isOpen={Boolean(editingContributor)}
-          onClose={() => {
-            if (!isSavingContributorEdit) {
-              closeEditContributor();
-            }
-          }}
-          title="Edit Contribution"
-          className="max-w-md w-full"
-        >
-          {editingContributor && (
-            <div className="space-y-4">
-              {(editingContributor.stripeChargeId || editingContributor.stripePaymentIntentId) && (
+                          )
+                        )}
+                        {droppableProvided.placeholder}
+                      </TableBody>
+                    )}
+                  </Droppable>
+                </Table>
+              </DragDropContext>
+            </div>
+          </div>
+        ) : (
+          <DragDropContext onDragEnd={handleDragEnd}>
+            <Droppable droppableId="mobile-registry-items">
+              {(droppableProvided) => (
                 <div
-                  role="alert"
-                  className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 text-xs"
+                  className="md:hidden space-y-6"
+                  ref={getMergedRefCallback(mobileContainerRef, droppableProvided.innerRef)}
+                  {...droppableProvided.droppableProps}
                 >
-                  Verified Stripe payment ({editingContributor.stripeChargeId || editingContributor.stripePaymentIntentId}) is linked to this record. Saving changes updates the registry ledger only and will require confirmation.
+                  {preparedItems.map(
+                    ({
+                      item,
+                      index,
+                      isPriority,
+                      canMoveUp,
+                      canMoveDown,
+                      itemLabel,
+                      isUnconfiguredFund,
+                      canResetClaims,
+                    }) => (
+                      <MobileRegistryItemRow
+                        key={item.id}
+                        item={item}
+                        index={index}
+                        isPriority={isPriority}
+                        canMoveUp={canMoveUp}
+                        canMoveDown={canMoveDown}
+                        itemLabel={itemLabel}
+                        isUnconfiguredFund={isUnconfiguredFund}
+                        canResetClaims={canResetClaims}
+                        isUnclaimPending={pendingUnclaimItemId === item.id}
+                        pendingContributorId={getRowScopedPendingContributorId(
+                          item,
+                          pendingContributorId
+                        )}
+                        onMoveItem={handleMoveItem}
+                        onTogglePriority={handleTogglePriority}
+                        onResetClaims={handleResetClaims}
+                        onEditItem={handleEditItem}
+                        onDeleteItem={handleDeleteItem}
+                        onContributorAction={handleContributorAction}
+                        onEditContributor={openEditContributor}
+                        onDeleteContributor={handleDeleteContributor}
+                      />
+                    )
+                  )}
+                  {droppableProvided.placeholder}
                 </div>
               )}
-              <form onSubmit={handleSaveContributorEdit} className="space-y-3">
-                <FormGroup>
-                  <Label htmlFor="edit-contributor-name">Contributor Name</Label>
-                  <Input
-                    id="edit-contributor-name"
-                    type="text"
-                    value={editContributorName}
-                    onChange={(e) => setEditContributorName(e.target.value)}
-                    required
-                  />
-                </FormGroup>
-                <FormGroup>
-                  <Label htmlFor="edit-contributor-amount">Contribution Amount ($)</Label>
-                  <Input
-                    id="edit-contributor-amount"
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    value={editContributorAmount}
-                    onChange={(e) => setEditContributorAmount(e.target.value)}
-                    required
-                  />
-                </FormGroup>
-                <FormGroup>
-                  <Label htmlFor="edit-contributor-email">Contributor Email (Optional)</Label>
-                  <Input
-                    id="edit-contributor-email"
-                    type="email"
-                    value={editContributorEmail}
-                    onChange={(e) => setEditContributorEmail(e.target.value)}
-                  />
-                </FormGroup>
-                <FormGroup>
-                  <Label htmlFor="edit-contributor-status">Claim Status</Label>
-                  <select
-                    id="edit-contributor-status"
-                    value={editContributorStatus}
-                    onChange={(e) => setEditContributorStatus(e.target.value as ContributorStatus)}
-                    className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
-                  >
-                    <option value="RESERVED">RESERVED</option>
-                    <option value="CONFIRMED">CONFIRMED</option>
-                    <option value="CANCELLED">CANCELLED</option>
-                    <option value="REFUNDED">REFUNDED</option>
-                  </select>
-                </FormGroup>
-                <FormGroup>
-                  <Label htmlFor="edit-contributor-message">Personal Message (Optional)</Label>
-                  <Textarea
-                    id="edit-contributor-message"
-                    rows={2}
-                    value={editContributorMessage}
-                    onChange={(e) => setEditContributorMessage(e.target.value)}
-                  />
-                </FormGroup>
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    disabled={isSavingContributorEdit}
-                    onClick={closeEditContributor}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={isSavingContributorEdit}
-                  >
-                    {isSavingContributorEdit ? 'Saving...' : 'Save Changes'}
-                  </Button>
-                </div>
-              </form>
-            </div>
-          )}
-        </Dialog>
+            </Droppable>
+          </DragDropContext>
+        )}
+
+        <EditContributionDialog
+          contributor={editingContributor}
+          onClose={closeEditContributor}
+          onUpdateContributor={updateContributor}
+          onPendingContributorChange={setPendingContributorId}
+          onAnnounce={setAnnouncement}
+        />
       </div>
     </div>
   );
