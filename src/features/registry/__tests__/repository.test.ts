@@ -361,12 +361,46 @@ describe('RegistryRepository', () => {
       expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
       const sqlArg = tx.$queryRaw.mock.calls[0][0];
       expect(sqlArg.strings.join('?')).toContain('FOR UPDATE');
+      // findUnique is called only once before update; recomputeRegistryItemLedger reuses preloadedItem
+      expect(tx.registryItem.findUnique).toHaveBeenCalledTimes(1);
       expect(updated.quantity).toBe(2);
       expect(updated.amountContributed).toBe(50);
       expect(updated.purchased).toBe(false);
       expect(updated.contributors).toHaveLength(1);
       expect(updated.contributors[0].status).toBe('CONFIRMED');
       expect(tx.contributor.update).not.toHaveBeenCalled();
+    });
+
+    it('skips FOR UPDATE lock and ledger recomputation on metadata-only updateItem edits', async () => {
+      const tx = {
+        $queryRaw: jest.fn(),
+        registryItem: {
+          findUnique: jest.fn(),
+          update: jest.fn().mockResolvedValue({
+            ...mockRegistryItem,
+            name: 'Renamed Gift',
+            isMostWanted: true,
+          }),
+        },
+        snapshotVersion: {
+          create: jest.fn(),
+          findMany: jest.fn().mockResolvedValue([]),
+          deleteMany: jest.fn(),
+        },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementationOnce((cb) => cb(tx));
+
+      const updated = await registryRepository.updateItem('1', {
+        name: 'Renamed Gift',
+        isMostWanted: true,
+      });
+
+      expect(updated.name).toBe('Renamed Gift');
+      expect(updated.isMostWanted).toBe(true);
+      expect(tx.$queryRaw).not.toHaveBeenCalled();
+      expect(tx.registryItem.findUnique).not.toHaveBeenCalled();
+      expect(tx.registryItem.update).toHaveBeenCalledTimes(1);
+      expect(tx.snapshotVersion.create).toHaveBeenCalledTimes(1);
     });
 
     it('rejects setting isGroupGift to false with HTTP 409 on a $400 PHYSICAL item with $100 raised', async () => {
@@ -1925,6 +1959,146 @@ describe('RegistryRepository', () => {
         data: { status: 'CANCELLED', thankYouStatus: 'Not Needed' },
       });
       expect(txConfirm.snapshotVersion.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('batches multi-contributor unclaimItem resets via updateMany and createMany while preserving Sent thank-you statuses', async () => {
+      const activeContributors = [
+        {
+          id: 'c-unsent-1',
+          registryItemId: 'item-batch-unclaim',
+          name: 'Guest Unsent 1',
+          amount: 40,
+          status: 'CONFIRMED',
+          thankYouStatus: 'Unsent',
+          date: new Date('2026-06-01T00:00:00Z'),
+        },
+        {
+          id: 'c-unsent-2',
+          registryItemId: 'item-batch-unclaim',
+          name: 'Guest Unsent 2',
+          amount: 35,
+          status: 'RESERVED',
+          thankYouStatus: '  unsent ',
+          date: new Date('2026-06-02T00:00:00Z'),
+        },
+        {
+          id: 'c-sent-1',
+          registryItemId: 'item-batch-unclaim',
+          name: 'Guest Already Thanked',
+          amount: 25,
+          status: 'CONFIRMED',
+          thankYouStatus: 'Sent',
+          date: new Date('2026-06-03T00:00:00Z'),
+        },
+        {
+          id: 'c-refunded-ignored',
+          registryItemId: 'item-batch-unclaim',
+          name: 'Guest Previously Refunded',
+          amount: 50,
+          refundedAmount: 50,
+          status: 'REFUNDED',
+          thankYouStatus: 'Not Needed',
+          date: new Date('2026-05-20T00:00:00Z'),
+        },
+      ];
+
+      const groupClaimedItem = {
+        ...mockRegistryItem,
+        id: 'item-batch-unclaim',
+        price: 100,
+        isGroupGift: true,
+        amountContributed: 100,
+        purchased: true,
+        contributors: activeContributors,
+      };
+
+      const txBatch = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'item-batch-unclaim' }]),
+        registryItem: {
+          findUnique: jest.fn().mockResolvedValue(groupClaimedItem),
+          update: jest.fn().mockResolvedValue({
+            ...groupClaimedItem,
+            purchased: false,
+            amountContributed: 0,
+            purchaserName: null,
+            contributors: [
+              { ...activeContributors[0], status: 'CANCELLED', thankYouStatus: 'Not Needed' },
+              { ...activeContributors[1], status: 'CANCELLED', thankYouStatus: 'Not Needed' },
+              { ...activeContributors[2], status: 'CANCELLED', thankYouStatus: 'Sent' },
+              activeContributors[3],
+            ],
+          }),
+        },
+        contributor: {
+          updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+          update: jest.fn(),
+        },
+        snapshotVersion: {
+          createMany: jest.fn().mockResolvedValue({ count: 3 }),
+          create: jest.fn(),
+          findMany: jest.fn().mockResolvedValue([]),
+          deleteMany: jest.fn(),
+        },
+      };
+      (prisma.$transaction as jest.Mock).mockImplementationOnce((cb) => cb(txBatch));
+
+      const unclaimed = await registryRepository.unclaimItem!(
+        'item-batch-unclaim',
+        {},
+        'Coordinator'
+      );
+
+      expect(txBatch.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(txBatch.contributor.update).not.toHaveBeenCalled();
+      expect(txBatch.contributor.updateMany).toHaveBeenCalledTimes(2);
+      expect(txBatch.contributor.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: { in: ['c-unsent-1', 'c-unsent-2'] } },
+        data: { status: 'CANCELLED', thankYouStatus: 'Not Needed' },
+      });
+      expect(txBatch.contributor.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { id: { in: ['c-sent-1'] } },
+        data: { status: 'CANCELLED' },
+      });
+
+      expect(txBatch.snapshotVersion.createMany).toHaveBeenCalledTimes(1);
+      const batchSnapData = txBatch.snapshotVersion.createMany.mock.calls[0][0].data;
+      expect(batchSnapData).toHaveLength(3);
+      expect(batchSnapData).toEqual([
+        expect.objectContaining({
+          entityType: 'Contributor',
+          entityId: 'c-unsent-1',
+          author: 'Coordinator',
+          data: expect.objectContaining({
+            id: 'c-unsent-1',
+            status: 'CANCELLED',
+            thankYouStatus: 'Not Needed',
+          }),
+        }),
+        expect.objectContaining({
+          entityType: 'Contributor',
+          entityId: 'c-unsent-2',
+          author: 'Coordinator',
+          data: expect.objectContaining({
+            id: 'c-unsent-2',
+            status: 'CANCELLED',
+            thankYouStatus: 'Not Needed',
+          }),
+        }),
+        expect.objectContaining({
+          entityType: 'Contributor',
+          entityId: 'c-sent-1',
+          author: 'Coordinator',
+          data: expect.objectContaining({
+            id: 'c-sent-1',
+            status: 'CANCELLED',
+            thankYouStatus: 'Sent',
+          }),
+        }),
+      ]);
+      // Only 1 single create call for the parent RegistryItem snapshot
+      expect(txBatch.snapshotVersion.create).toHaveBeenCalledTimes(1);
+      expect(unclaimed.purchased).toBe(false);
+      expect(unclaimed.amountContributed).toBe(0);
     });
 
     it('updates a contributor under row lock, recomputes item ledger, and requires confirmation for verified Stripe payments', async () => {
