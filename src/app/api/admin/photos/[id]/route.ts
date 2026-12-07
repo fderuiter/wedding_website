@@ -1,11 +1,11 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { contentService } from '@/features/content';
+import { NextRequest } from 'next/server';
 import { PhotoModerationSchema } from '@/features/content';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
+import { handleSinglePhotoModeration } from '../moderation/batchHandler';
 
 export const PATCH = withApiMiddleware(async (request: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
   const config = await getAppConfig();
@@ -20,24 +20,5 @@ export const PATCH = withApiMiddleware(async (request: NextRequest, { params }: 
     throw new ApiError(400, parsed.error.issues[0]?.message || 'Invalid moderation payload');
   }
 
-  const action: 'approve' | 'reject' = parsed.data.action
-    ? (String(parsed.data.action).toLowerCase() as 'approve' | 'reject')
-    : String(parsed.data.status).toUpperCase() === 'APPROVED'
-      ? 'approve'
-      : 'reject';
-
-  const hasMetadataOverrides =
-    parsed.data.caption !== undefined || parsed.data.uploaderName !== undefined;
-  const result = hasMetadataOverrides
-    ? await contentService.moderatePhoto(id, action, 'Admin', {
-      caption: parsed.data.caption,
-      uploaderName: parsed.data.uploaderName,
-    })
-    : await contentService.moderatePhoto(id, action, 'Admin');
-
-  return NextResponse.json({
-    success: true,
-    message: `Photo ${action}d successfully`,
-    data: result,
-  });
+  return handleSinglePhotoModeration(id, parsed.data, { revalidateGalleryPaths: false });
 });

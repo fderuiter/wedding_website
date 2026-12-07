@@ -6,6 +6,12 @@ import {
   type BatchPhotoModerationOverrides,
 } from '@/features/content';
 import { ApiError } from '@/utils/ApiError';
+import type { PhotoMetadataOverrides } from '@/utils/photoMetadata';
+
+interface SinglePhotoModerationPayload extends PhotoMetadataOverrides {
+  action?: string;
+  status?: string;
+}
 
 function resolveModerationAction(payload: Record<string, unknown>): 'approve' | 'reject' {
   if (payload.action) {
@@ -28,6 +34,44 @@ function resolveModerationAction(payload: Record<string, unknown>): 'approve' | 
   }
 
   throw new ApiError(400, "Action ('approve' or 'reject') or status ('APPROVED' or 'REJECTED') is required");
+}
+
+function revalidateGalleryPhotoPaths(): void {
+  try {
+    revalidatePath('/photos');
+    revalidatePath('/photos/slideshow');
+  } catch {
+    // Ignore outside Next.js request context
+  }
+}
+
+export async function handleSinglePhotoModeration(
+  id: string,
+  payload: SinglePhotoModerationPayload,
+  options: { revalidateGalleryPaths: boolean }
+): Promise<NextResponse> {
+  const action = resolveModerationAction({
+    action: payload.action,
+    status: payload.status,
+  });
+  const hasMetadataOverrides =
+    payload.caption !== undefined || payload.uploaderName !== undefined;
+  const result = hasMetadataOverrides
+    ? await contentService.moderatePhoto(id, action, 'Admin', {
+      caption: payload.caption,
+      uploaderName: payload.uploaderName,
+    })
+    : await contentService.moderatePhoto(id, action, 'Admin');
+
+  if (options.revalidateGalleryPaths) {
+    revalidateGalleryPhotoPaths();
+  }
+
+  return NextResponse.json({
+    success: true,
+    message: `Photo ${action}d successfully`,
+    data: result,
+  });
 }
 
 export async function handleBatchPhotoModeration(body: unknown): Promise<NextResponse> {
@@ -64,12 +108,7 @@ export async function handleBatchPhotoModeration(body: unknown): Promise<NextRes
     ? await contentService.moderatePhotosBatch(ids, action, 'Admin', pendingEdits)
     : await contentService.moderatePhotosBatch(ids, action, 'Admin');
 
-  try {
-    revalidatePath('/photos');
-    revalidatePath('/photos/slideshow');
-  } catch {
-    // Ignore outside Next.js request context
-  }
+  revalidateGalleryPhotoPaths();
 
   return NextResponse.json({
     success: true,

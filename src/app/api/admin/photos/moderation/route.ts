@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { revalidatePath } from 'next/cache';
 import { contentService, QueuePhotoModerationSchema } from '@/features/content';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
-import { handleBatchPhotoModeration } from './batchHandler';
+import {
+  handleBatchPhotoModeration,
+  handleSinglePhotoModeration,
+} from './batchHandler';
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
   const config = await getAppConfig();
@@ -68,6 +70,7 @@ export const PATCH = withApiMiddleware(async (request: NextRequest) => {
     (Array.isArray(body.ids) || Array.isArray(body.photoIds) || Array.isArray(body.nodeIds) || Array.isArray(body.id))
   );
 
+  const moderateSinglePhoto = handleSinglePhotoModeration;
   if (isBatchPayload) {
     return handleBatchPhotoModeration(body);
   }
@@ -78,32 +81,6 @@ export const PATCH = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const id = (parsed.data.id || parsed.data.nodeId || parsed.data.photoId)!;
-  const action: 'approve' | 'reject' = parsed.data.action
-    ? (String(parsed.data.action).toLowerCase() as 'approve' | 'reject')
-    : String(parsed.data.status).toUpperCase() === 'APPROVED'
-      ? 'approve'
-      : 'reject';
-
-  const hasMetadataOverrides =
-    parsed.data.caption !== undefined || parsed.data.uploaderName !== undefined;
-  const result = hasMetadataOverrides
-    ? await contentService.moderatePhoto(id, action, 'Admin', {
-      caption: parsed.data.caption,
-      uploaderName: parsed.data.uploaderName,
-    })
-    : await contentService.moderatePhoto(id, action, 'Admin');
-
-  try {
-    revalidatePath('/photos');
-    revalidatePath('/photos/slideshow');
-  } catch {
-    // Ignore outside Next.js request context
-  }
-
-  return NextResponse.json({
-    success: true,
-    message: `Photo ${action}d successfully`,
-    data: result,
-  });
+  return moderateSinglePhoto(id, parsed.data, { revalidateGalleryPaths: true });
 });
 
