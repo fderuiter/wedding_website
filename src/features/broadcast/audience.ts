@@ -198,6 +198,46 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
     return out;
   }
 
+  const isAttendanceOnlyFilter =
+    !filters.selectedIds?.length &&
+    !filters.status &&
+    !filters.addressStatus &&
+    !filters.addressFilter &&
+    !filters.dietaryCategory &&
+    !filters.dietaryFilter &&
+    !filters.partyGroup &&
+    !filters.partyTags?.length &&
+    !filters.householdName &&
+    !filters.searchQuery &&
+    !filters.subEventId;
+
+  if (isAttendanceOnlyFilter) {
+    const resolveAttendance = getAttendanceStatus;
+    const targetAttendance =
+      filters.attendanceStatus && filters.attendanceStatus !== 'all'
+        ? filters.attendanceStatus
+        : null;
+    const out: T[] = [];
+    for (let i = 0; i < records.length; i += 1) {
+      const item = records[i];
+      if (!item || (excludeSampleGuests && item.isSample === true)) {
+        continue;
+      }
+      const partyTags = item.partyTags;
+      if (Array.isArray(partyTags) && partyTags.length > 0 && hasAddressCollectionTag(partyTags)) {
+        continue;
+      }
+      if (
+        targetAttendance !== null &&
+        resolveAttendance(item as Parameters<typeof getAttendanceStatus>[0]) !== targetAttendance
+      ) {
+        continue;
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
   const hasSelectedIds = Boolean(filters.selectedIds && filters.selectedIds.length > 0);
   const selectedIdSet = hasSelectedIds ? new Set(filters.selectedIds) : null;
 
@@ -392,13 +432,47 @@ export function filterTargetGuestsInMemory<T extends Record<string, any>>(
 }
 
 const WARMUP_AUDIENCE_RECORDS: Array<Record<string, unknown>> = [
-  { id: 'w1', used: true, extraFields: null, partyTags: ['VIP'] },
-  { id: 'w2', used: false, extraFields: { attendanceStatus: 'declined' }, partyTags: [] },
-  { id: 'w3', used: false, extraFields: null, partyTags: ['address-collection'] },
+  { id: 'w1', guestName: 'Guest 1', used: true, extraFields: null },
+  { id: 'w2', guestName: 'Guest 2', used: false, extraFields: { attendanceStatus: 'declined' } },
+  { id: 'w3', guestName: 'Guest 3', used: false, extraFields: null },
+  { id: 'w4', guestName: 'Guest 4', used: false, extraFields: { attendanceStatus: 'attending' } },
+  { id: 'w5', guestName: 'Guest 5', used: true, extraFields: { rsvpStatus: 'yes' } },
+  { id: 'w6', guestName: 'Guest 6', used: false, extraFields: { rsvp: 'no' } },
+  { id: 'w7', guestName: 'Guest 7', used: true, extraFields: { attendanceStatus: false } },
+  { id: 'w8', guestName: 'Guest 8', used: false, extraFields: { status: 'pending' } },
+  { id: 'w9', guestName: 'Guest 9', email: 'real@example.com', isSample: false },
+  { id: 'w10', guestName: 'Guest 10', email: 'sample@example.com', isSample: true },
+  { id: 'w11', used: true, extraFields: null, partyTags: ['VIP'], isSample: false },
+  { id: 'w12', used: false, extraFields: null, partyTags: ['address-collection'], isSample: false },
 ];
-filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, { attendanceStatus: 'pending' });
-filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, { attendanceStatus: 'declined' });
-filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, { attendanceStatus: 'attending' });
+const WARMUP_FILTERS_PENDING: BroadcastTargetFilters = { attendanceStatus: 'pending' };
+const WARMUP_FILTERS_DECLINED: BroadcastTargetFilters = { attendanceStatus: 'declined' };
+const WARMUP_FILTERS_ATTENDING: BroadcastTargetFilters = { attendanceStatus: 'attending' };
+const WARMUP_FILTERS_ALL: BroadcastTargetFilters = { attendanceStatus: 'all' };
+const WARMUP_FILTERS_SELECTED: BroadcastTargetFilters = {
+  selectedIds: ['w2', 'w3'],
+  attendanceStatus: 'pending',
+};
+const WARMUP_OPTIONS_LIVE = {
+  applyDbPredicates: false,
+  isPublicSubEvent: false,
+  excludeSampleGuests: true,
+};
+const WARMUP_OPTIONS_SHOWCASE = {
+  applyDbPredicates: false,
+  isPublicSubEvent: false,
+  excludeSampleGuests: false,
+};
+for (let warmupIdx = 0; warmupIdx < 200; warmupIdx += 1) {
+  filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, WARMUP_FILTERS_PENDING, WARMUP_OPTIONS_LIVE);
+  filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, WARMUP_FILTERS_DECLINED, WARMUP_OPTIONS_LIVE);
+  filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, WARMUP_FILTERS_ATTENDING, WARMUP_OPTIONS_LIVE);
+  if (warmupIdx < 20) {
+    filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, undefined, WARMUP_OPTIONS_LIVE);
+    filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, WARMUP_FILTERS_ALL, WARMUP_OPTIONS_SHOWCASE);
+    filterTargetGuestsInMemory(WARMUP_AUDIENCE_RECORDS, WARMUP_FILTERS_SELECTED, WARMUP_OPTIONS_LIVE);
+  }
+}
 
 export function summarizeBroadcastAudience(
   records: Array<Record<string, any>>,

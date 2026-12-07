@@ -290,6 +290,7 @@ interface RunningSmtpServer {
   protocolRoundTrips: () => number;
   rejected421Count: () => number;
   dropActiveConnections: () => void;
+  waitForIdleConnections: (timeoutMs?: number) => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -556,6 +557,7 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
 
   const activeSockets = new Set<net.Socket>();
   const activeConnections = new Set<net.Socket>();
+  const idleWaiters = new Set<() => void>();
 
   const registerConnection = (connSock: net.Socket, isImplicitTls: boolean): boolean => {
     totalConnectionsCount += 1;
@@ -570,6 +572,11 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
     connSock.on('close', () => {
       activeSockets.delete(connSock);
       activeConnections.delete(connSock);
+      if (activeConnections.size === 0 && idleWaiters.size > 0) {
+        for (const notify of Array.from(idleWaiters)) {
+          notify();
+        }
+      }
     });
 
     if (
@@ -637,6 +644,24 @@ async function startTestSmtpServer(options: MockSmtpServerOptions = {}): Promise
       for (const s of Array.from(activeSockets)) {
         s.destroy();
       }
+    },
+    waitForIdleConnections: (timeoutMs = 1000) => {
+      if (activeConnections.size === 0) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          idleWaiters.delete(finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, timeoutMs);
+        timer.unref();
+        idleWaiters.add(finish);
+      });
     },
     close: () =>
       new Promise<void>((resolve) => {
@@ -1907,7 +1932,7 @@ describe('MultiChannelMessagingProvider', () => {
         expect(smtpServer.commands.filter((cmd) => cmd === 'QUIT')).toHaveLength(
           smtpServer.totalConnections()
         );
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await smtpServer.waitForIdleConnections();
         expect(smtpServer.activeConnectionCount()).toBe(0);
       } finally {
         await smtpServer.close();
@@ -2108,7 +2133,7 @@ describe('MultiChannelMessagingProvider', () => {
 
           // 1. Server closes idle sockets between batches
           smtpServer.dropActiveConnections();
-          await new Promise((resolve) => setTimeout(resolve, 25));
+          await smtpServer.waitForIdleConnections();
 
           const afterDropRes = await Promise.all([
             provider.sendEmail({ to: 'g3@example.com', subject: 'After Drop 1', body: 'Hello 3' }),
@@ -2283,7 +2308,7 @@ describe('MultiChannelMessagingProvider', () => {
           body: 'Immediate single send',
         });
         expect(sendRes).toEqual({ success: true });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await smtpServer.waitForIdleConnections();
         expect(smtpServer.activeConnectionCount()).toBe(0);
         expect(smtpServer.commands.filter((c) => c === 'QUIT')).toHaveLength(1);
 
@@ -2292,7 +2317,7 @@ describe('MultiChannelMessagingProvider', () => {
           provider: 'smtp',
         });
         expect(testRes).toEqual({ success: true });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await smtpServer.waitForIdleConnections();
         expect(smtpServer.activeConnectionCount()).toBe(0);
         expect(smtpServer.commands.filter((c) => c === 'QUIT')).toHaveLength(2);
       } finally {
@@ -2354,10 +2379,8 @@ describe('MultiChannelMessagingProvider', () => {
         (prisma.broadcastRecipient.update as jest.Mock).mockImplementation(async () => {
           recipientUpdates += 1;
           if (recipientUpdates === 50) {
-            // Drop all pooled sockets right after batch 1 completes (during batchDelayMs sleep)
-            setTimeout(() => {
-              relayServer.dropActiveConnections();
-            }, 5);
+            // Drop all pooled sockets right after batch 1 completes (before batchDelayMs elapses)
+            relayServer.dropActiveConnections();
           }
           return { status: 'SENT' };
         });
@@ -2385,7 +2408,7 @@ describe('MultiChannelMessagingProvider', () => {
         expect(relayServer.rejected421Count()).toBe(0);
         expect(relayServer.peakConcurrentConnections()).toBeLessThanOrEqual(5);
         expect(mockValidateAndResolveHost).toHaveBeenCalledTimes(1);
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await relayServer.waitForIdleConnections();
         expect(relayServer.activeConnectionCount()).toBe(0);
       } finally {
         passthroughSendEmailSpy.mockRestore();

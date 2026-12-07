@@ -685,8 +685,8 @@ export class BroadcastService {
    * Resolves target invitation code records based on filter criteria.
    */
   static async resolveTargetGuests(filters?: BroadcastTargetFilters) {
-    const excludeSampleGuests =
-      process.env.STATIC_EXPORT !== 'true' && process.env.STATIC_EXPORT !== '1';
+    const rawStaticExport = process.env.STATIC_EXPORT;
+    const excludeSampleGuests = rawStaticExport !== 'true' && rawStaticExport !== '1';
     const hasHouseholdMembers =
       typeof (prisma as unknown as { householdMember?: { findMany?: unknown } }).householdMember
         ?.findMany === 'function';
@@ -702,6 +702,30 @@ export class BroadcastService {
         return allRecords;
       }
       return filterTargetGuestsInMemory(allRecords, undefined, { excludeSampleGuests });
+    }
+
+    const hasDbPushdownFilter = Boolean(
+      filters.selectedIds?.length ||
+        filters.partyTags?.length ||
+        (filters.householdName && filters.householdName.trim()) ||
+        filters.status === 'redeemed' ||
+        filters.status === 'unused' ||
+        (filters.partyGroup && filters.partyGroup !== 'all') ||
+        filters.subEventId
+    );
+
+    if (!hasDbPushdownFilter) {
+      const records = membersInclude
+        ? await prisma.invitationCode.findMany({ where: {}, include: membersInclude })
+        : await prisma.invitationCode.findMany({ where: {} });
+      if (!Array.isArray(records)) {
+        return records;
+      }
+      return filterTargetGuestsInMemory(records, filters, {
+        applyDbPredicates: false,
+        isPublicSubEvent: false,
+        excludeSampleGuests,
+      });
     }
 
     const where: any = {};
