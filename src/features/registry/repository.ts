@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getHydratedGuestInvitation } from '@/lib/requestContext';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
-import { createAuditSnapshot } from '@/lib/audit';
+import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { executeInTransaction } from '@/lib/transaction';
 import { ApiError } from '@/utils/ApiError';
 import {
@@ -389,13 +389,20 @@ class RegistryRepository implements IRegistryRepository {
       ...rawUpdateData
     } = data;
 
-    return runInRegistryTransaction(this.client, async (txClient: any) => {
-      await lockRegistryItemRows(txClient, [id]);
+    const touchesLedger = touchesRegistryLedgerFields(rawUpdateData);
 
-      const needsExistingLookup =
+    return runInRegistryTransaction(this.client, async (txClient: any) => {
+      if (touchesLedger) {
+        await lockRegistryItemRows(txClient, [id]);
+      }
+
+      const hasInlineMediaPatch =
         Boolean(imageUrl) ||
         imageAlt !== undefined ||
-        imageDecorative !== undefined ||
+        imageDecorative !== undefined;
+
+      const needsExistingLookup =
+        hasInlineMediaPatch ||
         rawUpdateData.isGroupGift !== undefined ||
         rawUpdateData.price !== undefined ||
         rawUpdateData.itemType !== undefined ||
@@ -405,11 +412,11 @@ class RegistryRepository implements IRegistryRepository {
         needsExistingLookup && typeof txClient?.registryItem?.findUnique === 'function'
           ? await txClient.registryItem.findUnique({
             where: { id },
-            include: { contributors: true },
+            ...(touchesLedger ? { include: { contributors: true } } : {}),
           })
           : undefined;
 
-      if (existing) {
+      if (touchesLedger && existing) {
         assertGroupGiftMutationAllowed(existing, rawUpdateData);
       }
 
@@ -425,7 +432,7 @@ class RegistryRepository implements IRegistryRepository {
       }
 
       let updateMediaId = imageId;
-      if (imageUrl || imageAlt !== undefined || imageDecorative !== undefined) {
+      if (hasInlineMediaPatch) {
         if (existing && existing.imageId) {
           await txClient.media.update({
             where: { id: existing.imageId },
@@ -451,12 +458,19 @@ class RegistryRepository implements IRegistryRepository {
         },
       });
 
+      if (!touchesLedger) {
+        const parsedItem = RegistryItemSchema.parse(item);
+        await createAuditSnapshot('RegistryItem', parsedItem.id, parsedItem, 'Guest/User', txClient);
+        return parsedItem;
+      }
+
       if (!existing && item) {
         assertGroupGiftMutationAllowed(item, rawUpdateData);
       }
 
       const recomputed = await recomputeRegistryItemLedger(txClient, id, {
         skipLock: true,
+        preloadedItem: item,
         fallbackItem: item,
         parseOutput: true,
       });
@@ -1610,24 +1624,76 @@ class RegistryRepository implements IRegistryRepository {
         );
       }
 
+      const unsentThankYouIds: string[] = [];
+      const otherActiveIds: string[] = [];
+      const activeToCancel: Array<{ contributor: any; shouldMarkThankYouNotNeeded: boolean }> = [];
+
       for (const contributor of activeContributors) {
         if (!contributor?.id) continue;
         const shouldMarkThankYouNotNeeded =
           (contributor.thankYouStatus || 'Unsent').trim().toLowerCase() === 'unsent';
-        const cancelledContributor = await txClient.contributor.update({
-          where: { id: contributor.id },
-          data: {
-            status: 'CANCELLED',
-            ...(shouldMarkThankYouNotNeeded ? { thankYouStatus: 'Not Needed' } : {}),
-          },
-        });
-        await createAuditSnapshot(
-          'Contributor',
-          cancelledContributor.id,
-          cancelledContributor,
-          author,
-          txClient
-        );
+        if (shouldMarkThankYouNotNeeded) {
+          unsentThankYouIds.push(contributor.id);
+        } else {
+          otherActiveIds.push(contributor.id);
+        }
+        activeToCancel.push({ contributor, shouldMarkThankYouNotNeeded });
+      }
+
+      if (activeToCancel.length > 0) {
+        const cancelledSnapshots: any[] = [];
+        if (typeof txClient.contributor?.updateMany === 'function') {
+          if (unsentThankYouIds.length > 0) {
+            await txClient.contributor.updateMany({
+              where: { id: { in: unsentThankYouIds } },
+              data: { status: 'CANCELLED', thankYouStatus: 'Not Needed' },
+            });
+          }
+          if (otherActiveIds.length > 0) {
+            await txClient.contributor.updateMany({
+              where: { id: { in: otherActiveIds } },
+              data: { status: 'CANCELLED' },
+            });
+          }
+          for (const { contributor, shouldMarkThankYouNotNeeded } of activeToCancel) {
+            cancelledSnapshots.push({
+              ...contributor,
+              status: 'CANCELLED',
+              ...(shouldMarkThankYouNotNeeded ? { thankYouStatus: 'Not Needed' } : {}),
+            });
+          }
+        } else {
+          for (const { contributor, shouldMarkThankYouNotNeeded } of activeToCancel) {
+            const cancelledContributor = await txClient.contributor.update({
+              where: { id: contributor.id },
+              data: {
+                status: 'CANCELLED',
+                ...(shouldMarkThankYouNotNeeded ? { thankYouStatus: 'Not Needed' } : {}),
+              },
+            });
+            cancelledSnapshots.push(
+              cancelledContributor ?? {
+                ...contributor,
+                status: 'CANCELLED',
+                ...(shouldMarkThankYouNotNeeded ? { thankYouStatus: 'Not Needed' } : {}),
+              }
+            );
+          }
+        }
+
+        if (typeof txClient.snapshotVersion?.createMany === 'function') {
+          await createBatchAuditSnapshots('Contributor', cancelledSnapshots, author, txClient);
+        } else {
+          for (const cancelledContributor of cancelledSnapshots) {
+            await createAuditSnapshot(
+              'Contributor',
+              cancelledContributor.id,
+              cancelledContributor,
+              author,
+              txClient
+            );
+          }
+        }
       }
 
       const updatedItem = await txClient.registryItem.update({
@@ -2023,39 +2089,39 @@ export function assertGroupGiftMutationAllowed(
   }
 }
 
-export async function recomputeRegistryItemLedger(
-  txClient: any,
-  itemId: string | null | undefined,
-  options: {
-    skipLock?: boolean;
-    fallbackItem?: any;
-    parseOutput?: boolean;
-  } = {}
-): Promise<RegistryItemDTO | null> {
-  if (!itemId) {
-    return null;
+const REGISTRY_LEDGER_FIELDS = [
+  'price',
+  'quantity',
+  'itemType',
+  'isGroupGift',
+  'amountContributed',
+  'purchased',
+  'purchaserName',
+] as const;
+
+export function touchesRegistryLedgerFields(
+  patch: Record<string, unknown> | null | undefined
+): boolean {
+  if (!patch || typeof patch !== 'object') {
+    return false;
   }
+  return REGISTRY_LEDGER_FIELDS.some((field) => patch[field] !== undefined);
+}
 
-  if (!options.skipLock) {
-    await lockRegistryItemRows(txClient, [itemId]);
-  }
+interface ComputedRegistryLedgerState {
+  changed: boolean;
+  nextAmountContributed: number;
+  nextPurchased: boolean;
+  nextPurchaserName: string | null;
+  shouldSyncPurchaserName: boolean;
+}
 
-  const fetchedItem =
-    typeof txClient?.registryItem?.findUnique === 'function'
-      ? await txClient.registryItem.findUnique({
-        where: { id: itemId },
-        include: { image: true, contributors: true },
-      })
-      : undefined;
-
-  if (fetchedItem === null) {
-    return null;
-  }
-
-  const item = fetchedItem ?? options.fallbackItem;
+function computeRegistryItemLedgerState(
+  item: any,
+  authoritativeContributors: boolean
+): ComputedRegistryLedgerState | null {
   if (!item || typeof item.price !== 'number' || !Number.isFinite(item.price)) {
-    if (!item) return null;
-    return options.parseOutput ? RegistryItemSchema.parse(item) : (item as RegistryItemDTO);
+    return null;
   }
 
   const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
@@ -2069,9 +2135,12 @@ export async function recomputeRegistryItemLedger(
     summarizeActiveContributors(item);
 
   const activeNetCents =
-    hasExplicitContributors && (hasContributorRows || fetchedItem !== undefined)
+    hasExplicitContributors && (hasContributorRows || authoritativeContributors)
       ? contribNetCents
-      : Math.max(contribNetCents, Math.max(0, Math.round((Number(item.amountContributed) || 0) * 100)));
+      : Math.max(
+        contribNetCents,
+        Math.max(0, Math.round((Number(item.amountContributed) || 0) * 100))
+      );
 
   const nextAmountContributed = activeNetCents / 100;
   const nextPurchased = totalTargetCents > 0 ? activeNetCents >= totalTargetCents : false;
@@ -2085,42 +2154,249 @@ export async function recomputeRegistryItemLedger(
       ? null
       : (item.purchaserName ?? null);
 
-  if (fetchedItem === undefined) {
-    const currentAmountCents = Math.round((Number(item.amountContributed) || 0) * 100);
-    const currentPurchased = Boolean(item.purchased);
-    const currentPurchaserName = item.purchaserName ?? null;
-    const purchaserNeedsSync =
-      (!isGroupGift || activeNetCents === 0) && nextPurchaserName !== currentPurchaserName;
+  const currentAmountCents = Math.round((Number(item.amountContributed) || 0) * 100);
+  const currentPurchased = Boolean(item.purchased);
+  const currentPurchaserName = item.purchaserName ?? null;
+  const shouldSyncPurchaserName = !isGroupGift || activeNetCents === 0;
+  const purchaserNeedsSync =
+    shouldSyncPurchaserName && nextPurchaserName !== currentPurchaserName;
 
-    if (
-      currentAmountCents === activeNetCents &&
-      currentPurchased === nextPurchased &&
-      !purchaserNeedsSync
-    ) {
-      return options.parseOutput ? RegistryItemSchema.parse(item) : (item as RegistryItemDTO);
-    }
+  const changed =
+    currentAmountCents !== activeNetCents ||
+    currentPurchased !== nextPurchased ||
+    purchaserNeedsSync;
+
+  return {
+    changed,
+    nextAmountContributed,
+    nextPurchased,
+    nextPurchaserName,
+    shouldSyncPurchaserName,
+  };
+}
+
+export async function recomputeRegistryItemLedger(
+  txClient: any,
+  itemId: string | null | undefined,
+  options: {
+    skipLock?: boolean;
+    fallbackItem?: any;
+    preloadedItem?: any;
+    parseOutput?: boolean;
+  } = {}
+): Promise<RegistryItemDTO | null> {
+  if (!itemId) {
+    return null;
   }
+
+  if (!options.skipLock) {
+    await lockRegistryItemRows(txClient, [itemId]);
+  }
+
+  const hasPreloadedItem = options.preloadedItem !== undefined;
+  const fetchedItem = hasPreloadedItem
+    ? options.preloadedItem
+    : typeof txClient?.registryItem?.findUnique === 'function'
+      ? await txClient.registryItem.findUnique({
+        where: { id: itemId },
+        include: { image: true, contributors: true },
+      })
+      : undefined;
+
+  if (fetchedItem === null) {
+    return null;
+  }
+
+  const item = fetchedItem ?? options.fallbackItem;
+  const computed = computeRegistryItemLedgerState(item, fetchedItem !== undefined);
+  if (!computed) {
+    if (!item) return null;
+    return options.parseOutput ? RegistryItemSchema.parse(item) : (item as RegistryItemDTO);
+  }
+
+  if (!computed.changed) {
+    return options.parseOutput ? RegistryItemSchema.parse(item) : (item as RegistryItemDTO);
+  }
+
+  const updateData = {
+    amountContributed: computed.nextAmountContributed,
+    purchased: computed.nextPurchased,
+    ...(computed.shouldSyncPurchaserName
+      ? { purchaserName: computed.nextPurchaserName }
+      : {}),
+  };
 
   const updatedItem = await txClient.registryItem.update({
     where: { id: itemId },
-    data: {
-      amountContributed: nextAmountContributed,
-      purchased: nextPurchased,
-      ...(!isGroupGift || activeNetCents === 0 ? { purchaserName: nextPurchaserName } : {}),
-    },
+    data: updateData,
     include: { image: true, contributors: true },
   });
 
   const resolvedItem = updatedItem ?? {
     ...item,
-    amountContributed: nextAmountContributed,
-    purchased: nextPurchased,
-    ...(!isGroupGift || activeNetCents === 0 ? { purchaserName: nextPurchaserName } : {}),
+    ...updateData,
   };
 
   return options.parseOutput
     ? RegistryItemSchema.parse(resolvedItem)
     : (resolvedItem as RegistryItemDTO);
+}
+
+export async function recomputeRegistryItemLedgersBatch(
+  txClient: any,
+  items: any[],
+  options: {
+    contributorsByItemId?: Map<string, any[]>;
+    parseOutput?: boolean;
+  } = {}
+): Promise<RegistryItemDTO[]> {
+  if (!Array.isArray(items) || items.length === 0) {
+    return [];
+  }
+
+  let contributorsMap = options.contributorsByItemId;
+  if (!contributorsMap) {
+    const missingContributorIds = items
+      .filter((item) => item?.id && !Array.isArray(item.contributors))
+      .map((item) => item.id as string);
+
+    if (
+      missingContributorIds.length > 0 &&
+      typeof txClient?.contributor?.findMany === 'function'
+    ) {
+      const contributorRows = await txClient.contributor.findMany({
+        where: { registryItemId: { in: missingContributorIds } },
+      });
+      if (Array.isArray(contributorRows)) {
+        contributorsMap = new Map<string, any[]>();
+        for (const id of missingContributorIds) {
+          contributorsMap.set(id, []);
+        }
+        for (const row of contributorRows) {
+          if (row?.registryItemId) {
+            const list = contributorsMap.get(row.registryItemId) ?? [];
+            list.push(row);
+            contributorsMap.set(row.registryItemId, list);
+          }
+        }
+      }
+    }
+  }
+
+  interface PendingLedgerRowUpdate {
+    index: number;
+    id: string;
+    nextAmountContributed: number;
+    nextPurchased: boolean;
+    nextPurchaserName: string | null;
+    shouldSyncPurchaserName: boolean;
+  }
+
+  const resolvedItems: any[] = items.map((item) => (item ? { ...item } : item));
+  const changedRows: PendingLedgerRowUpdate[] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const rawItem = items[i];
+    if (!rawItem || !rawItem.id) {
+      continue;
+    }
+
+    const hasInlineContributors = Array.isArray(rawItem.contributors);
+    const mappedContributors = contributorsMap?.get(rawItem.id);
+    const hasMappedContributors = Array.isArray(mappedContributors);
+    const itemWithContributors =
+      hasInlineContributors || !hasMappedContributors
+        ? rawItem
+        : { ...rawItem, contributors: mappedContributors };
+
+    const computed = computeRegistryItemLedgerState(
+      itemWithContributors,
+      hasInlineContributors || hasMappedContributors
+    );
+    if (!computed || !computed.changed) {
+      continue;
+    }
+
+    const nextPatch = {
+      amountContributed: computed.nextAmountContributed,
+      purchased: computed.nextPurchased,
+      ...(computed.shouldSyncPurchaserName
+        ? { purchaserName: computed.nextPurchaserName }
+        : {}),
+    };
+    resolvedItems[i] = {
+      ...resolvedItems[i],
+      ...nextPatch,
+    };
+
+    changedRows.push({
+      index: i,
+      id: rawItem.id,
+      nextAmountContributed: computed.nextAmountContributed,
+      nextPurchased: computed.nextPurchased,
+      nextPurchaserName: computed.nextPurchaserName,
+      shouldSyncPurchaserName: computed.shouldSyncPurchaserName,
+    });
+  }
+
+  if (changedRows.length > 0) {
+    if (typeof txClient?.$executeRaw === 'function') {
+      const dedupedById = new Map<string, PendingLedgerRowUpdate>();
+      for (const row of changedRows) {
+        dedupedById.set(row.id, row);
+      }
+      const uniqueChangedRows = Array.from(dedupedById.values());
+      const valueTuples = uniqueChangedRows.map(
+        (row) =>
+          Prisma.sql`(${row.id}::text, ${row.nextAmountContributed}::double precision, ${row.nextPurchased}::boolean, ${row.shouldSyncPurchaserName}::boolean, ${row.nextPurchaserName}::text)`
+      );
+      const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+
+      await txClient.$executeRaw(Prisma.sql`
+        UPDATE ${registryItemTable} AS t
+        SET
+          "amountContributed" = v."amountContributed",
+          "purchased" = v."purchased",
+          "purchaserName" = CASE
+            WHEN v."syncPurchaserName" THEN v."purchaserName"
+            ELSE t."purchaserName"
+          END,
+          "updatedAt" = NOW()
+        FROM (VALUES ${Prisma.join(valueTuples, ', ')}) AS v(
+          "id",
+          "amountContributed",
+          "purchased",
+          "syncPurchaserName",
+          "purchaserName"
+        )
+        WHERE t."id" = v."id"
+      `);
+    } else if (typeof txClient?.registryItem?.update === 'function') {
+      for (const row of changedRows) {
+        const updateData = {
+          amountContributed: row.nextAmountContributed,
+          purchased: row.nextPurchased,
+          ...(row.shouldSyncPurchaserName
+            ? { purchaserName: row.nextPurchaserName }
+            : {}),
+        };
+        const updated = await txClient.registryItem.update({
+          where: { id: row.id },
+          data: updateData,
+        });
+        if (updated) {
+          resolvedItems[row.index] = {
+            ...resolvedItems[row.index],
+            ...updated,
+          };
+        }
+      }
+    }
+  }
+
+  return options.parseOutput
+    ? resolvedItems.map((entry) => RegistryItemSchema.parse(entry))
+    : (resolvedItems as RegistryItemDTO[]);
 }
 
 export function createRegistryRepository(client: any = prisma): IRegistryRepository {
