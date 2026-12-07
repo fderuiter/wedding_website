@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/features/admin';
 import { ADMIN_ONBOARDING_MILESTONES_QUERY_KEY } from '@/lib/adminCacheSync';
@@ -311,37 +311,67 @@ export function useAdminRegistry(options?: AdminHookOptions) {
       },
     });
 
-  return {
-    ...orchestration,
-    externalStores,
-    isLoadingStores: storesOrchestration.isLoading,
-    createStoreRegistry: (input: ExternalRegistryCreateInput) =>
-      mutateCreateStoreRegistry(input),
-    updateStoreRegistry: (id: string, input: ExternalRegistryUpdateInput) => {
+  const storesUpdateRef = useRef(storesOrchestration.update);
+  useEffect(() => {
+    storesUpdateRef.current = storesOrchestration.update;
+  }, [storesOrchestration.update]);
+
+  const storesRemove = storesOrchestration.remove;
+  const storesReorder = storesOrchestration.reorder;
+  const itemsReorder = orchestration.reorder;
+
+  const createStoreRegistry = useCallback(
+    (input: ExternalRegistryCreateInput) => mutateCreateStoreRegistry(input),
+    [mutateCreateStoreRegistry]
+  );
+
+  const updateStoreRegistry = useCallback(
+    (id: string, input: ExternalRegistryUpdateInput) => {
       const { note, displayOrder, ...rest } = input;
-      return storesOrchestration.update(id, {
+      return storesUpdateRef.current(id, {
         ...rest,
         ...(note !== undefined ? { note: note ?? '' } : {}),
         ...(typeof displayOrder === 'number' ? { displayOrder } : {}),
       });
     },
-    deleteStoreRegistry: (id: string) => storesOrchestration.remove(id),
-    reorderStoreRegistries: (orderedIds: string[]) =>
-      storesOrchestration.reorder(orderedIds),
-    isCreateStorePending,
-    isReorderStoresPending: storesOrchestration.isReordering,
-    reorderItems: (orderedIds: string[]) => orchestration.reorder(orderedIds),
-    toggleMostWanted: (id: string, isMostWanted: boolean) =>
+    []
+  );
+
+  const deleteStoreRegistry = useCallback(
+    (id: string) => storesRemove(id),
+    [storesRemove]
+  );
+
+  const reorderStoreRegistries = useCallback(
+    (orderedIds: string[]) => storesReorder(orderedIds),
+    [storesReorder]
+  );
+
+  const reorderItems = useCallback(
+    (orderedIds: string[]) => itemsReorder(orderedIds),
+    [itemsReorder]
+  );
+
+  const toggleMostWanted = useCallback(
+    (id: string, isMostWanted: boolean) =>
       mutateToggleMostWanted({ id, isMostWanted }),
-    performContributorAction: (
-      contributorId: string,
-      action: 'confirm' | 'remind' | 'void'
-    ) => mutateContributorAction({ contributorId, action }),
-    isContributorActionPending,
-    unclaimItem: (itemId: string, confirmVerifiedPayment = false) =>
+    [mutateToggleMostWanted]
+  );
+
+  const performContributorAction = useCallback(
+    (contributorId: string, action: 'confirm' | 'remind' | 'void') =>
+      mutateContributorAction({ contributorId, action }),
+    [mutateContributorAction]
+  );
+
+  const unclaimItem = useCallback(
+    (itemId: string, confirmVerifiedPayment = false) =>
       mutateUnclaimItem({ itemId, confirmVerifiedPayment }),
-    isUnclaimPending,
-    updateContributor: (
+    [mutateUnclaimItem]
+  );
+
+  const updateContributor = useCallback(
+    (
       contributorId: string,
       data: {
         name?: string;
@@ -352,9 +382,34 @@ export function useAdminRegistry(options?: AdminHookOptions) {
         confirmVerifiedPayment?: boolean;
       }
     ) => mutateUpdateContributor({ contributorId, data }),
-    isUpdateContributorPending,
-    deleteContributor: (contributorId: string, confirmVerifiedPayment = false) =>
+    [mutateUpdateContributor]
+  );
+
+  const deleteContributor = useCallback(
+    (contributorId: string, confirmVerifiedPayment = false) =>
       mutateDeleteContributor({ contributorId, confirmVerifiedPayment }),
+    [mutateDeleteContributor]
+  );
+
+  return {
+    ...orchestration,
+    externalStores,
+    isLoadingStores: storesOrchestration.isLoading,
+    createStoreRegistry,
+    updateStoreRegistry,
+    deleteStoreRegistry,
+    reorderStoreRegistries,
+    isCreateStorePending,
+    isReorderStoresPending: storesOrchestration.isReordering,
+    reorderItems,
+    toggleMostWanted,
+    performContributorAction,
+    isContributorActionPending,
+    unclaimItem,
+    isUnclaimPending,
+    updateContributor,
+    isUpdateContributorPending,
+    deleteContributor,
     isDeleteContributorPending,
   };
 }

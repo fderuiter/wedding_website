@@ -281,6 +281,42 @@ describe('useAdminEntityOrchestration', () => {
       expect(mockApiClient.put).toHaveBeenCalledWith('/api/registry/items/35', { name: 'Gift 35' });
     });
 
+    it('useAdminRegistry preserves referential stability of action wrappers across rerenders', async () => {
+      mockApiClient.get.mockResolvedValue([]);
+      const { result, rerender } = renderHook(() => useAdminRegistry(), {
+        wrapper: createWrapper(queryClient),
+      });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      const initialCallbacks = {
+        createStoreRegistry: result.current.createStoreRegistry,
+        updateStoreRegistry: result.current.updateStoreRegistry,
+        deleteStoreRegistry: result.current.deleteStoreRegistry,
+        reorderStoreRegistries: result.current.reorderStoreRegistries,
+        reorderItems: result.current.reorderItems,
+        toggleMostWanted: result.current.toggleMostWanted,
+        performContributorAction: result.current.performContributorAction,
+        unclaimItem: result.current.unclaimItem,
+        updateContributor: result.current.updateContributor,
+        deleteContributor: result.current.deleteContributor,
+      };
+
+      rerender();
+
+      expect(result.current.createStoreRegistry).toBe(initialCallbacks.createStoreRegistry);
+      expect(result.current.updateStoreRegistry).toBe(initialCallbacks.updateStoreRegistry);
+      expect(result.current.deleteStoreRegistry).toBe(initialCallbacks.deleteStoreRegistry);
+      expect(result.current.reorderStoreRegistries).toBe(initialCallbacks.reorderStoreRegistries);
+      expect(result.current.reorderItems).toBe(initialCallbacks.reorderItems);
+      expect(result.current.toggleMostWanted).toBe(initialCallbacks.toggleMostWanted);
+      expect(result.current.performContributorAction).toBe(
+        initialCallbacks.performContributorAction
+      );
+      expect(result.current.unclaimItem).toBe(initialCallbacks.unclaimItem);
+      expect(result.current.updateContributor).toBe(initialCallbacks.updateContributor);
+      expect(result.current.deleteContributor).toBe(initialCallbacks.deleteContributor);
+    });
+
     it('useAdminRegistry reorders items and store registries via orchestration, preserves pagination metadata, and invalidates onboarding milestones', async () => {
       const { attachResponsePaginationMeta } = await import('@/lib/apiClient');
       const successMessages: string[] = [];
