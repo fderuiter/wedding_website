@@ -299,4 +299,52 @@ describe('PhotoUploadQRModal Component', () => {
     fireEvent.click(backToPreviewBtn);
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
+
+  it('publishes --local-sticky-bottom onto the Dialog scroll region from the preview footer StickyBar and cleans up on print mode switch', () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const originalResizeObserver = global.ResizeObserver;
+    global.ResizeObserver = jest.fn().mockImplementation((cb: ResizeObserverCallback) => {
+      resizeCallbacks.push(cb);
+      return {
+        observe: jest.fn(),
+        unobserve: jest.fn(),
+        disconnect: jest.fn(),
+      };
+    });
+
+    try {
+      render(<PhotoUploadQRModal {...defaultProps} />);
+
+      const dialog = screen.getByRole('dialog', { name: /Guest Photo Upload QR/i });
+      const scrollRegion = dialog.querySelector('[data-scroll-region]') as HTMLElement;
+      expect(scrollRegion).not.toBeNull();
+
+      const downloadBtn = screen.getByTestId('download-photo-qr-png-btn');
+      const stickyFooter = downloadBtn.closest('.sticky, [class*="sticky"]') as HTMLElement;
+      expect(stickyFooter).not.toBeNull();
+
+      Object.defineProperty(stickyFooter, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          right: 400,
+          bottom: 108,
+          width: 400,
+          height: 108,
+          toJSON: () => ({}),
+        }),
+      });
+
+      resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      expect(scrollRegion.style.getPropertyValue('--local-sticky-bottom')).toBe('108px');
+
+      fireEvent.click(screen.getByTestId('switch-photo-qr-print-view-btn'));
+      expect(scrollRegion.style.getPropertyValue('--local-sticky-bottom')).toBe('');
+    } finally {
+      global.ResizeObserver = originalResizeObserver;
+    }
+  });
 });

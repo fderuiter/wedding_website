@@ -385,4 +385,45 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
       global.ResizeObserver = originalResizeObserver;
     }
   });
+
+  it('applies dynamic CSS variable bottom clearance instead of hardcoded pb-16/pb-28 when !isPreview', () => {
+    mockPathname = '/things-to-do';
+    const { unmount } = render(
+      <RootLayoutClient config={mockConfig}>
+        <div>Things to do content</div>
+      </RootLayoutClient>
+    );
+
+    const main = screen.getByRole('main', { name: 'Application Content' });
+    expect(main).toHaveClass(
+      'pb-[calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px))]'
+    );
+    expect(main).not.toHaveClass('pb-16', 'pb-28');
+    unmount();
+
+    mockPathname = '/';
+    const homeRender = render(
+      <RootLayoutClient config={mockConfig}>
+        <div>Home content</div>
+      </RootLayoutClient>
+    );
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveClass(
+      'pb-[max(2.5rem,calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px)))]'
+    );
+    expect(footer).not.toHaveClass('pb-16', 'pb-28');
+    homeRender.unmount();
+
+    mockPathname = '/things-to-do';
+    const previewRender = render(
+      <RootLayoutClient config={mockConfig} isPreview>
+        <div>Preview content</div>
+      </RootLayoutClient>
+    );
+    const previewRegion = screen.getByRole('region', { name: 'Live Preview' });
+    expect(previewRegion).not.toHaveClass(
+      'pb-[calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px))]'
+    );
+    previewRender.unmount();
+  });
 });
