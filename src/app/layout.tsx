@@ -17,7 +17,7 @@ import {
   toUnauthenticatedAppConfig,
   isSiteInitialized,
 } from '@/lib/config';
-import { ThemeProvider, ThemeMode } from '@/components/ThemeProvider';
+import { ThemeProvider, ThemeMode, MotionPreference } from '@/components/ThemeProvider';
 import SetupWizard from '@/components/setup/LazySetupWizard';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { cookies, headers } from 'next/headers';
@@ -110,6 +110,7 @@ export default async function RootLayout({
                          process.env.npm_lifecycle_event === 'build:export';
 
   let initialThemeMode: ThemeMode = 'system';
+  let initialMotionPreference: MotionPreference = 'system';
   let isAuthenticated = isStaticExport;
   let cspNonce: string | undefined;
   if (!isStaticExport) {
@@ -130,6 +131,16 @@ export default async function RootLayout({
 
       if (rawThemeMode === 'light' || rawThemeMode === 'dark' || rawThemeMode === 'system') {
         initialThemeMode = rawThemeMode as ThemeMode;
+      }
+
+      const rawMotionPreference = cookieStore.get('motion_preference')?.value;
+
+      if (
+        rawMotionPreference === 'system' ||
+        rawMotionPreference === 'reduced' ||
+        rawMotionPreference === 'full'
+      ) {
+        initialMotionPreference = rawMotionPreference as MotionPreference;
       }
     } catch {
       // Ignore if cookies are unavailable
@@ -158,15 +169,23 @@ export default async function RootLayout({
   const initialHtmlClass =
     initialThemeMode === 'dark' ? 'dark' : initialThemeMode === 'light' ? 'light' : '';
 
+  const initialDataMotion =
+    initialMotionPreference === 'reduced'
+      ? 'reduced'
+      : initialMotionPreference === 'full'
+        ? 'full'
+        : undefined;
+
   const serverThemeStyles = generateThemeStylesheet(layoutConfig);
 
   const themeScript =
-    '(function(){var m=null;try{m=localStorage.getItem(\'theme_mode\');}catch(e){}if(m!==\'dark\'&&m!==\'light\'&&m!==\'system\'){try{var c=document.cookie.match(/(?:^|;\\s*)theme_mode=(dark|light|system)(?:;|$)/);if(c)m=c[1];}catch(e2){}}var d=false;if(m===\'dark\')d=true;else if(m===\'light\')d=false;else{try{d=!!(window.matchMedia&&window.matchMedia(\'(prefers-color-scheme: dark)\').matches);}catch(e3){d=false;}}try{var r=document.documentElement;if(d){r.classList.add(\'dark\');r.classList.remove(\'light\');}else{r.classList.add(\'light\');r.classList.remove(\'dark\');}}catch(e4){}})();';
+    '(function(){var m=null;try{m=localStorage.getItem(\'theme_mode\');}catch(e){}if(m!==\'dark\'&&m!==\'light\'&&m!==\'system\'){try{var c=document.cookie.match(/(?:^|;\\s*)theme_mode=(dark|light|system)(?:;|$)/);if(c)m=c[1];}catch(e2){}}var d=false;if(m===\'dark\')d=true;else if(m===\'light\')d=false;else{try{d=!!(window.matchMedia&&window.matchMedia(\'(prefers-color-scheme: dark)\').matches);}catch(e3){d=false;}}try{var r=document.documentElement;if(d){r.classList.add(\'dark\');r.classList.remove(\'light\');}else{r.classList.add(\'light\');r.classList.remove(\'dark\');}}catch(e4){}var mp=null;try{mp=localStorage.getItem(\'motion_preference\');}catch(e5){}if(mp!==\'reduced\'&&mp!==\'full\'&&mp!==\'system\'){try{var mc=document.cookie.match(/(?:^|;\\s*)motion_preference=(reduced|full|system)(?:;|$)/);if(mc)mp=mc[1];}catch(e6){}}var rm=false;if(mp===\'reduced\')rm=true;else if(mp===\'full\')rm=false;else{try{rm=!!(window.matchMedia&&window.matchMedia(\'(prefers-reduced-motion: reduce)\').matches);}catch(e7){rm=false;}}try{var r2=document.documentElement;if(rm){r2.setAttribute(\'data-motion\',\'reduced\');}else if(mp===\'full\'){r2.setAttribute(\'data-motion\',\'full\');}else{r2.removeAttribute(\'data-motion\');}}catch(e8){}})();';
 
   return (
     <html
       lang="en"
       suppressHydrationWarning
+      data-motion={initialDataMotion}
       className={[initialHtmlClass, fontClasses].filter(Boolean).join(' ')}
     >
       <head>
@@ -177,7 +196,12 @@ export default async function RootLayout({
         className="bg-[var(--color-background)] text-[var(--color-foreground)] selection:bg-[var(--color-primary)]"
       >
         <a href="#main-content" className="skip-link">Skip to main content</a>
-        <ThemeProvider config={layoutConfig} initialThemeMode={initialThemeMode} hasServerStylesheet>
+        <ThemeProvider
+          config={layoutConfig}
+          initialThemeMode={initialThemeMode}
+          initialMotionPreference={initialMotionPreference}
+          hasServerStylesheet
+        >
           {isUninitialized ? (
             <SetupWizard />
           ) : (

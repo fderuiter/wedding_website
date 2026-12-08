@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { axe } from 'jest-axe';
 import Navbar from '../Navbar';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import React from 'react';
 
 let currentPathname = '/';
@@ -899,5 +900,54 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
 
     expect(within(desktopNav).queryByRole('link', { name: 'Heart 3D' })).not.toBeInTheDocument();
     expect(within(mobileNav).queryByRole('link', { name: 'Heart 3D' })).not.toBeInTheDocument();
+  });
+
+  it('renders accessible motion toggle in desktop and mobile menus, updates aria-pressed, announces status, and passes axe', async () => {
+    localStorage.clear();
+    document.cookie = 'motion_preference=; path=/; max-age=0';
+    document.documentElement.removeAttribute('data-motion');
+
+    const { container } = render(
+      <ThemeProvider>
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={mockConfig}
+        />
+      </ThemeProvider>
+    );
+
+    const desktopToggle = screen.getByTestId('motion-toggle');
+    expect(desktopToggle).toHaveTextContent('Pause motion');
+    expect(desktopToggle).toHaveAttribute('aria-pressed', 'false');
+
+    desktopToggle.focus();
+    expect(document.activeElement).toBe(desktopToggle);
+
+    fireEvent.click(desktopToggle);
+
+    expect(desktopToggle).toHaveTextContent('Resume motion');
+    expect(desktopToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
+    expect(screen.getByTestId('navbar-live-status')).toHaveTextContent(
+      'Animations paused site-wide'
+    );
+
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Open mobile menu and verify mobile motion toggle reflects synced paused state and can resume
+    fireEvent.click(screen.getByRole('button', { name: /open main menu/i }));
+    const mobileToggle = screen.getByTestId('mobile-motion-toggle');
+    expect(mobileToggle).toHaveTextContent('Resume motion');
+    expect(mobileToggle).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(mobileToggle);
+    expect(desktopToggle).toHaveTextContent('Pause motion');
+    expect(desktopToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(document.documentElement.getAttribute('data-motion')).toBe('full');
+    expect(screen.getByTestId('navbar-live-status')).toHaveTextContent(
+      'Animations resumed site-wide'
+    );
   });
 });

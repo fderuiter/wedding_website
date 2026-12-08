@@ -968,3 +968,92 @@ describe('Blocking Theme Script Execution', () => {
     expect(styleEl?.textContent).toContain('--btn-focus-ring: #38bdf8;');
   });
 });
+
+describe('ThemeProvider Motion Preference', () => {
+  const originalMatchMedia = window.matchMedia;
+
+  beforeEach(() => {
+    localStorage.clear();
+    document.cookie = 'motion_preference=; path=/; max-age=0';
+    document.documentElement.removeAttribute('data-motion');
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: originalMatchMedia,
+    });
+  });
+
+  function MotionProbe() {
+    const { motionPreference, resolvedMotion, isReducedMotion, setMotionPreference } = useTheme();
+    return (
+      <div>
+        <span data-testid="motion-pref">{motionPreference}</span>
+        <span data-testid="motion-resolved">{resolvedMotion}</span>
+        <span data-testid="motion-reduced">{String(isReducedMotion)}</span>
+        <button type="button" onClick={() => setMotionPreference('reduced')}>
+          Set Reduced
+        </button>
+        <button type="button" onClick={() => setMotionPreference('full')}>
+          Set Full
+        </button>
+        <button type="button" onClick={() => setMotionPreference('system')}>
+          Set System
+        </button>
+      </div>
+    );
+  }
+
+  it('tracks OS prefers-reduced-motion in system mode and persists explicit overrides', () => {
+    let changeHandler: ((_e: MediaQueryListEvent) => void) | null = null;
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: jest.fn((event: string, handler: (_e: MediaQueryListEvent) => void) => {
+        if (event === 'change' && query === '(prefers-reduced-motion: reduce)') {
+          changeHandler = handler;
+        }
+      }),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+
+    const { getByTestId, getByText } = render(
+      <ThemeProvider>
+        <MotionProbe />
+      </ThemeProvider>
+    );
+
+    expect(getByTestId('motion-pref')).toHaveTextContent('system');
+    expect(getByTestId('motion-resolved')).toHaveTextContent('full');
+    expect(getByTestId('motion-reduced')).toHaveTextContent('false');
+    expect(document.documentElement.getAttribute('data-motion')).toBeNull();
+
+    act(() => {
+      changeHandler?.({ matches: true } as MediaQueryListEvent);
+    });
+    expect(getByTestId('motion-resolved')).toHaveTextContent('reduced');
+    expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
+
+    act(() => {
+      getByText('Set Full').click();
+    });
+    expect(getByTestId('motion-pref')).toHaveTextContent('full');
+    expect(getByTestId('motion-resolved')).toHaveTextContent('full');
+    expect(document.documentElement.getAttribute('data-motion')).toBe('full');
+    expect(localStorage.getItem('motion_preference')).toBe('full');
+    expect(document.cookie).toContain('motion_preference=full');
+
+    act(() => {
+      getByText('Set Reduced').click();
+    });
+    expect(getByTestId('motion-pref')).toHaveTextContent('reduced');
+    expect(getByTestId('motion-reduced')).toHaveTextContent('true');
+    expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
+    expect(localStorage.getItem('motion_preference')).toBe('reduced');
+    expect(document.cookie).toContain('motion_preference=reduced');
+  });
+});

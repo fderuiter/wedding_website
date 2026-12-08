@@ -291,13 +291,28 @@ a:visited {
 html:focus-within {
   scroll-behavior: smooth;
 }
+html[data-motion="reduced"]:focus-within {
+  scroll-behavior: auto;
+}
+html[data-motion="reduced"] *,
+html[data-motion="reduced"] *::before,
+html[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-play-state: paused !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
 @media (prefers-reduced-motion: reduce) {
-  html:focus-within {
+  html:not([data-motion="full"]):focus-within {
     scroll-behavior: auto;
   }
-  *, ::before, ::after {
+  html:not([data-motion="full"]) *,
+  html:not([data-motion="full"]) *::before,
+  html:not([data-motion="full"]) *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    animation-play-state: paused !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
@@ -727,10 +742,16 @@ a.skip-link:focus, .skip-link:focus, a.skip-link:focus-visible, .skip-link:focus
   animation: heartSparkleFloat 4.8s ease-in-out infinite 1.6s;
 }
 
+html[data-motion="reduced"] .heart-sparkle-float-1,
+html[data-motion="reduced"] .heart-sparkle-float-2,
+html[data-motion="reduced"] .heart-sparkle-float-3 {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .heart-sparkle-float-1,
-  .heart-sparkle-float-2,
-  .heart-sparkle-float-3 {
+  html:not([data-motion="full"]) .heart-sparkle-float-1,
+  html:not([data-motion="full"]) .heart-sparkle-float-2,
+  html:not([data-motion="full"]) .heart-sparkle-float-3 {
     animation: none;
   }
 }

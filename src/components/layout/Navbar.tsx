@@ -18,6 +18,7 @@ import { getNavLinks } from '@/lib/routes';
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
 import { ThemeSelector } from '../ui/ThemeSelector';
+import { MotionToggle } from '../ui/MotionToggle';
 import { useDirtyConfirmClose } from '../ui/Dialog';
 import { LiveStatusRegion } from '../ui/LiveStatusRegion';
 import { EnsureToastProvider, useOptionalToast } from '../ui/ToastProvider';
@@ -324,6 +325,17 @@ function NavbarInner({
     setIsGuideMenuOpen(false);
   }, []);
 
+  const handleMotionToggleAnnouncement = useCallback(
+    (_nextReduced: boolean, message: string) => {
+      if (hasOuterToast && optionalToast) {
+        optionalToast.addToast(message, 'info');
+      } else {
+        setFallbackSwitchAnnouncement((prev) => (prev === message ? `${message}\u00A0` : message));
+      }
+    },
+    [hasOuterToast, optionalToast]
+  );
+
   const { menuRef: guideOverlayRef } = useMenuPopup(isGuideMenuOpen, handleCloseGuideMenu, {
     triggerRef: guideTriggerRef,
   });
@@ -582,7 +594,7 @@ function NavbarInner({
             aria-controls={isGuideMenuOpen ? 'desktop-guide-menu' : undefined}
             onClick={() => setIsGuideMenuOpen((prev) => !prev)}
             onKeyDown={handleGuideTriggerKeyDown}
-            className={`inline-flex items-center gap-1 px-2.5 lg:px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2 ${
+            className={`inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-md text-sm font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2 ${
               isSecondaryActive || isGuideMenuOpen
                 ? 'text-[var(--btn-primary-text,var(--color-primary-text,#ffffff))] bg-[var(--btn-primary-bg,var(--color-primary))]'
                 : 'text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))]'
@@ -628,7 +640,7 @@ function NavbarInner({
 
   const headerInnerContent = (
     <div className="container mx-auto px-4 sm:px-6 lg:px-8">
-      <div className="flex items-center justify-between min-h-16 py-1.5 gap-3">
+      <div className="flex items-center justify-between min-h-16 py-1.5 gap-2">
         <div className="flex-shrink-0 flex items-center min-h-12">
           <Link
             href={brandHref}
@@ -648,16 +660,16 @@ function NavbarInner({
         </div>
         <div className="hidden md:block flex-1 min-w-0">
           {isPreview ? (
-            <div className="ml-3 lg:ml-6 flex flex-wrap items-center gap-x-1 lg:gap-x-2 gap-y-1">
+            <div className="ml-2 xl:ml-4 flex flex-wrap items-center gap-x-0.5 xl:gap-x-1.5 gap-y-1">
               {desktopNavChildren}
             </div>
           ) : (
-            <nav aria-label="Global Navigation" className="ml-3 lg:ml-6 flex flex-wrap items-center gap-x-1 lg:gap-x-2 gap-y-1">
+            <nav aria-label="Global Navigation" className="ml-2 xl:ml-4 flex flex-wrap items-center gap-x-0.5 xl:gap-x-1.5 gap-y-1">
               {desktopNavChildren}
             </nav>
           )}
         </div>
-        <div className="hidden md:flex md:items-center md:gap-3 flex-shrink-0">
+        <div className="hidden md:flex md:items-center md:gap-2 flex-shrink-0">
           {!isAdmin && !isPreview && hasInviteSession && (
             <button
               type="button"
@@ -675,6 +687,7 @@ function NavbarInner({
             defaultCategory={defaultHelpCategory}
             config={config}
           />
+          <MotionToggle onToggle={handleMotionToggleAnnouncement} />
           <ThemeSelector />
           {isAdmin && (
             <div className="flex items-center">
@@ -756,9 +769,18 @@ function NavbarInner({
           <span>{isSwitchingHousehold ? 'Switching...' : 'Switch Household'}</span>
         </button>
       )}
-      <div className="pt-3 pb-2 px-3 border-t border-[var(--color-surface-border,#e5e7eb)] flex justify-between items-center">
-        <span className="text-sm font-medium text-[var(--color-primary-text)]">Theme</span>
-        <ThemeSelector />
+      <div className="pt-3 pb-2 px-3 border-t border-[var(--color-surface-border,#e5e7eb)] space-y-2.5">
+        <div className="flex justify-between items-center gap-3">
+          <span className="text-sm font-medium text-[var(--color-primary-text)]">Motion</span>
+          <MotionToggle
+            data-testid="mobile-motion-toggle"
+            onToggle={handleMotionToggleAnnouncement}
+          />
+        </div>
+        <div className="flex justify-between items-center gap-3">
+          <span className="text-sm font-medium text-[var(--color-primary-text)]">Theme</span>
+          <ThemeSelector />
+        </div>
       </div>
       {isAdmin && (
         <div className="pt-4 pb-3 border-t border-[var(--color-surface-border,#e5e7eb)]">

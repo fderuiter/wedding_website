@@ -458,6 +458,13 @@ export default function RootLayoutClient({
     });
   }, [isStaticExport]);
   const { addToast } = useToast();
+  const { motionPreference } = useTheme();
+  const framerReducedMotion =
+    motionPreference === 'reduced'
+      ? 'always'
+      : motionPreference === 'full'
+        ? 'never'
+        : 'user';
 
   const [queryClient] = useState(() => {
     const client: QueryClient = new QueryClient({
@@ -512,7 +519,7 @@ export default function RootLayoutClient({
   return (
     <QueryClientProvider client={queryClient}>
       {typeof MotionConfig === 'function' ? (
-        <MotionConfig reducedMotion="user">{layoutTree}</MotionConfig>
+        <MotionConfig reducedMotion={framerReducedMotion}>{layoutTree}</MotionConfig>
       ) : (
         layoutTree
       )}

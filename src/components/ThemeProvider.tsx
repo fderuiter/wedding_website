@@ -33,6 +33,8 @@ import {
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
+export type MotionPreference = 'system' | 'reduced' | 'full';
+type ResolvedMotion = 'reduced' | 'full';
 export type RsvpAccessMode = 'CODE_ONLY' | 'PASSCODE_AND_NAME' | 'OPEN_NAME_LOOKUP';
 
 export type ThemePhysics = {
@@ -85,6 +87,10 @@ type ThemeContextType = {
   mode: ThemeMode;
   setThemeMode: (mode: ThemeMode) => void;
   resolvedTheme: ResolvedTheme;
+  motionPreference: MotionPreference;
+  setMotionPreference: (pref: MotionPreference) => void;
+  resolvedMotion: ResolvedMotion;
+  isReducedMotion: boolean;
   layoutContainerMaxWidth: string;
   layoutGridGap: string;
   layoutCardPadding: string;
@@ -125,6 +131,10 @@ const ThemeContext = createContext<ThemeContextType>({
   mode: 'system',
   setThemeMode: () => {},
   resolvedTheme: 'light',
+  motionPreference: 'system',
+  setMotionPreference: () => {},
+  resolvedMotion: 'full',
+  isReducedMotion: false,
   layoutContainerMaxWidth: '64rem',
   layoutGridGap: '1.5rem',
   layoutCardPadding: '2rem',
@@ -192,6 +202,56 @@ function readCookieThemeMode(): ThemeMode | null {
   }
   const match = document.cookie.match(/(?:^|;\s*)theme_mode=(dark|light|system)(?:;|$)/);
   return match ? (match[1] as ThemeMode) : null;
+}
+
+function readDocumentMotionAttr(): ResolvedMotion | null {
+  if (typeof document === 'undefined' || !document.documentElement) {
+    return null;
+  }
+  const attr = document.documentElement.getAttribute('data-motion');
+  if (attr === 'reduced') return 'reduced';
+  if (attr === 'full') return 'full';
+  return null;
+}
+
+function readCookieMotionPreference(): MotionPreference | null {
+  if (typeof document === 'undefined' || typeof document.cookie !== 'string') {
+    return null;
+  }
+  const match = document.cookie.match(/(?:^|;\s*)motion_preference=(system|reduced|full)(?:;|$)/);
+  return match ? (match[1] as MotionPreference) : null;
+}
+
+function getSystemMotion(): ResolvedMotion {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (mql && typeof mql.matches === 'boolean') {
+      return mql.matches ? 'reduced' : 'full';
+    }
+  }
+  const docMotion = readDocumentMotionAttr();
+  if (docMotion) {
+    return docMotion;
+  }
+  return 'full';
+}
+
+function applyResolvedMotion(resolved: ResolvedMotion, pref: MotionPreference) {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (resolved === 'reduced') {
+    if (root.getAttribute('data-motion') !== 'reduced') {
+      root.setAttribute('data-motion', 'reduced');
+    }
+  } else if (pref === 'full') {
+    if (root.getAttribute('data-motion') !== 'full') {
+      root.setAttribute('data-motion', 'full');
+    }
+  } else {
+    if (root.hasAttribute('data-motion')) {
+      root.removeAttribute('data-motion');
+    }
+  }
 }
 
 function getSystemTheme(): ResolvedTheme {
@@ -263,6 +323,7 @@ type ThemeProviderProps = {
     fontMono?: string | null;
   };
   initialThemeMode?: ThemeMode;
+  initialMotionPreference?: MotionPreference;
   hasServerStylesheet?: boolean;
 };
 
@@ -382,6 +443,7 @@ export function ThemeProvider({
   children,
   config: propConfig,
   initialThemeMode = 'system',
+  initialMotionPreference = 'system',
   hasServerStylesheet = false,
 }: ThemeProviderProps) {
   const baseConfig = useMemo(() => normalizeThemeConfig(propConfig), [propConfig]);
@@ -424,6 +486,8 @@ export function ThemeProvider({
 
   const [userThemeMode, setUserThemeMode] = useState<ThemeMode | null>(null);
   const [systemThemeOverride, setSystemThemeOverride] = useState<ResolvedTheme | null>(null);
+  const [userMotionPreference, setUserMotionPreference] = useState<MotionPreference | null>(null);
+  const [systemMotionOverride, setSystemMotionOverride] = useState<ResolvedMotion | null>(null);
 
   const themeMode = useMemo<ThemeMode>(() => {
     if (userThemeMode !== null) {
@@ -469,6 +533,94 @@ export function ThemeProvider({
   useEffect(() => {
     applyResolvedTheme(resolvedTheme);
   }, [resolvedTheme]);
+
+  const motionPreference = useMemo<MotionPreference>(() => {
+    if (userMotionPreference !== null) {
+      return userMotionPreference;
+    }
+    if (typeof window === 'undefined') {
+      return initialMotionPreference;
+    }
+    if (!initialMotionPreference || initialMotionPreference === 'system') {
+      try {
+        const saved = localStorage.getItem('motion_preference');
+        if (saved === 'system' || saved === 'reduced' || saved === 'full') {
+          return saved;
+        }
+      } catch {}
+      const cookiePref = readCookieMotionPreference();
+      if (cookiePref) {
+        return cookiePref;
+      }
+    }
+    return initialMotionPreference;
+  }, [userMotionPreference, initialMotionPreference]);
+
+  const resolvedMotion = useMemo<ResolvedMotion>(() => {
+    if (motionPreference === 'reduced') return 'reduced';
+    if (motionPreference === 'full') return 'full';
+    if (typeof document === 'undefined') {
+      return 'full';
+    }
+    if (systemMotionOverride !== null) {
+      return systemMotionOverride;
+    }
+    if (!isHydrated) {
+      const docMotion = readDocumentMotionAttr();
+      if (docMotion) {
+        return docMotion;
+      }
+    }
+    return getSystemMotion();
+  }, [motionPreference, isHydrated, systemMotionOverride]);
+
+  const isReducedMotion = resolvedMotion === 'reduced';
+
+  useEffect(() => {
+    applyResolvedMotion(resolvedMotion, motionPreference);
+  }, [resolvedMotion, motionPreference]);
+
+  useEffect(() => {
+    if (motionPreference !== 'system') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+
+    const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (!mediaQuery?.addEventListener) return;
+
+    const handleChange = (e: MediaQueryListEvent) => {
+      const newResolved: ResolvedMotion = e.matches ? 'reduced' : 'full';
+      setSystemMotionOverride(newResolved);
+      applyResolvedMotion(newResolved, 'system');
+    };
+
+    mediaQuery.addEventListener('change', handleChange);
+
+    return () => {
+      mediaQuery.removeEventListener?.('change', handleChange);
+    };
+  }, [motionPreference]);
+
+  const setMotionPreference = useCallback((newPref: MotionPreference) => {
+    setUserMotionPreference(newPref);
+    setSystemMotionOverride(newPref === 'system' ? getSystemMotion() : null);
+
+    try {
+      localStorage.setItem('motion_preference', newPref);
+    } catch {}
+
+    try {
+      document.cookie = `motion_preference=${newPref}; path=/; max-age=31536000; SameSite=Lax`;
+    } catch {}
+
+    const resolved: ResolvedMotion =
+      newPref === 'reduced'
+        ? 'reduced'
+        : newPref === 'full'
+          ? 'full'
+          : getSystemMotion();
+
+    applyResolvedMotion(resolved, newPref);
+  }, []);
 
   // Reconcile and synchronize existing stylesheet on client hydration and dynamic updates
   useEffect(() => {
@@ -844,6 +996,10 @@ export function ThemeProvider({
     mode: themeMode,
     setThemeMode,
     resolvedTheme,
+    motionPreference,
+    setMotionPreference,
+    resolvedMotion,
+    isReducedMotion,
     hasThemeProvider: true,
     setPreviewConfig,
   };

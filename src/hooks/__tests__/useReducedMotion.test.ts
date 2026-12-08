@@ -1,5 +1,7 @@
+import React from 'react';
 import { renderHook, act } from '@testing-library/react';
 import { useReducedMotion } from '../useReducedMotion';
+import { ThemeProvider } from '@/components/ThemeProvider';
 
 describe('useReducedMotion', () => {
   const originalMatchMedia = window.matchMedia;
@@ -128,5 +130,26 @@ describe('useReducedMotion', () => {
 
     expect(undefinedResult.current).toBe(false);
     expect(() => unmountUndefined()).not.toThrow();
+  });
+
+  it('honors ThemeProvider global motion preference alongside OS settings', () => {
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+
+    const wrapper = ({ children }: { children: React.ReactNode }) =>
+      React.createElement(
+        ThemeProvider,
+        { initialMotionPreference: 'reduced' } as React.ComponentProps<typeof ThemeProvider>,
+        children
+      );
+
+    const { result } = renderHook(() => useReducedMotion(), { wrapper });
+    expect(result.current).toBe(true);
   });
 });

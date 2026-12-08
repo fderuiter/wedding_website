@@ -768,4 +768,59 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       expect(extractRootLayoutClientProps(adminJsx).faqs).toHaveLength(1);
     });
   });
+
+  describe('Motion Preference Cookie Hydration & Pre-Paint Script', () => {
+    it('sets data-motion="reduced" on html during SSR when motion_preference cookie is reduced', async () => {
+      mockCookies.mockResolvedValue({
+        get: (name: string) => (name === 'motion_preference' ? { value: 'reduced' } : undefined),
+      });
+
+      const jsx = await RootLayout({ children: <div>Child Content</div> });
+      expect(jsx.type).toBe('html');
+      expect(jsx.props['data-motion']).toBe('reduced');
+    });
+
+    it('evaluates saved storage, cookie, and OS reduced-motion media query in pre-paint script', async () => {
+      mockCookies.mockResolvedValue({
+        get: () => undefined,
+      });
+
+      const jsx = await RootLayout({ children: <div>Child Content</div> });
+      const head = jsx.props.children[0];
+      const scriptEl = React.Children.toArray(head.props.children).find(
+        (child): child is React.ReactElement<{ dangerouslySetInnerHTML: { __html: string } }> =>
+          React.isValidElement(child) && child.type === 'script'
+      );
+      expect(scriptEl).toBeDefined();
+      const scriptCode = scriptEl!.props.dangerouslySetInnerHTML.__html;
+
+      const prevMatchMedia = window.matchMedia;
+      try {
+        // 1. OS reduced motion without storage/cookie -> data-motion="reduced"
+        localStorage.clear();
+        document.cookie = 'motion_preference=; path=/; max-age=0';
+        document.documentElement.removeAttribute('data-motion');
+        window.matchMedia = jest.fn().mockImplementation((q: string) => ({
+          matches: q === '(prefers-reduced-motion: reduce)',
+        }));
+        new Function(scriptCode)();
+        expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
+
+        // 2. Cookie "full" overrides OS reduced motion
+        document.cookie = 'motion_preference=full; path=/';
+        new Function(scriptCode)();
+        expect(document.documentElement.getAttribute('data-motion')).toBe('full');
+
+        // 3. localStorage "reduced" overrides cookie "full"
+        localStorage.setItem('motion_preference', 'reduced');
+        new Function(scriptCode)();
+        expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
+      } finally {
+        localStorage.clear();
+        document.cookie = 'motion_preference=; path=/; max-age=0';
+        document.documentElement.removeAttribute('data-motion');
+        window.matchMedia = prevMatchMedia;
+      }
+    });
+  });
 });

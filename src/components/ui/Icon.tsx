@@ -55,7 +55,9 @@ export type IconName =
   | 'Smartphone'
   | 'Lock'
   | 'Printer'
-  | 'Heart';
+  | 'Heart'
+  | 'PauseCircle'
+  | 'PlayCircle';
 
 interface IconProps extends React.ComponentPropsWithRef<'svg'> {
   name: IconName;
@@ -507,6 +509,21 @@ export function Icon({
       return (
         <svg {...(commonProps as React.SVGProps<SVGSVGElement>)}>
           <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+        </svg>
+      );
+    case 'PauseCircle':
+      return (
+        <svg {...(commonProps as React.SVGProps<SVGSVGElement>)}>
+          <circle cx="12" cy="12" r="10" />
+          <line x1="10" x2="10" y1="15" y2="9" />
+          <line x1="14" x2="14" y1="15" y2="9" />
+        </svg>
+      );
+    case 'PlayCircle':
+      return (
+        <svg {...(commonProps as React.SVGProps<SVGSVGElement>)}>
+          <circle cx="12" cy="12" r="10" />
+          <polygon points="10 8 16 12 10 16 10 8" />
         </svg>
       );
     default:

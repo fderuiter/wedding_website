@@ -39,7 +39,7 @@ export function GlobalRadialGlow() {
   return (
     <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
       <div
-        className="absolute inset-0 motion-safe:animate-pulse-scale"
+        className="absolute inset-0 animate-pulse-scale"
         style={{
           background:
             'var(--glow-gradient, radial-gradient(800px circle at 50% 50%, color-mix(in srgb, var(--color-primary, #B91C1C) 6%, transparent), transparent))',
