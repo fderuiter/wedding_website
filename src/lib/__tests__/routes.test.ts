@@ -2,14 +2,17 @@ import { isProtectedRoute, getNavLinks } from '../routes';
 
 describe('routes', () => {
   describe('getNavLinks', () => {
-    it('includes the public Guest Portal (/guest) navigation link for public and admin roles', () => {
+    it('includes the public Guest Portal (/guest) and Travel & Stay (/things-to-do) navigation links for public and admin roles', () => {
       const publicLinks = getNavLinks('public');
       expect(publicLinks).toContainEqual({ href: '/guest', label: 'Guest Portal' });
+      expect(publicLinks).toContainEqual({ href: '/things-to-do', label: 'Travel & Stay' });
 
       const adminLinks = getNavLinks('admin');
       expect(adminLinks).toContainEqual({ href: '/guest', label: 'Guest Portal' });
+      expect(adminLinks).toContainEqual({ href: '/things-to-do', label: 'Travel & Stay' });
 
       expect(isProtectedRoute('/guest', 'GET')).toBe(false);
+      expect(isProtectedRoute('/things-to-do', 'GET')).toBe(false);
     });
 
     it('omits /archive, /admin/login, /admin/setup, and /photos/slideshow from public and admin header navigation while preserving route protection', () => {

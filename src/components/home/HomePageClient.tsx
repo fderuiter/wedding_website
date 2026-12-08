@@ -45,6 +45,7 @@ import { useTheme } from '@/components/ThemeProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { getPresetTokens, parseMotionEasing, parseDurationSec } from '@/lib/theme/presets';
 import { sanitizeUrl } from '@/utils/validation';
+import { isHotelRecommendation } from '@/utils/attractions';
 import { MediaImage } from '@/components/MediaImage';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import { withBasePath } from '@/lib/basePath';
@@ -73,26 +74,6 @@ function splitParagraphs(text?: string | null): string[] {
     .split(/\r?\n\s*\r?\n/)
     .map((paragraph) => paragraph.trim())
     .filter(Boolean);
-}
-
-function isHotelRecommendation(attraction: AttractionDTO): boolean {
-  if (attraction.isVisible === false) return false;
-  const normalizedCategory = attraction.category?.trim().toLowerCase() || '';
-  const isHotelCategory =
-    normalizedCategory === 'hotel' ||
-    normalizedCategory === 'hotels' ||
-    normalizedCategory === 'stay' ||
-    normalizedCategory === 'lodging' ||
-    normalizedCategory === 'accommodation' ||
-    normalizedCategory === 'accommodations';
-  const hasRoomBlockDetails = Boolean(
-    attraction.promoCode?.trim() ||
-    attraction.roomRate?.trim() ||
-    attraction.cutoffDate?.trim() ||
-    sanitizeUrl(attraction.bookingUrl) ||
-    attraction.shuttleInfo?.trim()
-  );
-  return isHotelCategory || hasRoomBlockDetails;
 }
 
 const subscribePreviewNoop = () => () => {};

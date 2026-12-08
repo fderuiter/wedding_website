@@ -108,6 +108,35 @@ describe('useFilter', () => {
     expect(result.current.filteredItems).toBe(sampleItems);
   });
 
+  it('merges case-variant categories into one title-cased label and filters case-insensitively', () => {
+    const mixedCaseItems: TestItem[] = [
+      { id: '1', name: 'Hotel One', category: 'hotel' },
+      { id: '2', name: 'Hotel Two', category: 'Hotel' },
+      { id: '3', name: 'Bistro', category: 'dining' },
+      { id: '4', name: 'Cafe', category: 'DINING' },
+    ];
+
+    const { result } = renderHook(() => useFilter(mixedCaseItems, categoryExtractor));
+
+    expect(result.current.categories).toEqual(['Dining', 'Hotel']);
+
+    act(() => {
+      result.current.setSelectedCategories(['Hotel']);
+    });
+    expect(result.current.filteredItems).toEqual([
+      { id: '1', name: 'Hotel One', category: 'hotel' },
+      { id: '2', name: 'Hotel Two', category: 'Hotel' },
+    ]);
+
+    act(() => {
+      result.current.setSelectedCategories(['dining']);
+    });
+    expect(result.current.filteredItems).toEqual([
+      { id: '3', name: 'Bistro', category: 'dining' },
+      { id: '4', name: 'Cafe', category: 'DINING' },
+    ]);
+  });
+
   it('guards against non-array inputs without throwing', () => {
     const objectInput = { id: '1', name: 'Single', category: 'Food' } as unknown as TestItem[];
     const { result: objResult } = renderHook(() => useFilter(objectInput, categoryExtractor));

@@ -309,4 +309,120 @@ describe('POST /api/rsvp Route', () => {
     expect(failedEmailJson.data).toHaveLength(1);
     expect(failedEmailJson.emailReceipt).toEqual({ status: 'failed' });
   });
+
+  it('passes validated partyMembers email and normalized phone to submitSubEventRsvps and rejects invalid contact edits with 400', async () => {
+    mockGetGuestInviteSession.mockResolvedValue({
+      code: 'RIVERA99',
+      guestName: 'Alex Rivera',
+    });
+
+    const invalidEmailRes = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rsvps: [{ subEventId: 'se-1', status: 'attending', plusOneCount: 0 }],
+          partyMembers: [
+            {
+              id: 'm-primary',
+              fullName: 'Alex Rivera',
+              email: 'not-an-email',
+              phone: '+1 555-0199',
+            },
+          ],
+        }),
+      }),
+      {}
+    );
+    const invalidEmailJson = await invalidEmailRes.json();
+    expect(invalidEmailRes.status).toBe(400);
+    expect(invalidEmailJson.success).toBe(false);
+    expect(invalidEmailJson.error).toContain('Invalid email address.');
+    expect(mockSubmitSubEventRsvps).not.toHaveBeenCalled();
+    expect(mockSendRsvpConfirmationEmail).not.toHaveBeenCalled();
+
+    const invalidPhoneRes = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rsvps: [{ subEventId: 'se-1', status: 'attending', plusOneCount: 0 }],
+          partyMembers: [
+            {
+              id: 'm-primary',
+              fullName: 'Alex Rivera',
+              email: 'alex.rivera@example.com',
+              phone: '123',
+            },
+          ],
+        }),
+      }),
+      {}
+    );
+    const invalidPhoneJson = await invalidPhoneRes.json();
+    expect(invalidPhoneRes.status).toBe(400);
+    expect(invalidPhoneJson.success).toBe(false);
+    expect(invalidPhoneJson.error).toContain('Invalid phone number format.');
+    expect(mockSubmitSubEventRsvps).not.toHaveBeenCalled();
+
+    mockSubmitSubEventRsvps.mockResolvedValueOnce([
+      {
+        id: 'rsvp-1',
+        subEventId: 'se-1',
+        invitationCodeId: 'inv-rivera',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+    mockSendRsvpConfirmationEmail.mockResolvedValueOnce({
+      status: 'sent',
+      maskedEmail: 'a***a@example.com',
+    });
+
+    const validRes = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rsvps: [{ subEventId: 'se-1', status: 'attending', plusOneCount: 0 }],
+          partyMembers: [
+            {
+              id: 'm-primary',
+              fullName: 'Alex Rivera',
+              email: ' alex.rivera@example.com ',
+              phone: '+1 555-0199',
+              dietaryNotes: 'Vegetarian',
+            },
+          ],
+        }),
+      }),
+      {}
+    );
+    const validJson = await validRes.json();
+    expect(validRes.status).toBe(200);
+    expect(validJson.success).toBe(true);
+    expect(validJson.emailReceipt).toEqual({
+      status: 'sent',
+      maskedEmail: 'a***a@example.com',
+    });
+    expect(mockSubmitSubEventRsvps).toHaveBeenCalledWith(
+      'RIVERA99',
+      [{ subEventId: 'se-1', status: 'attending', plusOneCount: 0, dietaryNotes: '' }],
+      undefined,
+      {
+        partyMembers: [
+          {
+            id: 'm-primary',
+            fullName: 'Alex Rivera',
+            email: 'alex.rivera@example.com',
+            phone: '+15550199',
+            dietaryNotes: 'Vegetarian',
+          },
+        ],
+      }
+    );
+  });
 });

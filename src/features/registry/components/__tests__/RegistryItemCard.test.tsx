@@ -2523,5 +2523,123 @@ describe('RegistryItemCard Component', () => {
         );
       });
     });
+
+    it('shows shipping address card and disclosure notices for non-URL physical gifts while keeping cash funds excluded', async () => {
+      (apiClient.post as jest.Mock).mockResolvedValue({
+        valid: true,
+        code: 'INVITE26',
+        guestName: 'Morgan Guest',
+      });
+
+      const nonUrlPhysicalGift: RegistryItem = {
+        ...mockSingleItem,
+        id: 'custom-physical-no-url',
+        name: 'Custom Heirloom Quilt',
+        itemType: 'PHYSICAL',
+        vendorUrl: undefined,
+      };
+
+      const cashFundItem: RegistryItem = {
+        ...mockGroupItem,
+        id: 'cash-fund-no-shipping',
+        name: 'Honeymoon Fund',
+        itemType: 'CASH_FUND',
+        vendorUrl: undefined,
+      };
+
+      const shippingAddress = {
+        recipientName: 'Alex & Jordan Rivera',
+        addressLine1: '742 Evergreen Terrace',
+        addressLine2: 'Apt 4B',
+        city: 'Portland',
+        state: 'OR',
+        zip: '97205',
+        country: 'United States',
+        phone: '',
+        deliveryNotes: 'Leave on covered porch',
+      };
+
+      // 1. Non-URL physical gift with withheld address under POST_CLAIM_ONLY shows notice
+      const { rerender } = render(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={nonUrlPhysicalGift}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            hasShippingAddress={true}
+            shippingAddress={null}
+            shippingDisclosureTier="POST_CLAIM_ONLY"
+          />
+        </Overlay>
+      );
+
+      expect(screen.getByTestId('registry-shipping-disclosure-notice')).toHaveTextContent(
+        /Ship Directly to Couple — Revealed After Claiming/i
+      );
+
+      // 2. Non-URL physical gift with withheld address under INVITED_HOUSEHOLDS shows notice
+      rerender(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={nonUrlPhysicalGift}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            hasShippingAddress={true}
+            shippingAddress={null}
+            shippingDisclosureTier="INVITED_HOUSEHOLDS"
+          />
+        </Overlay>
+      );
+
+      expect(screen.getByTestId('registry-shipping-disclosure-notice')).toHaveTextContent(
+        /Ship Directly to Couple — Household Verification Required/i
+      );
+
+      // 3. Non-URL physical gift under PASSCODE_GUESTS shows sign-in prompt before verification, then shipping card after verification
+      rerender(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={nonUrlPhysicalGift}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            hasShippingAddress={true}
+            shippingAddress={shippingAddress}
+            shippingDisclosureTier="PASSCODE_GUESTS"
+          />
+        </Overlay>
+      );
+
+      expect(screen.getByTestId('registry-shipping-signin-prompt')).toBeInTheDocument();
+      expect(screen.queryByTestId('registry-shipping-address-card')).not.toBeInTheDocument();
+
+      fireEvent.change(screen.getByPlaceholderText('ABCDEF12'), {
+        target: { value: 'INVITE26' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+      await screen.findByText(/Code verified!/i);
+
+      expect(screen.getByTestId('registry-shipping-address-card')).toHaveTextContent(
+        '742 Evergreen Terrace'
+      );
+
+      // 4. Cash fund continues omitting shipping address card and notices even for admin with shippingAddress
+      rerender(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={cashFundItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            isAdmin={true}
+            hasShippingAddress={true}
+            shippingAddress={shippingAddress}
+            shippingDisclosureTier="PASSCODE_GUESTS"
+          />
+        </Overlay>
+      );
+
+      expect(screen.queryByTestId('registry-shipping-address-card')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('registry-shipping-disclosure-notice')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('registry-shipping-signin-prompt')).not.toBeInTheDocument();
+    });
   });
 });
