@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { FormGroup, Checkbox, Label } from './forms';
 import { cn } from '@/utils/cn';
+import { formatCategoryLabel, normalizeCategoryKey } from '@/utils/category';
 
 /**
  * Props for the CategoryFilter component.
@@ -16,10 +17,17 @@ export interface CategoryFilterProps extends Omit<React.ComponentPropsWithRef<'d
   label?: string;
 }
 
+interface NormalizedCategoryOption {
+  key: string;
+  label: string;
+  values: string[];
+}
+
 /**
  * @function CategoryFilter
  * @description A component that renders a list of checkboxes for filtering items by category.
- * It allows users to select multiple categories to filter a list of items.
+ * It allows users to select multiple categories to filter a list of items, deduplicating
+ * case-variant category names and rendering consistent title-cased labels.
  */
 export function CategoryFilter({
   categories,
@@ -33,11 +41,38 @@ export function CategoryFilter({
   ref,
   ...props
 }: CategoryFilterProps) {
-  const handleToggle = (category: string) => {
-    if (selected.includes(category)) {
-      onChange(selected.filter(c => c !== category));
+  const normalizedOptions = useMemo<NormalizedCategoryOption[]>(() => {
+    const grouped = new Map<string, NormalizedCategoryOption>();
+    for (const rawCategory of categories) {
+      const key = normalizeCategoryKey(rawCategory);
+      if (!key) continue;
+      const existing = grouped.get(key);
+      if (existing) {
+        if (!existing.values.includes(rawCategory)) {
+          existing.values.push(rawCategory);
+        }
+      } else {
+        grouped.set(key, {
+          key,
+          label: formatCategoryLabel(rawCategory),
+          values: [rawCategory],
+        });
+      }
+    }
+    return Array.from(grouped.values());
+  }, [categories]);
+
+  const selectedKeys = useMemo(
+    () => new Set(selected.map((category) => normalizeCategoryKey(category)).filter(Boolean)),
+    [selected]
+  );
+
+  const handleToggle = (option: NormalizedCategoryOption) => {
+    if (selectedKeys.has(option.key)) {
+      onChange(selected.filter((c) => normalizeCategoryKey(c) !== option.key));
     } else {
-      onChange([...selected, category]);
+      const nextValue = option.values.length === 1 ? option.values[0] : option.label;
+      onChange([...selected, nextValue]);
     }
   };
 
@@ -54,14 +89,14 @@ export function CategoryFilter({
       className={cn('flex flex-wrap gap-2 mb-4', className)}
       {...props}
     >
-      {categories.map(category => (
-        <FormGroup key={category} className="inline-flex items-center space-y-0 mr-2">
+      {normalizedOptions.map((option) => (
+        <FormGroup key={option.key} className="inline-flex items-center space-y-0 mr-2">
           <div className="flex items-center space-x-2">
             <Checkbox
-              checked={selected.includes(category)}
-              onChange={() => handleToggle(category)}
+              checked={selectedKeys.has(option.key)}
+              onChange={() => handleToggle(option)}
             />
-            <Label className="font-normal cursor-pointer">{category}</Label>
+            <Label className="font-normal cursor-pointer">{option.label}</Label>
           </div>
         </FormGroup>
       ))}

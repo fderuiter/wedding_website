@@ -420,6 +420,91 @@ export async function handleDemoSetupAndSettingsRoutes(
     });
   }
 
+  // 3b. Admin Overview KPI Summary
+  if (path === '/api/admin/overview-summary' && method === 'GET') {
+    const state = getDemoState();
+    const dataset = getActiveArchetypeDataset();
+    const registryEnabled = isFeatureEnabled('registry', state.configOverrides.modules);
+    const eligibleGuests = dataset.guests.filter(
+      (g) => !isDemoAddressCollectionOnly(g.partyTags),
+    );
+    const attendingHouseholds = eligibleGuests.filter((g) => g.used).length;
+    const pendingHouseholds = eligibleGuests.length - attendingHouseholds;
+    const attendingHeadcount = eligibleGuests.reduce(
+      (sum, g) => sum + (g.used ? 1 + (g.plusOneAllocations || 0) : 0),
+      0,
+    );
+
+    const allContributors = dataset.registryItems.flatMap((item) => item.contributors ?? []);
+    const totalFundedAmount =
+      Math.round(
+        dataset.registryItems.reduce(
+          (sum, item) => sum + Math.max(0, Number(item.amountContributed) || 0),
+          0,
+        ) * 100,
+      ) / 100;
+    const claimedItems = dataset.registryItems.filter((item) => Boolean(item.purchased)).length;
+    const mostWantedCount = dataset.registryItems.filter((item) => Boolean(item.isMostWanted)).length;
+    const pendingHoldsCount = allContributors.filter(
+      (c) => String(c.status || 'CONFIRMED').toUpperCase() === 'RESERVED',
+    ).length;
+
+    const confirmedContributors = allContributors.filter(
+      (c) => String(c.status || 'CONFIRMED').toUpperCase() === 'CONFIRMED',
+    );
+    let sent = 0;
+    let notNeeded = 0;
+    let unsent = 0;
+    for (const c of confirmedContributors) {
+      const st = (c.thankYouStatus || 'Unsent').trim().toLowerCase().replace(/_/g, ' ');
+      if (st === 'sent') {
+        sent += 1;
+      } else if (st === 'not needed' || st === 'notneeded') {
+        notNeeded += 1;
+      } else {
+        unsent += 1;
+      }
+    }
+    const totalThankYou = confirmedContributors.length;
+    const thanked = sent + notNeeded;
+
+    return jsonResponse({
+      success: true,
+      data: {
+        registryEnabled,
+        rsvp: {
+          totalInvitations: eligibleGuests.length,
+          attendingHouseholds,
+          declinedHouseholds: 0,
+          pendingHouseholds,
+          attendingHeadcount,
+          declinedHeadcount: 0,
+          pendingHeadcount: pendingHouseholds,
+        },
+        registry: registryEnabled
+          ? {
+            totalItems: dataset.registryItems.length,
+            claimedItems,
+            mostWantedCount,
+            totalFundedAmount,
+            pendingHoldsCount,
+          }
+          : null,
+        thankYou: registryEnabled
+          ? {
+            total: totalThankYou,
+            sent,
+            unsent,
+            notNeeded,
+            thanked,
+            completionPercentage:
+              totalThankYou > 0 ? Math.round((thanked / totalThankYou) * 100) : 0,
+          }
+          : null,
+      },
+    });
+  }
+
   // 4. Site Manager Features (GET returns typed Feature[] directly inside data!)
   if (path === '/api/admin/features') {
     if (method === 'GET') {

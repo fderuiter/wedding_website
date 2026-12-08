@@ -26,7 +26,7 @@ const APP_ROUTES: AppRoute[] = [
   { path: '/photos', label: 'Photos', roles: ['public', 'admin'], showInNav: true, requiredModule: 'gallery' },
   { path: '/photos/slideshow', label: 'Slideshow', roles: ['public', 'admin'], showInNav: false, requiredModule: 'gallery' },
   { path: '/wedding-party', label: 'Wedding Party', roles: ['public', 'admin'], showInNav: true, requiredModule: 'weddingParty' },
-  { path: '/things-to-do', label: 'Things to Do', roles: ['public', 'admin'], showInNav: true, requiredModule: 'attractions' },
+  { path: '/things-to-do', label: 'Travel & Stay', roles: ['public', 'admin'], showInNav: true, requiredModule: 'attractions' },
   { path: '/weather', label: 'Weather', roles: ['public', 'admin'], showInNav: true, requiredModule: 'weather' },
   { path: '/heart', label: 'Heart 3D', roles: ['public', 'admin'], showInNav: false, requiredModule: 'interactive3D' },
   { path: '/archive', label: 'Archive', roles: ['public', 'admin'], showInNav: false },

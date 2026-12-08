@@ -2119,6 +2119,12 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             return {
               ...m,
               fullName: incoming.fullName.trim() || m.fullName,
+              ...(m.role !== 'CHILD' && incoming.email !== undefined
+                ? { email: incoming.email?.trim() || null }
+                : {}),
+              ...(m.role !== 'CHILD' && incoming.phone !== undefined
+                ? { phone: incoming.phone?.trim() || null }
+                : {}),
               ...(incoming.dietaryNotes !== undefined
                 ? { dietaryNotes: incoming.dietaryNotes }
                 : {}),
@@ -2329,6 +2335,12 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             return {
               ...m,
               fullName: incoming.fullName.trim() || m.fullName,
+              ...(m.role !== 'CHILD' && incoming.email !== undefined
+                ? { email: incoming.email?.trim() || null }
+                : {}),
+              ...(m.role !== 'CHILD' && incoming.phone !== undefined
+                ? { phone: incoming.phone?.trim() || null }
+                : {}),
               ...(incoming.dietaryNotes !== undefined
                 ? { dietaryNotes: incoming.dietaryNotes }
                 : {}),

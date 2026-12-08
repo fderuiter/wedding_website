@@ -737,5 +737,286 @@ describe('External Store Registries UI & Accessibility', () => {
         });
       });
     });
+
+    it('renders copyable shipping card on hybrid /registry under PASSCODE_GUESTS with a single open-claim-hub-button', async () => {
+      window.sessionStorage.clear();
+      recordStoredSessionClaimHold({
+        confirmToken: 'hybrid-confirm-1',
+        cancelToken: 'hybrid-cancel-1',
+        itemId: 'hybrid-fund-1',
+      });
+
+      const writeText = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText },
+        configurable: true,
+      });
+
+      const mockStore = createMockExternalRegistry({
+        id: 'hybrid-store-1',
+        name: 'Crate & Barrel',
+        provider: 'crate_and_barrel',
+        url: 'https://www.crateandbarrel.com/gift-registry/couple/r123456',
+        note: 'Tableware & serving pieces',
+        isVisible: true,
+        isSample: false,
+      });
+
+      const mockCashFund = createMockRegistryItem({
+        id: 'hybrid-fund-1',
+        name: 'Honeymoon Fund',
+        category: 'Honeymoon',
+        price: 1500,
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+        vendorUrl: null,
+      });
+
+      server.use(
+        http.get('*/api/registry/items', () => HttpResponse.json([mockCashFund])),
+        http.get('*/api/registry/stores', () =>
+          HttpResponse.json({ stores: [mockStore] }),
+        ),
+        http.get('*/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: null,
+              giftAccessTier: 'PASSCODE_GUESTS',
+              shippingDisclosureTier: 'PASSCODE_GUESTS',
+              maxPendingReservations: 5,
+              hasShippingAddress: true,
+              shippingAddress: {
+                recipientName: 'Jane & John Doe',
+                addressLine1: '412 Nicollet Mall',
+                addressLine2: 'Apt 8B',
+                city: 'Minneapolis',
+                state: 'MN',
+                zip: '55401',
+                country: 'United States',
+                phone: '',
+                deliveryNotes: 'Lobby concierge accepts packages daily.',
+              },
+            },
+          }),
+        ),
+      );
+
+      renderWithProviders(<RegistryPage />);
+
+      expect(
+        await screen.findByTestId('external-store-registries-section'),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByTestId('store-only-shipping-card'),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('navigation', { name: 'Registry Filters' }),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Honeymoon Fund')).toBeInTheDocument();
+      expect(
+        screen.queryByTestId('registry-page-shipping-disclosure-notice'),
+      ).not.toBeInTheDocument();
+
+      // Only the filter bar renders open-claim-hub-button on hybrid registries
+      expect(screen.getAllByTestId('open-claim-hub-button')).toHaveLength(1);
+
+      const copyBtn = screen.getByTestId('store-only-copy-address-button');
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          expect.stringContaining('412 Nicollet Mall'),
+        );
+      });
+      expect(copyBtn).toHaveTextContent('Copied!');
+
+      window.sessionStorage.clear();
+    });
+
+    it('renders verify shipping card without duplicate disclosure notice or claim hub link on hybrid /registry under INVITED_HOUSEHOLDS', async () => {
+      window.sessionStorage.clear();
+      recordStoredSessionClaimHold({
+        confirmToken: 'hybrid-confirm-2',
+        cancelToken: 'hybrid-cancel-2',
+        itemId: 'hybrid-fund-2',
+      });
+
+      const mockStore = createMockExternalRegistry({
+        id: 'hybrid-store-2',
+        name: 'Amazon Wedding Registry',
+        provider: 'amazon',
+        url: 'https://www.amazon.com/wedding/share/couple',
+        isVisible: true,
+        isSample: false,
+      });
+
+      const mockCashFund = createMockRegistryItem({
+        id: 'hybrid-fund-2',
+        name: 'Date Night Fund',
+        category: 'Experiences',
+        price: 300,
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+        vendorUrl: null,
+      });
+
+      server.use(
+        http.get('*/api/registry/items', () => HttpResponse.json([mockCashFund])),
+        http.get('*/api/registry/stores', () =>
+          HttpResponse.json({ stores: [mockStore] }),
+        ),
+        http.get('*/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: null,
+              giftAccessTier: 'INVITED_HOUSEHOLDS',
+              shippingDisclosureTier: 'INVITED_HOUSEHOLDS',
+              maxPendingReservations: 5,
+              hasShippingAddress: true,
+            },
+          }),
+        ),
+      );
+
+      renderWithProviders(<RegistryPage />);
+
+      expect(
+        await screen.findByTestId('store-only-shipping-verify-card'),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId('store-only-verify-household-button'),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId('registry-page-shipping-disclosure-notice'),
+      ).not.toBeInTheDocument();
+      expect(screen.getAllByTestId('open-claim-hub-button')).toHaveLength(1);
+
+      window.sessionStorage.clear();
+    });
+
+    it('hides shipping card and page disclosure notice on hybrid cash-fund-only /registry under POST_CLAIM_ONLY, and omits orphan card for hidden/invalid stores', async () => {
+      window.sessionStorage.clear();
+
+      const mockStore = createMockExternalRegistry({
+        id: 'hybrid-store-3',
+        name: 'Target Registry',
+        provider: 'target',
+        url: 'https://www.target.com/gift-registry/gift/couple',
+        isVisible: true,
+        isSample: false,
+      });
+
+      const mockCashFund = createMockRegistryItem({
+        id: 'hybrid-fund-3',
+        name: 'Honeymoon Fund',
+        category: 'Honeymoon',
+        price: 1000,
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+        vendorUrl: null,
+      });
+
+      server.use(
+        http.get('*/api/registry/items', () => HttpResponse.json([mockCashFund])),
+        http.get('*/api/registry/stores', () =>
+          HttpResponse.json({ stores: [mockStore] }),
+        ),
+        http.get('*/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: null,
+              giftAccessTier: 'PASSCODE_GUESTS',
+              shippingDisclosureTier: 'POST_CLAIM_ONLY',
+              maxPendingReservations: 5,
+              hasShippingAddress: true,
+            },
+          }),
+        ),
+      );
+
+      const { unmount } = renderWithProviders(<RegistryPage />);
+
+      expect(
+        await screen.findByTestId('external-store-registries-section'),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Honeymoon Fund')).toBeInTheDocument();
+      expect(
+        screen.queryByTestId('store-only-shipping-card'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('store-only-shipping-verify-card'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('store-only-shipping-signin-card'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('registry-page-shipping-disclosure-notice'),
+      ).not.toBeInTheDocument();
+      unmount();
+
+      // Hidden or invalid-URL stores must not render an orphan shipping card
+      const hiddenStore = createMockExternalRegistry({
+        id: 'hidden-store',
+        name: 'Hidden Store',
+        provider: 'custom',
+        url: 'https://example.com/hidden',
+        isVisible: false,
+        isSample: false,
+      });
+      const invalidUrlStore = createMockExternalRegistry({
+        id: 'invalid-store',
+        name: 'Invalid Store',
+        provider: 'custom',
+        url: 'javascript:alert(1)',
+        isVisible: true,
+        isSample: false,
+      });
+
+      server.use(
+        http.get('*/api/registry/items', () => HttpResponse.json([mockCashFund])),
+        http.get('*/api/registry/stores', () =>
+          HttpResponse.json({ stores: [hiddenStore, invalidUrlStore] }),
+        ),
+        http.get('*/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: null,
+              giftAccessTier: 'PASSCODE_GUESTS',
+              shippingDisclosureTier: 'PASSCODE_GUESTS',
+              maxPendingReservations: 5,
+              hasShippingAddress: true,
+              shippingAddress: {
+                recipientName: 'Jane & John Doe',
+                addressLine1: '412 Nicollet Mall',
+                addressLine2: '',
+                city: 'Minneapolis',
+                state: 'MN',
+                zip: '55401',
+                country: 'United States',
+                phone: '',
+                deliveryNotes: '',
+              },
+            },
+          }),
+        ),
+      );
+
+      renderWithProviders(<RegistryPage />);
+
+      expect(await screen.findByText('Honeymoon Fund')).toBeInTheDocument();
+      expect(
+        screen.queryByTestId('external-store-registries-section'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('store-only-shipping-card'),
+      ).not.toBeInTheDocument();
+    });
   });
 });

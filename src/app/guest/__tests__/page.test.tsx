@@ -1110,4 +1110,174 @@ describe('GuestAddressPage (/guest)', () => {
     expect(screen.getByRole('button', { name: /Try another email or guest name/i })).toHaveFocus();
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('keeps venue timezone context visible in closed-RSVP, no-deadline authenticated, and passcode states without duplication', async () => {
+    // 1. Authenticated guest with RSVPs closed sees timezone inside guest-rsvp-closed-banner
+    globalFetch.mockImplementation(async (input: unknown) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              isVerified: true,
+              code: 'CLOSED26',
+              guestName: 'Anne Elliot',
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { guestName: 'Anne Elliot', code: 'CLOSED26', addressLine1: 'Kellynch Hall' },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: true,
+            guestName: 'Anne Elliot',
+            rsvpOpen: false,
+            rsvpDeadlineDate: null,
+            rsvpFormattedDeadline: null,
+            timezone: 'America/Chicago',
+            rsvpClosedMessage: 'Online RSVPs are closed.',
+            data: [],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const { unmount: unmountClosed, container: closedContainer } = render(<GuestAddressPage />);
+    const closedBanner = await screen.findByTestId('guest-rsvp-closed-banner');
+    expect(closedBanner).toHaveTextContent('Central Time (CT)');
+    expect(screen.getAllByTestId('guest-timezone-context')).toHaveLength(1);
+    expect(await axe(closedContainer)).toHaveNoViolations();
+    unmountClosed();
+
+    // 2. Authenticated guest with RSVPs open and no RSVP deadline sees guest-timezone-context
+    globalFetch.mockImplementation(async (input: unknown) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              isVerified: true,
+              code: 'OPEN26',
+              guestName: 'Anne Elliot',
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { guestName: 'Anne Elliot', code: 'OPEN26', addressLine1: 'Kellynch Hall' },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: true,
+            guestName: 'Anne Elliot',
+            rsvpOpen: true,
+            rsvpDeadlineDate: null,
+            rsvpFormattedDeadline: null,
+            timezone: 'America/Los_Angeles',
+            data: [],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const { unmount: unmountNoDeadline, container: noDeadlineContainer } = render(<GuestAddressPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('guest-timezone-context')).toHaveTextContent('Pacific Time (PT)');
+    });
+    expect(screen.queryByTestId('guest-rsvp-deadline-banner')).not.toBeInTheDocument();
+    expect(await axe(noDeadlineContainer)).toHaveNoViolations();
+    unmountNoDeadline();
+
+    // 3. Passcode visitor with hideStatusBanner and no deadline sees timezone via InteractiveTimeline without duplication
+    globalFetch.mockImplementation(async (input: unknown) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'passcode',
+              isVerified: false,
+              invitationCode: null,
+              code: null,
+              guestName: null,
+              hasPasscodeSession: true,
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: false,
+            rsvpOpen: true,
+            rsvpDeadlineDate: null,
+            rsvpFormattedDeadline: null,
+            timezone: 'America/New_York',
+            data: [
+              {
+                id: 'se-passcode-1',
+                title: 'Garden Ceremony',
+                startTime: '2026-09-19T20:00:00.000Z',
+                endTime: '2026-09-19T21:00:00.000Z',
+                category: 'Ceremony',
+                isPrivate: false,
+                isReadOnly: false,
+                userRsvp: null,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const { container: passcodeContainer } = render(<GuestAddressPage />);
+    await waitFor(() => {
+      expect(screen.getByTestId('timeline-timezone-context')).toHaveTextContent('Eastern Time (ET)');
+    });
+    expect(screen.queryByTestId('guest-timezone-context')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('guest-rsvp-deadline-banner')).not.toBeInTheDocument();
+    expect(screen.getByText('4:00 PM – 5:00 PM EDT')).toBeInTheDocument();
+    expect(await axe(passcodeContainer)).toHaveNoViolations();
+  });
 });

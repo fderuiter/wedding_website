@@ -546,6 +546,120 @@ export async function handleSetupAndSettingsWorkflowRoutes(
     });
   }
 
+  // --- Admin Overview KPI Summary ---
+  if (pathname === '/api/admin/overview-summary' && method === 'GET') {
+    const snapshot = store.getSnapshot();
+    const config = getActiveAppConfig(snapshot);
+    const registryEnabled = isFeatureEnabled('registry', config.modules);
+
+    const eligibleInvitations = snapshot.invitationCode.filter(
+      (i) =>
+        !i.partyTags.some(
+          (tag) => tag.trim().toLowerCase() === 'address-collection',
+        ),
+    );
+    const rsvpsByInvite = new Map<string, typeof snapshot.subEventRsvp>();
+    for (const rsvp of snapshot.subEventRsvp) {
+      const existing = rsvpsByInvite.get(rsvp.invitationCodeId) ?? [];
+      existing.push(rsvp);
+      rsvpsByInvite.set(rsvp.invitationCodeId, existing);
+    }
+
+    let attendingHouseholds = 0;
+    let declinedHouseholds = 0;
+    let pendingHouseholds = 0;
+    let attendingHeadcount = 0;
+    let declinedHeadcount = 0;
+    let pendingHeadcount = 0;
+
+    for (const inv of eligibleInvitations) {
+      const guestRsvps = rsvpsByInvite.get(inv.id) ?? [];
+      const hasAttending = guestRsvps.some((r) => r.status === 'attending');
+      const hasDeclined =
+        !hasAttending && guestRsvps.length > 0 && guestRsvps.every((r) => r.status === 'declined');
+      const maxPlusOnes = guestRsvps.reduce(
+        (max, r) => (r.status === 'attending' ? Math.max(max, r.plusOneCount || 0) : max),
+        0,
+      );
+      if (hasAttending || (guestRsvps.length === 0 && inv.used)) {
+        attendingHouseholds += 1;
+        attendingHeadcount += 1 + maxPlusOnes;
+      } else if (hasDeclined) {
+        declinedHouseholds += 1;
+        declinedHeadcount += 1;
+      } else {
+        pendingHouseholds += 1;
+        pendingHeadcount += 1;
+      }
+    }
+
+    const totalFundedAmount =
+      Math.round(
+        snapshot.registryItem.reduce(
+          (sum, item) => sum + Math.max(0, Number(item.amountContributed) || 0),
+          0,
+        ) * 100,
+      ) / 100;
+    const claimedItems = snapshot.registryItem.filter((item) => Boolean(item.purchased)).length;
+    const mostWantedCount = snapshot.registryItem.filter((item) => Boolean(item.isMostWanted)).length;
+    const pendingHoldsCount = snapshot.contributor.filter(
+      (c) => String(c.status || 'CONFIRMED').toUpperCase() === 'RESERVED',
+    ).length;
+
+    const confirmedContributors = snapshot.contributor.filter(
+      (c) => String(c.status || 'CONFIRMED').toUpperCase() === 'CONFIRMED',
+    );
+    let sent = 0;
+    let notNeeded = 0;
+    let unsent = 0;
+    for (const c of confirmedContributors) {
+      const st = (c.thankYouStatus || 'Unsent').trim().toLowerCase().replace(/_/g, ' ');
+      if (st === 'sent') {
+        sent += 1;
+      } else if (st === 'not needed' || st === 'notneeded') {
+        notNeeded += 1;
+      } else {
+        unsent += 1;
+      }
+    }
+    const totalThankYou = confirmedContributors.length;
+    const thanked = sent + notNeeded;
+
+    return wrapMiddlewareJson({
+      success: true,
+      registryEnabled,
+      rsvp: {
+        totalInvitations: eligibleInvitations.length,
+        attendingHouseholds,
+        declinedHouseholds,
+        pendingHouseholds,
+        attendingHeadcount,
+        declinedHeadcount,
+        pendingHeadcount,
+      },
+      registry: registryEnabled
+        ? {
+          totalItems: snapshot.registryItem.length,
+          claimedItems,
+          mostWantedCount,
+          totalFundedAmount,
+          pendingHoldsCount,
+        }
+        : null,
+      thankYou: registryEnabled
+        ? {
+          total: totalThankYou,
+          sent,
+          unsent,
+          notNeeded,
+          thanked,
+          completionPercentage:
+            totalThankYou > 0 ? Math.round((thanked / totalThankYou) * 100) : 0,
+        }
+        : null,
+    });
+  }
+
   // --- Sample Data Lifecycle ---
   if (pathname === '/api/admin/sample-data') {
     if (method === 'GET') {
