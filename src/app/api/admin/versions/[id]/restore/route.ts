@@ -609,22 +609,54 @@ export const POST = withApiMiddleware(
           snapshotData.action === 'autoAssign') &&
         typeof snapshotData.code !== 'string'
       ) {
+        const restoredTableId = resolvedTableId ?? null;
+        const restoredSeatNumber = restoredTableId
+          ? (snapshotData.seatNumber ?? null)
+          : null;
+        const restoredPlusOneSeats =
+          restoredTableId && Array.isArray(snapshotData.plusOneSeatNumbers)
+            ? snapshotData.plusOneSeatNumbers.filter(
+              (n: unknown): n is number =>
+                typeof n === 'number' && Number.isInteger(n),
+            )
+            : [];
+
         await prisma.invitationCode.update({
           where: { id: version.entityId },
           data: {
-            tableId: resolvedTableId ?? null,
-            seatNumber: resolvedTableId
-              ? (snapshotData.seatNumber ?? null)
-              : null,
-            plusOneSeatNumbers:
-              resolvedTableId && Array.isArray(snapshotData.plusOneSeatNumbers)
-                ? snapshotData.plusOneSeatNumbers.filter(
-                  (n: unknown): n is number =>
-                    typeof n === 'number' && Number.isInteger(n),
-                )
-                : [],
+            tableId: restoredTableId,
+            seatNumber: restoredSeatNumber,
+            plusOneSeatNumbers: restoredPlusOneSeats,
           },
         });
+
+        if (typeof prisma.householdMember?.updateMany === 'function') {
+          if (!restoredTableId) {
+            await prisma.householdMember.updateMany({
+              where: { invitationCodeId: version.entityId },
+              data: { seatNumber: null },
+            });
+          } else if (typeof prisma.householdMember?.findMany === 'function') {
+            const members = await prisma.householdMember.findMany({
+              where: { invitationCodeId: version.entityId },
+              orderBy: { displayOrder: 'asc' },
+            });
+            const seatSequence: Array<number | null> = [
+              typeof restoredSeatNumber === 'number' ? restoredSeatNumber : null,
+              ...restoredPlusOneSeats,
+            ];
+            let seatIdx = 0;
+            for (const member of members) {
+              const desiredSeat = seatSequence[seatIdx++] ?? null;
+              if ((member.seatNumber ?? null) !== desiredSeat) {
+                await prisma.householdMember.update({
+                  where: { id: member.id },
+                  data: { seatNumber: desiredSeat },
+                });
+              }
+            }
+          }
+        }
       } else {
         if (
           typeof snapshotData.code !== 'string' ||

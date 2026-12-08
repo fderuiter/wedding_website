@@ -15,10 +15,8 @@ import {
   resolveDetailedSeatAssignments,
 } from '../seatLayout';
 import {
-  getDietaryBadges,
-  getGuestCompanionNames,
-  getGuestPartySize,
   getGuestsHeadcount,
+  getSeatingPartyDisplaySummary,
   getSeatingShapeLabel,
   isGuestEligibleForSeating,
   isLandmarkTable,
@@ -98,6 +96,33 @@ function arePrintableFloorplanPropsEqual(
   );
 }
 
+const detailedSeatMapCache = new WeakMap<
+  ReadonlyArray<InvitationCodeDTO>,
+  Map<number, ReturnType<typeof resolveDetailedSeatAssignments>>
+>();
+
+function getCachedDetailedSeatAssignments(
+  invitationCodes: ReadonlyArray<InvitationCodeDTO> | undefined,
+  capacity: number
+): ReturnType<typeof resolveDetailedSeatAssignments> {
+  if (!invitationCodes || invitationCodes.length === 0 || capacity <= 0) {
+    return new Map();
+  }
+  let byCapacity = detailedSeatMapCache.get(invitationCodes);
+  if (!byCapacity) {
+    byCapacity = new Map();
+    detailedSeatMapCache.set(invitationCodes, byCapacity);
+  }
+  const cached = byCapacity.get(capacity);
+  if (cached) {
+    return cached;
+  }
+  const eligible = invitationCodes.filter((guest) => isGuestEligibleForSeating(guest));
+  const resolved = resolveDetailedSeatAssignments(eligible, capacity);
+  byCapacity.set(capacity, resolved);
+  return resolved;
+}
+
 function computeOccupiedSeatSet(
   invitationCodes: ReadonlyArray<InvitationCodeDTO> | undefined,
   capacity: number
@@ -107,66 +132,17 @@ function computeOccupiedSeatSet(
     return { occupiedSeats, seatedHeadcount: 0 };
   }
 
-  const eligible = invitationCodes
-    .filter((guest) => isGuestEligibleForSeating(guest))
-    .sort((a, b) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999));
-
-  const unseatedPrimary: InvitationCodeDTO[] = [];
-  for (const guest of eligible) {
-    const primarySeat = guest.seatNumber;
-    if (
-      typeof primarySeat === 'number' &&
-      primarySeat >= 1 &&
-      primarySeat <= capacity &&
-      !occupiedSeats.has(primarySeat)
-    ) {
-      occupiedSeats.add(primarySeat);
-    } else {
-      unseatedPrimary.push(guest);
+  const detailedSeatMap = getCachedDetailedSeatAssignments(invitationCodes, capacity);
+  detailedSeatMap.forEach((_occupant, seatNum) => {
+    if (seatNum >= 1 && seatNum <= capacity) {
+      occupiedSeats.add(seatNum);
     }
-  }
+  });
 
-  let nextFallback = 1;
-  const claimNextOpen = () => {
-    while (nextFallback <= capacity) {
-      const candidate = nextFallback++;
-      if (!occupiedSeats.has(candidate)) {
-        occupiedSeats.add(candidate);
-        return;
-      }
-    }
+  return {
+    occupiedSeats,
+    seatedHeadcount: detailedSeatMap.size,
   };
-
-  for (let i = 0; i < unseatedPrimary.length; i++) {
-    claimNextOpen();
-  }
-
-  let seatedHeadcount = 0;
-  for (const guest of eligible) {
-    const partySize = getGuestPartySize(guest);
-    seatedHeadcount += partySize;
-    const plusOneCount = Math.max(0, partySize - 1);
-    if (plusOneCount <= 0) continue;
-
-    const explicitPlusOnes = Array.isArray(guest.plusOneSeatNumbers)
-      ? guest.plusOneSeatNumbers
-      : [];
-    for (let idx = 0; idx < plusOneCount; idx++) {
-      const explicit = explicitPlusOnes[idx];
-      if (
-        typeof explicit === 'number' &&
-        explicit >= 1 &&
-        explicit <= capacity &&
-        !occupiedSeats.has(explicit)
-      ) {
-        occupiedSeats.add(explicit);
-      } else {
-        claimNextOpen();
-      }
-    }
-  }
-
-  return { occupiedSeats, seatedHeadcount };
 }
 
 interface PrintableFloorplanSvgProps {
@@ -440,10 +416,10 @@ interface PrintableTableCardProps {
 const PrintableTableCard = React.memo(
   function PrintableTableCard({ table }: PrintableTableCardProps) {
     const { seatedHeadcount, mealSummary, orderedEntries } = useMemo(() => {
-      const eligibleGuests = (table.invitationCodes || []).filter((g) =>
-        isGuestEligibleForSeating(g)
+      const detailedSeatMap = getCachedDetailedSeatAssignments(
+        table.invitationCodes,
+        table.capacity
       );
-      const detailedSeatMap = resolveDetailedSeatAssignments(eligibleGuests, table.capacity);
       const sorted = Array.from(detailedSeatMap.values()).sort(
         (a, b) => a.seatNumber - b.seatNumber
       );
@@ -585,14 +561,10 @@ const PrintableUnassignedSection = React.memo(
     const unassignedGuestCards = useMemo(
       () =>
         printableUnassignedGuests.map((guest) => {
-          const dietaryBadges = getDietaryBadges(
-            guest.dietaryNotes,
-            guest.extraFields,
-            guest.partyTags
-          );
-          const companions = getGuestCompanionNames(guest);
+          const { leadName, companionNames: companions, dietaryBadges } =
+            getSeatingPartyDisplaySummary(guest);
           const hasNamedCompanion = companions.some(
-            (c) => !c.startsWith(`${guest.guestName} (+`)
+            (c) => !c.startsWith(`${leadName} (+`)
           );
           const companionSuffix =
             companions.length > 0
@@ -604,6 +576,7 @@ const PrintableUnassignedSection = React.memo(
           const customAnswers = formatGuestCustomAnswers(guest);
           return {
             guest,
+            leadName,
             dietaryBadges,
             companionSuffix,
             mealSelections,
@@ -628,7 +601,7 @@ const PrintableUnassignedSection = React.memo(
         </h2>
         <div className="grid grid-cols-3 gap-2 text-xs">
           {unassignedGuestCards.map(
-            ({ guest, dietaryBadges, companionSuffix, mealSelections, customAnswers }) => (
+            ({ guest, leadName, dietaryBadges, companionSuffix, mealSelections, customAnswers }) => (
               <div
                 key={guest.id}
                 className="p-1.5 border rounded space-y-0.5"
@@ -640,7 +613,7 @@ const PrintableUnassignedSection = React.memo(
                 <div className="flex justify-between items-center gap-1">
                   <span className="flex items-center flex-wrap gap-1">
                     <span>
-                      {guest.guestName}
+                      {leadName}
                       {companionSuffix}
                     </span>
                     {dietaryBadges.map((badge) => (
