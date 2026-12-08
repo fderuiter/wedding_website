@@ -307,6 +307,7 @@ export interface AccessMatrixQueryParams {
   partyTag?: string;
   partyGroup?: string;
   householdName?: string;
+  includeAllAllowedIds?: boolean;
 }
 
 export class SubEventService {
@@ -2826,6 +2827,7 @@ export class SubEventService {
     const rawLimit = params?.limit ?? 25;
     const limit = Math.min(100, Math.max(1, rawLimit));
     const skip = (page - 1) * limit;
+    const includeAllAllowedIds = params?.includeAllAllowedIds ?? true;
 
     let rawSubEvents: any = [];
     let invitationCodes: any = [];
@@ -2902,11 +2904,106 @@ export class SubEventService {
       const countPromise: Promise<number> = this.client.invitationCode.count
         ? this.client.invitationCode.count({ where })
         : this.client.invitationCode.findMany({ where }).then((rows: unknown[]) => rows.length);
+
+      const [resolvedTotal, resolvedCodes] = await Promise.all([
+        countPromise,
+        this.client.invitationCode.findMany({
+          where,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            code: true,
+            guestName: true,
+            householdName: true,
+            partyGroup: true,
+            partyTags: true,
+            used: true,
+            plusOneFirstName: true,
+            plusOneLastName: true,
+            dietaryNotes: true,
+            extraFields: true,
+          },
+          orderBy: {
+            guestName: 'asc',
+          },
+        }),
+      ]);
+
+      total = Number(resolvedTotal ?? 0);
+      invitationCodes = resolvedCodes || [];
+      const pageInvitationCodeIds: string[] = (invitationCodes as Array<{ id?: unknown }>)
+        .map((c) => c?.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
       const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
       const subEventAccessTable = Prisma.raw(qualifyPostgresTable('SubEventAccess'));
       const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
       const subEventTable = Prisma.raw(qualifyPostgresTable('SubEvent'));
-      const metadataPromise = this.client.$queryRaw(Prisma.sql`
+
+      const subEventGrantsCte = includeAllAllowedIds
+        ? Prisma.sql`
+        sub_event_grants AS (
+          SELECT
+            sa."subEventId",
+            ARRAY_AGG(sa."invitationCodeId" ORDER BY sa."id" ASC) AS "allowedInvitationCodeIds"
+          FROM ${subEventAccessTable} sa
+          GROUP BY sa."subEventId"
+        )`
+        : pageInvitationCodeIds.length > 0
+          ? Prisma.sql`
+        sub_event_grants AS (
+          SELECT
+            sa."subEventId",
+            ARRAY_AGG(sa."invitationCodeId" ORDER BY sa."id" ASC) AS "allowedInvitationCodeIds"
+          FROM ${subEventAccessTable} sa
+          WHERE sa."invitationCodeId" = ANY(${pageInvitationCodeIds}::text[])
+          GROUP BY sa."subEventId"
+        )`
+          : Prisma.sql`
+        sub_event_grants AS (
+          SELECT
+            NULL::text AS "subEventId",
+            ARRAY[]::text[] AS "allowedInvitationCodeIds"
+          WHERE FALSE
+        )`;
+
+      const subEventRsvpsCte =
+        pageInvitationCodeIds.length > 0
+          ? Prisma.sql`,
+        sub_event_rsvps AS (
+          SELECT
+            sr."invitationCodeId",
+            json_agg(
+              json_build_object(
+                'subEventId', sr."subEventId",
+                'status', sr."status",
+                'plusOneCount', sr."plusOneCount",
+                'plusOneNames', sr."plusOneNames",
+                'mealSelections', sr."mealSelections",
+                'customAnswers', sr."customAnswers",
+                'dietaryNotes', sr."dietaryNotes"
+              )
+              ORDER BY sr."createdAt" ASC, sr."id" ASC
+            ) AS "rsvps"
+          FROM ${subEventRsvpTable} sr
+          WHERE sr."invitationCodeId" = ANY(${pageInvitationCodeIds}::text[])
+          GROUP BY sr."invitationCodeId"
+        )`
+          : Prisma.empty;
+
+      const rsvpsSelectExpr =
+        pageInvitationCodeIds.length > 0
+          ? Prisma.sql`COALESCE(
+            (
+              SELECT json_object_agg(ser."invitationCodeId", ser."rsvps")
+              FROM sub_event_rsvps ser
+            ),
+            '{}'::json
+          )`
+          : Prisma.sql`'{}'::json`;
+
+      const metadataRows = await this.client.$queryRaw(Prisma.sql`
         WITH code_filters AS MATERIALIZED (
           SELECT "partyGroup", "householdName", "partyTags"
           FROM ${invitationCodeTable}
@@ -2927,31 +3024,8 @@ export class SubEventService {
           LATERAL unnest("partyTags") AS tag
           WHERE tag IS NOT NULL AND btrim(tag) <> ''
         ),
-        sub_event_grants AS (
-          SELECT
-            sa."subEventId",
-            ARRAY_AGG(sa."invitationCodeId" ORDER BY sa."id" ASC) AS "allowedInvitationCodeIds"
-          FROM ${subEventAccessTable} sa
-          GROUP BY sa."subEventId"
-        ),
-        sub_event_rsvps AS (
-          SELECT
-            sr."invitationCodeId",
-            json_agg(
-              json_build_object(
-                'subEventId', sr."subEventId",
-                'status', sr."status",
-                'plusOneCount', sr."plusOneCount",
-                'plusOneNames', sr."plusOneNames",
-                'mealSelections', sr."mealSelections",
-                'customAnswers', sr."customAnswers",
-                'dietaryNotes', sr."dietaryNotes"
-              )
-              ORDER BY sr."createdAt" ASC, sr."id" ASC
-            ) AS "rsvps"
-          FROM ${subEventRsvpTable} sr
-          GROUP BY sr."invitationCodeId"
-        )
+        ${subEventGrantsCte}
+        ${subEventRsvpsCte}
         SELECT
           COALESCE(
             (
@@ -2987,43 +3061,8 @@ export class SubEventService {
           COALESCE((SELECT ARRAY_AGG(val) FROM distinct_groups), ARRAY[]::text[]) AS "partyGroups",
           COALESCE((SELECT ARRAY_AGG(val) FROM distinct_households), ARRAY[]::text[]) AS "householdNames",
           COALESCE((SELECT ARRAY_AGG(val) FROM distinct_tags), ARRAY[]::text[]) AS "partyTags",
-          COALESCE(
-            (
-              SELECT json_object_agg(ser."invitationCodeId", ser."rsvps")
-              FROM sub_event_rsvps ser
-            ),
-            '{}'::json
-          ) AS "rsvpsByInvitationCodeId"
+          ${rsvpsSelectExpr} AS "rsvpsByInvitationCodeId"
       `);
-
-      const [resolvedTotal, resolvedCodes, metadataRows] = await Promise.all([
-        countPromise,
-        this.client.invitationCode.findMany({
-          where,
-          skip,
-          take: limit,
-          select: {
-            id: true,
-            code: true,
-            guestName: true,
-            householdName: true,
-            partyGroup: true,
-            partyTags: true,
-            used: true,
-            plusOneFirstName: true,
-            plusOneLastName: true,
-            dietaryNotes: true,
-            extraFields: true,
-          },
-          orderBy: {
-            guestName: 'asc',
-          },
-        }),
-        metadataPromise,
-      ]);
-
-      total = Number(resolvedTotal ?? 0);
-      invitationCodes = resolvedCodes || [];
 
       const metaRow = Array.isArray(metadataRows) && metadataRows.length > 0 ? metadataRows[0] : null;
       if (metaRow) {
@@ -3086,86 +3125,141 @@ export class SubEventService {
         : this.client.invitationCode.findMany({ where }).then((rows: unknown[]) => rows.length);
 
       const canFindCodes = Boolean(this.client.invitationCode.findMany);
-      const [
-        resolvedSubEvents,
-        resolvedTotal,
-        resolvedCodes,
-        groupsRaw,
-        householdsRaw,
-        tagsRaw,
-      ] = await Promise.all([
-        this.client.subEvent.findMany({
-          include: {
-            accesses: {
-              select: {
-                invitationCodeId: true,
-              },
-              orderBy: {
-                id: 'asc',
-              },
+      const paginatedCodesPromise = this.client.invitationCode.findMany({
+        where,
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          code: true,
+          guestName: true,
+          householdName: true,
+          partyGroup: true,
+          partyTags: true,
+          used: true,
+          plusOneFirstName: true,
+          plusOneLastName: true,
+          dietaryNotes: true,
+          extraFields: true,
+          subEventAccesses: {
+            select: {
+              subEventId: true,
             },
           },
+          subEventRsvps: {
+            select: {
+              subEventId: true,
+              status: true,
+              plusOneCount: true,
+              plusOneNames: true,
+              mealSelections: true,
+              customAnswers: true,
+              dietaryNotes: true,
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          },
+        },
+        orderBy: {
+          guestName: 'asc',
+        },
+      });
+      const groupsPromise = canFindCodes
+        ? this.client.invitationCode.findMany({
+          where: { partyGroup: { not: null } },
+          select: { partyGroup: true },
+          distinct: ['partyGroup'],
+        })
+        : Promise.resolve([]);
+      const householdsPromise = canFindCodes
+        ? this.client.invitationCode.findMany({
+          where: { householdName: { not: null } },
+          select: { householdName: true },
+          distinct: ['householdName'],
+        })
+        : Promise.resolve([]);
+      const tagsPromise = canFindCodes
+        ? this.client.invitationCode.findMany({
+          select: { partyTags: true },
+        })
+        : Promise.resolve([]);
+
+      let resolvedSubEvents: unknown[];
+      let resolvedTotal: number;
+      let resolvedCodes: unknown[];
+      let groupsRaw: unknown[];
+      let householdsRaw: unknown[];
+      let tagsRaw: unknown[];
+
+      if (includeAllAllowedIds) {
+        [
+          resolvedSubEvents,
+          resolvedTotal,
+          resolvedCodes,
+          groupsRaw,
+          householdsRaw,
+          tagsRaw,
+        ] = await Promise.all([
+          this.client.subEvent.findMany({
+            include: {
+              accesses: {
+                select: {
+                  invitationCodeId: true,
+                },
+                orderBy: {
+                  id: 'asc',
+                },
+              },
+            },
+            orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
+          }),
+          countPromise,
+          paginatedCodesPromise,
+          groupsPromise,
+          householdsPromise,
+          tagsPromise,
+        ]);
+      } else {
+        [
+          resolvedTotal,
+          resolvedCodes,
+          groupsRaw,
+          householdsRaw,
+          tagsRaw,
+        ] = await Promise.all([
+          countPromise,
+          paginatedCodesPromise,
+          groupsPromise,
+          householdsPromise,
+          tagsPromise,
+        ]);
+
+        const pageInvitationCodeIds = ((resolvedCodes || []) as Array<{ id?: unknown }>)
+          .map((c) => c?.id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+        resolvedSubEvents = await this.client.subEvent.findMany({
+          ...(pageInvitationCodeIds.length > 0
+            ? {
+              include: {
+                accesses: {
+                  where: {
+                    invitationCodeId: {
+                      in: pageInvitationCodeIds,
+                    },
+                  },
+                  select: {
+                    invitationCodeId: true,
+                  },
+                  orderBy: {
+                    id: 'asc',
+                  },
+                },
+              },
+            }
+            : {}),
           orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
-        }),
-        countPromise,
-        this.client.invitationCode.findMany({
-          where,
-          skip,
-          take: limit,
-          select: {
-            id: true,
-            code: true,
-            guestName: true,
-            householdName: true,
-            partyGroup: true,
-            partyTags: true,
-            used: true,
-            plusOneFirstName: true,
-            plusOneLastName: true,
-            dietaryNotes: true,
-            extraFields: true,
-            subEventAccesses: {
-              select: {
-                subEventId: true,
-              },
-            },
-            subEventRsvps: {
-              select: {
-                subEventId: true,
-                status: true,
-                plusOneCount: true,
-                plusOneNames: true,
-                mealSelections: true,
-                customAnswers: true,
-                dietaryNotes: true,
-              },
-              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-            },
-          },
-          orderBy: {
-            guestName: 'asc',
-          },
-        }),
-        canFindCodes
-          ? this.client.invitationCode.findMany({
-            where: { partyGroup: { not: null } },
-            select: { partyGroup: true },
-            distinct: ['partyGroup'],
-          })
-          : Promise.resolve([]),
-        canFindCodes
-          ? this.client.invitationCode.findMany({
-            where: { householdName: { not: null } },
-            select: { householdName: true },
-            distinct: ['householdName'],
-          })
-          : Promise.resolve([]),
-        canFindCodes
-          ? this.client.invitationCode.findMany({
-            select: { partyTags: true },
-          })
-          : Promise.resolve([]),
-      ]);
+        });
+      }
 
       rawSubEvents = resolvedSubEvents || [];
       total = Number(resolvedTotal ?? 0);
@@ -3195,6 +3289,12 @@ export class SubEventService {
       )
     ).sort();
 
+    const pageInvitationCodeIdSet = new Set<string>(
+      ((invitationCodes || []) as Array<{ id?: unknown }>)
+        .map((c) => c?.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    );
+
     const normalizedSubEvents: Array<{
       id: string;
       title: string;
@@ -3210,11 +3310,14 @@ export class SubEventService {
       customQuestions?: CustomRsvpQuestionDTO[];
       allowedInvitationCodeIds: string[];
     }> = (rawSubEvents || []).map((e: any) => {
-      const allowedInvitationCodeIds: string[] = Array.isArray(e.allowedInvitationCodeIds)
+      const rawAllowedIds: string[] = Array.isArray(e.allowedInvitationCodeIds)
         ? e.allowedInvitationCodeIds
         : e.accesses
           ? e.accesses.map((a: any) => a.invitationCodeId)
           : [];
+      const allowedInvitationCodeIds = includeAllAllowedIds
+        ? rawAllowedIds
+        : rawAllowedIds.filter((id) => pageInvitationCodeIdSet.has(id));
 
       return {
         id: e.id,

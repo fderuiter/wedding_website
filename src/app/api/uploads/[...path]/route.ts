@@ -13,8 +13,12 @@ import {
 } from '@/core/auth/photoUploadToken';
 import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import { getAppConfig } from '@/lib/config';
-import { stripBasePath } from '@/lib/basePath';
 import { prisma } from '@/lib/prisma';
+import {
+  getCachedUploadAccess,
+  normalizeCandidateAssetPath,
+  setCachedUploadAccess,
+} from '@/lib/uploadAccessCache';
 
 export const runtime = 'nodejs';
 
@@ -89,38 +93,6 @@ function buildUploadKey(pathSegments: string[] | undefined): string {
   return `uploads/${pathSegments.join('/')}`;
 }
 
-function normalizeCandidateAssetPath(rawUrl: string | null | undefined): string | null {
-  if (!rawUrl || typeof rawUrl !== 'string') {
-    return null;
-  }
-  const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.startsWith('data:')) {
-    return null;
-  }
-
-  let pathname = trimmed;
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    try {
-      pathname = new URL(trimmed).pathname;
-    } catch {
-      return null;
-    }
-  } else {
-    pathname = trimmed.split('?')[0].split('#')[0];
-  }
-
-  const withLeadingSlash = pathname.startsWith('/') ? pathname : `/${pathname}`;
-  const stripped = stripBasePath(withLeadingSlash);
-  if (stripped.startsWith('/uploads/')) {
-    return stripped;
-  }
-  const uploadsIdx = stripped.indexOf('/uploads/');
-  if (uploadsIdx !== -1 && (trimmed.startsWith('http://') || trimmed.startsWith('https://'))) {
-    return stripped.slice(uploadsIdx);
-  }
-  return stripped;
-}
-
 const MIME_CANONICAL_EXTENSIONS: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
@@ -150,6 +122,75 @@ function buildSafeDownloadFilename(
   return `${sanitizedStem || 'wedding-photo'}${canonicalExt}`;
 }
 
+function parseIfNoneMatchTags(headerValue: string): string[] {
+  const tags: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < headerValue.length; i += 1) {
+    const ch = headerValue[i];
+    if (ch === '"' && headerValue[i - 1] !== '\\') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (ch === ',' && !inQuotes) {
+      const trimmed = current.trim();
+      if (trimmed) {
+        tags.push(trimmed);
+      }
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+
+  const trailing = current.trim();
+  if (trailing) {
+    tags.push(trailing);
+  }
+  return tags;
+}
+
+function normalizeWeakEtag(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed;
+}
+
+function isNotModified(
+  ifNoneMatch: string | null,
+  ifModifiedSince: string | null,
+  etag: string | undefined,
+  updatedAt: Date
+): boolean {
+  const trimmedIfNoneMatch = ifNoneMatch?.trim();
+  if (trimmedIfNoneMatch) {
+    // RFC 9110 §13.1.2 & §13.1.3: Evaluate If-None-Match first and ignore If-Modified-Since when present
+    if (trimmedIfNoneMatch === '*') {
+      return true;
+    }
+    if (!etag) {
+      return false;
+    }
+    const normalizedCurrent = normalizeWeakEtag(etag);
+    const candidateTags = parseIfNoneMatchTags(trimmedIfNoneMatch);
+    return candidateTags.some(
+      (candidate) => candidate === '*' || normalizeWeakEtag(candidate) === normalizedCurrent
+    );
+  }
+
+  const trimmedIfModifiedSince = ifModifiedSince?.trim();
+  if (!trimmedIfModifiedSince) {
+    return false;
+  }
+
+  const imsMs = Date.parse(trimmedIfModifiedSince);
+  const updatedMs = updatedAt.getTime();
+  if (Number.isNaN(imsMs) || !Number.isFinite(updatedMs)) {
+    return false;
+  }
+
+  return Math.floor(updatedMs / 1000) <= Math.floor(imsMs / 1000);
+}
+
 interface UploadAccessResolution {
   allowed: boolean;
   cacheControl: string;
@@ -174,57 +215,87 @@ async function resolveUploadAccessAndCachePolicy(options: {
     isConfiguredSiteAsset,
   } = options;
 
-  const [photoNodes, mediaRows] = await Promise.all([
-    prisma.contentNode.findMany({
-      where: {
-        type: 'Photo',
-        OR: [
-          { data: { path: ['url'], equals: normalizedUploadUrl } },
-          { data: { path: ['url'], equals: storageKey } },
-          { data: { path: ['url'], string_ends_with: normalizedUploadUrl } },
-        ],
-      },
-      select: { data: true },
-    }),
-    isAdmin || isPhotoOnlySession
-      ? Promise.resolve([])
-      : prisma.media.findMany({
-        where: {
-          OR: [
-            { url: normalizedUploadUrl },
-            { url: storageKey },
-            { url: { endsWith: normalizedUploadUrl } },
-          ],
-        },
-        select: { id: true, url: true },
-      }),
-  ]);
+  const cached = getCachedUploadAccess(normalizedUploadUrl);
+  const needsPhotoQuery = !cached;
+  const needsMediaQuery =
+    !isAdmin &&
+    !isPhotoOnlySession &&
+    !isPhotoUploadPath &&
+    cached?.hasMatchingMediaRow === undefined;
 
-  const matchingPhotoData = photoNodes
-    .map((node) =>
-      node.data && typeof node.data === 'object' && !Array.isArray(node.data)
-        ? (node.data as Record<string, unknown>)
-        : null
-    )
-    .filter(
-      (data): data is Record<string, unknown> =>
-        data !== null &&
-        typeof data.url === 'string' &&
-        normalizeCandidateAssetPath(data.url) === normalizedUploadUrl
-    );
+  let hasApprovedPhotoNode = cached?.hasApprovedPhotoNode ?? false;
+  let hasPendingOrUnapprovedPhotoNode = cached?.hasPendingOrUnapprovedPhotoNode ?? false;
+  let hasMatchingMediaRow = cached?.hasMatchingMediaRow;
 
-  const hasApprovedPhotoNode = matchingPhotoData.some(
-    (data) =>
-      data.status !== 'PENDING' &&
-      data.status !== 'REJECTED' &&
-      data.isVisible !== false
-  );
-  const hasPendingOrUnapprovedPhotoNode = matchingPhotoData.some(
-    (data) =>
-      data.status === 'PENDING' ||
-      data.status === 'REJECTED' ||
-      data.isVisible === false
-  );
+  if (needsPhotoQuery || needsMediaQuery) {
+    const [photoNodes, mediaRows] = await Promise.all([
+      needsPhotoQuery
+        ? prisma.contentNode.findMany({
+          where: {
+            type: 'Photo',
+            OR: [
+              { data: { path: ['url'], equals: normalizedUploadUrl } },
+              { data: { path: ['url'], equals: storageKey } },
+              { data: { path: ['url'], string_ends_with: normalizedUploadUrl } },
+            ],
+          },
+          select: { data: true },
+        })
+        : Promise.resolve(null),
+      needsMediaQuery
+        ? prisma.media.findMany({
+          where: {
+            OR: [
+              { url: normalizedUploadUrl },
+              { url: storageKey },
+              { url: { endsWith: normalizedUploadUrl } },
+            ],
+          },
+          select: { id: true, url: true },
+        })
+        : Promise.resolve(null),
+    ]);
+
+    if (photoNodes !== null) {
+      const matchingPhotoData = photoNodes
+        .map((node) =>
+          node.data && typeof node.data === 'object' && !Array.isArray(node.data)
+            ? (node.data as Record<string, unknown>)
+            : null
+        )
+        .filter(
+          (data): data is Record<string, unknown> =>
+            data !== null &&
+            typeof data.url === 'string' &&
+            normalizeCandidateAssetPath(data.url) === normalizedUploadUrl
+        );
+
+      hasApprovedPhotoNode = matchingPhotoData.some(
+        (data) =>
+          data.status !== 'PENDING' &&
+          data.status !== 'REJECTED' &&
+          data.isVisible !== false
+      );
+      hasPendingOrUnapprovedPhotoNode = matchingPhotoData.some(
+        (data) =>
+          data.status === 'PENDING' ||
+          data.status === 'REJECTED' ||
+          data.isVisible === false
+      );
+    }
+
+    if (mediaRows !== null) {
+      hasMatchingMediaRow = mediaRows.some(
+        (row) => normalizeCandidateAssetPath(row.url) === normalizedUploadUrl
+      );
+    }
+
+    setCachedUploadAccess(normalizedUploadUrl, {
+      hasApprovedPhotoNode,
+      hasPendingOrUnapprovedPhotoNode,
+      ...(hasMatchingMediaRow !== undefined ? { hasMatchingMediaRow } : {}),
+    });
+  }
 
   if (isAdmin) {
     return {
@@ -250,15 +321,13 @@ async function resolveUploadAccessAndCachePolicy(options: {
   }
 
   // QR photo sessions may only access public branding, brandLogoUrl, or approved Photo nodes
-  const hasMatchingMediaRow =
-    !isPhotoOnlySession &&
-    mediaRows.some((row) => normalizeCandidateAssetPath(row.url) === normalizedUploadUrl);
+  const allowedByMediaRow = !isPhotoOnlySession && Boolean(hasMatchingMediaRow);
 
   const allowed =
     isPublicBrandingAsset ||
     isConfiguredSiteAsset ||
     hasApprovedPhotoNode ||
-    hasMatchingMediaRow;
+    allowedByMediaRow;
 
   return {
     allowed,
@@ -349,9 +418,36 @@ async function handleUploadRequest(
     }
 
     const provider = getStorageProvider();
-    const asset: LocalUploadStreamResult | null = await provider.openReadStream(storageKey, {
-      headOnly,
-    });
+    const ifNoneMatch = request.headers.get('if-none-match');
+    const ifModifiedSince = request.headers.get('if-modified-since');
+    const hasConditionalHeaders = Boolean(
+      (ifNoneMatch && ifNoneMatch.trim()) || (ifModifiedSince && ifModifiedSince.trim())
+    );
+    const canRevalidate = access.cacheControl !== 'private, no-store' && hasConditionalHeaders;
+
+    let asset: LocalUploadStreamResult | null = null;
+
+    if (canRevalidate) {
+      const metadata = await provider.openReadStream(storageKey, { headOnly: true });
+      if (!metadata) {
+        return createErrorResponse(404, 'Not Found', headOnly);
+      }
+
+      if (isNotModified(ifNoneMatch, ifModifiedSince, metadata.etag, metadata.updatedAt)) {
+        const notModifiedHeaders: Record<string, string> = {
+          ...BASE_SECURITY_HEADERS,
+          'Last-Modified': metadata.updatedAt.toUTCString(),
+          'Cache-Control': access.cacheControl,
+          Vary: 'Cookie',
+          ...(metadata.etag ? { ETag: metadata.etag } : {}),
+        };
+        return new NextResponse(null, { status: 304, headers: notModifiedHeaders });
+      }
+
+      asset = headOnly ? metadata : await provider.openReadStream(storageKey, { headOnly: false });
+    } else {
+      asset = await provider.openReadStream(storageKey, { headOnly });
+    }
 
     if (!asset) {
       return createErrorResponse(404, 'Not Found', headOnly);
@@ -364,6 +460,7 @@ async function handleUploadRequest(
       'Last-Modified': asset.updatedAt.toUTCString(),
       'Cache-Control': access.cacheControl,
       Vary: 'Cookie',
+      ...(asset.etag ? { ETag: asset.etag } : {}),
     };
 
     if (isExplicitDownload) {

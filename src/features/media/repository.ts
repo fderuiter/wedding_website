@@ -6,6 +6,11 @@ import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
 import { logger } from '@/lib/logger';
+import {
+  clearUploadAccessCache,
+  extractAssetUrlFromNodeData,
+  invalidateUploadAccessCacheForUrls,
+} from '@/lib/uploadAccessCache';
 import { ApiError } from '@/utils/ApiError';
 import {
   applyPhotoMetadataOverrides,
@@ -493,7 +498,7 @@ export class MediaRepository {
     const trimmedCaption = caption?.trim() || undefined;
     const trimmedUploader = uploaderName?.trim() || undefined;
 
-    return executeInTransaction(this.client, async (tx) => {
+    const created = await executeInTransaction(this.client, async (tx) => {
       const media = await tx.media.create({ data: mediaData });
       await createAuditSnapshot('Media', media.id, media, author, tx);
 
@@ -516,6 +521,9 @@ export class MediaRepository {
         ...(trimmedUploader ? { uploaderName: trimmedUploader } : {}),
       });
     });
+
+    invalidateUploadAccessCacheForUrls([created.url]);
+    return created;
   }
 
   async createGuestPhotosBatch(
@@ -526,21 +534,25 @@ export class MediaRepository {
       return [];
     }
 
-    return executeInTransaction(this.client, (tx) =>
+    const created = await executeInTransaction(this.client, (tx) =>
       persistGuestPhotosBatchInTx(tx, items, author)
     );
+    invalidateUploadAccessCacheForUrls(created.map((item) => item.media.url));
+    return created;
   }
 
   async updateMedia(id: string, data: Partial<MediaWriteInput>, author: string = 'System') {
     const { publishToGallery, caption, uploaderName, ...mediaData } = data;
     const hasMetadataOverrides = caption !== undefined || uploaderName !== undefined;
+    const affectedUrls: Array<string | null | undefined> = [mediaData.url];
 
-    return executeInTransaction(this.client, async (tx) => {
+    const updated = await executeInTransaction(this.client, async (tx) => {
       let media =
         Object.keys(mediaData).length > 0
           ? await tx.media.update({ where: { id }, data: mediaData })
           : await tx.media.findUniqueOrThrow({ where: { id } });
       await createAuditSnapshot('Media', id, media, author, tx);
+      affectedUrls.push(media.url);
 
       let resolvedPublishState = publishToGallery;
       let resolvedModerationStatus: ModerationStatus | undefined =
@@ -558,6 +570,10 @@ export class MediaRepository {
             },
           },
         });
+
+        for (const node of linkedNodes) {
+          affectedUrls.push(extractAssetUrlFromNodeData(node.data));
+        }
 
         if (publishToGallery === true && linkedNodes.length === 0) {
           resolvedModerationStatus = 'APPROVED';
@@ -600,6 +616,14 @@ export class MediaRepository {
         ...(resolvedUploaderName ? { uploaderName: resolvedUploaderName } : {}),
       });
     });
+
+    if (mediaData.url !== undefined) {
+      clearUploadAccessCache();
+    } else {
+      invalidateUploadAccessCacheForUrls(affectedUrls);
+    }
+
+    return updated;
   }
 
   async deleteMedia(id: string, author: string = 'System') {
@@ -688,6 +712,8 @@ export class MediaRepository {
       return parsedMedia;
     });
 
+    invalidateUploadAccessCacheForUrls([deletedMedia.url]);
+
     if (isManagedStorageAssetUrl(deletedMedia.url)) {
       try {
         const { getStorageProvider } = await import('@/utils/storage');
@@ -715,6 +741,8 @@ export class MediaRepository {
     if (uniqueIds.length === 0) {
       return [];
     }
+
+    const deletedLinkedNodeUrls: string[] = [];
 
     const runInTx = async (tx: any): Promise<MediaDTO[]> => {
       if (!options.skipLinkedNodeCleanup) {
@@ -758,6 +786,12 @@ export class MediaRepository {
         }
 
         if (deletedLinkedNodes.length > 0) {
+          for (const node of deletedLinkedNodes) {
+            const url = extractAssetUrlFromNodeData(node.data);
+            if (url) {
+              deletedLinkedNodeUrls.push(url);
+            }
+          }
           await createBatchAuditSnapshots(
             'ContentNode',
             deletedLinkedNodes.map((node) => ({ deleted: true, ...node })),
@@ -834,10 +868,23 @@ export class MediaRepository {
     };
 
     if (options.tx) {
-      return await runInTx(options.tx);
+      const deletedMedia = await runInTx(options.tx);
+      if (deletedMedia.length > 0 || deletedLinkedNodeUrls.length > 0) {
+        invalidateUploadAccessCacheForUrls([
+          ...deletedMedia.map((media) => media.url),
+          ...deletedLinkedNodeUrls,
+        ]);
+      }
+      return deletedMedia;
     }
 
     const deletedMedia = await executeInTransaction(this.client, runInTx);
+    if (deletedMedia.length > 0 || deletedLinkedNodeUrls.length > 0) {
+      invalidateUploadAccessCacheForUrls([
+        ...deletedMedia.map((media) => media.url),
+        ...deletedLinkedNodeUrls,
+      ]);
+    }
     if (!options.skipStorageCleanup && deletedMedia.length > 0) {
       await unlinkManagedStorageUrls(
         deletedMedia.map((media) => media.url),

@@ -4,9 +4,13 @@ import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import type { ContentNodeDTO } from '@/features/content';
 import AddToCalendar from '@/components/AddToCalendar';
+import ExportScheduleDropdown from '@/components/schedule/ExportScheduleDropdown';
 import EmptyState from '@/components/EmptyState';
 import { useTheme } from '@/components/ThemeProvider';
-import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  formatScheduleEventToCalendarEvent,
+  isValidScheduleEventWindow,
+} from '@/utils/calendar';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
 import { getZonedDateTimeParts, resolveIanaTimeZone } from '@/utils/zonedDateTime';
 import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
@@ -803,6 +807,24 @@ export default function InteractiveTimeline({
     }
   };
 
+  const exportableEvents = useMemo(
+    () =>
+      normalizedEvents.filter((ev) =>
+        isValidScheduleEventWindow(ev.startTime, ev.endTime)
+      ),
+    [normalizedEvents]
+  );
+
+  const hasAttendingExportableEvent = useMemo(() => {
+    if (!isGuest) return false;
+    return exportableEvents.some(
+      (ev) => deriveSavedRsvpStatus(ev.userRsvp, apiHouseholdMembers) === 'attending'
+    );
+  }, [apiHouseholdMembers, exportableEvents, isGuest]);
+
+  const showHeaderExportDropdown =
+    effectiveShowAddToCalendar && exportableEvents.length > 0 && !isPreview;
+
   if (normalizedEvents.length === 0) {
     if (!emptyStateMessage) {
       return null;
@@ -879,7 +901,17 @@ export default function InteractiveTimeline({
             </strong>
           </span>
         </p>
-        {headerAction && <div className="flex flex-wrap items-center justify-center gap-3">{headerAction}</div>}
+        {(headerAction || showHeaderExportDropdown) && (
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {headerAction}
+            {showHeaderExportDropdown && (
+              <ExportScheduleDropdown
+                totalEventCount={exportableEvents.length}
+                showAttendingOption={hasAttendingExportableEvent}
+              />
+            )}
+          </div>
+        )}
       </div>
 
       {/* ARIA Live Status Region for Filter Updates */}

@@ -18,7 +18,10 @@ import Link from 'next/link';
 import BackToTop from '@/components/BackToTop';
 import { Interactive3DCard } from '@/components/ui/Interactive3DCard';
 import { formatDate } from '@/utils/intl';
-import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  formatScheduleEventToCalendarEvent,
+  isValidScheduleEventWindow,
+} from '@/utils/calendar';
 import {
   formatVenueWeddingDate,
   normalizeVenueWeddingDate,
@@ -42,6 +45,11 @@ import {
 
 import { isFeatureEnabled } from '@/lib/modules';
 import { useTheme } from '@/components/ThemeProvider';
+import {
+  resolveHeart2DSceneStyle,
+  SculptedHeartSvg,
+  ThemedHeartBackdrop,
+} from '@/components/heart/ThemedHeartArtwork';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { getPresetTokens, parseMotionEasing, parseDurationSec } from '@/lib/theme/presets';
 import { sanitizeUrl } from '@/utils/validation';
@@ -306,7 +314,30 @@ export default function HomePageClient({
     getAdminPreviewServerSnapshot
   );
   const { hasProvider: hasGuestHelpProvider, syncLiveConfig } = useGuestHelp();
-  const { themePreset } = useTheme();
+  const {
+    themePreset,
+    themePrimary,
+    themeSecondary,
+    themeAccent,
+    lighting,
+    metalness,
+    roughness,
+    glowFilter,
+  } = useTheme();
+  const heartShowcaseSceneStyle = useMemo(
+    () =>
+      resolveHeart2DSceneStyle({
+        themePreset,
+        primaryColor: themePrimary,
+        secondaryColor: themeSecondary,
+        accentColor: themeAccent,
+        lighting,
+        metalness,
+        roughness,
+        glowFilter,
+      }),
+    [themePreset, themePrimary, themeSecondary, themeAccent, lighting, metalness, roughness, glowFilter],
+  );
   const presetTokens = getPresetTokens(themePreset);
 
   const entranceDuration = parseDurationSec(presetTokens['--motion-duration-slow'], 0.8);
@@ -736,6 +767,26 @@ export default function HomePageClient({
     }
   };
 
+  const hasExportableSubEvents = useMemo(() => {
+    if (sharedScheduleSession) {
+      return sharedScheduleSession.schedule.events.some((ev) =>
+        isValidScheduleEventWindow(ev.startTime, ev.endTime)
+      );
+    }
+    return contentNodes.some((node) => {
+      const data = node.data as Record<string, unknown> | undefined;
+      const isScheduleLike =
+        node.type === 'Schedule' ||
+        (node.type === 'Logistics' && Boolean(data?.startTime)) ||
+        Boolean(data?.startTime);
+      if (!isScheduleLike) return false;
+      return isValidScheduleEventWindow(
+        typeof data?.startTime === 'string' ? data.startTime : null,
+        typeof data?.endTime === 'string' ? data.endTime : null
+      );
+    });
+  }, [contentNodes, sharedScheduleSession]);
+
   const weddingDateObj =
     normalizeVenueWeddingDate(config.weddingDate, config.timezone) ??
     new Date(config.weddingDate);
@@ -823,7 +874,68 @@ export default function HomePageClient({
               </motion.nav>
               {calendarEvent && resolvedShowAddToCalendar && (
                 <motion.div className="mt-8" variants={fadeUp} initial="hidden" animate="visible" custom={4}>
-                  <AddToCalendar event={calendarEvent} />
+                  <AddToCalendar
+                    event={calendarEvent}
+                    downloadUrl={hasExportableSubEvents ? '/api/schedule/ics?scope=all' : undefined}
+                  />
+                </motion.div>
+              )}
+              {isFeatureEnabled('interactive3D', config.modules) && (
+                <motion.div
+                  data-testid="home-heart-showcase-card"
+                  data-theme-preset={heartShowcaseSceneStyle.preset}
+                  className="w-full max-w-[920px] mx-auto mt-12 sm:mt-14"
+                  variants={fadeUp}
+                  initial="hidden"
+                  animate="visible"
+                  custom={5}
+                >
+                  <div className="bg-[var(--card-bg,#ffffff)] rounded-2xl border border-[var(--card-border,rgba(0,0,0,0.08))] shadow-[var(--card-shadow,0_8px_30px_rgba(0,0,0,0.06))] p-6 sm:p-8 md:p-10 grid grid-cols-1 md:grid-cols-12 gap-8 md:gap-10 items-center text-left">
+                    <div className="md:col-span-5">
+                      <div
+                        aria-hidden="true"
+                        className="relative aspect-square w-full max-w-[280px] mx-auto md:max-w-none rounded-2xl overflow-hidden flex items-center justify-center shadow-inner"
+                        style={{ background: heartShowcaseSceneStyle.backdropBackground }}
+                      >
+                        <ThemedHeartBackdrop
+                          sceneStyle={heartShowcaseSceneStyle}
+                          variant="card"
+                        />
+                        <div className="relative z-10 w-44 h-44 sm:w-48 sm:h-48 flex items-center justify-center">
+                          <SculptedHeartSvg
+                            sceneStyle={heartShowcaseSceneStyle}
+                            animated={false}
+                            className="w-full h-full"
+                            width={192}
+                            height={182}
+                          />
+                          {(partner1Display || partner2Display) && (
+                            <span className="absolute inset-0 flex items-center justify-center pb-3 px-6 text-center font-serif text-lg sm:text-xl font-semibold text-white tracking-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
+                              {partner1Display && partner2Display
+                                ? `${partner1Display} & ${partner2Display}`
+                                : partner1Display || partner2Display}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="md:col-span-7 flex flex-col items-start text-left">
+                      <h2 className="type-h2 font-serif text-[var(--heading-color,var(--color-foreground))]">
+                        Interactive 3D Keepsake
+                      </h2>
+                      <p className="mt-3 type-body text-[var(--color-muted-text)] max-w-md">
+                        Explore our interactive wedding heart in 3D, with a matching themed 2D keepsake mode on every device.
+                      </p>
+                      <div className="mt-7">
+                        <Link
+                          href="/heart"
+                          className="inline-flex items-center justify-center px-7 py-3 rounded-full bg-primary bg-gradient-to-r from-primary to-secondary text-white visited:text-white font-semibold shadow-lg transition hover:shadow-xl hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2"
+                        >
+                          Play with the Heart
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
                 </motion.div>
               )}
             </div>

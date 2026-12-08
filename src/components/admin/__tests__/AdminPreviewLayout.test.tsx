@@ -460,4 +460,94 @@ describe('AdminPreviewLayout studio draft preservation & accessibility', () => {
       }
     }
   });
+
+  it('switches preview iframe between Homepage and Interactive 3D via mouse and keyboard and passes axe', async () => {
+    const onRouteChange = jest.fn();
+    const { container } = render(
+      <ToastProvider>
+        <AdminPreviewLayout
+          previewUrl="/"
+          previewRoutes={[
+            { id: 'homepage', label: 'Homepage', url: '/' },
+            { id: 'interactive-3d', label: 'Interactive 3D', url: '/heart' },
+          ]}
+          onPreviewRouteChange={onRouteChange}
+          draftType="config"
+          draftData={{ themePreset: 'classic' }}
+        >
+          <MockStudioEditor />
+        </AdminPreviewLayout>
+      </ToastProvider>
+    );
+
+    const routeGroup = screen.getByRole('group', { name: 'Preview route' });
+    const homeBtn = within(routeGroup).getByRole('button', { name: 'Homepage' });
+    const heartBtn = within(routeGroup).getByRole('button', { name: 'Interactive 3D' });
+    const iframe = screen.getByTitle('Live Preview') as HTMLIFrameElement;
+
+    expect(homeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(heartBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(iframe.getAttribute('src')).toBe('/?preview=true');
+
+    // Click Interactive 3D
+    fireEvent.click(heartBtn);
+    expect(heartBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(homeBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(onRouteChange).toHaveBeenCalledWith('/heart');
+    expect(iframe.getAttribute('src')).toBe('/heart?preview=true');
+
+    // Keyboard navigation back to Homepage
+    heartBtn.focus();
+    fireEvent.keyDown(heartBtn, { key: 'ArrowLeft' });
+    expect(homeBtn).toHaveFocus();
+    expect(homeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(iframe.getAttribute('src')).toBe('/?preview=true');
+
+    // End key navigates to Interactive 3D
+    fireEvent.keyDown(homeBtn, { key: 'End' });
+    expect(heartBtn).toHaveFocus();
+    expect(iframe.getAttribute('src')).toBe('/heart?preview=true');
+
+    const axeResults = await axe(container);
+    expect(axeResults).toHaveNoViolations();
+  });
+
+  it('shows an accessible notice instead of a broken iframe when Interactive 3D is disabled', async () => {
+    const onEnable = jest.fn();
+    const { container } = render(
+      <ToastProvider>
+        <AdminPreviewLayout
+          previewUrl="/"
+          activePreviewRoute="/heart"
+          previewRoutes={[
+            { id: 'homepage', label: 'Homepage', url: '/' },
+            {
+              id: 'interactive-3d',
+              label: 'Interactive 3D',
+              url: '/heart',
+              disabled: true,
+              disabledTitle: 'Interactive 3D is currently disabled',
+              disabledReason: 'Turn on Interactive 3D in Feature & Module Management to preview /heart.',
+              disabledActionLabel: 'Enable Interactive 3D',
+              onDisabledAction: onEnable,
+            },
+          ]}
+          draftType="config"
+          draftData={{ themePreset: 'classic' }}
+        >
+          <MockStudioEditor />
+        </AdminPreviewLayout>
+      </ToastProvider>
+    );
+
+    expect(screen.queryByTitle('Live Preview')).not.toBeInTheDocument();
+    const notice = screen.getByTestId('preview-route-disabled-notice');
+    expect(notice).toHaveTextContent(/Interactive 3D is currently disabled/i);
+
+    fireEvent.click(within(notice).getByRole('button', { name: 'Enable Interactive 3D' }));
+    expect(onEnable).toHaveBeenCalledTimes(1);
+
+    const axeResults = await axe(container);
+    expect(axeResults).toHaveNoViolations();
+  });
 });

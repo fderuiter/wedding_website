@@ -1440,6 +1440,178 @@ describe('SubEventService', () => {
       const fallbackMatrix = await service.getAccessMatrix({ page: 1, limit: 25 });
       expect(rawMatrix).toEqual(fallbackMatrix);
     });
+
+    it('scopes $queryRaw and ORM fallback access grants to page IDs when includeAllAllowedIds is false', async () => {
+      const rawClient: any = {
+        invitationCode: {
+          count: jest.fn().mockResolvedValue(50),
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'inv-1',
+              code: 'VIP01',
+              guestName: 'Alice Smith',
+              householdName: 'Smith Family',
+              partyGroup: 'Bridal Party',
+              partyTags: ['VIP'],
+            },
+          ]),
+        },
+        subEvent: {
+          findMany: jest.fn(),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            subEvents: [
+              {
+                id: 'se-1',
+                title: 'Rehearsal Dinner',
+                description: '',
+                startTime: null,
+                endTime: null,
+                locationName: '',
+                location: '',
+                category: '',
+                isPrivate: true,
+                allowedInvitationCodeIds: ['inv-1'],
+              },
+            ],
+            partyGroups: ['Bridal Party'],
+            householdNames: ['Smith Family'],
+            partyTags: ['VIP'],
+            rsvpsByInvitationCodeId: {},
+          },
+        ]),
+      };
+
+      const rawService = new SubEventService(rawClient);
+      const rawMatrix = await rawService.getAccessMatrix({
+        page: 1,
+        limit: 25,
+        includeAllAllowedIds: false,
+      });
+
+      expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
+      const rawSqlArg = rawClient.$queryRaw.mock.calls[0][0];
+      expect(rawSqlArg.sql).toContain('sa."invitationCodeId" = ANY(');
+      expect(rawSqlArg.sql).toContain('sr."invitationCodeId" = ANY(');
+      expect(rawSqlArg.values).toEqual([['inv-1'], ['inv-1']]);
+      expect(rawMatrix.subEvents[0].allowedInvitationCodeIds).toEqual(['inv-1']);
+      expect(rawMatrix.invitationCodes[0].allowedSubEventIds).toEqual(['se-1']);
+
+      // ORM fallback passes page IDs filter to subEvent.findMany accesses include
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-1',
+          title: 'Rehearsal Dinner',
+          description: '',
+          startTime: null,
+          endTime: null,
+          locationName: '',
+          location: '',
+          category: '',
+          isPrivate: true,
+          accesses: [{ invitationCodeId: 'inv-1' }],
+        },
+      ]);
+      mockPrisma.invitationCode.count.mockResolvedValue(50);
+      mockPrisma.invitationCode.findMany.mockImplementation((args: any) => {
+        if (args?.distinct?.includes('partyGroup')) {
+          return Promise.resolve([{ partyGroup: 'Bridal Party' }]);
+        }
+        if (args?.distinct?.includes('householdName')) {
+          return Promise.resolve([{ householdName: 'Smith Family' }]);
+        }
+        if (args?.select && Object.keys(args.select).length === 1 && args.select.partyTags) {
+          return Promise.resolve([{ partyTags: ['VIP'] }]);
+        }
+        return Promise.resolve([
+          {
+            id: 'inv-1',
+            code: 'VIP01',
+            guestName: 'Alice Smith',
+            householdName: 'Smith Family',
+            partyGroup: 'Bridal Party',
+            partyTags: ['VIP'],
+            subEventAccesses: [{ subEventId: 'se-1' }],
+          },
+        ]);
+      });
+
+      const fallbackMatrix = await service.getAccessMatrix({
+        page: 1,
+        limit: 25,
+        includeAllAllowedIds: false,
+      });
+
+      expect(mockPrisma.subEvent.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: {
+            accesses: {
+              where: {
+                invitationCodeId: {
+                  in: ['inv-1'],
+                },
+              },
+              select: {
+                invitationCodeId: true,
+              },
+              orderBy: {
+                id: 'asc',
+              },
+            },
+          },
+        })
+      );
+      expect(rawMatrix).toEqual(fallbackMatrix);
+    });
+
+    it('skips RSVP aggregation cleanly in $queryRaw when the paginated guest list is empty', async () => {
+      const rawClient: any = {
+        invitationCode: {
+          count: jest.fn().mockResolvedValue(0),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+        subEvent: {
+          findMany: jest.fn(),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            subEvents: [
+              {
+                id: 'se-1',
+                title: 'Rehearsal Dinner',
+                description: '',
+                startTime: null,
+                endTime: null,
+                locationName: '',
+                location: '',
+                category: '',
+                isPrivate: true,
+                allowedInvitationCodeIds: [],
+              },
+            ],
+            partyGroups: [],
+            householdNames: [],
+            partyTags: [],
+            rsvpsByInvitationCodeId: {},
+          },
+        ]),
+      };
+
+      const rawService = new SubEventService(rawClient);
+      const matrix = await rawService.getAccessMatrix({
+        page: 1,
+        limit: 25,
+        includeAllAllowedIds: false,
+      });
+
+      expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
+      const rawSqlArg = rawClient.$queryRaw.mock.calls[0][0];
+      expect(rawSqlArg.sql).not.toContain('sub_event_rsvps');
+      expect(rawSqlArg.values).toEqual([]);
+      expect(matrix.invitationCodes).toEqual([]);
+      expect(matrix.subEvents[0].allowedInvitationCodeIds).toEqual([]);
+    });
   });
 
   describe('RSVP deadline, silent grace period, and manual lock enforcement', () => {

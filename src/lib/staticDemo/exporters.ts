@@ -1,8 +1,4 @@
-import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
-import { createIcsFile } from '@/utils/calendarIcs';
-import { isFeatureEnabled } from '@/lib/modules';
 import type {
-  DemoAppConfigRecord,
   DemoContributorRecord,
   DemoInvitationCodeRecord,
   DemoRegistryItemRecord,
@@ -619,68 +615,6 @@ export function buildStoredZipBytes(
     cursor += part.length;
   }
   return output;
-}
-
-export function buildSubEventIcs(
-  event: DemoSubEventRecord,
-  config?: DemoAppConfigRecord,
-): { filename: string; content: string } | null {
-  if (
-    config &&
-    (config.showAddToCalendar === false || !isFeatureEnabled('addToCalendar', config.modules))
-  ) {
-    return null;
-  }
-
-  const rawStart = typeof event.startTime === 'string' ? event.startTime.trim() : '';
-  const parsedStart = rawStart ? new Date(rawStart) : null;
-  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
-    return null;
-  }
-
-  const rawEnd = typeof event.endTime === 'string' ? event.endTime.trim() : '';
-  if (rawEnd) {
-    const parsedEnd = new Date(rawEnd);
-    if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
-      return null;
-    }
-  }
-
-  const calendarEvent = formatScheduleEventToCalendarEvent(
-    {
-      id: event.id,
-      title: event.title,
-      startTime: rawStart,
-      endTime: rawEnd || undefined,
-      locationName: event.locationName || undefined,
-      location: event.location || undefined,
-      attireRules: event.attireRules || undefined,
-      description: event.description || undefined,
-    },
-    undefined,
-    config?.timezone || 'UTC',
-  );
-  if (!calendarEvent) {
-    return null;
-  }
-
-  const icsContent =
-    createIcsFile(calendarEvent) ||
-    [
-      'BEGIN:VCALENDAR',
-      'VERSION:2.0',
-      'PRODID:-//Wedding Showcase//EN',
-      'BEGIN:VEVENT',
-      `UID:${event.id}@wedding.showcase`,
-      `SUMMARY:${event.title}`,
-      'END:VEVENT',
-      'END:VCALENDAR',
-    ].join('\r\n');
-  const cleanTitle = (event.title || 'event').replace(/["\r\n\t]/g, '').trim() || 'event';
-  return {
-    filename: `${cleanTitle}.ics`,
-    content: icsContent,
-  };
 }
 
 export function buildBackupExportPayload(snapshot: StaticDemoSnapshot): Record<string, unknown> {
