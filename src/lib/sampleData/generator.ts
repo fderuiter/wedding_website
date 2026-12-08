@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 import { ARCHETYPE_PRESETS, type ArchetypeId } from './archetypes';
 import {
   SAMPLE_SUBEVENT_ID_PREFIX,
@@ -170,6 +171,8 @@ export async function purgeSampleData() {
     // 6. Delete sample media
     await tx.media.deleteMany({ where: { isSample: true } });
   });
+
+  clearUploadAccessCache();
 
   return {
     success: true,
@@ -609,6 +612,8 @@ export async function generateSampleData(
       }
     }
   });
+
+  clearUploadAccessCache();
 
   return {
     success: true,

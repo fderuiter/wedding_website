@@ -34,6 +34,20 @@ describe('routes', () => {
       expect(isProtectedRoute('/admin/setup/', 'GET')).toBe(true);
       expect(isProtectedRoute('/admin/dashboard/registry', 'GET')).toBe(true);
     });
+
+    it('includes /heart (Heart 3D) when interactive3D is enabled and omits it when interactive3D is disabled', () => {
+      expect(getNavLinks('public')).toContainEqual({ href: '/heart', label: 'Heart 3D' });
+      expect(getNavLinks('admin', { interactive3D: true })).toContainEqual({
+        href: '/heart',
+        label: 'Heart 3D',
+      });
+
+      const disabledPublicHrefs = getNavLinks('public', { interactive3D: false }).map((l) => l.href);
+      const disabledAdminHrefs = getNavLinks('admin', { interactive3D: false }).map((l) => l.href);
+      expect(disabledPublicHrefs).not.toContain('/heart');
+      expect(disabledAdminHrefs).not.toContain('/heart');
+      expect(isProtectedRoute('/heart', 'GET')).toBe(false);
+    });
   });
 
   describe('isProtectedRoute', () => {

@@ -194,49 +194,17 @@ export class ThankYouService {
   }
 
   /**
-   * Retrieves contributor thank-you records with pagination, status/search filters pushed down to DB,
-   * and summary progress metrics computed via database aggregations.
+   * Computes confirmed contribution thank-you completion metrics via database aggregation,
+   * excluding sample records outside static export mode.
    */
-  async getThankYouNotes(options: ThankYouNotesFilterOptions = {}) {
-    const page = Math.max(1, options.page ? Number(options.page) : 1);
-    const pageSize = Math.max(1, options.pageSize ? Number(options.pageSize) : 50);
-    const skip = (page - 1) * pageSize;
-    const take = pageSize;
-
-    const where = this.buildWhereClause(options);
+  async getProgressMetrics(): Promise<ProgressMetrics> {
     const metricsWhere = this.buildMetricsWhereClause();
+    const statusGroups = await this.client.contributor.groupBy({
+      by: ['thankYouStatus'],
+      where: metricsWhere,
+      _count: { _all: true },
+    });
 
-    // Compute status progress aggregations, total matching filtered items, and paginated records concurrently
-    const [statusGroups, totalFilteredCount, rawContributors] = await Promise.all([
-      this.client.contributor.groupBy({
-        by: ['thankYouStatus'],
-        where: metricsWhere,
-        _count: { _all: true },
-      }),
-      this.client.contributor.count({ where }),
-      this.client.contributor.findMany({
-        where,
-        skip,
-        take,
-        include: {
-          registryItem: {
-            select: {
-              id: true,
-              name: true,
-              category: true,
-            },
-          },
-          invitationCode: {
-            select: INVITATION_CODE_SELECT,
-          },
-        },
-        orderBy: {
-          date: 'desc',
-        },
-      }),
-    ]);
-
-    // Calculate metrics over all recorded gift contributions from database aggregations
     let sentCount = 0;
     let unsentCount = 0;
     let notNeededCount = 0;
@@ -262,7 +230,7 @@ export class ThankYouService {
     const thanked = sentCount + notNeededCount;
     const completionPercentage = total > 0 ? Math.round((thanked / total) * 100) : 0;
 
-    const metrics: ProgressMetrics = {
+    return {
       total,
       sent: sentCount,
       unsent: unsentCount,
@@ -270,6 +238,45 @@ export class ThankYouService {
       thanked,
       completionPercentage,
     };
+  }
+
+  /**
+   * Retrieves contributor thank-you records with pagination, status/search filters pushed down to DB,
+   * and summary progress metrics computed via database aggregations.
+   */
+  async getThankYouNotes(options: ThankYouNotesFilterOptions = {}) {
+    const page = Math.max(1, options.page ? Number(options.page) : 1);
+    const pageSize = Math.max(1, options.pageSize ? Number(options.pageSize) : 50);
+    const skip = (page - 1) * pageSize;
+    const take = pageSize;
+
+    const where = this.buildWhereClause(options);
+
+    // Compute status progress aggregations, total matching filtered items, and paginated records concurrently
+    const [metrics, totalFilteredCount, rawContributors] = await Promise.all([
+      this.getProgressMetrics(),
+      this.client.contributor.count({ where }),
+      this.client.contributor.findMany({
+        where,
+        skip,
+        take,
+        include: {
+          registryItem: {
+            select: {
+              id: true,
+              name: true,
+              category: true,
+            },
+          },
+          invitationCode: {
+            select: INVITATION_CODE_SELECT,
+          },
+        },
+        orderBy: {
+          date: 'desc',
+        },
+      }),
+    ]);
 
     // Schema validation operates ONLY on the paginated subset returned by the database
     const items = rawContributors.map((c: any) => ContributorSchema.parse(c));

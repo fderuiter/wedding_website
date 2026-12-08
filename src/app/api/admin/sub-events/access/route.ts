@@ -14,6 +14,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     partyTag: url.searchParams.get('partyTag') || undefined,
     partyGroup: url.searchParams.get('partyGroup') || undefined,
     householdName: url.searchParams.get('householdName') || undefined,
+    includeAllAllowedIds: url.searchParams.get('includeAllAllowedIds') || undefined,
   };
 
   const parsed = GetAccessMatrixQuerySchema.parse(rawParams);

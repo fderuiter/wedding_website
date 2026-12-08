@@ -1,7 +1,8 @@
 import { isFeatureEnabled } from '@/lib/modules';
+import { isScheduleEventAttending } from '@/utils/calendar';
 import { extractRsvpDraft } from '@/utils/rsvpPrompts';
 import { getActiveAppConfig } from '../../dtoMappers';
-import { buildSubEventIcs } from '../../exporters';
+import { buildMultiSubEventIcs, buildSubEventIcs } from '../../calendarExporters';
 import {
   binaryResponse,
   errorJson,
@@ -43,6 +44,49 @@ export async function handleSchedulePublicRoutes(
       timezone: scheduleData.timezone,
       rsvpClosedMessage: scheduleData.rsvpClosedMessage,
       showAddToCalendar: scheduleData.showAddToCalendar,
+    });
+  }
+
+  if (pathname === '/api/schedule/ics' && method === 'GET') {
+    const rawScope = req.searchParams.get('scope')?.trim().toLowerCase() || 'all';
+    if (rawScope !== 'all' && rawScope !== 'attending') {
+      return errorJson(400, 'Invalid scope parameter. Expected "all" or "attending".');
+    }
+
+    const snapshot = store.getSnapshot();
+    const config = getActiveAppConfig(snapshot);
+    const calendarEnabled =
+      (config.showAddToCalendar !== false) &&
+      isFeatureEnabled('addToCalendar', config.modules);
+    if (!calendarEnabled) {
+      return errorJson(404, 'Calendar exports are disabled.');
+    }
+
+    const authenticatedInvite = resolveAuthenticatedGuestInvitation(snapshot);
+    if (rawScope === 'attending' && !authenticatedInvite) {
+      return errorJson(401, 'Sign in with your invitation code to export your attending events.');
+    }
+
+    const scheduleData = buildStaticDemoScheduleForInvite(snapshot, authenticatedInvite);
+    const scopedEvents =
+      rawScope === 'attending'
+        ? scheduleData.eventsWithRsvp.filter((evt) => isScheduleEventAttending(evt.userRsvp))
+        : scheduleData.eventsWithRsvp;
+
+    const filename =
+      rawScope === 'attending' ? 'my-attending-events.ics' : 'wedding-schedule.ics';
+    const builtIcs = buildMultiSubEventIcs(scopedEvents, config, filename);
+    if (!builtIcs) {
+      return errorJson(
+        422,
+        rawScope === 'attending'
+          ? 'No confirmed attending events with scheduled times are available to export.'
+          : 'Calendar export is unavailable until at least one event has a scheduled start time.',
+      );
+    }
+
+    return binaryResponse(builtIcs.content, 'text/calendar; charset=utf-8', {
+      'Content-Disposition': `attachment; filename="${builtIcs.filename}"`,
     });
   }
 

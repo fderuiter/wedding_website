@@ -1025,5 +1025,71 @@ describe('Blocking Theme Script Execution', () => {
       expect(el.getAttribute('data-ambient-intensity')).toBe('1.5');
       expect(el.getAttribute('data-glow-filter')).toBe('drop-shadow(0 0 20px #ff0055)');
     });
+
+    it('updates 3D tokens in real time via DRAFT_UPDATE messages and restores defaults when cleared', () => {
+      const originalParent = window.parent;
+      Object.defineProperty(window, 'parent', { writable: true, value: {} });
+
+      try {
+        const { getByTestId } = render(
+          <ThemeProvider config={{ themePreset: 'classic' }}>
+            <ThreeDTestComponent />
+          </ThemeProvider>
+        );
+
+        const el = getByTestId('3d-theme-data');
+        expect(el.getAttribute('data-extrusion-depth')).toBe('1.3');
+        expect(el.getAttribute('data-bevel-enabled')).toBe('true');
+        expect(el.getAttribute('data-ambient-intensity')).toBe('0.8');
+
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data: {
+                type: 'DRAFT_UPDATE',
+                draftType: 'config',
+                draftData: {
+                  themePreset: 'classic',
+                  themeTokens: {
+                    '--3d-extrusion-depth': '2.2',
+                    '--3d-extrusion-bevel-enabled': 'false',
+                    '--3d-light-ambient-intensity': '1.4',
+                    '--3d-physics-break-force-threshold': '320',
+                  },
+                },
+              },
+            })
+          );
+        });
+
+        expect(el.getAttribute('data-extrusion-depth')).toBe('2.2');
+        expect(el.getAttribute('data-bevel-enabled')).toBe('false');
+        expect(el.getAttribute('data-ambient-intensity')).toBe('1.4');
+        expect(el.getAttribute('data-break-threshold')).toBe('320');
+
+        // Reset to theme defaults (empty themeTokens)
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data: {
+                type: 'DRAFT_UPDATE',
+                draftType: 'config',
+                draftData: {
+                  themePreset: 'classic',
+                  themeTokens: {},
+                },
+              },
+            })
+          );
+        });
+
+        expect(el.getAttribute('data-extrusion-depth')).toBe('1.3');
+        expect(el.getAttribute('data-bevel-enabled')).toBe('true');
+        expect(el.getAttribute('data-ambient-intensity')).toBe('0.8');
+        expect(el.getAttribute('data-break-threshold')).toBe('200');
+      } finally {
+        Object.defineProperty(window, 'parent', { writable: true, value: originalParent });
+      }
+    });
   });
 });
