@@ -168,6 +168,11 @@ function HouseholdRsvpWorkspaceComponent({
       ? initialSchedule.rsvpClosedMessage
       : undefined
   );
+  const [apiShowAddToCalendar, setApiShowAddToCalendar] = useState<boolean | undefined>(() =>
+    typeof initialSchedule?.showAddToCalendar === 'boolean'
+      ? initialSchedule.showAddToCalendar
+      : undefined
+  );
   const [hasResolvedStatus, setHasResolvedStatus] = useState<boolean>(Boolean(initialSchedule));
 
   const [draftSyncStatus, setDraftSyncStatus] = useState<string | null>(null);
@@ -243,6 +248,7 @@ function HouseholdRsvpWorkspaceComponent({
 
   const effectiveRsvpOpen = apiRsvpOpen ?? true;
   const effectiveTimezone = apiTimezone || timezone || theme.timezone || 'UTC';
+  const effectiveShowAddToCalendar = apiShowAddToCalendar ?? true;
   const effectiveClosedMessage =
     sanitizeRsvpClosedMessage(apiClosedMessage) || DEFAULT_RSVP_CLOSED_MESSAGE;
 
@@ -362,6 +368,7 @@ function HouseholdRsvpWorkspaceComponent({
       rsvpFormattedDeadline?: string | null;
       timezone?: string | null;
       rsvpClosedMessage?: string | null;
+      showAddToCalendar?: boolean;
       members?: Array<ScheduleHouseholdMember | GuestHouseholdMemberItem>;
       serverDraft?: RsvpDraftData | null;
     }) => {
@@ -393,6 +400,9 @@ function HouseholdRsvpWorkspaceComponent({
       }
       if (typeof params.rsvpClosedMessage === 'string') {
         setApiClosedMessage(params.rsvpClosedMessage);
+      }
+      if (typeof params.showAddToCalendar === 'boolean') {
+        setApiShowAddToCalendar(params.showAddToCalendar);
       }
 
       const sourceMembers = params.members ?? initialMembersRef.current;
@@ -579,6 +589,8 @@ function HouseholdRsvpWorkspaceComponent({
         timezone: typeof json.timezone === 'string' ? json.timezone : null,
         rsvpClosedMessage:
           typeof json.rsvpClosedMessage === 'string' ? json.rsvpClosedMessage : null,
+        showAddToCalendar:
+          typeof json.showAddToCalendar === 'boolean' ? json.showAddToCalendar : undefined,
         members: apiMembers,
         serverDraft: (json.rsvpDraft as RsvpDraftData | null | undefined) ?? null,
       });
@@ -1323,6 +1335,7 @@ function HouseholdRsvpWorkspaceComponent({
           receipt={rsvpManager.lastReceipt}
           events={events}
           effectiveTimezone={effectiveTimezone}
+          showAddToCalendar={effectiveShowAddToCalendar}
           isCollapsed={isReceiptCollapsed}
           onToggleCollapse={handleToggleReceiptCollapse}
           onEditResponses={handleEditResponses}

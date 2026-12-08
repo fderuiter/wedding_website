@@ -3,8 +3,11 @@ import {
   createYahooCalendarLink,
   createOutlookCalendarLink,
   createIcsFile,
+  createMultiEventIcsFile,
   buildVTimezoneBlock,
   formatScheduleEventToCalendarEvent,
+  isScheduleEventAttending,
+  isValidScheduleEventWindow,
 } from '../calendar';
 import { CalendarEvent } from '@/utils/calendar';
 
@@ -393,6 +396,99 @@ describe('calendar utils', () => {
       );
       expect(streetOnlyResult).not.toBeNull();
       expect(streetOnlyResult!.location).toBe('500 Market St, San Francisco, CA');
+    });
+  });
+
+  describe('createMultiEventIcsFile', () => {
+    it('emits one VCALENDAR with multiple VEVENT blocks, deterministic UIDs, TZID lines, and deduplicated VTIMEZONE blocks', () => {
+      const events: CalendarEvent[] = [
+        {
+          id: 'evt-ceremony',
+          name: 'Ceremony',
+          description: 'Exchange of vows',
+          location: 'Conservatory',
+          startDate: '2026-09-19',
+          startTime: '16:00',
+          endDate: '2026-09-19',
+          endTime: '17:00',
+          timeZone: 'America/Chicago',
+        },
+        {
+          id: 'evt-reception',
+          name: 'Reception',
+          description: 'Dinner and dancing',
+          location: 'Grand Hall',
+          startDate: '2026-09-19',
+          startTime: '18:00',
+          endDate: '2026-09-19',
+          endTime: '23:00',
+          timeZone: 'America/Chicago',
+        },
+        {
+          id: 'evt-brunch',
+          name: 'East Coast Flight Brunch',
+          description: 'Farewell brunch',
+          location: 'Cafe',
+          startDate: '2026-09-20',
+          startTime: '10:00',
+          endDate: '2026-09-20',
+          endTime: '12:00',
+          timeZone: 'America/New_York',
+        },
+      ];
+
+      const icsFirst = createMultiEventIcsFile(events);
+      const icsSecond = createMultiEventIcsFile(events);
+
+      expect(icsFirst).toContain('BEGIN:VCALENDAR');
+      expect(icsFirst).toContain('END:VCALENDAR');
+      expect((icsFirst.match(/BEGIN:VEVENT/g) || []).length).toBe(3);
+      expect((icsFirst.match(/BEGIN:VTIMEZONE/g) || []).length).toBe(2);
+      expect(icsFirst).toContain('TZID:America/Chicago');
+      expect(icsFirst).toContain('TZID:America/New_York');
+      expect(icsFirst.lastIndexOf('END:VTIMEZONE')).toBeLessThan(icsFirst.indexOf('BEGIN:VEVENT'));
+
+      expect(icsFirst).toContain('UID:evt-ceremony@wedding-schedule.ics');
+      expect(icsFirst).toContain('UID:evt-reception@wedding-schedule.ics');
+      expect(icsFirst).toContain('UID:evt-brunch@wedding-schedule.ics');
+      expect(icsSecond).toContain('UID:evt-ceremony@wedding-schedule.ics');
+
+      expect(icsFirst).toContain('DTSTART;TZID=America/Chicago:20260919T160000');
+      expect(icsFirst).toContain('DTEND;TZID=America/Chicago:20260919T170000');
+      expect(icsFirst).toContain('DTSTART;TZID=America/Chicago:20260919T180000');
+      expect(icsFirst).toContain('DTEND;TZID=America/Chicago:20260919T230000');
+      expect(icsFirst).toContain('DTSTART;TZID=America/New_York:20260920T100000');
+      expect(icsFirst).toContain('DTEND;TZID=America/New_York:20260920T120000');
+    });
+
+    it('returns empty string for empty event list', () => {
+      expect(createMultiEventIcsFile([])).toBe('');
+    });
+  });
+
+  describe('schedule window and attendance helpers', () => {
+    it('validates startTime and endTime windows accurately', () => {
+      expect(isValidScheduleEventWindow('2026-09-19T16:00:00Z', '2026-09-19T17:00:00Z')).toBe(true);
+      expect(isValidScheduleEventWindow('2026-09-19T16:00:00Z', null)).toBe(true);
+      expect(isValidScheduleEventWindow(null, '2026-09-19T17:00:00Z')).toBe(false);
+      expect(isValidScheduleEventWindow('2026-09-19T18:00:00Z', '2026-09-19T17:00:00Z')).toBe(false);
+    });
+
+    it('evaluates household attendance from memberRsvps or top-level status', () => {
+      expect(isScheduleEventAttending({ status: 'attending' })).toBe(true);
+      expect(isScheduleEventAttending({ status: 'declined' })).toBe(false);
+      expect(
+        isScheduleEventAttending({
+          status: 'declined',
+          memberRsvps: [{ status: 'attending' }, { status: 'declined' }],
+        })
+      ).toBe(true);
+      expect(
+        isScheduleEventAttending({
+          status: 'attending',
+          memberRsvps: [{ status: 'declined' }],
+        })
+      ).toBe(false);
     });
   });
 });

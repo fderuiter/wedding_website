@@ -1,5 +1,12 @@
 import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
-import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  createIcsFile,
+  createMultiEventIcsFile,
+  formatScheduleEventToCalendarEvent,
+  isScheduleEventAttending,
+  isValidScheduleEventWindow,
+  type CalendarEvent,
+} from '@/utils/calendar';
 import { isFeatureEnabled } from '@/lib/modules';
 import {
   DEFAULT_RSVP_CLOSED_MESSAGE,
@@ -96,6 +103,90 @@ export async function handleDemoScheduleAndRsvpRoutes(
         (settings.showAddToCalendar !== false) &&
         isFeatureEnabled('addToCalendar', settings.modules),
     });
+  }
+
+  if (path === '/api/schedule/ics' && method === 'GET') {
+    const rawScope = ctx.url.searchParams.get('scope')?.trim().toLowerCase() || 'all';
+    if (rawScope !== 'all' && rawScope !== 'attending') {
+      return jsonResponse(
+        { success: false, error: 'Invalid scope parameter. Expected "all" or "attending".' },
+        400,
+      );
+    }
+
+    const state = getDemoState();
+    const settings = getEffectiveDemoSettings(state);
+    const calendarEnabled =
+      (settings.showAddToCalendar !== false) &&
+      isFeatureEnabled('addToCalendar', settings.modules);
+    if (!calendarEnabled) {
+      return jsonResponse({ success: false, error: 'Calendar exports are disabled.' }, 404);
+    }
+
+    const session = state.guestSession;
+    const matchedGuest = session ? findDemoGuestByCode(session.invitationCode) : null;
+    if (rawScope === 'attending' && !matchedGuest) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Sign in with your invitation code to export your attending events.',
+        },
+        401,
+      );
+    }
+
+    const schedule = buildScheduleForGuest(matchedGuest?.code ?? null);
+    const scopedEvents =
+      rawScope === 'attending'
+        ? schedule.filter((evt) => isScheduleEventAttending(evt.userRsvp))
+        : schedule;
+
+    const timezone = typeof settings.timezone === 'string' ? settings.timezone : 'UTC';
+    const calendarEvents: CalendarEvent[] = [];
+    for (const evt of scopedEvents) {
+      if (!isValidScheduleEventWindow(evt.startTime, evt.endTime)) {
+        continue;
+      }
+      const calendarEvent = formatScheduleEventToCalendarEvent(
+        {
+          id: evt.id,
+          title: evt.title,
+          startTime: evt.startTime || undefined,
+          endTime: evt.endTime || undefined,
+          locationName: evt.locationName || undefined,
+          location: evt.location || undefined,
+          attireRules: evt.attireRules || undefined,
+          description: evt.description || undefined,
+        },
+        undefined,
+        timezone,
+      );
+      if (calendarEvent) {
+        calendarEvents.push(calendarEvent);
+      }
+    }
+
+    if (calendarEvents.length === 0) {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            rawScope === 'attending'
+              ? 'No confirmed attending events with scheduled times are available to export.'
+              : 'Calendar export is unavailable until at least one event has a scheduled start time.',
+        },
+        422,
+      );
+    }
+
+    const icsContent = createMultiEventIcsFile(calendarEvents);
+    if (!icsContent) {
+      return jsonResponse({ success: false, error: 'Failed to generate calendar itinerary.' }, 500);
+    }
+
+    const filename =
+      rawScope === 'attending' ? 'my-attending-events.ics' : 'wedding-schedule.ics';
+    return binaryResponse(icsContent, 'text/calendar; charset=utf-8', filename);
   }
 
   const scheduleIcsMatch = path.match(/^\/api\/schedule\/([^/]+)\/ics$/);

@@ -1,4 +1,4 @@
-import { createEvent, type EventAttributes } from 'ics';
+import { createEvent, createEvents, type EventAttributes } from 'ics';
 import { joinEventLocations } from './maps';
 import {
   getOffsetMinutesAtInstant,
@@ -526,14 +526,77 @@ export function buildVTimezoneBlock(
 }
 
 /**
- * Creates an ICS file string for an event.
- * ICS is a universal calendar file format compatible with Apple Calendar, Outlook, and others.
- * Prepends standard RFC 5545 VTIMEZONE block for full compatibility with Google Calendar and other calendar clients.
- * @param {CalendarEvent} event - The event object.
- * @returns {string} The generated ICS file content as a string.
+ * Validates whether a schedule event has a parseable startTime and, if present,
+ * a parseable endTime that is not before startTime.
  */
-export function createIcsFile(event: CalendarEvent): string {
-  const icsEvent: EventAttributes = {
+export function isValidScheduleEventWindow(
+  startTime?: string | Date | null,
+  endTime?: string | Date | null
+): boolean {
+  const rawStart =
+    startTime instanceof Date
+      ? startTime.toISOString()
+      : typeof startTime === 'string'
+        ? startTime.trim()
+        : '';
+  const parsedStart = rawStart ? new Date(rawStart) : null;
+  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+    return false;
+  }
+
+  const rawEnd =
+    endTime instanceof Date
+      ? endTime.toISOString()
+      : typeof endTime === 'string'
+        ? endTime.trim()
+        : '';
+  if (rawEnd) {
+    const parsedEnd = new Date(rawEnd);
+    if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Determines whether a household has at least one confirmed attending response
+ * for a schedule event, checking per-member RSVPs when present.
+ */
+export function isScheduleEventAttending(
+  userRsvp?: {
+    status?: string | null;
+    memberRsvps?: Array<{ status?: string | null }> | null;
+  } | null
+): boolean {
+  if (!userRsvp) {
+    return false;
+  }
+  if (Array.isArray(userRsvp.memberRsvps) && userRsvp.memberRsvps.length > 0) {
+    return userRsvp.memberRsvps.some(
+      (member) => typeof member?.status === 'string' && member.status.trim().toLowerCase() === 'attending'
+    );
+  }
+  return typeof userRsvp.status === 'string' && userRsvp.status.trim().toLowerCase() === 'attending';
+}
+
+function buildDeterministicEventUid(event: CalendarEvent): string {
+  const rawId = typeof event.id === 'string' ? event.id.trim() : '';
+  if (rawId) {
+    const safeId = rawId.replace(/[^A-Za-z0-9._-]/g, '-');
+    return `${safeId}@wedding-schedule.ics`;
+  }
+  const fallbackSlug = `${event.name}-${event.startDate}-${event.startTime}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'wedding-event';
+  return `${fallbackSlug}@wedding-schedule.ics`;
+}
+
+function toIcsEventAttributes(event: CalendarEvent): EventAttributes {
+  return {
+    uid: buildDeterministicEventUid(event),
     title: event.name,
     description: event.description,
     location: event.location,
@@ -542,6 +605,17 @@ export function createIcsFile(event: CalendarEvent): string {
     startOutputType: 'local',
     endOutputType: 'local',
   };
+}
+
+/**
+ * Creates an ICS file string for an event.
+ * ICS is a universal calendar file format compatible with Apple Calendar, Outlook, and others.
+ * Prepends standard RFC 5545 VTIMEZONE block for full compatibility with Google Calendar and other calendar clients.
+ * @param {CalendarEvent} event - The event object.
+ * @returns {string} The generated ICS file content as a string.
+ */
+export function createIcsFile(event: CalendarEvent): string {
+  const icsEvent = toIcsEventAttributes(event);
 
   const { error, value } = createEvent(icsEvent);
 
@@ -558,6 +632,60 @@ export function createIcsFile(event: CalendarEvent): string {
 
     const vtimezoneBlock = buildVTimezoneBlock(event.timeZone, event.startDate, event.startTime);
     icsContent = icsContent.replace('BEGIN:VEVENT', `${vtimezoneBlock}\r\nBEGIN:VEVENT`);
+  }
+
+  return icsContent;
+}
+
+/**
+ * Creates a single RFC 5545 VCALENDAR file string containing multiple VEVENT blocks.
+ * Assigns a deterministic UID per event, attaches TZID parameters to every DTSTART/DTEND,
+ * and prepends one deduplicated VTIMEZONE block per unique time zone before the first VEVENT.
+ * @param {CalendarEvent[]} events - Ordered list of calendar events to include.
+ * @returns {string} The generated multi-event ICS file content, or an empty string if none.
+ */
+export function createMultiEventIcsFile(events: CalendarEvent[]): string {
+  if (!Array.isArray(events) || events.length === 0) {
+    return '';
+  }
+
+  const icsEvents: EventAttributes[] = events.map(toIcsEventAttributes);
+  const { error, value } = createEvents(icsEvents);
+
+  if (error || !value) {
+    if (error) {
+      console.error(error);
+    }
+    return '';
+  }
+
+  let eventIndex = 0;
+  let icsContent = value.replace(/BEGIN:VEVENT[\s\S]*?END:VEVENT/g, (block) => {
+    const sourceEvent = events[eventIndex];
+    eventIndex += 1;
+    if (!sourceEvent?.timeZone) {
+      return block;
+    }
+    return block
+      .replace('DTSTART:', `DTSTART;TZID=${sourceEvent.timeZone}:`)
+      .replace('DTEND:', `DTEND;TZID=${sourceEvent.timeZone}:`);
+  });
+
+  const uniqueTimeZones = new Map<string, { startDate: string; startTime: string }>();
+  for (const event of events) {
+    if (event.timeZone && !uniqueTimeZones.has(event.timeZone)) {
+      uniqueTimeZones.set(event.timeZone, {
+        startDate: event.startDate,
+        startTime: event.startTime,
+      });
+    }
+  }
+
+  if (uniqueTimeZones.size > 0) {
+    const vtimezoneBlocks = Array.from(uniqueTimeZones.entries())
+      .map(([tz, ref]) => buildVTimezoneBlock(tz, ref.startDate, ref.startTime))
+      .join('\r\n');
+    icsContent = icsContent.replace('BEGIN:VEVENT', `${vtimezoneBlocks}\r\nBEGIN:VEVENT`);
   }
 
   return icsContent;

@@ -151,6 +151,7 @@ const KNOWN_STATIC_API_PATHS = new Set([
   '/api/rsvp',
   '/api/rsvp/draft',
   '/api/schedule',
+  '/api/schedule/ics',
   '/api/weather',
 ]);
 
