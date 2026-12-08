@@ -22,8 +22,47 @@ import { stripPresetDefaultTokens } from '@/lib/theme/presets';
 import { formatZodError } from '@/utils/validation';
 import { geocodeBestMatch } from '@/lib/geocoding';
 import { hasValidCoordinates } from '@/utils/maps';
+import { syncUnmodifiedStarterCopy } from '@/lib/setupCopy';
 
-async function resolveVenueCoordinatesIfZero<
+function normalizeAddressPart(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function hasVenueAddressChanged(
+  existing: {
+    venueName?: string | null;
+    venueAddress?: string | null;
+    venueCity?: string | null;
+    venueState?: string | null;
+    venueZip?: string | null;
+  },
+  incoming: {
+    venueName?: string | null;
+    venueAddress?: string | null;
+    venueCity?: string | null;
+    venueState?: string | null;
+    venueZip?: string | null;
+  },
+): boolean {
+  const hasExistingVenueFields =
+    existing.venueName !== undefined ||
+    existing.venueAddress !== undefined ||
+    existing.venueCity !== undefined ||
+    existing.venueState !== undefined ||
+    existing.venueZip !== undefined;
+  if (!hasExistingVenueFields) {
+    return false;
+  }
+  return (
+    normalizeAddressPart(existing.venueName) !== normalizeAddressPart(incoming.venueName) ||
+    normalizeAddressPart(existing.venueAddress) !== normalizeAddressPart(incoming.venueAddress) ||
+    normalizeAddressPart(existing.venueCity) !== normalizeAddressPart(incoming.venueCity) ||
+    normalizeAddressPart(existing.venueState) !== normalizeAddressPart(incoming.venueState) ||
+    normalizeAddressPart(existing.venueZip) !== normalizeAddressPart(incoming.venueZip)
+  );
+}
+
+async function resolveVenueCoordinates<
   T extends {
     venueName?: string;
     venueAddress?: string;
@@ -33,10 +72,31 @@ async function resolveVenueCoordinatesIfZero<
     latitude: number;
     longitude: number;
   }
->(data: T): Promise<T> {
-  if (hasValidCoordinates(data.latitude, data.longitude)) {
+>(
+  data: T,
+  existing?: {
+    venueName?: string | null;
+    venueAddress?: string | null;
+    venueCity?: string | null;
+    venueState?: string | null;
+    venueZip?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+  } | null,
+): Promise<T> {
+  const incomingHasValidCoords = hasValidCoordinates(data.latitude, data.longitude);
+  const addressChanged = Boolean(existing && hasVenueAddressChanged(existing, data));
+  const coordsExplicitlyChanged = Boolean(
+    existing &&
+      incomingHasValidCoords &&
+      (data.latitude !== existing.latitude || data.longitude !== existing.longitude),
+  );
+  const shouldGeocode = !incomingHasValidCoords || (addressChanged && !coordsExplicitlyChanged);
+
+  if (!shouldGeocode) {
     return data;
   }
+
   const match = await geocodeBestMatch([
     data.venueName,
     data.venueAddress,
@@ -51,7 +111,11 @@ async function resolveVenueCoordinatesIfZero<
       longitude: match.longitude,
     };
   }
-  return data;
+  return {
+    ...data,
+    latitude: 0,
+    longitude: 0,
+  };
 }
 
 function normalizeSmtpHost(host: string | null | undefined): string {
@@ -153,8 +217,6 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     );
   }
 
-  const validData = await resolveVenueCoordinatesIfZero(parseResult.data);
-
   const existing = await prisma.appConfig.findUnique({
     where: { id: targetId },
   });
@@ -164,6 +226,17 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
       `Configuration profile with ID ${targetId} not found`,
     );
   }
+
+  const geocodedData = await resolveVenueCoordinates(parseResult.data, existing);
+  const syncedStarterCopy = syncUnmodifiedStarterCopy(existing, geocodedData);
+  const validData = {
+    ...geocodedData,
+    heroTitle: syncedStarterCopy.heroTitle,
+    heroSubtitle: syncedStarterCopy.heroSubtitle,
+    storyText: syncedStarterCopy.storyText,
+    seoTitle: syncedStarterCopy.seoTitle,
+    seoDescription: syncedStarterCopy.seoDescription,
+  };
 
   if (validData.subdomain && validData.subdomain !== existing.subdomain) {
     const duplicate = await prisma.appConfig.findUnique({
@@ -286,7 +359,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     );
   }
 
-  const validData = await resolveVenueCoordinatesIfZero(parseResult.data);
+  const validData = await resolveVenueCoordinates(parseResult.data);
 
   if (validData.subdomain) {
     const duplicate = await prisma.appConfig.findUnique({

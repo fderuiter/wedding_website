@@ -31,7 +31,7 @@ export default async function AdminSetupPage() {
   const initialized = isSiteInitialized(config);
 
   if (initialized && isSetupCompleted(config)) {
-    redirect('/admin/dashboard');
+    redirect('/admin/dashboard/settings');
   }
 
   let initialSavedConfig: SetupWizardSavedConfig | undefined;

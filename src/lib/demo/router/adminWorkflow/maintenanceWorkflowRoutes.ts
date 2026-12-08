@@ -1,4 +1,7 @@
 import {
+  extractSnapshotSummaryLabel,
+  isBatchSummaryEntityId,
+  isSnapshotRestorable,
   sanitizeDemoVersionData,
   shouldIncludeSnapshotData,
   toSnapshotSummaryData,
@@ -54,6 +57,13 @@ export async function handleDemoMaintenanceWorkflowRoutes(
       author: v.createdBy,
       createdBy: v.createdBy,
       createdAt: v.createdAt,
+      restorable: isSnapshotRestorable(v.entityType, v.entityId),
+      summaryLabel: extractSnapshotSummaryLabel(
+        v.entityType,
+        v.entityId,
+        v.data,
+        v.summary,
+      ),
       data: includeData
         ? sanitizeDemoVersionData(v.data, v.entityType)
         : toSnapshotSummaryData(v.data, v.action),
@@ -84,6 +94,17 @@ export async function handleDemoMaintenanceWorkflowRoutes(
   const versionRestoreMatch = path.match(/^\/api\/admin\/versions\/([^/]+)\/restore$/);
   if (versionRestoreMatch && method === 'POST') {
     const versionId = decodeURIComponent(versionRestoreMatch[1]);
+    const dataset = getActiveArchetypeDataset();
+    const targetVersion = dataset.snapshotVersions.find((v) => v.id === versionId);
+    if (targetVersion && isBatchSummaryEntityId(targetVersion.entityId)) {
+      return jsonResponse(
+        {
+          success: false,
+          error: 'Batch operation snapshots cannot be restored as a single record',
+        },
+        400,
+      );
+    }
     const restored = restoreDemoAuditVersion(versionId);
     if (!restored) {
       return jsonResponse({ success: false, error: 'Snapshot version not found.' }, 404);

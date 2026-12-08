@@ -1331,3 +1331,133 @@ export function computeTableMealCounts(
   }
   return summarizeAttendeeMeals(members);
 }
+
+/**
+ * Synchronizes `guest.members[].seatNumber` to match the household's assigned `tableId`,
+ * primary `seatNumber`, and `plusOneSeatNumbers`. Non-attending members and unassigned
+ * households have their `seatNumber` cleared to `null`.
+ */
+export function syncGuestMemberSeatNumbers<T extends SeatingPartyGuestCandidate>(
+  guest: T,
+  tableId: string | null | undefined,
+  seatNumber: number | null | undefined,
+  plusOneSeatNumbers?: ReadonlyArray<number> | null
+): T {
+  const rawMembers = guest.members;
+  if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
+    return guest;
+  }
+
+  if (!tableId) {
+    const needsClear = rawMembers.some((m) => (m.seatNumber ?? null) !== null);
+    if (!needsClear) {
+      return guest;
+    }
+    return {
+      ...guest,
+      members: rawMembers.map((m) =>
+        (m.seatNumber ?? null) === null ? m : { ...m, seatNumber: null }
+      ),
+    };
+  }
+
+  const attendingMembers = getAttendingHouseholdMembersForSeating(guest);
+  const seatSequence: Array<number | null> = [
+    typeof seatNumber === 'number' && Number.isInteger(seatNumber) && seatNumber >= 1
+      ? seatNumber
+      : null,
+    ...(Array.isArray(plusOneSeatNumbers)
+      ? plusOneSeatNumbers.map((s) =>
+        typeof s === 'number' && Number.isInteger(s) && s >= 1 ? s : null
+      )
+      : []),
+  ];
+
+  const seatByMemberId = new Map<string, number | null>();
+  const seatByMemberRef = new Map<object, number | null>();
+  attendingMembers.forEach((member, idx) => {
+    const desired = seatSequence[idx] ?? null;
+    if (member.id) {
+      seatByMemberId.set(member.id, desired);
+    }
+    seatByMemberRef.set(member, desired);
+  });
+
+  let changed = false;
+  const nextMembers = rawMembers.map((member) => {
+    const desiredSeat =
+      member.id && seatByMemberId.has(member.id)
+        ? seatByMemberId.get(member.id)!
+        : seatByMemberRef.has(member)
+          ? seatByMemberRef.get(member)!
+          : null;
+    if ((member.seatNumber ?? null) === desiredSeat) {
+      return member;
+    }
+    changed = true;
+    return { ...member, seatNumber: desiredSeat };
+  });
+
+  return changed ? { ...guest, members: nextMembers } : guest;
+}
+
+export interface SeatingPartyDisplaySummary {
+  leadName: string;
+  companionNames: string[];
+  dietaryBadges: DietaryBadgeInfo[];
+  dietaryNotesSummary: string | null;
+  partyMembers: PartyMemberAttendeeInfo[];
+}
+
+/**
+ * Derives the display lead name, companion names, and deduplicated dietary badges
+ * for a seating card/chip/printout from attending party members so split households
+ * omit declined primary hosts while surfacing member-level dietary restrictions.
+ */
+export function getSeatingPartyDisplaySummary(
+  guest: SeatingPartyGuestCandidate
+): SeatingPartyDisplaySummary {
+  const partyMembers = getInvitationPartyMembers(guest);
+  const fallbackName = (guest.guestName || 'Guest').trim() || 'Guest';
+
+  if (partyMembers.length === 0) {
+    return {
+      leadName: fallbackName,
+      companionNames: [],
+      dietaryBadges: getDietaryBadges(guest.dietaryNotes, guest.extraFields, guest.partyTags),
+      dietaryNotesSummary: guest.dietaryNotes || null,
+      partyMembers: [],
+    };
+  }
+
+  const leadName = partyMembers[0].attendeeName || fallbackName;
+  const companionNames = partyMembers.slice(1).map((m) => m.attendeeName);
+
+  const badgeByCategory = new Map<DietaryBadgeInfo['category'], DietaryBadgeInfo>();
+  const noteParts: string[] = [];
+  const seenNotes = new Set<string>();
+
+  for (const member of partyMembers) {
+    for (const badge of member.dietaryBadges) {
+      if (!badgeByCategory.has(badge.category)) {
+        badgeByCategory.set(badge.category, badge);
+      }
+    }
+    const note = (member.dietaryNotesText || '').trim();
+    if (note) {
+      const key = note.toLowerCase();
+      if (!seenNotes.has(key)) {
+        seenNotes.add(key);
+        noteParts.push(note);
+      }
+    }
+  }
+
+  return {
+    leadName,
+    companionNames,
+    dietaryBadges: Array.from(badgeByCategory.values()),
+    dietaryNotesSummary: noteParts.length > 0 ? noteParts.join(', ') : guest.dietaryNotes || null,
+    partyMembers,
+  };
+}

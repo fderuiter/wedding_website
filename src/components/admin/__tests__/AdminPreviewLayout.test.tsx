@@ -333,4 +333,131 @@ describe('AdminPreviewLayout studio draft preservation & accessibility', () => {
       }
     }
   });
+
+  it('fetches section snapshots with includeData=true when entityId is unset, merges single-record snapshots into live arrays, omits deleted snapshots, and clears stale state on mode switch', async () => {
+    const postMessageSpy = jest.fn();
+    const liveAttractions = [
+      { id: 'attr-1', name: 'Live Cafe', category: 'Food' },
+      { id: 'attr-2', name: 'Live Park', category: 'Nature' },
+    ];
+
+    mockApiGet.mockResolvedValueOnce({
+      items: [
+        {
+          id: 'ver-update',
+          entityId: 'attr-1',
+          entityType: 'Attraction',
+          createdAt: '2026-08-02T12:00:00.000Z',
+          author: 'Admin',
+          summaryLabel: 'Historic Cafe',
+          data: { id: 'attr-1', name: 'Historic Cafe', category: 'Food' },
+        },
+        {
+          id: 'ver-delete',
+          entityId: 'attr-2',
+          entityType: 'Attraction',
+          createdAt: '2026-08-01T12:00:00.000Z',
+          author: 'Admin',
+          summaryLabel: 'Live Park',
+          data: { deleted: true, previous: { id: 'attr-2', name: 'Live Park' } },
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <AdminPreviewLayout
+          previewUrl="/things-to-do"
+          draftType="attractions"
+          draftData={liveAttractions}
+        >
+          <MockStudioEditor />
+        </AdminPreviewLayout>
+      </ToastProvider>
+    );
+
+    const iframe = screen.getByTitle('Live Preview') as HTMLIFrameElement;
+    const originalContentWindowDesc = Object.getOwnPropertyDescriptor(iframe, 'contentWindow');
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: postMessageSpy },
+    });
+
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Version History' }));
+
+      await waitFor(() => {
+        expect(mockApiGet).toHaveBeenCalledWith(
+          '/api/admin/versions?entityType=Attraction&includeData=true'
+        );
+        expect(screen.getByText('Historic Cafe')).toBeInTheDocument();
+      });
+
+      // Click Preview on the single-record update snapshot card — should post merged array, not raw object
+      const updateCard = screen.getByText('Historic Cafe').closest('article') as HTMLElement;
+      fireEvent.click(within(updateCard).getByRole('button', { name: 'Preview' }));
+      await waitFor(() => {
+        expect(postMessageSpy).toHaveBeenLastCalledWith(
+          {
+            type: 'DRAFT_UPDATE',
+            draftType: 'attractions',
+            draftData: [
+              { id: 'attr-1', name: 'Historic Cafe', category: 'Food' },
+              { id: 'attr-2', name: 'Live Park', category: 'Nature' },
+            ],
+          },
+          window.location.origin
+        );
+      });
+
+      // Click Preview on the deleted snapshot card — should omit attr-2 from the merged array
+      const deleteCard = screen.getByText('Live Park').closest('article') as HTMLElement;
+      fireEvent.click(within(deleteCard).getByRole('button', { name: 'Preview' }));
+      await waitFor(() => {
+        expect(postMessageSpy).toHaveBeenLastCalledWith(
+          {
+            type: 'DRAFT_UPDATE',
+            draftType: 'attractions',
+            draftData: [{ id: 'attr-1', name: 'Live Cafe', category: 'Food' }],
+          },
+          window.location.origin
+        );
+      });
+
+      // Switch to editing attr-1 — stale preview state should be cleared and entity-scoped fetch triggered
+      mockApiGet.mockResolvedValueOnce([]);
+      rerender(
+        <ToastProvider>
+          <AdminPreviewLayout
+            previewUrl="/things-to-do"
+            draftType="attractions"
+            draftData={liveAttractions}
+            entityId="attr-1"
+          >
+            <MockStudioEditor />
+          </AdminPreviewLayout>
+        </ToastProvider>
+      );
+
+      await waitFor(() => {
+        expect(mockApiGet).toHaveBeenCalledWith(
+          '/api/admin/versions?entityType=Attraction&entityId=attr-1'
+        );
+        expect(postMessageSpy).toHaveBeenLastCalledWith(
+          {
+            type: 'DRAFT_UPDATE',
+            draftType: 'attractions',
+            draftData: liveAttractions,
+          },
+          window.location.origin
+        );
+      });
+    } finally {
+      if (originalContentWindowDesc) {
+        Object.defineProperty(iframe, 'contentWindow', originalContentWindowDesc);
+      } else {
+        delete (iframe as { contentWindow?: unknown }).contentWindow;
+      }
+    }
+  });
 });

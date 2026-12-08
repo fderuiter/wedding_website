@@ -31,11 +31,12 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
   const demo = useOptionalDemo();
   const demoOverrides = useStaticDemoPageOverrides();
   const [draftAttractions, setDraftAttractions] = useState<AttractionDTO[] | null>(null);
-  const attractions =
+  const rawAttractions =
     draftAttractions ??
     (demo?.isDemoMode
       ? demo.activeDataset.attractions
       : (demoOverrides?.attractions ?? initialAttractions));
+  const attractions = Array.isArray(rawAttractions) ? rawAttractions : [];
 
   const {
     categories,
@@ -47,7 +48,14 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
   useEffect(() => {
     if (typeof window !== 'undefined' && window !== window.parent) {
       const handleMessage = (event: MessageEvent) => {
-        if (event.data?.type === 'DRAFT_UPDATE' && event.data.draftType === 'attractions') {
+        if (event.origin && event.origin !== window.location.origin) {
+          return;
+        }
+        if (
+          event.data?.type === 'DRAFT_UPDATE' &&
+          event.data.draftType === 'attractions' &&
+          Array.isArray(event.data.draftData)
+        ) {
           setDraftAttractions(event.data.draftData);
         }
       };

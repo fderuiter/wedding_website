@@ -38,10 +38,13 @@ import dynamic from 'next/dynamic';
 import { WeddingPartyManagerModal } from './WeddingPartyManagerModal';
 import { AttractionsManagerModal } from './AttractionsManagerModal';
 import { ThemeConfigurationPanel } from '@/components/admin/ThemeConfigurationPanel';
-import { AddressLookupInput } from '@/components/admin/AddressLookupInput';
+import {
+  AddressLookupInput,
+  type CoordinateBadgeState,
+} from '@/components/admin/AddressLookupInput';
 import { SearchableTimezoneSelect } from '@/components/admin/SearchableTimezoneSelect';
 import { OnboardingChecklist } from '@/components/admin/OnboardingChecklist';
-import { isNonPlaceholderVenueText } from '@/utils/maps';
+import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { ThemeProvider, useTheme } from '@/components/ThemeProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { ThemePreset, getPresetTokens, getServerExportTokens } from '@/lib/theme/presets';
@@ -352,18 +355,53 @@ function SetupWizardContent({
     importedGuestCount = 0,
   } = state;
 
+  const [venueCoordsPending, setVenueCoordsPending] = useState(false);
+
   const setPartner1Name = (val: string) => updateDraft({ partner1Name: val });
   const setPartner2Name = (val: string) => updateDraft({ partner2Name: val });
   const setWeddingDate = (val: string) => updateDraft({ weddingDate: val });
   const setCeremonyTime = (val: string) => updateDraft({ ceremonyTime: val });
   const setBaseUrl = (val: string) => updateDraft({ baseUrl: val });
   const setContactEmail = (val: string) => updateDraft({ contactEmail: val });
-  const setVenueName = (val: string) => updateDraft({ venueName: val });
-  const setVenueAddress = (val: string) => updateDraft({ venueAddress: val });
-  const setVenueCity = (val: string) => updateDraft({ venueCity: val });
-  const setVenueState = (val: string) => updateDraft({ venueState: val });
-  const setVenueZip = (val: string) => updateDraft({ venueZip: val });
+  const setVenueName = (val: string) => {
+    setVenueCoordsPending(true);
+    updateDraft({ venueName: val, latitude: 0, longitude: 0 });
+  };
+  const setVenueAddress = (val: string) => {
+    setVenueCoordsPending(true);
+    updateDraft({ venueAddress: val, latitude: 0, longitude: 0 });
+  };
+  const setVenueCity = (val: string) => {
+    setVenueCoordsPending(true);
+    updateDraft({ venueCity: val, latitude: 0, longitude: 0 });
+  };
+  const setVenueState = (val: string) => {
+    setVenueCoordsPending(true);
+    updateDraft({ venueState: val, latitude: 0, longitude: 0 });
+  };
+  const setVenueZip = (val: string) => {
+    setVenueCoordsPending(true);
+    updateDraft({ venueZip: val, latitude: 0, longitude: 0 });
+  };
   const setTimezone = (val: string) => updateDraft({ timezone: val });
+
+  const venueReverifyQuery = [
+    venueName,
+    venueAddress,
+    venueCity,
+    venueState,
+    venueZip,
+  ]
+    .filter((part) => isNonPlaceholderVenueText(part))
+    .map((part) => part.trim())
+    .join(', ');
+  const venueCoordinateStatus: CoordinateBadgeState | undefined = venueCoordsPending
+    ? 'pending'
+    : hasValidCoordinates(latitude, longitude)
+      ? 'verified'
+      : venueReverifyQuery
+        ? 'unverified'
+        : undefined;
   const setSampleArchetype = (archetype: ArchetypeId) => updateDraft({ sampleArchetype: archetype });
   const setSelectedModules = (modules: string[]) => updateDraft({ selectedModules: modules });
 
@@ -775,6 +813,7 @@ function SetupWizardContent({
         }),
       });
       if (res.ok) {
+        setVenueCoordsPending(false);
         syncAdminLoginState();
         setStep(3);
         if (typeof window !== 'undefined') {
@@ -1305,7 +1344,10 @@ function SetupWizardContent({
                   placeholder="Search venue name or street address..."
                   helperText="Select a result to fill your venue address and coordinates automatically."
                   verifiedCoordinates={{ latitude, longitude }}
+                  coordinateStatus={venueCoordinateStatus}
+                  reverifyQuery={venueReverifyQuery}
                   onSelect={(match) => {
+                    setVenueCoordsPending(false);
                     updateDraft({
                       venueName:
                         !isNonPlaceholderVenueText(venueName) && match.name
