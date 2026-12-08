@@ -8,7 +8,7 @@ import { apiClient } from '@/features/admin/apiClient';
 import { useAdminSettings } from '@/hooks/admin/useAdminSettings';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { AdminViewState } from '@/components/admin/AdminViewState';
-import AdminPreviewLayout from '@/components/admin/AdminPreviewLayout';
+import AdminPreviewLayout, { type AdminPreviewRoute } from '@/components/admin/AdminPreviewLayout';
 import { FormGroup, Label, Input, Select, FormMessage } from '@/components/ui/forms';
 import { Button } from '@/components/ui/Button';
 import { StickyBar } from '@/components/ui/useStickyOffset';
@@ -48,6 +48,7 @@ import {
   SeoMetadataSection,
 } from './sections/MessagingBrandingAndSeoSection';
 import {
+  is3DTokenKey,
   isPrintTokenKey,
   validateThemeOverrideRow,
   type SettingsBrandingProfile,
@@ -87,7 +88,7 @@ function extractThemeOverrideRows(
       cfg?.themePreset
     );
     return Object.entries(sparseTokens)
-      .filter(([key]) => !isPrintTokenKey(key))
+      .filter(([key]) => !isPrintTokenKey(key) && !is3DTokenKey(key))
       .map(([key, val], idx) => ({
         id: `override-${idx}-${key}`,
         key,
@@ -154,6 +155,7 @@ export default function AdminSettingsPage() {
   const router = useRouter();
   const { addToast, confirm } = useToast();
   const [selectedProfileId, setSelectedProfileId] = useState<string>('global');
+  const [activePreviewRoute, setActivePreviewRoute] = useState<string>('/');
   const [fallbackPreviewIso] = useState<string>(() => new Date().toISOString());
 
   const {
@@ -310,13 +312,13 @@ export default function AdminSettingsPage() {
         setLocalConfig((prev) => {
           const existingTokens =
             prev?.themeTokens && typeof prev.themeTokens === 'object' ? prev.themeTokens : {};
-          const preservedPrintTokens: Record<string, string> = {};
+          const preservedManagedTokens: Record<string, string> = {};
           for (const [k, v] of Object.entries(existingTokens)) {
-            if (isPrintTokenKey(k) && typeof v === 'string') {
-              preservedPrintTokens[k] = v;
+            if ((isPrintTokenKey(k) || is3DTokenKey(k)) && typeof v === 'string') {
+              preservedManagedTokens[k] = v;
             }
           }
-          const customTokens: Record<string, string> = { ...preservedPrintTokens };
+          const customTokens: Record<string, string> = { ...preservedManagedTokens };
           for (const row of nextRows) {
             const trimmedKey = row.key.trim();
             if (trimmedKey) {
@@ -448,16 +450,19 @@ export default function AdminSettingsPage() {
             activePrevPreset
           );
         } else if (updated.themeTokens !== undefined) {
-          const customNonPrint: Record<string, string> = {};
+          const customUnmanaged: Record<string, string> = {};
           for (const [k, v] of Object.entries(prev?.themeTokens || {})) {
-            if (!isPrintTokenKey(k) && typeof v === 'string') {
-              customNonPrint[k] = v;
+            if (!isPrintTokenKey(k) && !is3DTokenKey(k) && typeof v === 'string') {
+              customUnmanaged[k] = v;
             }
           }
-          nextThemeTokens = {
-            ...customNonPrint,
-            ...(updated.themeTokens as Record<string, string>),
-          };
+          nextThemeTokens = stripPresetDefaultTokens(
+            {
+              ...customUnmanaged,
+              ...(updated.themeTokens as Record<string, string>),
+            },
+            activeNextPreset
+          );
         } else {
           nextThemeTokens = prev?.themeTokens || {};
         }
@@ -515,10 +520,10 @@ export default function AdminSettingsPage() {
         localConfig.themeTokens && typeof localConfig.themeTokens === 'object'
           ? localConfig.themeTokens
           : {};
-      const payloadThemeTokens =
-        Object.keys(rawTokens).length >= 25
-          ? stripPresetDefaultTokens(rawTokens, localConfig.themePreset)
-          : rawTokens;
+      const payloadThemeTokens = stripPresetDefaultTokens(
+        rawTokens,
+        localConfig.themePreset
+      );
       const normalizedMaxPendingReservations =
         localConfig.maxPendingReservations !== undefined && localConfig.maxPendingReservations !== ''
           ? Math.min(100, Math.max(1, Math.trunc(Number(localConfig.maxPendingReservations))))
@@ -748,6 +753,37 @@ export default function AdminSettingsPage() {
   }, [fetchAll]);
 
   const isMultisite = Boolean(localConfig?.multisiteEnabled);
+  const resolvedModules = useMemo(
+    () => resolveModuleConfig(localConfig?.modules),
+    [localConfig?.modules]
+  );
+  const isInteractive3DEnabled = resolvedModules.interactive3D;
+
+  const handlePreview3DScene = useCallback(() => {
+    setActivePreviewRoute('/heart');
+  }, []);
+
+  const previewRoutes = useMemo<AdminPreviewRoute[]>(
+    () => [
+      {
+        id: 'homepage',
+        label: 'Homepage',
+        url: '/',
+      },
+      {
+        id: 'interactive-3d',
+        label: 'Interactive 3D',
+        url: '/heart',
+        disabled: !isInteractive3DEnabled,
+        disabledTitle: 'Interactive 3D is currently disabled',
+        disabledReason:
+          'Turn on Interactive 3D in Feature & Module Management below (or click Enable Interactive 3D) to preview the live 3D heart scene.',
+        disabledActionLabel: 'Enable Interactive 3D',
+        onDisabledAction: () => handleToggleFeature('interactive3D', true),
+      },
+    ],
+    [isInteractive3DEnabled, handleToggleFeature]
+  );
   const weddingDateVal = localConfig?.weddingDate;
   const ceremonyTimeVal = localConfig?.ceremonyTime;
   const timezoneVal = localConfig?.timezone;
@@ -897,6 +933,9 @@ export default function AdminSettingsPage() {
       {localConfig && (
         <AdminPreviewLayout
           previewUrl="/"
+          previewRoutes={previewRoutes}
+          activePreviewRoute={activePreviewRoute}
+          onPreviewRouteChange={setActivePreviewRoute}
           draftType="config"
           draftData={previewDraftData}
           entityId={selectedProfileId}
@@ -1071,6 +1110,8 @@ export default function AdminSettingsPage() {
                 printBadgeBg={localConfig.printBadgeBg}
                 themeOverrideRows={themeOverrideRows}
                 themeTokensError={themeTokensError}
+                interactive3DEnabled={isInteractive3DEnabled}
+                onPreview3DScene={handlePreview3DScene}
                 onThemeConfigChange={handleThemeConfigChange}
                 onAddThemeOverride={handleAddThemeOverride}
                 onUpdateThemeOverride={handleUpdateThemeOverride}
