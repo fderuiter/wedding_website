@@ -12,11 +12,33 @@ import { type ThemeLighting, useTheme } from '@/components/ThemeProvider';
 import { useUnified3DInput } from '@/hooks/useUnified3DInput';
 import { resolveHeartFontUrl } from '../constants';
 import { useHeartPhysics } from '../hooks/useHeartPhysics';
-import { Heart3D } from './Heart3D';
+import { Heart3D, useHeart3DResources } from './Heart3D';
 import { ScreenBounds } from './ScreenBounds';
 import { Sparkles } from './Sparkles';
 
 export type PerformanceTier = 'high' | 'medium' | 'low';
+
+const TIER_DPR: Record<PerformanceTier, [number, number]> = {
+  high: [1, 2],
+  medium: [1, 1.5],
+  low: [1, 1],
+};
+
+const TIER_SPARKLE_COUNT: Record<PerformanceTier, number> = {
+  high: 200,
+  medium: 80,
+  low: 0,
+};
+
+const TIER_ENVIRONMENT_RESOLUTION: Record<PerformanceTier, number> = {
+  high: 256,
+  medium: 128,
+  low: 0,
+};
+
+const MAX_TRACKED_DELTA_SECONDS = 0.5;
+const LOW_FPS_DOWNGRADE_SECONDS = 1.5;
+const LOW_FPS_DECAY_RATE = 0.5;
 
 const KEYBOARD_STEP_SCALE = 0.05;
 const MAIN_BODY_USER_DATA = { id: 'main' };
@@ -60,6 +82,7 @@ function PhysicsHeart({
   interacted,
   onInteract,
   isPaused = false,
+  performanceTier,
   primaryColor,
   secondaryColor,
   accentColor,
@@ -72,6 +95,7 @@ function PhysicsHeart({
   interacted: boolean;
   onInteract: () => void;
   isPaused?: boolean;
+  performanceTier: PerformanceTier;
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;
@@ -80,6 +104,11 @@ function PhysicsHeart({
   brideName?: string;
   groomName?: string;
 }) {
+  const sharedHeartResources = useHeart3DResources({
+    primaryColor,
+    secondaryColor,
+    performanceTier,
+  });
   const p1 = partner1Name || brideName || '';
   const p2 = partner2Name || groomName || '';
   const namesText = [p1, p2].filter(Boolean).join(' and ');
@@ -388,14 +417,31 @@ function PhysicsHeart({
           {...mainHandlers}
           visible={!isBroken}
         >
-          <Heart3D scale={scale} primaryColor={primaryColor} secondaryColor={secondaryColor} partner1Name={p1} partner2Name={p2} />
+          <Heart3D
+            scale={scale}
+            primaryColor={primaryColor}
+            secondaryColor={secondaryColor}
+            partner1Name={p1}
+            partner2Name={p2}
+            performanceTier={performanceTier}
+            sharedResources={sharedHeartResources ?? undefined}
+          />
         </group>
       </RigidBody>
 
       <RigidBody userData={LEFT_SHARD_USER_DATA} ref={brokenHeartLeftRef} colliders={false} restitution={0.9} type={'fixed'}>
         <CuboidCollider args={[0.75 * scale, 1.5 * scale, 0.8 * scale]} position={[-0.75 * scale, 0, 0]} />
         <group visible={isBroken}>
-          <Heart3D scale={scale} primaryColor={primaryColor} secondaryColor={secondaryColor} partner1Name={p1} partner2Name={p2} shardSide="left" />
+          <Heart3D
+            scale={scale}
+            primaryColor={primaryColor}
+            secondaryColor={secondaryColor}
+            partner1Name={p1}
+            partner2Name={p2}
+            shardSide="left"
+            performanceTier={performanceTier}
+            sharedResources={sharedHeartResources ?? undefined}
+          />
         </group>
         {isBroken && (
           <Html zIndexRange={[100, 0]} prepend center>
@@ -415,7 +461,16 @@ function PhysicsHeart({
       <RigidBody userData={RIGHT_SHARD_USER_DATA} ref={brokenHeartRightRef} colliders={false} restitution={0.9} type={'fixed'}>
         <CuboidCollider args={[0.75 * scale, 1.5 * scale, 0.8 * scale]} position={[0.75 * scale, 0, 0]} />
         <group visible={isBroken}>
-          <Heart3D scale={scale} primaryColor={primaryColor} secondaryColor={secondaryColor} partner1Name={p1} partner2Name={p2} shardSide="right" />
+          <Heart3D
+            scale={scale}
+            primaryColor={primaryColor}
+            secondaryColor={secondaryColor}
+            partner1Name={p1}
+            partner2Name={p2}
+            shardSide="right"
+            performanceTier={performanceTier}
+            sharedResources={sharedHeartResources ?? undefined}
+          />
         </group>
         {isBroken && (
           <Html zIndexRange={[100, 0]} prepend center>
@@ -459,6 +514,9 @@ function PerformanceTracker({
   const lowFpsAccumulatorRef = useRef(0);
 
   useFrame((_, delta) => {
+    if (delta <= 0 || !Number.isFinite(delta)) return;
+
+    const clampedDelta = Math.min(delta, MAX_TRACKED_DELTA_SECONDS);
     let fps = 1 / delta;
 
     if (typeof window !== 'undefined') {
@@ -471,8 +529,8 @@ function PerformanceTracker({
     if (currentTier === 'low') return;
 
     if (fps < 30) {
-      lowFpsAccumulatorRef.current += delta;
-      if (lowFpsAccumulatorRef.current >= 3.0) {
+      lowFpsAccumulatorRef.current += clampedDelta;
+      if (lowFpsAccumulatorRef.current >= LOW_FPS_DOWNGRADE_SECONDS) {
         if (currentTier === 'high') {
           onTierChange('medium');
         } else if (currentTier === 'medium') {
@@ -481,7 +539,10 @@ function PerformanceTracker({
         lowFpsAccumulatorRef.current = 0;
       }
     } else {
-      lowFpsAccumulatorRef.current = 0;
+      lowFpsAccumulatorRef.current = Math.max(
+        0,
+        lowFpsAccumulatorRef.current - clampedDelta * LOW_FPS_DECAY_RATE,
+      );
     }
   });
 
@@ -538,7 +599,7 @@ export default function HeartScene({
       className={isContextLost ? 'hidden' : undefined}
       style={isContextLost ? { display: 'none' } : undefined}
       camera={{ position: [0, 0, 15], fov: 50 }}
-      dpr={[1, 2]}
+      dpr={TIER_DPR[performanceTier]}
       gl={{ localClippingEnabled: true }}
       onCreated={({ gl }) => {
         canvasCleanupRef.current?.();
@@ -571,9 +632,11 @@ export default function HeartScene({
           <PerformanceTracker currentTier={performanceTier} onTierChange={onTierChange} />
           <Suspense fallback={null}>
             <Physics key={resetKey} gravity={[0, 0, 0]}>
-              {performanceTier !== 'low' && <Sparkles isPaused={isPaused} />}
               {performanceTier !== 'low' && (
-                <Environment frames={1} resolution={256}>
+                <Sparkles count={TIER_SPARKLE_COUNT[performanceTier]} isPaused={isPaused} />
+              )}
+              {performanceTier !== 'low' && (
+                <Environment frames={1} resolution={TIER_ENVIRONMENT_RESOLUTION[performanceTier]}>
                   <Lightformer
                     form="ring"
                     intensity={2.5}
@@ -616,6 +679,7 @@ export default function HeartScene({
                 interacted={interacted}
                 onInteract={onInteract}
                 isPaused={isPaused}
+                performanceTier={performanceTier}
                 primaryColor={primaryColor}
                 secondaryColor={secondaryColor}
                 accentColor={accentColor}
