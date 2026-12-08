@@ -3,7 +3,9 @@ import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { prisma } from '@/lib/prisma';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { qualifyPostgresTable } from '@/lib/postgres-url.js';
+import { executeInTransaction } from '@/lib/transaction';
 import {
   getHydratedGuestInvitation,
   updateHydratedGuestInvitation,
@@ -29,12 +31,175 @@ interface HouseholdMemberDelegate {
   create?: (args: {
     data: Record<string, unknown>;
   }) => Promise<HouseholdMemberDTO>;
+  createManyAndReturn?: (args: {
+    data: Array<Record<string, unknown>>;
+  }) => Promise<HouseholdMemberDTO[]>;
 }
 
-function getHouseholdMemberDelegate(): HouseholdMemberDelegate | undefined {
-  const candidate = (prisma as unknown as { householdMember?: HouseholdMemberDelegate })
-    ?.householdMember;
+interface RawSqlClient {
+  $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+  $queryRaw?: (query: Prisma.Sql) => Promise<unknown>;
+  householdMember?: HouseholdMemberDelegate;
+}
+
+function getHouseholdMemberDelegate(client: unknown = prisma): HouseholdMemberDelegate | undefined {
+  const candidate = (client as RawSqlClient | undefined)?.householdMember;
   return candidate && typeof candidate.findMany === 'function' ? candidate : undefined;
+}
+
+async function batchInsertHouseholdMembers(
+  client: unknown,
+  invitationCodeId: string,
+  members: HouseholdMemberDTO[]
+): Promise<HouseholdMemberDTO[]> {
+  if (members.length === 0) {
+    return [];
+  }
+
+  const rawClient = client as RawSqlClient | undefined;
+  if (typeof rawClient?.$queryRaw === 'function') {
+    const hmTable = Prisma.raw(qualifyPostgresTable('HouseholdMember'));
+    const valueRows = members.map(
+      (m) => Prisma.sql`(
+        gen_random_uuid()::text,
+        ${invitationCodeId}::text,
+        ${m.fullName}::text,
+        ${m.firstName ?? null}::text,
+        ${m.lastName ?? null}::text,
+        ${m.role}::text,
+        ${m.email ?? null}::text,
+        ${m.phone ?? null}::text,
+        ${m.dietaryNotes ?? null}::text,
+        ${Array.isArray(m.tags) ? m.tags : []}::text[],
+        ${m.displayOrder}::integer,
+        ${m.seatNumber ?? null}::integer,
+        NOW(),
+        NOW()
+      )`
+    );
+    const inserted = (await rawClient.$queryRaw(Prisma.sql`
+      INSERT INTO ${hmTable} (
+        "id",
+        "invitationCodeId",
+        "fullName",
+        "firstName",
+        "lastName",
+        "role",
+        "email",
+        "phone",
+        "dietaryNotes",
+        "tags",
+        "displayOrder",
+        "seatNumber",
+        "createdAt",
+        "updatedAt"
+      )
+      VALUES ${Prisma.join(valueRows, ', ')}
+      RETURNING
+        "id",
+        "invitationCodeId",
+        "fullName",
+        "firstName",
+        "lastName",
+        "role",
+        "email",
+        "phone",
+        "dietaryNotes",
+        "tags",
+        "displayOrder",
+        "seatNumber"
+    `)) as HouseholdMemberDTO[];
+    return Array.isArray(inserted) ? inserted : [];
+  }
+
+  const delegate = rawClient?.householdMember;
+  const rowsData = members.map((m) => ({
+    invitationCodeId,
+    fullName: m.fullName,
+    firstName: m.firstName,
+    lastName: m.lastName,
+    role: m.role,
+    email: m.email,
+    phone: m.phone,
+    dietaryNotes: m.dietaryNotes,
+    tags: m.tags,
+    displayOrder: m.displayOrder,
+    seatNumber: m.seatNumber,
+  }));
+
+  if (typeof delegate?.createManyAndReturn === 'function') {
+    return delegate.createManyAndReturn({ data: rowsData });
+  }
+
+  if (typeof delegate?.create === 'function') {
+    const created: HouseholdMemberDTO[] = [];
+    for (const data of rowsData) {
+      created.push(await delegate.create({ data }));
+    }
+    return created;
+  }
+
+  return [];
+}
+
+async function bulkUpdateHouseholdMembers(
+  client: unknown,
+  invitationCodeId: string,
+  members: HouseholdMemberDTO[]
+): Promise<void> {
+  if (members.length === 0) {
+    return;
+  }
+
+  const rawClient = client as RawSqlClient | undefined;
+  if (typeof rawClient?.$executeRaw === 'function') {
+    const hmTable = Prisma.raw(qualifyPostgresTable('HouseholdMember'));
+    const valueRows = members.map(
+      (m) => Prisma.sql`(
+        ${m.id}::text,
+        ${m.fullName}::text,
+        ${m.firstName ?? null}::text,
+        ${m.lastName ?? null}::text,
+        ${m.email ?? null}::text,
+        ${m.phone ?? null}::text,
+        ${m.dietaryNotes ?? null}::text
+      )`
+    );
+    await rawClient.$executeRaw(Prisma.sql`
+      UPDATE ${hmTable} AS hm
+      SET
+        "fullName" = v."fullName",
+        "firstName" = v."firstName",
+        "lastName" = v."lastName",
+        "email" = v."email",
+        "phone" = v."phone",
+        "dietaryNotes" = v."dietaryNotes",
+        "updatedAt" = NOW()
+      FROM (VALUES ${Prisma.join(valueRows, ', ')}) AS v(
+        "id", "fullName", "firstName", "lastName", "email", "phone", "dietaryNotes"
+      )
+      WHERE hm."id" = v."id"
+        AND hm."invitationCodeId" = ${invitationCodeId}::text
+    `);
+    return;
+  }
+
+  const delegate = rawClient?.householdMember;
+  if (typeof delegate?.update === 'function') {
+    for (const m of members) {
+      await delegate.update({
+        where: { id: m.id },
+        data: {
+          fullName: m.fullName,
+          firstName: m.firstName,
+          lastName: m.lastName,
+          email: m.email,
+          phone: m.phone,
+          dietaryNotes: m.dietaryNotes,
+        },
+      });
+    }
+  }
 }
 
 function parseExtraObject(raw: unknown): Record<string, unknown> {
@@ -92,9 +257,13 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
         })
         : undefined;
     const expectedMinCount = 1 + Math.max(0, record.plusOneAllocations ?? 0);
+    const canInsertMembers =
+      typeof (prisma as unknown as RawSqlClient).$queryRaw === 'function' ||
+      typeof memberDelegate?.createManyAndReturn === 'function' ||
+      typeof memberDelegate?.create === 'function';
     if (
       memberDelegate &&
-      typeof memberDelegate.create === 'function' &&
+      canInsertMembers &&
       record.id &&
       Array.isArray(dbMembers) &&
       dbMembers.length < expectedMinCount
@@ -104,24 +273,10 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
         members: dbMembers.length > 0 ? dbMembers : undefined,
       });
       const existingIds = new Set(dbMembers.map((m) => m.id));
-      for (const sm of synthesized) {
-        if (existingIds.has(sm.id)) continue;
-        const created = await memberDelegate.create({
-          data: {
-            invitationCodeId: record.id,
-            fullName: sm.fullName,
-            firstName: sm.firstName,
-            lastName: sm.lastName,
-            role: sm.role,
-            email: sm.email,
-            phone: sm.phone,
-            dietaryNotes: sm.dietaryNotes,
-            tags: sm.tags,
-            displayOrder: sm.displayOrder,
-            seatNumber: sm.seatNumber,
-          },
-        });
-        dbMembers.push(created);
+      const missingMembers = synthesized.filter((sm) => !existingIds.has(sm.id));
+      if (missingMembers.length > 0) {
+        const created = await batchInsertHouseholdMembers(prisma, record.id, missingMembers);
+        dbMembers.push(...created);
       }
     }
     if (includeRoster || Array.isArray(dbMembers)) {
@@ -228,6 +383,8 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     };
 
   let resolvedMembers: HouseholdMemberDTO[] | undefined;
+  const membersToUpdate: HouseholdMemberDTO[] = [];
+  const membersToInsert: Array<{ index: number; member: HouseholdMemberDTO }> = [];
 
   if (submittedMembers && submittedMembers.length > 0) {
     const dbMembers =
@@ -275,30 +432,10 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     for (const member of baselineMembers) {
       const incoming = submittedById.get(member.id);
       if (!incoming) {
-        if (
-          memberDelegate &&
-          existing.id &&
-          !dbIds.has(member.id) &&
-          typeof memberDelegate.create === 'function'
-        ) {
-          const created = await memberDelegate.create({
-            data: {
-              invitationCodeId: existing.id,
-              fullName: member.fullName,
-              firstName: member.firstName,
-              lastName: member.lastName,
-              role: member.role,
-              email: member.email,
-              phone: member.phone,
-              dietaryNotes: member.dietaryNotes,
-              tags: member.tags,
-              displayOrder: member.displayOrder,
-              seatNumber: member.seatNumber,
-            },
-          });
-          nextMembers.push({ ...member, id: created.id });
-        } else {
-          nextMembers.push(member);
+        const nextIndex = nextMembers.length;
+        nextMembers.push({ ...member });
+        if (memberDelegate && existing.id && !dbIds.has(member.id)) {
+          membersToInsert.push({ index: nextIndex, member: nextMembers[nextIndex] });
         }
         continue;
       }
@@ -359,40 +496,16 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
         dietaryNotes: nextDietary,
       };
 
+      const nextIndex = nextMembers.length;
+      nextMembers.push(updatedMember);
+
       if (memberDelegate && existing.id) {
-        if (dbIds.has(member.id) && typeof memberDelegate.update === 'function') {
-          await memberDelegate.update({
-            where: { id: member.id },
-            data: {
-              fullName: updatedMember.fullName,
-              firstName: updatedMember.firstName,
-              lastName: updatedMember.lastName,
-              email: updatedMember.email,
-              phone: updatedMember.phone,
-              dietaryNotes: updatedMember.dietaryNotes,
-            },
-          });
-        } else if (!dbIds.has(member.id) && typeof memberDelegate.create === 'function') {
-          const created = await memberDelegate.create({
-            data: {
-              invitationCodeId: existing.id,
-              fullName: updatedMember.fullName,
-              firstName: updatedMember.firstName,
-              lastName: updatedMember.lastName,
-              role: updatedMember.role,
-              email: updatedMember.email,
-              phone: updatedMember.phone,
-              dietaryNotes: updatedMember.dietaryNotes,
-              tags: updatedMember.tags,
-              displayOrder: updatedMember.displayOrder,
-              seatNumber: updatedMember.seatNumber,
-            },
-          });
-          updatedMember.id = created.id;
+        if (dbIds.has(member.id)) {
+          membersToUpdate.push(updatedMember);
+        } else {
+          membersToInsert.push({ index: nextIndex, member: updatedMember });
         }
       }
-
-      nextMembers.push(updatedMember);
     }
 
     resolvedMembers = nextMembers;
@@ -466,10 +579,39 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     }
   }
 
-  const updated = await prisma.invitationCode.update({
-    where: { code: session.code.toUpperCase() },
-    data: updateData,
-  });
+  const updated = await executeInTransaction(
+    prisma,
+    async (tx): Promise<Awaited<ReturnType<typeof prisma.invitationCode.update>>> => {
+      if (memberDelegate && existing.id) {
+        if (membersToUpdate.length > 0) {
+          await bulkUpdateHouseholdMembers(tx, existing.id, membersToUpdate);
+        }
+        if (membersToInsert.length > 0) {
+          const inserted = await batchInsertHouseholdMembers(
+            tx,
+            existing.id,
+            membersToInsert.map((entry) => entry.member)
+          );
+          if (resolvedMembers) {
+            for (let i = 0; i < membersToInsert.length; i += 1) {
+              const createdRow = inserted[i];
+              if (createdRow?.id) {
+                resolvedMembers[membersToInsert[i].index] = {
+                  ...resolvedMembers[membersToInsert[i].index],
+                  id: createdRow.id,
+                };
+              }
+            }
+          }
+        }
+      }
+
+      return tx.invitationCode.update({
+        where: { code: session.code.toUpperCase() },
+        data: updateData,
+      });
+    }
+  );
 
   updateHydratedGuestInvitation(
     session.code,
