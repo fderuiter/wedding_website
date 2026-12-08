@@ -1392,7 +1392,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     [resolvedShippingAddress]
   );
   const hasFormattedShipping = Boolean(
-    isVendorUrlSafe && resolvedShippingAddress && formattedShippingText
+    !isFund && resolvedShippingAddress && formattedShippingText
   );
 
   const handleCopyShippingAddress = async () => {
@@ -1869,7 +1869,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         </div>
       )}
 
-      {isVendorUrlSafe &&
+      {!isFund &&
         !isClaimedReadOnly &&
         !isSampleLocked &&
         !hasFormattedShipping &&
@@ -1902,7 +1902,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         </div>
       )}
 
-      {isVendorUrlSafe &&
+      {!isFund &&
         !isClaimedReadOnly &&
         !isSampleLocked &&
         !hasFormattedShipping &&
@@ -1923,7 +1923,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         </div>
       )}
 
-      {isVendorUrlSafe &&
+      {!isFund &&
         !isClaimedReadOnly &&
         !isSampleLocked &&
         !hasFormattedShipping &&

@@ -8,13 +8,18 @@ import {
   deriveMemberDietaryBadges,
   formatRoleLabel,
 } from './helpers';
-import type { PartyDraftEditableField, PartyMemberDraft } from './types';
+import type {
+  PartyDraftEditableField,
+  PartyMemberContactErrors,
+  PartyMemberDraft,
+} from './types';
 
 interface WorkspacePartyMemberCardProps {
   member: PartyMemberDraft;
   isExpanded: boolean;
   isAttendingAny: boolean;
   memberError?: string;
+  contactErrors?: PartyMemberContactErrors;
   effectiveRsvpOpen: boolean;
   isControlDisabled: boolean;
   hasWorkspaceAlert: boolean;
@@ -31,6 +36,7 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
   isExpanded,
   isAttendingAny,
   memberError,
+  contactErrors,
   effectiveRsvpOpen,
   isControlDisabled,
   hasWorkspaceAlert,
@@ -189,7 +195,10 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
 
               {member.role !== 'CHILD' && (
                 <div className="grid grid-cols-1 gap-2.5">
-                  <FormGroup busy={isControlDisabled}>
+                  <FormGroup
+                    state={contactErrors?.email ? 'error' : 'default'}
+                    busy={isControlDisabled}
+                  >
                     <Label
                       htmlFor={`party-member-email-${member.id}`}
                       className="text-xs font-semibold"
@@ -205,8 +214,19 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
                       onChange={(e) => onUpdatePartyDraft(member.id, 'email', e.target.value)}
                       placeholder="guest@example.com"
                     />
+                    <p className="mt-1 text-[11px] leading-snug text-gray-600 dark:text-zinc-300">
+                      Used for RSVP confirmation emails. Saved automatically with your RSVPs.
+                    </p>
+                    {contactErrors?.email && (
+                      <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
+                        {contactErrors.email}
+                      </FormMessage>
+                    )}
                   </FormGroup>
-                  <FormGroup busy={isControlDisabled}>
+                  <FormGroup
+                    state={contactErrors?.phone ? 'error' : 'default'}
+                    busy={isControlDisabled}
+                  >
                     <Label
                       htmlFor={`party-member-phone-${member.id}`}
                       className="text-xs font-semibold"
@@ -223,6 +243,11 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
                       onChange={(e) => onUpdatePartyDraft(member.id, 'phone', e.target.value)}
                       placeholder="+1 555-0100"
                     />
+                    {contactErrors?.phone && (
+                      <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
+                        {contactErrors.phone}
+                      </FormMessage>
+                    )}
                   </FormGroup>
                 </div>
               )}
@@ -274,6 +299,7 @@ interface WorkspacePartyRailProps {
   partyDrafts: PartyMemberDraft[];
   expandedMemberIds: Record<string, boolean>;
   partyFieldErrors: Record<string, string>;
+  partyContactErrors: Record<string, PartyMemberContactErrors>;
   plusOneAttendingById: Record<string, boolean>;
   plusOneEventErrorById: Record<string, string | undefined>;
   effectiveRsvpOpen: boolean;
@@ -306,6 +332,7 @@ function areWorkspacePartyRailPropsEqual(
     prev.partyDrafts === next.partyDrafts &&
     prev.expandedMemberIds === next.expandedMemberIds &&
     prev.partyFieldErrors === next.partyFieldErrors &&
+    prev.partyContactErrors === next.partyContactErrors &&
     areRecordValuesEqual(prev.plusOneAttendingById, next.plusOneAttendingById) &&
     areRecordValuesEqual(prev.plusOneEventErrorById, next.plusOneEventErrorById) &&
     prev.effectiveRsvpOpen === next.effectiveRsvpOpen &&
@@ -331,6 +358,7 @@ export const WorkspacePartyRail = memo(function WorkspacePartyRail({
   partyDrafts,
   expandedMemberIds,
   partyFieldErrors,
+  partyContactErrors,
   plusOneAttendingById,
   plusOneEventErrorById,
   effectiveRsvpOpen,
@@ -388,6 +416,7 @@ export const WorkspacePartyRail = memo(function WorkspacePartyRail({
                 isExpanded={Boolean(expandedMemberIds[member.id])}
                 isAttendingAny={Boolean(plusOneAttendingById[member.id])}
                 memberError={memberError}
+                contactErrors={partyContactErrors[member.id]}
                 effectiveRsvpOpen={effectiveRsvpOpen}
                 isControlDisabled={isControlDisabled}
                 hasWorkspaceAlert={hasWorkspaceAlert}

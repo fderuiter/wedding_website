@@ -216,7 +216,7 @@ describe('CsvImportWizardModal Component', () => {
     );
   });
 
-  test('persists edited rows and mapping state in sessionStorage and restores on remount', async () => {
+  test('persists edited rows and mapping state in sessionStorage with debounced Step 3 writes, split rawRows, and flush on unmount', async () => {
     window.sessionStorage.clear();
 
     const { unmount } = renderModal(true);
@@ -232,6 +232,11 @@ describe('CsvImportWizardModal Component', () => {
       expect(screen.getByDisplayValue('Guest Name')).toBeInTheDocument();
     });
 
+    // rawRows persisted separately from draft
+    const savedRawRows = window.sessionStorage.getItem('csv_import_wizard_raw_rows');
+    expect(savedRawRows).not.toBeNull();
+    expect(JSON.parse(savedRawRows!)).toHaveLength(1);
+
     fireEvent.click(screen.getByText(/Continue to Review/i));
 
     await waitFor(() => {
@@ -242,21 +247,35 @@ describe('CsvImportWizardModal Component', () => {
     const nameInput = screen.getByDisplayValue('Charlie Brown');
     fireEvent.change(nameInput, { target: { value: 'Charlie Brown Jr.' } });
 
-    // Verify persisted in sessionStorage
-    const saved = window.sessionStorage.getItem('csv_import_wizard_draft');
-    expect(saved).not.toBeNull();
-    const parsed = JSON.parse(saved!);
-    expect(parsed.step).toBe(3);
-    expect(parsed.editableRows[0].guestName).toBe('Charlie Brown Jr.');
+    // Step 3 draft write is debounced (not written synchronously on keystroke)
+    const immediateDraft = JSON.parse(window.sessionStorage.getItem('csv_import_wizard_draft')!);
+    expect(immediateDraft.editableRows[0].guestName).toBe('Charlie Brown');
+    expect(immediateDraft.rawRows).toBeUndefined();
 
-    // Unmount and remount modal
+    // Wait for debounced write to persist to sessionStorage
+    await waitFor(() => {
+      const saved = window.sessionStorage.getItem('csv_import_wizard_draft');
+      expect(saved).not.toBeNull();
+      const parsed = JSON.parse(saved!);
+      expect(parsed.step).toBe(3);
+      expect(parsed.rawRows).toBeUndefined();
+      expect(parsed.editableRows[0].guestName).toBe('Charlie Brown Jr.');
+    });
+
+    // Make another edit and immediately unmount before debounce fires to verify flush on unmount
+    fireEvent.change(screen.getByDisplayValue('Charlie Brown Jr.'), {
+      target: { value: 'Charlie Brown III' },
+    });
     unmount();
+
+    const flushedDraft = JSON.parse(window.sessionStorage.getItem('csv_import_wizard_draft')!);
+    expect(flushedDraft.editableRows[0].guestName).toBe('Charlie Brown III');
 
     renderModal(true);
 
     await waitFor(() => {
       expect(screen.getByText('3. Review & Validate')).toBeInTheDocument();
-      expect(screen.getByDisplayValue('Charlie Brown Jr.')).toBeInTheDocument();
+      expect(screen.getByDisplayValue('Charlie Brown III')).toBeInTheDocument();
     });
   });
 
@@ -2184,5 +2203,140 @@ describe('CsvImportWizardModal Component', () => {
       expect(screen.getByText('3. Review & Validate')).toBeInTheDocument();
     });
     expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  test('paginates Step 3 rows at 50 per page, supports Next/Previous navigation, preserves realIdx edits, clamps on deletion, resets on filter change, and passes axe', async () => {
+    window.sessionStorage.clear();
+    const { container } = renderModal(true);
+
+    const rows = Array.from({ length: 52 }, (_, idx) => {
+      const n = idx + 1;
+      // Make row 52 invalid (missing guest name) to test filter reset as well
+      const name = n === 52 ? '' : `Guest ${n}`;
+      return `${name},CODE${String(n).padStart(3, '0')}`;
+    });
+    const csvContent = ['Guest Name,Invitation Code', ...rows].join('\n');
+    const file = new File([csvContent], 'large_guests.csv', { type: 'text/csv' });
+    (file as unknown as { _content: string })._content = csvContent;
+
+    const input = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Continue to Review/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Continue to Review/i));
+
+    await waitFor(() => {
+      expect(screen.getByText('Showing 1–50 of 52 rows (Page 1 of 2)')).toBeInTheDocument();
+    });
+
+    // Only 50 rows mounted on page 1
+    const paginationNav = screen.getByRole('navigation', { name: /Preview table pagination/i });
+    expect(paginationNav).toBeInTheDocument();
+    expect(screen.getByLabelText('Guest Name for row 1')).toHaveValue('Guest 1');
+    expect(screen.getByLabelText('Guest Name for row 50')).toHaveValue('Guest 50');
+    expect(screen.queryByLabelText('Guest Name for row 51')).not.toBeInTheDocument();
+
+    const prevBtn = screen.getByRole('button', { name: /Previous page/i });
+    const nextBtn = screen.getByRole('button', { name: /Next page/i });
+    expect(prevBtn).toBeDisabled();
+    expect(nextBtn).not.toBeDisabled();
+
+    // Verify pagination controls are keyboard focusable and accessible
+    nextBtn.focus();
+    expect(nextBtn).toHaveFocus();
+    const axeResults = await axe(container);
+    expect(axeResults).toHaveNoViolations();
+
+    // Navigate to page 2
+    fireEvent.click(nextBtn);
+    expect(screen.getByText('Showing 51–52 of 52 rows (Page 2 of 2)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Guest Name for row 51')).toHaveValue('Guest 51');
+    expect(screen.getByLabelText('Guest Name for row 52')).toHaveValue('');
+    expect(screen.queryByLabelText('Guest Name for row 1')).not.toBeInTheDocument();
+    expect(prevBtn).not.toBeDisabled();
+    expect(nextBtn).toBeDisabled();
+
+    // Edit row 51 on page 2 and ensure realIdx = 50 is updated
+    fireEvent.change(screen.getByLabelText('Guest Name for row 51'), {
+      target: { value: 'Guest 51 Edited' },
+    });
+    expect(screen.getByLabelText('Guest Name for row 51')).toHaveValue('Guest 51 Edited');
+
+    // Switching status filter resets to page 1
+    const filterSelect = screen.getByLabelText(/Filter Status/i);
+    fireEvent.change(filterSelect, { target: { value: 'invalid' } });
+    expect(screen.queryByRole('navigation', { name: /Preview table pagination/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Guest Name for row 52')).toHaveValue('');
+
+    // Switch back to all and navigate to page 2, then verify edited row 51 persisted
+    fireEvent.change(filterSelect, { target: { value: 'all' } });
+    expect(screen.getByText('Showing 1–50 of 52 rows (Page 1 of 2)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Next page/i }));
+    expect(screen.getByLabelText('Guest Name for row 51')).toHaveValue('Guest 51 Edited');
+
+    // Delete both rows on page 2 -> page clamps back to page 1 and hides pagination when <= 50 rows remain
+    fireEvent.click(screen.getByRole('button', { name: /Remove row 52/i }));
+    expect(screen.getByText('Showing 51–51 of 51 rows (Page 2 of 2)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Remove row 51/i }));
+    expect(screen.queryByRole('navigation', { name: /Preview table pagination/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Guest Name for row 1')).toHaveValue('Guest 1');
+    expect(screen.getByLabelText('Guest Name for row 50')).toHaveValue('Guest 50');
+  });
+
+  test('computes accurate single-pass summary counts for valid, invalid, duplicate, updated, and skipped rows', async () => {
+    window.sessionStorage.clear();
+    renderModal(true, ['EXISTING1']);
+
+    const csvContent =
+      'Guest Name,Invitation Code\n' +
+      'Alice Valid,ALICE100\n' +
+      'Bob Existing,EXISTING1\n' +
+      ',INVALID01';
+    const file = new File([csvContent], 'summary_test.csv', { type: 'text/csv' });
+    (file as unknown as { _content: string })._content = csvContent;
+
+    const input = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Continue to Review/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText(/Continue to Review/i));
+
+    await waitFor(() => {
+      expect(screen.getByText('Total: 3')).toBeInTheDocument();
+    });
+
+    // Local single-pass summary counts
+    expect(screen.getByText('Valid: 2')).toBeInTheDocument();
+    expect(screen.getByText('Invalid: 1')).toBeInTheDocument();
+    expect(screen.getByText('Duplicates: 1')).toBeInTheDocument();
+    expect(screen.getByText('Updated: 0')).toBeInTheDocument();
+  });
+
+  test('falls back to legacy rawRows embedded in csv_import_wizard_draft when csv_import_wizard_raw_rows is absent', () => {
+    window.sessionStorage.clear();
+    window.sessionStorage.setItem(
+      'csv_import_wizard_draft',
+      JSON.stringify({
+        step: 2,
+        fileName: 'legacy.csv',
+        csvHeaders: ['Guest Name', 'Invitation Code'],
+        rawRows: [{ 'Guest Name': 'Legacy Guest', 'Invitation Code': 'LEG001' }],
+        guestNameCol: 'Guest Name',
+        codeCol: 'Invitation Code',
+        editableRows: [],
+      })
+    );
+
+    renderModal(true);
+
+    expect(screen.getByText(/1 rows found/i)).toBeInTheDocument();
+    expect(screen.getByText('Legacy Guest')).toBeInTheDocument();
   });
 });

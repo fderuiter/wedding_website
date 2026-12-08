@@ -4,6 +4,10 @@ import { getHydratedGuestInvitation } from '@/lib/requestContext';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { executeInTransaction } from '@/lib/transaction';
+import {
+  clearUploadAccessCache,
+  invalidateUploadAccessCacheForUrls,
+} from '@/lib/uploadAccessCache';
 import { ApiError } from '@/utils/ApiError';
 import {
   REGISTRY_DEFAULT_PAGE_LIMIT,
@@ -311,6 +315,7 @@ class RegistryRepository implements IRegistryRepository {
           isDecorative: data.imageDecorative || false,
         },
       });
+      invalidateUploadAccessCacheForUrls([media.url]);
       mediaId = media.id;
     } else if (!mediaId) {
       const media = await client.media.create({
@@ -319,6 +324,7 @@ class RegistryRepository implements IRegistryRepository {
           isDecorative: true,
         },
       });
+      invalidateUploadAccessCacheForUrls([media.url]);
       mediaId = media.id;
     }
 
@@ -458,6 +464,9 @@ class RegistryRepository implements IRegistryRepository {
               ...(imageDecorative !== undefined && { isDecorative: imageDecorative }),
             },
           });
+          if (imageUrl !== undefined) {
+            clearUploadAccessCache();
+          }
           updateMediaId = existing.imageId;
         }
       }

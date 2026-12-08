@@ -536,7 +536,7 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       expect(new Set(externalLinkNames).size).toBe(externalLinkNames.length);
       for (const linkText of externalLinkNames) {
         expect(linkText).toMatch(
-          /^(Book Hotel Block|Website|Directions) for .+ \(opens in a new tab\)$/
+          /^(Book Hotel Block|Check Standard Rates \(Block Expired\)|Website|Directions) for .+ \(opens in a new tab\)$/
         );
       }
 

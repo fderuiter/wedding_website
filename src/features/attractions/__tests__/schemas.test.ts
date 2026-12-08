@@ -76,6 +76,52 @@ describe('AttractionSchema', () => {
     expect(parsed.success).toBe(true);
   });
 
+  it('normalizes blank and legacy readable cutoffDate strings and rejects invalid dates', () => {
+    const baseHotel = {
+      id: 'hotel-3',
+      name: 'Napa Resort',
+      description: 'Vineyard resort',
+      category: 'hotel',
+      website: '',
+      directions: '123 Main St',
+      latitude: 38.2975,
+      longitude: -122.2869,
+      isVisible: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    const parsedLegacy = AttractionSchema.safeParse({
+      ...baseHotel,
+      cutoffDate: 'October 15, 2026',
+    });
+    expect(parsedLegacy.success).toBe(true);
+    if (parsedLegacy.success) {
+      expect(parsedLegacy.data.cutoffDate).toBe('2026-10-15');
+    }
+
+    const parsedEmpty = AttractionSchema.safeParse({
+      ...baseHotel,
+      cutoffDate: '   ',
+    });
+    expect(parsedEmpty.success).toBe(true);
+    if (parsedEmpty.success) {
+      expect(parsedEmpty.data.cutoffDate).toBeNull();
+    }
+
+    const parsedInvalid = AttractionSchema.safeParse({
+      ...baseHotel,
+      cutoffDate: '2026-02-31',
+    });
+    expect(parsedInvalid.success).toBe(false);
+
+    const parsedUnparseable = AttractionSchema.safeParse({
+      ...baseHotel,
+      cutoffDate: 'not-a-date',
+    });
+    expect(parsedUnparseable.success).toBe(false);
+  });
+
   describe('AttractionAdminService Input Validation', () => {
     let adminService: AttractionAdminService;
 

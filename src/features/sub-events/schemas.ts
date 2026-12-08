@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { deriveAdminInputSchema } from '@/utils/validationPrimitives';
+import {
+  deriveAdminInputSchema,
+  optionalMemberPhoneField,
+  optionalNullableEmailField,
+} from '@/utils/validationPrimitives';
 import type { HouseholdMemberDTO } from '@/features/registry';
 import {
   MAX_RSVP_PLUS_ONE_COUNT,
@@ -225,6 +229,8 @@ export const SubEventRsvpSubmissionItemSchema = z
 export const SubEventRsvpPartyMemberUpdateSchema = z.object({
   id: z.string().trim().min(1, 'Household member ID is required.'),
   fullName: RealCompanionFullNameSchema,
+  email: optionalNullableEmailField,
+  phone: optionalMemberPhoneField,
   dietaryNotes: z.string().trim().max(500).nullable().optional(),
 });
 
