@@ -37,6 +37,7 @@ import {
   AdminBatchAttendanceOverrideDTO,
   MealOptionDTO,
   CustomRsvpQuestionDTO,
+  OverviewRsvpSummary,
   RsvpSummaryResponse,
   SubEventRsvpSummaryItem,
   RsvpDietaryBreakdown,
@@ -3560,6 +3561,341 @@ export class SubEventService {
         partyGroups,
         householdNames,
       },
+    };
+  }
+
+  /**
+   * Computes only the seven global RSVP overview counts needed by the Admin Overview
+   * dashboard without loading dietary, meal, or custom question graphs.
+   */
+  async getRsvpOverviewCounts(): Promise<OverviewRsvpSummary> {
+    const isStatic = isStaticExportBuild();
+
+    if (!isStatic && typeof this.client?.$queryRaw === 'function') {
+      const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
+      const householdMemberTable = Prisma.raw(qualifyPostgresTable('HouseholdMember'));
+      const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+      const subEventMemberRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventMemberRsvp'));
+
+      const rows = (await this.client.$queryRaw(Prisma.sql`
+        WITH filtered_invites AS (
+          SELECT
+            ic."id",
+            ic."used",
+            ic."plusOneAllocations",
+            ic."plusOneFirstName",
+            ic."plusOneLastName",
+            CASE
+              WHEN jsonb_typeof(ic."extraFields") = 'object' THEN ic."extraFields"
+              ELSE NULL
+            END AS extra
+          FROM ${invitationCodeTable} ic
+          WHERE ic."isSample" = false
+            AND NOT EXISTS (
+              SELECT 1
+              FROM unnest(COALESCE(ic."partyTags", ARRAY[]::text[])) AS tag
+              WHERE LOWER(BTRIM(tag)) = 'address-collection'
+            )
+        ),
+        member_counts AS (
+          SELECT
+            hm."invitationCodeId",
+            COUNT(*)::bigint AS member_count
+          FROM ${householdMemberTable} hm
+          INNER JOIN filtered_invites fi ON fi."id" = hm."invitationCodeId"
+          GROUP BY hm."invitationCodeId"
+        ),
+        rsvp_per_event AS (
+          SELECT
+            r."invitationCodeId",
+            r."status",
+            r."plusOneCount",
+            COUNT(mr."id")::bigint AS member_rsvp_total,
+            COUNT(mr."id") FILTER (WHERE mr."status" = 'attending')::bigint AS member_rsvp_attending
+          FROM ${subEventRsvpTable} r
+          INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+          LEFT JOIN ${subEventMemberRsvpTable} mr ON mr."subEventRsvpId" = r."id"
+          GROUP BY r."id", r."invitationCodeId", r."status", r."plusOneCount"
+        ),
+        rsvp_summary AS (
+          SELECT
+            "invitationCodeId",
+            COUNT(*)::bigint AS rsvp_count,
+            BOOL_OR("status" = 'attending') AS has_attending,
+            BOOL_OR("status" = 'pending') AS has_pending,
+            COUNT(*) FILTER (
+              WHERE (member_rsvp_total > 0 AND member_rsvp_attending > 0)
+                 OR (member_rsvp_total = 0 AND "status" = 'attending')
+            )::bigint AS attending_event_rsvp_count,
+            COALESCE(
+              MAX(
+                CASE
+                  WHEN member_rsvp_total > 0 THEN GREATEST(0, member_rsvp_attending - 1)
+                  ELSE GREATEST(0, COALESCE("plusOneCount", 0)::bigint)
+                END
+              ) FILTER (
+                WHERE (member_rsvp_total > 0 AND member_rsvp_attending > 0)
+                   OR (member_rsvp_total = 0 AND "status" = 'attending')
+              ),
+              0
+            )::bigint AS max_rsvp_plus_ones
+          FROM rsvp_per_event
+          GROUP BY "invitationCodeId"
+        ),
+        invite_raw_status AS (
+          SELECT
+            fi."id",
+            fi."used",
+            fi."plusOneAllocations",
+            fi."plusOneFirstName",
+            fi."plusOneLastName",
+            fi.extra,
+            COALESCE(mc.member_count, 0)::bigint AS member_count,
+            COALESCE(rs.rsvp_count, 0)::bigint AS rsvp_count,
+            COALESCE(rs.has_attending, false) AS has_attending,
+            COALESCE(rs.has_pending, false) AS has_pending,
+            COALESCE(rs.attending_event_rsvp_count, 0)::bigint AS attending_event_rsvp_count,
+            COALESCE(rs.max_rsvp_plus_ones, 0)::bigint AS max_rsvp_plus_ones,
+            COALESCE(
+              NULLIF(fi.extra -> 'attendanceStatus', 'null'::jsonb),
+              NULLIF(fi.extra -> 'rsvpStatus', 'null'::jsonb),
+              NULLIF(fi.extra -> 'attendance', 'null'::jsonb),
+              NULLIF(fi.extra -> 'rsvp', 'null'::jsonb),
+              NULLIF(fi.extra -> 'attending', 'null'::jsonb),
+              NULLIF(fi.extra -> 'status', 'null'::jsonb)
+            ) AS raw_attendance_val
+          FROM filtered_invites fi
+          LEFT JOIN member_counts mc ON mc."invitationCodeId" = fi."id"
+          LEFT JOIN rsvp_summary rs ON rs."invitationCodeId" = fi."id"
+        ),
+        per_invite AS (
+          SELECT
+            CASE
+              WHEN rsvp_count > 0 THEN
+                CASE
+                  WHEN has_attending THEN 'attending'
+                  WHEN has_pending THEN 'pending'
+                  ELSE 'declined'
+                END
+              WHEN jsonb_typeof(raw_attendance_val) = 'boolean' THEN
+                CASE WHEN raw_attendance_val = 'true'::jsonb THEN 'attending' ELSE 'declined' END
+              WHEN jsonb_typeof(raw_attendance_val) = 'string'
+                AND LOWER(BTRIM(raw_attendance_val #>> '{}')) IN ('attending', 'accepted', 'yes', 'confirmed', 'true')
+                THEN 'attending'
+              WHEN jsonb_typeof(raw_attendance_val) = 'string'
+                AND LOWER(BTRIM(raw_attendance_val #>> '{}')) IN ('declined', 'no', 'rejected', 'false')
+                THEN 'declined'
+              WHEN jsonb_typeof(raw_attendance_val) = 'string'
+                AND LOWER(BTRIM(raw_attendance_val #>> '{}')) = 'pending'
+                THEN 'pending'
+              WHEN "used" IS TRUE THEN 'attending'
+              ELSE 'pending'
+            END AS status,
+            GREATEST(0, member_count - 1, COALESCE("plusOneAllocations", 0)::bigint) AS allocated_plus_ones,
+            CASE
+              WHEN attending_event_rsvp_count > 0 THEN max_rsvp_plus_ones
+              WHEN jsonb_typeof(extra -> 'plusOneCount') = 'number'
+                AND (extra ->> 'plusOneCount')::numeric >= 0
+                THEN FLOOR((extra ->> 'plusOneCount')::numeric)::bigint
+              WHEN jsonb_typeof(extra -> 'attendingPlusOneCount') = 'number'
+                AND (extra ->> 'attendingPlusOneCount')::numeric >= 0
+                THEN FLOOR((extra ->> 'attendingPlusOneCount')::numeric)::bigint
+              WHEN jsonb_typeof(extra -> 'plusOneNames') = 'array' THEN
+                COALESCE(
+                  (
+                    SELECT COUNT(*)::bigint
+                    FROM jsonb_array_elements(extra -> 'plusOneNames') AS elem
+                    WHERE jsonb_typeof(elem) = 'string'
+                      AND BTRIM(elem #>> '{}') <> ''
+                  ),
+                  0
+                )
+              WHEN BTRIM(COALESCE("plusOneFirstName", '')) <> ''
+                OR BTRIM(COALESCE("plusOneLastName", '')) <> ''
+                THEN 1::bigint
+              ELSE 0::bigint
+            END AS attending_plus_ones
+          FROM invite_raw_status
+        )
+        SELECT
+          COUNT(*)::int AS "totalInvitations",
+          COUNT(*) FILTER (WHERE status = 'attending')::int AS "attendingHouseholds",
+          COUNT(*) FILTER (WHERE status = 'declined')::int AS "declinedHouseholds",
+          COUNT(*) FILTER (WHERE status = 'pending')::int AS "pendingHouseholds",
+          COALESCE(SUM(1 + attending_plus_ones) FILTER (WHERE status = 'attending'), 0)::int AS "attendingHeadcount",
+          COALESCE(SUM(1 + allocated_plus_ones) FILTER (WHERE status = 'declined'), 0)::int AS "declinedHeadcount",
+          COALESCE(SUM(1 + allocated_plus_ones) FILTER (WHERE status = 'pending'), 0)::int AS "pendingHeadcount"
+        FROM per_invite
+      `)) as Array<Record<string, unknown>>;
+
+      const row = rows[0];
+      return {
+        totalInvitations: Number(row?.totalInvitations ?? 0),
+        attendingHouseholds: Number(row?.attendingHouseholds ?? 0),
+        declinedHouseholds: Number(row?.declinedHouseholds ?? 0),
+        pendingHouseholds: Number(row?.pendingHouseholds ?? 0),
+        attendingHeadcount: Number(row?.attendingHeadcount ?? 0),
+        declinedHeadcount: Number(row?.declinedHeadcount ?? 0),
+        pendingHeadcount: Number(row?.pendingHeadcount ?? 0),
+      };
+    }
+
+    const hasRelationalDelegate = typeof this.client?.householdMember?.findMany === 'function';
+    let invitations: any[];
+    let rsvps: any[];
+
+    if (isStatic) {
+      const seed = buildArchetypeSeedData('classic');
+      invitations = seed.guests;
+      rsvps = (seed.subEvents || []).flatMap((se: any) => se.rsvps || []);
+    } else {
+      const [fetchedInvitations, fetchedRsvps] = await Promise.all([
+        this.client.invitationCode.findMany({
+          where: { isSample: false },
+          select: {
+            id: true,
+            used: true,
+            isSample: true,
+            plusOneAllocations: true,
+            plusOneFirstName: true,
+            plusOneLastName: true,
+            partyTags: true,
+            extraFields: true,
+            ...(hasRelationalDelegate
+              ? { _count: { select: { members: true } } }
+              : {}),
+          },
+        }),
+        typeof this.client?.subEventRsvp?.findMany === 'function'
+          ? this.client.subEventRsvp.findMany({
+            where: { invitationCode: { isSample: false } },
+            select: {
+              invitationCodeId: true,
+              status: true,
+              plusOneCount: true,
+              ...(hasRelationalDelegate
+                ? {
+                  memberRsvps: {
+                    select: {
+                      status: true,
+                    },
+                  },
+                }
+                : {}),
+            },
+          })
+          : Promise.resolve([]),
+      ]);
+      invitations = fetchedInvitations;
+      rsvps = fetchedRsvps;
+    }
+
+    const inviteList: any[] = Array.isArray(invitations)
+      ? invitations.filter(
+        (inv: any) => (isStatic || !inv?.isSample) && !hasAddressCollectionTag(inv?.partyTags)
+      )
+      : [];
+    const allInviteIds = new Set<string>(inviteList.map((inv) => inv.id));
+
+    const rsvpsByInviteId = new Map<string, any[]>();
+    for (const rsvp of Array.isArray(rsvps) ? rsvps : []) {
+      if (!allInviteIds.has(rsvp.invitationCodeId)) continue;
+      const list = rsvpsByInviteId.get(rsvp.invitationCodeId) || [];
+      list.push(rsvp);
+      rsvpsByInviteId.set(rsvp.invitationCodeId, list);
+    }
+
+    let attendingHouseholds = 0;
+    let declinedHouseholds = 0;
+    let pendingHouseholds = 0;
+    let attendingHeadcount = 0;
+    let declinedHeadcount = 0;
+    let pendingHeadcount = 0;
+
+    for (const inv of inviteList) {
+      const guestRsvps = rsvpsByInviteId.get(inv.id) || [];
+      let status: 'attending' | 'declined' | 'pending';
+      if (guestRsvps.length > 0) {
+        if (guestRsvps.some((r) => r.status === 'attending')) {
+          status = 'attending';
+        } else if (guestRsvps.some((r) => r.status === 'pending')) {
+          status = 'pending';
+        } else {
+          status = 'declined';
+        }
+      } else {
+        status = getAttendanceStatus(inv);
+      }
+
+      const extra = parseExtraFieldsObject(inv.extraFields);
+      const memberCount =
+        typeof inv._count?.members === 'number'
+          ? inv._count.members
+          : Array.isArray(inv.members)
+            ? inv.members.length
+            : 0;
+      const allocatedPlusOnes =
+        memberCount > 0
+          ? Math.max(0, memberCount - 1, Number(inv.plusOneAllocations ?? 0) || 0)
+          : Math.max(0, Number(inv.plusOneAllocations ?? 0) || 0);
+
+      if (status === 'attending') {
+        attendingHouseholds += 1;
+        let guestAttendingPlusOnes = 0;
+        const attendingEventRsvps = guestRsvps.filter((r) => {
+          if (Array.isArray(r.memberRsvps) && r.memberRsvps.length > 0) {
+            return r.memberRsvps.some((mr: any) => mr.status === 'attending');
+          }
+          return r.status === 'attending';
+        });
+        if (attendingEventRsvps.length > 0) {
+          guestAttendingPlusOnes = attendingEventRsvps.reduce((max, r) => {
+            if (Array.isArray(r.memberRsvps) && r.memberRsvps.length > 0) {
+              const attendingMembersCount = r.memberRsvps.filter(
+                (mr: any) => mr.status === 'attending'
+              ).length;
+              return Math.max(max, Math.max(0, attendingMembersCount - 1));
+            }
+            return Math.max(max, Math.max(0, Number(r.plusOneCount ?? 0) || 0));
+          }, 0);
+        } else if (typeof extra.plusOneCount === 'number' && extra.plusOneCount >= 0) {
+          guestAttendingPlusOnes = Math.floor(extra.plusOneCount);
+        } else if (
+          typeof extra.attendingPlusOneCount === 'number' &&
+          extra.attendingPlusOneCount >= 0
+        ) {
+          guestAttendingPlusOnes = Math.floor(extra.attendingPlusOneCount);
+        } else if (Array.isArray(extra.plusOneNames)) {
+          const validNames = extra.plusOneNames.filter(
+            (n): n is string => typeof n === 'string' && Boolean(n.trim())
+          );
+          if (validNames.length > 0) {
+            guestAttendingPlusOnes = validNames.length;
+          }
+        } else if (
+          (typeof inv.plusOneFirstName === 'string' && inv.plusOneFirstName.trim()) ||
+          (typeof inv.plusOneLastName === 'string' && inv.plusOneLastName.trim())
+        ) {
+          guestAttendingPlusOnes = 1;
+        }
+        attendingHeadcount += 1 + guestAttendingPlusOnes;
+      } else if (status === 'declined') {
+        declinedHouseholds += 1;
+        declinedHeadcount += 1 + allocatedPlusOnes;
+      } else {
+        pendingHouseholds += 1;
+        pendingHeadcount += 1 + allocatedPlusOnes;
+      }
+    }
+
+    return {
+      totalInvitations: inviteList.length,
+      attendingHouseholds,
+      declinedHouseholds,
+      pendingHouseholds,
+      attendingHeadcount,
+      declinedHeadcount,
+      pendingHeadcount,
     };
   }
 

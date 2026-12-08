@@ -5,18 +5,8 @@ import { isAdminRequest } from '@/core/auth/auth.server';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { prisma } from '@/lib/prisma';
-import { subEventService } from '@/features/sub-events';
+import { subEventService, type OverviewRsvpSummary } from '@/features/sub-events';
 import { thankYouService, type ProgressMetrics } from '@/features/registry';
-
-interface OverviewRsvpSummary {
-  totalInvitations: number;
-  attendingHouseholds: number;
-  declinedHouseholds: number;
-  pendingHouseholds: number;
-  attendingHeadcount: number;
-  declinedHeadcount: number;
-  pendingHeadcount: number;
-}
 
 interface OverviewRegistrySummary {
   totalItems: number;
@@ -48,35 +38,24 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   const registryEnabled = isFeatureEnabled('registry', config?.modules);
 
   const [
-    rsvpSummary,
-    registryAggregate,
-    claimedItemsCount,
-    mostWantedCount,
+    rsvpCounts,
+    registryGroups,
     pendingHoldsCount,
     thankYouMetrics,
   ] = await Promise.all([
-    subEventService.getRsvpSummary(),
+    subEventService.getRsvpOverviewCounts(),
     registryEnabled
-      ? prisma.registryItem.aggregate({
+      ? prisma.registryItem.groupBy({
+        by: ['purchased', 'isMostWanted'],
         where: { isSample: false },
-        _sum: { amountContributed: true },
         _count: { _all: true },
+        _sum: { amountContributed: true },
       })
-      : Promise.resolve(null),
-    registryEnabled
-      ? prisma.registryItem.count({
-        where: { isSample: false, purchased: true },
-      })
-      : Promise.resolve(0),
-    registryEnabled
-      ? prisma.registryItem.count({
-        where: { isSample: false, isMostWanted: true },
-      })
-      : Promise.resolve(0),
+      : Promise.resolve([]),
     registryEnabled
       ? prisma.contributor.count({
         where: {
-          status: { equals: 'RESERVED', mode: 'insensitive' },
+          status: 'RESERVED',
           NOT: {
             OR: [
               { registryItem: { isSample: true } },
@@ -91,24 +70,43 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   ]);
 
   const rsvp: OverviewRsvpSummary = {
-    totalInvitations: rsvpSummary.global.totalInvitations,
-    attendingHouseholds: rsvpSummary.global.attendingHouseholds,
-    declinedHouseholds: rsvpSummary.global.declinedHouseholds,
-    pendingHouseholds: rsvpSummary.global.pendingHouseholds,
-    attendingHeadcount: rsvpSummary.global.attendingHeadcount,
-    declinedHeadcount: rsvpSummary.global.declinedHeadcount,
-    pendingHeadcount: rsvpSummary.global.pendingHeadcount,
+    totalInvitations: rsvpCounts.totalInvitations,
+    attendingHouseholds: rsvpCounts.attendingHouseholds,
+    declinedHouseholds: rsvpCounts.declinedHouseholds,
+    pendingHouseholds: rsvpCounts.pendingHouseholds,
+    attendingHeadcount: rsvpCounts.attendingHeadcount,
+    declinedHeadcount: rsvpCounts.declinedHeadcount,
+    pendingHeadcount: rsvpCounts.pendingHeadcount,
   };
 
-  const totalFundedRaw = Number(registryAggregate?._sum?.amountContributed ?? 0);
+  let totalItems = 0;
+  let claimedItems = 0;
+  let mostWantedCount = 0;
+  let totalFundedRaw = 0;
+
+  for (const group of registryGroups) {
+    const count = group._count?._all ?? 0;
+    totalItems += count;
+    if (group.purchased) {
+      claimedItems += count;
+    }
+    if (group.isMostWanted) {
+      mostWantedCount += count;
+    }
+    const groupAmount = Number(group._sum?.amountContributed ?? 0);
+    if (Number.isFinite(groupAmount)) {
+      totalFundedRaw += groupAmount;
+    }
+  }
+
   const totalFundedAmount = Number.isFinite(totalFundedRaw)
     ? Math.round(totalFundedRaw * 100) / 100
     : 0;
 
   const registry: OverviewRegistrySummary | null = registryEnabled
     ? {
-      totalItems: registryAggregate?._count?._all ?? 0,
-      claimedItems: claimedItemsCount,
+      totalItems,
+      claimedItems,
       mostWantedCount,
       totalFundedAmount,
       pendingHoldsCount,

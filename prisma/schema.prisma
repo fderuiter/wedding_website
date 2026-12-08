@@ -191,6 +191,7 @@ model RegistryItem {
   @@index([category, price])
   @@index([isMostWanted(sort: Desc), displayOrder, createdAt(sort: Desc)])
   @@index([price])
+  @@index([isSample])
 }
 
 model ExternalRegistry {

@@ -137,7 +137,7 @@ export class ThankYouService {
 
   private buildMetricsWhereClause(): Record<string, any> {
     const where: Record<string, any> = {
-      status: { equals: 'CONFIRMED', mode: 'insensitive' },
+      status: 'CONFIRMED',
     };
     if (!isStaticExportRuntime()) {
       where.NOT = buildSampleContributorExclusionClause();

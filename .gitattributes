@@ -1,8 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
-# Union-merge append-only single-line manifests and feature barrels across concurrent branches
-src/lib/readinessManifest.ts merge=union
+# Union-merge strictly unordered append-only single-line manifests and feature barrels across concurrent branches
+# Note: src/lib/readinessManifest.ts is intentionally excluded because REQUIRED_MIGRATION_NAMES must stay
+# strictly lexicographically sorted and migration timestamp collisions must surface during merges.
 src/utils/rateLimitStaticPaths.ts merge=union
 src/features/*/index.ts merge=union
 

@@ -96,4 +96,6 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261208000800_add_registry_item_is_most_wanted_display_order_created_at_index',
   '20261208000900_add_registry_item_price_index',
   '20261208001000_add_sub_event_is_private_start_time_index',
+  '20261208001100_add_registry_item_is_sample_index',
+  '20261208001200_normalize_contributor_status_uppercase',
 ] as const;
