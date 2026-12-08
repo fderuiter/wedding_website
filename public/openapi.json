@@ -26210,6 +26210,9 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "groupGiftingEnabled": {
+                          "type": "boolean"
+                        },
                         "giftAccessTier": {
                           "type": "string",
                           "enum": [
@@ -26235,6 +26238,7 @@
                       "required": [
                         "cardCheckoutEnabled",
                         "stripePublishableKey",
+                        "groupGiftingEnabled",
                         "giftAccessTier",
                         "shippingDisclosureTier",
                         "maxPendingReservations",

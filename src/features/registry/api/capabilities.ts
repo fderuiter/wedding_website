@@ -67,14 +67,20 @@ export const GET = withApiMiddleware(async (request?: NextRequest) => {
       ? hasInviteSession
       : hasAuthenticatedGuestSession;
 
+  const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
+
   const canViewDefaultPaymentHandle =
     Boolean(defaultPaymentHandle) &&
-    (isAdmin || (canUseGiftAccessByTier && catalogSummary.hasActiveFundsOrGroupGifts));
+    (isAdmin ||
+      (groupGiftingEnabled &&
+        canUseGiftAccessByTier &&
+        catalogSummary.hasActiveFundsOrGroupGifts));
 
   return NextResponse.json({
     success: true,
     data: {
       ...capability,
+      groupGiftingEnabled,
       giftAccessTier,
       shippingDisclosureTier,
       maxPendingReservations,

@@ -3,6 +3,7 @@ import { registryService } from '../service';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { maskRegistryItem, sanitizeRegistryItems } from '../lib/masking';
+import { projectGuestRegistryItems } from '../lib/groupGiftingProjection';
 import { RegistryQuerySchema, type RegistryQueryParams } from '../schemas';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
@@ -52,6 +53,7 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
   const { page, limit, category: filterCategory, minPrice, maxPrice, sortBy: parsedSortBy } = queryParams;
 
   const isAdmin = await isAdminRequest(req);
+  const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
   const result = await registryService.getAllItems({
     page,
     limit,
@@ -65,14 +67,26 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
   if (isAdmin) {
     result.items = sanitizeRegistryItems(result.items);
   } else if (result && Array.isArray(result.items)) {
+    const projectedItems = projectGuestRegistryItems(result.items, groupGiftingEnabled);
+    const removedCount = result.items.length - projectedItems.length;
+    const adjustedTotal =
+      typeof result.total === 'number'
+        ? Math.max(projectedItems.length, result.total - removedCount)
+        : projectedItems.length;
+    const effectiveLimit =
+      typeof result.limit === 'number' && result.limit > 0 ? result.limit : limit;
     return NextResponse.json({
       ...result,
-      items: result.items.map(maskRegistryItem),
+      items: projectedItems.map(maskRegistryItem),
+      total: adjustedTotal,
+      totalPages: Math.ceil(adjustedTotal / effectiveLimit),
     });
   } else {
     const rawResult: unknown = result;
     if (Array.isArray(rawResult)) {
-      return NextResponse.json(rawResult.map(maskRegistryItem));
+      return NextResponse.json(
+        projectGuestRegistryItems(rawResult, groupGiftingEnabled).map(maskRegistryItem)
+      );
     }
   }
 
