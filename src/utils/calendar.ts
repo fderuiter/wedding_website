@@ -1,5 +1,13 @@
 import { createEvent, type EventAttributes } from 'ics';
 import { joinEventLocations } from './maps';
+import {
+  getOffsetMinutesAtInstant,
+  getZonedDateTimeParts,
+  isValidCalendarDateParts,
+  isValidIanaTimeZone,
+  resolveIanaTimeZone,
+  resolveZonedDateTimeInstant,
+} from './zonedDateTime';
 
 /**
  * @interface CalendarEvent
@@ -62,91 +70,15 @@ function buildCalendarUrl(baseUrl: string, params: Record<string, string>): stri
 }
 
 /**
- * Validates and normalizes an IANA timezone string, falling back to 'UTC'
- * when empty or rejected by Intl.DateTimeFormat.
- */
-function resolveTimeZone(timeZone?: string): string {
-  const candidate = timeZone?.trim();
-  if (!candidate) {
-    return 'UTC';
-  }
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
-    return candidate;
-  } catch {
-    return 'UTC';
-  }
-}
-
-/**
- * Extracts wall-clock date/time components for a UTC Date instant in a validated timezone.
- */
-function getZonedDateTimeParts(date: Date, validTimeZone: string): {
-  year: string;
-  month: string;
-  day: string;
-  hour: string;
-  minute: string;
-  second: string;
-} {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: validTimeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
-
-  const lookup: Record<string, string> = {};
-  for (const part of parts) {
-    if (part.type !== 'literal') {
-      lookup[part.type] = part.value;
-    }
-  }
-
-  const rawHour = lookup.hour || '00';
-  const normalizedHour = rawHour === '24' ? '00' : rawHour.padStart(2, '0');
-
-  return {
-    year: (lookup.year || '1970').padStart(4, '0'),
-    month: (lookup.month || '01').padStart(2, '0'),
-    day: (lookup.day || '01').padStart(2, '0'),
-    hour: normalizedHour,
-    minute: (lookup.minute || '00').padStart(2, '0'),
-    second: (lookup.second || '00').padStart(2, '0'),
-  };
-}
-
-/**
  * Formats a Date instance into localized YYYY-MM-DD and 24-hour HH:MM strings.
  */
 function formatDateInTimeZone(date: Date, timeZone?: string): { date: string; time: string } {
-  const validTimeZone = resolveTimeZone(timeZone);
+  const validTimeZone = resolveIanaTimeZone(timeZone);
   const parts = getZonedDateTimeParts(date, validTimeZone);
   return {
     date: `${parts.year}-${parts.month}-${parts.day}`,
     time: `${parts.hour}:${parts.minute}`,
   };
-}
-
-/**
- * Computes the UTC offset in minutes at a specific Date instant for a validated timezone.
- */
-function getOffsetMinutesAtInstant(instant: Date, validTimeZone: string): number {
-  const parts = getZonedDateTimeParts(instant, validTimeZone);
-  const wallUtcMs = Date.UTC(
-    Number(parts.year),
-    Number(parts.month) - 1,
-    Number(parts.day),
-    Number(parts.hour),
-    Number(parts.minute),
-    Number(parts.second)
-  );
-  const instantSecondsMs = Math.trunc(instant.getTime() / 1000) * 1000;
-  return Math.round((wallUtcMs - instantSecondsMs) / 60000);
 }
 
 /**
@@ -158,48 +90,22 @@ function resolveLocalDateTime(
   time: string,
   timeZone?: string
 ): { instant: Date; offsetMinutes: number } | null {
-  const dateParts = date.split('-').map(Number);
-  const timeParts = time.split(':').map(Number);
-  if (dateParts.length !== 3 || timeParts.length < 2) {
+  const dateParts = date.trim().split('-').map(Number);
+  const timeParts = time.trim().split(':').map(Number);
+  if (dateParts.length !== 3 || timeParts.length < 2 || timeParts.length > 3) {
     return null;
   }
 
   const [year, month, day] = dateParts;
   const [hour, minute, second = 0] = timeParts;
-  if (
-    !Number.isFinite(year) ||
-    !Number.isFinite(month) ||
-    !Number.isFinite(day) ||
-    !Number.isFinite(hour) ||
-    !Number.isFinite(minute) ||
-    !Number.isFinite(second) ||
-    month < 1 ||
-    month > 12 ||
-    day < 1 ||
-    day > 31
-  ) {
+  if (!isValidCalendarDateParts(year, month, day)) {
     return null;
   }
 
-  const targetWallUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
-  if (isNaN(targetWallUtcMs)) {
-    return null;
-  }
-
-  const validTimeZone = resolveTimeZone(timeZone);
-
-  // Iteratively converge on the exact UTC instant across potential DST transitions
-  const offset0 = getOffsetMinutesAtInstant(new Date(targetWallUtcMs), validTimeZone);
-  const candidate1Ms = targetWallUtcMs - offset0 * 60000;
-  const offset1 = getOffsetMinutesAtInstant(new Date(candidate1Ms), validTimeZone);
-  const candidate2Ms = targetWallUtcMs - offset1 * 60000;
-  const finalInstant = new Date(candidate2Ms);
-  const finalOffsetMinutes = getOffsetMinutesAtInstant(finalInstant, validTimeZone);
-
-  return {
-    instant: finalInstant,
-    offsetMinutes: finalOffsetMinutes,
-  };
+  return resolveZonedDateTimeInstant(
+    { year, month, day, hour, minute, second },
+    timeZone
+  );
 }
 
 /**
@@ -234,7 +140,7 @@ export function formatScheduleEventToCalendarEvent(
   defaultDateStr?: string,
   timeZone: string = 'UTC'
 ): CalendarEvent | null {
-  const resolvedTimeZone = resolveTimeZone(timeZone);
+  const resolvedTimeZone = resolveIanaTimeZone(timeZone);
   const name = scheduleItem.title || scheduleItem.ceremonyTitle || scheduleItem.receptionTitle || 'Wedding Event';
   const location = joinEventLocations(scheduleItem.locationName, scheduleItem.location);
   const attire = scheduleItem.attireRules || scheduleItem.attire || '';
@@ -341,10 +247,15 @@ export function createYahooCalendarLink(event: CalendarEvent): string {
  * @returns {string} The generated Outlook.com Calendar URL.
  */
 export function createOutlookCalendarLink(event: CalendarEvent): string {
+  const validTimeZone = resolveIanaTimeZone(event.timeZone);
   const formatIsoDateTime = (date: string, time: string) => {
-    const resolved = resolveLocalDateTime(date, time, event.timeZone);
-    const offset = formatUtcOffsetMinutes(resolved ? resolved.offsetMinutes : 0, true);
-    return `${date}T${time}${time.length === 5 ? ':00' : ''}${offset}`;
+    const resolved = resolveLocalDateTime(date, time, validTimeZone);
+    if (!resolved) {
+      return `${date}T${time}${time.length === 5 ? ':00' : ''}+00:00`;
+    }
+    const parts = getZonedDateTimeParts(resolved.instant, validTimeZone);
+    const offset = formatUtcOffsetMinutes(resolved.offsetMinutes, true);
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}${offset}`;
   };
 
   const start = formatIsoDateTime(event.startDate, event.startTime);
@@ -371,16 +282,10 @@ function getUtcOffset(
   referenceDate?: string | Date,
   referenceTime: string = '12:00'
 ): string {
-  const trimmedTz = timeZone?.trim();
-  if (!trimmedTz) {
+  if (!isValidIanaTimeZone(timeZone)) {
     return '+0000';
   }
-
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: trimmedTz });
-  } catch {
-    return '+0000';
-  }
+  const trimmedTz = timeZone.trim();
 
   if (referenceDate instanceof Date) {
     if (!isNaN(referenceDate.getTime())) {
