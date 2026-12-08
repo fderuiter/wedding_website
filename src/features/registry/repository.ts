@@ -45,6 +45,11 @@ import {
   RegistryItemDTO,
 } from './schemas';
 import { formatZodError } from '@/utils/validationPrimitives';
+import {
+  computeItemCapacity,
+  isGroupGiftModeLocked,
+  normalizeContributorStatus,
+} from '@/lib/registry/capacityMath';
 import { hasAddressCollectionTag, isAddressComplete } from './utils/invitation';
 
 const MAX_ACTIVE_HOUSEHOLD_RESERVATIONS = 5;
@@ -604,43 +609,18 @@ class RegistryRepository implements IRegistryRepository {
         throw new Error('This item has already been purchased.');
       }
 
-      const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
-      const quantity = isFund ? 1 : Math.max(1, Math.floor(item.quantity || 1));
-      const unitPriceCents = Math.round(item.price * 100);
-      const totalTargetCents = unitPriceCents * quantity;
-      const contributedCents = Math.round(item.amountContributed * 100);
-      const isGroupGift = Boolean(isFund || item.isGroupGift);
-
-      const activeSummary = summarizeActiveContributors(item);
-      const legacyUnits =
-        !isFund && unitPriceCents > 0
-          ? Math.floor(activeSummary.legacyNetCents / unitPriceCents)
-          : 0;
-      const fallbackLegacyUnits =
-        !isFund && !activeSummary.hasContributorRows && unitPriceCents > 0
-          ? Math.floor(contributedCents / unitPriceCents)
-          : 0;
-      const claimedUnits = isFund
-        ? 0
-        : Math.min(
-          quantity,
-          activeSummary.hasContributorRows
-            ? activeSummary.persistedUnits + legacyUnits
-            : fallbackLegacyUnits
-        );
-      const remainingUnits = isFund ? 1 : Math.max(0, quantity - claimedUnits);
-
-      const remainingCents = !isFund
-        ? !isGroupGift
-          ? remainingUnits * unitPriceCents
-          : activeSummary.hasPersistedUnitRows
-            ? Math.max(
-              0,
-              Math.max(0, quantity - activeSummary.persistedUnits) * unitPriceCents -
-                activeSummary.legacyNetCents
-            )
-            : Math.max(0, totalTargetCents - contributedCents)
-        : Math.max(0, totalTargetCents - contributedCents);
+      const capacity = computeItemCapacity(item);
+      const {
+        isFund,
+        isGroupGift,
+        unitPriceCents,
+        requestedUnits: quantity,
+        contributedCents,
+        claimedUnits,
+        remainingUnits,
+      } = capacity;
+      const remainingCents =
+        !isFund && !isGroupGift ? capacity.wholeUnitRemainingCents : capacity.remainingCents;
 
       const contributionCents = Math.round(contribution.amount * 100);
 
@@ -2074,19 +2054,6 @@ class RegistryRepository implements IRegistryRepository {
 const GROUP_GIFT_FRACTIONAL_GUARDRAIL_MESSAGE =
   'Cannot disable group gifting while partial contributions do not match whole item units. Keep group gifting enabled, adjust the unit price to divide evenly into existing contributions, or reset claims first.';
 
-function normalizeContributorStatus(rawStatus: unknown): ContributorStatus {
-  const normalized = typeof rawStatus === 'string' ? rawStatus.trim().toUpperCase() : 'CONFIRMED';
-  if (
-    normalized === 'RESERVED' ||
-    normalized === 'CONFIRMED' ||
-    normalized === 'CANCELLED' ||
-    normalized === 'REFUNDED'
-  ) {
-    return normalized;
-  }
-  return 'CONFIRMED';
-}
-
 async function runInRegistryTransaction<T>(
   client: any,
   fn: (txClient: any) => Promise<T>
@@ -2122,80 +2089,6 @@ export async function lockRegistryItemRows(txClient: any, itemIds: string[]): Pr
   );
 }
 
-function summarizeActiveContributors(item: {
-  contributors?: unknown;
-  amountContributed?: unknown;
-}): {
-  activeNetCents: number;
-  legacyNetCents: number;
-  persistedUnits: number;
-  hasPersistedUnitRows: boolean;
-  activeNames: string[];
-  hasContributorRows: boolean;
-} {
-  if (!Array.isArray(item.contributors)) {
-    const fallbackCents = Math.max(0, Math.round((Number(item.amountContributed) || 0) * 100));
-    return {
-      activeNetCents: fallbackCents,
-      legacyNetCents: fallbackCents,
-      persistedUnits: 0,
-      hasPersistedUnitRows: false,
-      activeNames: [],
-      hasContributorRows: false,
-    };
-  }
-
-  const contributorsList: any[] = [...item.contributors];
-  contributorsList.sort((a, b) => {
-    const aTime = a?.date ? new Date(a.date).getTime() : 0;
-    const bTime = b?.date ? new Date(b.date).getTime() : 0;
-    return aTime - bTime;
-  });
-
-  let activeNetCents = 0;
-  let legacyNetCents = 0;
-  let persistedUnits = 0;
-  let hasPersistedUnitRows = false;
-  const activeNames: string[] = [];
-
-  for (const contributor of contributorsList) {
-    const status = normalizeContributorStatus(contributor?.status);
-    if (status !== 'RESERVED' && status !== 'CONFIRMED') {
-      continue;
-    }
-
-    const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
-    const refundedCents = Math.max(
-      0,
-      Math.round((Number(contributor?.refundedAmount) || 0) * 100)
-    );
-    const netCents = Math.max(0, grossCents - refundedCents);
-
-    activeNetCents += netCents;
-
-    const unitCount = contributor?.unitCount;
-    if (typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0) {
-      hasPersistedUnitRows = true;
-      persistedUnits += unitCount;
-    } else {
-      legacyNetCents += netCents;
-    }
-
-    if (netCents > 0 && typeof contributor?.name === 'string' && contributor.name.trim()) {
-      activeNames.push(contributor.name.trim());
-    }
-  }
-
-  return {
-    activeNetCents,
-    legacyNetCents,
-    persistedUnits,
-    hasPersistedUnitRows,
-    activeNames,
-    hasContributorRows: contributorsList.length > 0,
-  };
-}
-
 export function assertGroupGiftMutationAllowed(
   existing: Record<string, any>,
   patch: Record<string, any>
@@ -2210,30 +2103,11 @@ export function assertGroupGiftMutationAllowed(
     return;
   }
 
-  const summary = summarizeActiveContributors(existing);
-  const existingPrice = typeof existing.price === 'number' && Number.isFinite(existing.price)
-    ? existing.price
-    : 0;
-  const existingUnitPriceCents = Math.round(existingPrice * 100);
-  const fallbackContributedCents = Math.max(
-    0,
-    Math.round((Number(existing.amountContributed) || 0) * 100)
-  );
-
   // Enforce quantity floor: never allow lowering quantity below active claimed units
   if (patch.quantity !== undefined) {
     const requestedQuantity = Math.floor(Number(patch.quantity));
     if (Number.isFinite(requestedQuantity)) {
-      const legacyUnitsForFloor =
-        existingUnitPriceCents > 0
-          ? Math.floor(
-            (summary.hasContributorRows ? summary.legacyNetCents : fallbackContributedCents) /
-              existingUnitPriceCents
-          )
-          : 0;
-      const activeClaimedUnits = summary.hasContributorRows
-        ? summary.persistedUnits + legacyUnitsForFloor
-        : legacyUnitsForFloor;
+      const { activeClaimedUnits } = computeItemCapacity(existing);
       if (requestedQuantity < activeClaimedUnits) {
         throw new ApiError(
           409,
@@ -2270,17 +2144,12 @@ export function assertGroupGiftMutationAllowed(
   if (typeof rawPrice !== 'number' || !Number.isFinite(rawPrice)) {
     return;
   }
-  const unitPriceCents = Math.round(rawPrice * 100);
-
-  // Only check dollar-only (legacy/custom) contributions for whole-unit divisibility;
-  // persisted unitCount claims remain whole units across price edits.
-  const dollarOnlyContributedCents = summary.hasContributorRows
-    ? summary.legacyNetCents
-    : fallbackContributedCents;
 
   if (
-    dollarOnlyContributedCents > 0 &&
-    (unitPriceCents <= 0 || dollarOnlyContributedCents % unitPriceCents !== 0)
+    isGroupGiftModeLocked(existing, {
+      targetPrice: rawPrice,
+      requireCurrentGroupGift: false,
+    })
   ) {
     throw new ApiError(409, GROUP_GIFT_FRACTIONAL_GUARDRAIL_MESSAGE);
   }
@@ -2321,41 +2190,36 @@ function computeRegistryItemLedgerState(
     return null;
   }
 
-  const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
-  const quantity = isFund ? 1 : Math.max(1, Math.floor(item.quantity || 1));
-  const unitPriceCents = Math.round(item.price * 100);
-  const totalTargetCents = unitPriceCents * quantity;
-  const isGroupGift = Boolean(isFund || item.isGroupGift);
+  const capacity = computeItemCapacity(item);
+  const {
+    isFund,
+    isGroupGift,
+    requestedUnits: quantity,
+    totalTargetCents,
+    contributedCents,
+    activeClaimedUnits,
+    openRemainingCents,
+    summary: {
+      activeNetCents: contribNetCents,
+      hasPersistedUnitRows,
+      activeNames,
+      hasContributorRows,
+    },
+  } = capacity;
 
   const hasExplicitContributors = Array.isArray(item.contributors);
-  const {
-    activeNetCents: contribNetCents,
-    legacyNetCents,
-    persistedUnits,
-    hasPersistedUnitRows,
-    activeNames,
-    hasContributorRows,
-  } = summarizeActiveContributors(item);
-
   const activeNetCents =
     hasExplicitContributors && (hasContributorRows || authoritativeContributors)
       ? contribNetCents
-      : Math.max(
-        contribNetCents,
-        Math.max(0, Math.round((Number(item.amountContributed) || 0) * 100))
-      );
+      : Math.max(contribNetCents, contributedCents);
 
   const nextAmountContributed = activeNetCents / 100;
   let nextPurchased: boolean;
   if (!isFund && hasPersistedUnitRows) {
-    const legacyUnits = unitPriceCents > 0 ? Math.floor(legacyNetCents / unitPriceCents) : 0;
-    const totalClaimedUnits = persistedUnits + legacyUnits;
     if (!isGroupGift) {
-      nextPurchased = totalClaimedUnits >= quantity;
+      nextPurchased = activeClaimedUnits >= quantity;
     } else {
-      const openUnitsCents = Math.max(0, quantity - persistedUnits) * unitPriceCents;
-      const remainingCents = Math.max(0, openUnitsCents - legacyNetCents);
-      nextPurchased = quantity > 0 && remainingCents <= 0;
+      nextPurchased = quantity > 0 && openRemainingCents <= 0;
     }
   } else {
     nextPurchased = totalTargetCents > 0 ? activeNetCents >= totalTargetCents : false;
