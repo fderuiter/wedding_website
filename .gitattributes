@@ -5,8 +5,8 @@
 src/lib/readinessManifest.ts merge=union
 src/features/*/index.ts merge=union
 
-# Deterministically generated artifacts (regenerate via `npm run docs:sync` after merges)
+# Deterministically generated artifacts (regenerate via `npm run docs:sync` or `npm install` after merges)
 public/openapi.json linguist-generated=true
 ARCHITECTURE.md linguist-generated=true
 FEATURE_MODULES.md linguist-generated=true
-
+package-lock.json linguist-generated=true

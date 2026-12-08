@@ -372,6 +372,128 @@ export async function handleDemoGuestSessionAndAuthRoutes(
     });
   }
 
+  // 3b. Guest Name Lookup (host-configurable RSVP entry policy)
+  if (path === '/api/guest/name-lookup' && method === 'POST') {
+    const settings = getEffectiveDemoSettings();
+    const rsvpAccessMode = settings.rsvpAccessMode ?? 'PASSCODE_AND_NAME';
+    if (rsvpAccessMode === 'CODE_ONLY') {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            'Household name lookup is disabled for this event. Please enter your personal invitation code.',
+        },
+        403,
+      );
+    }
+
+    const {
+      filterInvitationsByVerifier,
+      findMatchingInvitationsByName,
+      parseGuestLookupFullName,
+    } = await import('@/utils/guestSignInRecovery');
+
+    const body = await parseJsonBody(init, rawInput);
+    const rawFullName = typeof body.fullName === 'string' ? body.fullName : '';
+    const parsedName = parseGuestLookupFullName(rawFullName);
+    if (!parsedName.ok) {
+      return jsonResponse({ success: false, error: parsedName.error }, 400);
+    }
+
+    const dataset = getActiveArchetypeDataset();
+    const eligibleGuests = dataset.guests.filter(
+      (g) => Boolean(g.code.trim()) && !isAddressCollectionOnly(g.partyTags),
+    );
+    const candidates = eligibleGuests.map((g) => ({
+      id: g.id,
+      code: g.code,
+      guestName: g.guestName,
+      householdName: g.householdName,
+      email: g.email,
+      zipCode: g.zipCode,
+      plusOneFirstName: g.plusOneFirstName,
+      plusOneLastName: g.plusOneLastName,
+      partyTags: g.partyTags,
+      isSample: false,
+      members: buildDemoHouseholdMembersForGuest(g),
+    }));
+
+    const matchedInvitations = findMatchingInvitationsByName(candidates, parsedName.data);
+    const notFoundMessage =
+      'We could not find a matching household. Please check the spelling of your first and last name, or enter your personal invitation code.';
+
+    if (matchedInvitations.length === 0) {
+      return jsonResponse({ success: false, error: notFoundMessage }, 404);
+    }
+
+    let selectedCandidate = matchedInvitations.length === 1 ? matchedInvitations[0] : null;
+    if (matchedInvitations.length > 1) {
+      const rawVerifier = typeof body.verifier === 'string' ? body.verifier.trim() : '';
+      if (!rawVerifier) {
+        return jsonResponse({
+          success: false,
+          status: 'disambiguation_required',
+          requiresVerifier: true,
+          message:
+            'Multiple households match that name. Please enter one additional detail—such as a partner or co-guest name, email address, or postal code—to confirm your household.',
+        });
+      }
+      const narrowed = filterInvitationsByVerifier(
+        matchedInvitations,
+        rawVerifier,
+        parsedName.data,
+      );
+      if (narrowed.length !== 1) {
+        return jsonResponse({ success: false, error: notFoundMessage }, 404);
+      }
+      selectedCandidate = narrowed[0];
+    }
+
+    const selectedGuest = eligibleGuests.find((g) => g.id === selectedCandidate?.id);
+    if (!selectedGuest) {
+      return jsonResponse({ success: false, error: notFoundMessage }, 404);
+    }
+
+    setDemoGuestSession({
+      invitationCode: selectedGuest.code,
+      guestName: selectedGuest.guestName,
+    });
+
+    const nowIso = new Date().toISOString();
+    mutateActiveDataset((current) => ({
+      ...current,
+      broadcastMessages: current.broadcastMessages.map((msg) => {
+        let changed = false;
+        const nextRecipients = msg.recipients.map((rcpt) => {
+          if (
+            rcpt.invitationCodeId === selectedGuest.id &&
+            (rcpt.status === 'SENT' || rcpt.status === 'DELIVERED')
+          ) {
+            changed = true;
+            return { ...rcpt, status: 'VIEWED' as const, viewedAt: nowIso };
+          }
+          return rcpt;
+        });
+        if (!changed) return msg;
+        return {
+          ...msg,
+          recipients: nextRecipients,
+          viewedCount: nextRecipients.filter((r) => r.status === 'VIEWED').length,
+        };
+      }),
+    }));
+
+    const includeBootstrap = isBootstrapFlagEnabled(url.searchParams.get('bootstrap'));
+    return jsonResponse({
+      success: true,
+      status: 'authenticated',
+      valid: true,
+      guestName: selectedGuest.guestName,
+      code: selectedGuest.code,
+      ...(includeBootstrap ? { bootstrap: buildDemoGuestBootstrap(selectedGuest) } : {}),
+    });
+  }
+
   // 4. Guest Logout
   if (path === '/api/guest/logout' && method === 'POST') {
     setDemoGuestSession(null);
