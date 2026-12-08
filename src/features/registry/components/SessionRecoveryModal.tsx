@@ -5,22 +5,25 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Label, Input, FormMessage } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
-import { useGuestSession } from '../context/GuestSessionContext';
+import { useGuestSession, type RecoveryModalMode } from '../context/GuestSessionContext';
 
 interface SessionRecoveryModalProps {
   isOpen?: boolean;
+  mode?: RecoveryModalMode;
   onClose?: () => void;
   onSuccess?: () => void;
 }
 
 interface SessionRecoveryFormProps {
+  mode: RecoveryModalMode;
   defaultCode: string;
-  recoverSession: (code: string) => Promise<boolean>;
+  recoverSession: (code: string, modeOverride?: RecoveryModalMode) => Promise<boolean>;
   onClose: () => void;
   onSuccess?: () => void;
 }
 
 const SessionRecoveryForm: React.FC<SessionRecoveryFormProps> = ({
+  mode,
   defaultCode,
   recoverSession,
   onClose,
@@ -47,7 +50,7 @@ const SessionRecoveryForm: React.FC<SessionRecoveryFormProps> = ({
 
     let didSucceed = false;
     try {
-      const success = await recoverSession(cleanCode);
+      const success = await recoverSession(cleanCode, mode);
       if (success) {
         didSucceed = true;
         if (onSuccess) onSuccess();
@@ -106,6 +109,8 @@ const SessionRecoveryForm: React.FC<SessionRecoveryFormProps> = ({
               <Icon name="Loader2" className="animate-spin mr-2 h-4 w-4" aria-hidden="true" />
               Verifying...
             </>
+          ) : mode === 'verify' ? (
+            'Verify Code'
           ) : (
             'Re-verify Code'
           )}
@@ -117,11 +122,13 @@ const SessionRecoveryForm: React.FC<SessionRecoveryFormProps> = ({
 
 export const SessionRecoveryModal: React.FC<SessionRecoveryModalProps> = ({
   isOpen,
+  mode,
   onClose,
   onSuccess,
 }) => {
   const {
     isRecoveryModalOpen,
+    recoveryModalMode,
     closeRecoveryModal,
     draftInvitationCode,
     invitationCode,
@@ -129,6 +136,7 @@ export const SessionRecoveryModal: React.FC<SessionRecoveryModalProps> = ({
   } = useGuestSession();
 
   const activeIsOpen = isOpen ?? isRecoveryModalOpen;
+  const activeMode: RecoveryModalMode = mode ?? recoveryModalMode ?? 'expired';
 
   const handleClose = () => {
     if (onClose) {
@@ -138,15 +146,24 @@ export const SessionRecoveryModal: React.FC<SessionRecoveryModalProps> = ({
     }
   };
 
+  const modalTitle =
+    activeMode === 'verify' ? 'Verify Invitation Code' : 'Session Expired';
+  const modalDescription =
+    activeMode === 'verify'
+      ? "Enter the personal household code printed on your wedding invitation to unlock the couple's direct shipping address."
+      : 'Your guest session has expired or requires re-verification. Re-verify your invitation code to restore your session without losing form inputs.';
+
   return (
     <Dialog
       isOpen={activeIsOpen}
       onClose={handleClose}
-      title="Session Expired"
-      description="Your guest session has expired or requires re-verification. Re-verify your invitation code to restore your session without losing form inputs."
+      title={modalTitle}
+      description={modalDescription}
+      showCloseButton
     >
       <SessionRecoveryForm
-        key={activeIsOpen ? 'open' : 'closed'}
+        key={activeIsOpen ? `open-${activeMode}` : 'closed'}
+        mode={activeMode}
         defaultCode={draftInvitationCode || invitationCode || ''}
         recoverSession={recoverSession}
         onClose={handleClose}

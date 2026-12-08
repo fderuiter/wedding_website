@@ -1953,4 +1953,168 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     expect(politeLiveRegions).toHaveLength(1);
     expect(politeLiveRegions[0]).toHaveTextContent('Saved RSVP for Welcome Drinks.');
   });
+
+  it('exposes confirmation receipt as a region landmark without role="status", scopes bulk toggle accessible names per event, and hands off focus on Edit Responses with reduced-motion support', async () => {
+    const scrollIntoViewMock = jest.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const origMatchMedia = window.matchMedia;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    let reduceMotionMatches = false;
+    let reduceMotionChangeListener: ((event: MediaQueryListEvent) => void) | null = null;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: jest.fn().mockImplementation((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' ? reduceMotionMatches : false,
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn((eventName: string, cb: (event: MediaQueryListEvent) => void) => {
+          if (query === '(prefers-reduced-motion: reduce)' && eventName === 'change') {
+            reduceMotionChangeListener = cb;
+          }
+        }),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })),
+    });
+
+    try {
+      mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/schedule')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+          };
+        }
+        if (url.includes('/api/rsvp') && !url.includes('/draft') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: body.rsvps.map((r: Record<string, unknown>, idx: number) => ({
+                id: `saved-${idx}`,
+                ...r,
+              })),
+              emailReceipt: {
+                status: 'sent',
+                maskedEmail: 'a***x@example.com',
+              },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      });
+
+      const { container } = render(
+        <ToastProvider>
+          <HouseholdRsvpWorkspace invitationCode="A11Y26" guestName="Alex Rivera" />
+        </ToastProvider>
+      );
+
+      await screen.findByTestId('household-rsvp-workspace');
+
+      // Event-scoped accessible names on bulk attendance buttons across multiple events
+      const welcomeAttendingBtn = screen.getByRole('button', {
+        name: 'All Attending for Welcome Drinks',
+      });
+      const welcomeDeclinedBtn = screen.getByRole('button', {
+        name: 'All Declined for Welcome Drinks',
+      });
+      const receptionAttendingBtn = screen.getByRole('button', {
+        name: 'All Attending for Reception Dinner',
+      });
+      const receptionDeclinedBtn = screen.getByRole('button', {
+        name: 'All Declined for Reception Dinner',
+      });
+
+      expect(welcomeAttendingBtn).toHaveTextContent('All Attending');
+      expect(welcomeDeclinedBtn).toHaveTextContent('All Declined');
+      expect(receptionAttendingBtn).toHaveTextContent('All Attending');
+      expect(receptionDeclinedBtn).toHaveTextContent('All Declined');
+
+      // Select responses and submit to render confirmation receipt (default motion -> smooth)
+      fireEvent.click(welcomeDeclinedBtn);
+      fireEvent.click(receptionDeclinedBtn);
+      fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+      const receiptCard = await screen.findByTestId('rsvp-workspace-success-banner');
+      expect(receiptCard).not.toHaveAttribute('role', 'status');
+      expect(
+        screen.getByRole('region', { name: 'RSVP Confirmation Receipt' })
+      ).toBe(receiptCard);
+
+      await waitFor(() => {
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+        expect(screen.getByTestId('rsvp-receipt-heading')).toHaveFocus();
+      });
+
+      scrollIntoViewMock.mockClear();
+
+      // Edit Responses scrolls to events checklist with behavior: 'smooth' and transfers focus to events heading
+      fireEvent.click(screen.getByTestId('rsvp-receipt-edit-button'));
+
+      const eventsHeading = screen.getByRole('heading', {
+        level: 2,
+        name: '2. All Invited Events',
+      });
+      expect(eventsHeading).toHaveAttribute('tabindex', '-1');
+
+      await waitFor(() => {
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'start',
+        });
+        expect(eventsHeading).toHaveFocus();
+      });
+
+      // Enable prefers-reduced-motion: reduce and verify behavior: 'auto' on Edit Responses and submit
+      reduceMotionMatches = true;
+      act(() => {
+        reduceMotionChangeListener?.({ matches: true } as MediaQueryListEvent);
+      });
+
+      scrollIntoViewMock.mockClear();
+      fireEvent.click(screen.getByTestId('rsvp-receipt-edit-button'));
+      await waitFor(() => {
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'auto',
+          block: 'start',
+        });
+        expect(eventsHeading).toHaveFocus();
+      });
+
+      scrollIntoViewMock.mockClear();
+      const welcomeAlexRow = screen.getByTestId('rsvp-member-row-se-welcome-m-primary');
+      fireEvent.click(within(welcomeAlexRow).getByRole('radio', { name: 'Attending' }));
+      fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+      await waitFor(() => {
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'auto',
+          block: 'nearest',
+        });
+        expect(screen.getByTestId('rsvp-receipt-heading')).toHaveFocus();
+      });
+
+      expect(await axe(container)).toHaveNoViolations();
+    } finally {
+      reduceMotionMatches = false;
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: origMatchMedia,
+      });
+    }
+  });
 });

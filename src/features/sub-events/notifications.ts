@@ -4,7 +4,7 @@ import { logger } from '@/lib/logger';
 import { prisma } from '@/lib/prisma';
 import { normalizeMealOptions } from '@/utils/rsvpPrompts';
 
-export type RsvpEmailReceiptStatusCode =
+type RsvpEmailReceiptStatusCode =
   | 'sent'
   | 'skipped_no_email'
   | 'skipped_unconfigured'
@@ -57,7 +57,7 @@ function isEmailProviderConfigured(config: Record<string, unknown> | null | unde
   return false;
 }
 
-export function maskEmailAddress(email: string): string {
+function maskEmailAddress(email: string): string {
   const trimmed = email.trim();
   const atIndex = trimmed.indexOf('@');
   if (atIndex <= 0) {

@@ -2,8 +2,12 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { ThemeProvider } from '@/components/ThemeProvider';
-import { ContentNodeSchema, ContentService } from '@/features/content';
-import type { ContentNodeDTO, IContentRepository } from '@/features/content';
+import { ContentNodeSchema } from '@/features/content';
+import type { ContentNodeDTO } from '@/features/content';
+// eslint-disable-next-line no-restricted-imports
+import { ContentService } from '@/features/content/service';
+// eslint-disable-next-line no-restricted-imports
+import type { IContentRepository } from '@/features/content/types';
 // eslint-disable-next-line no-restricted-imports
 import { apiClient } from '@/features/admin/apiClient';
 import ContentDashboardPage from '../page';

@@ -8,12 +8,17 @@ import {
 import { ThemeTokensSchema } from '@/features/content';
 import {
   ANIMATION_REGISTRY,
-  ASSET_REGISTRY,
+  ASSET_METADATA_LIST,
+  ASSET_METADATA_REGISTRY,
   BACKDROP_REGISTRY,
   LIGHTING_REGISTRY,
   MAX_PARTICLE_COUNT,
-  type BuiltAssetResult,
+  type AssetPresetMetadata,
 } from '../registry';
+import {
+  ASSET_REGISTRY,
+  type BuiltAssetResult,
+} from '../registry/assets';
 
 const MAX_ASSET_TRIANGLES = 6000;
 
@@ -33,6 +38,22 @@ function countAssetTriangles(result: BuiltAssetResult): number {
 
 describe('Curated 3D Scene Registries & Token Guardrails', () => {
   describe('Procedural Asset Registry', () => {
+    it('keeps ASSET_METADATA_REGISTRY keys and metadata in parity with ASSET_REGISTRY', () => {
+      const metadataKeys = Object.keys(ASSET_METADATA_REGISTRY).sort();
+      const builderKeys = Object.keys(ASSET_REGISTRY).sort();
+      expect(metadataKeys).toEqual(builderKeys);
+      expect(ASSET_METADATA_LIST).toEqual(Object.values(ASSET_METADATA_REGISTRY));
+
+      for (const assetId of Object.keys(ASSET_METADATA_REGISTRY) as Array<
+        keyof typeof ASSET_METADATA_REGISTRY
+      >) {
+        const meta: AssetPresetMetadata = ASSET_METADATA_REGISTRY[assetId];
+        const builder = ASSET_REGISTRY[assetId];
+        expect(meta).toBeDefined();
+        expect(builder).toMatchObject(meta);
+      }
+    });
+
     it('builds all 5 curated assets within the strict 6,000-triangle budget', () => {
       const assets = Object.values(ASSET_REGISTRY);
       expect(assets).toHaveLength(5);

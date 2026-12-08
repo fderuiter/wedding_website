@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import type { ThemeExtrusion } from '@/components/ThemeProvider';
+import { ASSET_METADATA_REGISTRY, type AssetPresetMetadata } from './assetMetadata';
 
 interface AssetPartSpec {
   id: 'left' | 'right' | 'center';
@@ -28,12 +29,7 @@ type AssetBuildOptions = ThemeExtrusion & {
   curveSegments?: number;
 };
 
-interface AssetPresetDefinition {
-  id: Scene3DAssetId;
-  label: string;
-  description: string;
-  breakable: boolean;
-  geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
+interface AssetPresetDefinition extends AssetPresetMetadata {
   build: (extrusion?: AssetBuildOptions) => BuiltAssetResult;
 }
 
@@ -266,45 +262,23 @@ function buildChampagneFlutes(): BuiltAssetResult {
 
 export const ASSET_REGISTRY: Record<Scene3DAssetId, AssetPresetDefinition> = {
   'extruded-heart': {
-    id: 'extruded-heart',
-    label: 'Extruded Heart',
-    description: 'Sculpted dual-tone heart with break-apart shards.',
-    breakable: true,
-    geometryType: 'ExtrudeGeometry',
+    ...ASSET_METADATA_REGISTRY['extruded-heart'],
     build: buildExtrudedHeart,
   },
   'interlocked-rings': {
-    id: 'interlocked-rings',
-    label: 'Interlocked Rings',
-    description: 'Twin metallic bands symbolizing eternal union.',
-    breakable: true,
-    geometryType: 'TubeGeometry',
+    ...ASSET_METADATA_REGISTRY['interlocked-rings'],
     build: buildInterlockedRings,
   },
   'floral-crest': {
-    id: 'floral-crest',
-    label: 'Floral Crest',
-    description: 'Scalloped botanical medallion in layered relief.',
-    breakable: false,
-    geometryType: 'ExtrudeGeometry',
+    ...ASSET_METADATA_REGISTRY['floral-crest'],
     build: buildFloralCrest,
   },
   'monogram-medallion': {
-    id: 'monogram-medallion',
-    label: 'Monogram Medallion',
-    description: 'Architectural wax-seal disc with framed rim.',
-    breakable: false,
-    geometryType: 'ExtrudeGeometry',
+    ...ASSET_METADATA_REGISTRY['monogram-medallion'],
     build: buildMonogramMedallion,
   },
   'champagne-flutes': {
-    id: 'champagne-flutes',
-    label: 'Champagne Flutes',
-    description: 'Toasting crystal flutes turned on a procedural lathe.',
-    breakable: true,
-    geometryType: 'LatheGeometry',
+    ...ASSET_METADATA_REGISTRY['champagne-flutes'],
     build: buildChampagneFlutes,
   },
 };
-
-export const ASSET_PRESET_LIST: AssetPresetDefinition[] = Object.values(ASSET_REGISTRY);

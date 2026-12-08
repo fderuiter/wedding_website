@@ -151,17 +151,57 @@ describe('Composite & Foreign Key Indexes Verification', () => {
     });
 
     it('executes RegistryItem catalog filtering and price ordering without Sort nodes', async () => {
-      const explainRes = await pool.query<{ 'QUERY PLAN': string }>(`
-        EXPLAIN SELECT * FROM "RegistryItem" 
-        WHERE "category" = 'Kitchen' 
-          AND "price" >= 25.0 
-        ORDER BY "price" ASC 
-        LIMIT 20;
-      `);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN;');
+        await client.query(`
+          INSERT INTO "Media" ("id", "url", "altText", "updatedAt")
+          VALUES (
+            '00000000-0000-4000-8000-000000000099',
+            '/uploads/test-registry-idx.jpg',
+            'Test Registry Image',
+            NOW()
+          )
+          ON CONFLICT ("id") DO NOTHING;
+        `);
+        await client.query(`
+          INSERT INTO "RegistryItem" (
+            "id", "name", "description", "category", "price", "imageId", "createdAt", "updatedAt"
+          )
+          SELECT
+            '22222222-2222-4222-8222-' || lpad(i::text, 12, '0'),
+            'Item ' || i::text,
+            'Description ' || i::text,
+            CASE (i % 5)
+              WHEN 0 THEN 'Kitchen'
+              WHEN 1 THEN 'Dining'
+              WHEN 2 THEN 'Home'
+              WHEN 3 THEN 'Travel'
+              ELSE 'Honeymoon'
+            END,
+            ((i * 7919) % 5000)::double precision + 10.0,
+            '00000000-0000-4000-8000-000000000099',
+            NOW() - (i || ' minutes')::interval,
+            NOW() - (i || ' minutes')::interval
+          FROM generate_series(1, 1000) AS s(i);
+        `);
+        await client.query('ANALYZE "RegistryItem";');
 
-      const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
-      expect(planText).toContain('RegistryItem_category_price_idx');
-      expect(planText).not.toMatch(/\bSort\b/i);
+        const explainRes = await client.query<{ 'QUERY PLAN': string }>(`
+          EXPLAIN SELECT * FROM "RegistryItem" 
+          WHERE "category" = 'Kitchen' 
+            AND "price" >= 25.0 
+          ORDER BY "price" ASC 
+          LIMIT 20;
+        `);
+
+        const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
+        expect(planText).toContain('RegistryItem_category_price_idx');
+        expect(planText).not.toMatch(/\bSort\b/i);
+      } finally {
+        await client.query('ROLLBACK;');
+        client.release();
+      }
     });
 
     it('executes SnapshotVersion entity history lookup without Sort nodes', async () => {

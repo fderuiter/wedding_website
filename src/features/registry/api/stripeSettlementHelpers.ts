@@ -61,7 +61,7 @@ export function resolveStripeClient(): { ok: true; stripe: Stripe } | { ok: fals
   }
 }
 
-export function verifyClientSecretConstantTime(provided?: string | null, expected?: string | null): boolean {
+function verifyClientSecretConstantTime(provided?: string | null, expected?: string | null): boolean {
   if (!provided || !expected) return false;
   const encoder = new TextEncoder();
   return timingSafeEqualJS(encoder.encode(provided), encoder.encode(expected));
@@ -119,7 +119,7 @@ export async function verifyPaymentIntentOwnership(
   return { paymentIntent, resolvedItemId };
 }
 
-export function truncateStripeMetadata(value?: string | null): string {
+function truncateStripeMetadata(value?: string | null): string {
   return value ? value.slice(0, 500) : '';
 }
 

@@ -1,7 +1,6 @@
 import Stripe from 'stripe';
 import {
   calculateContributionAmounts,
-  getStripePromise,
   isValidStripePublishableKey,
   type StripeCapability,
 } from './stripe.client';
@@ -28,11 +27,7 @@ export function isValidStripeSecretKey(
   return true;
 }
 
-export {
-  isValidStripePublishableKey,
-  getStripePromise,
-  calculateContributionAmounts,
-};
+export { calculateContributionAmounts };
 
 /**
  * Detects at runtime whether valid Stripe card processing credentials exist.

@@ -340,6 +340,7 @@ export default function InteractiveTimeline({
   const theme = useTheme();
   const [subEventsFromApi, setSubEventsFromApi] = useState<ScheduleEventItem[] | null>(null);
   const [isGuest, setIsGuest] = useState(false);
+  const [isAuthenticatedGuest, setIsAuthenticatedGuest] = useState(false);
   const [apiHouseholdMembers, setApiHouseholdMembers] = useState<
     GuestBootstrapHouseholdMember[] | null
   >(null);
@@ -452,6 +453,19 @@ export default function InteractiveTimeline({
         if (!isMountedRef.current) return;
         const data = json.data || json;
 
+        const hasExplicitInviteField = 'invitationCode' in json;
+        const resolvedInvitationCode =
+          typeof json.invitationCode === 'string' && json.invitationCode.trim()
+            ? json.invitationCode.trim()
+            : null;
+        const isAuthenticatedHousehold = hasExplicitInviteField
+          ? Boolean(json.isGuest && resolvedInvitationCode)
+          : typeof json.isGuest === 'boolean'
+            ? json.isGuest
+            : Boolean(json.guestName);
+
+        setIsAuthenticatedGuest(isAuthenticatedHousehold);
+
         if (json.isGuest) {
           setIsGuest(true);
         } else if ('isGuest' in json) {
@@ -553,16 +567,6 @@ export default function InteractiveTimeline({
 
         if (onScheduleLoadedRef.current) {
           const snapshotDefaults = scheduleSnapshotDefaultsRef.current;
-          const hasExplicitInviteField = 'invitationCode' in json;
-          const resolvedInvitationCode =
-            typeof json.invitationCode === 'string' && json.invitationCode.trim()
-              ? json.invitationCode.trim()
-              : null;
-          const isAuthenticatedHousehold = hasExplicitInviteField
-            ? Boolean(json.isGuest && resolvedInvitationCode)
-            : typeof json.isGuest === 'boolean'
-              ? json.isGuest
-              : Boolean(json.guestName);
           const snapshotEvents =
             Array.isArray(data) && (data.length > 0 || snapshotDefaults.initialNodes.length === 0)
               ? data
@@ -781,6 +785,15 @@ export default function InteractiveTimeline({
         behavior: prefersReducedMotion ? 'auto' : 'smooth',
         block: 'start',
       });
+      const heading = target.querySelector<HTMLElement>('h3[tabindex="-1"]');
+      if (heading) {
+        heading.focus({ preventScroll: true });
+      } else {
+        target.focus({ preventScroll: true });
+      }
+      if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+        window.history.replaceState(null, '', `#${anchorId}`);
+      }
     },
     []
   );
@@ -816,11 +829,11 @@ export default function InteractiveTimeline({
   );
 
   const hasAttendingExportableEvent = useMemo(() => {
-    if (!isGuest) return false;
+    if (!isAuthenticatedGuest) return false;
     return exportableEvents.some(
       (ev) => deriveSavedRsvpStatus(ev.userRsvp, apiHouseholdMembers) === 'attending'
     );
-  }, [apiHouseholdMembers, exportableEvents, isGuest]);
+  }, [apiHouseholdMembers, exportableEvents, isAuthenticatedGuest]);
 
   const showHeaderExportDropdown =
     effectiveShowAddToCalendar && exportableEvents.length > 0 && !isPreview;
@@ -1047,7 +1060,10 @@ export default function InteractiveTimeline({
               >
                 {/* Prominent Day Section Heading */}
                 <div className="flex items-center gap-3">
-                  <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--color-primary-text)] dark:text-red-300">
+                  <h3
+                    tabIndex={-1}
+                    className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--color-primary-text)] dark:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                  >
                     {group.heading}
                   </h3>
                   <div className="h-px flex-1 bg-primary/20" aria-hidden="true" />

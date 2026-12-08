@@ -1,5 +1,10 @@
 import type { AttractionDTO } from '@/features/attractions';
-import { isHotelRecommendation, partitionAttractionsByHotel } from '../attractions';
+import {
+  isHotelCategory,
+  hasHotelBlockDetails,
+  isHotelRecommendation,
+  partitionAttractionsByHotel,
+} from '../attractions';
 
 function makeAttraction(overrides: Partial<AttractionDTO>): AttractionDTO {
   return {
@@ -22,6 +27,50 @@ function makeAttraction(overrides: Partial<AttractionDTO>): AttractionDTO {
 }
 
 describe('attractions hotel classification utilities', () => {
+  describe('isHotelCategory', () => {
+    it('matches hotel and lodging synonym categories case-insensitively', () => {
+      expect(isHotelCategory('hotel')).toBe(true);
+      expect(isHotelCategory('Hotel')).toBe(true);
+      expect(isHotelCategory('HOTELS')).toBe(true);
+      expect(isHotelCategory('Stay')).toBe(true);
+      expect(isHotelCategory('  lodging  ')).toBe(true);
+      expect(isHotelCategory('Accommodation')).toBe(true);
+      expect(isHotelCategory('Accommodations')).toBe(true);
+    });
+
+    it('returns false for non-hotel or empty categories', () => {
+      expect(isHotelCategory('food')).toBe(false);
+      expect(isHotelCategory('dining')).toBe(false);
+      expect(isHotelCategory('venue')).toBe(false);
+      expect(isHotelCategory('')).toBe(false);
+      expect(isHotelCategory(null)).toBe(false);
+      expect(isHotelCategory(undefined)).toBe(false);
+    });
+  });
+
+  describe('hasHotelBlockDetails', () => {
+    it('detects populated room-block metadata regardless of visibility', () => {
+      expect(hasHotelBlockDetails({ promoCode: 'WED26' })).toBe(true);
+      expect(hasHotelBlockDetails({ roomRate: '$189/night' })).toBe(true);
+      expect(hasHotelBlockDetails({ cutoffDate: 'TBD' })).toBe(true);
+      expect(hasHotelBlockDetails({ bookingUrl: 'https://hotel.example.com/book' })).toBe(true);
+      expect(hasHotelBlockDetails({ shuttleInfo: 'Every 30 min' })).toBe(true);
+    });
+
+    it('returns false when room-block metadata is empty or contains only unsafe booking URLs', () => {
+      expect(hasHotelBlockDetails({})).toBe(false);
+      expect(
+        hasHotelBlockDetails({
+          promoCode: '   ',
+          roomRate: '',
+          cutoffDate: null,
+          bookingUrl: 'javascript:alert(1)',
+          shuttleInfo: ' ',
+        })
+      ).toBe(false);
+    });
+  });
+
   describe('isHotelRecommendation', () => {
     it('classifies hotel/lodging categories case-insensitively', () => {
       expect(isHotelRecommendation(makeAttraction({ category: 'hotel' }))).toBe(true);

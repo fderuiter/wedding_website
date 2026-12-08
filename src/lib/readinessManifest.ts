@@ -90,4 +90,10 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261208000200_add_invitation_code_table_id_index',
   '20261208000300_add_sub_event_access_invitation_code_id_index',
   '20261208000400_add_sub_event_rsvp_invitation_code_id_index',
+  '20261208000500_add_broadcast_message_status_scheduled_for_index',
+  '20261208000600_add_broadcast_message_created_at_index',
+  '20261208000700_add_snapshot_version_entity_type_created_at_index',
+  '20261208000800_add_registry_item_is_most_wanted_display_order_created_at_index',
+  '20261208000900_add_registry_item_price_index',
+  '20261208001000_add_sub_event_is_private_start_time_index',
 ] as const;

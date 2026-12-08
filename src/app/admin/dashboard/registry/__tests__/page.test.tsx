@@ -115,6 +115,8 @@ function mockViewportMatchMedia(initialMatches: boolean) {
 beforeEach(() => {
   capturedDragEndHandlers = [];
   draggableRenderCount = 0;
+  setDemoRuntimeFlag(false);
+  window.history.replaceState({}, '', '/admin/dashboard/registry');
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     configurable: true,
@@ -126,6 +128,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setDemoRuntimeFlag(false);
+  window.history.replaceState({}, '', '/admin/dashboard/registry');
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     configurable: true,
@@ -1584,6 +1588,8 @@ describe('AdminRegistryPage', () => {
       });
     });
 
+    window.history.replaceState({}, '', '/admin/dashboard/registry?tab=overview');
+
     const { container } = renderWithProviders(
       <main>
         <AdminRegistryPage />
@@ -1604,27 +1610,41 @@ describe('AdminRegistryPage', () => {
 
     // Live summary strip derived from safeItems (150 + 600 + 200 = 950; 2 RESERVED holds; 1 of 3 claimed; 2 Most Wanted)
     expect(screen.getByTestId('registry-summary-total-funded')).toHaveTextContent('$950.00');
-    expect(screen.getByTestId('registry-summary-pending-holds')).toHaveTextContent('2');
+    const pendingHoldsButton = screen.getByTestId('registry-summary-pending-holds');
+    expect(pendingHoldsButton).not.toHaveAttribute('aria-label');
+    expect(pendingHoldsButton).toHaveTextContent('2');
+    expect(screen.getByRole('button', { name: /^Pending Holds\s+2$/ })).toBe(pendingHoldsButton);
     expect(screen.getByTestId('registry-summary-claimed')).toHaveTextContent('1 of 3');
     expect(screen.getByTestId('registry-summary-most-wanted')).toHaveTextContent('2');
 
-    // Clicking Pending Holds summary card activates Pending Holds filter
-    fireEvent.click(screen.getByTestId('registry-summary-pending-holds'));
+    // Clicking Pending Holds summary card activates Pending Holds filter and syncs URL query param
+    fireEvent.click(pendingHoldsButton);
+    expect(pendingHoldsButton).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('registry-filter-pending-holds')).toHaveAttribute(
       'aria-pressed',
       'true'
     );
+    expect(window.location.search).toBe('?tab=overview&filter=pending-holds');
     expect(screen.getByText('KitchenAid Stand Mixer')).toBeInTheDocument();
     expect(screen.getByText('Honeymoon Dinner Fund')).toBeInTheDocument();
     expect(screen.queryByText('Espresso Machine')).not.toBeInTheDocument();
 
-    // Reorder hint is shown and move buttons are disabled while filtered
+    // Reorder hint is shown, move buttons and native drag handle buttons are disabled while filtered
     expect(screen.getByTestId('registry-reorder-disabled-hint')).toHaveTextContent(
       'Clear filters to reorder items'
     );
     expect(
       screen.getByRole('button', { name: 'Move KitchenAid Stand Mixer down' })
     ).toBeDisabled();
+    const disabledDragHandle = screen.getByRole('button', {
+      name: 'Reordering disabled for KitchenAid Stand Mixer',
+    });
+    expect(disabledDragHandle).toBeDisabled();
+    expect(disabledDragHandle.tagName).toBe('BUTTON');
+
+    // Verify zero axe-core violations while filtered (disabled drag handles + active Pending Holds KPI)
+    const filteredAxeResults = await axe(container);
+    expect(filteredAxeResults).toHaveNoViolations();
 
     // Drag end handler is guarded while filtered and must not call reorder endpoint
     const latestDragEnd = capturedDragEndHandlers[capturedDragEndHandlers.length - 1];
@@ -1644,13 +1664,22 @@ describe('AdminRegistryPage', () => {
       expect.anything()
     );
 
-    // Claimed / Funded filter
+    // Clicking Pending Holds summary card again toggles the filter back off and clears ?filter=
+    fireEvent.click(pendingHoldsButton);
+    expect(pendingHoldsButton).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('registry-filter-all')).toHaveAttribute('aria-pressed', 'true');
+    expect(window.location.search).toBe('?tab=overview');
+    expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
+
+    // Claimed / Funded filter syncs ?filter=claimed
     fireEvent.click(screen.getByTestId('registry-filter-claimed'));
+    expect(window.location.search).toBe('?tab=overview&filter=claimed');
     expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
     expect(screen.queryByText('KitchenAid Stand Mixer')).not.toBeInTheDocument();
 
-    // Reset back to All and search by contributor name, category, and item name
+    // Reset back to All removes ?filter= while preserving other params
     fireEvent.click(screen.getByTestId('registry-filter-all'));
+    expect(window.location.search).toBe('?tab=overview');
     expect(screen.queryByTestId('registry-reorder-disabled-hint')).not.toBeInTheDocument();
 
     const searchInput = screen.getByTestId('registry-search-input');
@@ -1662,16 +1691,105 @@ describe('AdminRegistryPage', () => {
     expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
     expect(screen.queryByText('KitchenAid Stand Mixer')).not.toBeInTheDocument();
 
-    // Empty filtered state and Reset Filters button
+    // Empty filtered state and Reset Filters button clears both search and URL ?filter=
+    fireEvent.click(screen.getByTestId('registry-filter-most-wanted'));
+    expect(window.location.search).toBe('?tab=overview&filter=most-wanted');
     fireEvent.change(searchInput, { target: { value: 'non-existent-gift-xyz' } });
     expect(screen.getByTestId('registry-filtered-empty-state')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('registry-reset-filters-button'));
+    expect(window.location.search).toBe('?tab=overview');
     expect(screen.getByText('KitchenAid Stand Mixer')).toBeInTheDocument();
     expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
     expect(screen.getByText('Honeymoon Dinner Fund')).toBeInTheDocument();
 
     const results = await axe(container);
     expect(results).toHaveNoViolations();
+  });
+
+  it('excludes sample items from live registrySummary totals unless demo runtime is active', async () => {
+    const sampleItem = createMockRegistryItem({
+      id: 'sample-1',
+      name: 'Sample Honeymoon Fund',
+      category: 'Experiences',
+      price: 500,
+      isSample: true,
+      isMostWanted: true,
+      purchased: true,
+      amountContributed: 500,
+      contributors: [
+        createMockContributor({
+          id: 'sample-contributor-1',
+          name: 'Sample Guest',
+          amount: 500,
+          status: 'RESERVED',
+        }),
+      ],
+    });
+    const liveItem = createMockRegistryItem({
+      id: 'live-1',
+      name: 'Live Stand Mixer',
+      category: 'Kitchen',
+      price: 300,
+      isSample: false,
+      isMostWanted: false,
+      purchased: false,
+      amountContributed: 125,
+      contributors: [
+        createMockContributor({
+          id: 'live-contributor-1',
+          name: 'Real Guest',
+          amount: 125,
+          status: 'CONFIRMED',
+        }),
+      ],
+    });
+
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('/api/registry/items')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => [sampleItem, liveItem],
+        });
+      }
+      if (url.includes('/api/registry/stores')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [] }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ success: true, data: {} }),
+      });
+    });
+
+    // Live mode (default): excludes sampleItem from summary KPIs
+    const liveRender = renderWithProviders(
+      <main>
+        <AdminRegistryPage />
+      </main>
+    );
+
+    expect(await screen.findByText('Live Stand Mixer')).toBeInTheDocument();
+    expect(screen.getByTestId('registry-summary-total-funded')).toHaveTextContent('$125.00');
+    expect(screen.getByTestId('registry-summary-pending-holds')).toHaveTextContent('0');
+    expect(screen.getByTestId('registry-summary-claimed')).toHaveTextContent('0 of 1');
+    expect(screen.getByTestId('registry-summary-most-wanted')).toHaveTextContent('0');
+    liveRender.unmount();
+
+    // Demo mode: includes sampleItem in summary KPIs
+    setDemoRuntimeFlag(true);
+    renderWithProviders(
+      <main>
+        <AdminRegistryPage />
+      </main>
+    );
+
+    expect(await screen.findByText('Live Stand Mixer')).toBeInTheDocument();
+    expect(screen.getByTestId('registry-summary-total-funded')).toHaveTextContent('$625.00');
+    expect(screen.getByTestId('registry-summary-pending-holds')).toHaveTextContent('1');
+    expect(screen.getByTestId('registry-summary-claimed')).toHaveTextContent('1 of 2');
+    expect(screen.getByTestId('registry-summary-most-wanted')).toHaveTextContent('1');
   });
 
   it('filters mobile registry cards by contributor name and shows filtered empty state', async () => {

@@ -788,5 +788,35 @@ describe('useRegistry', () => {
       expect(result.current.giftTypeFilter).toBe('ALL');
       expect(result.current.filteredItems).toHaveLength(3);
     });
+
+    it('resets giftTypeFilter to ALL for non-admin guests when groupGiftingEnabled is false', async () => {
+      const physicalOnlyItems: RegistryItem[] = [
+        { ...mockItems[0], id: 'phys-1', name: 'Blender', itemType: 'PHYSICAL', isGroupGift: false },
+      ];
+      server.use(
+        http.get('/api/registry/items', () => HttpResponse.json(physicalOnlyItems)),
+        http.get('/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: false,
+              stripePublishableKey: null,
+              groupGiftingEnabled: false,
+            },
+          })
+        )
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      await waitFor(() => expect(result.current.groupGiftingEnabled).toBe(false));
+
+      act(() => {
+        result.current.setGiftTypeFilter('FUND');
+      });
+
+      expect(result.current.giftTypeFilter).toBe('ALL');
+      expect(result.current.filteredItems.map((i) => i.id)).toEqual(['phys-1']);
+    });
   });
 });

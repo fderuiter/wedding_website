@@ -24,6 +24,7 @@ import { FormGroup, Label, Input, Textarea, FormMessage, Select } from '@/compon
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { formatCurrency, formatDate } from '@/utils/intl';
 import { Button } from '@/components/ui/Button';
+import { useDialogRequestClose } from '@/components/ui/Dialog';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
 import { useShareItem } from '../hooks/useShareItem';
 import { useGuestSession } from '../context/GuestSessionContext';
@@ -228,6 +229,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   initialSimulatedCardId = 'approved_visa',
 }) => {
   const { resolvedTheme } = useTheme();
+  const dialogRequestClose = useDialogRequestClose();
+  const handleRequestClose = dialogRequestClose ?? onClose;
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);
   const { hasPasscodeSession } = useGuestSession();
@@ -253,7 +256,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const shouldFetchStandaloneCapabilities =
     shippingAddress === undefined &&
     !isDemoMode &&
-    Boolean(item.vendorUrl) &&
+    !isFund &&
     (isAdmin || hasLockedCodeOnce || hasPasscodeSession);
   const standaloneCapabilities = useRegistryCapabilities({
     enabled: shouldFetchStandaloneCapabilities,
@@ -549,21 +552,45 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const activeReconciledReceipt =
     reconciledReceipt && reconciledReceipt.itemId === item.id ? reconciledReceipt : null;
   const isConfirmedSuccess = isSuccess || Boolean(activeReconciledReceipt);
+  const activeClaimKey = claimActions
+    ? `${claimActions.confirmToken}:${claimActions.cancelToken}`
+    : '';
+  const postClaimStatus: 'RESERVED' | 'CONFIRMED' | 'CANCELLED' =
+    postClaimOverride && postClaimOverride.key === activeClaimKey
+      ? postClaimOverride.status
+      : claimActions?.status === 'CONFIRMED'
+        ? 'CONFIRMED'
+        : claimActions?.status === 'CANCELLED'
+          ? 'CANCELLED'
+          : 'RESERVED';
+  const hasPreSubmitDraftInput =
+    contributorName.trim().length > 0 ||
+    email.trim().length > 0 ||
+    message.trim().length > 0 ||
+    ((isFund || item.isGroupGift) && !isWholeUnitSelection && String(amount).trim().length > 0) ||
+    (isWholeUnitSelection && selectedUnits > 1) ||
+    addressLine1.trim().length > 0 ||
+    addressLine2.trim().length > 0 ||
+    city.trim().length > 0 ||
+    state.trim().length > 0 ||
+    zipCode.trim().length > 0 ||
+    country.trim().length > 0;
+  const hasPostClaimTrackingInput =
+    retailerOrderNumber.trim().length > 0 ||
+    carrier.trim().length > 0 ||
+    trackingNumber.trim().length > 0;
+  const isPostClaimTrackingDirty = Boolean(
+    isConfirmedSuccess &&
+      claimActions &&
+      postClaimStatus === 'RESERVED' &&
+      !isFund &&
+      isClaimMode &&
+      hasPostClaimTrackingInput
+  );
   const isFormDirty = Boolean(
-    !isConfirmedSuccess &&
-      editedDraftItemId === item.id &&
-      (contributorName.trim().length > 0 ||
-        email.trim().length > 0 ||
-        message.trim().length > 0 ||
-        (item.isGroupGift && !isWholeUnitSelection && String(amount).trim().length > 0) ||
-        (isWholeUnitSelection && selectedUnits > 1) ||
-        retailerOrderNumber.trim().length > 0 ||
-        carrier.trim().length > 0 ||
-        trackingNumber.trim().length > 0 ||
-        addressLine1.trim().length > 0 ||
-        city.trim().length > 0 ||
-        state.trim().length > 0 ||
-        zipCode.trim().length > 0)
+    editedDraftItemId === item.id &&
+      ((!isConfirmedSuccess && (hasPreSubmitDraftInput || hasPostClaimTrackingInput)) ||
+        isPostClaimTrackingDirty)
   );
 
   useEffect(() => {
@@ -1218,17 +1245,6 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
 
   const activeReceiptKey = `${item.id}-${receiptTransactionId || 'recorded'}-${isConfirmedSuccess ? 'ok' : 'idle'}`;
   const receiptCopied = copiedReceiptKey === activeReceiptKey;
-  const activeClaimKey = claimActions
-    ? `${claimActions.confirmToken}:${claimActions.cancelToken}`
-    : '';
-  const postClaimStatus: 'RESERVED' | 'CONFIRMED' | 'CANCELLED' =
-    postClaimOverride && postClaimOverride.key === activeClaimKey
-      ? postClaimOverride.status
-      : claimActions?.status === 'CONFIRMED'
-        ? 'CONFIRMED'
-        : claimActions?.status === 'CANCELLED'
-          ? 'CANCELLED'
-          : 'RESERVED';
   const isDirectTransferConfirmedSuccess = Boolean(
     isDirectMode &&
       (confirmedDirectTransferKey === item.id || claimActions?.status === 'CONFIRMED')
@@ -1245,7 +1261,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
 
     try {
       const claimPayload: Record<string, string> = { token };
-      if (action === 'confirm' && isVendorUrlSafe && isClaimMode) {
+      if (action === 'confirm' && !isFund && isClaimMode) {
         const cleanOrderNumber = retailerOrderNumber.trim();
         const cleanCarrier = carrier.trim();
         const cleanTracking = trackingNumber.trim();
@@ -1615,7 +1631,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         variant="ghost"
         size="sm"
         className="absolute top-3 right-3 z-10 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-sm"
-        onClick={onClose}
+        onClick={handleRequestClose}
         aria-label="Close modal"
       >
         <Icon name="X" className="w-5 h-5" />
@@ -2072,7 +2088,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                   <p className="text-xs text-gray-700 dark:text-gray-300">
                     Your claim holds this gift so no one else buys a duplicate. Confirm below once your payment or order is sent, or cancel if your plans change.
                   </p>
-                  {isVendorUrlSafe && isClaimMode && (
+                  {!isFund && isClaimMode && (
                     <div
                       data-testid="external-order-tracking-fields"
                       className="p-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-2.5"
@@ -2086,7 +2102,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                           type="text"
                           placeholder="e.g. 114-3941689-8772232"
                           value={retailerOrderNumber}
-                          onChange={(e) => setRetailerOrderNumber(e.target.value)}
+                          onChange={(e) => {
+                            markDraftEdited();
+                            setRetailerOrderNumber(e.target.value);
+                          }}
                           busy={isClaimActionPending}
                           maxLength={120}
                         />
@@ -2098,7 +2117,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                             type="text"
                             placeholder="e.g. UPS, FedEx, USPS"
                             value={carrier}
-                            onChange={(e) => setCarrier(e.target.value)}
+                            onChange={(e) => {
+                              markDraftEdited();
+                              setCarrier(e.target.value);
+                            }}
                             busy={isClaimActionPending}
                             maxLength={100}
                           />
@@ -2109,7 +2131,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                             type="text"
                             placeholder="e.g. 1Z999AA10123456784"
                             value={trackingNumber}
-                            onChange={(e) => setTrackingNumber(e.target.value)}
+                            onChange={(e) => {
+                              markDraftEdited();
+                              setTrackingNumber(e.target.value);
+                            }}
                             busy={isClaimActionPending}
                             maxLength={120}
                           />
@@ -2153,7 +2178,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                   <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
                     Payment completion confirmed — the couple has been notified of your gift!
                   </p>
-                  {isVendorUrlSafe &&
+                  {!isFund &&
                     isClaimMode &&
                     (retailerOrderNumber.trim() || carrier.trim() || trackingNumber.trim()) && (
                     <div
@@ -2187,7 +2212,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               <Icon name={receiptCopied ? 'Check' : 'Copy'} className="w-4 h-4" />
               {receiptCopied ? 'Receipt Copied!' : 'Copy Receipt'}
             </Button>
-            <Button variant="primary" onClick={onClose} className="w-full">
+            <Button variant="primary" onClick={handleRequestClose} className="w-full">
               Done
             </Button>
           </div>
@@ -2489,10 +2514,14 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                         size="sm"
                         aria-pressed={isSelected}
                         disabled={isSubmitting}
-                        onClick={() => handlePresetClick(preset)}
+                        onClick={() => {
+                          markDraftEdited();
+                          handlePresetClick(preset);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
+                            markDraftEdited();
                             handlePresetClick(preset);
                           }
                         }}
@@ -2513,10 +2542,14 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                         size="sm"
                         aria-pressed={isSelected}
                         disabled={isSubmitting}
-                        onClick={() => handlePresetClick(remainingAmount)}
+                        onClick={() => {
+                          markDraftEdited();
+                          handlePresetClick(remainingAmount);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
+                            markDraftEdited();
                             handlePresetClick(remainingAmount);
                           }
                         }}
@@ -2708,7 +2741,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                     type="text"
                     placeholder="123 Maple Street"
                     value={addressLine1}
-                    onChange={(e) => setAddressLine1(e.target.value)}
+                    onChange={(e) => {
+                      markDraftEdited();
+                      setAddressLine1(e.target.value);
+                    }}
                     busy={isBusy}
                     maxLength={200}
                     autoComplete="address-line1"
@@ -2730,7 +2766,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                     type="text"
                     placeholder="Apt 4B"
                     value={addressLine2}
-                    onChange={(e) => setAddressLine2(e.target.value)}
+                    onChange={(e) => {
+                      markDraftEdited();
+                      setAddressLine2(e.target.value);
+                    }}
                     busy={isBusy}
                     maxLength={200}
                     autoComplete="address-line2"
@@ -2751,7 +2790,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                       type="text"
                       placeholder="Austin"
                       value={city}
-                      onChange={(e) => setCity(e.target.value)}
+                      onChange={(e) => {
+                        markDraftEdited();
+                        setCity(e.target.value);
+                      }}
                       busy={isBusy}
                       maxLength={100}
                       autoComplete="address-level2"
@@ -2769,7 +2811,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                       type="text"
                       placeholder="TX"
                       value={state}
-                      onChange={(e) => setState(e.target.value)}
+                      onChange={(e) => {
+                        markDraftEdited();
+                        setState(e.target.value);
+                      }}
                       busy={isBusy}
                       maxLength={100}
                       autoComplete="address-level1"
@@ -2789,7 +2834,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                       type="text"
                       placeholder="78701"
                       value={zipCode}
-                      onChange={(e) => setZipCode(e.target.value)}
+                      onChange={(e) => {
+                        markDraftEdited();
+                        setZipCode(e.target.value);
+                      }}
                       busy={isBusy}
                       maxLength={20}
                       autoComplete="postal-code"
@@ -2807,7 +2855,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                       type="text"
                       placeholder="United States"
                       value={country}
-                      onChange={(e) => setCountry(e.target.value)}
+                      onChange={(e) => {
+                        markDraftEdited();
+                        setCountry(e.target.value);
+                      }}
                       busy={isBusy}
                       maxLength={100}
                       autoComplete="country-name"
@@ -2828,7 +2879,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             <Textarea
               placeholder="Warm wishes for the couple..."
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => {
+                markDraftEdited();
+                setMessage(e.target.value);
+              }}
               busy={isBusy}
               maxLength={1000}
               rows={3}

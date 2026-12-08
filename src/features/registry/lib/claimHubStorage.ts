@@ -281,6 +281,75 @@ export function removeStoredSessionClaimHoldsByTokens(tokens: string[]): void {
   }
 }
 
+export interface ClaimHubReconciliationHold {
+  contributorId?: string;
+  status?: string;
+  confirmToken?: string;
+  cancelToken?: string;
+}
+
+export function reconcileStoredSessionClaimHolds(
+  queriedTokens: string[],
+  serverHolds: ClaimHubReconciliationHold[]
+): void {
+  const storage = getAvailableStorage();
+  if (!storage || queriedTokens.length === 0) return;
+
+  const queriedTokenSet = new Set(queriedTokens.map((t) => t.trim()).filter(Boolean));
+  if (queriedTokenSet.size === 0) return;
+
+  const activeTokenSet = new Set<string>();
+  const activeContributorIds = new Set<string>();
+
+  for (const hold of serverHolds) {
+    if ((hold.status ?? '').toUpperCase() !== 'RESERVED') {
+      continue;
+    }
+    const confirmToken = hold.confirmToken?.trim();
+    const cancelToken = hold.cancelToken?.trim();
+    const contributorId = hold.contributorId?.trim();
+    if (confirmToken) activeTokenSet.add(confirmToken);
+    if (cancelToken) activeTokenSet.add(cancelToken);
+    if (contributorId) activeContributorIds.add(contributorId);
+    if (confirmToken) {
+      const parsedId = extractContributorIdFromCompactToken(confirmToken);
+      if (parsedId) activeContributorIds.add(parsedId);
+    }
+  }
+
+  try {
+    const existing = readStoredSessionClaimHolds();
+    const filtered = existing.filter((entry) => {
+      const wasQueried =
+        queriedTokenSet.has(entry.confirmToken) ||
+        queriedTokenSet.has(entry.cancelToken);
+      if (!wasQueried) {
+        return true;
+      }
+      if (
+        activeTokenSet.has(entry.confirmToken) ||
+        activeTokenSet.has(entry.cancelToken)
+      ) {
+        return true;
+      }
+      const entryContributorId = extractContributorIdFromCompactToken(entry.confirmToken);
+      if (entryContributorId && activeContributorIds.has(entryContributorId)) {
+        return true;
+      }
+      return false;
+    });
+
+    if (filtered.length !== existing.length) {
+      writeEntries(storage, filtered);
+      const legacySession = getSecondarySessionStorage(storage);
+      legacySession?.removeItem(CLAIM_HUB_STORAGE_KEY);
+      notifyClaimHubUpdated();
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function subscribeClaimHubStorage(
   listener: () => void,
   options?: { crossTabOnly?: boolean }

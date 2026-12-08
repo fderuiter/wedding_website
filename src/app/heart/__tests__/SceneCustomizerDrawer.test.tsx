@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import HeartClient from '../HeartClient';
 import HeartScene from '../components/HeartScene';
+import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { SCENE_3D_TOKEN_KEYS } from '@/lib/theme/scene3d';
 
@@ -9,8 +10,16 @@ let canvasMountCount = 0;
 
 jest.mock('next/dynamic', () => ({
   __esModule: true,
-  default: () => {
-    return function MockDynamic(props: React.ComponentProps<typeof HeartScene>) {
+  default: (loader: () => Promise<unknown>) => {
+    const isDrawer = loader.toString().includes('SceneCustomizerDrawer');
+    if (isDrawer) {
+      return function MockDynamicDrawer(
+        props: React.ComponentProps<typeof SceneCustomizerDrawer>,
+      ) {
+        return <SceneCustomizerDrawer {...props} />;
+      };
+    }
+    return function MockDynamicHeartScene(props: React.ComponentProps<typeof HeartScene>) {
       return <HeartScene {...props} />;
     };
   },

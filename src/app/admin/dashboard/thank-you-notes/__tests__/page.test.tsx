@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import ThankYouNotesPage from '../page';
 import { ToastProvider } from '@/components/ui/ToastProvider';
@@ -179,7 +179,8 @@ describe('ThankYouNotesPage', () => {
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('search=Alice')
+        expect.stringContaining('search=Alice'),
+        { signal: expect.any(AbortSignal) }
       );
     });
 
@@ -190,7 +191,8 @@ describe('ThankYouNotesPage', () => {
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('status=Unsent')
+        expect.stringContaining('status=Unsent'),
+        { signal: expect.any(AbortSignal) }
       );
     });
   });
@@ -522,7 +524,8 @@ describe('ThankYouNotesPage', () => {
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('page=2')
+        expect.stringContaining('page=2'),
+        { signal: expect.any(AbortSignal) }
       );
     });
   });
@@ -1368,7 +1371,8 @@ describe('ThankYouNotesPage', () => {
 
       expect(await screen.findByRole('button', { name: /Taylor Household/i })).toBeInTheDocument();
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('/wedding_website/demo/api/admin/invitation-codes/catalog?')
+        expect.stringContaining('/wedding_website/demo/api/admin/invitation-codes/catalog?'),
+        { signal: expect.any(AbortSignal) }
       );
     } finally {
       process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath;
@@ -1476,8 +1480,11 @@ describe('ThankYouNotesPage', () => {
     const skipCheckbox = screen.getByLabelText('Skip unaddressed labels') as HTMLInputElement;
     expect(skipCheckbox.checked).toBe(true);
 
-    // 2. Matched address-collection banner renders and merges cleanly via /api/admin/invitation-codes/merge
+    // 2. Invitation catalog is lazy-loaded when a linking workflow opens, then matched address-collection banner renders and merges cleanly
+    expect(screen.queryByTestId('matched-households-banner')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
     const banner = await screen.findByTestId('matched-households-banner');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(banner).toHaveTextContent('1 guest address submission matched invited households');
     fireEvent.click(
       within(banner).getByRole('button', { name: /Review & Merge into Households/i })
@@ -1507,7 +1514,8 @@ describe('ThankYouNotesPage', () => {
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('contributorStatus=ALL')
+        expect.stringContaining('contributorStatus=ALL'),
+        { signal: expect.any(AbortSignal) }
       );
     });
 
@@ -1515,7 +1523,8 @@ describe('ThankYouNotesPage', () => {
     fireEvent.change(lifecycleSelect, { target: { value: 'RESERVED' } });
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('contributorStatus=RESERVED')
+        expect.stringContaining('contributorStatus=RESERVED'),
+        { signal: expect.any(AbortSignal) }
       );
     });
 
@@ -1642,5 +1651,342 @@ describe('ThankYouNotesPage', () => {
     expect(emptyStatus).toHaveAttribute('aria-atomic', 'true');
     expect(emptyStatus).not.toHaveClass('sr-only');
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('debounces main search by 250ms and aborts stale in-flight requests on rapid typing', async () => {
+    jest.useFakeTimers();
+    try {
+      const searchSignals: AbortSignal[] = [];
+      let rejectFirstSearch: ((reason?: unknown) => void) | null = null;
+      let resolveSecondSearch: ((value: unknown) => void) | null = null;
+
+      (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+        if (url.includes('/api/admin/thank-you-notes')) {
+          if (url.includes('search=Alice')) {
+            if (options?.signal) {
+              searchSignals.push(options.signal);
+            }
+            return new Promise((_resolve, reject) => {
+              rejectFirstSearch = reject;
+            });
+          }
+          if (url.includes('search=Bob')) {
+            if (options?.signal) {
+              searchSignals.push(options.signal);
+            }
+            return new Promise((resolve) => {
+              resolveSecondSearch = resolve;
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            json: async () => mockData,
+          });
+        }
+        return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+      });
+
+      render(
+        <ToastProvider>
+          <ThankYouNotesPage />
+        </ToastProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+      });
+
+      const searchInput = screen.getByPlaceholderText('Search contributor name or gift item...');
+
+      // Type 5 keystrokes rapidly within the 250ms debounce window
+      for (const partial of ['A', 'Al', 'Ali', 'Alic', 'Alice']) {
+        fireEvent.change(searchInput, { target: { value: partial } });
+      }
+
+      act(() => {
+        jest.advanceTimersByTime(249);
+      });
+
+      const searchCallsBeforeDebounce = (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+        String(url).includes('search=')
+      );
+      expect(searchCallsBeforeDebounce).toHaveLength(0);
+
+      // Crossing 250ms fires exactly 1 request instead of 5
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+
+      await waitFor(() => {
+        const searchCallsAfterDebounce = (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+          String(url).includes('search=')
+        );
+        expect(searchCallsAfterDebounce).toHaveLength(1);
+        expect(searchCallsAfterDebounce[0][0]).toContain('search=Alice');
+        expect(searchCallsAfterDebounce[0][1]).toEqual({ signal: expect.any(AbortSignal) });
+      });
+
+      expect(searchSignals[0]?.aborted).toBe(false);
+
+      // Type a new query while "Alice" is still in flight
+      fireEvent.change(searchInput, { target: { value: 'Bob' } });
+      act(() => {
+        jest.advanceTimersByTime(250);
+      });
+
+      await waitFor(() => {
+        expect(searchSignals).toHaveLength(2);
+      });
+
+      // The superseded "Alice" request is aborted
+      expect(searchSignals[0]?.aborted).toBe(true);
+      expect(searchSignals[1]?.aborted).toBe(false);
+
+      // Rejecting the aborted request must not show an error alert or clear loading state
+      await act(async () => {
+        rejectFirstSearch?.(new DOMException('The operation was aborted.', 'AbortError'));
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent('Loading contributor records...');
+
+      // Resolving the active "Bob" request renders the updated list
+      await act(async () => {
+        resolveSecondSearch?.({
+          ok: true,
+          json: async () => ({
+            ...mockData,
+            items: [mockData.items[1]],
+          }),
+        });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Bob Smith')).toBeInTheDocument();
+        expect(screen.queryByText('Alice Johnson')).not.toBeInTheDocument();
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('debounces household search by 250ms, aborts superseded requests, ignores out-of-order responses, and clears immediately on blank input', async () => {
+    jest.useFakeTimers();
+    try {
+      const householdSignals: AbortSignal[] = [];
+      let resolveStaleRequest: ((value: unknown) => void) | null = null;
+      let resolveFreshRequest: ((value: unknown) => void) | null = null;
+
+      (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+        if (url.includes('/api/admin/invitation-codes/catalog?limit=500')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, data: { items: [] } }),
+          });
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog?search=')) {
+          if (options?.signal) {
+            householdSignals.push(options.signal);
+          }
+          if (url.includes('search=Tay&')) {
+            return new Promise((resolve) => {
+              resolveStaleRequest = resolve;
+            });
+          }
+          if (url.includes('search=Taylor&')) {
+            return new Promise((resolve) => {
+              resolveFreshRequest = resolve;
+            });
+          }
+        }
+        if (url.includes('/api/registry/items')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, data: { items: [] } }),
+          });
+        }
+        if (url.includes('/api/admin/thank-you-notes')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => mockData,
+          });
+        }
+        return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+      });
+
+      render(
+        <ToastProvider>
+          <ThankYouNotesPage />
+        </ToastProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+      const householdInput = screen.getByLabelText('Search guest household for Alice Johnson');
+
+      // Rapid keystrokes fire 0 requests before 250ms
+      for (const partial of ['T', 'Ta', 'Tay']) {
+        fireEvent.change(householdInput, { target: { value: partial } });
+      }
+
+      act(() => {
+        jest.advanceTimersByTime(249);
+      });
+
+      const householdCallsBeforeDebounce = (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+        String(url).includes('/api/admin/invitation-codes/catalog?search=')
+      );
+      expect(householdCallsBeforeDebounce).toHaveLength(0);
+
+      // Crossing 250ms fires 1 request for "Tay"
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+
+      await waitFor(() => {
+        expect(householdSignals).toHaveLength(1);
+      });
+      expect(householdSignals[0]?.aborted).toBe(false);
+
+      // Type "Taylor" before "Tay" resolves -> aborts "Tay" and schedules "Taylor"
+      fireEvent.change(householdInput, { target: { value: 'Taylor' } });
+      expect(householdSignals[0]?.aborted).toBe(true);
+
+      act(() => {
+        jest.advanceTimersByTime(250);
+      });
+
+      await waitFor(() => {
+        expect(householdSignals).toHaveLength(2);
+      });
+      expect(householdSignals[1]?.aborted).toBe(false);
+
+      // Newer "Taylor" response resolves first
+      await act(async () => {
+        resolveFreshRequest?.({
+          ok: true,
+          json: async () => ({
+            data: {
+              items: [
+                {
+                  id: 'inv-taylor',
+                  code: 'TAYLOR26',
+                  guestName: 'Taylor Household',
+                },
+              ],
+            },
+          }),
+        });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Taylor Household/i })).toBeInTheDocument();
+      });
+
+      // Stale "Tay" response resolves out of order afterwards and must NOT overwrite newer results
+      await act(async () => {
+        resolveStaleRequest?.({
+          ok: true,
+          json: async () => ({
+            data: {
+              items: [
+                {
+                  id: 'inv-stale',
+                  code: 'STALE26',
+                  guestName: 'Stale Tay Household',
+                },
+              ],
+            },
+          }),
+        });
+        await Promise.resolve();
+      });
+
+      expect(screen.getByRole('button', { name: /Taylor Household/i })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Stale Tay Household/i })).not.toBeInTheDocument();
+
+      // Clearing the input clears results immediately without waiting for the debounce timer
+      fireEvent.change(householdInput, { target: { value: '' } });
+      expect(screen.queryByRole('button', { name: /Taylor Household/i })).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not fetch the 500-row invitation catalog on mount and deduplicates catalog fetches across repeated linking workflows', async () => {
+    (global.fetch as jest.Mock).mockImplementation((url: string) => {
+      if (url.includes('/api/admin/invitation-codes/catalog?limit=500')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              items: [
+                {
+                  id: 'inv-1',
+                  code: 'CLARA26',
+                  guestName: 'Aunt Clara',
+                  householdName: 'Clara Household',
+                  partyTags: ['Bride'],
+                },
+              ],
+            },
+          }),
+        });
+      }
+      if (url.includes('/api/registry/items')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { items: [] } }),
+        });
+      }
+      if (url.includes('/api/admin/thank-you-notes')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => mockData,
+        });
+      }
+      return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+    });
+
+    render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+    });
+
+    const getCatalogCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+        String(url).includes('/api/admin/invitation-codes/catalog?limit=500')
+      );
+
+    // Zero catalog fetches on initial mount
+    expect(getCatalogCalls()).toHaveLength(0);
+
+    // First edit opens linking workflow -> triggers 1 catalog fetch
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+    await waitFor(() => {
+      expect(getCatalogCalls()).toHaveLength(1);
+    });
+    expect(getCatalogCalls()[0][1]).toEqual({ signal: expect.any(AbortSignal) });
+
+    // Cancel and open edit on another row, then open offline gift form -> still only 1 catalog fetch
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Bob Smith' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record Offline Gift' }));
+
+    await screen.findByLabelText('Contributor Name');
+    expect(getCatalogCalls()).toHaveLength(1);
   });
 });

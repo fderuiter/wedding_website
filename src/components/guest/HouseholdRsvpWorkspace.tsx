@@ -15,6 +15,7 @@ import type {
   GuestHouseholdMemberItem,
   GuestPartyRosterMemberInput,
 } from '@/hooks/useGuestAddressPortal';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import {
   useScheduleRsvpManager,
   type ScheduleHouseholdMember,
@@ -97,10 +98,12 @@ function HouseholdRsvpWorkspaceComponent({
   const receiptCardRef = useRef<HTMLElement | null>(null);
   const receiptHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const eventsSectionRef = useRef<HTMLElement | null>(null);
+  const eventsHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const isMountedRef = useRef(true);
   const isInternalRosterSaveRef = useRef(false);
   const hasLoadedScheduleOnceRef = useRef(Boolean(initialSchedule));
   const { requestFocusHandoff } = useFocusHandoff();
+  const prefersReducedMotion = useReducedMotion();
 
   const initialMappedEvents = useMemo(
     () =>
@@ -1335,10 +1338,14 @@ function HouseholdRsvpWorkspaceComponent({
     }
 
     setIsReceiptCollapsed(false);
-    requestFocusHandoff(() => {
-      receiptCardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-      return receiptHeadingRef.current;
-    });
+    const scrollBehavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+    requestFocusHandoff(
+      () => {
+        receiptCardRef.current?.scrollIntoView?.({ behavior: scrollBehavior, block: 'nearest' });
+        return receiptHeadingRef.current;
+      },
+      { preventScroll: true }
+    );
     onSubmitted?.();
   }, [
     cancelPendingDraftTimers,
@@ -1348,6 +1355,7 @@ function HouseholdRsvpWorkspaceComponent({
     legacyStandingDietary,
     onSubmitted,
     partyDrafts,
+    prefersReducedMotion,
     requestFocusHandoff,
     rsvpManager,
     storageKey,
@@ -1358,8 +1366,13 @@ function HouseholdRsvpWorkspaceComponent({
   }, []);
 
   const handleEditResponses = useCallback(() => {
-    eventsSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-  }, []);
+    const scrollBehavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+    eventsSectionRef.current?.scrollIntoView?.({ behavior: scrollBehavior, block: 'start' });
+    requestFocusHandoff(() => eventsHeadingRef.current ?? eventsSectionRef.current, {
+      preventScroll: true,
+      fallback: () => eventsSectionRef.current,
+    });
+  }, [prefersReducedMotion, requestFocusHandoff]);
 
   const plusOneRailMeta = useMemo(() => {
     const attendingById: Record<string, boolean> = {};
@@ -1518,8 +1531,10 @@ function HouseholdRsvpWorkspaceComponent({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2.5">
                 <h2
+                  ref={eventsHeadingRef}
                   id={`rsvp-workspace-events-heading-${surfaceId}`}
-                  className="text-lg sm:text-xl font-bold text-[var(--color-primary-text)] dark:text-red-300"
+                  tabIndex={-1}
+                  className="text-lg sm:text-xl font-bold text-[var(--color-primary-text)] dark:text-red-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 rounded"
                 >
                   2. All Invited Events
                 </h2>

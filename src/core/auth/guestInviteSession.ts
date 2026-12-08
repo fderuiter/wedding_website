@@ -2,11 +2,13 @@ import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';
 import {
   buildHydratedGuestInvitation,
   getOrLoadGuestSession,
   setHydratedGuestInvitation,
 } from '@/lib/requestContext';
+import type { GuestWorkspaceBootstrapSnapshot } from '@/types/guestBootstrap';
 import { getSafeCallbackUrl, normalizeSafeCallbackPath } from '@/utils/safeCallbackUrl';
 import { isStaticExportBuild, redirectWithSeeOther } from './adminPageGuard';
 import { isAdminRequest } from './auth.server';
@@ -36,8 +38,20 @@ import {
   resolveEdgeRequestSubdomain,
   verifyEdgeTenantClaims,
 } from './tenantClaims';
-import { verifyNodeTenantClaims } from './tenantClaims.node';
-import { readRequestCookie, readRequestCookieCandidates } from './tokenCookieHelpers';
+import {
+  resolveTenantClaimsForSigning,
+  verifyNodeTenantClaims,
+} from './tenantClaims.node';
+import {
+  findVerifiedRequestCookie,
+  readRequestCookie,
+  readRequestCookieCandidates,
+} from './tokenCookieHelpers';
+
+export const PRIVATE_SESSION_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  Vary: 'Cookie',
+} as const;
 
 export {
   GUEST_INVITE_COOKIE,
@@ -227,6 +241,96 @@ async function resolveServerCookieGuestInviteSession(): Promise<GuestInviteSessi
   }
 
   return null;
+}
+
+interface GuestInviteSessionSubject {
+  id?: string | null;
+  code: string;
+  guestName: string;
+}
+
+interface IssueGuestInviteSessionOptions {
+  includeBootstrap?: boolean;
+}
+
+interface IssuedGuestInviteSession {
+  token: string;
+  bootstrap?: GuestWorkspaceBootstrapSnapshot;
+}
+
+/**
+ * Issues a guest invitation session token for a verified household record:
+ * marks SENT broadcast recipients as VIEWED, reuses a matching verified
+ * `guest_invite_session` cookie when present, signs a fresh token otherwise,
+ * and optionally hydrates and builds the guest workspace bootstrap snapshot.
+ */
+export async function issueGuestInviteSession<T extends GuestInviteSessionSubject>(
+  invite: T,
+  request: NextRequest,
+  options?: IssueGuestInviteSessionOptions
+): Promise<IssuedGuestInviteSession> {
+  if (invite.id && typeof prisma.broadcastRecipient?.updateMany === 'function') {
+    await prisma.broadcastRecipient.updateMany({
+      where: {
+        invitationCodeId: invite.id,
+        status: 'SENT',
+      },
+      data: {
+        status: 'VIEWED',
+      },
+    });
+  }
+
+  let token: string | null = null;
+  if (
+    typeof findVerifiedRequestCookie === 'function' &&
+    typeof verifyGuestInviteSessionToken === 'function'
+  ) {
+    const verifiedExisting = await findVerifiedRequestCookie(
+      GUEST_INVITE_COOKIE,
+      request,
+      async (candidate) => {
+        const existingPayload = await verifyGuestInviteSessionToken(candidate);
+        if (
+          existingPayload &&
+          existingPayload.code.trim().toUpperCase() === invite.code.trim().toUpperCase() &&
+          existingPayload.guestName === invite.guestName &&
+          (await verifyNodeTenantClaims(existingPayload, request))
+        ) {
+          return existingPayload;
+        }
+        return null;
+      },
+      { suppressErrors: true }
+    );
+    if (verifiedExisting) {
+      token = verifiedExisting.token;
+    }
+  }
+
+  if (!token) {
+    const tenantClaims = await resolveTenantClaimsForSigning(request);
+    token = await signGuestInviteSessionToken({
+      code: invite.code,
+      guestName: invite.guestName,
+      ...tenantClaims,
+    });
+  }
+
+  let bootstrap: GuestWorkspaceBootstrapSnapshot | undefined;
+  if (options?.includeBootstrap) {
+    setHydratedGuestInvitation(
+      buildHydratedGuestInvitation(
+        invite as unknown as Record<string, unknown>,
+        invite.code,
+        invite.guestName
+      ),
+      request
+    );
+    bootstrap = await buildGuestWorkspaceBootstrap(invite.code, request);
+  }
+
+  return { token, bootstrap };
 }
 
 /**

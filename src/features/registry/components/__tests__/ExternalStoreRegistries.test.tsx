@@ -613,7 +613,7 @@ describe('External Store Registries UI & Accessibility', () => {
       );
       fireEvent.click(verifyBtn);
       expect(
-        await screen.findByRole('dialog', { name: 'Session Expired' }),
+        await screen.findByRole('dialog', { name: 'Verify Invitation Code' }),
       ).toBeInTheDocument();
       unmount();
 

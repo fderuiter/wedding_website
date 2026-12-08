@@ -36,23 +36,53 @@ export const PriceRangeFilter: React.FC<PriceRangeFilterProps> = ({ min, max, va
     onChange([minValue, newMax]);
   };
 
-  const clampToBounds = (val: number) => Math.max(min, Math.min(max, val));
-  const presets: Array<{ id: string; label: string; range: [number, number] }> = [
-    { id: 'any', label: 'Any', range: [min, max] },
-    { id: 'under-50', label: 'Under $50', range: [min, clampToBounds(50)] },
-    { id: '50-150', label: '$50-$150', range: [clampToBounds(50), clampToBounds(150)] },
-    { id: '150-plus', label: '$150+', range: [clampToBounds(150), max] },
+  const fixedPresetCandidates: Array<{
+    id: string;
+    label: string;
+    rawMin: number;
+    rawMax: number;
+  }> = [
+    { id: 'under-50', label: 'Under $50', rawMin: min, rawMax: 50 },
+    { id: '50-150', label: '$50-$150', rawMin: 50, rawMax: 150 },
+    { id: '150-plus', label: '$150+', rawMin: 150, rawMax: max },
   ];
 
+  const seenRanges = new Set<string>([`${min}:${max}`]);
+  const validFixedPresets: Array<{ id: string; label: string; range: [number, number] }> = [];
+  for (const candidate of fixedPresetCandidates) {
+    const start = Math.max(min, candidate.rawMin);
+    const end = Math.min(max, candidate.rawMax);
+    if (start >= end) {
+      continue;
+    }
+    const rangeKey = `${start}:${end}`;
+    if (seenRanges.has(rangeKey)) {
+      continue;
+    }
+    seenRanges.add(rangeKey);
+    validFixedPresets.push({
+      id: candidate.id,
+      label: candidate.label,
+      range: [start, end],
+    });
+  }
+
+  const presets: Array<{ id: string; label: string; range: [number, number] }> =
+    validFixedPresets.length > 0
+      ? [{ id: 'any', label: 'Any', range: [min, max] }, ...validFixedPresets]
+      : [];
+
   const activePresetId =
-    minValue === min && maxValue === max
-      ? 'any'
-      : presets.find(
-        (preset) =>
-          preset.id !== 'any' &&
-            preset.range[0] === minValue &&
-            preset.range[1] === maxValue
-      )?.id ?? null;
+    presets.find(
+      (preset) => preset.range[0] === minValue && preset.range[1] === maxValue
+    )?.id ?? null;
+
+  const presetGridClass =
+    presets.length === 2
+      ? 'grid grid-cols-2 gap-2'
+      : presets.length === 3
+        ? 'grid grid-cols-3 gap-2'
+        : 'grid grid-cols-2 sm:grid-cols-4 gap-2';
 
   const formattedMin = formatCurrency(minValue);
   const formattedMax = formatCurrency(maxValue);
@@ -66,30 +96,32 @@ export const PriceRangeFilter: React.FC<PriceRangeFilterProps> = ({ min, max, va
       <Label className="text-sm font-medium text-foreground">
         Price range: {priceDisplay}
       </Label>
-      <div
-        role="group"
-        aria-label="Price presets"
-        className="grid grid-cols-2 sm:grid-cols-4 gap-2"
-      >
-        {presets.map((preset) => {
-          const isActive = activePresetId === preset.id;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              aria-pressed={isActive}
-              onClick={() => onChange(preset.range)}
-              className={`min-h-9 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                isActive
-                  ? 'bg-primary text-[var(--color-text-on-primary,#ffffff)] border-primary shadow-xs'
-                  : 'bg-white dark:bg-gray-900 text-foreground border-stone-300 dark:border-gray-600 hover:bg-stone-100 dark:hover:bg-gray-800'
-              }`}
-            >
-              {preset.label}
-            </button>
-          );
-        })}
-      </div>
+      {presets.length > 0 && (
+        <div
+          role="group"
+          aria-label="Price presets"
+          className={presetGridClass}
+        >
+          {presets.map((preset) => {
+            const isActive = activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={isActive}
+                onClick={() => onChange(preset.range)}
+                className={`min-h-9 px-2 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  isActive
+                    ? 'bg-primary text-[var(--color-text-on-primary,#ffffff)] border-primary shadow-xs'
+                    : 'bg-white dark:bg-gray-900 text-foreground border-stone-300 dark:border-gray-600 hover:bg-stone-100 dark:hover:bg-gray-800'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
         <div className="flex flex-col gap-1">
           <span className="text-xs font-medium text-muted-text">

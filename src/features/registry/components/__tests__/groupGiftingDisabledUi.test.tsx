@@ -3,8 +3,14 @@ import RegistryCard from '../RegistryCard';
 import RegistryItemCard from '../RegistryItemCard';
 import RegistryItemForm from '../RegistryItemForm';
 import { RegistryPreviewTable, type PreviewRegistryItem } from '../RegistryPreviewTable';
+import RegistryPage from '../../pages/index';
+import { useRegistry } from '../../hooks/useRegistry';
 import { apiClient } from '@/lib/apiClient';
 import type { RegistryItem } from '../../types';
+
+jest.mock('../../hooks/useRegistry', () => ({
+  useRegistry: jest.fn(),
+}));
 
 jest.mock('@/lib/apiClient', () => ({
   apiClient: {
@@ -248,6 +254,80 @@ describe('Group Gifting Disabled UI Projection & Admin Warnings', () => {
         'href',
         '/admin/dashboard/settings'
       );
+    });
+  });
+
+  describe('RegistryPage sticky filter Funds pill gating', () => {
+    const buildRegistryHookState = (overrides: Record<string, unknown> = {}) => ({
+      items: [basePhysicalGroupItem],
+      externalStores: [],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+      selectedItem: null,
+      isModalOpen: false,
+      setVisibleItemsCount: jest.fn(),
+      isAdmin: false,
+      groupGiftingEnabled: false,
+      filteredItems: [basePhysicalGroupItem],
+      visibleItems: [basePhysicalGroupItem],
+      categories: ['Kitchen'],
+      minPrice: 0,
+      maxPrice: 500,
+      categoryFilter: [],
+      setCategoryFilter: jest.fn(),
+      priceRange: [0, 500] as [number, number],
+      setPriceRange: jest.fn(),
+      giftTypeFilter: 'ALL' as const,
+      setGiftTypeFilter: jest.fn(),
+      showGroupGiftsOnly: false,
+      setShowGroupGiftsOnly: jest.fn(),
+      showAvailableOnly: false,
+      setShowAvailableOnly: jest.fn(),
+      searchQuery: '',
+      setSearchQuery: jest.fn(),
+      sortOption: 'default' as const,
+      setSortOption: jest.fn(),
+      handleClearFilters: jest.fn(),
+      handleCardClick: jest.fn(),
+      handleCloseModal: jest.fn(),
+      handleEdit: jest.fn(),
+      handleDelete: jest.fn(),
+      handleContribute: jest.fn(),
+      ...overrides,
+    });
+
+    it('hides Funds pill and gift-type filter group for non-admin guests when groupGiftingEnabled is false', () => {
+      (useRegistry as jest.Mock).mockReturnValue(
+        buildRegistryHookState({ groupGiftingEnabled: false, isAdmin: false })
+      );
+
+      render(<RegistryPage />);
+
+      expect(screen.queryByTestId('gift-type-filter-pills')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Funds' })).not.toBeInTheDocument();
+    });
+
+    it('keeps gift-type filter group including Funds visible for admins when groupGiftingEnabled is false', () => {
+      (useRegistry as jest.Mock).mockReturnValue(
+        buildRegistryHookState({ groupGiftingEnabled: false, isAdmin: true })
+      );
+
+      render(<RegistryPage />);
+
+      expect(screen.getByTestId('gift-type-filter-pills')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Funds' })).toBeInTheDocument();
+    });
+
+    it('shows gift-type filter group including Funds for guests when groupGiftingEnabled is true', () => {
+      (useRegistry as jest.Mock).mockReturnValue(
+        buildRegistryHookState({ groupGiftingEnabled: true, isAdmin: false })
+      );
+
+      render(<RegistryPage />);
+
+      expect(screen.getByTestId('gift-type-filter-pills')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Funds' })).toBeInTheDocument();
     });
   });
 });

@@ -11,6 +11,11 @@ const DEFAULT_CONFIRM_DISCARD_MESSAGE =
   'You have unsaved changes. Are you sure you want to discard them?';
 
 const FallbackToastContext = createContext<ToastContextValue | null>(null);
+const DialogRequestCloseContext = createContext<(() => void) | null>(null);
+
+export function useDialogRequestClose(): (() => void) | null {
+  return useContext(DialogRequestCloseContext);
+}
 
 export function useDirtyConfirmClose(
   isDirty: boolean,
@@ -117,65 +122,67 @@ function DialogInner({
         ...style,
       }}
     >
-      <div
-        role={role}
-        aria-modal="true"
-        aria-labelledby={finalLabelId}
-        aria-describedby={finalDescId}
-        className="w-full min-h-0 flex-1 flex flex-col print:max-h-none"
-      >
-        {title && (
-          <div
-            className={cn(
-              'shrink-0 px-6 py-4 border-b border-[var(--dialog-border-color,var(--color-border,#e5e7eb))] dark:border-zinc-800',
-              showCloseButton && 'flex items-start justify-between gap-3'
-            )}
-            style={{ color: 'var(--dialog-title-color, inherit)' }}
-          >
-            {typeof title === 'string' ? (
-              <Heading
-                as={headingLevel}
-                variant="none"
-                unstyledColor
-                id={finalLabelId}
-                className="text-lg font-medium leading-tight"
-              >
-                {title}
-              </Heading>
-            ) : (
-              <div id={finalLabelId}>{title}</div>
-            )}
-            {showCloseButton && (
-              <button
-                type="button"
-                onClick={handleRequestClose}
-                aria-label="Close dialog"
-                className="w-8 h-8 -mr-1 -mt-0.5 rounded-full text-gray-500 hover:text-gray-700 hover:bg-gray-100 dark:text-zinc-400 dark:hover:text-zinc-200 dark:hover:bg-zinc-800 flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))]"
-              >
-                <Icon name="X" size={18} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        )}
+      <DialogRequestCloseContext.Provider value={handleRequestClose}>
         <div
-          data-scroll-region={scrollRegion ? '' : undefined}
-          className={cn(
-            scrollRegion && 'min-h-0 flex-1 overflow-y-auto print:overflow-visible',
-            contentClassName ?? 'px-6 py-4'
-          )}
+          role={role}
+          aria-modal="true"
+          aria-labelledby={finalLabelId}
+          aria-describedby={finalDescId}
+          className="w-full min-h-0 flex-1 flex flex-col print:max-h-none"
         >
-          {description && (
+          {title && (
             <div
-              className="mb-3 text-sm text-gray-500 dark:text-zinc-400"
-              id={finalDescId}
-              style={{ color: 'var(--dialog-desc-color, var(--color-muted-foreground, #6b7280))' }}
+              className={cn(
+                'shrink-0 px-6 py-4 border-b border-[var(--dialog-border-color,var(--color-border,#e5e7eb))] dark:border-zinc-800',
+                showCloseButton && 'flex items-start justify-between gap-3'
+              )}
+              style={{ color: 'var(--dialog-title-color, inherit)' }}
             >
-              {description}
+              {typeof title === 'string' ? (
+                <Heading
+                  as={headingLevel}
+                  variant="none"
+                  unstyledColor
+                  id={finalLabelId}
+                  className="text-lg font-medium leading-tight"
+                >
+                  {title}
+                </Heading>
+              ) : (
+                <div id={finalLabelId}>{title}</div>
+              )}
+              {showCloseButton && (
+                <button
+                  type="button"
+                  onClick={handleRequestClose}
+                  aria-label="Close dialog"
+                  className="w-8 h-8 -mr-1 -mt-0.5 rounded-full text-gray-500 hover:text-gray-700 hover:bg-gray-100 dark:text-zinc-400 dark:hover:text-zinc-200 dark:hover:bg-zinc-800 flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))]"
+                >
+                  <Icon name="X" size={18} aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
-          {children}
+          <div
+            data-scroll-region={scrollRegion ? '' : undefined}
+            className={cn(
+              scrollRegion && 'min-h-0 flex-1 overflow-y-auto print:overflow-visible',
+              contentClassName ?? 'px-6 py-4'
+            )}
+          >
+            {description && (
+              <div
+                className="mb-3 text-sm text-gray-500 dark:text-zinc-400"
+                id={finalDescId}
+                style={{ color: 'var(--dialog-desc-color, var(--color-muted-foreground, #6b7280))' }}
+              >
+                {description}
+              </div>
+            )}
+            {children}
+          </div>
         </div>
-      </div>
+      </DialogRequestCloseContext.Provider>
     </Overlay>
   );
 }

@@ -420,7 +420,8 @@ function RegistryPageContent() {
   const hasSortSelection = Boolean(
     sortOption && sortOption !== 'default' && (sortOption as string) !== 'recommended'
   );
-  const hasGiftTypeSelection = giftTypeFilter !== 'ALL';
+  const showGiftTypeFilter = groupGiftingEnabled || isAdmin;
+  const hasGiftTypeSelection = showGiftTypeFilter && giftTypeFilter !== 'ALL';
   const activeSecondaryFilterCount =
     (hasCategorySelection ? 1 : 0) +
     (hasPriceSelection ? 1 : 0) +
@@ -635,7 +636,7 @@ function RegistryPageContent() {
                       type="button"
                       variant="outline"
                       data-testid="store-only-verify-household-button"
-                      onClick={openRecoveryModal}
+                      onClick={() => openRecoveryModal('verify')}
                     >
                       Verify Invitation Code
                     </Button>
@@ -759,13 +760,16 @@ function RegistryPageContent() {
         {!isStoreOnlyRegistry && (
           <nav
             ref={filterNavRef}
-            style={{ top: 'var(--header-h)' }}
-            className="sticky top-[var(--header-h)] z-30 bg-white/95 dark:bg-gray-800/95 backdrop-blur border-b border-primary dark:border-gray-700 max-w-4xl mx-auto px-2.5 sm:px-5 mb-8 flex flex-col gap-2 py-2.5 rounded-xl shadow-md"
+            style={{
+              top: 'var(--header-h)',
+              maxHeight: 'calc(100dvh - var(--header-h, 0px))',
+            }}
+            className="sticky top-[var(--header-h)] max-h-[calc(100dvh-var(--header-h,0px))] overflow-hidden z-30 bg-white/95 dark:bg-gray-800/95 backdrop-blur border-b border-primary dark:border-gray-700 max-w-4xl mx-auto px-2.5 sm:px-5 mb-8 flex flex-col gap-2 py-2.5 rounded-xl shadow-md"
             aria-label="Registry Filters"
             role="navigation"
           >
             {/* Compact Sticky Row 1: Search + Filters Toggle */}
-            <div className="flex items-center gap-2 w-full">
+            <div className="flex items-center gap-2 w-full shrink-0">
               <FormGroup className="flex-1 min-w-0 space-y-0">
                 <Label htmlFor="registry-search-input" className="sr-only">
                   Search gifts
@@ -821,127 +825,136 @@ function RegistryPageContent() {
             </div>
 
             {/* Compact Sticky Row 2: Gift-Type Pills + Clear Filters (when active) + My Reserved Gifts */}
-            <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-              <div
-                role="group"
-                aria-label="Filter by gift type"
-                data-testid="gift-type-filter-pills"
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                {(
-                  [
-                    { value: 'ALL', label: 'All' },
-                    { value: 'PHYSICAL', label: 'Physical' },
-                    { value: 'FUND', label: 'Funds' },
-                  ] as Array<{ value: GiftTypeFilter; label: string }>
-                ).map((option) => {
-                  const isSelected = giftTypeFilter === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={isSelected}
-                      onClick={() => setGiftTypeFilter?.(option.value)}
-                      className={`min-h-8 py-1 px-2.5 sm:px-3.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                        isSelected
-                          ? 'bg-primary text-[var(--color-text-on-primary,#ffffff)] border-primary shadow-xs'
-                          : 'bg-white dark:bg-gray-900 text-foreground border-stone-300 dark:border-gray-600 hover:bg-stone-100 dark:hover:bg-gray-800'
-                      }`}
-                    >
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
+            {(showGiftTypeFilter || hasActiveFilters || showMyReservedGiftsLink) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 w-full shrink-0">
+                {showGiftTypeFilter && (
+                  <div
+                    role="group"
+                    aria-label="Filter by gift type"
+                    data-testid="gift-type-filter-pills"
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    {(
+                      [
+                        { value: 'ALL', label: 'All' },
+                        { value: 'PHYSICAL', label: 'Physical' },
+                        { value: 'FUND', label: 'Funds' },
+                      ] as Array<{ value: GiftTypeFilter; label: string }>
+                    ).map((option) => {
+                      const isSelected = giftTypeFilter === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => setGiftTypeFilter?.(option.value)}
+                          className={`min-h-8 py-1 px-2.5 sm:px-3.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                            isSelected
+                              ? 'bg-primary text-[var(--color-text-on-primary,#ffffff)] border-primary shadow-xs'
+                              : 'bg-white dark:bg-gray-900 text-foreground border-stone-300 dark:border-gray-600 hover:bg-stone-100 dark:hover:bg-gray-800'
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
-              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
-                {hasActiveFilters && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleClearFilters}
-                    data-testid="inline-clear-filters-button"
-                    className="min-h-8 py-1 px-2.5 text-xs"
-                  >
-                    Clear Filters
-                  </Button>
-                )}
-                {showMyReservedGiftsLink && (
-                  <Link
-                    href="/guest/claim"
-                    data-testid="open-claim-hub-button"
-                    onPointerEnter={preloadClaimFulfillmentHub}
-                    onMouseEnter={preloadClaimFulfillmentHub}
-                    onFocus={preloadClaimFulfillmentHub}
-                    onClick={(e) => {
-                      if (
-                        !e.metaKey &&
-                        !e.ctrlKey &&
-                        !e.shiftKey &&
-                        !e.altKey &&
-                        e.button === 0
-                      ) {
-                        e.preventDefault();
-                        setIsClaimHubOpen(true);
-                      }
-                    }}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-8 py-1 px-2.5 sm:px-3 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-xs font-semibold text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  >
-                    <Icon name="Gift" className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
-                    <span>My Reserved Gifts</span>
-                    {storedHoldCount > 0 && (
-                      <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-[11px] font-bold">
-                        {storedHoldCount}
-                      </span>
+                {(hasActiveFilters || showMyReservedGiftsLink) && (
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
+                    {hasActiveFilters && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleClearFilters}
+                        data-testid="inline-clear-filters-button"
+                        className="min-h-8 py-1 px-2.5 text-xs"
+                      >
+                        Clear Filters
+                      </Button>
                     )}
-                  </Link>
+                    {showMyReservedGiftsLink && (
+                      <Link
+                        href="/guest/claim"
+                        data-testid="open-claim-hub-button"
+                        onPointerEnter={preloadClaimFulfillmentHub}
+                        onMouseEnter={preloadClaimFulfillmentHub}
+                        onFocus={preloadClaimFulfillmentHub}
+                        onClick={(e) => {
+                          if (
+                            !e.metaKey &&
+                            !e.ctrlKey &&
+                            !e.shiftKey &&
+                            !e.altKey &&
+                            e.button === 0
+                          ) {
+                            e.preventDefault();
+                            setIsClaimHubOpen(true);
+                          }
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-8 py-1 px-2.5 sm:px-3 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-xs font-semibold text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      >
+                        <Icon name="Gift" className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+                        <span>My Reserved Gifts</span>
+                        {storedHoldCount > 0 && (
+                          <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-[11px] font-bold">
+                            {storedHoldCount}
+                          </span>
+                        )}
+                      </Link>
+                    )}
+                  </div>
                 )}
               </div>
-            </div>
+            )}
 
             {/* Collapsible Secondary Filters Panel */}
             {isFiltersOpen && (
               <div
                 id="registry-secondary-filters"
                 data-testid="secondary-filters-panel"
-                className="pt-3 mt-1 border-t border-stone-200 dark:border-gray-700 space-y-4"
+                className="flex flex-col flex-1 min-h-0 mt-1 border-t border-stone-200 dark:border-gray-700"
               >
-                <PriceRangeFilter
-                  min={minPrice}
-                  max={maxPrice}
-                  value={priceRange}
-                  onChange={setPriceRange}
-                />
-
-                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pt-2 border-t border-stone-200/80 dark:border-gray-700/80">
-                  <CategoryFilter
-                    categories={categories}
-                    selected={categoryFilter}
-                    onChange={setCategoryFilter}
-                    label="Filter gifts by category"
-                    className="mb-0"
+                <div
+                  data-testid="secondary-filters-scroll-body"
+                  className="flex-1 min-h-0 overflow-y-auto overscroll-contain pt-3 pb-3 px-0.5 space-y-4"
+                >
+                  <PriceRangeFilter
+                    min={minPrice}
+                    max={maxPrice}
+                    value={priceRange}
+                    onChange={setPriceRange}
                   />
-                  <FormGroup className="flex items-center space-y-0 space-x-2 shrink-0">
-                    <Label className="font-semibold text-sm whitespace-nowrap">
-                      Sort by:
-                    </Label>
-                    <Select
-                      value={sortOption}
-                      onChange={(e) => setSortOption(e.target.value as SortOption)}
-                      aria-label="Sort gifts"
-                      className="w-auto"
-                    >
-                      <option value="default">Default</option>
-                      <option value="price-asc">Price: Low to High</option>
-                      <option value="price-desc">Price: High to Low</option>
-                      <option value="most-wanted">Most Wanted</option>
-                    </Select>
-                  </FormGroup>
-                </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-200/80 dark:border-gray-700/80">
-                  <div className="flex flex-wrap items-center gap-4">
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pt-2 border-t border-stone-200/80 dark:border-gray-700/80">
+                    <CategoryFilter
+                      categories={categories}
+                      selected={categoryFilter}
+                      onChange={setCategoryFilter}
+                      label="Filter gifts by category"
+                      className="mb-0"
+                    />
+                    <FormGroup className="flex items-center space-y-0 space-x-2 shrink-0 min-w-0">
+                      <Label className="font-semibold text-sm whitespace-nowrap">
+                        Sort by:
+                      </Label>
+                      <Select
+                        value={sortOption}
+                        onChange={(e) => setSortOption(e.target.value as SortOption)}
+                        aria-label="Sort gifts"
+                        className="w-auto max-w-full min-w-0"
+                      >
+                        <option value="default">Default</option>
+                        <option value="price-asc">Price: Low to High</option>
+                        <option value="price-desc">Price: High to Low</option>
+                        <option value="most-wanted">Most Wanted</option>
+                      </Select>
+                    </FormGroup>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-stone-200/80 dark:border-gray-700/80">
                     {groupGiftingEnabled && (
                       <FormGroup className="flex items-center space-y-0 space-x-2">
                         <Checkbox
@@ -963,6 +976,9 @@ function RegistryPageContent() {
                       </Label>
                     </FormGroup>
                   </div>
+                </div>
+
+                <div className="shrink-0 pt-2.5 border-t border-stone-200 dark:border-gray-700 flex items-center justify-end">
                   <Button
                     type="button"
                     variant="primary"

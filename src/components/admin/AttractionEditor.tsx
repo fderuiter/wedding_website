@@ -10,9 +10,20 @@ import {
   type CoordinateBadgeState,
 } from '@/components/admin/AddressLookupInput';
 import { cn } from '@/utils/cn';
+import { isHotelCategory, hasHotelBlockDetails } from '@/utils/attractions';
+import { formatCategoryLabel, normalizeCategoryKey } from '@/utils/category';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { parseHotelCutoffDate } from '@/utils/hotelCutoff';
 import { withBasePath } from '@/lib/basePath';
+
+const BUILT_IN_CATEGORY_OPTIONS = [
+  { value: 'food', label: 'Food' },
+  { value: 'coffee', label: 'Coffee' },
+  { value: 'park', label: 'Park' },
+  { value: 'museum', label: 'Museum' },
+  { value: 'hotel', label: 'Hotel' },
+  { value: 'venue', label: 'Venue' },
+] as const;
 
 interface AttractionEditorFormProps {
   values: Partial<AttractionDTO>;
@@ -115,6 +126,19 @@ export function AttractionEditorForm({
   };
 
   const HotelSubheadingTag = heading ? 'h4' : 'h3';
+  const rawCategory = typeof values.category === 'string' ? values.category.trim() : '';
+  const normalizedCategory = normalizeCategoryKey(rawCategory);
+  const matchedBuiltInCategory = BUILT_IN_CATEGORY_OPTIONS.find(
+    (option) => option.value === normalizedCategory
+  );
+  const selectedCategoryValue = matchedBuiltInCategory
+    ? matchedBuiltInCategory.value
+    : rawCategory || 'food';
+  const customCategoryOption =
+    rawCategory && !matchedBuiltInCategory
+      ? { value: rawCategory, label: formatCategoryLabel(rawCategory) }
+      : null;
+  const showHotelBlockDetails = isHotelCategory(values.category) || hasHotelBlockDetails(values);
   const rawCutoffDate = typeof values.cutoffDate === 'string' ? values.cutoffDate.trim() : '';
   const normalizedCutoffDate = parseHotelCutoffDate(rawCutoffDate);
   const hasUnparseableLegacyCutoff = Boolean(rawCutoffDate && !normalizedCutoffDate);
@@ -177,15 +201,17 @@ export function AttractionEditorForm({
           <Label {...labelIdProps('attractionCategory')}>Category</Label>
           <Select
             {...inputIdProps('attractionCategory')}
-            value={values.category || 'food'}
+            value={selectedCategoryValue}
             onChange={(e) => onChange({ category: e.target.value })}
           >
-            <option value="food">Food</option>
-            <option value="coffee">Coffee</option>
-            <option value="park">Park</option>
-            <option value="museum">Museum</option>
-            <option value="hotel">Hotel</option>
-            <option value="venue">Venue</option>
+            {BUILT_IN_CATEGORY_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+            {customCategoryOption && (
+              <option value={customCategoryOption.value}>{customCategoryOption.label}</option>
+            )}
           </Select>
         </FormGroup>
         <FormGroup className="md:col-span-2">
@@ -296,7 +322,7 @@ export function AttractionEditorForm({
           </div>
         </details>
 
-        {values.category === 'hotel' && (
+        {showHotelBlockDetails && (
           <div className="md:col-span-2 border-t border-gray-200 dark:border-zinc-700 pt-4 mt-2 grid grid-cols-1 md:grid-cols-2 gap-4">
             <HotelSubheadingTag className="md:col-span-2 text-md font-semibold text-gray-900 dark:text-gray-100">
               Hotel Block Details
@@ -330,9 +356,18 @@ export function AttractionEditorForm({
                 onChange={(e) => onChange({ cutoffDate: e.target.value })}
               />
               {hasUnparseableLegacyCutoff && (
-                <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
-                  Previously saved as &ldquo;{rawCutoffDate}&rdquo;. Select a date to update it.
-                </p>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded border border-amber-200 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 px-2 py-1 text-xs text-amber-800 dark:text-amber-200">
+                  <span>
+                    Previously saved as &ldquo;{rawCutoffDate}&rdquo;. Select a valid date or clear it.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onChange({ cutoffDate: '' })}
+                    className="px-2 py-0.5 rounded border border-amber-300 dark:border-amber-600 bg-white dark:bg-zinc-900 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-900 dark:text-amber-100 font-medium text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
+                  >
+                    Clear legacy date
+                  </button>
+                </div>
               )}
             </FormGroup>
             <FormGroup>

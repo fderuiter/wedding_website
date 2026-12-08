@@ -1,9 +1,9 @@
 import {
-  syncGuestMemberSeatNumbers,
   getSeatingPartyDisplaySummary,
   resolveDetailedSeatAssignments,
   SeatingTableAdminService,
 } from '@/features/seating';
+import { syncGuestMemberSeatNumbers } from '../utils/seatingHelpers';
 import { seatingReducer, initialSeatingState } from '../hooks/useSeatingState';
 import type { InvitationCodeDTO } from '@/features/registry';
 import type { SeatingTableDTO } from '@/features/seating';

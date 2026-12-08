@@ -138,27 +138,46 @@ describe('AdminDashboardPage (Decoupled Overview)', () => {
     );
     expect(summaryCalls).toHaveLength(1);
 
-    // Verify live summary strip links and values
-    expect(screen.getByTestId('overview-kpi-rsvp')).toHaveAttribute(
-      'href',
-      '/admin/dashboard/invitation-codes'
-    );
-    expect(screen.getByTestId('overview-kpi-rsvp')).toHaveTextContent('34');
-    expect(screen.getByTestId('overview-kpi-gift-funding')).toHaveAttribute(
-      'href',
-      '/admin/dashboard/registry'
-    );
-    expect(screen.getByTestId('overview-kpi-gift-funding')).toHaveTextContent('$1,450.00');
-    expect(screen.getByTestId('overview-kpi-pending-holds')).toHaveAttribute(
-      'href',
-      '/admin/dashboard/registry?filter=pending-holds'
-    );
-    expect(screen.getByTestId('overview-kpi-pending-holds')).toHaveTextContent('2');
-    expect(screen.getByTestId('overview-kpi-thank-you')).toHaveAttribute(
-      'href',
-      '/admin/dashboard/thank-you-notes'
-    );
-    expect(screen.getByTestId('overview-kpi-thank-you')).toHaveTextContent('2');
+    // Verify live summary strip links, values, and label-first accessible names (WCAG 2.5.3)
+    const rsvpKpi = screen.getByTestId('overview-kpi-rsvp');
+    expect(rsvpKpi).toHaveAttribute('href', '/admin/dashboard/invitation-codes');
+    expect(rsvpKpi).not.toHaveAttribute('aria-label');
+    expect(rsvpKpi).toHaveTextContent('34');
+    expect(
+      screen.getByRole('link', {
+        name: /^RSVPs Attending\s+34\s+18 of 30 households · 10 pending$/,
+      })
+    ).toBe(rsvpKpi);
+
+    const giftFundingKpi = screen.getByTestId('overview-kpi-gift-funding');
+    expect(giftFundingKpi).toHaveAttribute('href', '/admin/dashboard/registry');
+    expect(giftFundingKpi).not.toHaveAttribute('aria-label');
+    expect(giftFundingKpi).toHaveTextContent('$1,450.00');
+    expect(
+      screen.getByRole('link', {
+        name: /^Gift Funding\s+\$1,450\.00\s+3 of 5 gifts claimed$/,
+      })
+    ).toBe(giftFundingKpi);
+
+    const pendingHoldsKpi = screen.getByTestId('overview-kpi-pending-holds');
+    expect(pendingHoldsKpi).toHaveAttribute('href', '/admin/dashboard/registry?filter=pending-holds');
+    expect(pendingHoldsKpi).not.toHaveAttribute('aria-label');
+    expect(pendingHoldsKpi).toHaveTextContent('2');
+    expect(
+      screen.getByRole('link', {
+        name: /^Pending Holds\s+2\s+Review & confirm reservations$/,
+      })
+    ).toBe(pendingHoldsKpi);
+
+    const thankYouKpi = screen.getByTestId('overview-kpi-thank-you');
+    expect(thankYouKpi).toHaveAttribute('href', '/admin/dashboard/thank-you-notes');
+    expect(thankYouKpi).not.toHaveAttribute('aria-label');
+    expect(thankYouKpi).toHaveTextContent('2');
+    expect(
+      screen.getByRole('link', {
+        name: /^Unsent Thank-You Notes\s+2\s+3 of 5 sent \(60%\)$/,
+      })
+    ).toBe(thankYouKpi);
 
     // Verify workflow cards including Thank-You Notes and live badges
     expect(screen.getByTestId('overview-card-invitations')).toHaveAttribute(
