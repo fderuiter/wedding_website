@@ -2310,5 +2310,90 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
       resetDemoState();
     }
   });
+
+  it('enforces private event access checks on single-event ICS routes in the demo runtime router', async () => {
+    setDemoRuntimeActive(true);
+    try {
+      const dataset = getActiveArchetypeDataset();
+      const [authorizedGuest, unauthorizedGuest] = dataset.guests;
+      expect(authorizedGuest).toBeDefined();
+      expect(unauthorizedGuest).toBeDefined();
+
+      const privateEventId = 'demo-private-ics-event';
+      const privateEventTitle = 'Secret Rehearsal Cocktail Hour';
+
+      mutateActiveDataset((curr) => ({
+        ...curr,
+        subEvents: [
+          ...curr.subEvents,
+          {
+            id: privateEventId,
+            title: privateEventTitle,
+            description: 'Invite-only cocktail hour.',
+            startTime: new Date('2026-09-18T22:00:00.000Z'),
+            endTime: new Date('2026-09-18T23:30:00.000Z'),
+            locationName: 'Private Conservatory',
+            location: '100 Main St',
+            category: 'Rehearsal',
+            isPrivate: true,
+            isSample: true,
+            attireRules: 'Cocktail',
+            mealOptions: [],
+            customQuestions: [],
+          },
+        ],
+        subEventAccess: [
+          ...curr.subEventAccess,
+          {
+            id: 'demo-private-ics-access',
+            subEventId: privateEventId,
+            invitationCodeId: authorizedGuest!.id,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }));
+
+      // Unauthenticated visitor receives generic 404 without leaking event title
+      setDemoGuestSession(null);
+      const unauthRes = await dispatchDemoApiRequest(
+        `http://localhost/api/schedule/${privateEventId}/ics`,
+        { method: 'GET' }
+      );
+      expect(unauthRes?.status).toBe(404);
+      const unauthJson = await unauthRes!.json();
+      expect(unauthJson.error).toBe('Schedule event not found.');
+      expect(JSON.stringify(unauthJson)).not.toContain(privateEventTitle);
+
+      // Authenticated guest without access receives generic 404 without leaking event title
+      setDemoGuestSession({
+        invitationCode: unauthorizedGuest!.code,
+        guestName: unauthorizedGuest!.guestName,
+      });
+      const forbiddenRes = await dispatchDemoApiRequest(
+        `http://localhost/api/schedule/${privateEventId}/ics`,
+        { method: 'GET' }
+      );
+      expect(forbiddenRes?.status).toBe(404);
+      const forbiddenJson = await forbiddenRes!.json();
+      expect(forbiddenJson.error).toBe('Schedule event not found.');
+      expect(JSON.stringify(forbiddenJson)).not.toContain(privateEventTitle);
+
+      // Authenticated guest with access receives 200 text/calendar
+      setDemoGuestSession({
+        invitationCode: authorizedGuest!.code,
+        guestName: authorizedGuest!.guestName,
+      });
+      const authRes = await dispatchDemoApiRequest(
+        `http://localhost/api/schedule/${privateEventId}/ics`,
+        { method: 'GET' }
+      );
+      expect(authRes?.status).toBe(200);
+      expect(authRes?.headers.get('Content-Type')).toContain('text/calendar');
+      expect(await authRes!.text()).toContain(privateEventTitle);
+    } finally {
+      setDemoRuntimeActive(false);
+      resetDemoState();
+    }
+  });
 });
 
