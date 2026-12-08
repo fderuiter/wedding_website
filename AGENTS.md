@@ -9,7 +9,7 @@ This guide defines the local bootstrap, architecture boundaries, TypeScript conf
   ```bash
   CI=true npm ci
   ```
-  *(Setting `CI=true` skips `.githooks` reconfiguration inside non-interactive sandboxes while still running `next typegen` unless `SKIP_NEXT_TYPEGEN=true` or `STATIC_EXPORT=true` — as in the `unit-test`, `build`, and `static-export-build` CI jobs — Prisma Client generation, non-`wasm32` optional WASM pruning, and `node_modules/.package-lock-hash` recording via `postinstall`; `npm run typecheck` and `npm run type-check` reuse `next-env.d.ts`, `.next/types/validator.ts`, and `.next/types/.route-manifest.json` via [`scripts/quality/run-typecheck.mjs`](scripts/quality/run-typecheck.mjs) when the SHA-256 route digest matches, and lockfile-only runs via `npm install --package-lock-only` skip binary/hash hooks safely.)*
+  *(Setting `CI=true` skips `.githooks` reconfiguration inside non-interactive sandboxes while still running `next typegen` unless `SKIP_NEXT_TYPEGEN=true` or `STATIC_EXPORT=true` — as in the `verify`, `unit-test`, `build`, and `static-export-build` CI jobs — Prisma Client generation, non-`wasm32` optional WASM pruning, and `node_modules/.package-lock-hash` recording via `postinstall`; `npm run typecheck` and `npm run type-check` reuse `next-env.d.ts`, `.next/types/validator.ts`, and `.next/types/.route-manifest.json` via [`scripts/quality/run-typecheck.mjs`](scripts/quality/run-typecheck.mjs) when the SHA-256 route digest matches, and lockfile-only runs via `npm install --package-lock-only` skip binary/hash hooks safely.)*
 - **Regenerate Prisma Client (after schema edits):**
   ```bash
   npm run prisma:generate

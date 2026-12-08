@@ -36,6 +36,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          SKIP_NEXT_TYPEGEN: 'true'
         run: npm ci
 
       - name: Run Unified Static Quality Checks
