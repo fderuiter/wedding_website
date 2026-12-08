@@ -766,4 +766,281 @@ describe('Relational Household Members & Per-Member RSVPs (DB Integration)', () 
       ])
     );
   });
+
+  it('promotes paired guest into Open Plus-One Slot, drops extra seats, resolves split per-event RSVPs, preserves atomic address/contact source, and prunes orphaned rsvpDraft IDs', async () => {
+    const ceremony = await prisma.subEvent.create({
+      data: {
+        title: 'Wedding Ceremony',
+        startTime: new Date('2026-08-20T15:00:00.000Z'),
+        isPrivate: true,
+        mealOptions: [
+          { id: 'meal-chicken', label: 'Herb Chicken' },
+          { id: 'meal-salmon', label: 'Roasted Salmon' },
+        ],
+      },
+    });
+    const reception = await prisma.subEvent.create({
+      data: {
+        title: 'Evening Reception',
+        startTime: new Date('2026-08-20T19:00:00.000Z'),
+        isPrivate: true,
+        mealOptions: [
+          { id: 'meal-risotto', label: 'Wild Risotto' },
+          { id: 'meal-salmon', label: 'Roasted Salmon' },
+        ],
+      },
+    });
+
+    const primaryInv = await prisma.invitationCode.create({
+      data: {
+        code: 'DAVIS2026',
+        guestName: 'Jessica Davis',
+        email: 'jessica.davis@example.com',
+        householdName: 'Davis Household',
+        addressLine1: '123 Oak St',
+        addressLine2: null,
+        city: 'Toronto',
+        state: 'ON',
+        zipCode: 'M5V 1A1',
+        country: null,
+        plusOneAllocations: 2,
+        used: true,
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-07-01T10:00:00.000Z',
+            partyMembers: [
+              { id: 'placeholder-will-update', fullName: 'Jessica Davis' },
+            ],
+          },
+        },
+      },
+    });
+    const secondaryInv = await prisma.invitationCode.create({
+      data: {
+        code: 'RIVERA2026',
+        guestName: 'Alex Rivera',
+        email: 'alex.rivera@example.com',
+        householdName: 'Rivera Household',
+        addressLine1: '456 Maple Ave',
+        addressLine2: 'Apt 4B',
+        city: 'Toronto',
+        state: 'ON',
+        zipCode: 'M5V 2T6',
+        country: 'Canada',
+        plusOneAllocations: 1,
+        used: true,
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-07-02T10:00:00.000Z',
+            partyMembers: [{ id: 'sec-draft-orphan', fullName: 'Alex Rivera' }],
+          },
+        },
+      },
+    });
+
+    const jessicaMember = await prisma.householdMember.create({
+      data: {
+        invitationCodeId: primaryInv.id,
+        fullName: 'Jessica Davis',
+        firstName: 'Jessica',
+        lastName: 'Davis',
+        role: 'PRIMARY',
+        email: 'jessica.davis@example.com',
+        displayOrder: 0,
+      },
+    });
+    const openSlotMember = await prisma.householdMember.create({
+      data: {
+        invitationCodeId: primaryInv.id,
+        fullName: 'Open Plus-One Slot',
+        role: 'PLUS_ONE',
+        displayOrder: 1,
+      },
+    });
+    const extraSlotToDrop = await prisma.householdMember.create({
+      data: {
+        invitationCodeId: primaryInv.id,
+        fullName: 'Open Plus-One Slot',
+        role: 'PLUS_ONE',
+        displayOrder: 2,
+      },
+    });
+
+    // Attach rsvpDraft referencing both surviving and soon-to-be-dropped member IDs
+    await prisma.invitationCode.update({
+      where: { id: primaryInv.id },
+      data: {
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-07-01T10:00:00.000Z',
+            partyMembers: [
+              { id: jessicaMember.id, fullName: 'Jessica Davis' },
+              { id: extraSlotToDrop.id, fullName: 'Extra Dropped Slot' },
+            ],
+            events: {
+              [ceremony.id]: {
+                memberRsvps: [
+                  { householdMemberId: jessicaMember.id, status: 'attending' },
+                  { householdMemberId: extraSlotToDrop.id, status: 'declined' },
+                ],
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const alexMember = await prisma.householdMember.create({
+      data: {
+        invitationCodeId: secondaryInv.id,
+        fullName: 'Alex Rivera',
+        firstName: 'Alex',
+        lastName: 'Rivera',
+        role: 'PRIMARY',
+        email: 'alex.rivera@example.com',
+        displayOrder: 0,
+      },
+    });
+    const secExtraToDrop = await prisma.householdMember.create({
+      data: {
+        invitationCodeId: secondaryInv.id,
+        fullName: 'Open Plus-One Slot',
+        role: 'PLUS_ONE',
+        displayOrder: 1,
+      },
+    });
+
+    // Conflicting per-event RSVPs between openSlotMember and alexMember
+    await prisma.subEventRsvp.create({
+      data: {
+        subEventId: ceremony.id,
+        invitationCodeId: primaryInv.id,
+        status: 'attending',
+        plusOneCount: 1,
+        memberRsvps: {
+          create: [
+            { householdMemberId: jessicaMember.id, status: 'attending', mealOptionId: 'meal-salmon' },
+            { householdMemberId: openSlotMember.id, status: 'attending', mealOptionId: 'meal-salmon' },
+          ],
+        },
+      },
+    });
+    await prisma.subEventRsvp.create({
+      data: {
+        subEventId: ceremony.id,
+        invitationCodeId: secondaryInv.id,
+        status: 'attending',
+        plusOneCount: 0,
+        memberRsvps: {
+          create: [
+            { householdMemberId: alexMember.id, status: 'attending', mealOptionId: 'meal-chicken' },
+          ],
+        },
+      },
+    });
+    await prisma.subEventRsvp.create({
+      data: {
+        subEventId: reception.id,
+        invitationCodeId: primaryInv.id,
+        status: 'attending',
+        plusOneCount: 1,
+        memberRsvps: {
+          create: [
+            { householdMemberId: jessicaMember.id, status: 'attending', mealOptionId: 'meal-salmon' },
+            { householdMemberId: openSlotMember.id, status: 'attending', mealOptionId: 'meal-salmon' },
+          ],
+        },
+      },
+    });
+    await prisma.subEventRsvp.create({
+      data: {
+        subEventId: reception.id,
+        invitationCodeId: secondaryInv.id,
+        status: 'attending',
+        plusOneCount: 0,
+        memberRsvps: {
+          create: [
+            { householdMemberId: alexMember.id, status: 'attending', mealOptionId: 'meal-risotto' },
+          ],
+        },
+      },
+    });
+
+    // Merge: pair Alex into openSlotMember with split per-event winners (Ceremony -> Alex, Reception -> Primary),
+    // drop both extra slots, and select Alex's atomic address block + Jessica's contact email.
+    await invitationAdminService.mergeDuplicates(primaryInv.id, [secondaryInv.id], {
+      addressSourceId: secondaryInv.id,
+      contactSourceId: primaryInv.id,
+      memberResolutions: [
+        { sourceMemberId: extraSlotToDrop.id, action: 'drop' },
+        {
+          sourceMemberId: alexMember.id,
+          action: 'pair',
+          targetMemberId: openSlotMember.id,
+          rsvpWinners: {
+            [ceremony.id]: alexMember.id,
+            [reception.id]: openSlotMember.id,
+          },
+        },
+        { sourceMemberId: secExtraToDrop.id, action: 'drop' },
+      ],
+    });
+
+    const unified = await prisma.invitationCode.findUniqueOrThrow({
+      where: { id: primaryInv.id },
+      include: {
+        members: { orderBy: { displayOrder: 'asc' } },
+        subEventRsvps: { include: { memberRsvps: true } },
+      },
+    });
+
+    // 1. Placeholder promotion + dropped seats removed
+    expect(unified.members).toHaveLength(2);
+    expect(unified.plusOneAllocations).toBe(1);
+    expect(unified.plusOneFirstName).toBe('Alex');
+    expect(unified.plusOneLastName).toBe('Rivera');
+    expect(unified.members[1]).toMatchObject({
+      id: openSlotMember.id,
+      fullName: 'Alex Rivera',
+      firstName: 'Alex',
+      lastName: 'Rivera',
+      role: 'PARTNER',
+    });
+
+    // 2. Per-event split winners persisted accurately
+    const ceremonyRsvp = unified.subEventRsvps.find((r) => r.subEventId === ceremony.id)!;
+    const receptionRsvp = unified.subEventRsvps.find((r) => r.subEventId === reception.id)!;
+    expect(
+      ceremonyRsvp.memberRsvps.find((mr) => mr.householdMemberId === openSlotMember.id)?.mealOptionId
+    ).toBe('meal-chicken');
+    expect(
+      receptionRsvp.memberRsvps.find((mr) => mr.householdMemberId === openSlotMember.id)?.mealOptionId
+    ).toBe('meal-salmon');
+
+    // 3. Meal attribution uses promoted companion name
+    const extra = unified.extraFields as Record<string, unknown>;
+    expect(String(extra.mealSummary)).toContain('Alex Rivera: Herb Chicken');
+    expect(String(extra.mealSummary)).toContain('Alex Rivera: Roasted Salmon');
+
+    // 4. Atomic address block & contact email
+    expect(unified).toMatchObject({
+      email: 'jessica.davis@example.com',
+      addressLine1: '456 Maple Ave',
+      addressLine2: 'Apt 4B',
+      city: 'Toronto',
+      state: 'ON',
+      zipCode: 'M5V 2T6',
+      country: 'Canada',
+    });
+
+    // 5. Orphaned rsvpDraft member IDs pruned cleanly
+    const prunedDraft = extra.rsvpDraft as {
+      partyMembers?: Array<{ id: string }>;
+      events?: Record<string, { memberRsvps?: Array<{ householdMemberId: string }> }>;
+    };
+    expect(prunedDraft?.partyMembers?.map((m) => m.id)).toEqual([jessicaMember.id]);
+    expect(
+      prunedDraft?.events?.[ceremony.id]?.memberRsvps?.map((mr) => mr.householdMemberId)
+    ).toEqual([jessicaMember.id]);
+  });
 });

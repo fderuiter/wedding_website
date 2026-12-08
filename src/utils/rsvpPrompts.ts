@@ -225,6 +225,93 @@ export function extractRsvpDraft(extraFields: unknown): RsvpDraftData | null {
   };
 }
 
+/**
+ * Prunes any orphaned HouseholdMember IDs from `extraFields.rsvpDraft`
+ * (`partyMembers` and `events[eventId].memberRsvps`) against the set of
+ * surviving member IDs. Removes `rsvpDraft` completely if no draft content remains.
+ */
+export function pruneRsvpDraftForMembers(
+  extraFields: Record<string, unknown> | null | undefined,
+  survivingMemberIds: ReadonlySet<string>
+): Record<string, unknown> | null {
+  if (!extraFields || typeof extraFields !== 'object' || Array.isArray(extraFields)) {
+    return null;
+  }
+
+  const nextExtra: Record<string, unknown> = { ...extraFields };
+  const rawDraft = nextExtra.rsvpDraft;
+  if (!rawDraft || typeof rawDraft !== 'object' || Array.isArray(rawDraft)) {
+    return Object.keys(nextExtra).length > 0 ? nextExtra : null;
+  }
+
+  const draftObj = rawDraft as Record<string, unknown>;
+  const prunedDraft: Record<string, unknown> = {};
+  if (typeof draftObj.updatedAt === 'string') {
+    prunedDraft.updatedAt = draftObj.updatedAt;
+  }
+
+  if (Array.isArray(draftObj.partyMembers)) {
+    const filteredParty = draftObj.partyMembers.filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        survivingMemberIds.has((item as { id: string }).id)
+    );
+    if (filteredParty.length > 0) {
+      prunedDraft.partyMembers = filteredParty;
+    }
+  }
+
+  if (draftObj.events && typeof draftObj.events === 'object' && !Array.isArray(draftObj.events)) {
+    const nextEvents: Record<string, unknown> = {};
+    for (const [eventId, rawEvent] of Object.entries(draftObj.events as Record<string, unknown>)) {
+      if (!rawEvent || typeof rawEvent !== 'object' || Array.isArray(rawEvent)) {
+        continue;
+      }
+      const evtCopy = { ...(rawEvent as Record<string, unknown>) };
+      if (Array.isArray(evtCopy.memberRsvps)) {
+        const filteredMemberRsvps = evtCopy.memberRsvps.filter(
+          (mr) =>
+            mr &&
+            typeof mr === 'object' &&
+            typeof (mr as { householdMemberId?: unknown }).householdMemberId === 'string' &&
+            survivingMemberIds.has((mr as { householdMemberId: string }).householdMemberId)
+        );
+        if (filteredMemberRsvps.length > 0) {
+          evtCopy.memberRsvps = filteredMemberRsvps;
+        } else {
+          delete evtCopy.memberRsvps;
+        }
+      }
+      if (Object.keys(evtCopy).length > 0) {
+        nextEvents[eventId] = evtCopy;
+      }
+    }
+    if (Object.keys(nextEvents).length > 0) {
+      prunedDraft.events = nextEvents;
+    }
+  }
+
+  if (
+    draftObj.address &&
+    typeof draftObj.address === 'object' &&
+    !Array.isArray(draftObj.address) &&
+    Object.keys(draftObj.address as Record<string, unknown>).length > 0
+  ) {
+    prunedDraft.address = draftObj.address;
+  }
+
+  const hasContent = Boolean(prunedDraft.partyMembers || prunedDraft.events || prunedDraft.address);
+  if (hasContent) {
+    nextExtra.rsvpDraft = prunedDraft;
+  } else {
+    delete nextExtra.rsvpDraft;
+  }
+
+  return Object.keys(nextExtra).length > 0 ? nextExtra : null;
+}
+
 export function applyRsvpDraftPatch(
   extraFields: unknown,
   patch: RsvpDraftPatchInput,

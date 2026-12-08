@@ -31,6 +31,7 @@ import {
   normalizeMealSelections,
   normalizeCustomAnswers,
   normalizePlusOneNames,
+  pruneRsvpDraftForMembers,
 } from '@/utils/rsvpPrompts';
 import {
   BatchInvitationCodeRecord,
@@ -2670,7 +2671,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         firstName: entry.member.firstName ?? null,
         lastName: entry.member.lastName ?? null,
         role: entry.member.role,
-        suggestedAction: dec.action === 'pair' ? 'pair' : 'keep',
+        suggestedAction: dec.action,
         suggestedTargetMemberId: dec.targetMemberId,
         suggestedRole: dec.role,
         email: entry.member.email ?? null,
@@ -2741,7 +2742,15 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
 
       const merged = computeMergedInvitationPreview(
         primary as unknown as InvitationCodeDTO,
-        secondaries as unknown as InvitationCodeDTO[]
+        secondaries as unknown as InvitationCodeDTO[],
+        {
+          ...(options?.addressSourceId !== undefined
+            ? { addressSourceId: options.addressSourceId }
+            : {}),
+          ...(options?.contactSourceId !== undefined
+            ? { contactSourceId: options.contactSourceId }
+            : {}),
+        }
       );
       const resolvedTableId =
         options && options.targetTableId !== undefined
@@ -2995,15 +3004,54 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             const nextEmail = matchedTarget.email || sm.email || null;
             const nextPhone = matchedTarget.phone || sm.phone || null;
 
+            const shouldPromotePlaceholder =
+              isPlaceholderPlusOneName(matchedTarget.fullName) &&
+              !isPlaceholderPlusOneName(sm.fullName);
+
+            let nextFullName = matchedTarget.fullName;
+            let nextFirstName = matchedTarget.firstName ?? null;
+            let nextLastName = matchedTarget.lastName ?? null;
+            let nextRole = matchedTarget.role as HouseholdMemberRole;
+
+            if (shouldPromotePlaceholder) {
+              nextFullName = sm.fullName.trim();
+              const split = splitMemberFullName(nextFullName);
+              nextFirstName = sm.firstName?.trim() || split.firstName || null;
+              nextLastName = sm.lastName?.trim() || split.lastName || null;
+              if (matchedTarget.role !== 'PRIMARY') {
+                if (explicit?.role && explicit.role !== 'PRIMARY') {
+                  nextRole = explicit.role;
+                } else if (sm.role === 'PRIMARY') {
+                  nextRole = 'PARTNER';
+                } else if (sm.role !== 'PLUS_ONE') {
+                  nextRole = sm.role as HouseholdMemberRole;
+                }
+              }
+            }
+
             await txAny.householdMember!.update({
               where: { id: matchedTarget.id },
               data: {
+                ...(shouldPromotePlaceholder
+                  ? {
+                    fullName: nextFullName,
+                    firstName: nextFirstName,
+                    lastName: nextLastName,
+                    role: nextRole,
+                  }
+                  : {}),
                 email: nextEmail,
                 phone: nextPhone,
                 dietaryNotes: mergedMemberDietary,
                 tags: mergedMemberTags,
               },
             });
+            if (shouldPromotePlaceholder) {
+              matchedTarget.fullName = nextFullName;
+              matchedTarget.firstName = nextFirstName;
+              matchedTarget.lastName = nextLastName;
+              matchedTarget.role = nextRole;
+            }
             matchedTarget.email = nextEmail;
             matchedTarget.phone = nextPhone;
             matchedTarget.dietaryNotes = mergedMemberDietary;
@@ -3574,6 +3622,20 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
       }
 
       // 7. Consolidate profile, seating, and canonical scalar projections onto primary InvitationCode
+      if (
+        hasRelationalMembers &&
+        survivingMembers.length > 0 &&
+        options?.contactSourceId !== undefined &&
+        typeof txAny.householdMember?.update === 'function' &&
+        (survivingMembers[0].email ?? null) !== (merged.email ?? null)
+      ) {
+        await txAny.householdMember.update({
+          where: { id: survivingMembers[0].id },
+          data: { email: merged.email ?? null },
+        });
+        survivingMembers[0].email = merged.email ?? null;
+      }
+
       const projectedFromSurviving = hasRelationalMembers
         ? computeScalarProjectionFromMembers(survivingMembers as unknown as HouseholdMemberDTO[])
         : null;
@@ -3581,11 +3643,24 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         ? projectedFromSurviving.plusOneAllocations
         : Math.max(merged.plusOneAllocations ?? 0, consolidatedCompanionCount);
 
+      const resolvedEmail =
+        options?.contactSourceId !== undefined
+          ? merged.email
+          : (projectedFromSurviving?.email ?? merged.email);
+
+      const prunedExtraFields =
+        hasRelationalMembers && merged.extraFields
+          ? pruneRsvpDraftForMembers(
+            merged.extraFields,
+            new Set(survivingMembers.map((m) => m.id))
+          )
+          : merged.extraFields;
+
       let updatedPrimary = await tx.invitationCode.update({
         where: { id: cleanPrimaryId },
         data: {
           guestName: projectedFromSurviving?.guestName ?? merged.guestName,
-          email: projectedFromSurviving?.email ?? merged.email,
+          email: resolvedEmail,
           addressLine1: merged.addressLine1,
           addressLine2: merged.addressLine2,
           city: merged.city,
@@ -3607,9 +3682,9 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           partyGroup: merged.partyGroup,
           partyTags: merged.partyTags,
           extraFields:
-            merged.extraFields === null
+            prunedExtraFields === null
               ? Prisma.DbNull
-              : (merged.extraFields as Prisma.InputJsonValue),
+              : (prunedExtraFields as Prisma.InputJsonValue),
           used: merged.used,
           usedAt: merged.usedAt ? new Date(merged.usedAt) : null,
           tableId: resolvedTableId,
