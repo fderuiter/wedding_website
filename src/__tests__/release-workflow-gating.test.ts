@@ -52,6 +52,12 @@ function extractJobSection(yaml: string, jobId: string): string {
   return sectionLines.join('\n');
 }
 
+interface ParsedWorkflowStep {
+  name?: string;
+  run?: string;
+  env?: Record<string, string>;
+}
+
 interface ParsedWorkflowJob {
   needs?: string | string[];
   if?: string;
@@ -59,6 +65,8 @@ interface ParsedWorkflowJob {
   'timeout-minutes'?: number;
   concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
   permissions?: Record<string, string>;
+  env?: Record<string, string>;
+  steps?: ParsedWorkflowStep[];
 }
 
 function parseWorkflowJobs(yaml: string): Record<string, ParsedWorkflowJob> {
@@ -2205,6 +2213,20 @@ process.exit(1);
     expect(verifySection).toContain('npx tsx scripts/generate-docs.ts --skip-openapi');
     expect(verifySection).toContain("SKIP_DOC_SYNC: 'true'");
     expect(verifySection).toContain('name: docs-portal-static');
+
+    const parsedCiJobs = parseWorkflowJobs(ciWorkflow);
+    const verifyJob = parsedCiJobs.verify;
+    expect(verifyJob).toBeDefined();
+    expect(verifyJob?.env?.SKIP_NEXT_TYPEGEN).toBeUndefined();
+    const verifyInstallStep = verifyJob?.steps?.find((step) => step.name === 'Install dependencies');
+    expect(verifyInstallStep).toBeDefined();
+    expect(verifyInstallStep?.run?.trim()).toBe('npm ci');
+    expect(verifyInstallStep?.env?.SKIP_NEXT_TYPEGEN).toBe('true');
+    const verifyParallelStep = verifyJob?.steps?.find(
+      (step) => step.name === 'Run Parallel Typecheck, ESLint, and Knip Analysis'
+    );
+    expect(verifyParallelStep).toBeDefined();
+    expect(verifyParallelStep?.env?.SKIP_NEXT_TYPEGEN).toBeUndefined();
 
     const unitTestSection = (ciWorkflow.split(/\n  unit-test:\n/)[1] ?? '').split(/\n  build:\n/)[0] ?? '';
     expect(unitTestSection).toContain('image: ${{ needs.verify.outputs.db_image }}');
