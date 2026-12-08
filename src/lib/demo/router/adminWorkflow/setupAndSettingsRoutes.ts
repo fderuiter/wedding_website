@@ -301,8 +301,13 @@ export async function handleDemoSetupAndSettingsRoutes(
     const effectiveConfig = state.configOverrides;
     const partner1 = (effectiveConfig.partner1Name || effectiveConfig.brideName || '').trim();
     const partner2 = (effectiveConfig.partner2Name || effectiveConfig.groomName || '').trim();
-    const weddingDetailsCompleted =
-      Boolean(partner1 && partner2) && hasNonPlaceholderVenueDetails(effectiveConfig);
+    const hasWeddingDate =
+      effectiveConfig.weddingDate !== null &&
+      effectiveConfig.weddingDate !== undefined &&
+      String(effectiveConfig.weddingDate).trim() !== '' &&
+      !Number.isNaN(new Date(effectiveConfig.weddingDate).getTime());
+    const weddingDetailsCompleted = Boolean(partner1 && partner2) && hasWeddingDate;
+    const venueDetailsCompleted = hasNonPlaceholderVenueDetails(effectiveConfig);
     const customStoryConfigured = hasCustomStoryText(effectiveConfig);
     const hasPublicScheduleEvent =
       dataset.subEvents.some(
@@ -336,11 +341,20 @@ export async function handleDemoSetupAndSettingsRoutes(
       {
         id: 'wedding-details',
         title: 'Wedding Details',
-        description:
-          'Verify partner names, wedding date, venue details, and your public website URL.',
+        description: weddingDetailsCompleted
+          ? 'Partner names, wedding date, and site URL are configured.'
+          : 'Verify partner names, wedding date, and your public website URL.',
         completed: weddingDetailsCompleted,
         href: '/admin/dashboard/settings',
         actionLabel: weddingDetailsCompleted ? 'Edit Wedding Details' : 'Configure Wedding Details',
+      },
+      {
+        id: 'venue-details',
+        title: 'Venue Details',
+        description: 'Add your ceremony venue name, city, and state when ready.',
+        completed: venueDetailsCompleted,
+        href: '/admin/dashboard/settings',
+        actionLabel: venueDetailsCompleted ? 'Edit Venue Details' : 'Add Venue Details',
       },
       {
         id: 'story-and-schedule',

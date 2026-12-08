@@ -434,17 +434,17 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
       window.sessionStorage.setItem('setup_wizard_draft', JSON.stringify({ step: 5 }));
 
       renderWithProviders(<SetupWizard />);
-      await waitFor(() => expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument());
       expect(window.localStorage.getItem('isAdminLoggedIn')).toBe('true');
       expect(storageEvents.length).toBeGreaterThanOrEqual(1);
 
-      // 4. Finish ("Go to Admin Dashboard") writes isAdminLoggedIn even if cleared beforehand
+      // 4. Finish ("Finish Setup & Go to Dashboard") writes isAdminLoggedIn even if cleared beforehand
       window.localStorage.removeItem('isAdminLoggedIn');
       storageEvents.length = 0;
 
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       try {
-        fireEvent.click(screen.getByRole('button', { name: 'Go to Admin Dashboard' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Finish Setup & Go to Dashboard' }));
       } finally {
         errorSpy.mockRestore();
       }
@@ -560,8 +560,8 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     await waitFor(() => expect(screen.getByText('Step 4: Guest List Import')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Skip for Now' }));
 
-    // Step 5: Complete Setup
-    await waitFor(() => expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument());
+    // Step 5: Review & Finish Setup
+    await waitFor(() => expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument());
   });
 
   test('restores administrators directly to persisted step after page refresh when valid session cookie exists', async () => {
@@ -702,7 +702,7 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     renderWithProviders(<SetupWizard />);
 
     await waitFor(() => {
-      expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument();
+      expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument();
     });
 
     // Open wedding party modal
@@ -910,7 +910,7 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
 
     renderWithProviders(<SetupWizard />);
 
-    await waitFor(() => expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument());
 
     // Click Back on Step 5
     const backBtn = screen.getByRole('button', { name: 'Back' });
@@ -968,7 +968,7 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
 
     // Advance 4 -> 5
     fireEvent.click(screen.getByRole('button', { name: 'Skip for Now' }));
-    await waitFor(() => expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument());
 
     // Step 5 -> Step 4
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
@@ -1440,7 +1440,7 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
 
       // Resumes at Step 3 from initialSavedConfig when sessionStorage is empty
       await waitFor(() => expect(screen.getByText('Step 3: Sample Data Selection')).toBeInTheDocument());
-      expect(screen.getByRole('button', { name: 'Skip to Admin Dashboard' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save and Finish Later' })).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: /Populate Sample Data & Continue/i }));
 
@@ -1459,10 +1459,10 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
 
       // Only the 1 non-sample guest is counted
       expect(screen.getByText(/1 guest record\(s\) imported/i)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Skip to Admin Dashboard' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Save and Finish Later' })).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: 'Skip for Now' }));
-      await waitFor(() => expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument());
       expect(screen.getByText('Guest List: 1 invitation code(s) active')).toBeInTheDocument();
     } finally {
       invitationCodesModule.useAdminInvitationCodes = originalUseAdminInvitationCodes;
@@ -1493,12 +1493,13 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
 
     renderWithProviders(<SetupWizard />);
 
-    await waitFor(() => expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /Skip to Admin Dashboard/i })).not.toBeInTheDocument();
 
     // Suppress JSDOM navigation Not implemented console error during window.location.assign
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      fireEvent.click(screen.getByRole('button', { name: /Go to Admin Dashboard/i }));
+      fireEvent.click(screen.getByRole('button', { name: /Finish Setup & Go to Dashboard/i }));
 
       await waitFor(() => {
         expect(completionBody).toEqual({ setupCompleted: true });
@@ -1870,7 +1871,7 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
         />
       );
 
-      await waitFor(() => expect(screen.getByText('Step 5: Complete Setup')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('Step 5: Review & Finish Setup')).toBeInTheDocument());
 
       // Only non-sample items are counted: 1 member and 2 items (not 3 and 3)
       expect(
@@ -2041,5 +2042,200 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     });
     expect(submittedPayloads[0].latitude).toBe(0);
     expect(submittedPayloads[0].longitude).toBe(0);
+  });
+
+  test('Step 3 Save and Finish Later persists modified feature toggles with setupCompleted false and preserves setup_wizard_draft', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+    window.sessionStorage.setItem(
+      'setup_wizard_draft',
+      JSON.stringify({
+        step: 3,
+        partner1Name: 'Alex',
+        partner2Name: 'Sam',
+        baseUrl: 'https://alexandsam.wedding',
+      })
+    );
+
+    const setupPayloads: Record<string, unknown>[] = [];
+    global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
+      if (url.toString().includes('/api/admin/setup') && init?.body) {
+        setupPayloads.push(JSON.parse(init.body as string));
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ success: true }),
+      } as Response);
+    }) as jest.Mock;
+
+    renderWithProviders(<SetupWizard />);
+    await waitFor(() => expect(screen.getByText('Step 3: Sample Data Selection')).toBeInTheDocument());
+
+    const registryToggle = screen.getByTestId('setup-feature-toggle-registry');
+    fireEvent.click(registryToggle);
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Save and Finish Later' }));
+
+      await waitFor(() => {
+        expect(setupPayloads.length).toBe(1);
+      });
+
+      expect(setupPayloads[0]).toMatchObject({
+        setupCompleted: false,
+        modules: expect.objectContaining({
+          registry: false,
+          groupGifting: false,
+        }),
+      });
+      const storedDraft = window.sessionStorage.getItem('setup_wizard_draft');
+      expect(storedDraft).not.toBeNull();
+      expect(JSON.parse(storedDraft as string).step).toBe(3);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('Step 3 Save and Finish Later surfaces inline error and blocks navigation when persisting feature toggles fails', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+    window.sessionStorage.setItem(
+      'setup_wizard_draft',
+      JSON.stringify({
+        step: 3,
+        partner1Name: 'Alex',
+        partner2Name: 'Sam',
+      })
+    );
+
+    global.fetch = jest.fn((url: string | URL | Request) => {
+      if (url.toString().includes('/api/admin/setup')) {
+        return Promise.resolve({
+          ok: false,
+          json: () => Promise.resolve({ error: 'Database unavailable' }),
+        } as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ success: true }),
+      } as Response);
+    }) as jest.Mock;
+
+    renderWithProviders(<SetupWizard />);
+    await waitFor(() => expect(screen.getByText('Step 3: Sample Data Selection')).toBeInTheDocument());
+    window.localStorage.removeItem('isAdminLoggedIn');
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Save and Finish Later' }));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Database unavailable');
+      expect(screen.getByText('Step 3: Sample Data Selection')).toBeInTheDocument();
+      expect(window.localStorage.getItem('isAdminLoggedIn')).toBeNull();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem('setup_wizard_draft')).not.toBeNull();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('Step 4 Save and Finish Later navigates without setting setupCompleted true and retains setup_wizard_draft', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+    window.sessionStorage.setItem(
+      'setup_wizard_draft',
+      JSON.stringify({
+        step: 4,
+        partner1Name: 'Alex',
+        partner2Name: 'Sam',
+      })
+    );
+
+    const setupCalls: unknown[] = [];
+    global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
+      if (url.toString().includes('/api/admin/setup') && init?.method === 'POST') {
+        setupCalls.push(init.body);
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ success: true }),
+      } as Response);
+    }) as jest.Mock;
+
+    renderWithProviders(<SetupWizard />);
+    await waitFor(() => expect(screen.getByText('Step 4: Guest List Import')).toBeInTheDocument());
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Save and Finish Later' }));
+      await waitFor(() => {
+        expect(window.localStorage.getItem('isAdminLoggedIn')).toBe('true');
+      });
+      expect(setupCalls).toHaveLength(0);
+      const storedDraft = window.sessionStorage.getItem('setup_wizard_draft');
+      expect(storedDraft).not.toBeNull();
+      expect(JSON.parse(storedDraft as string).step).toBe(4);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('Step 2 normalizes scheme-less baseUrl by prepending https:// before validation and saving', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+    const submittedPayloads: Record<string, unknown>[] = [];
+    global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
+      if (url.toString().includes('/api/admin/setup') && init?.method === 'POST') {
+        submittedPayloads.push(JSON.parse(String(init.body || '{}')));
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ success: true }),
+      } as Response);
+    }) as jest.Mock;
+
+    renderWithProviders(<SetupWizard />);
+    await waitFor(() => expect(screen.getByText('Step 2: The Essentials')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText(/Partner 1/i), { target: { value: 'Alex' } });
+    fireEvent.change(screen.getByLabelText(/Partner 2/i), { target: { value: 'Sam' } });
+    fireEvent.change(screen.getByLabelText(/Wedding Date/i), { target: { value: '2028-06-20' } });
+    fireEvent.change(screen.getByLabelText(/Site URL/i), { target: { value: 'alexandsam.wedding' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Next Step/i }));
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+    expect(submittedPayloads[0].baseUrl).toBe('https://alexandsam.wedding');
+  });
+
+  test('Step 3 preserves custom selectedModules when switching starter archetypes', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+    window.sessionStorage.setItem(
+      'setup_wizard_draft',
+      JSON.stringify({
+        step: 3,
+        partner1Name: 'Alex',
+        partner2Name: 'Sam',
+        selectedModules: ['guests', 'faqs'],
+      })
+    );
+
+    renderWithProviders(<SetupWizard />);
+    await waitFor(() => expect(screen.getByText('Step 3: Sample Data Selection')).toBeInTheDocument());
+
+    const registryCheckbox = screen.getByLabelText(/Registry Items & Cash Funds/i) as HTMLInputElement;
+    const guestsCheckbox = screen.getByLabelText(/Guest List & Invitation Codes/i) as HTMLInputElement;
+    const faqsCheckbox = screen.getByLabelText(/Wedding Q&A & Starter FAQs/i) as HTMLInputElement;
+    expect(registryCheckbox.checked).toBe(false);
+    expect(guestsCheckbox.checked).toBe(true);
+    expect(faqsCheckbox.checked).toBe(true);
+
+    // Switch to another starter archetype radio option
+    const archetypeRadios = screen.getAllByRole('radio');
+    fireEvent.click(archetypeRadios[1]);
+
+    expect(registryCheckbox.checked).toBe(false);
+    expect(guestsCheckbox.checked).toBe(true);
+    expect(faqsCheckbox.checked).toBe(true);
   });
 });

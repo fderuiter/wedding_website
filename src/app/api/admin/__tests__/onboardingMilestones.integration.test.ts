@@ -126,10 +126,11 @@ describe('GET /api/admin/onboarding-milestones (PostgreSQL integration)', () => 
     expect(elapsedMs).toBeLessThan(150);
 
     const sampleOnlyBody = await resWithOnlySample.json();
-    expect(sampleOnlyBody.completedCount).toBe(0);
+    expect(sampleOnlyBody.completedCount).toBe(1);
     expect(sampleOnlyBody.pendingCount).toBe(6);
     expect(sampleOnlyBody.allComplete).toBe(false);
-    expect(sampleOnlyBody.milestones.find((m: OnboardingMilestone) => m.id === 'wedding-details')?.completed).toBe(false);
+    expect(sampleOnlyBody.milestones.find((m: OnboardingMilestone) => m.id === 'wedding-details')?.completed).toBe(true);
+    expect(sampleOnlyBody.milestones.find((m: OnboardingMilestone) => m.id === 'venue-details')?.completed).toBe(false);
     expect(sampleOnlyBody.milestones.find((m: OnboardingMilestone) => m.id === 'story-and-schedule')?.completed).toBe(false);
     expect(sampleOnlyBody.milestones.find((m: OnboardingMilestone) => m.id === 'guest-list')?.completed).toBe(false);
     expect(sampleOnlyBody.milestones.find((m: OnboardingMilestone) => m.id === 'registry')?.completed).toBe(false);
@@ -239,7 +240,7 @@ describe('GET /api/admin/onboarding-milestones (PostgreSQL integration)', () => 
     const resAllReal = await GET(await makeAdminRequest(), {});
     const allRealBody = await resAllReal.json();
 
-    expect(allRealBody.completedCount).toBe(6);
+    expect(allRealBody.completedCount).toBe(7);
     expect(allRealBody.pendingCount).toBe(0);
     expect(allRealBody.allComplete).toBe(true);
     expect(allRealBody.milestones.every((m: OnboardingMilestone) => m.completed)).toBe(true);

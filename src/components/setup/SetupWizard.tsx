@@ -80,6 +80,15 @@ import {
  *
  * @returns The setup wizard UI as JSX when active, or `null` when nothing should be rendered.
  */
+function normalizeSiteUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed)) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
+}
+
 function isDefaultUrl(url: string): boolean {
   try {
     const urlObj = new URL(url.includes('://') ? url : `https://${url}`);
@@ -647,7 +656,7 @@ function SetupWizardContent({
     e.preventDefault();
     const trimmedPartner1 = partner1Name.trim();
     const trimmedPartner2 = partner2Name.trim();
-    const trimmedBaseUrl = baseUrl.trim();
+    const normalizedBaseUrl = normalizeSiteUrl(baseUrl);
 
     if (!trimmedPartner1 || !trimmedPartner2) {
       if (!trimmedPartner1) {
@@ -663,8 +672,8 @@ function SetupWizardContent({
     }
 
     try {
-      new URL(trimmedBaseUrl);
-      if (isDefaultUrl(trimmedBaseUrl)) {
+      new URL(normalizedBaseUrl);
+      if (isDefaultUrl(normalizedBaseUrl)) {
         setStep2ErrorField('siteUrl');
         setError('Please use your own URL, not a sample or default domain.');
         siteUrlInputRef.current?.focus();
@@ -725,7 +734,7 @@ function SetupWizardContent({
       partner1Name: trimmedPartner1,
       partner2Name: trimmedPartner2,
       ceremonyTime: resolvedCeremonyTime,
-      baseUrl: trimmedBaseUrl,
+      baseUrl: normalizedBaseUrl,
       contactEmail: trimmedContactEmail,
       venueName: cleanedVenueName,
       venueAddress: cleanedVenueAddress,
@@ -786,7 +795,7 @@ function SetupWizardContent({
           partner2Name: trimmedPartner2,
           weddingDate: serializedWeddingDate,
           ceremonyTime: resolvedCeremonyTime,
-          baseUrl: trimmedBaseUrl,
+          baseUrl: normalizedBaseUrl,
           contactEmail: trimmedContactEmail,
           venueName: cleanedVenueName,
           venueAddress: cleanedVenueAddress,
@@ -1073,6 +1082,50 @@ function SetupWizardContent({
     enabledFeatures.countdown &&
     hasValidPreviewDate &&
     isUpcomingWeddingDate(previewParsedDate ?? weddingDate, new Date(), previewTimezone);
+
+  const navigateToDashboardPath = (destinationPath = '/admin/dashboard') => {
+    if (hasAppShell && router?.push) {
+      router.push(destinationPath);
+      router.refresh?.();
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(
+        new URL(withBasePath(destinationPath), window.location.origin).href
+      );
+    }
+  };
+
+  const handlePauseAndExit = async (destinationPath = '/admin/dashboard') => {
+    if (isDemoMode && demo) {
+      if (step === 3) {
+        try {
+          await persistStep3FeatureToggles();
+        } catch (err: unknown) {
+          setError(getSetupErrorMessage(err, 'Failed to save feature module settings.'));
+          return;
+        }
+      }
+      demo.setPersona('admin');
+      if (onDemoComplete && destinationPath === '/admin/dashboard') {
+        onDemoComplete();
+      } else {
+        navigateToDashboardPath(destinationPath);
+      }
+      return;
+    }
+
+    if (step === 3) {
+      startSubmit();
+      try {
+        await persistStep3FeatureToggles();
+      } catch (err: unknown) {
+        setError(getSetupErrorMessage(err, 'Failed to save feature module settings.'));
+        return;
+      }
+    }
+
+    syncAdminLoginState();
+    navigateToDashboardPath(destinationPath);
+  };
 
   const handleCompleteAndExit = async (destinationPath = '/admin/dashboard') => {
     completeStaticDemoSetup();
@@ -1750,11 +1803,6 @@ function SetupWizardContent({
                   value={sampleArchetype}
                   onChange={(key) => {
                     setSampleArchetype(key);
-                    setSelectedModules(
-                      enabledFeatures.registry
-                        ? ['registry', 'guests', 'seating', 'weddingParty', 'attractions', 'faqs']
-                        : ['guests', 'seating', 'weddingParty', 'attractions', 'faqs']
-                    );
                   }}
                   className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
                   options={(Object.keys(ARCHETYPE_PRESETS) as ArchetypeId[]).map((key) => {
@@ -1898,11 +1946,11 @@ function SetupWizardContent({
                   type="button"
                   disabled={loading}
                   onClick={() => {
-                    void handleCompleteAndExit();
+                    void handlePauseAndExit();
                   }}
                   className="text-sm font-medium text-gray-600 dark:text-gray-300 underline hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-2 py-1"
                 >
-                  Skip to Admin Dashboard
+                  Save and Finish Later
                 </button>
               </div>
             </form>
@@ -1965,11 +2013,11 @@ function SetupWizardContent({
                 type="button"
                 disabled={loading}
                 onClick={() => {
-                  void handleCompleteAndExit();
+                  void handlePauseAndExit();
                 }}
                 className="text-sm font-medium text-gray-600 dark:text-gray-300 underline hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-2 py-1"
               >
-                Skip to Admin Dashboard
+                Save and Finish Later
               </button>
             </div>
           </Card>
@@ -1979,8 +2027,10 @@ function SetupWizardContent({
       <AccessibleStep isActive={step === 5}>
         <Container>
           <Card className="max-w-3xl text-center">
-            <Heading as="h2" className="mb-4">Step 5: Complete Setup</Heading>
-            <p className="mb-6 text-gray-700 dark:text-gray-200">Great! Your wedding website setup is complete. You can now manage custom details or view your guest site.</p>
+            <Heading as="h2" className="mb-4">Step 5: Review &amp; Finish Setup</Heading>
+            <p className="mb-6 text-gray-700 dark:text-gray-200">
+              Your core wedding details are saved. Finish optional items below now or anytime from the Admin Dashboard.
+            </p>
             <div className="space-y-4">
               <Button onClick={() => openModal('weddingParty')} variant="secondary" className="w-full py-3">
                 Manage Wedding Party ({nonSamplePartyMembers.length} {nonSamplePartyMembers.length === 1 ? 'member' : 'members'})
@@ -2021,20 +2071,8 @@ function SetupWizardContent({
                 variant="primary"
                 className="flex-1 py-3"
               >
-                Go to Admin Dashboard
+                Finish Setup &amp; Go to Dashboard
               </Button>
-            </div>
-            <div className="mt-4 text-center">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => {
-                  void handleCompleteAndExit();
-                }}
-                className="text-sm font-medium text-gray-600 dark:text-gray-300 underline hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-2 py-1"
-              >
-                Skip to Admin Dashboard
-              </button>
             </div>
           </Card>
         </Container>

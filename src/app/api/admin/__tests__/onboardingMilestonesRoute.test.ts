@@ -132,8 +132,8 @@ describe('GET /api/admin/onboarding-milestones', () => {
     const body = await res.json();
     expect(body.success).toBe(true);
     expect(body.completedCount).toBe(0);
-    expect(body.pendingCount).toBe(6);
-    expect(body.totalCount).toBe(6);
+    expect(body.pendingCount).toBe(7);
+    expect(body.totalCount).toBe(7);
     expect(body.allComplete).toBe(false);
 
     expect(prisma.invitationCode.count).toHaveBeenCalledWith({
@@ -170,6 +170,12 @@ describe('GET /api/admin/onboarding-milestones', () => {
         href: '/admin/dashboard/settings',
       }),
       expect.objectContaining({
+        id: 'venue-details',
+        title: 'Venue Details',
+        completed: false,
+        href: '/admin/dashboard/settings',
+      }),
+      expect.objectContaining({
         id: 'story-and-schedule',
         title: 'Story & Schedule',
         completed: false,
@@ -202,7 +208,7 @@ describe('GET /api/admin/onboarding-milestones', () => {
     ]);
   });
 
-  it('marks wedding-details incomplete when venue fields are TBD or blank, and story-and-schedule incomplete for auto-synthesized starter story', async () => {
+  it('marks wedding-details complete and venue-details pending when optional venue fields are TBD or blank, and story-and-schedule incomplete for auto-synthesized starter story', async () => {
     mockIsAdminRequest.mockResolvedValue(true);
     const starterCopy = synthesizeSetupStarterCopy({
       partner1Name: 'Taylor',
@@ -222,6 +228,7 @@ describe('GET /api/admin/onboarding-milestones', () => {
       venueState: '',
       storyText: starterCopy.storyText,
       baseUrl: 'https://taylorandjordan.example.org',
+      weddingDate: new Date('2028-09-18T16:00:00.000Z'),
     } as unknown as AppConfigDTO);
     (prisma.invitationCode.count as jest.Mock).mockResolvedValue(5);
     (prisma.registryItem.count as jest.Mock).mockResolvedValue(0);
@@ -233,10 +240,12 @@ describe('GET /api/admin/onboarding-milestones', () => {
     const res = await GET(makeRequest(true), {});
     const body = await res.json();
 
-    expect(body.completedCount).toBe(2);
+    expect(body.completedCount).toBe(3);
     expect(body.pendingCount).toBe(4);
+    expect(body.totalCount).toBe(7);
     expect(body.allComplete).toBe(false);
-    expect(body.milestones.find((m: OnboardingMilestone) => m.id === 'wedding-details')?.completed).toBe(false);
+    expect(body.milestones.find((m: OnboardingMilestone) => m.id === 'wedding-details')?.completed).toBe(true);
+    expect(body.milestones.find((m: OnboardingMilestone) => m.id === 'venue-details')?.completed).toBe(false);
     expect(body.milestones.find((m: OnboardingMilestone) => m.id === 'story-and-schedule')?.completed).toBe(false);
     expect(body.milestones.find((m: OnboardingMilestone) => m.id === 'guest-list')?.completed).toBe(true);
     expect(body.milestones.find((m: OnboardingMilestone) => m.id === 'registry')?.completed).toBe(false);
@@ -244,7 +253,7 @@ describe('GET /api/admin/onboarding-milestones', () => {
     expect(body.milestones.find((m: OnboardingMilestone) => m.id === 'faq-setup')?.completed).toBe(false);
   });
 
-  it('reports allComplete=true when all six milestones are satisfied with non-placeholder venue, custom story, public schedule, and non-sample data', async () => {
+  it('reports allComplete=true when all seven milestones are satisfied with non-placeholder venue, custom story, public schedule, and non-sample data', async () => {
     mockIsAdminRequest.mockResolvedValue(true);
     mockGetAppConfig.mockResolvedValue({
       id: 'global',
@@ -279,9 +288,9 @@ describe('GET /api/admin/onboarding-milestones', () => {
     const body = await res.json();
 
     expect(body.success).toBe(true);
-    expect(body.completedCount).toBe(6);
+    expect(body.completedCount).toBe(7);
     expect(body.pendingCount).toBe(0);
-    expect(body.totalCount).toBe(6);
+    expect(body.totalCount).toBe(7);
     expect(body.allComplete).toBe(true);
     expect(body.milestones.every((m: OnboardingMilestone) => m.completed)).toBe(true);
   });
@@ -331,12 +340,13 @@ describe('GET /api/admin/onboarding-milestones', () => {
     const body = await res.json();
 
     expect(prisma.registryItem.count).not.toHaveBeenCalled();
-    expect(body.totalCount).toBe(5);
-    expect(body.completedCount).toBe(5);
+    expect(body.totalCount).toBe(6);
+    expect(body.completedCount).toBe(6);
     expect(body.pendingCount).toBe(0);
     expect(body.allComplete).toBe(true);
     expect(body.milestones.map((m: OnboardingMilestone) => m.id)).toEqual([
       'wedding-details',
+      'venue-details',
       'story-and-schedule',
       'guest-list',
       'seating-layout',
@@ -344,17 +354,29 @@ describe('GET /api/admin/onboarding-milestones', () => {
     ]);
   });
 
-  it('keeps wedding-details incomplete when venueName is blank or TBD or weddingDate is missing', async () => {
+  it('keeps venue-details incomplete when venueName is blank or TBD while wedding-details only requires core Step 2 fields', async () => {
     mockIsAdminRequest.mockResolvedValue(true);
     (prisma.invitationCode.count as jest.Mock).mockResolvedValue(0);
     (prisma.registryItem.count as jest.Mock).mockResolvedValue(0);
     (prisma.seatingTable.count as jest.Mock).mockResolvedValue(0);
     (prisma.contentNode.findMany as jest.Mock).mockResolvedValue([]);
 
-    for (const incompleteFields of [
-      { weddingDate: new Date('2027-06-20T16:00:00.000Z'), venueName: '', venueCity: 'Seattle', venueState: 'WA' },
-      { weddingDate: new Date('2027-06-20T16:00:00.000Z'), venueName: '  tbd  ', venueCity: 'Seattle', venueState: 'WA' },
-      { weddingDate: null, venueName: 'The Botanical Conservatory', venueCity: 'Seattle', venueState: 'WA' },
+    for (const testCase of [
+      {
+        fields: { weddingDate: new Date('2027-06-20T16:00:00.000Z'), venueName: '', venueCity: 'Seattle', venueState: 'WA' },
+        expectedWeddingComplete: true,
+        expectedVenueComplete: false,
+      },
+      {
+        fields: { weddingDate: new Date('2027-06-20T16:00:00.000Z'), venueName: '  tbd  ', venueCity: 'Seattle', venueState: 'WA' },
+        expectedWeddingComplete: true,
+        expectedVenueComplete: false,
+      },
+      {
+        fields: { weddingDate: null, venueName: 'The Botanical Conservatory', venueCity: 'Seattle', venueState: 'WA' },
+        expectedWeddingComplete: false,
+        expectedVenueComplete: true,
+      },
     ]) {
       mockGetAppConfig.mockResolvedValue({
         id: 'global',
@@ -363,7 +385,7 @@ describe('GET /api/admin/onboarding-milestones', () => {
         brideName: 'Taylor',
         groomName: 'Jordan',
         baseUrl: 'https://taylorandjordan.example.org',
-        ...incompleteFields,
+        ...testCase.fields,
       } as unknown as AppConfigDTO);
 
       const res = await GET(makeRequest(true), {});
@@ -371,7 +393,11 @@ describe('GET /api/admin/onboarding-milestones', () => {
       const weddingDetails = body.milestones.find(
         (m: OnboardingMilestone) => m.id === 'wedding-details'
       );
-      expect(weddingDetails?.completed).toBe(false);
+      const venueDetails = body.milestones.find(
+        (m: OnboardingMilestone) => m.id === 'venue-details'
+      );
+      expect(weddingDetails?.completed).toBe(testCase.expectedWeddingComplete);
+      expect(venueDetails?.completed).toBe(testCase.expectedVenueComplete);
     }
   });
 });
