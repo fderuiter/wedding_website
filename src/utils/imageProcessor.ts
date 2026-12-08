@@ -11,6 +11,7 @@ import {
 import {
   isHeicBuffer,
   isIcoBuffer,
+  type AllowedRasterFormat,
   type ProcessImageWorkerOptions,
   type WorkerReadyMessage,
   type WorkerResult,
@@ -99,6 +100,7 @@ function postTaskToReadyWorker(slot: PooledWorkerSlot, task: ActiveWorkerTask): 
   const { buffer } = task;
   const expectHeic = Boolean(task.options?.expectHeic);
   const expectIco = Boolean(task.options?.expectIco);
+  const expectedFormat = task.options?.expectedFormat;
   const maxBytes = task.options?.maxBytes ?? MAX_GUEST_PHOTO_SIZE;
   const canTransferDirectly =
     !Buffer.isBuffer(buffer) &&
@@ -113,6 +115,7 @@ function postTaskToReadyWorker(slot: PooledWorkerSlot, task: ActiveWorkerTask): 
         buffer,
         expectHeic,
         expectIco,
+        expectedFormat,
         maxBytes,
       };
       slot.worker.postMessage(payload, [buffer.buffer]);
@@ -128,6 +131,7 @@ function postTaskToReadyWorker(slot: PooledWorkerSlot, task: ActiveWorkerTask): 
     buffer: ownedBuffer,
     expectHeic,
     expectIco,
+    expectedFormat,
     maxBytes,
   };
   slot.worker.postMessage(payload, [ownedBuffer.buffer]);
@@ -386,6 +390,20 @@ function isIcoMimeType(mime: string): boolean {
   return mime === 'image/x-icon' || mime === 'image/vnd.microsoft.icon';
 }
 
+function mapMimeToExpectedRasterFormat(normalizedMime: string): AllowedRasterFormat | undefined {
+  switch (normalizedMime) {
+    case 'image/jpeg':
+    case 'image/jpg':
+      return 'jpeg';
+    case 'image/png':
+      return 'png';
+    case 'image/webp':
+      return 'webp';
+    default:
+      return undefined;
+  }
+}
+
 function toNormalizedJpegFilename(filename: string): string {
   const trimmed = (filename || '').trim();
   if (!trimmed) {
@@ -484,10 +502,14 @@ export async function sanitizeImage(file: File): Promise<File> {
     }
 
     const transcodeToJpeg = !isIcoInput && (isHeicInput || isHeicBuffer(buffer));
+    const expectedFormat = transcodeToJpeg
+      ? undefined
+      : mapMimeToExpectedRasterFormat(normalizedMime);
 
     const sanitizedBuffer = await offloadSanitizeToWorker(buffer, 10000, {
       expectHeic: isHeicInput,
       expectIco: isIcoInput,
+      expectedFormat,
       maxBytes: MAX_GUEST_PHOTO_SIZE,
     });
 

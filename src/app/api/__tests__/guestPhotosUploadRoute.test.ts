@@ -230,6 +230,53 @@ describe('POST /api/guest/photos/upload', () => {
       expect(mockWriteFile).not.toHaveBeenCalled();
     });
 
+    it('returns 400 for inert SVG and GIF89a spoofed as image/png while returning 201 for valid PNG control', async () => {
+      const svgBytes = Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#00ff00"/></svg>',
+        'utf8'
+      );
+      const gifBytes = Buffer.from(
+        'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+        'base64'
+      );
+
+      const svgFile: Partial<File> = {
+        name: 'marker-svg.png',
+        size: svgBytes.byteLength,
+        type: 'image/png',
+        arrayBuffer: async () =>
+          svgBytes.buffer.slice(svgBytes.byteOffset, svgBytes.byteOffset + svgBytes.byteLength),
+      };
+      const svgRes = await POST(makeRequest({ file: svgFile }));
+      expect(svgRes.status).toBe(400);
+      expect(mockWriteFile).not.toHaveBeenCalled();
+
+      const gifFile: Partial<File> = {
+        name: 'marker-gif.png',
+        size: gifBytes.byteLength,
+        type: 'image/png',
+        arrayBuffer: async () =>
+          gifBytes.buffer.slice(gifBytes.byteOffset, gifBytes.byteOffset + gifBytes.byteLength),
+      };
+      const gifRes = await POST(makeRequest({ file: gifFile }));
+      expect(gifRes.status).toBe(400);
+      expect(mockWriteFile).not.toHaveBeenCalled();
+
+      const validPngFile: Partial<File> = {
+        name: 'marker-valid.png',
+        size: VALID_PNG_BUF.byteLength,
+        type: 'image/png',
+        arrayBuffer: async () =>
+          VALID_PNG_BUF.buffer.slice(
+            VALID_PNG_BUF.byteOffset,
+            VALID_PNG_BUF.byteOffset + VALID_PNG_BUF.byteLength
+          ),
+      };
+      const validPngRes = await POST(makeRequest({ file: validPngFile }));
+      expect(validPngRes.status).toBe(201);
+      expect(mockWriteFile).toHaveBeenCalledTimes(1);
+    });
+
     it('returns 207 partial batch success, saves valid files, and reports corrupt files with filename and recoveryHint', async () => {
       const validFiles = Array.from({ length: 9 }, (_, idx) => ({
         name: `valid-${idx + 1}.png`,
