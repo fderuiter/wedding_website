@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import ThingsToDoMap, {
   calculateBoundsAndCentroid,
   createMapMarkerIcon,
@@ -45,9 +45,11 @@ const attractions = [
 
 const mockSetView = jest.fn();
 const mockFitBounds = jest.fn();
+const mockPanBy = jest.fn();
 const mockMap = {
   setView: mockSetView,
   fitBounds: mockFitBounds,
+  panBy: mockPanBy,
 };
 
 jest.mock('react-leaflet', () => ({
@@ -419,6 +421,67 @@ describe('ThingsToDoMap', () => {
       typedMockMap.closePopup = originalClosePopup;
       window.requestAnimationFrame = originalRaf;
       window.cancelAnimationFrame = originalCancelRaf;
+    }
+  });
+
+  it('renders single-pointer directional pan controls that call map.panBy with 120px offsets (WCAG 2.5.7)', () => {
+    render(<ThingsToDoMap attractions={attractions} />);
+
+    const controlsGroup = screen.getByRole('group', { name: 'Map pan controls' });
+    expect(controlsGroup).toBeInTheDocument();
+
+    const northButton = screen.getByRole('button', { name: 'Pan map north' });
+    const southButton = screen.getByRole('button', { name: 'Pan map south' });
+    const westButton = screen.getByRole('button', { name: 'Pan map west' });
+    const eastButton = screen.getByRole('button', { name: 'Pan map east' });
+
+    for (const button of [northButton, southButton, westButton, eastButton]) {
+      expect(button).toHaveAttribute('type', 'button');
+      expect(button).toHaveClass('h-11', 'w-11');
+    }
+
+    fireEvent.click(northButton);
+    expect(mockPanBy).toHaveBeenLastCalledWith([0, -120], { animate: true });
+
+    fireEvent.click(southButton);
+    expect(mockPanBy).toHaveBeenLastCalledWith([0, 120], { animate: true });
+
+    fireEvent.click(westButton);
+    expect(mockPanBy).toHaveBeenLastCalledWith([-120, 0], { animate: true });
+
+    fireEvent.click(eastButton);
+    expect(mockPanBy).toHaveBeenLastCalledWith([120, 0], { animate: true });
+    expect(mockPanBy).toHaveBeenCalledTimes(4);
+  });
+
+  it('disables pan animation when prefers-reduced-motion is enabled and guards missing map.panBy', () => {
+    const prevMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: true,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    });
+
+    try {
+      const { unmount } = render(<ThingsToDoMap attractions={attractions} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Pan map north' }));
+      expect(mockPanBy).toHaveBeenCalledWith([0, -120], { animate: false });
+      unmount();
+    } finally {
+      window.matchMedia = prevMatchMedia;
+    }
+
+    const typedMockMap = mockMap as { panBy?: jest.Mock };
+    const originalPanBy = typedMockMap.panBy;
+    typedMockMap.panBy = undefined;
+
+    try {
+      render(<ThingsToDoMap attractions={attractions} />);
+      expect(() =>
+        fireEvent.click(screen.getByRole('button', { name: 'Pan map east' }))
+      ).not.toThrow();
+    } finally {
+      typedMockMap.panBy = originalPanBy;
     }
   });
 });

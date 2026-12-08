@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import type { AttractionDTO } from '@/features/attractions';
 import {
@@ -10,6 +10,8 @@ import {
 } from '@/utils/maps';
 import { useTheme } from '@/components/ThemeProvider';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
+import { Icon } from '@/components/ui/Icon';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 
@@ -28,6 +30,7 @@ export interface VenueMapPin {
 }
 
 const TEMPERATE_FALLBACK_CENTER: [number, number] = [40.7128, -74.006];
+const MAP_PAN_STEP_PX = 120;
 
 function escapeHtml(str: string) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -432,6 +435,96 @@ const MapController: React.FC<MapControllerProps> = ({ attractions, defaultCente
   return null;
 };
 
+const MapPanControls: React.FC = () => {
+  const map = useMap();
+  const prefersReducedMotion = useReducedMotion();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !L.DomEvent) return;
+    if (typeof L.DomEvent.disableClickPropagation === 'function') {
+      L.DomEvent.disableClickPropagation(container);
+    }
+    if (typeof L.DomEvent.disableScrollPropagation === 'function') {
+      L.DomEvent.disableScrollPropagation(container);
+    }
+  }, []);
+
+  const stopEventPropagation = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
+  const handlePan = (dx: number, dy: number) => (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (typeof map?.panBy === 'function') {
+      map.panBy([dx, dy], { animate: !prefersReducedMotion });
+    }
+  };
+
+  const buttonClassName =
+    'pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg border border-gray-400 bg-white/95 text-gray-900 shadow-md transition-colors hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,#B91C1C)] focus-visible:ring-offset-1 dark:border-gray-500 dark:bg-gray-900/95 dark:text-gray-100 dark:hover:bg-gray-800';
+
+  return (
+    <div
+      ref={containerRef}
+      role="group"
+      aria-label="Map pan controls"
+      className="pointer-events-none absolute top-3 right-3 z-[1000] grid grid-cols-3 gap-1"
+    >
+      <div aria-hidden="true" />
+      <button
+        type="button"
+        aria-label="Pan map north"
+        className={buttonClassName}
+        onClick={handlePan(0, -MAP_PAN_STEP_PX)}
+        onDoubleClick={stopEventPropagation}
+        onPointerDown={stopEventPropagation}
+        onMouseDown={stopEventPropagation}
+      >
+        <Icon name="ArrowUp" size={18} />
+      </button>
+      <div aria-hidden="true" />
+      <button
+        type="button"
+        aria-label="Pan map west"
+        className={buttonClassName}
+        onClick={handlePan(-MAP_PAN_STEP_PX, 0)}
+        onDoubleClick={stopEventPropagation}
+        onPointerDown={stopEventPropagation}
+        onMouseDown={stopEventPropagation}
+      >
+        <Icon name="ArrowLeft" size={18} />
+      </button>
+      <div aria-hidden="true" />
+      <button
+        type="button"
+        aria-label="Pan map east"
+        className={buttonClassName}
+        onClick={handlePan(MAP_PAN_STEP_PX, 0)}
+        onDoubleClick={stopEventPropagation}
+        onPointerDown={stopEventPropagation}
+        onMouseDown={stopEventPropagation}
+      >
+        <Icon name="ArrowRight" size={18} />
+      </button>
+      <div aria-hidden="true" />
+      <button
+        type="button"
+        aria-label="Pan map south"
+        className={buttonClassName}
+        onClick={handlePan(0, MAP_PAN_STEP_PX)}
+        onDoubleClick={stopEventPropagation}
+        onPointerDown={stopEventPropagation}
+        onMouseDown={stopEventPropagation}
+      >
+        <Icon name="ArrowDown" size={18} />
+      </button>
+      <div aria-hidden="true" />
+    </div>
+  );
+};
+
 /**
  * @interface ThingsToDoMapProps
  * @description Defines the props for the ThingsToDoMap component.
@@ -534,6 +627,7 @@ const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
       aria-label="Things to do map"
     >
       <MapController attractions={attractions} defaultCenter={initialCenter} venue={venue} />
+      <MapPanControls />
       <TileLayer
         url={tileUrl}
         attribution={tileAttribution}
