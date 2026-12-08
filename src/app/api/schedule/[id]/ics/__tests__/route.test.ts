@@ -91,25 +91,26 @@ describe('GET /api/schedule/[id]/ics Route', () => {
     expect(mockGetSubEventByIdForGuest).toHaveBeenCalledWith('se-rehearsal', 'VIPGUEST');
   });
 
-  it('returns 403 Forbidden for unauthorized access to private sub-event', async () => {
+  it('returns generic 404 Not Found for unauthorized access to private sub-event without leaking title', async () => {
     mockGetGuestInviteSession.mockResolvedValue(null);
     mockGetSubEventByIdForGuest.mockRejectedValue(
-      new ApiError(403, 'Forbidden: You do not have access to private event "Rehearsal Dinner".')
+      new ApiError(404, 'Sub-event not found.')
     );
 
     const req = new NextRequest('http://localhost:3000/api/schedule/se-rehearsal/ics');
     const res = await GET(req, { params: Promise.resolve({ id: 'se-rehearsal' }) });
 
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
     const json = await res.json();
     expect(json.success).toBe(false);
-    expect(json.error).toContain('Forbidden');
+    expect(json.error).toBe('Sub-event not found.');
+    expect(json.error).not.toContain('Rehearsal Dinner');
   });
 
   it('returns 404 Not Found when sub-event does not exist', async () => {
     mockGetGuestInviteSession.mockResolvedValue(null);
     mockGetSubEventByIdForGuest.mockRejectedValue(
-      new ApiError(404, 'Sub-event with ID non-existent not found.')
+      new ApiError(404, 'Sub-event not found.')
     );
 
     const req = new NextRequest('http://localhost:3000/api/schedule/non-existent/ics');
@@ -118,7 +119,7 @@ describe('GET /api/schedule/[id]/ics Route', () => {
     expect(res.status).toBe(404);
     const json = await res.json();
     expect(json.success).toBe(false);
-    expect(json.error).toContain('Sub-event with ID non-existent not found.');
+    expect(json.error).toBe('Sub-event not found.');
   });
 
   it('sanitizes quotes in event title for Content-Disposition header', async () => {
