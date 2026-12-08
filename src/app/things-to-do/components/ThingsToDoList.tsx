@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
+import { AccommodationsShowcase } from './AccommodationsShowcase';
 import ThingsToDoCard from './ThingsToDoCard';
 import type { VenueMapPin } from './ThingsToDoMap';
 import type { AttractionDTO } from '@/features/attractions';
@@ -152,33 +153,11 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
 
   return (
     <div className="space-y-14">
-      {hotelAttractions.length > 0 && (
-        <section
-          aria-labelledby="accommodations-heading"
-          data-testid="hotel-blocks-showcase"
-          className="space-y-6"
-        >
-          <div className="border-b border-gray-200 dark:border-gray-700 pb-3">
-            <h2
-              id="accommodations-heading"
-              className="text-2xl sm:text-3xl font-bold text-primary dark:text-primary"
-            >
-              Accommodations &amp; Hotel Blocks
-            </h2>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            {hotelAttractions.map((hotel) => (
-              <ThingsToDoCard
-                key={hotel.id || hotel.name}
-                attraction={hotel}
-                venueCoords={venueCoords}
-                headingLevel="h3"
-                timezone={effectiveTimezone}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+      <AccommodationsShowcase
+        hotels={hotelAttractions}
+        venueCoords={venueCoords}
+        timezone={effectiveTimezone}
+      />
 
       <section aria-labelledby="local-attractions-heading" className="space-y-6">
         <div className="border-b border-gray-200 dark:border-gray-700 pb-3">
