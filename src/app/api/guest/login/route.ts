@@ -6,11 +6,10 @@ import {
   verifyGuestToken,
 } from '@/core/auth/guest.server';
 import {
-  GUEST_INVITE_COOKIE,
+  issueGuestInviteSession,
   setGuestInviteSessionCookie,
-  signGuestInviteSessionToken,
-  verifyGuestInviteSessionToken,
 } from '@/core/auth/guestInviteSession';
+import { safeComparePasscode } from '@/core/auth/guestPasscode';
 import {
   resolveTenantClaimsForSigning,
   verifyNodeTenantClaims,
@@ -23,13 +22,6 @@ import { assertJsonContentType } from '@/utils/contentType';
 import { GuestLoginSchema } from '@/utils/validation';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import crypto from 'node:crypto';
-
-function safeComparePasscode(a: string, b: string): boolean {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const hashA = crypto.createHash('sha256').update(a).digest();
-  const hashB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(hashA, hashB);
-}
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
   assertJsonContentType(req);
@@ -132,57 +124,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   }
 
   if (invite && !invite.isSample && !hasAddressCollectionTag(invite.partyTags)) {
-    if (invite.id && typeof prisma.broadcastRecipient?.updateMany === 'function') {
-      await prisma.broadcastRecipient.updateMany({
-        where: {
-          invitationCodeId: invite.id,
-          status: 'SENT',
-        },
-        data: {
-          status: 'VIEWED',
-        },
-      });
-    }
-
-    let inviteToken: string | null = null;
-    if (
-      typeof findVerifiedRequestCookie === 'function' &&
-      typeof verifyGuestInviteSessionToken === 'function'
-    ) {
-      const verifiedExistingInvite = await findVerifiedRequestCookie(
-        GUEST_INVITE_COOKIE,
-        req,
-        async (candidate) => {
-          const existingInvitePayload = await verifyGuestInviteSessionToken(candidate);
-          if (
-            existingInvitePayload &&
-            existingInvitePayload.code.trim().toUpperCase() === invite.code.trim().toUpperCase() &&
-            existingInvitePayload.guestName === invite.guestName &&
-            (await verifyNodeTenantClaims(existingInvitePayload, req))
-          ) {
-            return existingInvitePayload;
-          }
-          return null;
-        },
-        { suppressErrors: true }
-      );
-      if (verifiedExistingInvite) {
-        inviteToken = verifiedExistingInvite.token;
-      }
-    }
-
-    if (!inviteToken) {
-      const tenantClaims = await resolveTenantClaimsForSigning(req);
-      const iat = Date.now();
-      const exp = iat + 7 * 24 * 60 * 60 * 1000; // 7 days
-      inviteToken = await signGuestInviteSessionToken({
-        code: invite.code,
-        guestName: invite.guestName,
-        ...tenantClaims,
-        iat,
-        exp,
-      });
-    }
+    const { token: inviteToken } = await issueGuestInviteSession(invite, req);
 
     const response = NextResponse.json({
       success: true,
