@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/env';
@@ -8,43 +7,13 @@ import { MAX_PASSWORD_LENGTH } from '@/utils/password';
 import { ValidateInvitationCodeSchema } from '@/utils/validation';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import {
-  GUEST_INVITE_COOKIE,
+  PRIVATE_SESSION_HEADERS,
+  issueGuestInviteSession,
   setGuestInviteSessionCookie,
-  signGuestInviteSessionToken,
-  verifyGuestInviteSessionToken,
 } from '@/core/auth/guestInviteSession';
-import {
-  resolveTenantClaimsForSigning,
-  verifyNodeTenantClaims,
-} from '@/core/auth/tenantClaims.node';
-import { findVerifiedRequestCookie } from '@/core/auth/tokenCookieHelpers';
+import { safeComparePasscode } from '@/core/auth/guestPasscode';
 import { hasAddressCollectionTag } from '@/features/registry';
-import {
-  buildGuestWorkspaceBootstrap,
-  isBootstrapFlagEnabled,
-} from '@/lib/guestPortalBootstrap';
-import {
-  buildHydratedGuestInvitation,
-  setHydratedGuestInvitation,
-} from '@/lib/requestContext';
-
-const PRIVATE_SESSION_HEADERS = {
-  'Cache-Control': 'private, no-store',
-  Vary: 'Cookie',
-} as const;
-
-function safeComparePasscode(a: string, b: string): boolean {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  const maxLen = Math.max(bufA.length, bufB.length, 1);
-  const paddedA = Buffer.alloc(maxLen);
-  const paddedB = Buffer.alloc(maxLen);
-  bufA.copy(paddedA);
-  bufB.copy(paddedB);
-  const bytesEqual = crypto.timingSafeEqual(paddedA, paddedB);
-  return bytesEqual && bufA.length === bufB.length;
-}
+import { isBootstrapFlagEnabled } from '@/lib/guestPortalBootstrap';
 
 type InvitationLookupResult =
   | {
@@ -153,71 +122,14 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
 
   const { invite } = lookup;
 
-  if (invite.id && typeof prisma.broadcastRecipient?.updateMany === 'function') {
-    await prisma.broadcastRecipient.updateMany({
-      where: {
-        invitationCodeId: invite.id,
-        status: 'SENT',
-      },
-      data: {
-        status: 'VIEWED',
-      },
-    });
-  }
-
-  let token: string | null = null;
-  if (
-    typeof findVerifiedRequestCookie === 'function' &&
-    typeof verifyGuestInviteSessionToken === 'function'
-  ) {
-    const verifiedExisting = await findVerifiedRequestCookie(
-      GUEST_INVITE_COOKIE,
-      request,
-      async (candidate) => {
-        const existingPayload = await verifyGuestInviteSessionToken(candidate);
-        if (
-          existingPayload &&
-          existingPayload.code.trim().toUpperCase() === invite.code.trim().toUpperCase() &&
-          existingPayload.guestName === invite.guestName &&
-          (await verifyNodeTenantClaims(existingPayload, request))
-        ) {
-          return existingPayload;
-        }
-        return null;
-      },
-      { suppressErrors: true }
-    );
-    if (verifiedExisting) {
-      token = verifiedExisting.token;
-    }
-  }
-
-  if (!token) {
-    const tenantClaims = await resolveTenantClaimsForSigning(request);
-    token = await signGuestInviteSessionToken({
-      code: invite.code,
-      guestName: invite.guestName,
-      ...tenantClaims,
-    });
-  }
+  const { token, bootstrap } = await issueGuestInviteSession(invite, request, {
+    includeBootstrap,
+  });
 
   const resolvedEmail =
     typeof invite.email === 'string' && invite.email.trim().length > 0
       ? invite.email.trim()
       : null;
-
-  let bootstrap;
-  if (includeBootstrap) {
-    setHydratedGuestInvitation(
-      buildHydratedGuestInvitation(
-        invite as unknown as Record<string, unknown>,
-        invite.code,
-        invite.guestName
-      ),
-      request
-    );
-    bootstrap = await buildGuestWorkspaceBootstrap(invite.code, request);
-  }
 
   const response = NextResponse.json(
     {
