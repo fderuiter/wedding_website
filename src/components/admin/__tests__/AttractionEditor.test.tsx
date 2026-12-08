@@ -382,6 +382,121 @@ describe('AttractionEditorForm', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('matches built-in categories case-insensitively and preserves custom categories formatted with formatCategoryLabel', () => {
+    const { rerender } = render(
+      <AttractionEditorForm
+        values={{ name: 'The Grand', category: 'Hotel', isVisible: true }}
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    );
+
+    const categorySelect = screen.getByLabelText('Category') as HTMLSelectElement;
+    expect(categorySelect.value).toBe('hotel');
+    expect(categorySelect.options).toHaveLength(6);
+    expect(screen.getByText('Hotel Block Details')).toBeInTheDocument();
+
+    rerender(
+      <AttractionEditorForm
+        values={{ name: 'Oceanview Palms Resort & Spa', category: 'Stay', isVisible: true }}
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    );
+
+    expect(categorySelect.value).toBe('Stay');
+    expect(categorySelect.options).toHaveLength(7);
+    expect(categorySelect.options[6].textContent).toBe('Stay');
+    expect(screen.getByText('Hotel Block Details')).toBeInTheDocument();
+
+    rerender(
+      <AttractionEditorForm
+        values={{ name: 'Coastal Bistro', category: 'fine dining', isVisible: true }}
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    );
+
+    expect(categorySelect.value).toBe('fine dining');
+    expect(categorySelect.options).toHaveLength(7);
+    expect(categorySelect.options[6].textContent).toBe('Fine Dining');
+    expect(screen.queryByText('Hotel Block Details')).not.toBeInTheDocument();
+  });
+
+  it('reveals Hotel Block Details for hotel synonym categories and hidden hotels with room-block metadata', () => {
+    const { rerender } = render(
+      <AttractionEditorForm
+        values={{ name: 'Harbor Lodge', category: 'Lodging', isVisible: false }}
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    );
+
+    expect(screen.getByText('Hotel Block Details')).toBeInTheDocument();
+
+    rerender(
+      <AttractionEditorForm
+        values={{
+          name: 'Estate Villa',
+          category: 'venue',
+          isVisible: false,
+          promoCode: 'WED2026',
+        }}
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    );
+
+    expect(screen.getByText('Hotel Block Details')).toBeInTheDocument();
+    expect(screen.getByLabelText('Promo / Group Discount Code')).toHaveValue('WED2026');
+  });
+
+  it('renders an inline Clear legacy date button for unparseable cutoff dates and clears cutoffDate on click', () => {
+    const handleChange = jest.fn();
+    const { rerender } = render(
+      <AttractionEditorForm
+        values={{
+          name: 'Oceanview Palms Resort & Spa',
+          category: 'Stay',
+          cutoffDate: 'TBD',
+        }}
+        onChange={handleChange}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('Cutoff Date')).toHaveValue('');
+    expect(
+      screen.getByText(/Previously saved as “TBD”\. Select a valid date or clear it\./i)
+    ).toBeInTheDocument();
+
+    const clearButton = screen.getByRole('button', { name: 'Clear legacy date' });
+    fireEvent.click(clearButton);
+    expect(handleChange).toHaveBeenCalledWith({ cutoffDate: '' });
+
+    rerender(
+      <AttractionEditorForm
+        values={{
+          name: 'Oceanview Palms Resort & Spa',
+          category: 'Stay',
+          cutoffDate: '2026-10-15',
+        }}
+        onChange={handleChange}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    );
+
+    expect(screen.getByLabelText('Cutoff Date')).toHaveValue('2026-10-15');
+    expect(screen.queryByRole('button', { name: 'Clear legacy date' })).not.toBeInTheDocument();
+  });
 });
 
 describe('AttractionCard', () => {
