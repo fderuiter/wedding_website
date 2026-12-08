@@ -6,6 +6,7 @@ import { PhotoUploadQRModal } from '@/components/admin/PhotoUploadQRModal';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { Switch } from '@/components/ui/Switch';
 import { FormGroup, Label, Input, Checkbox } from '@/components/ui/forms';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { apiClient, getResponsePaginationMeta } from '@/lib/apiClient';
@@ -886,27 +887,17 @@ function MediaDashboardContent({
             >
               Auto-Approve Uploads
             </span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoApproveGuestPhotos}
+            <Switch
+              checked={autoApproveGuestPhotos}
               aria-labelledby="auto-approve-guest-photos-label"
               disabled={isUpdatingAutoApprove}
-              onClick={() => {
+              tone="success"
+              size="md"
+              onCheckedChange={() => {
                 void onToggleAutoApprove();
               }}
               data-testid="auto-approve-guest-photos-toggle"
-              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-50 ${
-                autoApproveGuestPhotos ? 'bg-emerald-600' : 'bg-stone-300 dark:bg-stone-600'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                  autoApproveGuestPhotos ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
+            />
           </div>
 
           <Button

@@ -1137,7 +1137,7 @@ export function CsvImportWizardModal({
                   return (
                     <div key={i} className="flex flex-wrap justify-between py-1 border-b last:border-0 border-gray-200 dark:border-zinc-700 gap-2">
                       <span>
-                        <strong>Name:</strong> {previewName || <em className="text-red-400">&lt;empty&gt;</em>}
+                        <strong>Name:</strong> {previewName || <em className="text-[var(--form-error-text,#b91c1c)]">&lt;empty&gt;</em>}
                       </span>
                       <span>
                         <strong>Code:</strong> {codeCol && r[codeCol] ? r[codeCol] : <em className="text-status-warning-text">&lt;auto-generate&gt;</em>}

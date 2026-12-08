@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { apiClient } from '@/lib/apiClient';
 import { Button } from '@/components/ui/Button';
+import { FormGroup, Textarea } from '@/components/ui/forms';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useFormPersist } from '@/hooks/useFormPersist';
 import {
@@ -205,18 +206,20 @@ export const BatchUrlScraper: React.FC<BatchUrlScraperProps> = ({
         </div>
 
         <div>
-          <textarea
-            value={urlInput}
-            onChange={(e) => {
-              setUrlInput(e.target.value);
-              setErrorMessage(null);
-            }}
-            rows={5}
-            placeholder={'https://www.target.com/p/stand-mixer/-/A-12345678\nhttps://www.amazon.com/dp/B00005IFEF\nhttps://www.costco.com/blender.product.100.html'}
-            className="w-full rounded-md border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 p-3 text-sm font-mono text-stone-900 dark:text-stone-100 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
-            aria-label="Product URLs textarea"
-            disabled={isScraping || isSubmitting}
-          />
+          <FormGroup className="space-y-0">
+            <Textarea
+              value={urlInput}
+              onChange={(e) => {
+                setUrlInput(e.target.value);
+                setErrorMessage(null);
+              }}
+              rows={5}
+              placeholder={'https://www.target.com/p/stand-mixer/-/A-12345678\nhttps://www.amazon.com/dp/B00005IFEF\nhttps://www.costco.com/blender.product.100.html'}
+              className="p-3 font-mono"
+              aria-label="Product URLs textarea"
+              disabled={isScraping || isSubmitting}
+            />
+          </FormGroup>
 
           <div className="flex items-center justify-between text-xs mt-1.5">
             <span

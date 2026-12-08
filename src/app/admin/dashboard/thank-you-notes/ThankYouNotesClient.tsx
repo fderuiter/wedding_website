@@ -6,6 +6,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Input, Label, Textarea, FormGroup } from '@/components/ui/forms';
+import { Switch } from '@/components/ui/Switch';
 import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table';
 import { formatCurrency, formatDate } from '@/utils/intl';
@@ -1533,25 +1534,13 @@ export default function ThankYouNotesPage() {
         <div className="flex flex-wrap items-center gap-3 self-start md:self-auto max-w-full">
           {/* Confirmed Gifts Only Toggle Switch */}
           <div className="inline-flex items-center gap-2 bg-white dark:bg-gray-800 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-xs">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={contributorStatusFilter === 'CONFIRMED'}
+            <Switch
+              checked={contributorStatusFilter === 'CONFIRMED'}
               aria-label="Confirmed gifts only"
-              onClick={handleToggleConfirmedOnly}
-              className={`${
-                contributorStatusFilter === 'CONFIRMED'
-                  ? 'bg-primary'
-                  : 'bg-gray-300 dark:bg-gray-600'
-              } relative inline-flex h-4 w-7 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`}
-            >
-              <span
-                aria-hidden="true"
-                className={`${
-                  contributorStatusFilter === 'CONFIRMED' ? 'translate-x-3' : 'translate-x-0'
-                } pointer-events-none inline-block h-3 w-3 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out`}
-              />
-            </button>
+              size="sm"
+              tone="primary"
+              onCheckedChange={handleToggleConfirmedOnly}
+            />
             <span className="text-gray-700 dark:text-gray-200 font-medium">
               Confirmed gifts only
             </span>

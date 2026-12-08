@@ -134,7 +134,7 @@ describe('FloorplanCanvas component', () => {
 
     const overcapacityTableElement = screen.getByText('Overcapacity Table').closest('div') as HTMLElement;
     expect(overcapacityTableElement.style.backgroundColor).toBe('var(--floorplan-status-overcapacity-bg, #fef2f2)');
-    expect(overcapacityTableElement.style.borderColor).toBe('var(--floorplan-status-overcapacity-border, #ef4444)');
+    expect(overcapacityTableElement.style.borderColor).toBe('var(--floorplan-status-overcapacity-border, #dc2626)');
     expect(screen.getByText('Over capacity!')).toBeInTheDocument();
   });
 
