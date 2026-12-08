@@ -1,7 +1,7 @@
 'use client';
 
 import type React from 'react';
-import SetupWizard from '@/components/setup/SetupWizard';
+import LazySetupWizard from '@/components/setup/LazySetupWizard';
 
 interface DemoSetupSlotProps {
   className?: string;
@@ -16,7 +16,7 @@ export function DemoSetupSlot({
 }: DemoSetupSlotProps): React.JSX.Element | null {
   return (
     <div className={className}>
-      <SetupWizard
+      <LazySetupWizard
         key={`demo-setup-${resetCounter}`}
         onDemoComplete={onDemoComplete}
       />

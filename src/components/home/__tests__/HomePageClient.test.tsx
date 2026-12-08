@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within, act } from '@testing-library/react';
+import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe } from 'jest-axe';
 import HomePageClient from '../HomePageClient';
@@ -151,7 +151,7 @@ describe('HomePageClient', () => {
     expect(screen.queryByTestId('rsvp-card-se-pub-1')).not.toBeInTheDocument();
   });
 
-  test('heals legacy T00:00:00.000Z weddingDate rows to 16:00 in venue timezone and exports zoned Hero calendar invites across Google, Outlook, Yahoo, and .ics', () => {
+  test('heals legacy T00:00:00.000Z weddingDate rows to 16:00 in venue timezone and exports zoned Hero calendar invites across Google, Outlook, Yahoo, and .ics', async () => {
     const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
     let capturedBlobText = '';
     const originalBlob = global.Blob;
@@ -227,8 +227,10 @@ describe('HomePageClient', () => {
     // Apple / .ics download
     fireEvent.click(screen.getByRole('button', { name: /^Add to Calendar:/ }));
     fireEvent.click(screen.getByRole('menuitem', { name: /Apple/i }));
-    expect(capturedBlobText).toContain('DTSTART;TZID=America/Chicago:20270620T160000');
-    expect(capturedBlobText).toContain('DTEND;TZID=America/Chicago:20270620T220000');
+    await waitFor(() => {
+      expect(capturedBlobText).toContain('DTSTART;TZID=America/Chicago:20270620T160000');
+      expect(capturedBlobText).toContain('DTEND;TZID=America/Chicago:20270620T220000');
+    });
     unmountChicago();
 
     // Explicit evening ceremony in America/Los_Angeles (19:30 PDT = 2027-06-21T02:30:00.000Z)

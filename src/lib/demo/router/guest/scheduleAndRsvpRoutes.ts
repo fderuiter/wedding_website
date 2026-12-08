@@ -1,5 +1,6 @@
 import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
-import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import { createIcsFile } from '@/utils/calendarIcs';
 import { isFeatureEnabled } from '@/lib/modules';
 import {
   DEFAULT_RSVP_CLOSED_MESSAGE,

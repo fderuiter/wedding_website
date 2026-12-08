@@ -1,4 +1,5 @@
-import { createIcsFile, formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import { createIcsFile } from '@/utils/calendarIcs';
 import { isFeatureEnabled } from '@/lib/modules';
 import type {
   DemoAppConfigRecord,

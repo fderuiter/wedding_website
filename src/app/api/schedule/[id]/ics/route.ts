@@ -4,7 +4,8 @@ import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { subEventService } from '@/features/sub-events';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
-import { formatScheduleEventToCalendarEvent, createIcsFile } from '@/utils/calendar';
+import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import { createIcsFile } from '@/utils/calendarIcs';
 import { joinEventLocations } from '@/utils/maps';
 import { ApiError } from '@/utils/ApiError';
 
