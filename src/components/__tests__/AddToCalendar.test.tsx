@@ -5,6 +5,7 @@ import AddToCalendar from '../AddToCalendar';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { CalendarEvent } from '@/utils/calendar';
 import * as calendarUtils from '@/utils/calendar';
+import * as calendarIcsUtils from '@/utils/calendarIcs';
 
 expect.extend(toHaveNoViolations);
 
@@ -13,6 +14,9 @@ jest.mock('@/utils/calendar', () => ({
   createGoogleCalendarLink: jest.fn(),
   createYahooCalendarLink: jest.fn(),
   createOutlookCalendarLink: jest.fn(),
+}));
+
+jest.mock('@/utils/calendarIcs', () => ({
   createIcsFile: jest.fn(),
 }));
 
@@ -88,15 +92,17 @@ describe('AddToCalendar', () => {
     expect(mockWindowOpen).toHaveBeenCalledWith('https://outlook.live.com/calendar/0/deeplink/compose?path=%2Fcalendar%2Faction%2Fcompose', '_blank', 'noopener,noreferrer');
   });
 
-  it('calls createIcsFile and triggers a download when Apple is clicked', () => {
-    (calendarUtils.createIcsFile as jest.Mock).mockReturnValue('mock ics content');
+  it('dynamically imports createIcsFile and triggers a download when Apple is clicked without an event ID', async () => {
+    (calendarIcsUtils.createIcsFile as jest.Mock).mockReturnValue('mock ics content');
     render(<AddToCalendar event={sampleEvent} />);
     fireEvent.click(screen.getByText('Add to Calendar'));
     fireEvent.click(screen.getByText('Apple'));
 
-    expect(calendarUtils.createIcsFile).toHaveBeenCalledWith(sampleEvent);
-    expect(mockCreateObjectURL).toHaveBeenCalled();
-    expect(mockRevokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/mock-url');
+    await waitFor(() => {
+      expect(calendarIcsUtils.createIcsFile).toHaveBeenCalledWith(sampleEvent);
+      expect(mockCreateObjectURL).toHaveBeenCalled();
+      expect(mockRevokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/mock-url');
+    });
   });
 
   it('triggers fetch-backed blob download using downloadUrl prop without client ICS generation', async () => {
@@ -124,7 +130,7 @@ describe('AddToCalendar', () => {
       expect(mockCreateObjectURL).toHaveBeenCalled();
       expect(clickSpy).toHaveBeenCalled();
     });
-    expect(calendarUtils.createIcsFile).not.toHaveBeenCalled();
+    expect(calendarIcsUtils.createIcsFile).not.toHaveBeenCalled();
     clickSpy.mockRestore();
     fetchSpy.mockRestore();
   });
@@ -151,7 +157,7 @@ describe('AddToCalendar', () => {
       expect(mockCreateObjectURL).toHaveBeenCalled();
       expect(clickSpy).toHaveBeenCalled();
     });
-    expect(calendarUtils.createIcsFile).not.toHaveBeenCalled();
+    expect(calendarIcsUtils.createIcsFile).not.toHaveBeenCalled();
     clickSpy.mockRestore();
     fetchSpy.mockRestore();
   });
@@ -185,7 +191,7 @@ describe('AddToCalendar', () => {
       expect(fetchSpy).toHaveBeenCalledWith('/api/schedule/event-with-id/ics');
       expect(clickSpy).toHaveBeenCalledTimes(1);
     });
-    expect(calendarUtils.createIcsFile).not.toHaveBeenCalled();
+    expect(calendarIcsUtils.createIcsFile).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText('Add to Calendar'));
     fireEvent.click(screen.getByText('Apple'));
