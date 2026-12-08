@@ -1,15 +1,14 @@
 'use client';
 
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, useRef, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
 import { Dialog } from '@/components/ui/Dialog';
 import { VisibilitySentinel } from '@/components/VisibilitySentinel';
 
 import RegistryCard from '../components/RegistryCard';
-import RegistryItemCard from '../components/RegistryItemCard';
 import { ExternalStoreRegistriesSection } from '../components/ExternalStoreRegistriesSection';
-import { ClaimFulfillmentHub } from '../components/ClaimFulfillmentHub';
 import {
   CLAIM_HUB_UPDATED_EVENT,
   readStoredSessionClaimHolds,
@@ -31,6 +30,135 @@ import {
 } from '@/utils/registryPagination';
 
 import { GuestSessionProvider, useGuestSession } from '../context/GuestSessionContext';
+
+interface RegistryModalLoadingContextValue {
+  titleId?: string;
+  title: string;
+  onClose: () => void;
+}
+
+const RegistryModalLoadingContext = createContext<RegistryModalLoadingContextValue | null>(null);
+
+function RegistryItemCardLoadingSkeleton() {
+  const ctx = useContext(RegistryModalLoadingContext);
+  return (
+    <div
+      data-testid="registry-item-modal-loading"
+      className="relative w-full max-w-xl mx-auto rounded-2xl bg-white dark:bg-gray-800 border border-stone-200 dark:border-gray-700 shadow-xl p-6 text-gray-900 dark:text-gray-100"
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="absolute top-3 right-3 z-10 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-sm"
+        onClick={ctx?.onClose}
+        aria-label="Close modal"
+      >
+        <Icon name="X" className="w-5 h-5" />
+      </Button>
+      <div className="w-full h-56 mb-4 rounded bg-gray-200 dark:bg-gray-700 animate-pulse" aria-hidden="true" />
+      <h2
+        id={ctx?.titleId}
+        className="text-2xl font-bold mb-2 text-primary pr-10"
+      >
+        {ctx?.title || 'Loading gift details'}
+      </h2>
+      <div
+        role="status"
+        aria-live="polite"
+        className="text-sm text-gray-700 dark:text-gray-300 mb-4"
+      >
+        Loading gift details...
+      </div>
+      <div className="space-y-3" aria-hidden="true">
+        <div className="h-4 w-3/4 rounded bg-gray-200 dark:bg-gray-700 animate-pulse" />
+        <div className="h-4 w-1/2 rounded bg-gray-200 dark:bg-gray-700 animate-pulse" />
+        <div className="h-10 w-full rounded-lg bg-gray-200 dark:bg-gray-700 animate-pulse mt-4" />
+      </div>
+    </div>
+  );
+}
+
+function ClaimFulfillmentHubLoadingSkeleton() {
+  const ctx = useContext(RegistryModalLoadingContext);
+  return (
+    <div
+      data-testid="claim-hub-modal-loading"
+      className="w-full max-w-5xl mx-auto rounded-2xl bg-white dark:bg-gray-800 border border-stone-200 dark:border-gray-700 shadow-xl overflow-hidden text-gray-900 dark:text-gray-100"
+    >
+      <div className="px-6 sm:px-8 py-5 border-b border-stone-200 dark:border-gray-700 flex items-start justify-between gap-4 bg-stone-50/70 dark:bg-gray-900/50">
+        <div className="space-y-1">
+          <h2
+            id={ctx?.titleId ?? 'registry-claim-hub-modal-title'}
+            className="font-serif text-xl sm:text-2xl font-bold text-gray-900 dark:text-white tracking-tight"
+          >
+            {ctx?.title || 'My Reserved Gifts & Fulfillment Hub'}
+          </h2>
+          <p className="text-sm text-gray-700 dark:text-gray-300">
+            Manage your active holds and record purchase tracking directly for the couple.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={ctx?.onClose}
+          aria-label="Close modal"
+          className="shrink-0 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700"
+        >
+          <Icon name="X" className="w-5 h-5" />
+        </Button>
+      </div>
+      <div className="py-12 px-6 space-y-4">
+        <div
+          role="status"
+          aria-live="polite"
+          className="text-center text-sm text-gray-700 dark:text-gray-300"
+        >
+          Loading your reserved gifts...
+        </div>
+        <div className="max-w-lg mx-auto space-y-3" aria-hidden="true">
+          <div className="h-4 w-full rounded bg-gray-200 dark:bg-gray-700 animate-pulse" />
+          <div className="h-4 w-2/3 rounded bg-gray-200 dark:bg-gray-700 animate-pulse" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const DynamicRegistryItemCard = dynamic(
+  () => import('../components/RegistryItemCard'),
+  {
+    ssr: false,
+    loading: () => <RegistryItemCardLoadingSkeleton />,
+  }
+);
+
+const DynamicClaimFulfillmentHub = dynamic(
+  () => import('../components/ClaimFulfillmentHub').then((mod) => mod.ClaimFulfillmentHub),
+  {
+    ssr: false,
+    loading: () => <ClaimFulfillmentHubLoadingSkeleton />,
+  }
+);
+
+let hasPrefetchedRegistryItemCard = false;
+function preloadRegistryItemCard() {
+  if (hasPrefetchedRegistryItemCard) return;
+  hasPrefetchedRegistryItemCard = true;
+  void import('../components/RegistryItemCard').catch(() => {
+    hasPrefetchedRegistryItemCard = false;
+  });
+}
+
+let hasPrefetchedClaimFulfillmentHub = false;
+function preloadClaimFulfillmentHub() {
+  if (hasPrefetchedClaimFulfillmentHub) return;
+  hasPrefetchedClaimFulfillmentHub = true;
+  void import('../components/ClaimFulfillmentHub').catch(() => {
+    hasPrefetchedClaimFulfillmentHub = false;
+  });
+}
 
 /**
  * @page RegistryPage
@@ -216,6 +344,28 @@ function RegistryPageContent() {
     }
   }, [clearFiltersFromHook, setCategoryFilter, setPriceRange, minPrice, maxPrice, setShowGroupGiftsOnly, setShowAvailableOnly, setSearchQuery, setSortOption]);
 
+  const handleCloseClaimHub = useCallback(() => {
+    setIsClaimHubOpen(false);
+  }, []);
+
+  const itemModalLoadingContextValue = useMemo<RegistryModalLoadingContextValue>(
+    () => ({
+      titleId: selectedItem ? `registry-item-title-${selectedItem.id}` : undefined,
+      title: selectedItem?.name || 'Loading gift details',
+      onClose: handleCloseModal,
+    }),
+    [selectedItem, handleCloseModal]
+  );
+
+  const claimHubLoadingContextValue = useMemo<RegistryModalLoadingContextValue>(
+    () => ({
+      titleId: 'registry-claim-hub-modal-title',
+      title: 'My Reserved Gifts & Fulfillment Hub',
+      onClose: handleCloseClaimHub,
+    }),
+    [handleCloseClaimHub]
+  );
+
   const gridVariants = {
     hidden: { opacity: 0, y: 30 },
     visible: { opacity: 1, y: 0, transition: { staggerChildren: 0.08, duration: 0.7 } },
@@ -344,6 +494,9 @@ function RegistryPageContent() {
               <Link
                 href="/guest/claim"
                 data-testid="open-claim-hub-button"
+                onPointerEnter={preloadClaimFulfillmentHub}
+                onMouseEnter={preloadClaimFulfillmentHub}
+                onFocus={preloadClaimFulfillmentHub}
                 onClick={(e) => {
                   if (
                     !e.metaKey &&
@@ -394,6 +547,9 @@ function RegistryPageContent() {
             {showMyReservedGiftsLink && (
               <Link
                 href="/guest/claim"
+                onPointerEnter={preloadClaimFulfillmentHub}
+                onMouseEnter={preloadClaimFulfillmentHub}
+                onFocus={preloadClaimFulfillmentHub}
                 onClick={(e) => {
                   if (
                     !e.metaKey &&
@@ -458,6 +614,7 @@ function RegistryPageContent() {
                 <RegistryCard
                   item={item}
                   onClick={handleCardClick}
+                  onPrefetch={preloadRegistryItemCard}
                   isAdmin={isAdmin}
                   cardCheckoutEnabled={cardCheckoutEnabled}
                   defaultPaymentHandleType={defaultPaymentHandleType}
@@ -519,33 +676,35 @@ function RegistryPageContent() {
           }}
         >
           {selectedItem && (
-            <RegistryItemCard
-              key={selectedItem.id}
-              item={selectedItem}
-              titleId={`registry-item-title-${selectedItem.id}`}
-              onClose={handleCloseModal}
-              onContribute={handleContribute}
-              onItemUpdated={syncItemInCache}
-              cardCheckoutEnabled={cardCheckoutEnabled}
-              stripePublishableKey={stripePublishableKey}
-              defaultPaymentHandleType={defaultPaymentHandleType}
-              defaultPaymentHandle={defaultPaymentHandle}
-              hasShippingAddress={hasShippingAddress}
-              shippingAddress={shippingAddress}
-              giftAccessTier={giftAccessTier}
-              shippingDisclosureTier={shippingDisclosureTier}
-              maxPendingReservations={maxPendingReservations}
-              onOpenClaimHub={() => setIsClaimHubOpen(true)}
-              isAdmin={isAdmin}
-              reconciledReceipt={reconciledReceipt}
-              redirectRecoveryError={redirectRecoveryError}
-            />
+            <RegistryModalLoadingContext.Provider value={itemModalLoadingContextValue}>
+              <DynamicRegistryItemCard
+                key={selectedItem.id}
+                item={selectedItem}
+                titleId={`registry-item-title-${selectedItem.id}`}
+                onClose={handleCloseModal}
+                onContribute={handleContribute}
+                onItemUpdated={syncItemInCache}
+                cardCheckoutEnabled={cardCheckoutEnabled}
+                stripePublishableKey={stripePublishableKey}
+                defaultPaymentHandleType={defaultPaymentHandleType}
+                defaultPaymentHandle={defaultPaymentHandle}
+                hasShippingAddress={hasShippingAddress}
+                shippingAddress={shippingAddress}
+                giftAccessTier={giftAccessTier}
+                shippingDisclosureTier={shippingDisclosureTier}
+                maxPendingReservations={maxPendingReservations}
+                onOpenClaimHub={() => setIsClaimHubOpen(true)}
+                isAdmin={isAdmin}
+                reconciledReceipt={reconciledReceipt}
+                redirectRecoveryError={redirectRecoveryError}
+              />
+            </RegistryModalLoadingContext.Provider>
           )}
         </Dialog>
 
         <Dialog
           isOpen={isClaimHubOpen}
-          onClose={() => setIsClaimHubOpen(false)}
+          onClose={handleCloseClaimHub}
           aria-labelledby="registry-claim-hub-modal-title"
           className="max-w-5xl w-full p-0 border-none bg-transparent shadow-none"
           contentClassName="p-0 max-h-[92vh] overflow-y-auto"
@@ -556,15 +715,17 @@ function RegistryPageContent() {
           }}
         >
           {isClaimHubOpen && (
-            <ClaimFulfillmentHub
-              mode="modal"
-              titleId="registry-claim-hub-modal-title"
-              onClose={() => setIsClaimHubOpen(false)}
-              onItemUpdated={syncItemInCache}
-              onHoldsChanged={() => {
-                void refetch();
-              }}
-            />
+            <RegistryModalLoadingContext.Provider value={claimHubLoadingContextValue}>
+              <DynamicClaimFulfillmentHub
+                mode="modal"
+                titleId="registry-claim-hub-modal-title"
+                onClose={handleCloseClaimHub}
+                onItemUpdated={syncItemInCache}
+                onHoldsChanged={() => {
+                  void refetch();
+                }}
+              />
+            </RegistryModalLoadingContext.Provider>
           )}
         </Dialog>
       </div>

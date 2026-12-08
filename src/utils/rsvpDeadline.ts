@@ -1,3 +1,9 @@
+import {
+  isValidDateOnly,
+  resolveIanaTimeZone,
+  resolveZonedDateTimeInstant,
+} from './zonedDateTime';
+
 export const RSVP_GRACE_PERIOD_HOURS_OPTIONS = [0, 12, 24, 48, 72, 168] as const;
 
 export type RsvpGracePeriodHours = (typeof RSVP_GRACE_PERIOD_HOURS_OPTIONS)[number];
@@ -6,6 +12,20 @@ export const DEFAULT_RSVP_CLOSED_MESSAGE =
   'Online RSVPs are now closed. Please contact the hosts directly if your plans or dietary needs have changed.';
 
 const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+let utcDeadlineDateFormatter: Intl.DateTimeFormat | null = null;
+
+function getUtcDeadlineDateFormatter(): Intl.DateTimeFormat {
+  if (!utcDeadlineDateFormatter) {
+    utcDeadlineDateFormatter = new Intl.DateTimeFormat('en-US', {
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  }
+  return utcDeadlineDateFormatter;
+}
 
 /**
  * Sanitizes custom RSVP closing messages by iteratively stripping control characters,
@@ -39,22 +59,7 @@ export function sanitizeRsvpClosedMessage(value?: string | null, maxLength = 500
  * Validates that a string is a real calendar date in `YYYY-MM-DD` format.
  */
 export function isValidRsvpDeadlineDate(value?: string | null): boolean {
-  if (!value || typeof value !== 'string') return false;
-  const match = DATE_ONLY_REGEX.exec(value.trim());
-  if (!match) return false;
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-
-  const probe = new Date(Date.UTC(year, month - 1, day));
-  return (
-    probe.getUTCFullYear() === year &&
-    probe.getUTCMonth() === month - 1 &&
-    probe.getUTCDate() === day
-  );
+  return isValidDateOnly(value);
 }
 
 /**
@@ -72,16 +77,7 @@ export function isValidRsvpGracePeriodHours(value: unknown): value is RsvpGraceP
  * Resolves a safe IANA timezone identifier, falling back to `UTC` if invalid or omitted.
  */
 export function resolveValidTimezone(timeZone?: string | null): string {
-  if (!timeZone || typeof timeZone !== 'string') return 'UTC';
-  const trimmed = timeZone.trim();
-  if (!trimmed) return 'UTC';
-  if (trimmed === 'UTC' || trimmed === 'GMT') return trimmed;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
-    return trimmed;
-  } catch {
-    return 'UTC';
-  }
+  return resolveIanaTimeZone(timeZone, 'UTC');
 }
 
 /**
@@ -98,12 +94,7 @@ export function formatRsvpDeadlineDate(dateStr?: string | null): string | null {
   const day = Number(match[3]);
   const utcNoon = new Date(Date.UTC(year, month - 1, day, 12, 0, 0, 0));
 
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(utcNoon);
+  return getUtcDeadlineDateFormatter().format(utcNoon);
 }
 
 /**
@@ -125,52 +116,22 @@ export function getVenueMidnightCutoffUtcMs(
 
   // Midnight closing `YYYY-MM-DD` corresponds to 00:00:00.000 of the next calendar day in `safeTz`
   const nextDayUtc = new Date(Date.UTC(year, month - 1, day + 1, 0, 0, 0, 0));
-  const targetYear = nextDayUtc.getUTCFullYear();
-  const targetMonth = nextDayUtc.getUTCMonth() + 1;
-  const targetDay = nextDayUtc.getUTCDate();
-  const targetLocalAsUtcMs = Date.UTC(targetYear, targetMonth - 1, targetDay, 0, 0, 0, 0);
-
   if (safeTz === 'UTC' || safeTz === 'GMT') {
-    return targetLocalAsUtcMs;
+    return nextDayUtc.getTime();
   }
 
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: safeTz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-
-  let guessMs = targetLocalAsUtcMs;
-  for (let i = 0; i < 3; i += 1) {
-    const parts = formatter.formatToParts(new Date(guessMs));
-    const partMap: Record<string, number> = {};
-    for (const part of parts) {
-      if (part.type !== 'literal') {
-        partMap[part.type] = Number(part.value);
-      }
-    }
-    const localHour = partMap.hour === 24 ? 0 : (partMap.hour ?? 0);
-    const localAsUtcMs = Date.UTC(
-      partMap.year,
-      (partMap.month ?? 1) - 1,
-      partMap.day ?? 1,
-      localHour,
-      partMap.minute ?? 0,
-      partMap.second ?? 0,
-      0
-    );
-    const offsetMs = localAsUtcMs - guessMs;
-    const nextGuessMs = targetLocalAsUtcMs - offsetMs;
-    if (nextGuessMs === guessMs) break;
-    guessMs = nextGuessMs;
-  }
-
-  return guessMs;
+  const resolved = resolveZonedDateTimeInstant(
+    {
+      year: nextDayUtc.getUTCFullYear(),
+      month: nextDayUtc.getUTCMonth() + 1,
+      day: nextDayUtc.getUTCDate(),
+      hour: 0,
+      minute: 0,
+      second: 0,
+    },
+    safeTz
+  );
+  return resolved ? resolved.instant.getTime() : null;
 }
 
 export interface RsvpCutoffConfigInput {

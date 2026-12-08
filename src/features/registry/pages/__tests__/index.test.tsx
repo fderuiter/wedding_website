@@ -1,11 +1,90 @@
+import fs from 'fs';
+import path from 'path';
 import React from 'react';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import RegistryItemCard from '../../components/RegistryItemCard';
+import { ClaimFulfillmentHub } from '../../components/ClaimFulfillmentHub';
 import RegistryPage from '../index';
 import { useRegistry } from '../../hooks/useRegistry';
 import { RegistryItem } from '../../types';
 import { createMockMedia } from '@/testing/factories/mediaFactory';
 import { createMockRegistryItem } from '@/testing/factories/registryFactory';
+import { recordStoredSessionClaimHold } from '../../lib/claimHubStorage';
+
+type ModalDynamicKey = 'RegistryItemCard' | 'ClaimFulfillmentHub';
+
+type DynamicBoundaryState = {
+  loader?: () => Promise<unknown>;
+  options?: { ssr?: boolean; loading?: () => React.ReactNode };
+  deferLoad: boolean;
+  mountCount: number;
+};
+
+type RegistryDynamicTestState = Record<ModalDynamicKey, DynamicBoundaryState>;
+
+function getRegistryDynamicTestState(): RegistryDynamicTestState {
+  const g = globalThis as typeof globalThis & {
+    __registryDynamicTestState?: RegistryDynamicTestState;
+  };
+  if (!g.__registryDynamicTestState) {
+    g.__registryDynamicTestState = {
+      RegistryItemCard: { deferLoad: false, mountCount: 0 },
+      ClaimFulfillmentHub: { deferLoad: false, mountCount: 0 },
+    };
+  }
+  return g.__registryDynamicTestState;
+}
+
+jest.mock('next/dynamic', () => {
+  const actualDynamic = jest.requireActual<{
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => React.ComponentType<Record<string, unknown>>;
+  }>('next/dynamic');
+
+  return {
+    __esModule: true,
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => {
+      const source = loader.toString();
+      if (source.includes('RegistryItemCard')) {
+        const entry = getRegistryDynamicTestState().RegistryItemCard;
+        entry.loader = loader;
+        entry.options = options;
+        return function MockDynamicRegistryItemCard(
+          props: React.ComponentProps<typeof RegistryItemCard>
+        ) {
+          const current = getRegistryDynamicTestState().RegistryItemCard;
+          current.mountCount += 1;
+          if (current.deferLoad) {
+            return <>{options?.loading ? options.loading() : null}</>;
+          }
+          return <RegistryItemCard {...props} />;
+        };
+      }
+      if (source.includes('ClaimFulfillmentHub')) {
+        const entry = getRegistryDynamicTestState().ClaimFulfillmentHub;
+        entry.loader = loader;
+        entry.options = options;
+        return function MockDynamicClaimFulfillmentHub(
+          props: React.ComponentProps<typeof ClaimFulfillmentHub>
+        ) {
+          const current = getRegistryDynamicTestState().ClaimFulfillmentHub;
+          current.mountCount += 1;
+          if (current.deferLoad) {
+            return <>{options?.loading ? options.loading() : null}</>;
+          }
+          return <ClaimFulfillmentHub {...props} />;
+        };
+      }
+      return actualDynamic.default(loader, options);
+    },
+  };
+});
 
 // Mock useRegistry hook
 jest.mock('../../hooks/useRegistry', () => ({
@@ -36,6 +115,12 @@ describe('RegistryPage Dialog integration', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    window.sessionStorage.clear();
+    const dynamicState = getRegistryDynamicTestState();
+    dynamicState.RegistryItemCard.deferLoad = false;
+    dynamicState.RegistryItemCard.mountCount = 0;
+    dynamicState.ClaimFulfillmentHub.deferLoad = false;
+    dynamicState.ClaimFulfillmentHub.mountCount = 0;
   });
 
   test('renders registry contribution modal using Dialog with role="dialog", aria-modal="true", and matching accessible name', () => {
@@ -455,6 +540,194 @@ describe('RegistryPage Dialog integration', () => {
     expect(emptyStatus).toHaveTextContent('No gifts match the current filters.');
     expect(container.querySelector('.sr-only[aria-live="polite"]')).toHaveTextContent(
       'Showing 0 of 0 gifts'
+    );
+  });
+
+  test('loads RegistryItemCard dynamically with ssr: false, keeps accessible loading skeleton, and hands focus to mounted modal', async () => {
+    const dynamicState = getRegistryDynamicTestState().RegistryItemCard;
+    expect(dynamicState.options?.ssr).toBe(false);
+    const loadedModule = (await dynamicState.loader?.()) as { default?: unknown } | undefined;
+    expect(loadedModule?.default).toBe(RegistryItemCard);
+
+    dynamicState.deferLoad = true;
+    (useRegistry as jest.Mock).mockReturnValue({
+      items: [mockItem],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+      selectedItem: mockItem,
+      isModalOpen: true,
+      setVisibleItemsCount: jest.fn(),
+      isAdmin: false,
+      filteredItems: [mockItem],
+      visibleItems: [mockItem],
+      categories: ['Kitchen'],
+      minPrice: 0,
+      maxPrice: 500,
+      categoryFilter: 'All',
+      setCategoryFilter: jest.fn(),
+      priceRange: [0, 500],
+      setPriceRange: jest.fn(),
+      showGroupGiftsOnly: false,
+      setShowGroupGiftsOnly: jest.fn(),
+      showAvailableOnly: false,
+      setShowAvailableOnly: jest.fn(),
+      searchQuery: '',
+      setSearchQuery: jest.fn(),
+      sortOption: 'recommended',
+      setSortOption: jest.fn(),
+      handleClearFilters: jest.fn(),
+      handleCardClick: jest.fn(),
+      handleCloseModal: mockHandleCloseModal,
+      handleEdit: jest.fn(),
+      handleDelete: jest.fn(),
+      handleContribute: mockHandleContribute,
+    });
+
+    const { rerender } = render(<RegistryPage />);
+
+    const dialog = screen.getByRole('dialog', { name: 'KitchenAid Stand Mixer' });
+    expect(dialog).toHaveAttribute('aria-labelledby', 'registry-item-title-item-101');
+    expect(within(dialog).getByTestId('registry-item-modal-loading')).toBeInTheDocument();
+    expect(within(dialog).getByRole('status')).toHaveTextContent(/loading gift details/i);
+
+    const loadingCloseBtn = within(dialog).getByRole('button', { name: /close modal/i });
+    expect(loadingCloseBtn).toHaveFocus();
+
+    // Escape closes the modal even while the chunk is still loading
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
+    expect(mockHandleCloseModal).toHaveBeenCalledTimes(1);
+
+    // Finish loading the RegistryItemCard chunk; useOverlay should recover focus into the mounted modal
+    dynamicState.deferLoad = false;
+    await act(async () => {
+      rerender(<RegistryPage />);
+    });
+
+    expect(within(dialog).queryByTestId('registry-item-modal-loading')).not.toBeInTheDocument();
+    const loadedCloseBtn = within(dialog).getByRole('button', { name: /close modal/i });
+    expect(loadedCloseBtn).not.toBe(loadingCloseBtn);
+    await waitFor(() => {
+      expect(loadedCloseBtn).toHaveFocus();
+    });
+  });
+
+  test('loads ClaimFulfillmentHub dynamically with ssr: false, renders loading skeleton, and hands focus on mount', async () => {
+    const dynamicState = getRegistryDynamicTestState().ClaimFulfillmentHub;
+    expect(dynamicState.options?.ssr).toBe(false);
+    const loadedComponent = await dynamicState.loader?.();
+    expect(loadedComponent).toBe(ClaimFulfillmentHub);
+
+    recordStoredSessionClaimHold({
+      confirmToken: 'tok-confirm-1',
+      cancelToken: 'tok-cancel-1',
+      itemId: 'item-101',
+      itemName: 'KitchenAid Stand Mixer',
+      amount: 350,
+    });
+
+    dynamicState.deferLoad = true;
+    (useRegistry as jest.Mock).mockReturnValue({
+      items: [mockItem],
+      isLoading: false,
+      error: null,
+      refetch: jest.fn(),
+      selectedItem: null,
+      isModalOpen: false,
+      setVisibleItemsCount: jest.fn(),
+      isAdmin: false,
+      filteredItems: [mockItem],
+      visibleItems: [mockItem],
+      categories: ['Kitchen'],
+      minPrice: 0,
+      maxPrice: 500,
+      categoryFilter: 'All',
+      setCategoryFilter: jest.fn(),
+      priceRange: [0, 500],
+      setPriceRange: jest.fn(),
+      showGroupGiftsOnly: false,
+      setShowGroupGiftsOnly: jest.fn(),
+      showAvailableOnly: false,
+      setShowAvailableOnly: jest.fn(),
+      searchQuery: '',
+      setSearchQuery: jest.fn(),
+      sortOption: 'recommended',
+      setSortOption: jest.fn(),
+      handleClearFilters: jest.fn(),
+      handleCardClick: jest.fn(),
+      handleCloseModal: mockHandleCloseModal,
+      handleEdit: jest.fn(),
+      handleDelete: jest.fn(),
+      handleContribute: mockHandleContribute,
+    });
+
+    const { rerender } = render(<RegistryPage />);
+
+    const openHubBtn = screen.getByTestId('open-claim-hub-button');
+    fireEvent.mouseEnter(openHubBtn);
+    fireEvent.focus(openHubBtn);
+    fireEvent.click(openHubBtn);
+
+    const dialog = screen.getByRole('dialog', {
+      name: /My Reserved Gifts & Fulfillment Hub/i,
+    });
+    expect(dialog).toHaveAttribute('aria-labelledby', 'registry-claim-hub-modal-title');
+    expect(within(dialog).getByTestId('claim-hub-modal-loading')).toBeInTheDocument();
+    expect(within(dialog).getByRole('status')).toHaveTextContent(/loading your reserved gifts/i);
+
+    const loadingCloseBtn = within(dialog).getByRole('button', { name: /close modal/i });
+    expect(loadingCloseBtn).toHaveFocus();
+
+    // Finish loading ClaimFulfillmentHub; useOverlay should recover focus into the mounted modal
+    dynamicState.deferLoad = false;
+    await act(async () => {
+      rerender(<RegistryPage />);
+    });
+
+    expect(within(dialog).queryByTestId('claim-hub-modal-loading')).not.toBeInTheDocument();
+    const loadedCloseBtn = within(dialog).getByRole('button', { name: /close modal/i });
+    expect(loadedCloseBtn).not.toBe(loadingCloseBtn);
+    await waitFor(() => {
+      expect(loadedCloseBtn).toHaveFocus();
+    });
+
+    // Escape closes the loaded ClaimFulfillmentHub dialog
+    fireEvent.keyDown(document, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  test('keeps src/features/registry/pages/index.tsx free of static modal imports while preserving ClaimFulfillmentHub barrel export', () => {
+    const rootDir = process.cwd();
+    const registryPageSource = fs.readFileSync(
+      path.join(rootDir, 'src/features/registry/pages/index.tsx'),
+      'utf8'
+    );
+
+    expect(registryPageSource).toContain("import dynamic from 'next/dynamic'");
+    expect(registryPageSource).toMatch(/ssr:\s*false/);
+
+    const staticRuntimeImportSpecifiers = Array.from(
+      registryPageSource.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+      (match) => match[1]
+    );
+
+    for (const specifier of staticRuntimeImportSpecifiers) {
+      expect(specifier).not.toContain('RegistryItemCard');
+      expect(specifier).not.toContain('ClaimFulfillmentHub');
+      expect(specifier).not.toContain('useRegistryContributionMachine');
+      expect(specifier).not.toContain('ThemedQRCode');
+      expect(specifier).not.toBe('@stripe/react-stripe-js');
+      expect(specifier).not.toBe('qrcode.react');
+    }
+
+    const registryBarrelSource = fs.readFileSync(
+      path.join(rootDir, 'src/features/registry/index.ts'),
+      'utf8'
+    );
+    expect(registryBarrelSource).toContain(
+      "export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';"
     );
   });
 });
