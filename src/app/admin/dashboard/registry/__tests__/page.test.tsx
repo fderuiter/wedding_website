@@ -174,6 +174,8 @@ describe('AdminRegistryPage', () => {
     const { unmount } = renderWithProviders(<AdminRegistryPage />);
 
     expect(await screen.findByRole('button', { name: 'Add New Item' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Wedding registry items' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
     expect(
       (await screen.findAllByRole('button', { name: 'Edit registry item: Sample Item' })).length
     ).toBeGreaterThan(0);

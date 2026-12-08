@@ -593,8 +593,8 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
             }${
               isSeatDropTarget
                 ? isSeatDropDisabled
-                  ? 'scale-125 bg-red-100 dark:bg-red-950/40 border-red-500 ring-2 ring-red-500 z-30 font-bold shadow-lg cursor-not-allowed'
-                  : 'scale-125 bg-primary/20 border-primary ring-2 ring-primary z-30 font-bold shadow-lg'
+                  ? 'scale-125 bg-red-100 dark:bg-red-950/80 text-red-950 dark:text-red-100 border-2 border-dashed border-red-700 dark:border-red-400 ring-2 ring-red-600/80 dark:ring-red-400/80 z-30 font-bold shadow-lg cursor-not-allowed'
+                  : 'scale-125 bg-emerald-100 dark:bg-emerald-950/80 text-emerald-950 dark:text-emerald-100 border-2 border-solid border-emerald-700 dark:border-emerald-400 ring-2 ring-emerald-700 dark:ring-emerald-400 z-30 font-bold shadow-lg'
                 : assignedGuest
                   ? isMatch
                     ? 'bg-amber-700 text-white border-amber-800 ring-4 ring-amber-300 dark:ring-amber-500/50 shadow-lg scale-125 z-30 animate-pulse font-bold'
@@ -604,45 +604,51 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
                   : 'hover:border-primary hover:bg-[var(--floorplan-seat-unassigned-hover,#fef2f2)]'
             }`}
             style={
-              assignedGuest
-                ? isMatch
-                  ? {
-                    left: `${seatX}px`,
-                    top: `${seatY}px`,
-                    transform: seatCounterRotate,
-                  }
-                  : isSearching
+              isSeatDropTarget
+                ? {
+                  left: `${seatX}px`,
+                  top: `${seatY}px`,
+                  transform: seatCounterRotate,
+                }
+                : assignedGuest
+                  ? isMatch
                     ? {
                       left: `${seatX}px`,
                       top: `${seatY}px`,
                       transform: seatCounterRotate,
-                      backgroundColor: 'var(--floorplan-seat-dimmed-bg, #e5e7eb)',
-                      color: 'var(--floorplan-seat-dimmed-text, #374151)',
-                      borderColor: 'var(--floorplan-seat-dimmed-border, #9ca3af)',
                     }
-                    : {
-                      left: `${seatX}px`,
-                      top: `${seatY}px`,
-                      transform: seatCounterRotate,
-                      backgroundColor: 'var(--floorplan-seat-assigned-bg, var(--color-primary, #B91C1C))',
-                      color: 'var(--floorplan-seat-assigned-text, #ffffff)',
-                      borderColor: 'var(--floorplan-seat-assigned-bg, var(--color-primary, #B91C1C))',
-                    }
-                : {
-                  left: `${seatX}px`,
-                  top: `${seatY}px`,
-                  transform: seatCounterRotate,
-                  backgroundColor: isSearching
-                    ? 'var(--floorplan-seat-dimmed-bg, #e5e7eb)'
-                    : 'var(--floorplan-table-bg, #ffffff)',
-                  color: isSearching
-                    ? 'var(--floorplan-seat-dimmed-text, #374151)'
-                    : 'var(--color-muted-text, #4b5563)',
-                  borderColor: isSearching
-                    ? 'var(--floorplan-seat-dimmed-border, #9ca3af)'
-                    : 'var(--floorplan-table-border, #9ca3af)',
-                  borderStyle: 'dashed',
-                }
+                    : isSearching
+                      ? {
+                        left: `${seatX}px`,
+                        top: `${seatY}px`,
+                        transform: seatCounterRotate,
+                        backgroundColor: 'var(--floorplan-seat-dimmed-bg, #e5e7eb)',
+                        color: 'var(--floorplan-seat-dimmed-text, #374151)',
+                        borderColor: 'var(--floorplan-seat-dimmed-border, #9ca3af)',
+                      }
+                      : {
+                        left: `${seatX}px`,
+                        top: `${seatY}px`,
+                        transform: seatCounterRotate,
+                        backgroundColor: 'var(--floorplan-seat-assigned-bg, var(--color-primary, #B91C1C))',
+                        color: 'var(--floorplan-seat-assigned-text, #ffffff)',
+                        borderColor: 'var(--floorplan-seat-assigned-bg, var(--color-primary, #B91C1C))',
+                      }
+                  : {
+                    left: `${seatX}px`,
+                    top: `${seatY}px`,
+                    transform: seatCounterRotate,
+                    backgroundColor: isSearching
+                      ? 'var(--floorplan-seat-dimmed-bg, #e5e7eb)'
+                      : 'var(--floorplan-table-bg, #ffffff)',
+                    color: isSearching
+                      ? 'var(--floorplan-seat-dimmed-text, #374151)'
+                      : 'var(--color-muted-text, #4b5563)',
+                    borderColor: isSearching
+                      ? 'var(--floorplan-seat-dimmed-border, #9ca3af)'
+                      : 'var(--floorplan-table-border, #9ca3af)',
+                    borderStyle: 'dashed',
+                  }
             }
           >
             {occupant ? (
@@ -655,6 +661,32 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
               <span aria-hidden="true">{i}</span>
             )}
           </button>
+          {isSeatDropTarget && (
+            <span
+              data-testid={isSeatDropDisabled ? 'seat-drop-invalid-badge' : 'seat-drop-valid-badge'}
+              aria-hidden="true"
+              className={`absolute pointer-events-none w-4 h-4 rounded-full flex items-center justify-center border border-white dark:border-gray-900 shadow-sm z-40 ${
+                isSeatDropDisabled
+                  ? 'bg-red-700 text-white'
+                  : 'bg-emerald-700 text-white'
+              }`}
+              style={{
+                left: `${seatX + 8}px`,
+                top: `${seatY - 18}px`,
+                transform: seatCounterRotate,
+              }}
+            >
+              {isSeatDropDisabled ? (
+                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true" focusable="false">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              ) : (
+                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true" focusable="false">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                </svg>
+              )}
+            </span>
+          )}
           {assignedGuest && isCompanionSeat && (
             <span
               data-testid="seat-plus-one-badge"
@@ -712,8 +744,8 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
         className={`absolute cursor-move touch-none ${isGestureActiveOnTable ? 'transition-none' : 'transition-all'} transform hover:scale-[1.02] focus:outline-none focus:ring-2 focus:ring-primary ${
           isTableDropTarget
             ? isDropDisabled
-              ? 'ring-4 ring-red-500 border-red-500 shadow-xl shadow-red-500/20 scale-[1.03] z-30 cursor-not-allowed'
-              : 'ring-4 ring-primary border-primary shadow-xl shadow-primary/20 scale-[1.03] z-30'
+              ? `${isCircularSurface ? 'rounded-full' : 'rounded-xl'} outline-2 outline-dashed outline-offset-2 outline-red-700 dark:outline-red-400 shadow-xl shadow-red-700/20 scale-[1.03] z-30 cursor-not-allowed`
+              : `${isCircularSurface ? 'rounded-full' : 'rounded-xl'} ring-4 ring-emerald-700/80 dark:ring-emerald-400/80 shadow-xl shadow-emerald-700/20 scale-[1.03] z-30`
             : isSelected
               ? 'ring-4 ring-primary ring-offset-2 z-20'
               : 'z-10'
@@ -737,32 +769,36 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
       >
         {/* Table or Landmark Surface */}
         <div
-          className={`w-full h-full border-2 flex flex-col items-center justify-center p-2 pb-5 text-center shadow-md relative transition-colors ${
+          className={`w-full h-full flex flex-col items-center justify-center p-2 pb-5 text-center shadow-md relative transition-colors ${
             isCircularSurface ? 'rounded-full' : ''
-          } ${isLandmark ? 'border-dashed' : ''} ${
-            isTableDropTarget ? (isDropDisabled ? 'border-red-500' : 'border-primary') : ''
+          } ${
+            isTableDropTarget
+              ? isDropDisabled
+                ? 'border-[3px] border-dashed border-red-700 dark:border-red-400 bg-red-50 dark:bg-red-950/80 text-red-950 dark:text-red-50'
+                : 'border-[3px] border-solid border-emerald-700 dark:border-emerald-400 bg-emerald-50 dark:bg-emerald-950/80 text-emerald-950 dark:text-emerald-50'
+              : `border-2 ${isLandmark ? 'border-dashed' : ''}`
           }`}
           style={{
-            backgroundColor: isOverCapacity || isDropDisabled
-              ? 'var(--floorplan-status-overcapacity-bg, #fef2f2)'
-              : isLandmark
-                ? 'color-mix(in srgb, var(--floorplan-table-bg, #f8fafc) 92%, #64748b)'
-                : 'var(--floorplan-table-bg, #ffffff)',
-            borderColor: isTableDropTarget
-              ? isDropDisabled
-                ? 'var(--floorplan-status-overcapacity-border, #ef4444)'
-                : 'var(--color-primary, #B91C1C)'
-              : isOverCapacity
-                ? 'var(--floorplan-status-overcapacity-border, #ef4444)'
-                : isLandmark
-                  ? '#64748b'
-                  : 'var(--floorplan-table-border, #d1d5db)',
+            ...(isTableDropTarget
+              ? {}
+              : {
+                backgroundColor: isOverCapacity
+                  ? 'var(--floorplan-status-overcapacity-bg, #fef2f2)'
+                  : isLandmark
+                    ? 'color-mix(in srgb, var(--floorplan-table-bg, #f8fafc) 92%, #64748b)'
+                    : 'var(--floorplan-table-bg, #ffffff)',
+                borderColor: isOverCapacity
+                  ? 'var(--floorplan-status-overcapacity-border, #ef4444)'
+                  : isLandmark
+                    ? '#64748b'
+                    : 'var(--floorplan-table-border, #d1d5db)',
+                color: isOverCapacity
+                  ? 'var(--color-error-text, #991b1b)'
+                  : 'var(--color-foreground, #1f2937)',
+              }),
             borderRadius: isCircularSurface
               ? '9999px'
               : 'var(--floorplan-table-radius, 0.75rem)',
-            color: isOverCapacity || isDropDisabled
-              ? 'var(--color-error-text, #991b1b)'
-              : 'var(--color-foreground, #1f2937)',
           }}
         >
           <span className="font-bold text-xs truncate max-w-[90%]">{table.name}</span>
@@ -782,7 +818,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
       {/* Sibling Perimeter & Metadata Layer (avoids nested-interactive & WCAG 2.5.3 label-content-name-mismatch) */}
       <div
         className={`absolute pointer-events-none ${isGestureActiveOnTable ? 'transition-none' : 'transition-all'} ${
-          isSelected ? 'z-30' : 'z-20'
+          isTableDropTarget ? 'z-40' : isSelected ? 'z-30' : 'z-20'
         }`}
         style={{
           left: `${renderedX}px`,
@@ -805,12 +841,22 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
             </span>
           ) : (
             <span
-              className="text-[10px] font-medium"
-              style={{
-                color: isOverCapacity
-                  ? 'var(--color-error-text, #991b1b)'
-                  : 'var(--color-muted-text, #4b5563)',
-              }}
+              className={`text-[10px] font-medium ${
+                isTableDropTarget
+                  ? isDropDisabled
+                    ? 'text-red-900 dark:text-red-100'
+                    : 'text-emerald-900 dark:text-emerald-100'
+                  : ''
+              }`}
+              style={
+                isTableDropTarget
+                  ? undefined
+                  : {
+                    color: isOverCapacity
+                      ? 'var(--color-error-text, #991b1b)'
+                      : 'var(--color-muted-text, #4b5563)',
+                  }
+              }
             >
               {assignedCount} / {table.capacity} seats
             </span>
@@ -838,6 +884,32 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
               Full
             </span>
           ) : null}
+
+          {/* Drop Target Status Pill (non-color cue for WCAG 1.4.1) */}
+          {isTableDropTarget && (
+            <span
+              data-testid={isDropDisabled ? 'table-drop-invalid-badge' : 'table-drop-valid-badge'}
+              className={`absolute -top-9 left-1/2 pointer-events-none whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold shadow-md z-40 ${
+                isDropDisabled
+                  ? 'bg-red-700 text-white'
+                  : 'bg-emerald-700 text-white'
+              }`}
+              style={{
+                transform: `translateX(-50%) rotate(${-renderedRotation}deg)`,
+              }}
+            >
+              {isDropDisabled ? (
+                <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true" focusable="false">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              ) : (
+                <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true" focusable="false">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              )}
+              <span>{isDropDisabled ? 'Table full' : 'Drop to seat'}</span>
+            </span>
+          )}
 
           {/* Search Match Badge */}
           {hasMatchingGuest && (
@@ -2202,7 +2274,7 @@ function FloorplanCanvasContent({
               onClick={onAddTable}
               className="px-4 py-2 text-xs font-semibold bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-2"
             >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg aria-hidden="true" focusable="false" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
               </svg>
               Add First Table

@@ -121,6 +121,8 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
     expect(tabpanel).toHaveAttribute('id', 'history-view-panel');
     expect(tabpanel).toHaveAttribute('aria-labelledby', 'history-tab-timeline');
     expect(screen.getByText('Schedule')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Change history timeline' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
 
     expect(await axe(container)).toHaveNoViolations();
 
@@ -135,6 +137,8 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
     expect(snapshotsTab).toHaveAttribute('tabIndex', '-1');
     expect(tabpanel).toHaveAttribute('aria-labelledby', 'history-tab-broadcasts');
     expect(screen.getByText('Schedule Update')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Broadcast message history' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
 
     expect(await axe(container)).toHaveNoViolations();
   });

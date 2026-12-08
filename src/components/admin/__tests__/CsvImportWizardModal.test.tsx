@@ -159,6 +159,7 @@ describe('CsvImportWizardModal Component', () => {
       expect(screen.getByText('3. Review & Validate')).toBeInTheDocument();
     });
 
+    expect(screen.getByRole('table', { name: 'CSV guest import preview' })).toBeInTheDocument();
     expect(screen.getByDisplayValue('Alice Smith')).toBeInTheDocument();
     expect(screen.getByDisplayValue('ALICE100')).toBeInTheDocument();
     expect(screen.getByDisplayValue('alice@example.com')).toBeInTheDocument();

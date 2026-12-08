@@ -216,7 +216,7 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
 
       {/* Table view */}
       <div className="overflow-x-auto rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900">
-        <table className="min-w-full divide-y divide-stone-200 dark:divide-stone-700 text-left text-sm" role="table">
+        <table aria-label="Registry import preview" className="min-w-full divide-y divide-stone-200 dark:divide-stone-700 text-left text-sm">
           <thead className="bg-stone-50 dark:bg-stone-800/80 text-xs font-semibold text-stone-600 dark:text-stone-300 uppercase tracking-wider">
             <tr>
               <th scope="col" className="px-3 py-3 w-16">Item</th>
@@ -478,7 +478,7 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                   <td className="px-4 py-3 align-top">
                     {item.isValid ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
-                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <svg aria-hidden="true" focusable="false" className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
                         </svg>
                         Valid
@@ -486,7 +486,7 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                     ) : (
                       <div className="space-y-1">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300">
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <svg aria-hidden="true" focusable="false" className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
                           </svg>
                           Invalid
