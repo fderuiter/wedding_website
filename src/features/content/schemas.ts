@@ -12,6 +12,11 @@ import {
   resolveModuleConfig,
   DEFAULT_MODULE_CONFIG,
 } from '@/lib/modules';
+import {
+  Scene3dConfigSchema,
+  DEFAULT_SCENE3D_CONFIG,
+  normalizeScene3dConfig,
+} from '@/lib/scene3d';
 import { APP_CONFIG_SECRET_KEYS, hasNonEmptySecret } from '@/lib/backupPersistence';
 import {
   isValidRsvpDeadlineDate,
@@ -285,6 +290,7 @@ const rawUpdateAppConfigBaseSchema = z.object({
     .enum(['classic', 'modern', 'romantic', 'minimal', 'editorial'])
     .default('classic'),
   themeTokens: ThemeTokensSchema.optional().default({}),
+  scene3dConfig: Scene3dConfigSchema.optional(),
   layoutContainerMaxWidth: layoutTokenSchema.optional(),
   layoutGridGap: layoutTokenSchema.optional(),
   layoutCardPadding: layoutTokenSchema.optional(),
@@ -537,6 +543,7 @@ export const CreateAppConfigProfileSchema = rawUpdateAppConfigBaseSchema
       colorSecondary: data.colorSecondary ?? '#B45309',
       themePreset: data.themePreset ?? 'classic',
       themeTokens: data.themeTokens ?? {},
+      scene3dConfig: data.scene3dConfig ?? { ...DEFAULT_SCENE3D_CONFIG },
       layoutContainerMaxWidth:
         !data.layoutContainerMaxWidth || data.layoutContainerMaxWidth === ''
           ? '64rem'
@@ -729,6 +736,9 @@ export function toAppConfigDbPayload(
     colorSecondary: data.colorSecondary,
     themePreset: data.themePreset,
     themeTokens: data.themeTokens,
+    ...(data.scene3dConfig !== undefined
+      ? { scene3dConfig: data.scene3dConfig }
+      : {}),
     layoutContainerMaxWidth: data.layoutContainerMaxWidth,
     layoutGridGap: data.layoutGridGap,
     layoutCardPadding: data.layoutCardPadding,
@@ -1399,6 +1409,19 @@ export const AppConfigSchema = z.object({
     ThemeTokensSchema,
     z.record(z.string(), z.string())
   ]).pipe(ThemeTokensSchema).default({}).describe('Custom CSS custom property overrides (--* tokens) merged atop the active theme preset.'),
+  scene3dConfig: z.union([
+    z.string().transform((str) => {
+      try {
+        const parsed = JSON.parse(str);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? parsed
+          : {};
+      } catch {
+        return {};
+      }
+    }),
+    Scene3dConfigSchema,
+  ]).pipe(Scene3dConfigSchema).default(() => ({ ...DEFAULT_SCENE3D_CONFIG })).describe('Versioned 3D scene configuration with curated asset/lighting/environment allowlists and strict performance budgets.'),
   typographyScale: TypographyScaleSchema.optional().default(() => TypographyScaleSchema.parse({})).describe('Virtual DTO typography scale tokens defining font sizes, weights, and line heights.'),
   spacingScale: SpacingScaleSchema.optional().default(() => SpacingScaleSchema.parse({})).describe('Virtual DTO spacing scale tokens defining rhythm units, container width, grid gap, and card padding.'),
   borderTreatment: BorderTreatmentSchema.optional().default(() => BorderTreatmentSchema.parse({})).describe('Virtual DTO border radius, width, and stroke style design tokens.'),
@@ -1535,6 +1558,7 @@ export const PublicAppConfigSchema = z
       .enum(['classic', 'modern', 'romantic', 'minimal', 'editorial'])
       .default('classic'),
     themeTokens: AppConfigSchema.shape.themeTokens,
+    scene3dConfig: AppConfigSchema.shape.scene3dConfig,
     typographyScale: AppConfigSchema.shape.typographyScale,
     spacingScale: AppConfigSchema.shape.spacingScale,
     borderTreatment: AppConfigSchema.shape.borderTreatment,
@@ -1945,6 +1969,17 @@ export function translateAppConfigSnapshot(
     create.themeTokens = resolvedTokens;
   } else {
     create.themeTokens = {};
+  }
+
+  if (snapshotData.scene3dConfig !== undefined) {
+    const resolvedScene3dConfig =
+      snapshotData.scene3dConfig === null
+        ? { ...DEFAULT_SCENE3D_CONFIG }
+        : normalizeScene3dConfig(snapshotData.scene3dConfig);
+    update.scene3dConfig = resolvedScene3dConfig;
+    create.scene3dConfig = resolvedScene3dConfig;
+  } else {
+    create.scene3dConfig = { ...DEFAULT_SCENE3D_CONFIG };
   }
 
   for (const [key, fallback] of Object.entries(APP_CONFIG_LAYOUT_DEFAULTS)) {

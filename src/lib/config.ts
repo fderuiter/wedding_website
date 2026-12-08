@@ -24,6 +24,7 @@ import { isOutboundMessagingActive } from '../utils/guestSignInRecovery';
 import { headers } from 'next/headers';
 
 import { DEFAULT_MODULE_CONFIG, resolveModuleConfig } from './modules';
+import { DEFAULT_SCENE3D_CONFIG, normalizeScene3dConfig } from './scene3d';
 import {
   hasNonEmptySecret as hasConfiguredSecret,
   sanitizeAppConfigForBackup,
@@ -91,6 +92,7 @@ export const APP_DEFAULTS: LocalAppConfig = {
   colorSecondary: '#B45309',
   themePreset: 'classic',
   themeTokens: {},
+  scene3dConfig: DEFAULT_SCENE3D_CONFIG,
   layoutContainerMaxWidth: '64rem',
   layoutGridGap: '1.5rem',
   layoutCardPadding: '2rem',
@@ -677,6 +679,7 @@ const SPECIAL_DB_NORMALIZED_KEYS = new Set<string>([
   'id',
   'modules',
   'themeTokens',
+  'scene3dConfig',
   'features',
   'weddingDate',
   'createdAt',
@@ -728,6 +731,8 @@ function normalizeRawDbConfig(raw: Record<string, unknown>): Record<string, unkn
       }
     }
   }
+
+  const sanitizedScene3dConfig = normalizeScene3dConfig(definedEntries.scene3dConfig);
 
   if ('features' in definedEntries) {
     let rawFeatures = definedEntries.features;
@@ -819,6 +824,7 @@ function normalizeRawDbConfig(raw: Record<string, unknown>): Record<string, unkn
         ? definedEntries.timezone
         : 'America/Chicago',
     themeTokens: sanitizedThemeTokens,
+    scene3dConfig: sanitizedScene3dConfig,
     modules: {
       ...(typeof definedEntries.showCountdown === 'boolean'
         ? { countdown: definedEntries.showCountdown }
@@ -898,6 +904,7 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
             colorSecondary: '#B45309',
             themePreset: 'classic',
             themeTokens: {},
+            scene3dConfig: DEFAULT_SCENE3D_CONFIG,
             modules: DEFAULT_MODULE_CONFIG,
             timezone: 'UTC',
             showCountdown: true,

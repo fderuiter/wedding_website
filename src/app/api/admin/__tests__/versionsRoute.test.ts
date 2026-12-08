@@ -2063,4 +2063,84 @@ describe('POST /api/admin/versions/[id]/restore', () => {
       })
     );
   });
+
+  it('rejects AppConfig snapshot restore with HTTP 400 when scene3dConfig is out of bounds or unsafe', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    for (const badScene3d of [
+      { schemaVersion: 1, extrusion: { bevelSegments: 42 } },
+      { schemaVersion: 1, material: { metalness: 2 } },
+      { schemaVersion: 1, meshUrl: 'https://evil.example/model.glb' },
+      { schemaVersion: 1, vertexShader: 'void main(){}' },
+      { schemaVersion: 1, sceneGraph: [{ type: 'Mesh' }] },
+      '{invalid-json',
+    ]) {
+      (mockPrisma.snapshotVersion.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'v-bad-scene3d',
+        entityType: 'AppConfig',
+        entityId: 'global',
+        data: {
+          partner1Name: 'Alice',
+          partner2Name: 'Bob',
+          scene3dConfig: badScene3d,
+        },
+      });
+
+      const res = await restoreVersion(
+        new NextRequest('http://localhost/api/admin/versions/v-bad-scene3d/restore', {
+          method: 'POST',
+        }),
+        { params: Promise.resolve({ id: 'v-bad-scene3d' }) },
+      );
+
+      expect(res.status).toBe(400);
+      const json = await res.json();
+      expect(json.error).toMatch(/scene3dConfig/i);
+    }
+    expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+  });
+
+  it('restores valid AppConfig snapshot scene3dConfig payloads', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    const validScene3d = {
+      schemaVersion: 1 as const,
+      asset: 'heart' as const,
+      lightingPreset: 'studio' as const,
+      material: { metalness: 0.9, roughness: 0.2 },
+      extrusion: { bevelSegments: 5, depth: 1.3 },
+    };
+    (mockPrisma.snapshotVersion.findUnique as jest.Mock).mockResolvedValueOnce({
+      id: 'v-good-scene3d',
+      entityType: 'AppConfig',
+      entityId: 'global',
+      data: {
+        partner1Name: 'Alice',
+        partner2Name: 'Bob',
+        scene3dConfig: validScene3d,
+      },
+    });
+    (mockPrisma.appConfig.upsert as jest.Mock).mockResolvedValueOnce({
+      id: 'global',
+      scene3dConfig: validScene3d,
+    });
+
+    const res = await restoreVersion(
+      new NextRequest('http://localhost/api/admin/versions/v-good-scene3d/restore', {
+        method: 'POST',
+      }),
+      { params: Promise.resolve({ id: 'v-good-scene3d' }) },
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'global' },
+        update: expect.objectContaining({
+          scene3dConfig: validScene3d,
+        }),
+        create: expect.objectContaining({
+          scene3dConfig: validScene3d,
+        }),
+      }),
+    );
+  });
 });
