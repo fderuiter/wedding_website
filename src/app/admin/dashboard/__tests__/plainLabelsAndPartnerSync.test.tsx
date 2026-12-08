@@ -284,6 +284,7 @@ describe('Partner Name Synchronization, Guided Overrides & Plain Admin Labels', 
 
   it('translates backup diagnostic paths and renders dashboard payment warning without literal backticks', async () => {
     expect(formatEntitySectionLabel('AppConfig')).toBe('Site Settings');
+    expect(formatEntitySectionLabel('ContentNode:Photo')).toBe('Photo Gallery');
     expect(formatBackupDiagnosticPath('registryItem.0.price')).toBe('Registry Items (Entry 1) — Price');
     expect(formatBackupDiagnosticPath('appConfig.0.baseUrl')).toBe('Site Settings (Entry 1) — Website URL');
     expect(formatBackupDiagnosticPath('contentNode.1.data.startTime')).toBe('Website Content (Entry 2) — Start Time');

@@ -16,6 +16,7 @@ import {
 } from '@/features/content';
 import { MediaSchema } from '@/features/media';
 import {
+  deriveHouseholdMembersFromInvitation,
   translateSnapshotToActive,
   translateContributorSnapshot,
   translateExternalRegistrySnapshot,
@@ -24,11 +25,17 @@ import {
   parseOptionalDate,
   stripAppConfigSecrets,
 } from '@/lib/backupPersistence';
+import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
 
-const BATCH_SUMMARY_IDS = new Set([
-  'batch_import',
-  'batch_update_tags',
-  'batch_delete',
+const BATCH_SUMMARY_IDS = BATCH_SUMMARY_ENTITY_IDS;
+
+const SEAT_DELTA_ACTIONS = new Set([
+  'assignSeat',
+  'autoAssign',
+  'assignBatch',
+  'clearTable',
+  'undo',
+  'repackSeats',
 ]);
 
 interface ForeignKeyDelegate {
@@ -91,6 +98,7 @@ interface SnapshotPayload extends Record<string, unknown> {
   partyGroup?: string | null;
   partyTags?: string[];
   extraFields?: Prisma.InputJsonValue | null;
+  members?: Array<Record<string, unknown>>;
   used?: boolean;
   usedAt?: unknown;
   shape?: string;
@@ -105,6 +113,7 @@ interface SnapshotPayload extends Record<string, unknown> {
   endTime?: unknown;
   locationName?: string;
   location?: string;
+  attireRules?: string | null;
   isPrivate?: boolean;
   mealOptions?: Prisma.InputJsonValue;
   customQuestions?: Prisma.InputJsonValue;
@@ -153,6 +162,234 @@ function isFeatureToggleDelta(snapshotData: Record<string, unknown>): boolean {
     !('brideName' in snapshotData) &&
     !('venueName' in snapshotData)
   );
+}
+
+async function syncRestoredHouseholdMembers(options: {
+  invitationCodeId: string;
+  resolvedTableId: string | null;
+  seatNumber: number | null;
+  plusOneSeatNumbers: number[];
+  snapshotData: SnapshotPayload;
+  allowRecreateFromSnapshot: boolean;
+}): Promise<void> {
+  const hmDelegate = (
+    prisma as unknown as {
+      householdMember?: {
+        findMany?: (_args: {
+          where: { invitationCodeId: string };
+          orderBy: { displayOrder: 'asc' };
+        }) => Promise<Array<{ id: string; seatNumber?: number | null }>>;
+        update?: (_args: {
+          where: { id: string };
+          data: Record<string, unknown>;
+        }) => Promise<unknown>;
+        updateMany?: (_args: {
+          where: { invitationCodeId: string };
+          data: Record<string, unknown>;
+        }) => Promise<unknown>;
+        create?: (_args: {
+          data: Record<string, unknown>;
+        }) => Promise<unknown>;
+        upsert?: (_args: {
+          where: { id: string };
+          update: Record<string, unknown>;
+          create: Record<string, unknown>;
+        }) => Promise<unknown>;
+      };
+    }
+  ).householdMember;
+
+  if (!hmDelegate) {
+    return;
+  }
+
+  const {
+    invitationCodeId,
+    resolvedTableId,
+    seatNumber,
+    plusOneSeatNumbers,
+    snapshotData,
+    allowRecreateFromSnapshot,
+  } = options;
+  const seatSequence: Array<number | null> = resolvedTableId
+    ? [seatNumber, ...plusOneSeatNumbers]
+    : [];
+
+  if (allowRecreateFromSnapshot) {
+    const rawExisting =
+      typeof hmDelegate.findMany === 'function'
+        ? await hmDelegate.findMany({
+          where: { invitationCodeId },
+          orderBy: { displayOrder: 'asc' },
+        })
+        : [];
+    const existingMembers = Array.isArray(rawExisting) ? rawExisting : [];
+
+    if (Array.isArray(snapshotData.members) && snapshotData.members.length > 0) {
+      for (let idx = 0; idx < snapshotData.members.length; idx++) {
+        const rawMember = snapshotData.members[idx];
+        if (!rawMember || typeof rawMember !== 'object') continue;
+        const memberId =
+          typeof rawMember.id === 'string' && rawMember.id.trim().length > 0
+            ? rawMember.id.trim()
+            : null;
+        const memberSeat = resolvedTableId
+          ? typeof rawMember.seatNumber === 'number' &&
+            Number.isInteger(rawMember.seatNumber)
+            ? rawMember.seatNumber
+            : (seatSequence[idx] ?? null)
+          : null;
+        const fullName =
+          typeof rawMember.fullName === 'string' && rawMember.fullName.trim().length > 0
+            ? rawMember.fullName.trim()
+            : snapshotData.guestName?.trim() || 'Guest';
+        const memberPayload = {
+          invitationCodeId,
+          fullName,
+          firstName:
+            typeof rawMember.firstName === 'string' ? rawMember.firstName : null,
+          lastName:
+            typeof rawMember.lastName === 'string' ? rawMember.lastName : null,
+          role:
+            typeof rawMember.role === 'string' && rawMember.role.trim().length > 0
+              ? rawMember.role.trim()
+              : idx === 0
+                ? 'PRIMARY'
+                : 'PLUS_ONE',
+          email: typeof rawMember.email === 'string' ? rawMember.email : null,
+          phone: typeof rawMember.phone === 'string' ? rawMember.phone : null,
+          dietaryNotes:
+            typeof rawMember.dietaryNotes === 'string'
+              ? rawMember.dietaryNotes
+              : null,
+          tags: Array.isArray(rawMember.tags)
+            ? rawMember.tags.filter((t): t is string => typeof t === 'string')
+            : [],
+          displayOrder:
+            typeof rawMember.displayOrder === 'number' &&
+            Number.isInteger(rawMember.displayOrder)
+              ? rawMember.displayOrder
+              : idx,
+          seatNumber: memberSeat,
+        };
+
+        if (memberId && typeof hmDelegate.upsert === 'function') {
+          await hmDelegate.upsert({
+            where: { id: memberId },
+            update: memberPayload,
+            create: { id: memberId, ...memberPayload },
+          });
+        } else if (existingMembers[idx]?.id && typeof hmDelegate.update === 'function') {
+          await hmDelegate.update({
+            where: { id: existingMembers[idx].id },
+            data: memberPayload,
+          });
+        } else if (typeof hmDelegate.create === 'function') {
+          await hmDelegate.create({
+            data: memberId ? { id: memberId, ...memberPayload } : memberPayload,
+          });
+        }
+      }
+      return;
+    }
+
+    if (existingMembers.length === 0 && typeof hmDelegate.create === 'function') {
+      const derivedMembers = deriveHouseholdMembersFromInvitation({
+        guestName: snapshotData.guestName ?? '',
+        email: snapshotData.email ?? null,
+        dietaryNotes: snapshotData.dietaryNotes ?? null,
+        partyTags: Array.isArray(snapshotData.partyTags)
+          ? snapshotData.partyTags
+          : [],
+        plusOneAllocations:
+          typeof snapshotData.plusOneAllocations === 'number'
+            ? snapshotData.plusOneAllocations
+            : 0,
+        plusOneFirstName: snapshotData.plusOneFirstName ?? null,
+        plusOneLastName: snapshotData.plusOneLastName ?? null,
+        seatNumber: resolvedTableId ? seatNumber : null,
+        plusOneSeatNumbers: resolvedTableId ? plusOneSeatNumbers : [],
+        extraFields: snapshotData.extraFields,
+      });
+
+      for (let idx = 0; idx < derivedMembers.length; idx++) {
+        const m = derivedMembers[idx];
+        await hmDelegate.create({
+          data: {
+            invitationCodeId,
+            fullName: m.fullName,
+            firstName: m.firstName ?? null,
+            lastName: m.lastName ?? null,
+            role: m.role,
+            email: m.email ?? null,
+            phone: m.phone ?? null,
+            dietaryNotes: m.dietaryNotes ?? null,
+            tags: m.tags,
+            displayOrder: idx,
+            seatNumber: resolvedTableId
+              ? (m.seatNumber ?? seatSequence[idx] ?? null)
+              : null,
+          },
+        });
+      }
+      return;
+    }
+
+    if (existingMembers.length > 0) {
+      if (!resolvedTableId && typeof hmDelegate.updateMany === 'function') {
+        await hmDelegate.updateMany({
+          where: { invitationCodeId },
+          data: { seatNumber: null },
+        });
+        return;
+      }
+      if (typeof hmDelegate.update === 'function') {
+        for (let idx = 0; idx < existingMembers.length; idx++) {
+          const member = existingMembers[idx];
+          const desiredSeat = seatSequence[idx] ?? null;
+          if ((member.seatNumber ?? null) !== desiredSeat) {
+            await hmDelegate.update({
+              where: { id: member.id },
+              data: { seatNumber: desiredSeat },
+            });
+          }
+        }
+      }
+      return;
+    }
+  }
+
+  if (!resolvedTableId) {
+    if (typeof hmDelegate.updateMany === 'function') {
+      await hmDelegate.updateMany({
+        where: { invitationCodeId },
+        data: { seatNumber: null },
+      });
+    }
+    return;
+  }
+
+  if (
+    typeof hmDelegate.findMany === 'function' &&
+    typeof hmDelegate.update === 'function'
+  ) {
+    const existing = await hmDelegate.findMany({
+      where: { invitationCodeId },
+      orderBy: { displayOrder: 'asc' },
+    });
+    if (Array.isArray(existing)) {
+      for (let idx = 0; idx < existing.length; idx++) {
+        const member = existing[idx];
+        const desiredSeat = seatSequence[idx] ?? null;
+        if ((member.seatNumber ?? null) !== desiredSeat) {
+          await hmDelegate.update({
+            where: { id: member.id },
+            data: { seatNumber: desiredSeat },
+          });
+        }
+      }
+    }
+  }
 }
 
 const APP_CONFIG_STRICT_URL_KEYS = [
@@ -361,9 +598,18 @@ export const POST = withApiMiddleware(
           create: createPayload as Prisma.AppConfigCreateInput,
         });
       }
-    } else if (version.entityType === 'ContentNode') {
+    } else if (
+      version.entityType === 'ContentNode' ||
+      version.entityType === 'ContentNode:Photo'
+    ) {
       const nodeData: Prisma.InputJsonValue = snapshotData.data || {};
-      if (snapshotData.type === 'Photo') {
+      const resolvedNodeType =
+        typeof snapshotData.type === 'string' && snapshotData.type.trim().length > 0
+          ? snapshotData.type
+          : version.entityType === 'ContentNode:Photo'
+            ? 'Photo'
+            : '';
+      if (resolvedNodeType === 'Photo') {
         const parsedPhoto = PhotoDataSchema.safeParse(nodeData);
         if (!parsedPhoto.success) {
           throw new ApiError(400, 'Invalid Photo content node snapshot data');
@@ -380,7 +626,7 @@ export const POST = withApiMiddleware(
       }
 
       const data = {
-        type: snapshotData.type as string,
+        type: resolvedNodeType,
         tags: snapshotData.tags || [],
         data: nodeData,
       };
@@ -604,26 +850,37 @@ export const POST = withApiMiddleware(
         string | null | undefined
       >(snapshotData.tableId, prisma.seatingTable);
 
+      const resolvedSeatNumber = resolvedTableId
+        ? (snapshotData.seatNumber ?? null)
+        : null;
+      const resolvedPlusOneSeatNumbers =
+        resolvedTableId && Array.isArray(snapshotData.plusOneSeatNumbers)
+          ? snapshotData.plusOneSeatNumbers.filter(
+            (n: unknown): n is number =>
+              typeof n === 'number' && Number.isInteger(n),
+          )
+          : [];
+
       if (
-        (snapshotData.action === 'assignSeat' ||
-          snapshotData.action === 'autoAssign') &&
+        typeof snapshotData.action === 'string' &&
+        SEAT_DELTA_ACTIONS.has(snapshotData.action) &&
         typeof snapshotData.code !== 'string'
       ) {
         await prisma.invitationCode.update({
           where: { id: version.entityId },
           data: {
             tableId: resolvedTableId ?? null,
-            seatNumber: resolvedTableId
-              ? (snapshotData.seatNumber ?? null)
-              : null,
-            plusOneSeatNumbers:
-              resolvedTableId && Array.isArray(snapshotData.plusOneSeatNumbers)
-                ? snapshotData.plusOneSeatNumbers.filter(
-                  (n: unknown): n is number =>
-                    typeof n === 'number' && Number.isInteger(n),
-                )
-                : [],
+            seatNumber: resolvedSeatNumber,
+            plusOneSeatNumbers: resolvedPlusOneSeatNumbers,
           },
+        });
+        await syncRestoredHouseholdMembers({
+          invitationCodeId: version.entityId,
+          resolvedTableId: resolvedTableId ?? null,
+          seatNumber: resolvedSeatNumber,
+          plusOneSeatNumbers: resolvedPlusOneSeatNumbers,
+          snapshotData,
+          allowRecreateFromSnapshot: false,
         });
       } else {
         if (
@@ -664,16 +921,8 @@ export const POST = withApiMiddleware(
           used: Boolean(snapshotData.used),
           usedAt: parseOptionalDate(snapshotData.usedAt),
           tableId: resolvedTableId ?? null,
-          seatNumber: resolvedTableId
-            ? (snapshotData.seatNumber ?? null)
-            : null,
-          plusOneSeatNumbers:
-            resolvedTableId && Array.isArray(snapshotData.plusOneSeatNumbers)
-              ? snapshotData.plusOneSeatNumbers.filter(
-                (n: unknown): n is number =>
-                  typeof n === 'number' && Number.isInteger(n),
-              )
-              : [],
+          seatNumber: resolvedSeatNumber,
+          plusOneSeatNumbers: resolvedPlusOneSeatNumbers,
           ...(snapshotData.isSample !== undefined
             ? { isSample: Boolean(snapshotData.isSample) }
             : {}),
@@ -684,6 +933,14 @@ export const POST = withApiMiddleware(
           where: { id: version.entityId },
           update: updateData,
           create: data,
+        });
+        await syncRestoredHouseholdMembers({
+          invitationCodeId: version.entityId,
+          resolvedTableId: resolvedTableId ?? null,
+          seatNumber: resolvedSeatNumber,
+          plusOneSeatNumbers: resolvedPlusOneSeatNumbers,
+          snapshotData,
+          allowRecreateFromSnapshot: true,
         });
       }
     } else if (version.entityType === 'SeatingTable') {
@@ -730,6 +987,10 @@ export const POST = withApiMiddleware(
         locationName: snapshotData.locationName ?? '',
         location: snapshotData.location ?? '',
         category: snapshotData.category ?? '',
+        attireRules:
+          typeof snapshotData.attireRules === 'string'
+            ? snapshotData.attireRules
+            : '',
         isPrivate: Boolean(snapshotData.isPrivate),
         ...(Array.isArray(snapshotData.mealOptions)
           ? { mealOptions: snapshotData.mealOptions as Prisma.InputJsonValue }
@@ -880,8 +1141,13 @@ export const POST = withApiMiddleware(
         ? stripAppConfigSecrets(rawSnapshotData)
         : rawSnapshotData;
 
+    const rollbackEntityType =
+      version.entityType === 'ContentNode:Photo'
+        ? 'ContentNode'
+        : version.entityType;
+
     await createAuditSnapshot(
-      version.entityType,
+      rollbackEntityType,
       version.entityId,
       rollbackSnapshotPayload,
       'Admin (Rollback)',

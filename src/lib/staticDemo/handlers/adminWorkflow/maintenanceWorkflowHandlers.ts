@@ -1,4 +1,7 @@
 import {
+  extractSnapshotSummaryLabel,
+  isBatchSummaryEntityId,
+  isSnapshotRestorable,
   sanitizeDemoVersionData,
   shouldIncludeSnapshotData,
   toSnapshotSummaryData,
@@ -63,6 +66,8 @@ export async function handleMaintenanceWorkflowRoutes(
       .slice((page - 1) * limit, page * limit)
       .map((v) => ({
         ...v,
+        restorable: isSnapshotRestorable(v.entityType, v.entityId),
+        summaryLabel: extractSnapshotSummaryLabel(v.entityType, v.entityId, v.data),
         data: includeData
           ? sanitizeDemoVersionData(v.data, v.entityType)
           : toSnapshotSummaryData(v.data),
@@ -88,6 +93,15 @@ export async function handleMaintenanceWorkflowRoutes(
   );
   if (versionRestoreMatch && method === 'POST') {
     const versionId = decodeURIComponent(versionRestoreMatch[1]);
+    const preCheck = store
+      .getSnapshot()
+      .snapshotVersion.find((v) => v.id === versionId);
+    if (preCheck && isBatchSummaryEntityId(preCheck.entityId)) {
+      return errorJson(
+        400,
+        'Batch operation snapshots cannot be restored as a single record',
+      );
+    }
     const restored = store.mutate((draft) => {
       const version = draft.snapshotVersion.find((v) => v.id === versionId);
       if (!version) return null;
@@ -117,8 +131,15 @@ export async function handleMaintenanceWorkflowRoutes(
           break;
         }
         case 'ContentNode':
+        case 'ContentNode:Photo':
           upsertById(draft.contentNode, {
             ...(payload as unknown as StaticDemoSnapshot['contentNode'][number]),
+            type:
+              typeof payload.type === 'string' && payload.type.trim().length > 0
+                ? payload.type
+                : version.entityType === 'ContentNode:Photo'
+                  ? 'Photo'
+                  : (payload.type as string),
             id: version.entityId,
             updatedAt: nowIso,
           });
@@ -153,7 +174,10 @@ export async function handleMaintenanceWorkflowRoutes(
           break;
         }
         case 'InvitationCode': {
-          const rawInv = payload as unknown as StaticDemoSnapshot['invitationCode'][number];
+          const rawInv = payload as unknown as StaticDemoSnapshot['invitationCode'][number] & {
+            action?: string;
+            members?: StaticDemoSnapshot['householdMember'];
+          };
           const validTableId =
             rawInv.tableId &&
             draft.seatingTable.some(
@@ -161,19 +185,80 @@ export async function handleMaintenanceWorkflowRoutes(
             )
               ? rawInv.tableId
               : null;
-          upsertById(draft.invitationCode, {
-            ...rawInv,
-            tableId: validTableId,
-            seatNumber: validTableId ? (rawInv.seatNumber ?? null) : null,
-            plusOneSeatNumbers:
-              validTableId && Array.isArray(rawInv.plusOneSeatNumbers)
-                ? rawInv.plusOneSeatNumbers.filter(
-                  (n): n is number => typeof n === 'number' && Number.isInteger(n),
-                )
-                : [],
-            id: version.entityId,
-            updatedAt: nowIso,
-          });
+          const nextSeatNumber = validTableId ? (rawInv.seatNumber ?? null) : null;
+          const nextPlusOneSeatNumbers =
+            validTableId && Array.isArray(rawInv.plusOneSeatNumbers)
+              ? rawInv.plusOneSeatNumbers.filter(
+                (n): n is number => typeof n === 'number' && Number.isInteger(n),
+              )
+              : [];
+          const seatDeltaActions = new Set([
+            'assignSeat',
+            'autoAssign',
+            'assignBatch',
+            'clearTable',
+            'undo',
+            'repackSeats',
+          ]);
+          const existingInv = draft.invitationCode.find(
+            (inv) => inv.id === version.entityId,
+          );
+          if (
+            typeof rawInv.action === 'string' &&
+            seatDeltaActions.has(rawInv.action) &&
+            typeof rawInv.code !== 'string' &&
+            existingInv
+          ) {
+            existingInv.tableId = validTableId;
+            existingInv.seatNumber = nextSeatNumber;
+            existingInv.plusOneSeatNumbers = nextPlusOneSeatNumbers;
+            existingInv.updatedAt = nowIso;
+          } else {
+            upsertById(draft.invitationCode, {
+              ...rawInv,
+              tableId: validTableId,
+              seatNumber: nextSeatNumber,
+              plusOneSeatNumbers: nextPlusOneSeatNumbers,
+              id: version.entityId,
+              updatedAt: nowIso,
+            });
+          }
+
+          const seatSeq: Array<number | null> = validTableId
+            ? [nextSeatNumber, ...nextPlusOneSeatNumbers]
+            : [];
+          const existingMembers = draft.householdMember
+            .filter((hm) => hm.invitationCodeId === version.entityId)
+            .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+          if (existingMembers.length === 0) {
+            const restoredInvRecord = draft.invitationCode.find(
+              (inv) => inv.id === version.entityId,
+            );
+            if (Array.isArray(rawInv.members) && rawInv.members.length > 0) {
+              rawInv.members.forEach((m, idx) => {
+                draft.householdMember.push({
+                  ...m,
+                  invitationCodeId: version.entityId,
+                  displayOrder: m.displayOrder ?? idx,
+                  seatNumber: validTableId
+                    ? (m.seatNumber ?? seatSeq[idx] ?? null)
+                    : null,
+                  updatedAt: nowIso,
+                });
+              });
+            } else if (restoredInvRecord) {
+              const synthesized = synthesizeDemoHouseholdMembersFromInvitations(
+                [restoredInvRecord],
+                nowIso,
+              );
+              draft.householdMember.push(...synthesized);
+            }
+          } else {
+            existingMembers.forEach((member, idx) => {
+              member.seatNumber = validTableId ? (seatSeq[idx] ?? null) : null;
+              member.updatedAt = nowIso;
+            });
+          }
           break;
         }
         case 'SeatingTable':
@@ -217,7 +302,9 @@ export async function handleMaintenanceWorkflowRoutes(
 
       pushAuditVersion(
         draft,
-        version.entityType,
+        version.entityType === 'ContentNode:Photo'
+          ? 'ContentNode'
+          : version.entityType,
         version.entityId,
         payload,
         'Version Restore',
