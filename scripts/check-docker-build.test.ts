@@ -2131,5 +2131,154 @@ describe('check-docker-build', () => {
         fs.rmSync(standaloneOnlyDir, { recursive: true, force: true });
       }
     });
+
+    it('rejects package.json scripts.postbuild that masks failures with || true or || : and accepts a conditional shell guard', () => {
+      const pkgPath = path.join(tempDir, 'package.json');
+      const basePkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as Record<string, unknown>;
+
+      for (const maskedScript of [
+        '[ -d .next/standalone ] && cp -r .next/static .next/standalone/.next/static || true',
+        '[ -d .next/standalone ] && cp -r .next/static .next/standalone/.next/static || :',
+      ]) {
+        fs.writeFileSync(
+          pkgPath,
+          `${JSON.stringify(
+            {
+              ...basePkg,
+              scripts: {
+                postbuild: maskedScript,
+              },
+            },
+            null,
+            2
+          )}\n`
+        );
+
+        const maskedResult = checkDockerBuild(tempDir, { staticOnly: true });
+        expect(maskedResult.violations).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              filePath: 'package.json',
+              imageRef: 'scripts.postbuild',
+              reason: expect.stringContaining('|| true'),
+            }),
+          ])
+        );
+      }
+
+      fs.writeFileSync(
+        pkgPath,
+        `${JSON.stringify(
+          {
+            ...basePkg,
+            scripts: {
+              postbuild:
+                'if [ -d .next/standalone ]; then cp -r .next/static .next/standalone/.next/static && node src/lib/patch-standalone-server.js; fi',
+            },
+          },
+          null,
+          2
+        )}\n`
+      );
+
+      expect(checkDockerBuild(tempDir, { staticOnly: true }).violations).toEqual([]);
+    });
+
+    it('runs package.json scripts.postbuild cleanly when .next/standalone is absent and fails fast when required standalone inputs are missing', () => {
+      const repoPkg = JSON.parse(
+        fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')
+      ) as { scripts?: { postbuild?: string } };
+      const postbuildScript = repoPkg.scripts?.postbuild;
+      expect(typeof postbuildScript).toBe('string');
+
+      const postbuildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postbuild-behavior-test-'));
+      try {
+        const runPostbuild = () =>
+          spawnSync('/bin/sh', ['-c', postbuildScript!], {
+            cwd: postbuildDir,
+            encoding: 'utf8',
+          });
+
+        // 1. When .next/standalone does not exist (e.g. STATIC_EXPORT=true), postbuild exits 0
+        const absentResult = runPostbuild();
+        expect(absentResult.status).toBe(0);
+
+        // Prepare minimal standalone workspace with patch scripts copied from the repository
+        fs.mkdirSync(path.join(postbuildDir, 'src', 'lib'), { recursive: true });
+        fs.copyFileSync(
+          path.join(REPO_ROOT, 'src', 'lib', 'patch-standalone-server.js'),
+          path.join(postbuildDir, 'src', 'lib', 'patch-standalone-server.js')
+        );
+        fs.copyFileSync(
+          path.join(REPO_ROOT, 'src', 'lib', 'socket-ip-boundary.js'),
+          path.join(postbuildDir, 'src', 'lib', 'socket-ip-boundary.js')
+        );
+        fs.mkdirSync(path.join(postbuildDir, '.next', 'standalone', '.next'), { recursive: true });
+        fs.mkdirSync(path.join(postbuildDir, '.next', 'standalone', 'node_modules'), {
+          recursive: true,
+        });
+        fs.mkdirSync(path.join(postbuildDir, 'public'), { recursive: true });
+        fs.writeFileSync(path.join(postbuildDir, 'public', 'robots.txt'), 'User-agent: *\n');
+        fs.writeFileSync(path.join(postbuildDir, 'public', 'mockServiceWorker.js'), '// msw\n');
+        fs.writeFileSync(
+          path.join(postbuildDir, '.next', 'standalone', 'server.js'),
+          'console.log("standalone");\n'
+        );
+
+        // 2. Missing required asset (.next/static) fails non-zero
+        const missingStaticResult = runPostbuild();
+        expect(missingStaticResult.status).not.toBe(0);
+
+        // Add .next/static so full postbuild succeeds and is idempotent on rerun
+        fs.mkdirSync(path.join(postbuildDir, '.next', 'static', 'chunks'), { recursive: true });
+        fs.writeFileSync(
+          path.join(postbuildDir, '.next', 'static', 'chunks', 'main.js'),
+          'console.log("chunk");\n'
+        );
+
+        const firstRun = runPostbuild();
+        expect(firstRun.status).toBe(0);
+        const secondRun = runPostbuild();
+        expect(secondRun.status).toBe(0);
+
+        expect(
+          fs.existsSync(path.join(postbuildDir, '.next', 'standalone', '.next', 'static', 'chunks', 'main.js'))
+        ).toBe(true);
+        expect(
+          fs.existsSync(path.join(postbuildDir, '.next', 'standalone', '.next', 'static', 'static'))
+        ).toBe(false);
+        expect(
+          fs.existsSync(path.join(postbuildDir, '.next', 'standalone', 'public', 'public'))
+        ).toBe(false);
+        expect(
+          fs.existsSync(path.join(postbuildDir, '.next', 'standalone', 'public', 'mockServiceWorker.js'))
+        ).toBe(false);
+
+        const patchedServer = fs.readFileSync(
+          path.join(postbuildDir, '.next', 'standalone', 'server.js'),
+          'utf8'
+        );
+        const markerCount = patchedServer.split('/* wedding_website:socket-ip-boundary */').length - 1;
+        expect(markerCount).toBe(1);
+
+        // 3. Missing .next/standalone/server.js fails non-zero
+        fs.rmSync(path.join(postbuildDir, '.next', 'standalone', 'server.js'));
+        const missingServerResult = runPostbuild();
+        expect(missingServerResult.status).not.toBe(0);
+        expect(missingServerResult.stderr).toContain('Standalone server entrypoint not found');
+
+        // 4. Missing src/lib/socket-ip-boundary.js fails non-zero
+        fs.writeFileSync(
+          path.join(postbuildDir, '.next', 'standalone', 'server.js'),
+          'console.log("standalone");\n'
+        );
+        fs.rmSync(path.join(postbuildDir, 'src', 'lib', 'socket-ip-boundary.js'));
+        const missingHelperResult = runPostbuild();
+        expect(missingHelperResult.status).not.toBe(0);
+        expect(missingHelperResult.stderr).toContain('Socket IP boundary helper not found');
+      } finally {
+        fs.rmSync(postbuildDir, { recursive: true, force: true });
+      }
+    });
   });
 });
