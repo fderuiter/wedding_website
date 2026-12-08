@@ -1279,8 +1279,8 @@ export function PhotoGalleryClient({
                 >
                   {/* Selection Checkbox (Admin Only) */}
                   {isAdmin && (
-                    <div
-                      className="absolute top-2 left-2 z-20 p-1 bg-black/40 backdrop-blur-sm rounded-md"
+                    <label
+                      className="absolute top-2 left-2 z-20 p-1 min-w-8 min-h-8 flex items-center justify-center bg-black/40 backdrop-blur-sm rounded-md cursor-pointer"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <input
@@ -1293,9 +1293,9 @@ export function PhotoGalleryClient({
                             ? `photo-checkbox-${index}`
                             : `curated-photo-checkbox-${index}`
                         }
-                        className="w-4 h-4 rounded border-stone-300 text-primary focus:ring-primary cursor-pointer"
+                        className="w-6 h-6 rounded border-stone-300 text-primary focus:ring-primary cursor-pointer"
                       />
-                    </div>
+                    </label>
                   )}
 
                   <button
@@ -1438,8 +1438,8 @@ export function PhotoGalleryClient({
                   >
                     {/* Selection Checkbox (Admin Only) */}
                     {isAdmin && (
-                      <div
-                        className="absolute top-2 left-2 z-20 p-1 bg-black/40 backdrop-blur-sm rounded-md"
+                      <label
+                        className="absolute top-2 left-2 z-20 p-1 min-w-8 min-h-8 flex items-center justify-center bg-black/40 backdrop-blur-sm rounded-md cursor-pointer"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -1452,9 +1452,9 @@ export function PhotoGalleryClient({
                               ? `photo-checkbox-${index}`
                               : `guest-photo-checkbox-${index}`
                           }
-                          className="w-4 h-4 rounded border-stone-300 text-primary focus:ring-primary cursor-pointer"
+                          className="w-6 h-6 rounded border-stone-300 text-primary focus:ring-primary cursor-pointer"
                         />
-                      </div>
+                      </label>
                     )}
 
                     <button
