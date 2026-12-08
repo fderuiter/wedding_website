@@ -7,7 +7,7 @@ import {
   sanitizeSnapshotForBackup,
 } from '@/lib/backupPersistence';
 
-const EXPORT_CHUNK_SIZE = 100;
+const EXPORT_CHUNK_SIZE = 500;
 const BACKUP_SCHEMA_VERSION = '2.0';
 
 interface ExportChunkDelegate {
@@ -88,54 +88,92 @@ export const GET = withApiMiddleware(async (_request: NextRequest) => {
     },
   ];
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      const encoder = new TextEncoder();
+  const encoder = new TextEncoder();
+  let headerSent = false;
+  let modelIndex = 0;
+  let modelOpened = false;
+  let cursor: string | undefined = undefined;
+  let isFirstItem = true;
+  let cancelled = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (cancelled) {
+        return;
+      }
 
       try {
-        const headerJson = `{"version":${JSON.stringify(BACKUP_SCHEMA_VERSION)},"schemaVersion":${JSON.stringify(
-          BACKUP_SCHEMA_VERSION,
-        )},"exportedAt":${JSON.stringify(new Date().toISOString())}`;
-        controller.enqueue(encoder.encode(headerJson));
-
-        for (const modelConfig of models) {
-          controller.enqueue(encoder.encode(`,"${modelConfig.key}":[`));
-
-          let cursor: string | undefined = undefined;
-          let isFirstItem = true;
-
-          while (true) {
-            const chunk = await modelConfig.fetchChunks(cursor);
-            if (!chunk || chunk.length === 0) {
-              break;
-            }
-
-            for (const rawItem of chunk) {
-              const item = modelConfig.sanitize ? modelConfig.sanitize(rawItem) : rawItem;
-              const jsonStr = (isFirstItem ? '' : ',') + JSON.stringify(item);
-              controller.enqueue(encoder.encode(jsonStr));
-              isFirstItem = false;
-            }
-
-            if (chunk.length < EXPORT_CHUNK_SIZE) {
-              break;
-            }
-
-            const lastId = chunk[chunk.length - 1]?.id;
-            if (typeof lastId !== 'string' || !lastId || lastId === cursor) {
-              break;
-            }
-            cursor = lastId;
-          }
-
-          controller.enqueue(encoder.encode(']'));
+        if (!headerSent) {
+          headerSent = true;
+          const headerJson = `{"version":${JSON.stringify(BACKUP_SCHEMA_VERSION)},"schemaVersion":${JSON.stringify(
+            BACKUP_SCHEMA_VERSION,
+          )},"exportedAt":${JSON.stringify(new Date().toISOString())}`;
+          controller.enqueue(encoder.encode(headerJson));
+          return;
         }
 
-        controller.enqueue(encoder.encode('}'));
-        controller.close();
+        if (modelIndex >= models.length) {
+          controller.enqueue(encoder.encode('}'));
+          controller.close();
+          return;
+        }
+
+        const modelConfig = models[modelIndex];
+
+        if (!modelOpened) {
+          modelOpened = true;
+          cursor = undefined;
+          isFirstItem = true;
+          controller.enqueue(encoder.encode(`,"${modelConfig.key}":[`));
+          return;
+        }
+
+        const chunk = await modelConfig.fetchChunks(cursor);
+        if (cancelled) {
+          return;
+        }
+
+        if (!chunk || chunk.length === 0) {
+          controller.enqueue(encoder.encode(']'));
+          modelIndex += 1;
+          modelOpened = false;
+          cursor = undefined;
+          isFirstItem = true;
+          return;
+        }
+
+        const serializedRows = chunk.map((rawItem) => {
+          const item = modelConfig.sanitize ? modelConfig.sanitize(rawItem) : rawItem;
+          return JSON.stringify(item);
+        });
+        const chunkPayload = (isFirstItem ? '' : ',') + serializedRows.join(',');
+        isFirstItem = false;
+
+        const lastId = chunk[chunk.length - 1]?.id;
+        const hasMore =
+          chunk.length >= EXPORT_CHUNK_SIZE &&
+          typeof lastId === 'string' &&
+          Boolean(lastId) &&
+          lastId !== cursor;
+
+        if (hasMore) {
+          cursor = lastId;
+          controller.enqueue(encoder.encode(chunkPayload));
+        } else {
+          controller.enqueue(encoder.encode(`${chunkPayload}]`));
+          modelIndex += 1;
+          modelOpened = false;
+          cursor = undefined;
+          isFirstItem = true;
+        }
       } catch (err) {
-        controller.error(err);
+        if (!cancelled) {
+          controller.error(err);
+        }
       }
+    },
+    cancel() {
+      cancelled = true;
     },
   });
 
