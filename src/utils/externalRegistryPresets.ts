@@ -65,9 +65,10 @@ export function getExternalRegistryPreset(
 
 /**
  * Validates and normalizes an external store registry URL.
- * Strictly requires an absolute `https:` or `http:` URL with a non-empty hostname.
- * Rejects `javascript:`, `data:`, `vbscript:`, `mailto:`, protocol-relative `//`,
- * relative paths, and null bytes.
+ * Accepts absolute `https:` / `http:` URLs or bare domains (normalized to `https://`)
+ * with a dotted hostname.
+ * Strictly rejects `javascript:`, `data:`, `vbscript:`, `mailto:`, protocol-relative `//`,
+ * relative paths, null bytes, whitespace, and hostnames without a dot.
  */
 export function sanitizeExternalRegistryHref(
   rawUrl?: string | null,
@@ -81,24 +82,39 @@ export function sanitizeExternalRegistryHref(
     return null;
   }
 
-  if (trimmed.startsWith('//')) {
+  if (
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('.') ||
+    /\s/.test(trimmed)
+  ) {
     return null;
   }
 
   const lower = trimmed.toLowerCase();
-  if (!lower.startsWith('https://') && !lower.startsWith('http://')) {
-    return null;
+  const hasExplicitScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+  let candidate = trimmed;
+
+  if (hasExplicitScheme) {
+    if (!lower.startsWith('https://') && !lower.startsWith('http://')) {
+      return null;
+    }
+  } else {
+    candidate = `https://${trimmed}`;
   }
 
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if (
       (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-      !parsed.hostname
+      !parsed.hostname ||
+      !parsed.hostname.includes('.') ||
+      parsed.hostname.startsWith('.') ||
+      parsed.hostname.endsWith('.')
     ) {
       return null;
     }
-    return trimmed;
+    return candidate;
   } catch {
     return null;
   }
@@ -106,4 +122,78 @@ export function sanitizeExternalRegistryHref(
 
 export function isValidExternalRegistryUrl(rawUrl?: string | null): boolean {
   return sanitizeExternalRegistryHref(rawUrl) !== null;
+}
+
+export interface PartnerStoreRegistryMatch {
+  provider: ExternalRegistryProvider;
+  label: string;
+  defaultTitle: string;
+  normalizedUrl: string;
+}
+
+const PARTNER_STORE_REGISTRY_PATTERNS: ReadonlyArray<{
+  provider: ExternalRegistryProvider;
+  hostRegex: RegExp;
+  pathRegex: RegExp;
+}> = [
+  {
+    provider: 'amazon',
+    hostRegex: /(^|\.)amazon\.[a-z.]+$/i,
+    pathRegex: /^\/(wedding|registries|baby-reg)(\/|$)/i,
+  },
+  {
+    provider: 'target',
+    hostRegex: /(^|\.)target\.com$/i,
+    pathRegex: /^\/(gift-registry|registry)(\/|$)/i,
+  },
+  {
+    provider: 'crate_and_barrel',
+    hostRegex: /(^|\.)crateandbarrel\.com$/i,
+    pathRegex: /^\/(gift-registry|wedding-registry|registry)(\/|$)/i,
+  },
+  {
+    provider: 'williams_sonoma',
+    hostRegex: /(^|\.)williams-sonoma\.com$/i,
+    pathRegex: /^\/(registry|wedding-registry|gift-registry)(\/|$)/i,
+  },
+  {
+    provider: 'custom',
+    hostRegex: /(^|\.)(zola\.com|withjoy\.com|costco\.com|potterybarn\.com|westelm\.com|cb2\.com|bloomingdales\.com|macys\.com|anthropologie\.com|bedbathandbeyond\.com)$/i,
+    pathRegex: /\/(wedding-registry|gift-registry|registry)(\/|$)/i,
+  },
+];
+
+/**
+ * Detects whether a pasted URL points to a partner store registry share page
+ * rather than an individual product listing, so product scrapers can offer a
+ * one-click handoff to the Store Link tab.
+ */
+export function matchPartnerStoreRegistryUrl(
+  rawUrl?: string | null,
+): PartnerStoreRegistryMatch | null {
+  const normalizedUrl = sanitizeExternalRegistryHref(rawUrl);
+  if (!normalizedUrl) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(normalizedUrl);
+    const hostname = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname;
+
+    for (const pattern of PARTNER_STORE_REGISTRY_PATTERNS) {
+      if (pattern.hostRegex.test(hostname) && pattern.pathRegex.test(pathname)) {
+        const preset = getExternalRegistryPreset(pattern.provider);
+        return {
+          provider: preset.id,
+          label: preset.label,
+          defaultTitle: preset.defaultTitle,
+          normalizedUrl,
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

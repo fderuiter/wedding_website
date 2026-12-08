@@ -28,9 +28,16 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
   }
 
   const requestedHidden = searchParams.get('includeHidden') === 'true';
-  const includeHidden = requestedHidden ? await isAdminRequest(req) : false;
+  const requestedSample = searchParams.get('includeSample') === 'true';
+  const isAdmin =
+    requestedHidden || requestedSample ? await isAdminRequest(req) : false;
+  const includeHidden = requestedHidden && isAdmin;
+  const includeSample = requestedSample && isAdmin;
 
-  const stores = await registryService.getExternalRegistries({ includeHidden });
+  const stores = await registryService.getExternalRegistries({
+    includeHidden,
+    includeSample,
+  });
   return NextResponse.json({ stores });
 });
 

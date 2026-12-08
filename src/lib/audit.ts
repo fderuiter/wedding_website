@@ -24,7 +24,7 @@ function isMockDelegateFn(fn: unknown): boolean {
  * sequentially never suffer from Wasm/OS clock skew or random UUIDv4 tie-breaks
  * under `ORDER BY "createdAt" DESC, "id" DESC`.
  */
-function generateMonotonicSnapshotMetadata(
+export function generateMonotonicSnapshotMetadata(
   nowMs: number = Date.now()
 ): { id: string; createdAt: Date } {
   let ts = Math.max(0, Math.floor(nowMs));
