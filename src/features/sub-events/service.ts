@@ -678,8 +678,7 @@ export class SubEventService {
    * Retrieves a single sub-event by ID for a visitor or authenticated guest.
    * Public sub-events are accessible to everyone.
    * Private sub-events require an authenticated guest invitation code session with granted access.
-   * Throws ApiError 404 if the sub-event is not found.
-   * Throws ApiError 403 if the visitor is unauthenticated or lacks access to the private sub-event.
+   * Throws ApiError 404 if the sub-event is not found or the visitor is unauthenticated or lacks access to the private sub-event.
    */
   async getSubEventByIdForGuest(id: string, code?: string | null): Promise<ScheduleEventWithRsvp> {
     if (!id || typeof id !== 'string' || !id.trim()) {
@@ -695,17 +694,14 @@ export class SubEventService {
         : undefined;
       const found = seed.subEvents.find((evt) => evt.id === trimmedId);
       if (!found) {
-        throw new ApiError(404, `Sub-event with ID ${id} not found.`);
+        throw new ApiError(404, 'Sub-event not found.');
       }
       if (found.isPrivate) {
         const hasAccess =
           matchedGuest &&
           found.accesses.some((acc) => acc.invitationCodeId === matchedGuest.id);
         if (!hasAccess) {
-          throw new ApiError(
-            403,
-            `Forbidden: You do not have access to private event "${found.title}".`
-          );
+          throw new ApiError(404, 'Sub-event not found.');
         }
       }
       const rsvp = matchedGuest
@@ -808,7 +804,7 @@ export class SubEventService {
 
       if (node && (node.type === 'Schedule' || node.type === 'Logistics' || node.tags?.includes('Schedule') || node.tags?.includes('schedule'))) {
         if (isPrivateContentNode(node)) {
-          throw new ApiError(403, `Forbidden: You do not have access to private event "${node.data?.title || 'Scheduled Event'}".`);
+          throw new ApiError(404, 'Sub-event not found.');
         }
         return {
           id: node.id,
@@ -826,13 +822,13 @@ export class SubEventService {
         };
       }
 
-      throw new ApiError(404, `Sub-event with ID ${id} not found.`);
+      throw new ApiError(404, 'Sub-event not found.');
     }
 
     // Access control for private events
     if (subEvent.isPrivate) {
       if (!invitationCodeId || !subEvent.accesses || subEvent.accesses.length === 0) {
-        throw new ApiError(403, `Forbidden: You do not have access to private event "${subEvent.title}".`);
+        throw new ApiError(404, 'Sub-event not found.');
       }
     }
 
@@ -1431,12 +1427,12 @@ export class SubEventService {
       const subEvent = subEventMap.get(sub.subEventId);
 
       if (!subEvent) {
-        throw new ApiError(404, `Sub-event with ID ${sub.subEventId} not found.`);
+        throw new ApiError(404, 'Sub-event not found.');
       }
 
       // Check access permission for private sub-events
       if (subEvent.isPrivate && (!subEvent.accesses || subEvent.accesses.length === 0)) {
-        throw new ApiError(403, `Forbidden: You do not have access to private event "${subEvent.title}".`);
+        throw new ApiError(404, 'Sub-event not found.');
       }
 
       const activeMeals = normalizeMealOptions(subEvent.mealOptions);

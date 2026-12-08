@@ -326,7 +326,7 @@ describe('SubEventService', () => {
       expect(event.title).toBe('Main Ceremony');
     });
 
-    it('throws 403 error when unauthenticated visitor requests private sub-event', async () => {
+    it('throws generic 404 error when unauthenticated visitor requests private sub-event', async () => {
       mockPrisma.subEvent.findUnique.mockResolvedValue({
         id: 'se-private',
         title: 'Rehearsal Dinner',
@@ -335,13 +335,16 @@ describe('SubEventService', () => {
         rsvps: [],
       });
 
-      await expect(service.getSubEventByIdForGuest('se-private')).rejects.toThrow(ApiError);
-      await expect(service.getSubEventByIdForGuest('se-private')).rejects.toMatchObject({
-        statusCode: 403,
+      const err = await service.getSubEventByIdForGuest('se-private').catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
       });
+      expect(err.message).not.toContain('Rehearsal Dinner');
     });
 
-    it('throws 403 error when guest lacks access to private sub-event', async () => {
+    it('throws generic 404 error when guest lacks access to private sub-event', async () => {
       mockPrisma.invitationCode.findUnique.mockResolvedValue({
         id: 'inv-unauthorized',
         code: 'NOTINVITED',
@@ -354,13 +357,16 @@ describe('SubEventService', () => {
         rsvps: [],
       });
 
-      await expect(service.getSubEventByIdForGuest('se-private', 'NOTINVITED')).rejects.toThrow(ApiError);
-      await expect(service.getSubEventByIdForGuest('se-private', 'NOTINVITED')).rejects.toMatchObject({
-        statusCode: 403,
+      const err = await service.getSubEventByIdForGuest('se-private', 'NOTINVITED').catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
       });
+      expect(err.message).not.toContain('Rehearsal Dinner');
     });
 
-    it('throws 403 error when sample invitation code requests private sub-event', async () => {
+    it('throws generic 404 error when sample invitation code requests private sub-event', async () => {
       mockPrisma.invitationCode.findUnique.mockResolvedValue({
         id: 'sample-inv-1',
         code: 'SMITH2026',
@@ -374,13 +380,41 @@ describe('SubEventService', () => {
         rsvps: [],
       });
 
-      await expect(service.getSubEventByIdForGuest('se-private', 'SMITH2026')).rejects.toMatchObject({
-        statusCode: 403,
+      const err = await service.getSubEventByIdForGuest('se-private', 'SMITH2026').catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
       });
+      expect(err.message).not.toContain('Rehearsal Dinner');
       expect(mockPrisma.invitationCode.findUnique).toHaveBeenCalledWith({
         where: { code: 'SMITH2026', isSample: false },
         select: { id: true, dietaryNotes: true, partyTags: true },
       });
+    });
+
+    it('throws generic 404 error when unpromoted address-collection record requests private sub-event', async () => {
+      mockPrisma.invitationCode.findUnique.mockResolvedValue({
+        id: 'inv-addr-only',
+        code: 'ADDRONLY',
+        partyTags: ['address-collection'],
+        isSample: false,
+      });
+      mockPrisma.subEvent.findUnique.mockResolvedValue({
+        id: 'se-private',
+        title: 'Rehearsal Dinner',
+        isPrivate: true,
+        accesses: [{ invitationCodeId: 'inv-addr-only' }],
+        rsvps: [],
+      });
+
+      const err = await service.getSubEventByIdForGuest('se-private', 'ADDRONLY').catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
+      });
+      expect(err.message).not.toContain('Rehearsal Dinner');
     });
 
     it('pre-populates userRsvp dietaryNotes on getSubEventByIdForGuest when guest has no SubEventRsvp yet', async () => {
@@ -442,6 +476,7 @@ describe('SubEventService', () => {
       await expect(service.getSubEventByIdForGuest('nonexistent')).rejects.toThrow(ApiError);
       await expect(service.getSubEventByIdForGuest('nonexistent')).rejects.toMatchObject({
         statusCode: 404,
+        message: 'Sub-event not found.',
       });
     });
 
@@ -469,7 +504,7 @@ describe('SubEventService', () => {
       expect(event.isPrivate).toBe(false);
     });
 
-    it('throws 403 error for private ContentNode fallback', async () => {
+    it('throws generic 404 error for private ContentNode fallback', async () => {
       mockPrisma.subEvent.findUnique.mockResolvedValue(null);
       mockPrisma.contentNode.findUnique = jest.fn().mockResolvedValue({
         id: 'cn-priv',
@@ -480,13 +515,16 @@ describe('SubEventService', () => {
         },
       });
 
-      await expect(service.getSubEventByIdForGuest('cn-priv')).rejects.toThrow(ApiError);
-      await expect(service.getSubEventByIdForGuest('cn-priv')).rejects.toMatchObject({
-        statusCode: 403,
+      const err = await service.getSubEventByIdForGuest('cn-priv').catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
       });
+      expect(err.message).not.toContain('Secret Party');
     });
 
-    it('enforces 403 for case-insensitive string "true" and allows string "false" on ContentNode fallback', async () => {
+    it('enforces generic 404 for case-insensitive string "true" and allows string "false" on ContentNode fallback', async () => {
       mockPrisma.subEvent.findUnique.mockResolvedValue(null);
       mockPrisma.contentNode.findUnique = jest
         .fn()
@@ -501,9 +539,13 @@ describe('SubEventService', () => {
           data: { title: 'String Public Brunch', isPrivate: 'false' },
         });
 
-      await expect(service.getSubEventByIdForGuest('cn-priv-str')).rejects.toMatchObject({
-        statusCode: 403,
+      const err = await service.getSubEventByIdForGuest('cn-priv-str').catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
       });
+      expect(err.message).not.toContain('String Private Party');
 
       const pubEvent = await service.getSubEventByIdForGuest('cn-pub-str');
       expect(pubEvent.id).toBe('cn-pub-str');
@@ -589,11 +631,14 @@ describe('SubEventService', () => {
           { subEventId: 'se-1', status: 'attending', plusOneCount: 0, dietaryNotes: '' },
           { subEventId: 'se-nonexistent', status: 'attending', plusOneCount: 0, dietaryNotes: '' },
         ])
-      ).rejects.toThrow(new ApiError(404, 'Sub-event with ID se-nonexistent not found.'));
+      ).rejects.toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
+      });
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('throws 403 error if guest attempts to RSVP to an unassigned private event', async () => {
+    it('throws generic 404 error if guest attempts to RSVP to an unassigned private event', async () => {
       mockPrisma.invitationCode.findUnique.mockResolvedValue({
         id: 'inv-123',
         guestName: 'John Doe',
@@ -608,11 +653,17 @@ describe('SubEventService', () => {
         },
       ]);
 
-      await expect(
-        service.submitSubEventRsvps('MYCODE', [
+      const err = await service
+        .submitSubEventRsvps('MYCODE', [
           { subEventId: 'se-private', status: 'attending', plusOneCount: 0, dietaryNotes: '' },
         ])
-      ).rejects.toThrow(new ApiError(403, 'Forbidden: You do not have access to private event "Secret Dinner".'));
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        statusCode: 404,
+        message: 'Sub-event not found.',
+      });
+      expect(err.message).not.toContain('Secret Dinner');
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
 
