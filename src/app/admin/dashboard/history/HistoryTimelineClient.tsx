@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useContext, Suspense } from 'react';
+import Link from 'next/link';
 import * as NextNavigation from 'next/navigation';
 import {
   QueryClient,
@@ -18,7 +19,12 @@ import { formatDate } from '@/utils/intl';
 import { formatEntitySectionLabel } from '@/utils/adminLabels';
 import { isBatchSummaryEntityId } from '@/utils/versionSnapshots';
 import { apiClient } from '@/features/admin';
-import type { BroadcastHistoryItem } from '@/features/broadcast';
+import type {
+  BroadcastChannel,
+  BroadcastHistoryItem,
+  BroadcastRetryResult,
+  BroadcastRetrySummary,
+} from '@/features/broadcast';
 import { useAdminBroadcast } from '@/hooks/admin/useAdminBroadcast';
 import { Dialog } from '@/components/ui/Dialog';
 
@@ -65,6 +71,71 @@ function resolveViewedCount(
   return 0;
 }
 
+function getUndeliveredCounts(
+  item: BroadcastHistoryItem,
+  overrideRecipients?: BroadcastHistoryItem['recipients']
+): { failedCount: number; pendingCount: number; undeliveredCount: number } {
+  if (item.status === 'CANCELLED' || item.status === 'SCHEDULED') {
+    return { failedCount: 0, pendingCount: 0, undeliveredCount: 0 };
+  }
+  const recipients = overrideRecipients ?? item.recipients;
+  if (Array.isArray(recipients)) {
+    const failedCount = recipients.filter((r) => r.status === 'FAILED').length;
+    const pendingCount = recipients.filter((r) => r.status === 'PENDING').length;
+    return { failedCount, pendingCount, undeliveredCount: failedCount + pendingCount };
+  }
+  const failedCount = Math.max(0, item.failedCount ?? 0);
+  const remainingPending = Math.max(
+    0,
+    (item.totalRecipients ?? 0) - (item.sentCount ?? 0) - failedCount
+  );
+  const pendingCount =
+    item.status === 'SENDING' || item.status === 'PENDING'
+      ? remainingPending
+      : 0;
+  return { failedCount, pendingCount, undeliveredCount: failedCount + pendingCount };
+}
+
+function formatMissingContactClause(count: number, channel: BroadcastChannel): string {
+  if (count <= 0) return '';
+  if (channel === 'SMS') {
+    return ` (${count} missing ${count === 1 ? 'phone number' : 'phone numbers'})`;
+  }
+  return ` (${count} missing ${count === 1 ? 'email address' : 'email addresses'})`;
+}
+
+function formatRetryOutcomeBanner(
+  summary: BroadcastRetrySummary,
+  channel: BroadcastChannel
+): {
+  tone: 'success' | 'warning' | 'error';
+  message: string;
+} {
+  if (summary.attemptedCount === 0) {
+    return {
+      tone: 'warning',
+      message: 'No undelivered recipients remained to retry.',
+    };
+  }
+  if (summary.failedCount === 0 && summary.sentCount > 0) {
+    return {
+      tone: 'success',
+      message: `Retry completed: ${summary.sentCount} delivered, 0 failed.`,
+    };
+  }
+  const missingClause = formatMissingContactClause(summary.missingContactCount, channel);
+  if (summary.sentCount > 0 && summary.failedCount > 0) {
+    return {
+      tone: 'warning',
+      message: `Retry completed: ${summary.sentCount} delivered, ${summary.failedCount} failed${missingClause}. Update guest contacts before retrying again.`,
+    };
+  }
+  return {
+    tone: 'error',
+    message: `Retry failed: 0 delivered, ${summary.failedCount} failed${missingClause}. Update guest contacts before retrying again.`,
+  };
+}
+
 function resolveInitialHistoryTab(
   searchParams: { get: (_key: string) => string | null } | null
 ): 'timeline' | 'broadcasts' {
@@ -105,6 +176,9 @@ function HistoryTimelineContent({
     setTabSelection({ sourceTab: requestedTab, value: nextTab });
   };
   const [selectedBroadcast, setSelectedBroadcast] = useState<BroadcastHistoryItem | null>(null);
+  const [retryOutcomeByBroadcast, setRetryOutcomeByBroadcast] = useState<
+    Record<string, BroadcastRetrySummary>
+  >({});
   const [pendingRestoreVersion, setPendingRestoreVersion] = useState<any | null>(null);
   const [restoringVersion, setRestoringVersion] = useState(false);
 
@@ -170,12 +244,45 @@ function HistoryTimelineContent({
 
   const handleRetryBroadcast = async (broadcastId: string) => {
     try {
-      await retryBroadcast({ broadcastId });
+      const updated = (await retryBroadcast({ broadcastId })) as BroadcastRetryResult | undefined;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin-broadcast-history'] }),
         queryClient.invalidateQueries({ queryKey: ['admin-broadcast-detail'] }),
       ]);
-      addToast('Retry initiated for failed recipients.', 'success');
+      const summary = updated?.retrySummary;
+      if (summary) {
+        setRetryOutcomeByBroadcast((prev) => ({ ...prev, [broadcastId]: summary }));
+        if (summary.attemptedCount === 0) {
+          addToast('No failed or pending recipients to retry.', 'info');
+        } else if (summary.failedCount === 0 && summary.sentCount > 0) {
+          addToast(`Retry completed: ${summary.sentCount} sent.`, 'success');
+        } else if (summary.sentCount > 0 && summary.failedCount > 0) {
+          addToast(`Retry finished: ${summary.sentCount} sent, ${summary.failedCount} failed.`, 'info');
+        } else {
+          addToast(`Retry failed: 0 sent, ${summary.failedCount} failed.`, 'error');
+        }
+      } else if (
+        updated?.status === 'FAILED' ||
+        (typeof updated?.failedCount === 'number' &&
+          updated.failedCount > 0 &&
+          (updated.sentCount ?? 0) === 0)
+      ) {
+        addToast(`Retry failed: 0 sent, ${updated.failedCount ?? 1} failed.`, 'error');
+      } else if (updated?.status === 'PARTIALLY_SENT') {
+        addToast(
+          `Retry finished: ${updated.sentCount ?? 0} sent, ${updated.failedCount ?? 0} failed.`,
+          'info'
+        );
+      } else {
+        addToast('Retry completed for failed recipients.', 'success');
+      }
+      if (updated && typeof updated === 'object' && 'id' in updated) {
+        setSelectedBroadcast((prev) =>
+          prev && prev.id === broadcastId
+            ? { ...prev, ...updated, recipients: updated.recipients ?? prev.recipients }
+            : prev
+        );
+      }
     } catch (e: any) {
       addToast(e.message || 'Retry failed.', 'error');
     }
@@ -189,20 +296,35 @@ function HistoryTimelineContent({
       const updated = (await retryBroadcast({
         broadcastId,
         recipientIds: [recipient.id],
-      })) as BroadcastHistoryItem | undefined;
+      })) as BroadcastRetryResult | undefined;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin-broadcast-history'] }),
         queryClient.invalidateQueries({ queryKey: ['admin-broadcast-detail'] }),
       ]);
-      addToast(`Resent broadcast to ${recipient.guestName}.`, 'success');
-      if (
-        updated &&
-        typeof updated === 'object' &&
-        'id' in updated &&
-        selectedBroadcast &&
-        selectedBroadcast.id === broadcastId
-      ) {
-        setSelectedBroadcast(updated);
+      const summary = updated?.retrySummary;
+      if (summary) {
+        setRetryOutcomeByBroadcast((prev) => ({ ...prev, [broadcastId]: summary }));
+        if (summary.failedCount === 0 && summary.sentCount > 0) {
+          addToast(`Resent broadcast to ${recipient.guestName}.`, 'success');
+        } else if (summary.missingContactCount > 0) {
+          addToast(
+            `Could not resend to ${recipient.guestName}: missing contact info.`,
+            'error'
+          );
+        } else {
+          addToast(`Failed to resend broadcast to ${recipient.guestName}.`, 'error');
+        }
+      } else if (updated?.status === 'FAILED' && (updated.sentCount ?? 0) === 0) {
+        addToast(`Failed to resend broadcast to ${recipient.guestName}.`, 'error');
+      } else {
+        addToast(`Resent broadcast to ${recipient.guestName}.`, 'success');
+      }
+      if (updated && typeof updated === 'object' && 'id' in updated) {
+        setSelectedBroadcast((prev) =>
+          prev && prev.id === broadcastId
+            ? { ...prev, ...updated, recipients: updated.recipients ?? prev.recipients }
+            : prev
+        );
       }
     } catch (e: any) {
       addToast(e.message || 'Resend failed.', 'error');
@@ -385,78 +507,86 @@ function HistoryTimelineContent({
                     <TableCell colSpan={6} className="text-center text-gray-500 dark:text-gray-400 py-6">No broadcast messages sent yet.</TableCell>
                   </TableRow>
                 )}
-                {broadcastHistory.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>
-                      {formatDate(item.createdAt, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                      {item.status === 'SCHEDULED' && item.scheduledFor && (
-                        <div className="text-[11px] text-blue-600 dark:text-blue-400 font-medium mt-0.5">
-                          Scheduled: {formatDate(item.scheduledFor, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <span className={`px-2 py-0.5 rounded text-xs font-bold uppercase ${item.channel === 'EMAIL' ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300' : 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300'}`}>
-                        {item.channel}
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      <div className="font-semibold text-sm max-w-xs truncate">{item.subject || 'SMS Alert'}</div>
-                      <div className="text-xs text-muted-text max-w-xs truncate">{item.body}</div>
-                    </TableCell>
-                    <TableCell className="text-sm">
-                      <span className="font-semibold">{item.sentCount}</span> / {item.totalRecipients} sent
-                      {resolveViewedCount(item) > 0 && (
-                        <span className="text-blue-600 dark:text-blue-400 font-semibold ml-1">
-                          ({resolveViewedCount(item)} viewed)
+                {broadcastHistory.map((item) => {
+                  const rowUndelivered = getUndeliveredCounts(item);
+                  return (
+                    <TableRow key={item.id}>
+                      <TableCell>
+                        {formatDate(item.createdAt, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                        {item.status === 'SCHEDULED' && item.scheduledFor && (
+                          <div className="text-[11px] text-blue-600 dark:text-blue-400 font-medium mt-0.5">
+                            Scheduled: {formatDate(item.scheduledFor, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <span className={`px-2 py-0.5 rounded text-xs font-bold uppercase ${item.channel === 'EMAIL' ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300' : 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300'}`}>
+                          {item.channel}
                         </span>
-                      )}
-                      {item.failedCount > 0 && <span className="text-red-700 dark:text-red-300 font-bold ml-1">({item.failedCount} failed)</span>}
-                    </TableCell>
-                    <TableCell>
-                      <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                        item.status === 'SENT'
-                          ? 'bg-green-100 text-green-800'
-                          : item.status === 'SCHEDULED'
-                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300'
-                            : item.status === 'PARTIALLY_SENT'
-                              ? 'bg-amber-100 text-amber-800'
-                              : item.status === 'CANCELLED'
-                                ? 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'
-                                : 'bg-red-100 text-red-800'
-                      }`}>
-                        {item.status}
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex gap-2">
-                        <Button size="sm" variant="secondary" onClick={() => setSelectedBroadcast(item)}>
-                          Details
-                        </Button>
-                        {item.status === 'SCHEDULED' && (
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            disabled={cancelling}
-                            onClick={() => handleCancelSchedule(item.id)}
-                          >
-                            Cancel Schedule
-                          </Button>
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-semibold text-sm max-w-xs truncate">{item.subject || 'SMS Alert'}</div>
+                        <div className="text-xs text-muted-text max-w-xs truncate">{item.body}</div>
+                      </TableCell>
+                      <TableCell className="text-sm">
+                        <span className="font-semibold">{item.sentCount}</span> / {item.totalRecipients} sent
+                        {resolveViewedCount(item) > 0 && (
+                          <span className="text-blue-600 dark:text-blue-400 font-semibold ml-1">
+                            ({resolveViewedCount(item)} viewed)
+                          </span>
                         )}
-                        {item.failedCount > 0 && item.status !== 'CANCELLED' && (
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            disabled={retrying}
-                            onClick={() => handleRetryBroadcast(item.id)}
-                          >
-                            Retry Failed
-                          </Button>
+                        {rowUndelivered.pendingCount > 0 && (
+                          <span className="text-amber-800 dark:text-amber-300 font-semibold ml-1">
+                            ({rowUndelivered.pendingCount} pending)
+                          </span>
                         )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                        {item.failedCount > 0 && <span className="text-red-700 dark:text-red-300 font-bold ml-1">({item.failedCount} failed)</span>}
+                      </TableCell>
+                      <TableCell>
+                        <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                          item.status === 'SENT'
+                            ? 'bg-green-100 text-green-800'
+                            : item.status === 'SCHEDULED'
+                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300'
+                              : item.status === 'PARTIALLY_SENT' || item.status === 'SENDING' || item.status === 'PENDING'
+                                ? 'bg-amber-100 text-amber-800'
+                                : item.status === 'CANCELLED'
+                                  ? 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'
+                                  : 'bg-red-100 text-red-800'
+                        }`}>
+                          {item.status}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex gap-2">
+                          <Button size="sm" variant="secondary" onClick={() => setSelectedBroadcast(item)}>
+                            Details
+                          </Button>
+                          {item.status === 'SCHEDULED' && (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={cancelling}
+                              onClick={() => handleCancelSchedule(item.id)}
+                            >
+                              Cancel Schedule
+                            </Button>
+                          )}
+                          {rowUndelivered.undeliveredCount > 0 && (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={retrying}
+                              onClick={() => handleRetryBroadcast(item.id)}
+                            >
+                              {rowUndelivered.pendingCount > 0 ? 'Retry Undelivered' : 'Retry Failed'}
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
@@ -536,119 +666,174 @@ function HistoryTimelineContent({
       )}
 
       {/* Broadcast Details Modal */}
-      {selectedBroadcast && resolvedBroadcast && (
-        <Dialog
-          isOpen={Boolean(selectedBroadcast)}
-          onClose={() => setSelectedBroadcast(null)}
-          title={`Broadcast Log Details (${resolvedBroadcast.channel})`}
-          className="max-w-3xl"
-        >
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4 text-sm bg-gray-50 dark:bg-zinc-800 p-3 rounded">
-              <div><strong>Created At:</strong> {formatDate(resolvedBroadcast.createdAt)}</div>
-              <div><strong>Status:</strong> {resolvedBroadcast.status}</div>
-              {resolvedBroadcast.scheduledFor && (
-                <div><strong>Scheduled For:</strong> {formatDate(resolvedBroadcast.scheduledFor)}</div>
-              )}
-              <div><strong>Sent Count:</strong> {resolvedBroadcast.sentCount} / {resolvedBroadcast.totalRecipients}</div>
-              <div><strong>Viewed Count:</strong> {resolveViewedCount(resolvedBroadcast, resolvedRecipients)}</div>
-              <div><strong>Failed Count:</strong> {resolvedBroadcast.failedCount}</div>
-            </div>
+      {selectedBroadcast && resolvedBroadcast && (() => {
+        const modalUndelivered = getUndeliveredCounts(resolvedBroadcast, resolvedRecipients);
+        const activeRetrySummary = retryOutcomeByBroadcast[resolvedBroadcast.id];
+        const retryBanner = activeRetrySummary
+          ? formatRetryOutcomeBanner(activeRetrySummary, resolvedBroadcast.channel)
+          : null;
+        const closeDetailsModal = () => {
+          const closingId = resolvedBroadcast.id;
+          setSelectedBroadcast(null);
+          setRetryOutcomeByBroadcast((prev) => {
+            if (!(closingId in prev)) return prev;
+            const next = { ...prev };
+            delete next[closingId];
+            return next;
+          });
+        };
 
-            {resolvedBroadcast.subject && (
+        return (
+          <Dialog
+            isOpen={Boolean(selectedBroadcast)}
+            onClose={closeDetailsModal}
+            title={`Broadcast Log Details (${resolvedBroadcast.channel})`}
+            className="max-w-3xl"
+          >
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4 text-sm bg-gray-50 dark:bg-zinc-800 p-3 rounded">
+                <div><strong>Created At:</strong> {formatDate(resolvedBroadcast.createdAt)}</div>
+                <div><strong>Status:</strong> {resolvedBroadcast.status}</div>
+                {resolvedBroadcast.scheduledFor && (
+                  <div><strong>Scheduled For:</strong> {formatDate(resolvedBroadcast.scheduledFor)}</div>
+                )}
+                <div><strong>Sent Count:</strong> {resolvedBroadcast.sentCount} / {resolvedBroadcast.totalRecipients}</div>
+                <div><strong>Viewed Count:</strong> {resolveViewedCount(resolvedBroadcast, resolvedRecipients)}</div>
+                <div><strong>Failed Count:</strong> {resolvedBroadcast.failedCount}</div>
+              </div>
+
+              {resolvedBroadcast.subject && (
+                <div>
+                  <span className="text-xs font-semibold text-muted-text uppercase block">Subject:</span>
+                  <p className="font-semibold text-sm">{resolvedBroadcast.subject}</p>
+                </div>
+              )}
+
               <div>
-                <span className="text-xs font-semibold text-muted-text uppercase block">Subject:</span>
-                <p className="font-semibold text-sm">{resolvedBroadcast.subject}</p>
+                <span className="text-xs font-semibold text-muted-text uppercase block mb-1">Body:</span>
+                <div className="p-3 bg-gray-100 dark:bg-zinc-800 text-xs font-mono rounded whitespace-pre-wrap">
+                  {resolvedBroadcast.body}
+                </div>
               </div>
-            )}
 
-            <div>
-              <span className="text-xs font-semibold text-muted-text uppercase block mb-1">Body:</span>
-              <div className="p-3 bg-gray-100 dark:bg-zinc-800 text-xs font-mono rounded whitespace-pre-wrap">
-                {resolvedBroadcast.body}
-              </div>
-            </div>
+              {retryBanner && (
+                <div
+                  role={retryBanner.tone === 'error' ? 'alert' : 'status'}
+                  aria-live={retryBanner.tone === 'error' ? 'assertive' : 'polite'}
+                  data-testid="retry-outcome-banner"
+                  className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium flex items-start gap-2 ${
+                    retryBanner.tone === 'success'
+                      ? 'bg-green-50 border-green-200 text-green-900 dark:bg-green-950/40 dark:border-green-800 dark:text-green-200'
+                      : retryBanner.tone === 'warning'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200'
+                        : 'bg-red-50 border-red-200 text-red-900 dark:bg-red-950/40 dark:border-red-800 dark:text-red-200'
+                  }`}
+                >
+                  <svg
+                    aria-hidden="true"
+                    className="w-4 h-4 mt-0.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <circle cx="12" cy="12" r="10" strokeWidth={2} />
+                    <line strokeLinecap="round" strokeWidth={2} x1="12" x2="12" y1="8" y2="12" />
+                    <line strokeLinecap="round" strokeWidth={2} x1="12" x2="12.01" y1="16" y2="16" />
+                  </svg>
+                  <span>{retryBanner.message}</span>
+                </div>
+              )}
 
-            <div>
-              <h3 className="text-sm font-semibold mb-2">Recipient Delivery Statuses:</h3>
-              <div className="max-h-60 overflow-y-auto border rounded divide-y dark:divide-zinc-700">
-                {showDetailLoading && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    className="p-4 text-xs text-center text-gray-600 dark:text-gray-300"
-                  >
-                    Loading recipient delivery statuses...
-                  </div>
-                )}
-                {showDetailError && (
-                  <div
-                    role="alert"
-                    className="p-4 text-xs text-center text-red-700 dark:text-red-300"
-                  >
-                    {broadcastDetailError?.message || 'Failed to load recipient delivery statuses.'}
-                  </div>
-                )}
-                {!showDetailLoading && !showDetailError && (!resolvedRecipients || resolvedRecipients.length === 0) && (
-                  <div className="p-4 text-xs text-center text-gray-600 dark:text-gray-300">
-                    No recipient delivery logs recorded.
-                  </div>
-                )}
-                {!showDetailLoading && resolvedRecipients?.map((r) => (
-                  <div key={r.id} className="p-2 text-xs flex justify-between items-center gap-2">
-                    <div>
-                      <span className="font-semibold">{r.guestName}</span> ({r.destination})
-                      {r.error && <span className="block text-red-700 dark:text-red-300 text-[11px] mt-0.5">{r.error}</span>}
+              <div>
+                <h3 className="text-sm font-semibold mb-2">Recipient Delivery Statuses:</h3>
+                <div className="max-h-60 overflow-y-auto border rounded divide-y dark:divide-zinc-700">
+                  {showDetailLoading && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="p-4 text-xs text-center text-gray-600 dark:text-gray-300"
+                    >
+                      Loading recipient delivery statuses...
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        r.status === 'VIEWED'
-                          ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200'
-                          : r.status === 'SENT'
-                            ? 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200'
-                            : r.status === 'PENDING'
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
-                              : 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'
-                      }`}>
-                        {r.status}
-                      </span>
-                      {resolvedBroadcast.status !== 'SCHEDULED' &&
+                  )}
+                  {showDetailError && (
+                    <div
+                      role="alert"
+                      className="p-4 text-xs text-center text-red-700 dark:text-red-300"
+                    >
+                      {broadcastDetailError?.message || 'Failed to load recipient delivery statuses.'}
+                    </div>
+                  )}
+                  {!showDetailLoading && !showDetailError && (!resolvedRecipients || resolvedRecipients.length === 0) && (
+                    <div className="p-4 text-xs text-center text-gray-600 dark:text-gray-300">
+                      No recipient delivery logs recorded.
+                    </div>
+                  )}
+                  {!showDetailLoading && resolvedRecipients?.map((r) => (
+                    <div key={r.id} className="p-2 text-xs flex justify-between items-center gap-2">
+                      <div className="min-w-0">
+                        <span className="font-semibold">{r.guestName}</span> ({r.destination})
+                        {r.error && <span className="block text-red-700 dark:text-red-300 text-[11px] mt-0.5">{r.error}</span>}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          r.status === 'VIEWED'
+                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200'
+                            : r.status === 'SENT'
+                              ? 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200'
+                              : r.status === 'PENDING'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+                                : 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200'
+                        }`}>
+                          {r.status}
+                        </span>
+                        {r.status === 'FAILED' && r.guestName && (
+                          <Link
+                            href={`/admin/dashboard/invitation-codes?search=${encodeURIComponent(r.guestName)}`}
+                            className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-300"
+                            aria-label={`Edit Guest ${r.guestName}`}
+                          >
+                            Edit Guest
+                          </Link>
+                        )}
+                        {resolvedBroadcast.status !== 'SCHEDULED' &&
                         resolvedBroadcast.status !== 'CANCELLED' && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="text-[11px] py-0.5 px-2 h-auto"
-                          disabled={retrying}
-                          aria-label={`Resend to ${r.guestName}`}
-                          onClick={() => void handleResendRecipient(resolvedBroadcast.id, r)}
-                        >
-                          Resend
-                        </Button>
-                      )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="text-[11px] py-0.5 px-2 h-auto"
+                            disabled={retrying}
+                            aria-label={`Resend to ${r.guestName}`}
+                            onClick={() => void handleResendRecipient(resolvedBroadcast.id, r)}
+                          >
+                            Resend
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                {resolvedBroadcast.status === 'SCHEDULED' && (
+                  <Button variant="danger" disabled={cancelling} onClick={() => handleCancelSchedule(resolvedBroadcast.id)}>
+                    {cancelling ? 'Cancelling...' : 'Cancel Schedule'}
+                  </Button>
+                )}
+                <Button variant="secondary" onClick={closeDetailsModal}>
+                  Close
+                </Button>
+                {modalUndelivered.undeliveredCount > 0 && (
+                  <Button variant="danger" disabled={retrying} onClick={() => handleRetryBroadcast(resolvedBroadcast.id)}>
+                    {retrying ? 'Retrying...' : `Retry Undelivered (${modalUndelivered.undeliveredCount})`}
+                  </Button>
+                )}
               </div>
             </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t">
-              {resolvedBroadcast.status === 'SCHEDULED' && (
-                <Button variant="danger" disabled={cancelling} onClick={() => handleCancelSchedule(resolvedBroadcast.id)}>
-                  {cancelling ? 'Cancelling...' : 'Cancel Schedule'}
-                </Button>
-              )}
-              {resolvedBroadcast.failedCount > 0 && resolvedBroadcast.status !== 'CANCELLED' && (
-                <Button variant="danger" disabled={retrying} onClick={() => handleRetryBroadcast(resolvedBroadcast.id)}>
-                  {retrying ? 'Retrying...' : 'Retry Failed Dispatches'}
-                </Button>
-              )}
-              <Button variant="secondary" onClick={() => setSelectedBroadcast(null)}>
-                Close
-              </Button>
-            </div>
-          </div>
-        </Dialog>
-      )}
+          </Dialog>
+        );
+      })()}
     </div>
   );
 }
