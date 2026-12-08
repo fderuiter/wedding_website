@@ -18,7 +18,10 @@ import Link from 'next/link';
 import BackToTop from '@/components/BackToTop';
 import { Interactive3DCard } from '@/components/ui/Interactive3DCard';
 import { formatDate } from '@/utils/intl';
-import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  formatScheduleEventToCalendarEvent,
+  isValidScheduleEventWindow,
+} from '@/utils/calendar';
 import {
   formatVenueWeddingDate,
   normalizeVenueWeddingDate,
@@ -764,6 +767,26 @@ export default function HomePageClient({
     }
   };
 
+  const hasExportableSubEvents = useMemo(() => {
+    if (sharedScheduleSession) {
+      return sharedScheduleSession.schedule.events.some((ev) =>
+        isValidScheduleEventWindow(ev.startTime, ev.endTime)
+      );
+    }
+    return contentNodes.some((node) => {
+      const data = node.data as Record<string, unknown> | undefined;
+      const isScheduleLike =
+        node.type === 'Schedule' ||
+        (node.type === 'Logistics' && Boolean(data?.startTime)) ||
+        Boolean(data?.startTime);
+      if (!isScheduleLike) return false;
+      return isValidScheduleEventWindow(
+        typeof data?.startTime === 'string' ? data.startTime : null,
+        typeof data?.endTime === 'string' ? data.endTime : null
+      );
+    });
+  }, [contentNodes, sharedScheduleSession]);
+
   const weddingDateObj =
     normalizeVenueWeddingDate(config.weddingDate, config.timezone) ??
     new Date(config.weddingDate);
@@ -851,7 +874,10 @@ export default function HomePageClient({
               </motion.nav>
               {calendarEvent && resolvedShowAddToCalendar && (
                 <motion.div className="mt-8" variants={fadeUp} initial="hidden" animate="visible" custom={4}>
-                  <AddToCalendar event={calendarEvent} />
+                  <AddToCalendar
+                    event={calendarEvent}
+                    downloadUrl={hasExportableSubEvents ? '/api/schedule/ics?scope=all' : undefined}
+                  />
                 </motion.div>
               )}
               {isFeatureEnabled('interactive3D', config.modules) && (

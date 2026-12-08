@@ -18,6 +18,7 @@ import {
   isValidRsvpGracePeriodHours,
   sanitizeRsvpClosedMessage,
 } from '@/utils/rsvpDeadline';
+import { validate3DTokenValue } from '@/lib/theme/scene3d';
 import {
   isValidCeremonyTime,
   isValidDateOnly,
@@ -77,6 +78,18 @@ export const ThemeTokensSchema = z
       message: 'Invalid CSS token value or contains disallowed characters.',
     }),
   )
+  .superRefine((tokens, ctx) => {
+    for (const [key, val] of Object.entries(tokens)) {
+      const errorMessage = validate3DTokenValue(key, val);
+      if (errorMessage) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: errorMessage,
+        });
+      }
+    }
+  })
   .default({});
 
 const fontTokenRegex = /^[a-zA-Z0-9_\-\s,'"\(\)]*$/;

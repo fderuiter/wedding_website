@@ -511,3 +511,59 @@ export function buildVTimezoneBlock(
     'END:VTIMEZONE',
   ].join('\r\n');
 }
+
+/**
+ * Validates whether a schedule event has a parseable startTime and, if present,
+ * a parseable endTime that is not before startTime.
+ */
+export function isValidScheduleEventWindow(
+  startTime?: string | Date | null,
+  endTime?: string | Date | null
+): boolean {
+  const rawStart =
+    startTime instanceof Date
+      ? startTime.toISOString()
+      : typeof startTime === 'string'
+        ? startTime.trim()
+        : '';
+  const parsedStart = rawStart ? new Date(rawStart) : null;
+  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+    return false;
+  }
+
+  const rawEnd =
+    endTime instanceof Date
+      ? endTime.toISOString()
+      : typeof endTime === 'string'
+        ? endTime.trim()
+        : '';
+  if (rawEnd) {
+    const parsedEnd = new Date(rawEnd);
+    if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Determines whether a household has at least one confirmed attending response
+ * for a schedule event, checking per-member RSVPs when present.
+ */
+export function isScheduleEventAttending(
+  userRsvp?: {
+    status?: string | null;
+    memberRsvps?: Array<{ status?: string | null }> | null;
+  } | null
+): boolean {
+  if (!userRsvp) {
+    return false;
+  }
+  if (Array.isArray(userRsvp.memberRsvps) && userRsvp.memberRsvps.length > 0) {
+    return userRsvp.memberRsvps.some(
+      (member) => typeof member?.status === 'string' && member.status.trim().toLowerCase() === 'attending'
+    );
+  }
+  return typeof userRsvp.status === 'string' && userRsvp.status.trim().toLowerCase() === 'attending';
+}
