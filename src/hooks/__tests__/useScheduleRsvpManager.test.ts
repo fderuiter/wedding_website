@@ -112,12 +112,12 @@ describe('useScheduleRsvpManager', () => {
       });
     });
 
-    let success = false;
+    let receipt: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
-      success = await result.current.submitAll();
+      receipt = await result.current.submitAll();
     });
 
-    expect(success).toBe(true);
+    expect(receipt).not.toBeNull();
     expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -184,12 +184,12 @@ describe('useScheduleRsvpManager', () => {
 
     expect(result.current.dirtyCount).toBe(2);
 
-    let success = false;
+    let receipt: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
-      success = await result.current.submitAll();
+      receipt = await result.current.submitAll();
     });
 
-    expect(success).toBe(true);
+    expect(receipt).not.toBeNull();
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
       method: 'POST',
@@ -235,12 +235,12 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-1', { status: 'attending', dietaryNotes: 'Halal' });
     });
 
-    let success = false;
+    let receipt: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
-      success = await result.current.submitAll();
+      receipt = await result.current.submitAll();
     });
 
-    expect(success).toBe(false);
+    expect(receipt).toBeNull();
     expect(result.current.batchError).toBe('Network timeout occurred.');
     expect(result.current.liveMessage).toBeNull();
 
@@ -316,11 +316,11 @@ describe('useScheduleRsvpManager', () => {
     expect(result.current.eventsMap['cn-readonly']).toBeUndefined();
     expect(result.current.dirtyCount).toBe(1);
 
-    let liveSubmitted = false;
+    let liveSubmitted: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       liveSubmitted = await result.current.submitAll();
     });
-    expect(liveSubmitted).toBe(true);
+    expect(liveSubmitted).not.toBeNull();
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
       method: 'POST',
@@ -377,11 +377,11 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-1', { status: 'attending', plusOneCount: 2 });
     });
 
-    let ok = false;
+    let ok: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       ok = await result.current.submitAll();
     });
-    expect(ok).toBe(true);
+    expect(ok).not.toBeNull();
     expect(global.fetch).toHaveBeenCalledTimes(1);
 
     // Exceeding cap (3) surfaces error and preserves unsaved input without hitting network
@@ -389,11 +389,11 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-1', { status: 'attending', plusOneCount: 3 });
     });
 
-    let blocked = true;
+    let blocked: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       blocked = await result.current.submitAll();
     });
-    expect(blocked).toBe(false);
+    expect(blocked).toBeNull();
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(result.current.getRsvpState('event-1').error).toBe(
       'Plus-one count (3) exceeds your allocated limit of 2.'
@@ -430,12 +430,12 @@ describe('useScheduleRsvpManager', () => {
 
     expect(result.current.getRsvpState('event-2').current.plusOneCount).toBe(0);
 
-    let ok = false;
+    let ok: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       ok = await result.current.submitAll();
     });
 
-    expect(ok).toBe(true);
+    expect(ok).not.toBeNull();
     expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -471,12 +471,12 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-1', { status: 'attending' });
     });
 
-    let submitted = true;
+    let submitted: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       submitted = await result.current.submitAll();
     });
 
-    expect(submitted).toBe(false);
+    expect(submitted).toBeNull();
     expect(result.current.liveMessage).toBe(
       'Online RSVPs closed at midnight. Please email couple@example.com.'
     );
@@ -528,11 +528,11 @@ describe('useScheduleRsvpManager', () => {
       'Jordan Taylor',
     ]);
 
-    let mealOk = true;
+    let mealOk: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       mealOk = await result.current.submitAll();
     });
-    expect(mealOk).toBe(false);
+    expect(mealOk).toBeNull();
     expect(global.fetch).not.toHaveBeenCalled();
     expect(result.current.getRsvpState('event-dinner').error).toBe(
       'Please select an entrée option for all 2 attending guests.'
@@ -544,11 +544,11 @@ describe('useScheduleRsvpManager', () => {
       });
     });
 
-    let promptOk = true;
+    let promptOk: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       promptOk = await result.current.submitAll();
     });
-    expect(promptOk).toBe(false);
+    expect(promptOk).toBeNull();
     expect(global.fetch).not.toHaveBeenCalled();
     expect(result.current.getRsvpState('event-dinner').error).toBe(
       'Please answer required question: "Will you take the hotel shuttle?".'
@@ -579,11 +579,11 @@ describe('useScheduleRsvpManager', () => {
       });
     });
 
-    let validOk = false;
+    let validOk: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       validOk = await result.current.submitAll();
     });
-    expect(validOk).toBe(true);
+    expect(validOk).not.toBeNull();
     expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -629,11 +629,11 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-pending', { dietaryNotes: 'Gluten-free' });
     });
 
-    let ok = true;
+    let ok: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       ok = await result.current.submitAll();
     });
-    expect(ok).toBe(false);
+    expect(ok).toBeNull();
     expect(result.current.getRsvpState('event-pending').error).toBe(
       'Please select Attending or Declined before saving.'
     );
@@ -740,11 +740,11 @@ describe('useScheduleRsvpManager', () => {
       });
     });
 
-    let dinnerOk = true;
+    let dinnerOk: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       dinnerOk = await result.current.submitAll();
     });
-    expect(dinnerOk).toBe(false);
+    expect(dinnerOk).toBeNull();
     expect(result.current.getRsvpState('se-dinner').error).toMatch(/companion|plus-one/i);
     expect(global.fetch).not.toHaveBeenCalled();
 
@@ -789,11 +789,11 @@ describe('useScheduleRsvpManager', () => {
     );
 
     // Saving while status is still pending sets fieldErrors.status and suppresses duplicate liveMessage
-    let pendingValid = true;
+    let pendingValid: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       pendingValid = await result.current.submitAll();
     });
-    expect(pendingValid).toBe(false);
+    expect(pendingValid).toBeNull();
     expect(result.current.getRsvpState('se-gala').fieldErrors.status).toBe(
       'Please select Attending or Declined before saving.'
     );
@@ -806,12 +806,12 @@ describe('useScheduleRsvpManager', () => {
       });
     });
 
-    let valid = true;
+    let valid: Awaited<ReturnType<typeof result.current.submitAll>> = null;
     await act(async () => {
       valid = await result.current.submitAll();
     });
 
-    expect(valid).toBe(false);
+    expect(valid).toBeNull();
     const galaErrorState = result.current.getRsvpState('se-gala');
     expect(galaErrorState.fieldErrors.plusOneCount).toMatch(/allocated limit of 1/i);
     expect(galaErrorState.fieldErrors['mealSelections.0']).toBe('Please select an entrée option.');
@@ -840,8 +840,8 @@ describe('useScheduleRsvpManager', () => {
         })
     );
 
-    let firstPromise!: Promise<boolean>;
-    let duplicateAllResult = true;
+    let firstPromise!: ReturnType<typeof result.current.submitAll>;
+    let duplicateAllResult: Awaited<ReturnType<typeof result.current.submitAll>> = null;
 
     act(() => {
       firstPromise = result.current.submitAll();
@@ -852,7 +852,7 @@ describe('useScheduleRsvpManager', () => {
       duplicateAllResult = await result.current.submitAll();
     });
 
-    expect(duplicateAllResult).toBe(false);
+    expect(duplicateAllResult).toBeNull();
     expect(global.fetch).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -1070,5 +1070,127 @@ describe('useScheduleRsvpManager', () => {
     expect(result.current.eventsMap['se-dinner'].current.memberRsvps?.[2]?.fullName).toBe(
       'Jordan Taylor'
     );
+  });
+
+  it('supports updateAllMembersRsvp to toggle all members attending/declined, clears meals on declined, and returns structured receipt payload with emailReceipt from submitAll', async () => {
+    const members = [
+      { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY' as const, displayOrder: 0 },
+      { id: 'm-2', fullName: 'Marco Rivera', role: 'PARTNER' as const, displayOrder: 1 },
+      { id: 'm-3', fullName: 'Sofia Rivera', role: 'CHILD' as const, displayOrder: 2 },
+    ];
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'rsvp-dinner',
+            subEventId: 'se-dinner',
+            status: 'attending',
+            plusOneCount: 0,
+            memberRsvps: [
+              { householdMemberId: 'm-1', status: 'attending', mealOptionId: 'meal-salmon' },
+              { householdMemberId: 'm-2', status: 'attending', mealOptionId: 'meal-risotto' },
+              { householdMemberId: 'm-3', status: 'attending', mealOptionId: 'meal-pasta' },
+            ],
+          },
+          {
+            id: 'rsvp-brunch',
+            subEventId: 'se-brunch',
+            status: 'declined',
+            plusOneCount: 0,
+            memberRsvps: [
+              { householdMemberId: 'm-1', status: 'declined', mealOptionId: '' },
+              { householdMemberId: 'm-2', status: 'declined', mealOptionId: '' },
+              { householdMemberId: 'm-3', status: 'declined', mealOptionId: '' },
+            ],
+          },
+        ],
+        emailReceipt: {
+          status: 'sent',
+          maskedEmail: 'e***a@example.com',
+        },
+      }),
+    });
+
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        householdMembers: members,
+        initialEvents: [
+          {
+            id: 'se-dinner',
+            title: 'Wedding Reception',
+            mealOptions: [
+              { id: 'meal-salmon', label: 'Herb-Crusted Salmon', dietaryTags: [] },
+              { id: 'meal-risotto', label: 'Wild Mushroom Risotto', dietaryTags: [] },
+              { id: 'meal-pasta', label: 'Kids Pasta', dietaryTags: [] },
+            ],
+            userRsvp: null,
+          },
+          {
+            id: 'se-brunch',
+            title: 'Farewell Brunch',
+            mealOptions: [{ id: 'meal-pancakes', label: 'Pancakes', dietaryTags: [] }],
+            userRsvp: null,
+          },
+        ],
+      })
+    );
+
+    // Bulk mark all attending on dinner
+    act(() => {
+      result.current.updateAllMembersRsvp('se-dinner', 'attending');
+    });
+    expect(
+      result.current.getRsvpState('se-dinner').current.memberRsvps?.every((m) => m.status === 'attending')
+    ).toBe(true);
+
+    // Pick meals for attending members on dinner
+    act(() => {
+      result.current.updateMemberRsvp('se-dinner', 'm-1', { mealOptionId: 'meal-salmon' });
+      result.current.updateMemberRsvp('se-dinner', 'm-2', { mealOptionId: 'meal-risotto' });
+      result.current.updateMemberRsvp('se-dinner', 'm-3', { mealOptionId: 'meal-pasta' });
+    });
+
+    // Mark brunch attending with a meal, then bulk decline to verify meals are cleared
+    act(() => {
+      result.current.updateAllMembersRsvp('se-brunch', 'attending');
+      result.current.updateMemberRsvp('se-brunch', 'm-1', { mealOptionId: 'meal-pancakes' });
+      result.current.updateAllMembersRsvp('se-brunch', 'declined');
+    });
+    const brunchState = result.current.getRsvpState('se-brunch');
+    expect(brunchState.current.status).toBe('declined');
+    expect(brunchState.current.memberRsvps?.every((m) => m.status === 'declined' && m.mealOptionId === '')).toBe(true);
+
+    let receipt = null as Awaited<ReturnType<typeof result.current.submitAll>>;
+    await act(async () => {
+      receipt = await result.current.submitAll();
+    });
+
+    expect(receipt).not.toBeNull();
+    const resolvedReceipt = receipt!;
+    expect(resolvedReceipt.savedEventCount).toBe(2);
+    expect(resolvedReceipt.emailReceipt).toEqual({
+      status: 'sent',
+      maskedEmail: 'e***a@example.com',
+    });
+    expect(resolvedReceipt.events).toEqual([
+      expect.objectContaining({
+        subEventId: 'se-dinner',
+        title: 'Wedding Reception',
+        attendingCount: 3,
+        totalMembers: 3,
+        mealLabels: ['Herb-Crusted Salmon', 'Wild Mushroom Risotto', 'Kids Pasta'],
+      }),
+      expect.objectContaining({
+        subEventId: 'se-brunch',
+        title: 'Farewell Brunch',
+        attendingCount: 0,
+        totalMembers: 3,
+        mealLabels: [],
+      }),
+    ]);
+    expect(result.current.lastReceipt).toEqual(resolvedReceipt);
   });
 });

@@ -1143,6 +1143,7 @@ describe('RegistryItemCard Component', () => {
           undefined,
           undefined,
           undefined,
+          undefined,
           true
         );
       });

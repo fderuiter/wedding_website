@@ -61,8 +61,10 @@ interface UseRegistryContributionMachineOptions {
     orderDetails?: OrderTrackingDetails,
     addressDetails?: ContributorAddressDetails,
     clientSecret?: string,
+    unitCount?: number,
     transferConfirmed?: boolean
   ) => Promise<unknown>;
+  isUnitClaimMode?: boolean;
   initialContributorName?: string;
   initialEmail?: string;
   initialAmount?: number | string;
@@ -173,6 +175,7 @@ interface UseRegistryContributionMachineReturn {
 export function useRegistryContributionMachine({
   item,
   onContribute,
+  isUnitClaimMode,
   initialContributorName = '',
   initialEmail = '',
   initialAmount = '',
@@ -739,13 +742,18 @@ export function useRegistryContributionMachine({
 
   const { requestedUnits, remainingUnits } = getItemUnitCounts(item);
   const selectedUnits = selectedUnitsState;
+  const isFundItem = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const effectiveIsUnitClaim =
+    isUnitClaimMode !== undefined
+      ? Boolean(isUnitClaimMode) && !isFundItem
+      : !isFundItem && !item.isGroupGift;
 
   const validateContribution = useCallback(
     (overrides?: { contributorName?: string; email?: string; code?: string }): boolean => {
       setFieldErrors({});
       setSubmissionError(null);
 
-      if (!item.isGroupGift && requestedUnits > 1) {
+      if (effectiveIsUnitClaim && requestedUnits > 1) {
         if (
           !Number.isInteger(selectedUnits) ||
           selectedUnits < 1 ||
@@ -762,11 +770,16 @@ export function useRegistryContributionMachine({
         }
       }
 
-      const rawAmount = item.isGroupGift
-        ? amount
-        : requestedUnits > 1
+      const rawAmount = effectiveIsUnitClaim
+        ? requestedUnits > 1
           ? Math.round(item.price * selectedUnits * 100) / 100
-          : item.price;
+          : item.price
+        : amount;
+      const resolvedUnitCount = effectiveIsUnitClaim
+        ? requestedUnits > 1
+          ? selectedUnits
+          : 1
+        : undefined;
 
       const effectiveName = overrides?.contributorName ?? contributorName;
       const effectiveEmail = overrides?.email ?? email;
@@ -784,6 +797,7 @@ export function useRegistryContributionMachine({
         name: effectiveName,
         email: effectiveEmail || undefined,
         amount: rawAmount,
+        ...(resolvedUnitCount !== undefined ? { unitCount: resolvedUnitCount } : {}),
         code: effectiveCode || undefined,
         message: message || undefined,
         coverFee,
@@ -820,7 +834,7 @@ export function useRegistryContributionMachine({
         return false;
       }
 
-      if (item.isGroupGift) {
+      if (!effectiveIsUnitClaim && item.isGroupGift) {
         const remainingAmount = getItemRemainingAmount(item);
         if (result.data.amount > remainingAmount) {
           const msg = `Amount cannot exceed the remaining ${formatCurrency(remainingAmount)}.`;
@@ -834,6 +848,7 @@ export function useRegistryContributionMachine({
     },
     [
       item,
+      effectiveIsUnitClaim,
       requestedUnits,
       remainingUnits,
       selectedUnits,
@@ -926,7 +941,7 @@ export function useRegistryContributionMachine({
         !isIdentityVerified &&
         !resolvedIdentity.email.trim();
 
-      if (!item.isGroupGift && requestedUnits > 1) {
+      if (effectiveIsUnitClaim && requestedUnits > 1) {
         if (
           !Number.isInteger(selectedUnits) ||
           selectedUnits < 1 ||
@@ -944,11 +959,16 @@ export function useRegistryContributionMachine({
         }
       }
 
-      const rawAmount = item.isGroupGift
-        ? amount
-        : requestedUnits > 1
+      const rawAmount = effectiveIsUnitClaim
+        ? requestedUnits > 1
           ? Math.round(item.price * selectedUnits * 100) / 100
-          : item.price;
+          : item.price
+        : amount;
+      const resolvedUnitCount = effectiveIsUnitClaim
+        ? requestedUnits > 1
+          ? selectedUnits
+          : 1
+        : undefined;
       const effectiveCoverFee =
         options?.coverFeeOverride !== undefined ? options.coverFeeOverride : coverFee;
 
@@ -957,6 +977,7 @@ export function useRegistryContributionMachine({
         name: resolvedIdentity.contributorName,
         email: resolvedIdentity.email || undefined,
         amount: rawAmount,
+        ...(resolvedUnitCount !== undefined ? { unitCount: resolvedUnitCount } : {}),
         code: isIdentityVerified ? resolvedIdentity.code || undefined : undefined,
         message: message || undefined,
         coverFee: effectiveCoverFee,
@@ -1060,7 +1081,29 @@ export function useRegistryContributionMachine({
             orderDetailsPayload,
             addressDetailsPayload,
             validData.clientSecret,
+            typeof validData.unitCount === 'number' && validData.unitCount > 0
+              ? validData.unitCount
+              : undefined,
             true
+          );
+        } else if (
+          typeof validData.unitCount === 'number' &&
+          validData.unitCount > 0 &&
+          onContribute.length >= 12
+        ) {
+          contributeResult = await onContribute(
+            item.id,
+            validData.name,
+            finalAmount,
+            validData.code || undefined,
+            validData.message || undefined,
+            validData.coverFee,
+            validData.email || undefined,
+            paymentIntentId,
+            orderDetailsPayload,
+            addressDetailsPayload,
+            validData.clientSecret,
+            validData.unitCount
           );
         } else if (validData.clientSecret !== undefined && onContribute.length >= 11) {
           contributeResult = await onContribute(
@@ -1150,6 +1193,9 @@ export function useRegistryContributionMachine({
               itemId: item.id,
               itemName: item.name,
               amount: finalAmount,
+              ...(typeof validData.unitCount === 'number' && validData.unitCount > 0
+                ? { unitCount: validData.unitCount }
+                : {}),
             });
           }
         } else {
@@ -1173,6 +1219,7 @@ export function useRegistryContributionMachine({
       requireInvitationCode,
       ensureCodeVerifiedForSubmit,
       item,
+      effectiveIsUnitClaim,
       requestedUnits,
       remainingUnits,
       selectedUnits,

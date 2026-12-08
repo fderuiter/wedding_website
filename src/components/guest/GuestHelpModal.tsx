@@ -542,7 +542,14 @@ function GuestHelpModal({
               </ul>
             )}
             {activeTab.id === 'passcode' && isMessagingActive && (
-              <GuestSignInLinkRecovery headingLevel="h4" />
+              <GuestSignInLinkRecovery
+                headingLevel="h4"
+                hostContactHref={`#${contactSectionId}`}
+                onFocusHostContact={() => {
+                  contactSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                  contactSectionRef.current?.focus();
+                }}
+              />
             )}
           </div>
 

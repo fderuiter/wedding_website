@@ -4,6 +4,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { middleware, config as middlewareConfig } from '@/middleware';
 import { signAdminToken, ADMIN_COOKIE } from '@/core/auth/auth.server';
 import { signGuestToken, GUEST_COOKIE } from '@/core/auth/guest.server';
+import {
+  signGuestInviteSessionToken,
+  GUEST_INVITE_COOKIE,
+} from '@/core/auth/guestInviteToken';
 
 describe('Middleware Route Classification and Authorization Bypass', () => {
   const originalEnv = process.env;
@@ -502,6 +506,133 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         gatedPage: '1',
         callbackUrl: '/photos?view=grid',
       });
+    });
+  });
+
+  describe('Personal invitation ?code= upgrade for shared-passcode sessions', () => {
+    it('redirects a returning passcode-only guest visiting /?code=VALID or /photos?code=VALID with HTTP 303 to /guest/login and a clean callbackUrl', async () => {
+      const guestToken = await signGuestToken({
+        guest: true,
+        iat: Date.now(),
+        exp: Date.now() + 60_000,
+      });
+      const passcodeHeaders = {
+        host: 'localhost:3000',
+        cookie: `${GUEST_COOKIE}=${guestToken}`,
+      };
+
+      const homeRes = await middleware(
+        new NextRequest('http://localhost:3000/?code=VALID2026', {
+          method: 'GET',
+          headers: passcodeHeaders,
+        })
+      );
+      expect(homeRes.status).toBe(303);
+      expect(homeRes.headers.get('location')).toBe(
+        'http://localhost:3000/guest/login?callbackUrl=%2F&code=VALID2026'
+      );
+
+      const photosRes = await middleware(
+        new NextRequest('http://localhost:3000/photos?tab=guest&code=VALID2026', {
+          method: 'GET',
+          headers: passcodeHeaders,
+        })
+      );
+      expect(photosRes.status).toBe(303);
+      expect(photosRes.headers.get('location')).toBe(
+        'http://localhost:3000/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest&code=VALID2026'
+      );
+
+      const headPhotosRes = await middleware(
+        new NextRequest('http://localhost:3000/photos?code=VALID2026', {
+          method: 'HEAD',
+          headers: passcodeHeaders,
+        })
+      );
+      expect(headPhotosRes.status).toBe(303);
+      expect(headPhotosRes.headers.get('location')).toBe(
+        'http://localhost:3000/guest/login?callbackUrl=%2Fphotos&code=VALID2026'
+      );
+    });
+
+    it('lets guests who already hold a valid GUEST_INVITE_COOKIE pass through without an extra redirect', async () => {
+      const inviteToken = await signGuestInviteSessionToken({
+        code: 'VALID2026',
+        guestName: 'Eleanor Vance',
+      });
+      const inviteHeaders = {
+        host: 'localhost:3000',
+        cookie: `${GUEST_INVITE_COOKIE}=${inviteToken}`,
+      };
+
+      const homeRes = await middleware(
+        new NextRequest('http://localhost:3000/?code=VALID2026', {
+          method: 'GET',
+          headers: inviteHeaders,
+        })
+      );
+      expect(homeRes.status).toBe(200);
+      expect(homeRes.headers.get('location')).toBeNull();
+
+      const photosRes = await middleware(
+        new NextRequest('http://localhost:3000/photos?code=VALID2026', {
+          method: 'GET',
+          headers: inviteHeaders,
+        })
+      );
+      expect(photosRes.status).toBe(200);
+      expect(photosRes.headers.get('location')).toBeNull();
+    });
+
+    it('excludes /api/*, /uploads/*, non-GET/HEAD requests, and blank ?code= values from the invite upgrade redirect', async () => {
+      const guestToken = await signGuestToken({
+        guest: true,
+        iat: Date.now(),
+        exp: Date.now() + 60_000,
+      });
+      const passcodeHeaders = {
+        host: 'localhost:3000',
+        cookie: `${GUEST_COOKIE}=${guestToken}`,
+      };
+
+      const apiRes = await middleware(
+        new NextRequest('http://localhost:3000/api/photos?code=VALID2026', {
+          method: 'GET',
+          headers: passcodeHeaders,
+        })
+      );
+      expect(apiRes.status).toBe(200);
+      expect(apiRes.headers.get('location')).toBeNull();
+
+      const uploadRes = await middleware(
+        new NextRequest('http://localhost:3000/uploads/photos/guest-1.jpg?code=VALID2026', {
+          method: 'GET',
+          headers: passcodeHeaders,
+        })
+      );
+      expect(uploadRes.status).toBe(200);
+      expect(uploadRes.headers.get('location')).toBeNull();
+
+      const postRes = await middleware(
+        new NextRequest('http://localhost:3000/photos?code=VALID2026', {
+          method: 'POST',
+          headers: {
+            ...passcodeHeaders,
+            origin: 'http://localhost:3000',
+          },
+        })
+      );
+      expect(postRes.status).toBe(200);
+      expect(postRes.headers.get('location')).toBeNull();
+
+      const blankCodeRes = await middleware(
+        new NextRequest('http://localhost:3000/?code=%20', {
+          method: 'GET',
+          headers: passcodeHeaders,
+        })
+      );
+      expect(blankCodeRes.status).toBe(200);
+      expect(blankCodeRes.headers.get('location')).toBeNull();
     });
   });
 });

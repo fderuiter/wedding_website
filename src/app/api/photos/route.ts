@@ -129,11 +129,12 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         typeof data?.displayOrder === 'number' && Number.isFinite(data.displayOrder)
           ? data.displayOrder
           : undefined;
+      const resolvedTitle = explicitTitle || caption || fallbackLabel;
       return {
         id: node.id,
         ...(data?.mediaId ? { mediaId: data.mediaId } : {}),
         url,
-        title: explicitTitle || caption || explicitAltText || fallbackLabel || 'Reception Photo',
+        ...(resolvedTitle ? { title: resolvedTitle } : {}),
         altText: explicitAltText || caption || explicitTitle || fallbackLabel || 'Reception Photo',
         ...(caption ? { caption } : {}),
         ...(uploaderName ? { uploaderName } : {}),

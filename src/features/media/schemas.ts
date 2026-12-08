@@ -16,6 +16,15 @@ const mediaUrlInputSchema = z
     { message: 'Invalid media URL format' }
   );
 
+export const ExportBlockReasonSchema = z.enum([
+  'sample',
+  'pending',
+  'rejected',
+  'hidden',
+  'entity_bound',
+  'missing_url',
+]);
+
 export const MediaSchema = z.object({
   id: z.string(),
   url: z.string(),
@@ -26,6 +35,8 @@ export const MediaSchema = z.object({
   moderationStatus: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
   caption: z.string().max(500).optional(),
   uploaderName: z.string().max(100).optional(),
+  exportEligible: z.boolean().optional(),
+  exportBlockReason: ExportBlockReasonSchema.nullable().optional(),
   createdAt: z.union([z.date(), z.string()]).optional(),
   updatedAt: z.union([z.date(), z.string()]).optional(),
 });

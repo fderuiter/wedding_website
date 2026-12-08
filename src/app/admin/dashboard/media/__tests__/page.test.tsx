@@ -1,7 +1,10 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import MediaDashboardPage from '../page';
 import { apiClient } from '@/lib/apiClient';
+
+expect.extend(toHaveNoViolations);
 
 const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({
@@ -411,7 +414,7 @@ describe('MediaDashboardPage', () => {
 
       await waitFor(() => {
         expect(screen.getByTestId('export-selected-admin-btn')).toBeInTheDocument();
-        expect(screen.getByText('Export Selected (1) (.zip)')).toBeInTheDocument();
+        expect(screen.getByText('Export Eligible (1) (.zip)')).toBeInTheDocument();
       });
 
       const exportSelectedBtn = screen.getByTestId('export-selected-admin-btn');
@@ -1119,5 +1122,275 @@ describe('MediaDashboardPage', () => {
       expect(screen.getByTestId('pending-photo-card-pending-55')).toBeInTheDocument();
     });
     expect(screen.queryByTestId('empty-moderation-queue')).not.toBeInTheDocument();
+  });
+
+  it('toggles only Publish to Photo Gallery when clicked and passes axe-core label checks on the edit form', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url.includes('/api/admin/photos/moderation')) {
+        return Promise.resolve({ data: [], total: 0, page: 1, limit: 50, totalPages: 1 });
+      }
+      if (url.includes('/api/admin/settings')) {
+        return Promise.resolve({ autoApproveGuestPhotos: false });
+      }
+      return Promise.resolve({ data: [], total: 0, page: 1, limit: 24, totalPages: 1 });
+    });
+
+    const { container } = render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Add Media').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getAllByText('Add Media')[0]);
+
+    const decorativeCheckbox = screen.getByLabelText(/decorative/i) as HTMLInputElement;
+    const publishCheckbox = screen.getByLabelText(/publish to photo gallery/i) as HTMLInputElement;
+
+    expect(decorativeCheckbox.checked).toBe(false);
+    expect(publishCheckbox.checked).toBe(false);
+
+    fireEvent.click(screen.getByText('Publish to Photo Gallery'));
+    expect(publishCheckbox.checked).toBe(true);
+    expect(decorativeCheckbox.checked).toBe(false);
+
+    const results = await axe(container, {
+      rules: {
+        label: { enabled: true },
+      },
+    });
+    expect(results).toHaveNoViolations();
+  });
+
+  it('hands off keyboard focus to the next pending card action button on approve and to the empty queue when last card is moderated', async () => {
+    let remaining = [
+      {
+        id: 'p-1',
+        mediaId: 'm-1',
+        url: '/uploads/p1.jpg',
+        title: 'First Pending',
+        createdAt: '2026-06-20T18:00:00.000Z',
+        status: 'pending',
+      },
+      {
+        id: 'p-2',
+        mediaId: 'm-2',
+        url: '/uploads/p2.jpg',
+        title: 'Second Pending',
+        createdAt: '2026-06-20T18:01:00.000Z',
+        status: 'pending',
+      },
+    ];
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.includes('/api/admin/photos/moderation')) {
+        return Promise.resolve({
+          data: [...remaining],
+          total: remaining.length,
+          page: 1,
+          limit: 50,
+          totalPages: 1,
+        });
+      }
+      if (url.includes('/api/admin/settings')) {
+        return Promise.resolve({ autoApproveGuestPhotos: false });
+      }
+      return Promise.resolve({ data: [], total: 0, page: 1, limit: 24, totalPages: 1 });
+    });
+
+    mockPatch.mockImplementation(async (url: string) => {
+      const id = url.split('/').pop();
+      remaining = remaining.filter((p) => p.id !== id);
+      return { success: true };
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('2');
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+
+    const firstApproveBtn = screen.getByTestId('approve-photo-p-1');
+    firstApproveBtn.focus();
+    fireEvent.click(firstApproveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('approve-photo-p-2')).toHaveFocus();
+    });
+
+    const secondApproveBtn = screen.getByTestId('approve-photo-p-2');
+    fireEvent.click(secondApproveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('empty-moderation-queue')).toHaveFocus();
+    });
+  });
+
+  it('preserves off-page pending selections across pages, offers Clear Off-Page, and opens an itemized Dialog before off-page rejection', async () => {
+    const allPending = Array.from({ length: 52 }, (_, i) => ({
+      id: `pending-${i + 1}`,
+      mediaId: `media-${i + 1}`,
+      url: `/uploads/guest-${i + 1}.jpg`,
+      title: `Guest Shot ${i + 1}`,
+      uploaderName: `Guest ${i + 1}`,
+      createdAt: '2026-06-20T18:00:00.000Z',
+      status: 'pending',
+    }));
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.includes('/api/admin/photos/moderation')) {
+        const parsed = new URL(url, 'http://localhost');
+        const pageNum = Number(parsed.searchParams.get('page') || '1');
+        const limitNum = Number(parsed.searchParams.get('limit') || '50');
+        const start = (pageNum - 1) * limitNum;
+        return Promise.resolve({
+          data: allPending.slice(start, start + limitNum),
+          total: allPending.length,
+          page: pageNum,
+          limit: limitNum,
+          totalPages: 2,
+        });
+      }
+      if (url.includes('/api/admin/settings')) {
+        return Promise.resolve({ autoApproveGuestPhotos: false });
+      }
+      return Promise.resolve({ data: [], total: 0, page: 1, limit: 24, totalPages: 1 });
+    });
+
+    mockPost.mockResolvedValue({
+      success: true,
+      total: 2,
+      succeededCount: 2,
+      failedCount: 0,
+      results: [
+        { id: 'pending-1', success: true, action: 'reject' },
+        { id: 'pending-51', success: true, action: 'reject' },
+      ],
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('52');
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+    fireEvent.click(screen.getByTestId('pending-checkbox-pending-1'));
+
+    // Navigate to Page 2 and select pending-51
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-checkbox-pending-51')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('pending-checkbox-pending-51'));
+
+    expect(screen.getByTestId('pending-selection-summary')).toHaveTextContent(
+      /1 on Page 2 · 1 off-page/i
+    );
+    expect(screen.getByTestId('clear-off-page-pending-btn')).toBeInTheDocument();
+
+    // Clicking Reject Selected opens itemized Dialog listing off-page photo
+    fireEvent.click(screen.getByTestId('batch-reject-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('off-page-reject-dialog')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('off-page-reject-dialog')).toHaveTextContent('Guest Shot 1');
+
+    // Cancel dialog and test Clear Off-Page button
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('off-page-reject-dialog')).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('clear-off-page-pending-btn'));
+    expect(screen.queryByTestId('clear-off-page-pending-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('pending-checkbox-pending-51')).toBeChecked();
+  });
+
+  it('disables checkboxes with Excluded from ZIP badge on ineligible media cards and surfaces preflight 404 reasons', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url.includes('/api/admin/photos/moderation')) {
+        return Promise.resolve({ data: [], total: 0, page: 1, limit: 50, totalPages: 1 });
+      }
+      if (url.includes('/api/admin/settings')) {
+        return Promise.resolve({ autoApproveGuestPhotos: false });
+      }
+      return Promise.resolve({
+        data: [
+          {
+            id: 'eligible-1',
+            url: '/uploads/first-dance.jpg',
+            altText: 'First Dance',
+            exportEligible: true,
+            exportBlockReason: null,
+          },
+          {
+            id: 'sample-1',
+            url: '/images/sample/hero-wedding.jpg',
+            altText: 'Sample Hero',
+            exportEligible: false,
+            exportBlockReason: 'sample',
+          },
+          {
+            id: 'pending-1',
+            url: '/uploads/pending-guest.jpg',
+            altText: 'Pending Upload',
+            exportEligible: false,
+            exportBlockReason: 'pending',
+          },
+        ],
+        total: 3,
+        page: 1,
+        limit: 24,
+        totalPages: 1,
+      });
+    });
+
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        error: 'No eligible wedding photos matched the export criteria.',
+      }),
+    }) as unknown as typeof fetch;
+
+    try {
+      render(<MediaDashboardPage />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('media-checkbox-eligible-1')).toBeInTheDocument();
+      });
+
+      expect(screen.getByTestId('media-checkbox-eligible-1')).not.toBeDisabled();
+      expect(screen.getByTestId('media-checkbox-sample-1')).toBeDisabled();
+      expect(screen.getByTestId('media-checkbox-pending-1')).toBeDisabled();
+      expect(screen.getByTestId('media-export-excluded-badge-sample-1')).toHaveTextContent(
+        'Excluded from ZIP'
+      );
+      expect(screen.getByTestId('media-export-excluded-badge-pending-1')).toHaveTextContent(
+        'Excluded from ZIP'
+      );
+      expect(screen.getByTestId('media-export-eligibility-summary')).toHaveTextContent(
+        '1 eligible item · 2 excluded from ZIP'
+      );
+
+      // Select Eligible Page Items selects only eligible-1
+      fireEvent.click(screen.getByTestId('select-all-media-btn'));
+      expect(screen.getByTestId('media-checkbox-eligible-1')).toBeChecked();
+      expect(screen.getByTestId('media-checkbox-sample-1')).not.toBeChecked();
+      expect(screen.getByTestId('export-selected-admin-btn')).toHaveTextContent(
+        'Export Eligible (1) (.zip)'
+      );
+
+      // Trigger preflight 404 and verify clear text reason appears in alert
+      fireEvent.click(screen.getByTestId('export-selected-admin-btn'));
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('No eligible wedding photos matched the export criteria.');
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

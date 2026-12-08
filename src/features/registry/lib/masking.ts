@@ -41,6 +41,11 @@ export function maskContributor(contributor: any) {
     name: 'Anonymous',
     amount: 'Anonymous',
     date: 'Anonymous',
+    ...(typeof contributor.unitCount === 'number' &&
+    Number.isInteger(contributor.unitCount) &&
+    contributor.unitCount > 0
+      ? { unitCount: contributor.unitCount }
+      : {}),
   };
 }
 

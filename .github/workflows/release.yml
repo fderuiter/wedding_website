@@ -161,8 +161,6 @@ jobs:
             MAKE_LATEST="false"
           fi
 
-          git checkout --detach "$TARGET_SHA"
-
           {
             echo "tag_name=${TAG_NAME}"
             echo "target_sha=${TARGET_SHA}"
@@ -217,8 +215,23 @@ jobs:
             "sbom-index.spdx.json" \
             "$SOURCE_TARBALL"
 
+          CHANGELOG_ENTRY=$(git ls-tree "$TARGET_SHA" -- CHANGELOG.md)
+          if [ -z "$CHANGELOG_ENTRY" ]; then
+            echo "::error::CHANGELOG.md is missing at target commit '${TARGET_SHA}'."
+            exit 1
+          fi
+          read -r CHANGELOG_MODE CHANGELOG_TYPE _ <<< "$CHANGELOG_ENTRY"
+          if [ "$CHANGELOG_TYPE" != "blob" ] || { [ "$CHANGELOG_MODE" != "100644" ] && [ "$CHANGELOG_MODE" != "100755" ]; }; then
+            echo "::error::CHANGELOG.md at target commit '${TARGET_SHA}' must be a regular file blob (found mode '${CHANGELOG_MODE}', type '${CHANGELOG_TYPE}')."
+            exit 1
+          fi
+
+          TARGET_CHANGELOG=$(mktemp "${RUNNER_TEMP:-/tmp}/release-changelog.XXXXXX")
+          trap 'rm -f "${TARGET_CHANGELOG:-}"' EXIT
+          git show "${TARGET_SHA}:CHANGELOG.md" > "$TARGET_CHANGELOG"
+
           bash scripts/release-integrity.sh extract-changelog-notes \
-            CHANGELOG.md \
+            "$TARGET_CHANGELOG" \
             "$TAG_NAME" \
             /tmp/release-bundle/release-notes.md
 

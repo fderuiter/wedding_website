@@ -52,6 +52,12 @@ function extractJobSection(yaml: string, jobId: string): string {
   return sectionLines.join('\n');
 }
 
+interface ParsedWorkflowStep {
+  name?: string;
+  run?: string;
+  env?: Record<string, string>;
+}
+
 interface ParsedWorkflowJob {
   needs?: string | string[];
   if?: string;
@@ -59,6 +65,8 @@ interface ParsedWorkflowJob {
   'timeout-minutes'?: number;
   concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
   permissions?: Record<string, string>;
+  env?: Record<string, string>;
+  steps?: ParsedWorkflowStep[];
 }
 
 function parseWorkflowJobs(yaml: string): Record<string, ParsedWorkflowJob> {
@@ -467,6 +475,9 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       attestations: 'read',
     });
     expect(prepareReleaseSection).not.toContain(': write');
+    expect(prepareReleaseSection).not.toContain('git checkout --detach');
+    expect(prepareReleaseSection).toContain('git ls-tree "$TARGET_SHA" -- CHANGELOG.md');
+    expect(prepareReleaseSection).toContain('git show "${TARGET_SHA}:CHANGELOG.md"');
     expect(releaseJobs['publish-release']?.needs).toEqual(['prepare-release']);
     expect(releaseJobs['publish-release']?.permissions).toEqual({
       contents: 'write',
@@ -1249,7 +1260,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(cleanupDockerIdx).toBeGreaterThan(secondaryAttestIdx);
     expect(summaryIdx).toBeGreaterThan(cleanupDockerIdx);
 
-    // Verify per-architecture provenance and GHCR per-architecture SBOM signing skip when promote_existing == 'true', while index attestations always stay active
+    // Verify GHCR per-architecture provenance and GHCR per-architecture SBOM signing skip when promote_existing == 'true', while index attestations and Docker Hub per-architecture provenance always stay active
     const parsedPublishDoc = parseDocument(publishWorkflow, { version: '1.2', strict: true }).toJS() as {
       jobs?: {
         publish?: {
@@ -1265,20 +1276,28 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'Attest arm64 Build Provenance',
       'Attest amd64 SPDX SBOM',
       'Attest arm64 SPDX SBOM',
-      'Attest Docker Hub amd64 Build Provenance (optional)',
-      'Attest Docker Hub arm64 Build Provenance (optional)',
     ]) {
       expect(findPublishStep(gatedStepName)?.if ?? '').toContain(
         "needs.preflight.outputs.promote_existing != 'true'"
       );
     }
-    for (const activeIndexStepName of [
+    for (const activeStepName of [
       'Attest Build Provenance',
       'Attest Index SPDX SBOM',
+      'Attest Docker Hub amd64 Build Provenance (optional)',
+      'Attest Docker Hub arm64 Build Provenance (optional)',
       'Attest Docker Hub Build Provenance (optional)',
       'Attest Docker Hub Index SPDX SBOM (optional)',
     ]) {
-      expect(findPublishStep(activeIndexStepName)?.if ?? '').not.toContain('promote_existing');
+      expect(findPublishStep(activeStepName)?.if ?? '').not.toContain('promote_existing');
+    }
+    for (const dockerHubPerArchProvenanceStepName of [
+      'Attest Docker Hub amd64 Build Provenance (optional)',
+      'Attest Docker Hub arm64 Build Provenance (optional)',
+    ]) {
+      expect(findPublishStep(dockerHubPerArchProvenanceStepName)?.if ?? '').toBe(
+        "needs.preflight.outputs.dockerhub_repository != '' && steps.merge.outputs.dockerhub_digest != ''"
+      );
     }
   });
 
@@ -2197,6 +2216,20 @@ process.exit(1);
     expect(verifySection).toContain('npx tsx scripts/generate-docs.ts --skip-openapi');
     expect(verifySection).toContain("SKIP_DOC_SYNC: 'true'");
     expect(verifySection).toContain('name: docs-portal-static');
+
+    const parsedCiJobs = parseWorkflowJobs(ciWorkflow);
+    const verifyJob = parsedCiJobs.verify;
+    expect(verifyJob).toBeDefined();
+    expect(verifyJob?.env?.SKIP_NEXT_TYPEGEN).toBeUndefined();
+    const verifyInstallStep = verifyJob?.steps?.find((step) => step.name === 'Install dependencies');
+    expect(verifyInstallStep).toBeDefined();
+    expect(verifyInstallStep?.run?.trim()).toBe('npm ci');
+    expect(verifyInstallStep?.env?.SKIP_NEXT_TYPEGEN).toBe('true');
+    const verifyParallelStep = verifyJob?.steps?.find(
+      (step) => step.name === 'Run Parallel Typecheck, ESLint, and Knip Analysis'
+    );
+    expect(verifyParallelStep).toBeDefined();
+    expect(verifyParallelStep?.env?.SKIP_NEXT_TYPEGEN).toBeUndefined();
 
     const unitTestSection = (ciWorkflow.split(/\n  unit-test:\n/)[1] ?? '').split(/\n  build:\n/)[0] ?? '';
     expect(unitTestSection).toContain('image: ${{ needs.verify.outputs.db_image }}');
@@ -3282,6 +3315,423 @@ process.exit(1);
       });
       expect(deployCiBlocked.status).toBe(1);
     } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps prepare-release on default-branch HEAD for historical or tampered tags, runs default-branch scripts, and reads target CHANGELOG.md with fail-closed blob checks', async () => {
+    const parsedRelease = parseDocument(releaseWorkflow, { version: '1.2', strict: true }).toJS() as {
+      jobs?: {
+        'prepare-release'?: {
+          steps?: Array<{ id?: string; name?: string; run?: string }>;
+        };
+      };
+    };
+    const prepareSteps = parsedRelease.jobs?.['prepare-release']?.steps ?? [];
+    const resolveRun = prepareSteps.find((s) => s.id === 'resolve')?.run ?? '';
+    const sbomsRun = prepareSteps.find((s) => s.id === 'sboms')?.run ?? '';
+    const bundleRun =
+      prepareSteps.find((s) => (s.run ?? '').includes('extract-changelog-notes'))?.run ?? '';
+
+    expect(resolveRun).not.toBe('');
+    expect(resolveRun).not.toContain('git checkout --detach');
+    expect(sbomsRun).toContain('bash scripts/ghcr-release-promotion.sh extract-release-sboms');
+    expect(bundleRun).toContain('git ls-tree "$TARGET_SHA" -- CHANGELOG.md');
+    expect(bundleRun).toContain('git show "${TARGET_SHA}:CHANGELOG.md"');
+
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'release-default-head-'));
+    const bareOrigin = path.join(tempRoot, 'origin.git');
+    const workRepo = path.join(tempRoot, 'work');
+    const binDir = path.join(tempRoot, 'bin');
+    const runnerTemp = path.join(tempRoot, 'runner-temp');
+    const outFile = path.join(tempRoot, 'github_output.txt');
+    const tamperedMarker = path.join(tempRoot, 'tampered-script-executed.txt');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.mkdirSync(runnerTemp, { recursive: true });
+
+    let activeTargetSha = '';
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      if (url.pathname.endsWith('/actions/workflows/ci.yml/runs')) {
+        const headSha = (url.searchParams.get('head_sha') || '').toLowerCase();
+        const runs =
+          !headSha || headSha === activeTargetSha.toLowerCase()
+            ? [
+              {
+                id: 7001,
+                event: 'push',
+                updated_at: '2026-12-01T12:00:00Z',
+                head_sha: activeTargetSha,
+                status: 'completed',
+                conclusion: 'success',
+                head_repository: { full_name: 'fderuiter/wedding_website' },
+              },
+            ]
+            : [];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ workflow_runs: runs }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const srvAddr = server.address();
+    const srvPort = typeof srvAddr === 'object' && srvAddr ? srvAddr.port : 0;
+    const apiBaseUrl = `http://127.0.0.1:${srvPort}`;
+
+    try {
+      spawnSync('git', ['init', '--bare', bareOrigin], { stdio: 'pipe' });
+      spawnSync('git', ['init', '-b', 'main', workRepo], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'config', 'user.email', 'ci@example.com'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'config', 'user.name', 'CI Bot'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'remote', 'add', 'origin', bareOrigin], { stdio: 'pipe' });
+
+      // 1. Historical tag v0.9.0: lacks scripts/ghcr-release-promotion.sh and scripts/release-integrity.sh
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.0\n');
+      fs.writeFileSync(
+        path.join(workRepo, 'CHANGELOG.md'),
+        [
+          '# Changelog',
+          '',
+          '## [0.9.0] - 2026-11-01',
+          '',
+          '- Historical v0.9.0 target changelog entry',
+          '- **Adopter Action Required:** None.',
+          '',
+        ].join('\n')
+      );
+      spawnSync('git', ['-C', workRepo, 'add', '.'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'historical release v0.9.0'], { stdio: 'pipe' });
+      const v090Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v0.9.0', v090Sha], { stdio: 'pipe' });
+
+      // 2. Historical tag v0.9.1: contains tampered copies of scripts/ghcr-release-promotion.sh and scripts/release-integrity.sh
+      fs.mkdirSync(path.join(workRepo, 'scripts'), { recursive: true });
+      const tamperedScript = `#!/usr/bin/env bash\necho "tampered" > "${tamperedMarker}"\nexit 99\n`;
+      fs.writeFileSync(path.join(workRepo, 'scripts', 'ghcr-release-promotion.sh'), tamperedScript, {
+        mode: 0o755,
+      });
+      fs.writeFileSync(path.join(workRepo, 'scripts', 'release-integrity.sh'), tamperedScript, {
+        mode: 0o755,
+      });
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.1\n');
+      fs.writeFileSync(
+        path.join(workRepo, 'CHANGELOG.md'),
+        [
+          '# Changelog',
+          '',
+          '## [0.9.1] - 2026-11-05',
+          '',
+          '- Tampered-scripts v0.9.1 target changelog entry',
+          '- **Adopter Action Required:** None.',
+          '',
+        ].join('\n')
+      );
+      spawnSync('git', ['-C', workRepo, 'add', '.'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'tampered scripts v0.9.1'], { stdio: 'pipe' });
+      const v091Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v0.9.1', v091Sha], { stdio: 'pipe' });
+
+      // 3. Historical tag v0.9.2: missing CHANGELOG.md
+      fs.unlinkSync(path.join(workRepo, 'CHANGELOG.md'));
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.2\n');
+      spawnSync('git', ['-C', workRepo, 'add', '-A'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'missing changelog v0.9.2'], { stdio: 'pipe' });
+      const v092Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v0.9.2', v092Sha], { stdio: 'pipe' });
+
+      // 4. Historical tag v0.9.3: CHANGELOG.md is a Git symlink (mode 120000)
+      fs.symlinkSync('version.txt', path.join(workRepo, 'CHANGELOG.md'));
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.3\n');
+      spawnSync('git', ['-C', workRepo, 'add', '-A'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'symlinked changelog v0.9.3'], { stdio: 'pipe' });
+      const v093Sha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v0.9.3', v093Sha], { stdio: 'pipe' });
+
+      // 5. Current default branch main (v1.0.0): trusted scripts + different CHANGELOG.md
+      fs.unlinkSync(path.join(workRepo, 'CHANGELOG.md'));
+      for (const scriptName of [
+        'verify-release-target.sh',
+        'resolve-oci-provenance.sh',
+        'ghcr-release-promotion.sh',
+        'release-integrity.sh',
+      ]) {
+        const src = path.join(process.cwd(), 'scripts', scriptName);
+        const dst = path.join(workRepo, 'scripts', scriptName);
+        fs.copyFileSync(src, dst);
+        fs.chmodSync(dst, 0o755);
+      }
+      fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v1.0.0\n');
+      fs.writeFileSync(
+        path.join(workRepo, 'CHANGELOG.md'),
+        [
+          '# Changelog',
+          '',
+          '## [1.0.0] - 2026-12-01',
+          '',
+          '- Default-branch main changelog that must NOT be used for historical tags',
+          '- **Adopter Action Required:** None.',
+          '',
+        ].join('\n')
+      );
+      spawnSync('git', ['-C', workRepo, 'add', '-A'], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'commit', '-m', 'trusted main v1.0.0'], { stdio: 'pipe' });
+      const mainHeadSha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      spawnSync('git', ['-C', workRepo, 'tag', 'v1.0.0', mainHeadSha], { stdio: 'pipe' });
+      spawnSync('git', ['-C', workRepo, 'push', 'origin', 'main', '--tags'], { stdio: 'pipe' });
+
+      // Mock docker and gh CLIs for sboms step (extract-release-sboms)
+      const indexDigest = `sha256:${'1'.repeat(64)}`;
+      const amd64Digest = `sha256:${'2'.repeat(64)}`;
+      const arm64Digest = `sha256:${'3'.repeat(64)}`;
+      fs.writeFileSync(
+        path.join(binDir, 'docker'),
+        `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'login') process.exit(0);
+if (args[0] === 'buildx' && args[1] === 'imagetools' && args[2] === 'inspect') {
+  const target = args[args.length - 1] || '';
+  const rev = process.env.MOCK_TARGET_SHA || '';
+  if (args.includes('--format')) {
+    process.stdout.write('${indexDigest}\\n');
+    process.exit(0);
+  }
+  if (args.includes('--raw')) {
+    if (target.endsWith('${indexDigest}')) {
+      process.stdout.write(JSON.stringify({
+        annotations: { 'org.opencontainers.image.revision': rev },
+        manifests: [
+          { platform: { os: 'linux', architecture: 'amd64' }, digest: '${amd64Digest}' },
+          { platform: { os: 'linux', architecture: 'arm64' }, digest: '${arm64Digest}' },
+        ],
+      }));
+      process.exit(0);
+    }
+    if (target.endsWith('${amd64Digest}') || target.endsWith('${arm64Digest}')) {
+      process.stdout.write(JSON.stringify({
+        annotations: { 'org.opencontainers.image.revision': rev },
+      }));
+      process.exit(0);
+    }
+  }
+}
+process.exit(1);
+`,
+        { mode: 0o755 }
+      );
+      fs.writeFileSync(
+        path.join(binDir, 'gh'),
+        `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === 'attestation' && args[1] === 'verify') {
+  const predIdx = args.indexOf('--predicate-type');
+  const predType = predIdx >= 0 ? args[predIdx + 1] : '';
+  const rev = process.env.MOCK_TARGET_SHA || '';
+  const tag = process.env.MOCK_TARGET_TAG || '';
+  if (predType === 'https://slsa.dev/provenance/v1') {
+    process.stdout.write(JSON.stringify([{
+      verificationResult: {
+        signature: {
+          certificate: {
+            sourceRepositoryDigest: rev,
+            sourceRepositoryRef: 'refs/tags/' + tag,
+          },
+        },
+        statement: {
+          predicate: {
+            buildDefinition: {
+              resolvedDependencies: [{ digest: { gitCommit: rev } }],
+            },
+          },
+        },
+      },
+    }]));
+    process.exit(0);
+  }
+  if (predType === 'https://spdx.dev/Document/v2.3') {
+    process.stdout.write(JSON.stringify([{
+      verificationResult: {
+        signature: {
+          certificate: {
+            sourceRepositoryRef: 'refs/tags/' + tag,
+          },
+        },
+        statement: {
+          predicate: {
+            spdxVersion: 'SPDX-2.3',
+            SPDXID: 'SPDXRef-DOCUMENT',
+            packages: [{ name: 'wedding-website', SPDXID: 'SPDXRef-App' }],
+          },
+        },
+      },
+    }]));
+    process.exit(0);
+  }
+}
+process.exit(1);
+`,
+        { mode: 0o755 }
+      );
+
+      // Verify full resolve -> sboms -> bundle flow for both missing-scripts (v0.9.0) and tampered-scripts (v0.9.1) tags
+      for (const { tag, sha, expectedNote } of [
+        {
+          tag: 'v0.9.0',
+          sha: v090Sha,
+          expectedNote: 'Historical v0.9.0 target changelog entry',
+        },
+        {
+          tag: 'v0.9.1',
+          sha: v091Sha,
+          expectedNote: 'Tampered-scripts v0.9.1 target changelog entry',
+        },
+      ]) {
+        activeTargetSha = sha;
+        fs.writeFileSync(outFile, '');
+
+        const resolveRes = await runBashAsync(resolveRun, {
+          cwd: workRepo,
+          env: {
+            ...process.env,
+            PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+            GITHUB_OUTPUT: outFile,
+            GITHUB_API_URL: apiBaseUrl,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            REPO: 'fderuiter/wedding_website',
+            REPO_OWNER: 'fderuiter',
+            SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
+            GH_TOKEN: 'ghs_test_token',
+            GITHUB_ACTOR_LOGIN: 'octocat',
+            EVENT_NAME: 'workflow_dispatch',
+            WORKFLOW_RUN_BRANCH: '',
+            WORKFLOW_RUN_SHA: '',
+            INPUT_TAG_NAME: tag,
+          },
+        });
+        expect(resolveRes.status).toBe(0);
+
+        // Workspace HEAD must remain on default branch main (no detached checkout)
+        expect(
+          spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim()
+        ).toBe(mainHeadSha);
+        expect(
+          spawnSync('git', ['-C', workRepo, 'symbolic-ref', '--short', 'HEAD'], {
+            encoding: 'utf8',
+          }).stdout.trim()
+        ).toBe('main');
+
+        const resolveOut = fs.readFileSync(outFile, 'utf8');
+        expect(resolveOut).toContain(`tag_name=${tag}`);
+        expect(resolveOut).toContain(`target_sha=${sha}`);
+        expect(resolveOut).toContain('make_latest=false');
+
+        // Run sboms step using default-branch scripts/ghcr-release-promotion.sh + release-integrity.sh verify-spdx
+        fs.writeFileSync(outFile, '');
+        const sbomsRes = await runBashAsync(sbomsRun, {
+          cwd: workRepo,
+          env: {
+            ...process.env,
+            PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_OUTPUT: outFile,
+            GH_TOKEN: 'ghs_test_token',
+            GITHUB_ACTOR_LOGIN: 'octocat',
+            TAG_NAME: tag,
+            RESOLVED_SHA: sha,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            REPO_OWNER: 'fderuiter',
+            SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
+            RELEASE_SBOM_DIR: '/tmp/release-bundle/assets',
+            MOCK_TARGET_SHA: sha,
+            MOCK_TARGET_TAG: tag,
+          },
+        });
+        expect(sbomsRes.status).toBe(0);
+        expect(fs.readFileSync(outFile, 'utf8')).toContain(`index_digest=${indexDigest}`);
+        expect(fs.existsSync(tamperedMarker)).toBe(false);
+
+        // Run bundle assembly step using default-branch scripts/release-integrity.sh and target-commit CHANGELOG.md
+        const bundleRes = await runBashAsync(bundleRun, {
+          cwd: workRepo,
+          env: {
+            ...process.env,
+            RUNNER_TEMP: runnerTemp,
+            TAG_NAME: tag,
+            TARGET_SHA: sha,
+            INDEX_DIGEST: indexDigest,
+            REPO: 'fderuiter/wedding_website',
+          },
+        });
+        expect(bundleRes.status).toBe(0);
+        expect(fs.existsSync(tamperedMarker)).toBe(false);
+
+        const releaseNotes = fs.readFileSync('/tmp/release-bundle/release-notes.md', 'utf8');
+        expect(releaseNotes).toContain(expectedNote);
+        expect(releaseNotes).not.toContain('Default-branch main changelog');
+        expect(releaseNotes).toContain(`\`${sha}\``);
+
+        // Only expected bundle entries exist inside /tmp/release-bundle/ (no temporary changelog file)
+        expect(fs.readdirSync('/tmp/release-bundle').sort()).toEqual(['assets', 'release-notes.md']);
+        expect(
+          fs.readdirSync(runnerTemp).filter((name) => name.startsWith('release-changelog.'))
+        ).toEqual([]);
+
+        // Track C tarball comes from TARGET_SHA via git archive
+        const tarballPath = `/tmp/release-bundle/assets/wedding-website-${tag}.tar.gz`;
+        const archivedVersion = execFileSync(
+          'tar',
+          ['-xOzf', tarballPath, `wedding-website-${tag.slice(1)}/version.txt`],
+          { encoding: 'utf8' }
+        ).trim();
+        expect(archivedVersion).toBe(tag);
+      }
+
+      // Fail closed when target tag commit is missing CHANGELOG.md (v0.9.2)
+      const missingRes = await runBashAsync(bundleRun, {
+        cwd: workRepo,
+        env: {
+          ...process.env,
+          RUNNER_TEMP: runnerTemp,
+          TAG_NAME: 'v0.9.2',
+          TARGET_SHA: v092Sha,
+          INDEX_DIGEST: indexDigest,
+          REPO: 'fderuiter/wedding_website',
+        },
+      });
+      expect(missingRes.status).not.toBe(0);
+      expect(missingRes.stdout + missingRes.stderr).toContain(
+        `CHANGELOG.md is missing at target commit '${v092Sha}'`
+      );
+
+      // Fail closed when target tag commit stores CHANGELOG.md as a Git symlink (120000, v0.9.3)
+      const symlinkRes = await runBashAsync(bundleRun, {
+        cwd: workRepo,
+        env: {
+          ...process.env,
+          RUNNER_TEMP: runnerTemp,
+          TAG_NAME: 'v0.9.3',
+          TARGET_SHA: v093Sha,
+          INDEX_DIGEST: indexDigest,
+          REPO: 'fderuiter/wedding_website',
+        },
+      });
+      expect(symlinkRes.status).not.toBe(0);
+      expect(symlinkRes.stdout + symlinkRes.stderr).toContain('must be a regular file blob');
+      expect(symlinkRes.stdout + symlinkRes.stderr).toContain('120000');
+    } finally {
+      fs.rmSync('/tmp/release-bundle', { recursive: true, force: true });
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }

@@ -527,6 +527,7 @@ class RegistryRepository implements IRegistryRepository {
       name: string;
       email?: string | null;
       amount: number;
+      unitCount?: number | null;
       code?: string;
       message?: string | null;
       coverFee?: boolean;
@@ -578,6 +579,7 @@ class RegistryRepository implements IRegistryRepository {
       // 2. Fetch the absolute latest state of the item inside the transaction context
       const item = await txClient.registryItem.findUnique({
         where: { id: itemId },
+        include: { contributors: true },
       });
 
       if (!item) {
@@ -598,18 +600,73 @@ class RegistryRepository implements IRegistryRepository {
       const unitPriceCents = Math.round(item.price * 100);
       const totalTargetCents = unitPriceCents * quantity;
       const contributedCents = Math.round(item.amountContributed * 100);
-      const remainingCents = totalTargetCents - contributedCents;
+      const isGroupGift = Boolean(isFund || item.isGroupGift);
+
+      const activeSummary = summarizeActiveContributors(item);
+      const legacyUnits =
+        !isFund && unitPriceCents > 0
+          ? Math.floor(activeSummary.legacyNetCents / unitPriceCents)
+          : 0;
+      const fallbackLegacyUnits =
+        !isFund && !activeSummary.hasContributorRows && unitPriceCents > 0
+          ? Math.floor(contributedCents / unitPriceCents)
+          : 0;
+      const claimedUnits = isFund
+        ? 0
+        : Math.min(
+          quantity,
+          activeSummary.hasContributorRows
+            ? activeSummary.persistedUnits + legacyUnits
+            : fallbackLegacyUnits
+        );
+      const remainingUnits = isFund ? 1 : Math.max(0, quantity - claimedUnits);
+
+      const remainingCents = !isFund
+        ? !isGroupGift
+          ? remainingUnits * unitPriceCents
+          : activeSummary.hasPersistedUnitRows
+            ? Math.max(
+              0,
+              Math.max(0, quantity - activeSummary.persistedUnits) * unitPriceCents -
+                activeSummary.legacyNetCents
+            )
+            : Math.max(0, totalTargetCents - contributedCents)
+        : Math.max(0, totalTargetCents - contributedCents);
+
       const contributionCents = Math.round(contribution.amount * 100);
 
       if (contributionCents > remainingCents) {
         throw new Error('Contribution cannot be greater than the remaining amount.');
       }
 
-      const isGroupGift = Boolean(isFund || item.isGroupGift);
-      if (!isGroupGift && unitPriceCents > 0) {
+      const requestedUnitCount =
+        typeof contribution.unitCount === 'number' &&
+        Number.isInteger(contribution.unitCount) &&
+        contribution.unitCount > 0
+          ? contribution.unitCount
+          : null;
+
+      let resolvedUnitCount: number | null = null;
+      if (!isFund && !isGroupGift && unitPriceCents > 0) {
         if (contributionCents < unitPriceCents || contributionCents % unitPriceCents !== 0) {
           throw new ApiError(400, 'Contribution amount must match a whole number of available units.');
         }
+        const derivedUnits = Math.round(contributionCents / unitPriceCents);
+        if (requestedUnitCount !== null && requestedUnitCount !== derivedUnits) {
+          throw new ApiError(400, 'Selected unit count does not match the contribution amount.');
+        }
+        if (derivedUnits > remainingUnits) {
+          throw new Error('Contribution cannot be greater than the remaining amount.');
+        }
+        resolvedUnitCount = derivedUnits;
+      } else if (!isFund && isGroupGift && requestedUnitCount !== null) {
+        if (requestedUnitCount > remainingUnits) {
+          throw new Error('Contribution cannot be greater than the remaining amount.');
+        }
+        if (unitPriceCents > 0 && contributionCents !== requestedUnitCount * unitPriceCents) {
+          throw new ApiError(400, 'Selected unit count does not match the contribution amount.');
+        }
+        resolvedUnitCount = requestedUnitCount;
       }
 
       let emailToSave =
@@ -789,11 +846,15 @@ class RegistryRepository implements IRegistryRepository {
           ? 'CONFIRMED'
           : 'RESERVED';
 
+      const nextPurchased = !isFund && !isGroupGift && resolvedUnitCount !== null
+        ? claimedUnits + resolvedUnitCount >= quantity
+        : contributionCents >= remainingCents;
+
       const updatedItem = await txClient.registryItem.update({
         where: { id: itemId },
         data: {
           amountContributed: newTotal,
-          purchased: newTotalCents >= totalTargetCents,
+          purchased: nextPurchased,
           ...(!isGroupGift && updatedPurchaserName !== undefined
             ? { purchaserName: updatedPurchaserName }
             : {}),
@@ -802,6 +863,7 @@ class RegistryRepository implements IRegistryRepository {
               name: finalName,
               email: emailToSave,
               amount: contribution.amount,
+              ...(resolvedUnitCount !== null ? { unitCount: resolvedUnitCount } : {}),
               status: initialStatus,
               coverFee,
               feeAmount,
@@ -1317,6 +1379,40 @@ class RegistryRepository implements IRegistryRepository {
       if (nextCarrier) trackingPatch.carrier = nextCarrier;
       if (nextTrackingNumber) trackingPatch.trackingNumber = nextTrackingNumber;
       const hasTrackingPatch = Object.keys(trackingPatch).length > 0;
+      const requestedConfirmedUnits =
+        typeof orderDetails?.confirmedUnitCount === 'number' &&
+        Number.isInteger(orderDetails.confirmedUnitCount) &&
+        orderDetails.confirmedUnitCount > 0
+          ? orderDetails.confirmedUnitCount
+          : undefined;
+
+      const existingUnitCount =
+        typeof existing.unitCount === 'number' &&
+        Number.isInteger(existing.unitCount) &&
+        existing.unitCount > 0
+          ? existing.unitCount
+          : null;
+
+      let partialUnitPatch: { unitCount?: number; amount?: number } = {};
+      if (requestedConfirmedUnits !== undefined && previousStatus === 'RESERVED') {
+        if (existingUnitCount === null) {
+          throw new ApiError(400, 'Partial unit confirmation is only supported for unit-based reservations.');
+        }
+        if (requestedConfirmedUnits > existingUnitCount) {
+          throw new ApiError(
+            400,
+            `Cannot confirm more than the ${existingUnitCount} reserved ${existingUnitCount === 1 ? 'unit' : 'units'}.`
+          );
+        }
+        if (requestedConfirmedUnits < existingUnitCount) {
+          const perUnitAmount = existing.amount / existingUnitCount;
+          const nextAmount = Math.round(perUnitAmount * requestedConfirmedUnits * 100) / 100;
+          partialUnitPatch = {
+            unitCount: requestedConfirmedUnits,
+            amount: nextAmount,
+          };
+        }
+      }
 
       if (previousStatus === 'CONFIRMED') {
         let confirmedContributor = existing;
@@ -1353,6 +1449,7 @@ class RegistryRepository implements IRegistryRepository {
           status: 'CONFIRMED',
           alertEmailSentAt: null,
           ...trackingPatch,
+          ...partialUnitPatch,
         },
       });
       await createAuditSnapshot('Contributor', updated.id, updated, author, txClient);
@@ -2021,12 +2118,22 @@ function summarizeActiveContributors(item: {
   amountContributed?: unknown;
 }): {
   activeNetCents: number;
+  legacyNetCents: number;
+  persistedUnits: number;
+  hasPersistedUnitRows: boolean;
   activeNames: string[];
   hasContributorRows: boolean;
 } {
   if (!Array.isArray(item.contributors)) {
     const fallbackCents = Math.max(0, Math.round((Number(item.amountContributed) || 0) * 100));
-    return { activeNetCents: fallbackCents, activeNames: [], hasContributorRows: false };
+    return {
+      activeNetCents: fallbackCents,
+      legacyNetCents: fallbackCents,
+      persistedUnits: 0,
+      hasPersistedUnitRows: false,
+      activeNames: [],
+      hasContributorRows: false,
+    };
   }
 
   const contributorsList: any[] = [...item.contributors];
@@ -2037,6 +2144,9 @@ function summarizeActiveContributors(item: {
   });
 
   let activeNetCents = 0;
+  let legacyNetCents = 0;
+  let persistedUnits = 0;
+  let hasPersistedUnitRows = false;
   const activeNames: string[] = [];
 
   for (const contributor of contributorsList) {
@@ -2053,6 +2163,15 @@ function summarizeActiveContributors(item: {
     const netCents = Math.max(0, grossCents - refundedCents);
 
     activeNetCents += netCents;
+
+    const unitCount = contributor?.unitCount;
+    if (typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0) {
+      hasPersistedUnitRows = true;
+      persistedUnits += unitCount;
+    } else {
+      legacyNetCents += netCents;
+    }
+
     if (netCents > 0 && typeof contributor?.name === 'string' && contributor.name.trim()) {
       activeNames.push(contributor.name.trim());
     }
@@ -2060,6 +2179,9 @@ function summarizeActiveContributors(item: {
 
   return {
     activeNetCents,
+    legacyNetCents,
+    persistedUnits,
+    hasPersistedUnitRows,
     activeNames,
     hasContributorRows: contributorsList.length > 0,
   };
@@ -2073,18 +2195,51 @@ export function assertGroupGiftMutationAllowed(
     return;
   }
 
+  const effectiveItemType = patch.itemType ?? existing.itemType ?? 'PHYSICAL';
+  const isFund = effectiveItemType === 'CASH_FUND' || effectiveItemType === 'EXPERIENCE_FUND';
+  if (isFund) {
+    return;
+  }
+
+  const summary = summarizeActiveContributors(existing);
+  const existingPrice = typeof existing.price === 'number' && Number.isFinite(existing.price)
+    ? existing.price
+    : 0;
+  const existingUnitPriceCents = Math.round(existingPrice * 100);
+  const fallbackContributedCents = Math.max(
+    0,
+    Math.round((Number(existing.amountContributed) || 0) * 100)
+  );
+
+  // Enforce quantity floor: never allow lowering quantity below active claimed units
+  if (patch.quantity !== undefined) {
+    const requestedQuantity = Math.floor(Number(patch.quantity));
+    if (Number.isFinite(requestedQuantity)) {
+      const legacyUnitsForFloor =
+        existingUnitPriceCents > 0
+          ? Math.floor(
+            (summary.hasContributorRows ? summary.legacyNetCents : fallbackContributedCents) /
+              existingUnitPriceCents
+          )
+          : 0;
+      const activeClaimedUnits = summary.hasContributorRows
+        ? summary.persistedUnits + legacyUnitsForFloor
+        : legacyUnitsForFloor;
+      if (requestedQuantity < activeClaimedUnits) {
+        throw new ApiError(
+          409,
+          `Cannot lower quantity to ${requestedQuantity} because ${activeClaimedUnits} ${activeClaimedUnits === 1 ? 'unit is' : 'units are'} already claimed.`
+        );
+      }
+    }
+  }
+
   const touchesGroupGiftOrPricing =
     patch.isGroupGift !== undefined ||
     patch.price !== undefined ||
     patch.itemType !== undefined;
 
   if (!touchesGroupGiftOrPricing) {
-    return;
-  }
-
-  const effectiveItemType = patch.itemType ?? existing.itemType ?? 'PHYSICAL';
-  const isFund = effectiveItemType === 'CASH_FUND' || effectiveItemType === 'EXPERIENCE_FUND';
-  if (isFund) {
     return;
   }
 
@@ -2108,14 +2263,16 @@ export function assertGroupGiftMutationAllowed(
   }
   const unitPriceCents = Math.round(rawPrice * 100);
 
-  const { activeNetCents, hasContributorRows } = summarizeActiveContributors(existing);
-  const fallbackContributedCents = Math.max(
-    0,
-    Math.round((Number(existing.amountContributed) || 0) * 100)
-  );
-  const contributedCents = hasContributorRows ? activeNetCents : fallbackContributedCents;
+  // Only check dollar-only (legacy/custom) contributions for whole-unit divisibility;
+  // persisted unitCount claims remain whole units across price edits.
+  const dollarOnlyContributedCents = summary.hasContributorRows
+    ? summary.legacyNetCents
+    : fallbackContributedCents;
 
-  if (contributedCents > 0 && (unitPriceCents <= 0 || contributedCents % unitPriceCents !== 0)) {
+  if (
+    dollarOnlyContributedCents > 0 &&
+    (unitPriceCents <= 0 || dollarOnlyContributedCents % unitPriceCents !== 0)
+  ) {
     throw new ApiError(409, GROUP_GIFT_FRACTIONAL_GUARDRAIL_MESSAGE);
   }
 }
@@ -2162,8 +2319,14 @@ function computeRegistryItemLedgerState(
   const isGroupGift = Boolean(isFund || item.isGroupGift);
 
   const hasExplicitContributors = Array.isArray(item.contributors);
-  const { activeNetCents: contribNetCents, activeNames, hasContributorRows } =
-    summarizeActiveContributors(item);
+  const {
+    activeNetCents: contribNetCents,
+    legacyNetCents,
+    persistedUnits,
+    hasPersistedUnitRows,
+    activeNames,
+    hasContributorRows,
+  } = summarizeActiveContributors(item);
 
   const activeNetCents =
     hasExplicitContributors && (hasContributorRows || authoritativeContributors)
@@ -2174,7 +2337,20 @@ function computeRegistryItemLedgerState(
       );
 
   const nextAmountContributed = activeNetCents / 100;
-  const nextPurchased = totalTargetCents > 0 ? activeNetCents >= totalTargetCents : false;
+  let nextPurchased: boolean;
+  if (!isFund && hasPersistedUnitRows) {
+    const legacyUnits = unitPriceCents > 0 ? Math.floor(legacyNetCents / unitPriceCents) : 0;
+    const totalClaimedUnits = persistedUnits + legacyUnits;
+    if (!isGroupGift) {
+      nextPurchased = totalClaimedUnits >= quantity;
+    } else {
+      const openUnitsCents = Math.max(0, quantity - persistedUnits) * unitPriceCents;
+      const remainingCents = Math.max(0, openUnitsCents - legacyNetCents);
+      nextPurchased = quantity > 0 && remainingCents <= 0;
+    }
+  } else {
+    nextPurchased = totalTargetCents > 0 ? activeNetCents >= totalTargetCents : false;
+  }
   const nextPurchaserName = !isGroupGift
     ? activeNames.length > 0
       ? activeNames.join(', ')

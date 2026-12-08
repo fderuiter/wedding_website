@@ -208,6 +208,7 @@ interface WorkspaceEventCardProps {
     _householdMemberId: string,
     _patch: Partial<Omit<ScheduleMemberRsvpItem, 'householdMemberId'>>
   ) => void;
+  onUpdateAllMembersRsvp?: (_subEventId: string, _status: 'attending' | 'declined') => void;
   onSubmitSingle?: (_subEventId: string) => void;
 }
 
@@ -229,6 +230,7 @@ function areWorkspaceEventCardPropsEqual(
     prev.hasWorkspaceAlert === next.hasWorkspaceAlert &&
     prev.onUpdateRsvp === next.onUpdateRsvp &&
     prev.onUpdateMemberRsvp === next.onUpdateMemberRsvp &&
+    prev.onUpdateAllMembersRsvp === next.onUpdateAllMembersRsvp &&
     prev.onSubmitSingle === next.onSubmitSingle
   );
 }
@@ -247,6 +249,7 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
   hasWorkspaceAlert,
   onUpdateRsvp,
   onUpdateMemberRsvp,
+  onUpdateAllMembersRsvp,
   onSubmitSingle,
 }: WorkspaceEventCardProps) {
   const dateTimeLabel = formatWorkspaceEventDateTime(
@@ -448,12 +451,15 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
     const attendingCount = partyDrafts.filter(
       (m) => memberRsvpById.get(m.id)?.status === 'attending'
     ).length;
-    const respondedCount = partyDrafts.filter((m) => {
-      const st = memberRsvpById.get(m.id)?.status;
-      return st === 'attending' || st === 'declined';
-    }).length;
+    const declinedCount = partyDrafts.filter(
+      (m) => memberRsvpById.get(m.id)?.status === 'declined'
+    ).length;
+    const respondedCount = attendingCount + declinedCount;
     const anyAttending = attendingCount > 0;
     const hasAnyResponse = respondedCount > 0;
+    const allAttending = partyDrafts.length > 0 && attendingCount === partyDrafts.length;
+    const allDeclined = partyDrafts.length > 0 && declinedCount === partyDrafts.length;
+    const showBulkToggles = partyDrafts.length > 1 && effectiveRsvpOpen && Boolean(onUpdateAllMembersRsvp);
 
     return (
       <article
@@ -500,19 +506,58 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
             )}
           </div>
 
-          <span
-            data-testid={`rsvp-attending-counter-${event.id}`}
-            className="inline-flex items-center rounded-full bg-gray-100 dark:bg-zinc-900 px-3 py-1 text-xs font-semibold text-gray-800 dark:text-zinc-200 border border-gray-200 dark:border-zinc-700"
-          >
-            {hasAnyResponse ? (
-              `${attendingCount} of ${partyDrafts.length} Attending`
-            ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid={`rsvp-attending-counter-${event.id}`}
+              className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold border ${
+                allAttending
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+                  : 'bg-gray-100 dark:bg-zinc-900 text-gray-800 dark:text-zinc-200 border-gray-200 dark:border-zinc-700'
+              }`}
+            >
+              {hasAnyResponse ? (
+                `${attendingCount} of ${partyDrafts.length} Attending`
+              ) : (
+                <>
+                  Undecided · Optional
+                  <span className="sr-only">{` (${attendingCount} of ${partyDrafts.length} Attending)`}</span>
+                </>
+              )}
+            </span>
+
+            {showBulkToggles && (
               <>
-                Undecided · Optional
-                <span className="sr-only">{` (${attendingCount} of ${partyDrafts.length} Attending)`}</span>
+                <button
+                  type="button"
+                  data-testid={`rsvp-all-attending-${event.id}`}
+                  aria-pressed={allAttending}
+                  disabled={isControlDisabled}
+                  onClick={() => onUpdateAllMembersRsvp?.(event.id, 'attending')}
+                  className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed ${
+                    allAttending
+                      ? 'border-emerald-700 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-100'
+                      : 'border-gray-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  All Attending
+                </button>
+                <button
+                  type="button"
+                  data-testid={`rsvp-all-declined-${event.id}`}
+                  aria-pressed={allDeclined}
+                  disabled={isControlDisabled}
+                  onClick={() => onUpdateAllMembersRsvp?.(event.id, 'declined')}
+                  className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-rose-600 disabled:opacity-50 disabled:cursor-not-allowed ${
+                    allDeclined
+                      ? 'border-rose-700 dark:border-rose-500 bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-100'
+                      : 'border-gray-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 hover:bg-gray-50 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  All Declined
+                </button>
               </>
             )}
-          </span>
+          </div>
         </div>
 
         <div className="divide-y divide-gray-100 dark:divide-zinc-700/80">
