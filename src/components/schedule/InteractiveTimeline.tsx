@@ -8,6 +8,7 @@ import EmptyState from '@/components/EmptyState';
 import { useTheme } from '@/components/ThemeProvider';
 import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
+import { getZonedDateTimeParts, resolveIanaTimeZone } from '@/utils/zonedDateTime';
 import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import {
   normalizeMealOptions,
@@ -146,8 +147,37 @@ function slugifyCategory(cat: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+interface TimelineDayGroup {
+  key: string;
+  anchorId: string;
+  heading: string;
+  shortLabel: string;
+  isUnscheduled: boolean;
+  events: ScheduleEventItem[];
+}
+
 /**
- * Formats an ISO start and end timestamp pair into a user-friendly time slot display string.
+ * Extracts a DST-accurate short timezone abbreviation (e.g. "CDT", "CST", "UTC")
+ * for a given instant in a validated IANA timezone.
+ */
+function getShortTimezoneAbbreviation(date: Date, timeZone: string): string {
+  const upper = timeZone.toUpperCase();
+  if (upper === 'UTC' || upper === 'ETC/UTC') return 'UTC';
+  if (upper === 'GMT' || upper === 'ETC/GMT') return 'GMT';
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      timeZoneName: 'short',
+    }).formatToParts(date);
+    return parts.find((part) => part.type === 'timeZoneName')?.value?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Formats an ISO start and end timestamp pair into a user-friendly time slot display string
+ * with a single DST-accurate short timezone abbreviation appended at the end.
  */
 function formatTimeSlot(isoStart: string, isoEnd?: string, timeZone?: string): string {
   if (!isoStart) return '';
@@ -155,23 +185,25 @@ function formatTimeSlot(isoStart: string, isoEnd?: string, timeZone?: string): s
     const startDate = new Date(isoStart);
     if (isNaN(startDate.getTime())) return '';
 
+    const safeTimeZone = resolveIanaTimeZone(timeZone, 'UTC');
     const timeFormatter = new Intl.DateTimeFormat('en-US', {
       hour: 'numeric',
       minute: '2-digit',
       hour12: true,
-      timeZone: timeZone || 'UTC',
+      timeZone: safeTimeZone,
     });
 
     const startStr = timeFormatter.format(startDate);
+    const tzAbbr = getShortTimezoneAbbreviation(startDate, safeTimeZone);
 
     if (isoEnd) {
       const endDate = new Date(isoEnd);
       if (!isNaN(endDate.getTime())) {
         const endStr = timeFormatter.format(endDate);
-        return `${startStr} – ${endStr}`;
+        return tzAbbr ? `${startStr} – ${endStr} ${tzAbbr}` : `${startStr} – ${endStr}`;
       }
     }
-    return startStr;
+    return tzAbbr ? `${startStr} ${tzAbbr}` : startStr;
   } catch {
     return isoStart;
   }
@@ -190,7 +222,26 @@ function formatDateHeader(isoStart: string, timeZone?: string): string {
       month: 'long',
       day: 'numeric',
       year: 'numeric',
-      timeZone: timeZone || 'UTC',
+      timeZone: resolveIanaTimeZone(timeZone, 'UTC'),
+    }).format(date);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Formats an ISO start date into a compact day label for jump pills (e.g. "Sat, Jun 20").
+ */
+function formatShortDayLabel(isoStart: string, timeZone?: string): string {
+  if (!isoStart) return '';
+  try {
+    const date = new Date(isoStart);
+    if (isNaN(date.getTime())) return '';
+    return new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      timeZone: resolveIanaTimeZone(timeZone, 'UTC'),
     }).format(date);
   } catch {
     return '';
@@ -259,8 +310,10 @@ function normalizeEvents(nodes: ContentNodeDTO[]): ScheduleEventItem[] {
       };
     })
     .sort((a, b) => {
-      const timeA = a.startTime ? new Date(a.startTime).getTime() : Infinity;
-      const timeB = b.startTime ? new Date(b.startTime).getTime() : Infinity;
+      const parsedA = a.startTime ? new Date(a.startTime).getTime() : Infinity;
+      const parsedB = b.startTime ? new Date(b.startTime).getTime() : Infinity;
+      const timeA = Number.isNaN(parsedA) ? Infinity : parsedA;
+      const timeB = Number.isNaN(parsedB) ? Infinity : parsedB;
       return timeA - timeB;
     });
 }
@@ -335,6 +388,11 @@ export default function InteractiveTimeline({
   const effectiveFormattedDeadline =
     apiFormattedDeadline !== undefined ? apiFormattedDeadline : null;
   const effectiveTimezone = apiTimezone || timezone || theme.timezone || 'UTC';
+  const safeTimezone = resolveIanaTimeZone(effectiveTimezone, 'UTC');
+  const friendlyTimezone = useMemo(
+    () => formatFriendlyTimezone(safeTimezone),
+    [safeTimezone]
+  );
   const effectiveClosedMessage =
     sanitizeRsvpClosedMessage(apiClosedMessage) || DEFAULT_RSVP_CLOSED_MESSAGE;
   const effectiveShowAddToCalendar =
@@ -654,6 +712,75 @@ export default function InteractiveTimeline({
     );
   }, [normalizedEvents, activeCategory]);
 
+  // Group filtered events chronologically by calendar day in the resolved wedding timezone
+  const dayGroups = useMemo<TimelineDayGroup[]>(() => {
+    const scheduledByKey = new Map<string, TimelineDayGroup>();
+    const unscheduledEvents: ScheduleEventItem[] = [];
+
+    for (const event of filteredEvents) {
+      const parsedStart = event.startTime ? new Date(event.startTime) : null;
+      if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+        unscheduledEvents.push(event);
+        continue;
+      }
+
+      const parts = getZonedDateTimeParts(parsedStart, safeTimezone);
+      const dayKey = `${parts.year}-${parts.month}-${parts.day}`;
+      let existing = scheduledByKey.get(dayKey);
+      if (!existing) {
+        existing = {
+          key: dayKey,
+          anchorId: `timeline-day-${dayKey}`,
+          heading: formatDateHeader(event.startTime, safeTimezone) || dayKey,
+          shortLabel: formatShortDayLabel(event.startTime, safeTimezone) || dayKey,
+          isUnscheduled: false,
+          events: [],
+        };
+        scheduledByKey.set(dayKey, existing);
+      }
+      existing.events.push(event);
+    }
+
+    const sortedScheduled = Array.from(scheduledByKey.values())
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((group) => ({
+        ...group,
+        events: [...group.events].sort(
+          (a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime()
+        ),
+      }));
+
+    if (unscheduledEvents.length > 0) {
+      sortedScheduled.push({
+        key: 'tba',
+        anchorId: 'timeline-day-tba',
+        heading: 'Date To Be Announced',
+        shortLabel: 'TBA',
+        isUnscheduled: true,
+        events: unscheduledEvents,
+      });
+    }
+
+    return sortedScheduled;
+  }, [filteredEvents, safeTimezone]);
+
+  const handleDayJump = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>, anchorId: string) => {
+      e.preventDefault();
+      const target = document.getElementById(anchorId);
+      if (!target) return;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView?.({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    },
+    []
+  );
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
     let nextIndex: number | null = null;
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
@@ -685,7 +812,24 @@ export default function InteractiveTimeline({
         className={`mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 ${className}`}
         id="schedule-timeline"
       >
-        <h2 className="text-center type-h2 text-[var(--color-primary-text)] mb-6">{title}</h2>
+        <div className="mb-6 flex flex-col items-center gap-2 text-center">
+          <h2 className="type-h2 text-[var(--color-primary-text)]">{title}</h2>
+          <p
+            data-testid="timeline-timezone-context"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-600 dark:text-zinc-300"
+          >
+            <Icon
+              name="Globe"
+              className="h-4 w-4 shrink-0 text-[var(--color-primary-text)] dark:text-red-300"
+            />
+            <span>
+              All times in{' '}
+              <strong className="font-semibold text-gray-800 dark:text-zinc-100">
+                {friendlyTimezone}
+              </strong>
+            </span>
+          </p>
+        </div>
         {isLoadingSchedule ? (
           <p className="text-center text-sm text-gray-600 dark:text-zinc-300" role="status">
             Loading your wedding schedule...
@@ -718,8 +862,23 @@ export default function InteractiveTimeline({
       className={`mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 ${className}`}
       id="schedule-timeline"
     >
-      <div className="mb-8 flex flex-col items-center gap-4 text-center">
+      <div className="mb-8 flex flex-col items-center gap-3 text-center">
         <h2 className="type-h2 text-[var(--color-primary-text)]">{title}</h2>
+        <p
+          data-testid="timeline-timezone-context"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-600 dark:text-zinc-300"
+        >
+          <Icon
+            name="Globe"
+            className="h-4 w-4 shrink-0 text-[var(--color-primary-text)] dark:text-red-300"
+          />
+          <span>
+            All times in{' '}
+            <strong className="font-semibold text-gray-800 dark:text-zinc-100">
+              {friendlyTimezone}
+            </strong>
+          </span>
+        </p>
         {headerAction && <div className="flex flex-wrap items-center justify-center gap-3">{headerAction}</div>}
       </div>
 
@@ -825,250 +984,285 @@ export default function InteractiveTimeline({
             headingLevel="h3"
           />
         ) : (
-          <div className="relative border-l-2 border-primary/30 ml-4 sm:ml-8 pl-6 sm:pl-10 space-y-10">
-            {filteredEvents.map((event) => {
-              const calendarEvent =
-                effectiveShowAddToCalendar && event.startTime
-                  ? formatScheduleEventToCalendarEvent(
-                    {
-                      id: event.id,
-                      title: event.title,
-                      startTime: event.startTime,
-                      endTime: event.endTime,
-                      locationName: event.locationName,
-                      location: event.location,
-                      attireRules: event.attireRules,
-                      description: event.description,
-                    },
-                    undefined,
-                    effectiveTimezone
-                  )
-                  : null;
-
-              const fullEventLocation = joinEventLocations(event.locationName, event.location);
-              const eventDirectionsUrl = fullEventLocation
-                ? resolveDirectionsUrl({ directions: fullEventLocation })
-                : undefined;
-
-              const timeSlotStr = formatTimeSlot(event.startTime, event.endTime, effectiveTimezone);
-              const dateHeaderStr = formatDateHeader(event.startTime, effectiveTimezone);
-
-              return (
-                <div key={event.id} className="relative group">
-                  {/* Timeline Visual Time-Slot Node/Badge */}
-                  <div
-                    className="absolute -left-[31px] sm:-left-[47px] top-1.5 h-5 w-5 rounded-full border-4 shadow"
-                    style={{
-                      backgroundColor: 'var(--schedule-node-bg)',
-                      borderColor: 'var(--schedule-node-border)',
-                    }}
-                    aria-hidden="true"
-                  />
-
-                  <div
-                    className="p-6 shadow-[var(--shadow-md)] transition-shadow hover:shadow-[var(--shadow-lg)] border"
-                    style={{
-                      backgroundColor: 'var(--schedule-card-bg)',
-                      borderColor: 'var(--schedule-card-border)',
-                      borderRadius: 'var(--schedule-card-radius)',
-                      boxShadow: 'var(--shadow-md)',
-                    }}
+          <div className="space-y-12">
+            {/* Multi-Day Quick Jump Links */}
+            {dayGroups.length > 1 && (
+              <nav
+                aria-label="Jump to wedding day"
+                data-testid="timeline-day-jump-nav"
+                className="flex flex-wrap items-center justify-center gap-2"
+              >
+                {dayGroups.map((group) => (
+                  <a
+                    key={group.key}
+                    href={`#${group.anchorId}`}
+                    onClick={(e) => handleDayJump(e, group.anchorId)}
+                    className="inline-flex items-center gap-1.5 min-h-9 px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium border border-gray-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-gray-800 dark:text-zinc-100 shadow-xs hover:border-[var(--color-primary-text)] hover:text-[var(--color-primary-text)] dark:hover:border-red-300 dark:hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors"
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-4 mb-3">
-                      <div>
-                        {dateHeaderStr && (
-                          <p className="text-xs uppercase tracking-wider font-semibold text-[var(--color-primary-text)] dark:text-red-300 mb-1">
-                            {dateHeaderStr}
-                          </p>
-                        )}
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-2xl font-bold">{event.title}</h3>
-                          {event.isPrivate && (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                              🔒 Private Event
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                    <Icon name="Calendar" className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                    <span>{group.shortLabel}</span>
+                  </a>
+                ))}
+              </nav>
+            )}
 
-                      {/* Time-Slot Indicator */}
-                      {timeSlotStr && (
-                        <span
-                          className="inline-flex items-center rounded-full px-3 py-1 text-sm font-semibold"
+            {dayGroups.map((group) => (
+              <div
+                key={group.key}
+                id={group.anchorId}
+                data-testid={`timeline-day-group-${group.key}`}
+                className="scroll-mt-24 space-y-6"
+              >
+                {/* Prominent Day Section Heading */}
+                <div className="flex items-center gap-3">
+                  <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--color-primary-text)] dark:text-red-300">
+                    {group.heading}
+                  </h3>
+                  <div className="h-px flex-1 bg-primary/20" aria-hidden="true" />
+                </div>
+
+                <div className="relative border-l-2 border-primary/30 ml-4 sm:ml-8 pl-6 sm:pl-10 space-y-8">
+                  {group.events.map((event) => {
+                    const hasValidStartTime = Boolean(
+                      event.startTime && !Number.isNaN(new Date(event.startTime).getTime())
+                    );
+                    const calendarEvent =
+                      effectiveShowAddToCalendar && hasValidStartTime
+                        ? formatScheduleEventToCalendarEvent(
+                          {
+                            id: event.id,
+                            title: event.title,
+                            startTime: event.startTime,
+                            endTime: event.endTime,
+                            locationName: event.locationName,
+                            location: event.location,
+                            attireRules: event.attireRules,
+                            description: event.description,
+                          },
+                          undefined,
+                          safeTimezone
+                        )
+                        : null;
+
+                    const fullEventLocation = joinEventLocations(event.locationName, event.location);
+                    const eventDirectionsUrl = fullEventLocation
+                      ? resolveDirectionsUrl({ directions: fullEventLocation })
+                      : undefined;
+
+                    const timeSlotStr = formatTimeSlot(event.startTime, event.endTime, safeTimezone);
+
+                    return (
+                      <div key={event.id} className="relative group">
+                        {/* Timeline Visual Time-Slot Node/Badge */}
+                        <div
+                          className="absolute -left-[31px] sm:-left-[47px] top-1.5 h-5 w-5 rounded-full border-4 shadow"
                           style={{
-                            backgroundColor: 'var(--schedule-tag-bg)',
-                            color: 'var(--schedule-tag-text)',
+                            backgroundColor: 'var(--schedule-node-bg)',
+                            borderColor: 'var(--schedule-node-border)',
+                          }}
+                          aria-hidden="true"
+                        />
+
+                        <div
+                          className="p-6 shadow-[var(--shadow-md)] transition-shadow hover:shadow-[var(--shadow-lg)] border"
+                          style={{
+                            backgroundColor: 'var(--schedule-card-bg)',
+                            borderColor: 'var(--schedule-card-border)',
+                            borderRadius: 'var(--schedule-card-radius)',
+                            boxShadow: 'var(--shadow-md)',
                           }}
                         >
-                          <time dateTime={event.startTime}>{timeSlotStr}</time>
-                        </span>
-                      )}
-                    </div>
+                          <div className="flex flex-wrap items-start justify-between gap-4 mb-3">
+                            <div className="flex items-center gap-2">
+                              <h4 className="text-xl sm:text-2xl font-bold">{event.title}</h4>
+                              {event.isPrivate && (
+                                <span className="inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                                  🔒 Private Event
+                                </span>
+                              )}
+                            </div>
 
-                    {/* Category Tags */}
-                    {event.categoryTags.length > 0 && (
-                      <div className="flex flex-wrap gap-2 mb-4">
-                        {event.categoryTags.map((tag) => {
-                          const tagColor =
-                            event.categoryColors?.[tag] ||
+                            {/* Time-Slot Indicator */}
+                            {timeSlotStr && (
+                              <span
+                                className="inline-flex items-center rounded-full px-3 py-1 text-sm font-semibold"
+                                style={{
+                                  backgroundColor: 'var(--schedule-tag-bg)',
+                                  color: 'var(--schedule-tag-text)',
+                                }}
+                              >
+                                <time dateTime={event.startTime}>{timeSlotStr}</time>
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Category Tags */}
+                          {event.categoryTags.length > 0 && (
+                            <div className="flex flex-wrap gap-2 mb-4">
+                              {event.categoryTags.map((tag) => {
+                                const tagColor =
+                                  event.categoryColors?.[tag] ||
                             globalCategoryColors[tag] ||
                             globalCategoryColors[tag.toLowerCase()];
-                          const tagBg =
-                            tagColor?.bg ||
+                                const tagBg =
+                                  tagColor?.bg ||
                             tagColor?.accent ||
                             tagColor?.color ||
                             'var(--schedule-tag-bg)';
-                          const tagText = tagColor?.text || 'var(--schedule-tag-text)';
-                          const tagBorder = tagColor?.border ? `1px solid ${tagColor.border}` : undefined;
+                                const tagText = tagColor?.text || 'var(--schedule-tag-text)';
+                                const tagBorder = tagColor?.border ? `1px solid ${tagColor.border}` : undefined;
 
-                          return (
-                            <span
-                              key={tag}
-                              className="inline-block px-2.5 py-0.5 text-xs font-medium rounded border border-transparent"
+                                return (
+                                  <span
+                                    key={tag}
+                                    className="inline-block px-2.5 py-0.5 text-xs font-medium rounded border border-transparent"
+                                    style={{
+                                      backgroundColor: tagBg,
+                                      color: tagText,
+                                      border: tagBorder,
+                                    }}
+                                  >
+                                    {tag}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Event Details */}
+                          <div className="space-y-2 text-sm opacity-90 mb-6">
+                            {fullEventLocation && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold">Location:</span>
+                                  <span>{fullEventLocation}</span>
+                                </div>
+                                {eventDirectionsUrl && (
+                                  <AccessibleExternalLink
+                                    href={eventDirectionsUrl}
+                                    srContext={`to ${fullEventLocation}`}
+                                    className="inline-flex items-center gap-1.5 min-h-11 min-w-11 px-2.5 py-1 rounded-md font-semibold text-[var(--color-primary-text)] dark:text-red-300 underline underline-offset-2 hover:opacity-80 transition-opacity"
+                                  >
+                                    <Icon name="MapPin" size={16} />
+                                    <span>Get Directions</span>
+                                  </AccessibleExternalLink>
+                                )}
+                              </div>
+                            )}
+
+                            {event.attireRules && (
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold">Attire:</span>
+                                <span>{event.attireRules}</span>
+                              </div>
+                            )}
+
+                            {event.description && <p className="pt-2 opacity-80">{event.description}</p>}
+                          </div>
+
+                          {/* Saved RSVP Summary Badge or Shared-Passcode Invite Prompt */}
+                          {(() => {
+                            const hasExplicitUserRsvp =
+                              event.userRsvp !== undefined && event.userRsvp !== null;
+                            const canShowRsvp = !event.isReadOnly && (isGuest || hasExplicitUserRsvp);
+
+                            if (readOnlyRsvps) {
+                              if (!canShowRsvp) return null;
+                              const savedStatus = deriveSavedRsvpStatus(
+                                event.userRsvp,
+                                apiHouseholdMembers
+                              );
+                              if (savedStatus === 'pending' && effectiveRsvpOpen) {
+                                return null;
+                              }
+                              const statusLabel =
+                                savedStatus === 'attending'
+                                  ? 'Attending'
+                                  : savedStatus === 'declined'
+                                    ? 'Declined'
+                                    : 'Pending';
+                              const statusBadgeClass =
+                                savedStatus === 'attending'
+                                  ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+                                  : savedStatus === 'declined'
+                                    ? 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
+                                    : 'bg-gray-200 text-gray-800 dark:bg-zinc-700 dark:text-zinc-200 border-gray-300 dark:border-zinc-600';
+                              return (
+                                <div
+                                  data-testid={`rsvp-readonly-summary-${event.id}`}
+                                  className="mb-4 inline-flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800/80 px-3.5 py-2 text-xs"
+                                >
+                                  <span className="font-semibold text-gray-700 dark:text-zinc-200">
+                                    Saved RSVP:
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-bold ${statusBadgeClass}`}
+                                  >
+                                    {statusLabel}
+                                  </span>
+                                </div>
+                              );
+                            }
+
+                            if (!event.isReadOnly && effectiveRsvpOpen && !canShowRsvp) {
+                              return (
+                                <div
+                                  data-testid={`rsvp-invite-prompt-${event.id}`}
+                                  className="mb-6 p-4 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/25 text-gray-900 dark:text-zinc-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                                >
+                                  <div className="space-y-0.5 text-xs sm:text-sm">
+                                    <p className="font-semibold text-amber-950 dark:text-amber-100">
+                                      Have a household invitation code?
+                                    </p>
+                                    <p className="text-amber-900/90 dark:text-amber-200/90">
+                                      Enter your personal invitation code to RSVP, choose entrées, and share dietary notes for {event.title}.
+                                    </p>
+                                  </div>
+                                  {onRequestInvitationCode ? (
+                                    <button
+                                      type="button"
+                                      onClick={onRequestInvitationCode}
+                                      className="px-4 py-2 rounded-lg bg-primary text-white text-xs font-semibold shadow-sm hover:opacity-90 transition-opacity shrink-0 self-start sm:self-center"
+                                    >
+                                      Enter Invitation Code
+                                    </button>
+                                  ) : (
+                                    <Link
+                                      href="/guest"
+                                      className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-primary text-white text-xs font-semibold shadow-sm hover:opacity-90 transition-opacity shrink-0 self-start sm:self-center"
+                                    >
+                                      Enter Invitation Code
+                                    </Link>
+                                  )}
+                                </div>
+                              );
+                            }
+
+                            return null;
+                          })()}
+
+                          {/* Per-Event Calendar Export Dropdown */}
+                          {effectiveShowAddToCalendar && calendarEvent && (
+                            <div
+                              className="pt-2 border-t"
                               style={{
-                                backgroundColor: tagBg,
-                                color: tagText,
-                                border: tagBorder,
+                                borderColor: 'var(--schedule-card-border)',
                               }}
                             >
-                              {tag}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Event Details */}
-                    <div className="space-y-2 text-sm opacity-90 mb-6">
-                      {fullEventLocation && (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold">Location:</span>
-                            <span>{fullEventLocation}</span>
-                          </div>
-                          {eventDirectionsUrl && (
-                            <AccessibleExternalLink
-                              href={eventDirectionsUrl}
-                              srContext={`to ${fullEventLocation}`}
-                              className="inline-flex items-center gap-1.5 min-h-11 min-w-11 px-2.5 py-1 rounded-md font-semibold text-[var(--color-primary-text)] dark:text-red-300 underline underline-offset-2 hover:opacity-80 transition-opacity"
-                            >
-                              <Icon name="MapPin" size={16} />
-                              <span>Get Directions</span>
-                            </AccessibleExternalLink>
+                              <AddToCalendar
+                                event={calendarEvent}
+                                eventId={event.id}
+                                downloadUrl={`/api/schedule/${event.id}/ics`}
+                              />
+                            </div>
                           )}
                         </div>
-                      )}
-
-                      {event.attireRules && (
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold">Attire:</span>
-                          <span>{event.attireRules}</span>
-                        </div>
-                      )}
-
-                      {event.description && <p className="pt-2 opacity-80">{event.description}</p>}
-                    </div>
-
-                    {/* Saved RSVP Summary Badge or Shared-Passcode Invite Prompt */}
-                    {(() => {
-                      const hasExplicitUserRsvp =
-                        event.userRsvp !== undefined && event.userRsvp !== null;
-                      const canShowRsvp = !event.isReadOnly && (isGuest || hasExplicitUserRsvp);
-
-                      if (readOnlyRsvps) {
-                        if (!canShowRsvp) return null;
-                        const savedStatus = deriveSavedRsvpStatus(
-                          event.userRsvp,
-                          apiHouseholdMembers
-                        );
-                        if (savedStatus === 'pending' && effectiveRsvpOpen) {
-                          return null;
-                        }
-                        const statusLabel =
-                          savedStatus === 'attending'
-                            ? 'Attending'
-                            : savedStatus === 'declined'
-                              ? 'Declined'
-                              : 'Pending';
-                        const statusBadgeClass =
-                          savedStatus === 'attending'
-                            ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
-                            : savedStatus === 'declined'
-                              ? 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200 border-rose-300 dark:border-rose-700'
-                              : 'bg-gray-200 text-gray-800 dark:bg-zinc-700 dark:text-zinc-200 border-gray-300 dark:border-zinc-600';
-                        return (
-                          <div
-                            data-testid={`rsvp-readonly-summary-${event.id}`}
-                            className="mb-4 inline-flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800/80 px-3.5 py-2 text-xs"
-                          >
-                            <span className="font-semibold text-gray-700 dark:text-zinc-200">
-                              Saved RSVP:
-                            </span>
-                            <span
-                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-bold ${statusBadgeClass}`}
-                            >
-                              {statusLabel}
-                            </span>
-                          </div>
-                        );
-                      }
-
-                      if (!event.isReadOnly && effectiveRsvpOpen && !canShowRsvp) {
-                        return (
-                          <div
-                            data-testid={`rsvp-invite-prompt-${event.id}`}
-                            className="mb-6 p-4 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/25 text-gray-900 dark:text-zinc-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                          >
-                            <div className="space-y-0.5 text-xs sm:text-sm">
-                              <p className="font-semibold text-amber-950 dark:text-amber-100">
-                                Have a household invitation code?
-                              </p>
-                              <p className="text-amber-900/90 dark:text-amber-200/90">
-                                Enter your personal invitation code to RSVP, choose entrées, and share dietary notes for {event.title}.
-                              </p>
-                            </div>
-                            {onRequestInvitationCode ? (
-                              <button
-                                type="button"
-                                onClick={onRequestInvitationCode}
-                                className="px-4 py-2 rounded-lg bg-primary text-white text-xs font-semibold shadow-sm hover:opacity-90 transition-opacity shrink-0 self-start sm:self-center"
-                              >
-                                Enter Invitation Code
-                              </button>
-                            ) : (
-                              <Link
-                                href="/guest"
-                                className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-primary text-white text-xs font-semibold shadow-sm hover:opacity-90 transition-opacity shrink-0 self-start sm:self-center"
-                              >
-                                Enter Invitation Code
-                              </Link>
-                            )}
-                          </div>
-                        );
-                      }
-
-                      return null;
-                    })()}
-
-                    {/* Per-Event Calendar Export Dropdown */}
-                    {effectiveShowAddToCalendar && calendarEvent && (
-                      <div
-                        className="pt-2 border-t"
-                        style={{
-                          borderColor: 'var(--schedule-card-border)',
-                        }}
-                      >
-                        <AddToCalendar
-                          event={calendarEvent}
-                          eventId={event.id}
-                          downloadUrl={`/api/schedule/${event.id}/ics`}
-                        />
                       </div>
-                    )}
-                  </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
         )}
       </div>

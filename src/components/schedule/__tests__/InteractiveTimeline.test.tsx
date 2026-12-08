@@ -68,10 +68,13 @@ describe('InteractiveTimeline Component', () => {
     expect(screen.getByRole('tab', { name: 'Reception' })).toBeInTheDocument();
   });
 
-  it('renders event cards in ascending chronological order', () => {
+  it('renders day section headings and event cards in ascending chronological order', () => {
     render(<InteractiveTimeline events={sampleEvents} timezone="UTC" />);
 
-    const titles = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+    const dayHeadings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+    expect(dayHeadings).toEqual(['Friday, June 19, 2026', 'Saturday, June 20, 2026']);
+
+    const titles = screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent);
     expect(titles).toEqual(['Rehearsal Dinner', 'Wedding Ceremony', 'Evening Reception']);
   });
 
@@ -749,6 +752,195 @@ describe('InteractiveTimeline Component', () => {
       expect(await screen.findByText('Main Ceremony')).toBeInTheDocument();
       expect(screen.getByText('Black Tie Optional')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /add to calendar/i })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Day grouping, day jump navigation, and persistent timezone context', () => {
+    it('groups multi-day events under unique day headings in effectiveTimezone and omits repeated per-card dates', async () => {
+      const multiDayEvents: ContentNodeDTO[] = [
+        {
+          id: 'ev-fri',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Welcome Cocktails',
+            // 2026-09-19T00:30:00Z is Friday, September 18, 2026 at 7:30 PM CDT in America/Chicago
+            startTime: '2026-09-19T00:30:00.000Z',
+            endTime: '2026-09-19T02:30:00.000Z',
+            categoryTags: ['Welcome'],
+          },
+          createdAt: new Date('2026-01-01'),
+          updatedAt: new Date('2026-01-01'),
+        },
+        {
+          id: 'ev-sat-1',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Wedding Ceremony',
+            // 2026-09-19T21:00:00Z is Saturday, September 19, 2026 at 4:00 PM CDT
+            startTime: '2026-09-19T21:00:00.000Z',
+            endTime: '2026-09-19T22:00:00.000Z',
+            categoryTags: ['Ceremony'],
+          },
+          createdAt: new Date('2026-01-02'),
+          updatedAt: new Date('2026-01-02'),
+        },
+        {
+          id: 'ev-sat-2',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Reception Dinner',
+            // 2026-09-20T00:00:00Z is Saturday, September 19, 2026 at 7:00 PM CDT
+            startTime: '2026-09-20T00:00:00.000Z',
+            endTime: '2026-09-20T04:00:00.000Z',
+            categoryTags: ['Reception'],
+          },
+          createdAt: new Date('2026-01-03'),
+          updatedAt: new Date('2026-01-03'),
+        },
+      ];
+
+      const { container } = render(
+        <InteractiveTimeline events={multiDayEvents} timezone="America/Chicago" />
+      );
+
+      // Unique day headings in America/Chicago (both Saturday events grouped under one heading)
+      const dayHeadings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+      expect(dayHeadings).toEqual([
+        'Friday, September 18, 2026',
+        'Saturday, September 19, 2026',
+      ]);
+
+      // Each date string appears only once (no repeated per-card date headers)
+      expect(screen.getAllByText('Saturday, September 19, 2026')).toHaveLength(1);
+      expect(screen.getAllByText('Friday, September 18, 2026')).toHaveLength(1);
+
+      // Saturday group contains both Wedding Ceremony and Reception Dinner
+      const saturdayGroup = screen.getByTestId('timeline-day-group-2026-09-19');
+      expect(within(saturdayGroup).getByRole('heading', { level: 4, name: 'Wedding Ceremony' })).toBeInTheDocument();
+      expect(within(saturdayGroup).getByRole('heading', { level: 4, name: 'Reception Dinner' })).toBeInTheDocument();
+
+      // Day jump nav renders links to each day anchor and smoothly scrolls on click
+      const jumpNav = screen.getByTestId('timeline-day-jump-nav');
+      const jumpLinks = within(jumpNav).getAllByRole('link');
+      expect(jumpLinks).toHaveLength(2);
+      expect(jumpLinks[0]).toHaveAttribute('href', '#timeline-day-2026-09-18');
+      expect(jumpLinks[1]).toHaveAttribute('href', '#timeline-day-2026-09-19');
+
+      const scrollIntoViewMock = jest.fn();
+      saturdayGroup.scrollIntoView = scrollIntoViewMock;
+      fireEvent.click(jumpLinks[1]);
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: 'smooth',
+        block: 'start',
+      });
+
+      // Category filtering hides empty day groups and hides the jump bar when only 1 day remains
+      fireEvent.click(screen.getByRole('tab', { name: 'Ceremony' }));
+      expect(screen.queryByTestId('timeline-day-group-2026-09-18')).not.toBeInTheDocument();
+      expect(screen.getByTestId('timeline-day-group-2026-09-19')).toBeInTheDocument();
+      expect(screen.queryByTestId('timeline-day-jump-nav')).not.toBeInTheDocument();
+
+      expect(await axe(container)).toHaveNoViolations();
+    });
+
+    it('hides multi-day jump bar for single-day schedules while displaying the day heading once', async () => {
+      const singleDayEvents: ContentNodeDTO[] = [sampleEvents[1], sampleEvents[2]];
+      const { container } = render(
+        <InteractiveTimeline events={singleDayEvents} timezone="UTC" />
+      );
+
+      expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual([
+        'Saturday, June 20, 2026',
+      ]);
+      expect(screen.queryByTestId('timeline-day-jump-nav')).not.toBeInTheDocument();
+      expect(await axe(container)).toHaveNoViolations();
+    });
+
+    it('places events missing a valid startTime into a trailing Date To Be Announced group', async () => {
+      const mixedEvents: ContentNodeDTO[] = [
+        {
+          id: 'ev-tba-1',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Farewell Brunch',
+            startTime: '',
+            categoryTags: ['Dining'],
+          },
+          createdAt: new Date('2026-01-01'),
+          updatedAt: new Date('2026-01-01'),
+        },
+        sampleEvents[0],
+      ];
+
+      const { container } = render(
+        <InteractiveTimeline events={mixedEvents} timezone="UTC" />
+      );
+
+      const dayHeadings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
+      expect(dayHeadings).toEqual(['Friday, June 19, 2026', 'Date To Be Announced']);
+
+      const tbaGroup = screen.getByTestId('timeline-day-group-tba');
+      expect(within(tbaGroup).getByRole('heading', { level: 4, name: 'Farewell Brunch' })).toBeInTheDocument();
+      expect(await axe(container)).toHaveNoViolations();
+    });
+
+    it('appends a single DST-accurate short timezone abbreviation to time badges without duplicating on ranges', () => {
+      const dstEvents: ContentNodeDTO[] = [
+        {
+          id: 'ev-summer-range',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Summer Ceremony',
+            startTime: '2026-09-19T21:00:00.000Z',
+            endTime: '2026-09-19T22:00:00.000Z',
+            categoryTags: ['Ceremony'],
+          },
+          createdAt: new Date('2026-01-01'),
+          updatedAt: new Date('2026-01-01'),
+        },
+        {
+          id: 'ev-winter-single',
+          type: 'Schedule',
+          tags: ['Schedule'],
+          data: {
+            title: 'Winter Brunch',
+            startTime: '2026-12-20T16:00:00.000Z',
+            categoryTags: ['Dining'],
+          },
+          createdAt: new Date('2026-01-02'),
+          updatedAt: new Date('2026-01-02'),
+        },
+      ];
+
+      render(<InteractiveTimeline events={dstEvents} timezone="America/Chicago" />);
+
+      const summerTimeEl = screen.getByText('4:00 PM – 5:00 PM CDT');
+      expect(summerTimeEl.tagName).toBe('TIME');
+      expect(summerTimeEl.textContent?.match(/CDT/g)).toHaveLength(1);
+
+      const winterTimeEl = screen.getByText('10:00 AM CST');
+      expect(winterTimeEl.tagName).toBe('TIME');
+      expect(winterTimeEl.textContent?.match(/CST/g)).toHaveLength(1);
+    });
+
+    it('renders unconditional venue timezone context even when hideStatusBanner is true and no RSVP deadline is active', async () => {
+      const { container } = render(
+        <InteractiveTimeline
+          events={sampleEvents}
+          timezone="America/Chicago"
+          hideStatusBanner
+        />
+      );
+
+      const tzBar = screen.getByTestId('timeline-timezone-context');
+      expect(tzBar).toHaveTextContent('All times in Central Time (CT)');
+      expect(screen.queryByTestId('schedule-rsvp-deadline-banner')).not.toBeInTheDocument();
+      expect(await axe(container)).toHaveNoViolations();
     });
   });
 });
