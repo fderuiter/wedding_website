@@ -551,5 +551,153 @@ describe('SubEventAdminService', () => {
         })
       ).rejects.toThrow('Start time is required when an end time is provided.');
     });
+
+    it('prunes deleted question IDs, removed choices, removed meal IDs, and InvitationCode.rsvpDraft on update', async () => {
+      mockPrismaClient.subEvent.findUnique.mockResolvedValue({
+        id: 'se-1',
+        title: 'Evening Reception',
+        isPrivate: false,
+        mealOptions: [
+          { id: 'm-salmon', label: 'Salmon', dietaryTags: [] },
+          { id: 'm-beef', label: 'Beef', dietaryTags: [] },
+        ],
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM', '6:00 PM'],
+          },
+          {
+            id: 'q-deleted',
+            prompt: 'Old question?',
+            type: 'text',
+            required: false,
+            options: [],
+          },
+        ],
+      });
+
+      const rsvpUpdates: any[] = [];
+      const memberMealUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const invCodeUpdates: any[] = [];
+
+      mockPrismaClient.subEventRsvp = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'rsvp-1',
+            invitationCodeId: 'inv-1',
+            customAnswers: {
+              'q-shuttle': '6:00 PM',
+              'q-deleted': 'Legacy reply',
+            },
+            mealSelections: ['m-salmon', 'm-beef'],
+          },
+        ]),
+        update: jest.fn().mockImplementation((args: any) => {
+          rsvpUpdates.push(args);
+          return Promise.resolve({ id: args.where.id });
+        }),
+      };
+      mockPrismaClient.subEventMemberRsvp = {
+        updateMany: memberMealUpdateMany,
+      };
+      mockPrismaClient.invitationCode = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'inv-1',
+            extraFields: {
+              rsvpDraft: {
+                updatedAt: '2026-08-01T00:00:00.000Z',
+                events: {
+                  'se-1': {
+                    status: 'attending',
+                    mealSelections: ['m-salmon', 'm-beef'],
+                    customAnswers: {
+                      'q-shuttle': '6:00 PM',
+                      'q-deleted': 'Draft legacy reply',
+                    },
+                    memberRsvps: [
+                      {
+                        householdMemberId: 'hm-1',
+                        status: 'attending',
+                        mealOptionId: 'm-beef',
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ]),
+        update: jest.fn().mockImplementation((args: any) => {
+          invCodeUpdates.push(args);
+          return Promise.resolve({ id: args.where.id });
+        }),
+      };
+      mockPrismaClient.subEvent.update.mockImplementation(({ where, data }: any) =>
+        Promise.resolve({ id: where.id, ...data })
+      );
+
+      // Remove m-beef, remove '6:00 PM' choice, and delete q-deleted
+      await service.update('se-1', {
+        mealOptions: [{ id: 'm-salmon', label: 'Salmon', dietaryTags: [] }],
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM'],
+          },
+        ],
+      } as any);
+
+      // SubEventRsvp row had deleted question, removed choice, and removed meal pruned
+      expect(rsvpUpdates).toContainEqual({
+        where: { id: 'rsvp-1' },
+        data: {
+          customAnswers: {},
+          mealSelections: ['m-salmon'],
+        },
+      });
+
+      // SubEventMemberRsvp cleared removed mealOptionId
+      expect(memberMealUpdateMany).toHaveBeenCalledWith({
+        where: {
+          subEventRsvpId: { in: ['rsvp-1'] },
+          mealOptionId: { not: null, notIn: ['m-salmon'] },
+        },
+        data: { mealOptionId: null },
+      });
+
+      // InvitationCode.extraFields.rsvpDraft pruned deleted question, removed choice, and removed meal
+      expect(invCodeUpdates).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            where: { id: 'inv-1' },
+            data: expect.objectContaining({
+              extraFields: expect.objectContaining({
+                rsvpDraft: expect.objectContaining({
+                  events: expect.objectContaining({
+                    'se-1': expect.objectContaining({
+                      mealSelections: ['m-salmon', ''],
+                      customAnswers: {},
+                      memberRsvps: [
+                        expect.objectContaining({
+                          householdMemberId: 'hm-1',
+                          mealOptionId: null,
+                        }),
+                      ],
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        ])
+      );
+    });
   });
 });

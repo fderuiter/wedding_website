@@ -279,3 +279,152 @@ export function applyRsvpDraftPatch(
   return { nextExtraFields: baseExtra, draft: nextDraft };
 }
 
+export function filterActiveCustomAnswers(
+  rawAnswers: unknown,
+  activeQuestions?: ReadonlyArray<Pick<CustomRsvpQuestionDTO, 'id'>> | null
+): Record<string, string> {
+  const normalized = normalizeCustomAnswers(rawAnswers);
+  if (!Array.isArray(activeQuestions)) {
+    return normalized;
+  }
+  const activeIds = new Set(activeQuestions.map((q) => q.id.trim()).filter(Boolean));
+  const filtered: Record<string, string> = {};
+  for (const [qId, answer] of Object.entries(normalized)) {
+    if (activeIds.has(qId)) {
+      filtered[qId] = answer;
+    }
+  }
+  return filtered;
+}
+
+export interface PruneSubEventRsvpOptions {
+  validQuestions: ReadonlyArray<CustomRsvpQuestionDTO>;
+  validMealOptions: ReadonlyArray<MealOptionDTO>;
+  choiceRenames?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+}
+
+export function pruneCustomAnswersForQuestions(
+  rawAnswers: unknown,
+  validQuestions: ReadonlyArray<CustomRsvpQuestionDTO>,
+  choiceRenames?: ReadonlyMap<string, ReadonlyMap<string, string>>
+): { nextAnswers: Record<string, string>; mutated: boolean } {
+  const current = normalizeCustomAnswers(rawAnswers);
+  const questionById = new Map(validQuestions.map((q) => [q.id, q]));
+  const nextAnswers: Record<string, string> = {};
+  let mutated = false;
+
+  for (const [qId, val] of Object.entries(current)) {
+    const question = questionById.get(qId);
+    if (!question) {
+      mutated = true;
+      continue;
+    }
+    const renamed = choiceRenames?.get(qId)?.get(val);
+    const resolvedVal = renamed ?? val;
+    if (renamed && renamed !== val) {
+      mutated = true;
+    }
+    if (question.type === 'choice' && !question.options.includes(resolvedVal)) {
+      mutated = true;
+      continue;
+    }
+    nextAnswers[qId] = resolvedVal;
+  }
+
+  return { nextAnswers, mutated };
+}
+
+export function pruneRsvpDraftForSubEvent(
+  extraFields: unknown,
+  subEventId: string,
+  options: PruneSubEventRsvpOptions,
+  nowIso: string = new Date().toISOString()
+): { nextExtraFields: Record<string, unknown>; mutated: boolean } {
+  const baseExtra =
+    extraFields && typeof extraFields === 'object' && !Array.isArray(extraFields)
+      ? { ...(extraFields as Record<string, unknown>) }
+      : {};
+  const draft = extractRsvpDraft(baseExtra);
+  if (!draft?.events || !draft.events[subEventId]) {
+    return { nextExtraFields: baseExtra, mutated: false };
+  }
+
+  const eventDraft = draft.events[subEventId];
+  let mutated = false;
+  const validMealIds = new Set(options.validMealOptions.map((m) => m.id));
+
+  let nextCustomAnswers = eventDraft.customAnswers;
+  if (eventDraft.customAnswers && typeof eventDraft.customAnswers === 'object') {
+    const pruned = pruneCustomAnswersForQuestions(
+      eventDraft.customAnswers,
+      options.validQuestions,
+      options.choiceRenames
+    );
+    if (pruned.mutated) {
+      mutated = true;
+      nextCustomAnswers = pruned.nextAnswers;
+    }
+  }
+
+  let nextMealSelections = eventDraft.mealSelections;
+  if (Array.isArray(eventDraft.mealSelections)) {
+    const updatedMeals =
+      validMealIds.size === 0
+        ? []
+        : eventDraft.mealSelections.map((mealId) => {
+          const trimmed = typeof mealId === 'string' ? mealId.trim() : '';
+          if (trimmed && !validMealIds.has(trimmed)) {
+            mutated = true;
+            return '';
+          }
+          return trimmed;
+        });
+    if (validMealIds.size === 0 && eventDraft.mealSelections.length > 0) {
+      mutated = true;
+    }
+    if (mutated) {
+      nextMealSelections = updatedMeals;
+    }
+  }
+
+  let nextMemberRsvps = eventDraft.memberRsvps;
+  if (Array.isArray(eventDraft.memberRsvps)) {
+    let memberMutated = false;
+    const updatedMembers = eventDraft.memberRsvps.map((mr) => {
+      const mealId = typeof mr.mealOptionId === 'string' ? mr.mealOptionId.trim() : '';
+      if (mealId && !validMealIds.has(mealId)) {
+        memberMutated = true;
+        return { ...mr, mealOptionId: null };
+      }
+      return mr;
+    });
+    if (memberMutated) {
+      mutated = true;
+      nextMemberRsvps = updatedMembers;
+    }
+  }
+
+  if (!mutated) {
+    return { nextExtraFields: baseExtra, mutated: false };
+  }
+
+  const nextEventDraft = {
+    ...eventDraft,
+    ...(nextCustomAnswers !== undefined ? { customAnswers: nextCustomAnswers } : {}),
+    ...(nextMealSelections !== undefined ? { mealSelections: nextMealSelections } : {}),
+    ...(nextMemberRsvps !== undefined ? { memberRsvps: nextMemberRsvps } : {}),
+  };
+
+  baseExtra.rsvpDraft = {
+    ...draft,
+    updatedAt: nowIso,
+    events: {
+      ...draft.events,
+      [subEventId]: nextEventDraft,
+    },
+  };
+
+  return { nextExtraFields: baseExtra, mutated: true };
+}
+
+

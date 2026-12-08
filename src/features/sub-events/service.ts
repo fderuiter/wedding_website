@@ -1391,7 +1391,7 @@ export class SubEventService {
 
     interface NormalizedMemberRsvpWrite {
       householdMemberId: string;
-      status: 'attending' | 'declined';
+      status: 'attending' | 'declined' | 'pending';
       mealOptionId: string | null;
       dietaryNotes: string | null;
     }
@@ -1443,6 +1443,7 @@ export class SubEventService {
 
       if (hasMemberRsvps) {
         const submittedMap = new Map<string, SubEventMemberRsvpItem>();
+        let respondedMemberCount = 0;
         for (const item of sub.memberRsvps!) {
           const memberId = item.householdMemberId.trim();
           if (!memberById.has(memberId)) {
@@ -1451,13 +1452,27 @@ export class SubEventService {
               `Household member "${memberId}" does not belong to your invitation.`
             );
           }
-          if (item.status !== 'attending' && item.status !== 'declined') {
+          if (
+            item.status !== 'attending' &&
+            item.status !== 'declined' &&
+            item.status !== 'pending'
+          ) {
             throw new ApiError(
               400,
-              'Please select Attending or Declined for each household member.'
+              'Please select Attending, Declined, or Pending for each household member.'
             );
           }
+          if (item.status === 'attending' || item.status === 'declined') {
+            respondedMemberCount += 1;
+          }
           submittedMap.set(memberId, item);
+        }
+
+        if (respondedMemberCount === 0) {
+          throw new ApiError(
+            400,
+            'Please select Attending or Declined for at least one household member before saving.'
+          );
         }
 
         const validMealIds = new Set(activeMeals.map((opt) => opt.id));
@@ -1465,7 +1480,9 @@ export class SubEventService {
 
         for (const member of householdMembers) {
           const submitted = submittedMap.get(member.id);
-          const memberStatus: 'attending' | 'declined' = submitted ? submitted.status : 'declined';
+          const memberStatus: 'attending' | 'declined' | 'pending' = submitted
+            ? submitted.status
+            : 'pending';
 
           if (typeof submitted?.fullName === 'string' && member.role !== 'PRIMARY') {
             const candidateName = submitted.fullName.trim();
@@ -2104,7 +2121,7 @@ export class SubEventService {
         const allMemberRsvpRows: Array<{
           subEventRsvpId: string;
           householdMemberId: string;
-          status: 'attending' | 'declined';
+          status: 'attending' | 'declined' | 'pending';
           mealOptionId: string | null;
           dietaryNotes: string | null;
         }> = [];
