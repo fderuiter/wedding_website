@@ -16,8 +16,12 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminBroadcast } from '@/hooks/admin/useAdminBroadcast';
 import { MAX_UPLOAD_SIZE, ACCEPTED_IMAGE_TYPES } from '@/utils/validation';
 import { FeatureId, resolveModuleConfig } from '@/lib/modules';
-import type { AddressLookupCandidate } from '@/components/admin/AddressLookupInput';
-import { isNonPlaceholderVenueText } from '@/utils/maps';
+import type {
+  AddressLookupCandidate,
+  CoordinateBadgeState,
+} from '@/components/admin/AddressLookupInput';
+import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
+import { formatCleanVenueParts, syncUnmodifiedStarterCopy } from '@/lib/setupCopy';
 import { stripPresetDefaultTokens } from '@/lib/theme/presets';
 import {
   DEFAULT_CEREMONY_TIME,
@@ -181,6 +185,7 @@ export default function AdminSettingsPage() {
     rows: ThemeOverrideRow[];
   } | null>(null);
   const [themeTokensError, setThemeTokensError] = useState('');
+  const [venueCoordsPending, setVenueCoordsPending] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [newProfileData, setNewProfileData] = useState({
     partner1Name: '',
@@ -547,6 +552,7 @@ export default function AdminSettingsPage() {
         twilioAuthToken: '',
       };
       setLocalConfig(nextSavedConfig);
+      setVenueCoordsPending(false);
       setSavedBaselineState({
         base: initialConfig as SettingsDraftConfig | null | undefined,
         config: nextSavedConfig,
@@ -612,6 +618,13 @@ export default function AdminSettingsPage() {
   const handleChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
       const { name, value } = e.target;
+      const isVenueAddressField =
+        name === 'venueName' ||
+        name === 'venueAddress' ||
+        name === 'venueCity' ||
+        name === 'venueState' ||
+        name === 'venueZip';
+      const isManualCoordField = name === 'latitude' || name === 'longitude';
       const nextFieldValue =
         e.target instanceof HTMLInputElement && e.target.type === 'checkbox'
           ? e.target.checked
@@ -620,6 +633,11 @@ export default function AdminSettingsPage() {
               ? ''
               : Number(value)
             : value;
+      if (isVenueAddressField) {
+        setVenueCoordsPending(true);
+      } else if (isManualCoordField) {
+        setVenueCoordsPending(false);
+      }
       setLocalConfig((prev) => {
         const next: SettingsDraftConfig = {
           ...(prev ?? {}),
@@ -629,6 +647,10 @@ export default function AdminSettingsPage() {
           next.brideName = value;
         } else if (name === 'partner2Name') {
           next.groomName = value;
+        }
+        if (isVenueAddressField) {
+          next.latitude = 0;
+          next.longitude = 0;
         }
         return next;
       });
@@ -653,6 +675,7 @@ export default function AdminSettingsPage() {
 
   const handleAddressSelect = useCallback(
     (match: AddressLookupCandidate) => {
+      setVenueCoordsPending(false);
       setLocalConfig((prev) => ({
         ...(prev ?? {}),
         venueName:
@@ -708,6 +731,7 @@ export default function AdminSettingsPage() {
     const nextProfileId = e.target.value;
     if (nextProfileId === selectedProfileId) return;
     if (!(await confirmDiscardChanges())) return;
+    setVenueCoordsPending(false);
     setConfigOverride(null);
     setOverrideRowsState(null);
     setSavedBaselineState(null);
@@ -716,6 +740,7 @@ export default function AdminSettingsPage() {
   };
 
   const handlePreviewRestore = useCallback(() => {
+    setVenueCoordsPending(false);
     setConfigOverride(null);
     setOverrideRowsState(null);
     setSavedBaselineState(null);
@@ -747,11 +772,102 @@ export default function AdminSettingsPage() {
     [weddingDateVal, timezoneVal, ceremonyTimeVal, fallbackPreviewIso]
   );
 
+  const syncedStarterCopy = useMemo(() => {
+    if (!localConfig) return null;
+    const baselineWeddingDateIso = baselineConfig?.weddingDate
+      ? normalizeVenueWeddingDate(
+        baselineConfig.weddingDate,
+        baselineConfig.timezone || 'America/Chicago',
+        baselineConfig.ceremonyTime
+      )?.toISOString() ?? baselineConfig.weddingDate
+      : undefined;
+    return syncUnmodifiedStarterCopy(
+      baselineConfig
+        ? {
+          ...baselineConfig,
+          weddingDate: baselineWeddingDateIso,
+        }
+        : null,
+      {
+        ...localConfig,
+        weddingDate: draftPreviewWeddingDateIso,
+      }
+    );
+  }, [baselineConfig, localConfig, draftPreviewWeddingDateIso]);
+
+  const venueReverifyQuery = useMemo(
+    () =>
+      [
+        localConfig?.venueName,
+        localConfig?.venueAddress,
+        localConfig?.venueCity,
+        localConfig?.venueState,
+        localConfig?.venueZip,
+      ]
+        .filter((part) => isNonPlaceholderVenueText(part))
+        .map((part) => String(part).trim())
+        .join(', '),
+    [
+      localConfig?.venueName,
+      localConfig?.venueAddress,
+      localConfig?.venueCity,
+      localConfig?.venueState,
+      localConfig?.venueZip,
+    ]
+  );
+
+  const venueCoordinateStatus: CoordinateBadgeState | undefined = useMemo(() => {
+    if (venueCoordsPending) return 'pending';
+    const lat =
+      typeof localConfig?.latitude === 'number'
+        ? localConfig.latitude
+        : localConfig?.latitude !== undefined && localConfig.latitude !== ''
+          ? Number(localConfig.latitude)
+          : undefined;
+    const lng =
+      typeof localConfig?.longitude === 'number'
+        ? localConfig.longitude
+        : localConfig?.longitude !== undefined && localConfig.longitude !== ''
+          ? Number(localConfig.longitude)
+          : undefined;
+    if (hasValidCoordinates(lat, lng)) return 'verified';
+    return venueReverifyQuery ? 'unverified' : undefined;
+  }, [venueCoordsPending, localConfig?.latitude, localConfig?.longitude, venueReverifyQuery]);
+
+  const starterCopySyncNotice = useMemo(() => {
+    if (!syncedStarterCopy || syncedStarterCopy.refreshedFields.length === 0) {
+      return null;
+    }
+    const cleanVenue = formatCleanVenueParts({
+      venueName: localConfig?.venueName,
+      venueCity: localConfig?.venueCity,
+      venueState: localConfig?.venueState,
+    });
+    if (cleanVenue.cityState) {
+      return `Unmodified starter hero, story, and SEO copy will update to ${cleanVenue.cityState} automatically on save.`;
+    }
+    return 'Unmodified starter hero, story, and SEO copy will update automatically on save.';
+  }, [
+    syncedStarterCopy,
+    localConfig?.venueName,
+    localConfig?.venueCity,
+    localConfig?.venueState,
+  ]);
+
   const previewDraftData = useMemo(
     () =>
       localConfig
         ? {
           ...localConfig,
+          ...(syncedStarterCopy
+            ? {
+              heroTitle: syncedStarterCopy.heroTitle,
+              heroSubtitle: syncedStarterCopy.heroSubtitle,
+              storyText: syncedStarterCopy.storyText,
+              seoTitle: syncedStarterCopy.seoTitle,
+              seoDescription: syncedStarterCopy.seoDescription,
+            }
+            : {}),
           smtpPass: undefined,
           resendApiKey: undefined,
           sendgridApiKey: undefined,
@@ -768,7 +884,7 @@ export default function AdminSettingsPage() {
           weddingDate: draftPreviewWeddingDateIso,
         }
         : null,
-    [localConfig, draftPreviewWeddingDateIso]
+    [localConfig, syncedStarterCopy, draftPreviewWeddingDateIso]
   );
 
   return (
@@ -878,6 +994,9 @@ export default function AdminSettingsPage() {
                 venueZip={localConfig.venueZip || ''}
                 latitude={localConfig.latitude}
                 longitude={localConfig.longitude}
+                coordinateStatus={venueCoordinateStatus}
+                reverifyQuery={venueReverifyQuery}
+                starterCopySyncNotice={starterCopySyncNotice}
                 onChange={handleChange}
                 onAddressSelect={handleAddressSelect}
               />
@@ -918,6 +1037,21 @@ export default function AdminSettingsPage() {
                 storyText={localConfig.storyText || ''}
                 venueDescription={localConfig.venueDescription || ''}
                 travelAdvice={localConfig.travelAdvice || ''}
+                derivedHeroTitlePreview={
+                  syncedStarterCopy?.refreshedFields.includes('heroTitle')
+                    ? syncedStarterCopy.heroTitle
+                    : undefined
+                }
+                derivedHeroSubtitlePreview={
+                  syncedStarterCopy?.refreshedFields.includes('heroSubtitle')
+                    ? syncedStarterCopy.heroSubtitle
+                    : undefined
+                }
+                derivedStoryTextPreview={
+                  syncedStarterCopy?.refreshedFields.includes('storyText')
+                    ? syncedStarterCopy.storyText
+                    : undefined
+                }
                 onChange={handleChange}
               />
 
@@ -997,6 +1131,16 @@ export default function AdminSettingsPage() {
                 seoKeywords={localConfig.seoKeywords || ''}
                 faviconUrl={localConfig.faviconUrl || ''}
                 ogImageUrl={localConfig.ogImageUrl || ''}
+                derivedSeoTitlePreview={
+                  syncedStarterCopy?.refreshedFields.includes('seoTitle')
+                    ? syncedStarterCopy.seoTitle
+                    : undefined
+                }
+                derivedSeoDescriptionPreview={
+                  syncedStarterCopy?.refreshedFields.includes('seoDescription')
+                    ? syncedStarterCopy.seoDescription
+                    : undefined
+                }
                 onChange={handleChange}
                 onUpload={handleUpload}
               />

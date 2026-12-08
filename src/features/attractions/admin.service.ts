@@ -6,45 +6,84 @@ import { geocodeBestMatch } from '@/lib/geocoding';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { AttractionInputSchema, AttractionDTO } from './schemas';
 
-async function mapAttractionData(data: any, client?: any, author?: string): Promise<any> {
+async function mapAttractionData(
+  data: any,
+  client?: any,
+  author?: string,
+  existing?: Partial<AttractionDTO> | null,
+): Promise<any> {
   const mapped = await handleMediaFields(data, 'imageId', 'imageUrl', 'imageAlt', 'imageDecorative', client, author);
 
-  if (
-    mapped &&
-    typeof mapped === 'object' &&
-    mapped.latitude !== undefined &&
-    mapped.longitude !== undefined &&
-    !hasValidCoordinates(mapped.latitude, mapped.longitude)
-  ) {
-    const rawDirections = typeof mapped.directions === 'string' ? mapped.directions.trim() : '';
-    const isDirectionsText =
-      isNonPlaceholderVenueText(rawDirections) &&
-      !rawDirections.startsWith('http://') &&
-      !rawDirections.startsWith('https://') &&
-      !rawDirections.startsWith('//') &&
-      !rawDirections.startsWith('/');
+  if (mapped && typeof mapped === 'object') {
+    const effectiveLat = mapped.latitude !== undefined ? mapped.latitude : existing?.latitude;
+    const effectiveLng = mapped.longitude !== undefined ? mapped.longitude : existing?.longitude;
+    const incomingHasValidCoords = hasValidCoordinates(effectiveLat, effectiveLng);
 
-    let venueCity = '';
-    let venueState = '';
-    if (!isDirectionsText && isNonPlaceholderVenueText(mapped.name)) {
-      try {
-        const config = await getAppConfig();
-        venueCity = config.venueCity || '';
-        venueState = config.venueState || '';
-      } catch {
-        // Ignore config lookup errors in isolated contexts
-      }
-    }
-
-    const match = await geocodeBestMatch(
-      isDirectionsText
-        ? [mapped.name, rawDirections]
-        : [mapped.name, venueCity, venueState]
+    const nameChanged = Boolean(
+      existing &&
+        typeof mapped.name === 'string' &&
+        mapped.name.trim() !== (existing.name ?? '').trim(),
+    );
+    const directionsChanged = Boolean(
+      existing &&
+        typeof mapped.directions === 'string' &&
+        mapped.directions.trim() !== (existing.directions ?? '').trim(),
+    );
+    const addressChanged = nameChanged || directionsChanged;
+    const coordsExplicitlyChanged = Boolean(
+      existing &&
+        incomingHasValidCoords &&
+        mapped.latitude !== undefined &&
+        mapped.longitude !== undefined &&
+        (mapped.latitude !== existing.latitude || mapped.longitude !== existing.longitude),
     );
 
-    if (match) {
-      mapped.latitude = match.latitude;
-      mapped.longitude = match.longitude;
+    const shouldGeocode =
+      (mapped.latitude !== undefined &&
+        mapped.longitude !== undefined &&
+        !incomingHasValidCoords) ||
+      (addressChanged && !coordsExplicitlyChanged);
+
+    if (shouldGeocode) {
+      const effectiveName = typeof mapped.name === 'string' ? mapped.name : (existing?.name ?? '');
+      const rawDirections =
+        typeof mapped.directions === 'string'
+          ? mapped.directions.trim()
+          : typeof existing?.directions === 'string'
+            ? existing.directions.trim()
+            : '';
+      const isDirectionsText =
+        isNonPlaceholderVenueText(rawDirections) &&
+        !rawDirections.startsWith('http://') &&
+        !rawDirections.startsWith('https://') &&
+        !rawDirections.startsWith('//') &&
+        !rawDirections.startsWith('/');
+
+      let venueCity = '';
+      let venueState = '';
+      if (!isDirectionsText && isNonPlaceholderVenueText(effectiveName)) {
+        try {
+          const config = await getAppConfig();
+          venueCity = config.venueCity || '';
+          venueState = config.venueState || '';
+        } catch {
+          // Ignore config lookup errors in isolated contexts
+        }
+      }
+
+      const match = await geocodeBestMatch(
+        isDirectionsText
+          ? [effectiveName, rawDirections]
+          : [effectiveName, venueCity, venueState]
+      );
+
+      if (match) {
+        mapped.latitude = match.latitude;
+        mapped.longitude = match.longitude;
+      } else {
+        mapped.latitude = 0;
+        mapped.longitude = 0;
+      }
     }
   }
 
@@ -66,5 +105,21 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
 
   protected async preSave(data: any, client?: any, author?: string): Promise<any> {
     return await mapAttractionData(data, client, author);
+  }
+
+  override async update(id: string, data: any, author: string = 'Admin'): Promise<AttractionDTO> {
+    return this.repo.transaction(async (txRepo) => {
+      await this.validate(data, txRepo.client);
+      const existing =
+        typeof txRepo.findUnique === 'function'
+          ? await txRepo.findUnique(id)
+          : typeof this.repo.findUnique === 'function'
+            ? await this.repo.findUnique(id)
+            : null;
+      const processedData = await mapAttractionData(data, txRepo.client, author, existing);
+      const record = await txRepo.update(id, processedData);
+      await this.createSnapshot(record.id, record, author, txRepo.client);
+      return record;
+    });
   }
 }

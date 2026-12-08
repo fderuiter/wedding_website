@@ -1385,4 +1385,162 @@ describe('toAppConfigDbPayload mapper', () => {
     expect(snapshotCall.data.data.features).toEqual(hiddenFeatures);
     expect(snapshotCall.data.data.smtpPass).toBeUndefined();
   });
+
+  it('re-geocodes when venue address changes with stale non-zero coordinates and resets to (0, 0) on geocode miss', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    const mockGeocode = geocodeBestMatch as jest.MockedFunction<
+      typeof geocodeBestMatch
+    >;
+    mockGeocode.mockClear();
+
+    // 1. Address edited with stale coords -> geocode match updates pin
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      id: 'global',
+      venueName: 'Old Venue',
+      venueAddress: '100 Old Rd',
+      venueCity: 'Austin',
+      venueState: 'TX',
+      venueZip: '78701',
+      latitude: 30.2672,
+      longitude: -97.7431,
+    });
+    mockGeocode.mockResolvedValueOnce({
+      displayName: 'New Venue, 200 New St, Seattle, WA 98101, USA',
+      name: 'New Venue',
+      streetAddress: '200 New St',
+      city: 'Seattle',
+      state: 'WA',
+      zip: '98101',
+      country: 'USA',
+      latitude: 47.6062,
+      longitude: -122.3321,
+    });
+
+    const matchRes = await PUT(
+      makeAuthReq({
+        ...validConfigData,
+        venueName: 'New Venue',
+        venueAddress: '200 New St',
+        venueCity: 'Seattle',
+        venueState: 'WA',
+        venueZip: '98101',
+        // Stale coords unchanged
+        latitude: 30.2672,
+        longitude: -97.7431,
+      }),
+    );
+    expect(matchRes.status).toBe(200);
+    expect(mockPrisma.appConfig.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          latitude: 47.6062,
+          longitude: -122.3321,
+        }),
+      }),
+    );
+
+    // 2. Address edited -> geocode returns null -> resets to (0, 0)
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      id: 'global',
+      venueName: 'New Venue',
+      venueAddress: '200 New St',
+      venueCity: 'Seattle',
+      venueState: 'WA',
+      venueZip: '98101',
+      latitude: 47.6062,
+      longitude: -122.3321,
+    });
+    mockGeocode.mockResolvedValueOnce(null);
+
+    const missRes = await PUT(
+      makeAuthReq({
+        ...validConfigData,
+        venueName: 'Unmapped Barn',
+        venueAddress: '999 Mystery Ln',
+        venueCity: 'Nowhere',
+        venueState: 'MT',
+        venueZip: '59001',
+        latitude: 47.6062,
+        longitude: -122.3321,
+      }),
+    );
+    expect(missRes.status).toBe(200);
+    expect(mockPrisma.appConfig.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          latitude: 0,
+          longitude: 0,
+        }),
+      }),
+    );
+  });
+
+  it('auto-refreshes unmodified starter hero and SEO copy on PUT while preserving custom storyText', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    const mockGeocode = geocodeBestMatch as jest.MockedFunction<
+      typeof geocodeBestMatch
+    >;
+    mockGeocode.mockClear();
+    const { synthesizeSetupStarterCopy } = await import('@/lib/setupCopy');
+    const oldStarter = synthesizeSetupStarterCopy({
+      partner1Name: 'Alice',
+      partner2Name: 'Bob',
+      weddingDate: '2028-06-20T16:00:00.000Z',
+      venueName: 'Old Hall',
+      venueCity: 'Austin',
+      venueState: 'TX',
+    });
+
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      id: 'global',
+      partner1Name: 'Alice',
+      partner2Name: 'Bob',
+      brideName: 'Alice',
+      groomName: 'Bob',
+      weddingDate: new Date('2028-06-20T16:00:00.000Z'),
+      venueName: 'Old Hall',
+      venueCity: 'Austin',
+      venueState: 'TX',
+      heroTitle: oldStarter.heroTitle,
+      heroSubtitle: oldStarter.heroSubtitle,
+      storyText: 'Our custom story written by hand.',
+      seoTitle: oldStarter.seoTitle,
+      seoDescription: oldStarter.seoDescription,
+    });
+    mockGeocode.mockResolvedValueOnce(null);
+
+    const req = makeAuthReq({
+      ...validConfigData,
+      partner1Name: 'Clara',
+      partner2Name: 'Bob',
+      brideName: 'Clara',
+      groomName: 'Bob',
+      weddingDate: '2028-06-20T16:00:00.000Z',
+      venueName: 'Botanical Hall',
+      venueCity: 'Seattle',
+      venueState: 'WA',
+      heroTitle: oldStarter.heroTitle,
+      heroSubtitle: oldStarter.heroSubtitle,
+      storyText: 'Our custom story written by hand.',
+      seoTitle: oldStarter.seoTitle,
+      seoDescription: oldStarter.seoDescription,
+    });
+
+    const res = await PUT(req);
+    expect(res.status).toBe(200);
+    expect(mockPrisma.appConfig.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          heroTitle: 'Clara & Bob',
+          heroSubtitle: expect.stringContaining('Botanical Hall in Seattle, WA'),
+          storyText: 'Our custom story written by hand.',
+          seoTitle: "Clara & Bob's Wedding",
+          seoDescription: expect.stringContaining('Botanical Hall in Seattle, WA'),
+        }),
+      }),
+    );
+  });
 });

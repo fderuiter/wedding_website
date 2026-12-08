@@ -79,7 +79,7 @@ describe('AdminSetupPage (/admin/setup)', () => {
     }
   });
 
-  it('redirects to /admin/dashboard when setupCompleted is true on an initialized site', async () => {
+  it('redirects to /admin/dashboard/settings when setupCompleted is true on an initialized site', async () => {
     (getAppConfig as jest.Mock).mockResolvedValue({
       id: 'global',
       partner1Name: 'Alex',
@@ -92,7 +92,7 @@ describe('AdminSetupPage (/admin/setup)', () => {
     });
 
     await expect(AdminSetupPage()).rejects.toThrow('NEXT_REDIRECT');
-    expect(redirect).toHaveBeenCalledWith('/admin/dashboard');
+    expect(redirect).toHaveBeenCalledWith('/admin/dashboard/settings');
   });
 
   it('mounts SetupWizard with hydrated initialSavedConfig when setupCompleted is false', async () => {

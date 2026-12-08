@@ -4,6 +4,7 @@ import {
   hasCustomStoryText,
   hasNonPlaceholderVenueDetails,
   resolveSetupCopyField,
+  syncUnmodifiedStarterCopy,
   synthesizeSetupStarterCopy,
 } from '@/lib/setupCopy';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
@@ -752,6 +753,7 @@ export async function handleSetupAndSettingsWorkflowRoutes(
       const body = await readJsonBody(request);
       const updated = store.mutate((draft) => {
         const config = getActiveAppConfig(draft);
+        const previousSnapshot = { ...config };
         const editableStringFields = [
           'partner1Name',
           'partner2Name',
@@ -834,6 +836,12 @@ export async function handleSetupAndSettingsWorkflowRoutes(
             config.weddingDate = normalizedSettingsInstant.toISOString();
           }
         }
+        const syncedCopy = syncUnmodifiedStarterCopy(previousSnapshot, config);
+        config.heroTitle = syncedCopy.heroTitle;
+        config.heroSubtitle = syncedCopy.heroSubtitle;
+        config.storyText = syncedCopy.storyText;
+        config.seoTitle = syncedCopy.seoTitle;
+        config.seoDescription = syncedCopy.seoDescription;
         if (typeof body.latitude === 'number') config.latitude = body.latitude;
         if (typeof body.longitude === 'number') config.longitude = body.longitude;
         if (typeof body.showCountdown === 'boolean') {

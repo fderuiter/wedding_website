@@ -308,6 +308,78 @@ describe('AttractionEditorForm', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('clears stored coordinates when editing name or directions and refreshes all fields on new lookup selection', async () => {
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            displayName: 'The Langham, 330 N Wabash Ave, Chicago, IL 60611, USA',
+            name: 'The Langham',
+            streetAddress: '330 N Wabash Ave',
+            city: 'Chicago',
+            state: 'IL',
+            zip: '60611',
+            country: 'USA',
+            latitude: 41.8886,
+            longitude: -87.6276,
+          },
+        ],
+      }),
+    }) as unknown as typeof fetch;
+
+    try {
+      const handleChange = jest.fn();
+      const existing = createMockAttraction({
+        name: 'Art Institute',
+        directions: '111 S Michigan Ave, Chicago, IL',
+        latitude: 41.8796,
+        longitude: -87.6237,
+      });
+
+      render(
+        <AttractionEditorForm
+          values={existing}
+          onChange={handleChange}
+          onSubmit={jest.fn()}
+          onCancel={jest.fn()}
+        />
+      );
+
+      expect(screen.getByText(/Verified pin \(41\.8796, -87\.6237\)/i)).toBeInTheDocument();
+
+      // Editing directions clears stale coordinates and shows pending badge
+      fireEvent.change(screen.getByLabelText('Directions URL'), {
+        target: { value: '200 N Columbus Dr, Chicago, IL' },
+      });
+      expect(handleChange).toHaveBeenCalledWith({
+        directions: '200 N Columbus Dr, Chicago, IL',
+        latitude: 0,
+        longitude: 0,
+      });
+      expect(screen.getByText('Pin updates on save')).toBeInTheDocument();
+
+      // Selecting a new lookup candidate refreshes name, directions, latitude, and longitude together
+      const combobox = screen.getByRole('combobox', { name: 'Search Address' });
+      fireEvent.change(combobox, { target: { value: 'The Langham' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Lookup' }));
+
+      const listbox = await screen.findByRole('listbox');
+      fireEvent.click(within(listbox).getByRole('option'));
+
+      expect(handleChange).toHaveBeenCalledWith({
+        latitude: 41.8886,
+        longitude: -87.6276,
+        name: 'The Langham',
+        directions: '330 N Wabash Ave, Chicago, IL 60611',
+      });
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });
 
 describe('AttractionCard', () => {

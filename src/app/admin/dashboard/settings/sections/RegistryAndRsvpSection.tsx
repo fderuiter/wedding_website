@@ -466,6 +466,9 @@ interface NarrativeContentSectionProps {
   storyText: string;
   venueDescription: string;
   travelAdvice: string;
+  derivedHeroTitlePreview?: string;
+  derivedHeroSubtitlePreview?: string;
+  derivedStoryTextPreview?: string;
   onChange: SettingsFieldChangeHandler;
 }
 
@@ -475,6 +478,9 @@ export const NarrativeContentSection = React.memo(function NarrativeContentSecti
   storyText,
   venueDescription,
   travelAdvice,
+  derivedHeroTitlePreview,
+  derivedHeroSubtitlePreview,
+  derivedStoryTextPreview,
   onChange,
 }: NarrativeContentSectionProps) {
   return (
@@ -484,15 +490,30 @@ export const NarrativeContentSection = React.memo(function NarrativeContentSecti
         <FormGroup>
           <Label>Hero Title</Label>
           <Input type="text" name="heroTitle" value={heroTitle} onChange={onChange} />
+          {derivedHeroTitlePreview && (
+            <FormMessage role="none" data-testid="derived-hero-title-preview">
+              Auto-updates on save to: {derivedHeroTitlePreview}
+            </FormMessage>
+          )}
         </FormGroup>
         <FormGroup>
           <Label>Hero Subtitle</Label>
           <Input type="text" name="heroSubtitle" value={heroSubtitle} onChange={onChange} />
+          {derivedHeroSubtitlePreview && (
+            <FormMessage role="none" data-testid="derived-hero-subtitle-preview">
+              Auto-updates on save to: {derivedHeroSubtitlePreview}
+            </FormMessage>
+          )}
         </FormGroup>
       </div>
       <FormGroup>
         <Label>Our Story</Label>
         <Textarea name="storyText" value={storyText} onChange={onChange} rows={6} />
+        {derivedStoryTextPreview && (
+          <FormMessage role="none" data-testid="derived-story-text-preview">
+            Auto-updates on save to: {derivedStoryTextPreview}
+          </FormMessage>
+        )}
       </FormGroup>
       <FormGroup>
         <Label>Venue Description</Label>

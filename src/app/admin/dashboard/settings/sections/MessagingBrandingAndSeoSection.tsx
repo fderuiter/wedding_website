@@ -628,6 +628,8 @@ interface SeoMetadataSectionProps {
   seoKeywords: string;
   faviconUrl: string;
   ogImageUrl: string;
+  derivedSeoTitlePreview?: string;
+  derivedSeoDescriptionPreview?: string;
   onChange: SettingsFieldChangeHandler;
   onUpload: SettingsFileUploadHandler;
 }
@@ -638,6 +640,8 @@ export const SeoMetadataSection = React.memo(function SeoMetadataSection({
   seoKeywords,
   faviconUrl,
   ogImageUrl,
+  derivedSeoTitlePreview,
+  derivedSeoDescriptionPreview,
   onChange,
   onUpload,
 }: SeoMetadataSectionProps) {
@@ -648,6 +652,11 @@ export const SeoMetadataSection = React.memo(function SeoMetadataSection({
         <FormGroup>
           <Label>SEO Title</Label>
           <Input required type="text" name="seoTitle" value={seoTitle} onChange={onChange} />
+          {derivedSeoTitlePreview && (
+            <FormMessage role="none" data-testid="derived-seo-title-preview">
+              Auto-updates on save to: {derivedSeoTitlePreview}
+            </FormMessage>
+          )}
         </FormGroup>
         <FormGroup>
           <Label>SEO Description</Label>
@@ -658,6 +667,11 @@ export const SeoMetadataSection = React.memo(function SeoMetadataSection({
             value={seoDescription}
             onChange={onChange}
           />
+          {derivedSeoDescriptionPreview && (
+            <FormMessage role="none" data-testid="derived-seo-description-preview">
+              Auto-updates on save to: {derivedSeoDescriptionPreview}
+            </FormMessage>
+          )}
         </FormGroup>
       </div>
       <FormGroup>
