@@ -34,6 +34,7 @@ async function wipeAllTables() {
     prisma.subEvent.deleteMany(),
     prisma.contributor.deleteMany(),
     prisma.registryItem.deleteMany(),
+    prisma.externalRegistry.deleteMany(),
     prisma.invitationCode.deleteMany(),
     prisma.seatingTable.deleteMany(),
     prisma.attraction.deleteMany(),

@@ -1894,6 +1894,7 @@ export class SubEventService {
                 WHEN se."id" IS NOT NULL THEN json_build_object(
                   'id', se."id",
                   'title', se."title",
+                  'startTime', se."startTime",
                   'mealOptions', se."mealOptions",
                   'customQuestions', se."customQuestions"
                 )
@@ -2228,7 +2229,19 @@ export class SubEventService {
           });
         }
 
-        const effectiveRsvps = Array.from(mergedByEvent.values());
+        const effectiveRsvps = Array.from(mergedByEvent.values()).sort((a, b) => {
+          const aEvt = a.subEvent ?? subEventMap.get(a.subEventId);
+          const bEvt = b.subEvent ?? subEventMap.get(b.subEventId);
+          const aTime = aEvt?.startTime ? new Date(aEvt.startTime).getTime() : Number.MAX_SAFE_INTEGER;
+          const bTime = bEvt?.startTime ? new Date(bEvt.startTime).getTime() : Number.MAX_SAFE_INTEGER;
+          if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) {
+            return aTime - bTime;
+          }
+          const aTitle = typeof aEvt?.title === 'string' ? aEvt.title : '';
+          const bTitle = typeof bEvt?.title === 'string' ? bEvt.title : '';
+          if (aTitle !== bTitle) return aTitle.localeCompare(bTitle);
+          return String(a.subEventId ?? '').localeCompare(String(b.subEventId ?? ''));
+        });
         const hasAttending = effectiveRsvps.some((r) => r.status === 'attending');
         const hasDeclined = effectiveRsvps.some((r) => r.status === 'declined');
         const attendanceStatus: 'attending' | 'declined' | 'pending' = hasAttending
@@ -2383,7 +2396,18 @@ export class SubEventService {
           const rNames = normalizePlusOneNames(r.plusOneNames);
           const rAnswers = normalizeCustomAnswers(r.customAnswers);
 
-          const rMemberRsvps = Array.isArray(r.memberRsvps) ? r.memberRsvps : null;
+          const rMemberRsvps = Array.isArray(r.memberRsvps)
+            ? [...r.memberRsvps].sort((a, b) => {
+              const aOrder =
+                memberById.get(a.householdMemberId)?.displayOrder ?? Number.MAX_SAFE_INTEGER;
+              const bOrder =
+                memberById.get(b.householdMemberId)?.displayOrder ?? Number.MAX_SAFE_INTEGER;
+              if (aOrder !== bOrder) return aOrder - bOrder;
+              return String(a.householdMemberId ?? '').localeCompare(
+                String(b.householdMemberId ?? '')
+              );
+            })
+            : null;
 
           if (evtMealOpts.length > 0 && rMemberRsvps && rMemberRsvps.length > 0) {
             const optMap = new Map(evtMealOpts.map((o) => [o.id, o]));

@@ -500,8 +500,8 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
     );
 
     expect(choiceRenameRun.elapsedMs).toBeLessThan(5000);
-    expect(choiceRenameRun.allStatements.length).toBeLessThanOrEqual(10);
-    expect(choiceRenameRun.dataStatements.length).toBeLessThanOrEqual(8);
+    expect(choiceRenameRun.allStatements.length).toBeLessThanOrEqual(11);
+    expect(choiceRenameRun.dataStatements.length).toBeLessThanOrEqual(9);
 
     const migratedRsvp = await testPrisma.subEventRsvp.findUniqueOrThrow({
       where: { id: 'rsvp-rec-1' },

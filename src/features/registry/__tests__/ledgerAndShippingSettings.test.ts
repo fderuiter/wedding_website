@@ -317,6 +317,9 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
       await realPrisma.registryItem.deleteMany({
         where: { isSample: false },
       });
+      await realPrisma.externalRegistry.deleteMany({
+        where: { isSample: false },
+      });
 
       (getAppConfig as jest.Mock).mockResolvedValue({
         modules: { registry: true, groupGifting: true },
