@@ -8,6 +8,7 @@ import { Heading, type HeadingLevel } from '@/components/ui/Layout';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { sanitizeUrl } from '@/utils/validation';
+import { evaluateHotelCutoff } from '@/utils/hotelCutoff';
 import {
   resolveDirectionsUrl,
   formatDistanceFromVenue,
@@ -19,11 +20,13 @@ import {
  * @description Defines the props for the ThingsToDoCard component.
  * @property {AttractionDTO} attraction - The attraction object containing details to display.
  * @property {LatLonCoordinates | null} [venueCoords] - Optional primary wedding venue coordinates for distance display.
+ * @property {string | null} [timezone] - Optional venue IANA timezone for evaluating hotel block cutoff expiration.
  */
 interface ThingsToDoCardProps {
   attraction: AttractionDTO;
   venueCoords?: LatLonCoordinates | null;
   headingLevel?: HeadingLevel;
+  timezone?: string | null;
 }
 
 /**
@@ -37,6 +40,7 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
   attraction,
   venueCoords,
   headingLevel = 'h2',
+  timezone,
 }) => {
   const [copied, setCopied] = useState(false);
 
@@ -79,11 +83,12 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
 
   const isBookingUrlSafe = safeBookingUrl && isSafeUrl(safeBookingUrl);
   const isWebsiteUrlSafe = safeWebsiteUrl && isSafeUrl(safeWebsiteUrl);
+  const cutoff = evaluateHotelCutoff(attraction.cutoffDate, timezone);
 
   const hasHotelBlock = Boolean(
     attraction.promoCode?.trim() ||
     attraction.roomRate?.trim() ||
-    attraction.cutoffDate?.trim() ||
+    cutoff.displayDate ||
     (isBookingUrlSafe && safeBookingUrl) ||
     attraction.shuttleInfo?.trim()
   );
@@ -156,11 +161,26 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
               </div>
             )}
 
-            {attraction.cutoffDate && (
-              <div className="flex items-start p-2 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
-                <Icon name="Calendar" size={16} className="mr-2 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span><strong>Cutoff Date:</strong> {attraction.cutoffDate}</span>
-              </div>
+            {cutoff.displayDate && (
+              cutoff.isExpired ? (
+                <div
+                  role="alert"
+                  data-testid="hotel-cutoff-expired-banner"
+                  className="flex items-start gap-2 p-2.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800/60 text-xs font-medium"
+                >
+                  <Icon
+                    name="AlertTriangle"
+                    size={16}
+                    className="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400"
+                  />
+                  <span>Room block expired on {cutoff.displayDate}</span>
+                </div>
+              ) : (
+                <div className="flex items-start p-2 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
+                  <Icon name="Calendar" size={16} className="mr-2 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span><strong>Cutoff Date:</strong> {cutoff.displayDate}</span>
+                </div>
+              )
             )}
 
             {attraction.shuttleInfo && (
@@ -172,14 +192,29 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
 
             {isBookingUrlSafe && safeBookingUrl && (
               <div className="pt-1">
-                <AccessibleExternalLink
-                  href={safeBookingUrl}
-                  srContext={`for ${attraction.name}`}
-                  className="w-full min-h-11 inline-flex items-center justify-center px-4 py-2.5 bg-primary text-white font-semibold rounded-lg hover:bg-primary/90 transition-colors"
-                >
-                  <Icon name="ExternalLink" size={16} className="mr-2" />
-                  Book Hotel Block
-                </AccessibleExternalLink>
+                {cutoff.isExpired ? (
+                  <AccessibleExternalLink
+                    href={safeBookingUrl}
+                    srContext={`for ${attraction.name}`}
+                    className="w-full min-h-11 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
+                  >
+                    <span>Check Standard Rates (Block Expired)</span>
+                    <Icon
+                      name="ExternalLink"
+                      size={15}
+                      className="text-gray-500 dark:text-gray-400 shrink-0"
+                    />
+                  </AccessibleExternalLink>
+                ) : (
+                  <AccessibleExternalLink
+                    href={safeBookingUrl}
+                    srContext={`for ${attraction.name}`}
+                    className="w-full min-h-11 inline-flex items-center justify-center px-4 py-2.5 bg-primary text-white font-semibold rounded-lg hover:bg-primary/90 transition-colors"
+                  >
+                    <Icon name="ExternalLink" size={16} className="mr-2" />
+                    Book Hotel Block
+                  </AccessibleExternalLink>
+                )}
               </div>
             )}
           </div>

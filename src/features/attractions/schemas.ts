@@ -2,6 +2,23 @@ import { z } from 'zod';
 // eslint-disable-next-line no-restricted-imports
 import { createMediaAssociationSchema } from '@/features/media/schemas';
 import { safeUrlSchema, coordinateSchema, deriveAdminInputSchema } from '@/utils/validationPrimitives';
+import { isValidDateOnly } from '@/utils/zonedDateTime';
+import { parseHotelCutoffDate } from '@/utils/hotelCutoff';
+
+const attractionCutoffDateSchema = z
+  .string()
+  .nullable()
+  .transform((val) => {
+    if (val === null) return null;
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    return parseHotelCutoffDate(trimmed) ?? trimmed;
+  })
+  .refine(
+    (val) => val === null || isValidDateOnly(val),
+    { message: 'Cutoff date must be a valid YYYY-MM-DD date' }
+  )
+  .optional();
 
 export const AttractionSchema = z.object({
   id: z.string(),
@@ -16,7 +33,7 @@ export const AttractionSchema = z.object({
   promoCode: z.string().nullable().optional(),
   bookingUrl: safeUrlSchema,
   roomRate: z.string().nullable().optional(),
-  cutoffDate: z.string().nullable().optional(),
+  cutoffDate: attractionCutoffDateSchema,
   shuttleInfo: z.string().nullable().optional(),
   isSample: z.boolean().default(false),
   createdAt: z.date(),

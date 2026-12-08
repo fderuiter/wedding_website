@@ -10,6 +10,7 @@ import {
 } from '@/components/admin/AddressLookupInput';
 import { cn } from '@/utils/cn';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
+import { parseHotelCutoffDate } from '@/utils/hotelCutoff';
 import { withBasePath } from '@/lib/basePath';
 
 interface AttractionEditorFormProps {
@@ -113,6 +114,9 @@ export function AttractionEditorForm({
   };
 
   const HotelSubheadingTag = heading ? 'h4' : 'h3';
+  const rawCutoffDate = typeof values.cutoffDate === 'string' ? values.cutoffDate.trim() : '';
+  const normalizedCutoffDate = parseHotelCutoffDate(rawCutoffDate);
+  const hasUnparseableLegacyCutoff = Boolean(rawCutoffDate && !normalizedCutoffDate);
 
   return (
     <form ref={ref} onSubmit={handleFormSubmit} className={className}>
@@ -320,11 +324,15 @@ export function AttractionEditorForm({
               <Label {...labelIdProps('cutoffDate')}>Cutoff Date</Label>
               <Input
                 {...inputIdProps('cutoffDate')}
-                type="text"
-                placeholder="e.g. October 15, 2026"
-                value={values.cutoffDate ?? ''}
+                type="date"
+                value={normalizedCutoffDate ?? ''}
                 onChange={(e) => onChange({ cutoffDate: e.target.value })}
               />
+              {hasUnparseableLegacyCutoff && (
+                <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                  Previously saved as &ldquo;{rawCutoffDate}&rdquo;. Select a date to update it.
+                </p>
+              )}
             </FormGroup>
             <FormGroup>
               <Label {...labelIdProps('bookingUrl')}>Booking Link</Label>

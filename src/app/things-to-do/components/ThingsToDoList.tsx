@@ -16,6 +16,7 @@ interface ThingsToDoListProps {
   attractions: AttractionDTO[];
   defaultCenter?: [number, number];
   venue?: VenueMapPin | null;
+  timezone?: string | null;
 }
 
 const ThingsToDoMap = dynamic(() => import('./ThingsToDoMap'), {
@@ -27,6 +28,7 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
   attractions: initialAttractions,
   defaultCenter,
   venue,
+  timezone,
 }) => {
   const demo = useOptionalDemo();
   const demoOverrides = useStaticDemoPageOverrides();
@@ -121,6 +123,10 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
       ? { latitude: effectiveCenter[0], longitude: effectiveCenter[1] }
       : undefined;
 
+  const effectiveTimezone =
+    (demo?.isDemoMode ? demo.configOverrides.timezone : demoOverrides?.config?.timezone) ??
+    timezone;
+
   const filterStatusMessage =
     selectedCategories.length > 0
       ? `Showing ${filteredAttractions.length} ${
@@ -172,6 +178,7 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
                 key={attraction.id || attraction.name}
                 attraction={attraction}
                 venueCoords={venueCoords}
+                timezone={effectiveTimezone}
               />
             ))
           )}
