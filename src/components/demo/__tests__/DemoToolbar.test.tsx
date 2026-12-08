@@ -431,7 +431,7 @@ describe('DemoToolbar & DemoProvider', () => {
     expect(window.localStorage.getItem('isAdminLoggedIn')).toBeNull();
   });
 
-  it('renders nothing when demo mode is disabled and copies sample invite code when enabled', async () => {
+  it('renders nothing when demo mode is disabled and announces copied sample invite code via pre-mounted LiveStatusRegion without moving focus', async () => {
     const writeTextMock = jest.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: writeTextMock },
@@ -442,9 +442,28 @@ describe('DemoToolbar & DemoProvider', () => {
     expect(screen.queryByTestId('demo-toolbar')).not.toBeInTheDocument();
     disabledView.unmount();
 
-    renderDemoShell(true);
-    fireEvent.click(await screen.findByTestId('demo-sample-code-button'));
+    const { unmount } = renderDemoShell(true);
+    const copyButton = await screen.findByTestId('demo-sample-code-button');
+    const liveStatus = screen.getByTestId('demo-copy-code-status');
+    expect(liveStatus).toHaveAttribute('role', 'status');
+    expect(liveStatus).toHaveAttribute('aria-live', 'polite');
+    expect(liveStatus).toHaveAttribute('aria-atomic', 'true');
+    expect(liveStatus).toHaveClass('sr-only');
+    expect(liveStatus).toHaveTextContent('');
+
+    copyButton.focus();
+    fireEvent.click(copyButton);
     expect(writeTextMock).toHaveBeenCalledWith('SMITH2026');
+
+    await waitFor(() => {
+      expect(liveStatus).toHaveTextContent('Invite code SMITH2026 copied to clipboard.');
+    });
+    expect(copyButton).toHaveFocus();
+
+    const clearTimeoutSpy = jest.spyOn(global, 'clearTimeout');
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
   });
 
   it('has zero axe accessibility violations in light and dark modes', async () => {

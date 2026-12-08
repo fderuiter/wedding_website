@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within, act } from '@testing-librar
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { HouseholdRsvpWorkspace } from '../HouseholdRsvpWorkspace';
+import { WorkspaceEventCard } from '../rsvp-workspace/WorkspaceEventCard';
 import {
   deriveMemberDietaryBadges,
   formatRoleLabel,
@@ -1762,5 +1763,194 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     expect(document.getElementById(describedById!)).toHaveTextContent(
       /Please select Attending or Declined before saving/i
     );
+  });
+
+  it('announces standalone WorkspaceEventCard save success via inline role="status" in both relational and legacy modes and passes jest-axe', async () => {
+    const baseEvent = {
+      id: 'se-welcome',
+      title: 'Welcome Drinks',
+      startTime: '2026-10-16T22:00:00.000Z',
+      endTime: '2026-10-17T00:00:00.000Z',
+      category: 'Welcome',
+      locationName: 'Harbor Patio',
+      location: '100 Pier Way',
+      attireRules: 'Smart Casual',
+      description: 'Cocktails by the water.',
+      isPrivate: true,
+      isReadOnly: false,
+      mealOptions: [],
+      customQuestions: [],
+    };
+    const savedState = {
+      id: 'se-welcome',
+      baseline: {
+        status: 'attending' as const,
+        plusOneCount: 0,
+        plusOneNames: [],
+        dietaryNotes: '',
+        mealChoice: '',
+        mealSelections: [],
+        customAnswers: {},
+        memberRsvps: [{ householdMemberId: 'm-1', status: 'attending' as const, mealOptionId: '', dietaryNotes: '' }],
+      },
+      current: {
+        status: 'attending' as const,
+        plusOneCount: 0,
+        plusOneNames: [],
+        dietaryNotes: '',
+        mealChoice: '',
+        mealSelections: [],
+        customAnswers: {},
+        memberRsvps: [{ householdMemberId: 'm-1', status: 'attending' as const, mealOptionId: '', dietaryNotes: '' }],
+      },
+      state: 'success' as const,
+      isDirty: false,
+      isSubmitting: false,
+      message: 'Event RSVP saved!',
+      error: null,
+      fieldErrors: {},
+    };
+    const partyDrafts = [
+      {
+        id: 'm-1',
+        fullName: 'Alex Rivera',
+        baselineFullName: 'Alex Rivera',
+        role: 'PRIMARY' as const,
+        email: 'alex@example.com',
+        baselineEmail: 'alex@example.com',
+        phone: '',
+        baselinePhone: '',
+        dietaryNotes: '',
+        baselineDietaryNotes: '',
+        tags: [],
+        displayOrder: 0,
+      },
+    ];
+
+    const { container: relationalContainer, rerender } = render(
+      <WorkspaceEventCard
+        surfaceId="standalone"
+        event={baseEvent}
+        itemState={savedState}
+        partyDrafts={partyDrafts}
+        isRelationalMode
+        effectiveRsvpOpen
+        effectiveTimezone="UTC"
+        resolvedGuestName="Alex Rivera"
+        resolvedMaxPlusOnes={0}
+        isControlDisabled={false}
+        hasWorkspaceAlert={false}
+        onUpdateRsvp={jest.fn()}
+        onUpdateMemberRsvp={jest.fn()}
+        onSubmitSingle={jest.fn()}
+      />
+    );
+
+    const relationalStatus = within(relationalContainer).getByRole('status');
+    expect(relationalStatus.tagName).toBe('SPAN');
+    expect(relationalStatus).toHaveAttribute('aria-live', 'polite');
+    expect(relationalStatus).toHaveAttribute('aria-atomic', 'true');
+    expect(relationalStatus).not.toHaveClass('sr-only');
+    expect(relationalStatus).toHaveTextContent('Event RSVP saved!');
+    expect(await axe(relationalContainer)).toHaveNoViolations();
+
+    // Suppresses duplicate status role when workspace already announces liveMessage
+    rerender(
+      <WorkspaceEventCard
+        surfaceId="standalone"
+        event={baseEvent}
+        itemState={savedState}
+        partyDrafts={partyDrafts}
+        isRelationalMode
+        effectiveRsvpOpen
+        effectiveTimezone="UTC"
+        resolvedGuestName="Alex Rivera"
+        resolvedMaxPlusOnes={0}
+        isControlDisabled={false}
+        hasWorkspaceAlert={false}
+        hasWorkspaceStatus
+        onUpdateRsvp={jest.fn()}
+        onUpdateMemberRsvp={jest.fn()}
+        onSubmitSingle={jest.fn()}
+      />
+    );
+    expect(within(relationalContainer).queryByRole('status')).not.toBeInTheDocument();
+    expect(within(relationalContainer).getByText('Event RSVP saved!')).toBeInTheDocument();
+
+    // Legacy non-relational mode standalone
+    rerender(
+      <WorkspaceEventCard
+        surfaceId="standalone-legacy"
+        event={baseEvent}
+        itemState={savedState}
+        partyDrafts={[]}
+        isRelationalMode={false}
+        effectiveRsvpOpen
+        effectiveTimezone="UTC"
+        resolvedGuestName="Alex Rivera"
+        resolvedMaxPlusOnes={0}
+        isControlDisabled={false}
+        hasWorkspaceAlert={false}
+        onUpdateRsvp={jest.fn()}
+        onUpdateMemberRsvp={jest.fn()}
+        onSubmitSingle={jest.fn()}
+      />
+    );
+    const legacyStatus = within(relationalContainer).getByRole('status');
+    expect(legacyStatus.tagName).toBe('SPAN');
+    expect(legacyStatus).toHaveAttribute('aria-live', 'polite');
+    expect(legacyStatus).toHaveTextContent('Event RSVP saved!');
+    expect(await axe(relationalContainer)).toHaveNoViolations();
+  });
+
+  it('announces single-event save once in HouseholdRsvpWorkspace without duplicate role="status" regions', async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            id: 'rsvp-welcome-1',
+            subEventId: 'se-welcome',
+            status: 'attending',
+            plusOneCount: 0,
+            plusOneNames: [],
+            dietaryNotes: '',
+            memberRsvps: [{ householdMemberId: 'm-primary', status: 'attending', mealOptionId: null }],
+          },
+        }),
+      });
+
+    render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="ALEX2026" guestName="Alex Rivera" />
+      </ToastProvider>
+    );
+
+    const workspace = await screen.findByTestId('household-rsvp-workspace');
+    const welcomeRow = screen.getByTestId('rsvp-member-row-se-welcome-m-primary');
+    fireEvent.click(within(welcomeRow).getByRole('radio', { name: 'Attending' }));
+    fireEvent.click(screen.getByTestId('rsvp-save-event-se-welcome'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Event RSVP saved!')).toBeInTheDocument();
+    });
+
+    const eventCard = screen.getByTestId('rsvp-save-event-se-welcome').closest('article');
+    expect(eventCard).not.toBeNull();
+    expect(within(eventCard!).getByText('Event RSVP saved!')).not.toHaveAttribute('role', 'status');
+    expect(within(eventCard!).queryByRole('status')).not.toBeInTheDocument();
+
+    const politeLiveRegions = within(workspace)
+      .getAllByRole('status')
+      .filter((el) => el.getAttribute('aria-live') === 'polite');
+    expect(politeLiveRegions).toHaveLength(1);
+    expect(politeLiveRegions[0]).toHaveTextContent('Saved RSVP for Welcome Drinks.');
   });
 });

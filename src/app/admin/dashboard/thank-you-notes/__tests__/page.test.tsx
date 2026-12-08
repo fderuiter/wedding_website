@@ -1588,4 +1588,59 @@ describe('ThankYouNotesPage', () => {
       );
     }
   });
+
+  it('exposes polite role="status" on loading and zero-result filter states and passes jest-axe', async () => {
+    let resolvePending: (_value: unknown) => void = () => {};
+    (global.fetch as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        })
+    );
+
+    const { container } = render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    const loadingStatus = screen.getByRole('status');
+    expect(loadingStatus).toHaveTextContent('Loading contributor records...');
+    expect(loadingStatus).toHaveAttribute('aria-live', 'polite');
+    expect(loadingStatus).toHaveAttribute('aria-atomic', 'true');
+    expect(loadingStatus).not.toHaveClass('sr-only');
+    expect(await axe(container)).toHaveNoViolations();
+
+    resolvePending({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          success: true,
+          items: [],
+          metrics: {
+            total: 0,
+            sent: 0,
+            unsent: 0,
+            notNeeded: 0,
+            thanked: 0,
+            completionPercentage: 0,
+          },
+        }),
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('No contributor records found matching your current filter criteria.')
+      ).toBeInTheDocument();
+    });
+
+    const emptyStatus = screen.getByRole('status');
+    expect(emptyStatus).toHaveTextContent(
+      'No contributor records found matching your current filter criteria.'
+    );
+    expect(emptyStatus).toHaveAttribute('aria-live', 'polite');
+    expect(emptyStatus).toHaveAttribute('aria-atomic', 'true');
+    expect(emptyStatus).not.toHaveClass('sr-only');
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });
