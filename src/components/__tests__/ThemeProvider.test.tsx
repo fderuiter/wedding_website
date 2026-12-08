@@ -1,4 +1,6 @@
 import { render, act } from '@testing-library/react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import '@testing-library/jest-dom';
 import { ThemeProvider, useTheme } from '../ThemeProvider';
 import { optimizeContrast } from '@/lib/theme/stylesheet';
@@ -1055,5 +1057,109 @@ describe('ThemeProvider Motion Preference', () => {
     expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
     expect(localStorage.getItem('motion_preference')).toBe('reduced');
     expect(document.cookie).toContain('motion_preference=reduced');
+  });
+
+  it('hydrates static-export SSR markup without mismatch when OS prefers-reduced-motion is active', () => {
+    const ssrHtml = renderToString(
+      <ThemeProvider>
+        <MotionProbe />
+      </ThemeProvider>
+    );
+
+    const container = document.createElement('div');
+    container.innerHTML = ssrHtml;
+    document.body.appendChild(container);
+
+    // Simulate pre-paint script and OS prefers-reduced-motion: reduce on the client
+    document.documentElement.setAttribute('data-motion', 'reduced');
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+
+    const onRecoverableError = jest.fn();
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    let root: ReturnType<typeof hydrateRoot> | null = null;
+    try {
+      act(() => {
+        root = hydrateRoot(
+          container,
+          <ThemeProvider>
+            <MotionProbe />
+          </ThemeProvider>,
+          { onRecoverableError }
+        );
+      });
+
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-testid="motion-pref"]')).toHaveTextContent('system');
+      expect(container.querySelector('[data-testid="motion-resolved"]')).toHaveTextContent('reduced');
+      expect(container.querySelector('[data-testid="motion-reduced"]')).toHaveTextContent('true');
+      expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
+    } finally {
+      act(() => {
+        root?.unmount();
+      });
+      consoleErrorSpy.mockRestore();
+      container.remove();
+    }
+  });
+
+  it('hydrates static-export SSR markup without mismatch when localStorage has motion_preference=reduced', () => {
+    const ssrHtml = renderToString(
+      <ThemeProvider>
+        <MotionProbe />
+      </ThemeProvider>
+    );
+
+    const container = document.createElement('div');
+    container.innerHTML = ssrHtml;
+    document.body.appendChild(container);
+
+    localStorage.setItem('motion_preference', 'reduced');
+    document.documentElement.setAttribute('data-motion', 'reduced');
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+
+    const onRecoverableError = jest.fn();
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    let root: ReturnType<typeof hydrateRoot> | null = null;
+    try {
+      act(() => {
+        root = hydrateRoot(
+          container,
+          <ThemeProvider>
+            <MotionProbe />
+          </ThemeProvider>,
+          { onRecoverableError }
+        );
+      });
+
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-testid="motion-pref"]')).toHaveTextContent('reduced');
+      expect(container.querySelector('[data-testid="motion-resolved"]')).toHaveTextContent('reduced');
+      expect(container.querySelector('[data-testid="motion-reduced"]')).toHaveTextContent('true');
+      expect(document.documentElement.getAttribute('data-motion')).toBe('reduced');
+    } finally {
+      act(() => {
+        root?.unmount();
+      });
+      consoleErrorSpy.mockRestore();
+      container.remove();
+    }
   });
 });

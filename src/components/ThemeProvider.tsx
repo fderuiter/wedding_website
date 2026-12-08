@@ -538,7 +538,7 @@ export function ThemeProvider({
     if (userMotionPreference !== null) {
       return userMotionPreference;
     }
-    if (typeof window === 'undefined') {
+    if (!isHydrated || typeof window === 'undefined') {
       return initialMotionPreference;
     }
     if (!initialMotionPreference || initialMotionPreference === 'system') {
@@ -554,22 +554,16 @@ export function ThemeProvider({
       }
     }
     return initialMotionPreference;
-  }, [userMotionPreference, initialMotionPreference]);
+  }, [userMotionPreference, initialMotionPreference, isHydrated]);
 
   const resolvedMotion = useMemo<ResolvedMotion>(() => {
     if (motionPreference === 'reduced') return 'reduced';
     if (motionPreference === 'full') return 'full';
-    if (typeof document === 'undefined') {
+    if (!isHydrated || typeof document === 'undefined') {
       return 'full';
     }
     if (systemMotionOverride !== null) {
       return systemMotionOverride;
-    }
-    if (!isHydrated) {
-      const docMotion = readDocumentMotionAttr();
-      if (docMotion) {
-        return docMotion;
-      }
     }
     return getSystemMotion();
   }, [motionPreference, isHydrated, systemMotionOverride]);
@@ -577,8 +571,9 @@ export function ThemeProvider({
   const isReducedMotion = resolvedMotion === 'reduced';
 
   useEffect(() => {
+    if (!isHydrated) return;
     applyResolvedMotion(resolvedMotion, motionPreference);
-  }, [resolvedMotion, motionPreference]);
+  }, [isHydrated, resolvedMotion, motionPreference]);
 
   useEffect(() => {
     if (motionPreference !== 'system') return;
