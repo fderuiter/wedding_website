@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "AppConfig" ADD COLUMN IF NOT EXISTS "scene3dConfig" JSONB NOT NULL DEFAULT '{}';

@@ -106,4 +106,37 @@ describe('HeartClient Theme-Aware 2D WebGL Fallback', () => {
     );
     expect(unnamedHeart).not.toHaveTextContent('&');
   });
+
+  it('prefers validated scene3dConfig values over legacy --3d-* tokens in the 2D fallback', () => {
+    render(
+      <ThemeProvider
+        config={{
+          themePreset: 'classic',
+          themeTokens: {
+            '--3d-light-ambient-intensity': 'Infinity',
+            '--3d-metalness': '0.2',
+          },
+          scene3dConfig: {
+            schemaVersion: 1,
+            lighting: {
+              ambientIntensity: 1.4,
+              directionalIntensity: 2.3,
+            },
+            material: {
+              metalness: 0.72,
+              roughness: 0.34,
+            },
+          },
+        }}
+      >
+        <HeartClient partner1Name="Abbi" partner2Name="Fred" />
+      </ThemeProvider>,
+    );
+
+    const scene = screen.getByTestId('webgl-fallback-scene');
+    expect(scene).toHaveAttribute('data-ambient-intensity', '1.4');
+    expect(scene).toHaveAttribute('data-directional-intensity', '2.3');
+    expect(scene).toHaveAttribute('data-metalness', '0.72');
+    expect(scene).toHaveAttribute('data-roughness', '0.34');
+  });
 });

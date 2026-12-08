@@ -8,6 +8,7 @@ import {
   layoutTokenSchema,
 } from '@/features/content';
 import { ModuleConfigSchema, resolveModuleConfig } from '@/lib/modules';
+import { Scene3dConfigSchema } from '@/lib/scene3d';
 import { isSafeMediaOrPhotoUrl } from '@/utils/validationPrimitives';
 import { WeddingPartyMemberSchema } from '@/features/wedding-party';
 import { AttractionSchema } from '@/features/attractions';
@@ -160,6 +161,53 @@ export const BackupAppConfigSchema = z.object({
         }
       }
       const validated = ThemeTokensSchema.safeParse(candidate);
+      if (!validated.success) {
+        for (const issue of validated.error.issues) {
+          ctx.addIssue({
+            code: 'custom',
+            path: issue.path,
+            message: issue.message,
+          });
+        }
+        return z.NEVER;
+      }
+      return validated.data;
+    }),
+  scene3dConfig: z
+    .union([
+      z.string(),
+      z.record(z.string(), z.unknown()),
+      z.null(),
+    ])
+    .optional()
+    .transform((val, ctx) => {
+      if (val === undefined) {
+        return undefined;
+      }
+      if (val === null) {
+        return { schemaVersion: 1 as const };
+      }
+      let candidate: unknown = val;
+      if (typeof val === 'string') {
+        try {
+          const parsed = JSON.parse(val);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            ctx.addIssue({
+              code: 'custom',
+              message: 'Invalid scene3dConfig JSON object.',
+            });
+            return z.NEVER;
+          }
+          candidate = parsed;
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Invalid scene3dConfig JSON string.',
+          });
+          return z.NEVER;
+        }
+      }
+      const validated = Scene3dConfigSchema.safeParse(candidate);
       if (!validated.success) {
         for (const issue of validated.error.issues) {
           ctx.addIssue({
