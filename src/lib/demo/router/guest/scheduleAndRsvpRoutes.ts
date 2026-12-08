@@ -201,12 +201,15 @@ export async function handleDemoScheduleAndRsvpRoutes(
       return jsonResponse({ success: false, error: 'Calendar exports are disabled.' }, 404);
     }
 
+    const schedule = buildScheduleForGuest(state.guestSession?.invitationCode ?? null);
+    const accessibleEvent = schedule.find((evt) => evt.id === eventId);
     const datasetEvent = dataset.subEvents.find((evt) => evt.id === eventId);
-    const seededEvent = datasetEvent
-      ? null
-      : buildArchetypeSeedData(state.archetype).subEvents.find((ev) => ev.id === eventId) ?? null;
+    const seededEvent =
+      accessibleEvent || datasetEvent
+        ? null
+        : buildArchetypeSeedData(state.archetype).subEvents.find((ev) => ev.id === eventId) ?? null;
 
-    if (!datasetEvent && !seededEvent) {
+    if (!accessibleEvent && (!seededEvent || seededEvent.isPrivate)) {
       return jsonResponse({ success: false, error: 'Schedule event not found.' }, 404);
     }
 
