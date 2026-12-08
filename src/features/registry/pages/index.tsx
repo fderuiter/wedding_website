@@ -802,7 +802,7 @@ function RegistryPageContent() {
                 aria-expanded={isFiltersOpen}
                 aria-controls="registry-secondary-filters"
                 onClick={() => setIsFiltersOpen((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                className={`inline-flex items-center gap-1.5 min-h-9 py-1.5 px-3 rounded-lg border text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   isFiltersOpen || activeSecondaryFilterCount > 0
                     ? 'border-primary bg-primary/10 text-primary'
                     : 'border-stone-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-foreground hover:bg-stone-100 dark:hover:bg-gray-800'
@@ -821,12 +821,12 @@ function RegistryPageContent() {
             </div>
 
             {/* Compact Sticky Row 2: Gift-Type Pills + Clear Filters (when active) + My Reserved Gifts */}
-            <div className="flex items-center justify-between gap-2 w-full">
+            <div className="flex flex-wrap items-center justify-between gap-2 w-full">
               <div
                 role="group"
                 aria-label="Filter by gift type"
                 data-testid="gift-type-filter-pills"
-                className="flex items-center gap-1.5 shrink-0"
+                className="flex flex-wrap items-center gap-1.5"
               >
                 {(
                   [
@@ -842,7 +842,7 @@ function RegistryPageContent() {
                       type="button"
                       aria-pressed={isSelected}
                       onClick={() => setGiftTypeFilter?.(option.value)}
-                      className={`h-8 px-2.5 sm:px-3.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      className={`min-h-8 py-1 px-2.5 sm:px-3.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                         isSelected
                           ? 'bg-primary text-[var(--color-text-on-primary,#ffffff)] border-primary shadow-xs'
                           : 'bg-white dark:bg-gray-900 text-foreground border-stone-300 dark:border-gray-600 hover:bg-stone-100 dark:hover:bg-gray-800'
@@ -854,7 +854,7 @@ function RegistryPageContent() {
                 })}
               </div>
 
-              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
                 {hasActiveFilters && (
                   <Button
                     type="button"
@@ -862,7 +862,7 @@ function RegistryPageContent() {
                     size="sm"
                     onClick={handleClearFilters}
                     data-testid="inline-clear-filters-button"
-                    className="h-8 px-2.5 text-xs whitespace-nowrap"
+                    className="min-h-8 py-1 px-2.5 text-xs"
                   >
                     Clear Filters
                   </Button>
@@ -886,7 +886,7 @@ function RegistryPageContent() {
                         setIsClaimHubOpen(true);
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-8 py-1 px-2.5 sm:px-3 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-xs font-semibold text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
                     <Icon name="Gift" className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
                     <span>My Reserved Gifts</span>

@@ -657,4 +657,239 @@ test.describe('Standalone Static Showcase Runtime & WCAG 2.2 AA Audit @a11y-stat
       writeShardAndMergeReport('states', stateViolations);
     }
   });
+
+  test('verifies WCAG 2.2 SC 1.4.10 Reflow at 320px width across exported routes', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:4173';
+    const routes = discoverExportedRoutes(outDir);
+    const exemptTwoDimensionalRoutes = new Set(['/heart', '/admin/dashboard/seating-chart']);
+    const reflowRoutes = routes.filter((routePath) => !exemptTwoDimensionalRoutes.has(routePath));
+    expect(reflowRoutes.length).toBeGreaterThanOrEqual(29);
+
+    const context = await browser.newContext({
+      colorScheme: 'light',
+      reducedMotion: 'reduce',
+      viewport: { width: 320, height: 640 },
+    });
+    await context.addCookies([{ name: 'theme_mode', value: 'light', url: origin }]);
+    await context.route(buildExternalUrlPattern(origin), (route) => route.abort());
+
+    const createPrimedPage = async () => {
+      const nextPage = await context.newPage();
+      await nextPage.goto(`${origin}/__health`, { waitUntil: 'commit' });
+      return nextPage;
+    };
+
+    let page = await createPrimedPage();
+    const overflowFailures: string[] = [];
+
+    try {
+      for (let idx = 0; idx < reflowRoutes.length; idx += 1) {
+        const routePath = reflowRoutes[idx];
+        const seed = buildDemoSeedForRoute(routePath);
+        await applyDeterministicThemeAndSeed(page, 'light', seed);
+
+        const targetUrl = `${origin}${basePath}${routePath === '/' ? '/' : `${routePath}/`}`;
+        await navigateAndSettleStaticRoute(page, targetUrl, 'light');
+
+        const metrics = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+        }));
+
+        if (metrics.scrollWidth > metrics.clientWidth) {
+          overflowFailures.push(
+            `${routePath}: horizontal overflow at 320px (scrollWidth=${metrics.scrollWidth}, clientWidth=${metrics.clientWidth}, delta=${metrics.scrollWidth - metrics.clientWidth}px)`
+          );
+        }
+
+        const hasLivePreviewIframe =
+          (await page.locator('iframe[title="Live Preview"]').count()) > 0;
+        if (idx < reflowRoutes.length - 1 && (hasLivePreviewIframe || (idx + 1) % 8 === 0)) {
+          await page.close();
+          page = await createPrimedPage();
+        }
+      }
+    } finally {
+      await context.close();
+    }
+
+    expect(overflowFailures, overflowFailures.join('\n')).toEqual([]);
+  });
+
+  test('verifies WCAG 2.2 SC 1.4.12 Text Spacing at 390px and 1280px widths with zero button overflow or text clipping', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:4173';
+    const WCAG_TEXT_SPACING_CSS = `
+      * {
+        line-height: 1.5 !important;
+        letter-spacing: 0.12em !important;
+        word-spacing: 0.16em !important;
+      }
+      p {
+        margin-bottom: 2em !important;
+      }
+    `;
+
+    const viewports = [
+      { label: '390px', width: 390, height: 844 },
+      { label: '1280px', width: 1280, height: 900 },
+    ] as const;
+
+    const failures: string[] = [];
+
+    for (const vp of viewports) {
+      const context = await browser.newContext({
+        colorScheme: 'light',
+        reducedMotion: 'reduce',
+        viewport: { width: vp.width, height: vp.height },
+      });
+      await context.addCookies([{ name: 'theme_mode', value: 'light', url: origin }]);
+      await context.route(buildExternalUrlPattern(origin), (route) => route.abort());
+
+      const page = await context.newPage();
+      await page.goto(`${origin}/__health`, { waitUntil: 'commit' });
+
+      const visitWithTextSpacing = async (routePath: string) => {
+        await applyDeterministicThemeAndSeed(page, 'light', buildDemoSeedForRoute(routePath));
+        const targetUrl = `${origin}${basePath}${routePath === '/' ? '/' : `${routePath}/`}`;
+        await navigateAndSettleStaticRoute(page, targetUrl, 'light');
+        await page.addStyleTag({ content: WCAG_TEXT_SPACING_CSS });
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            })
+        );
+      };
+
+      try {
+        // 1. Admin Invitation Codes: Copy Address Link & Broadcast Delivery Logs must not overflow vertically
+        await visitWithTextSpacing('/admin/dashboard/invitation-codes');
+        for (const label of ['Copy Address Link', 'Broadcast Delivery Logs']) {
+          const locator = page.getByRole(label === 'Broadcast Delivery Logs' ? 'link' : 'button', {
+            name: label,
+          });
+          await expect(locator.first()).toBeVisible();
+          const box = await locator.first().evaluate((el) => ({
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+          }));
+          if (box.scrollHeight > box.clientHeight + 1) {
+            failures.push(
+              `[${vp.label}] /admin/dashboard/invitation-codes "${label}": vertical overflow (scrollHeight=${box.scrollHeight}, clientHeight=${box.clientHeight})`
+            );
+          }
+        }
+
+        // 2. Admin Settings: Broadcast Delivery Logs & Theme Preset cards must not overflow or clip
+        await visitWithTextSpacing('/admin/dashboard/settings');
+        const settingsLogsLink = page.getByRole('link', { name: 'Broadcast Delivery Logs' }).first();
+        await expect(settingsLogsLink).toBeVisible();
+        const settingsLogsBox = await settingsLogsLink.evaluate((el) => ({
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+        }));
+        if (settingsLogsBox.scrollHeight > settingsLogsBox.clientHeight + 1) {
+          failures.push(
+            `[${vp.label}] /admin/dashboard/settings "Broadcast Delivery Logs": vertical overflow (scrollHeight=${settingsLogsBox.scrollHeight}, clientHeight=${settingsLogsBox.clientHeight})`
+          );
+        }
+
+        const presetCardClippings = await page.evaluate(() => {
+          const issues: string[] = [];
+          const paletteNodes = Array.from(document.querySelectorAll('[data-testid^="preset-palette-"]'));
+          for (const palette of paletteNodes) {
+            const card = palette.closest('button');
+            if (!card) continue;
+            const testId = palette.getAttribute('data-testid') || 'unknown-preset';
+            const textEls = Array.from(card.querySelectorAll('span, p')).filter(
+              (el) => !el.closest('[aria-hidden="true"]') && (el.textContent?.trim().length ?? 0) > 0
+            );
+            for (const el of textEls) {
+              const style = window.getComputedStyle(el);
+              const clipsX =
+                style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth + 1;
+              const clipsY =
+                style.overflowY !== 'visible' && el.scrollHeight > el.clientHeight + 1;
+              if (clipsX || clipsY) {
+                issues.push(
+                  `${testId} "${el.textContent?.trim().slice(0, 40)}": scroll=${el.scrollWidth}x${el.scrollHeight}, client=${el.clientWidth}x${el.clientHeight}`
+                );
+              }
+            }
+          }
+          return { presetCount: paletteNodes.length, issues };
+        });
+        expect(presetCardClippings.presetCount).toBeGreaterThan(0);
+        for (const issue of presetCardClippings.issues) {
+          failures.push(`[${vp.label}] /admin/dashboard/settings theme preset clipping: ${issue}`);
+        }
+
+        // 3. Registry: All sample gift titles must wrap without horizontal or vertical clipping
+        await visitWithTextSpacing('/registry');
+        const registryClippings = await page.evaluate(() => {
+          const issues: string[] = [];
+          const titles = Array.from(document.querySelectorAll('main article h2, main article h3'));
+          for (const title of titles) {
+            const style = window.getComputedStyle(title);
+            const clipsX =
+              style.overflowX !== 'visible' && title.scrollWidth > title.clientWidth + 1;
+            const clipsY =
+              style.overflowY !== 'visible' && title.scrollHeight > title.clientHeight + 1;
+            if (clipsX || clipsY) {
+              issues.push(
+                `"${title.textContent?.trim().slice(0, 40)}": scroll=${title.scrollWidth}x${title.scrollHeight}, client=${title.clientWidth}x${title.clientHeight}`
+              );
+            }
+          }
+          return { titleCount: titles.length, issues };
+        });
+        expect(registryClippings.titleCount).toBeGreaterThan(0);
+        for (const issue of registryClippings.issues) {
+          failures.push(`[${vp.label}] /registry gift title clipping: ${issue}`);
+        }
+
+        // 4. Home and Things To Do: Hotel promo code "Code: WEDDING2026" must not be clipped
+        for (const promoRoute of ['/', '/things-to-do'] as const) {
+          await visitWithTextSpacing(promoRoute);
+          const promoLocator = page.locator('code', { hasText: 'WEDDING2026' }).first();
+          await expect(promoLocator).toBeVisible();
+          const promoClipping = await promoLocator.evaluate((codeEl) => {
+            const span = codeEl.closest('span');
+            const wrapper = span?.parentElement;
+            const targets = [codeEl, span, wrapper].filter(Boolean) as HTMLElement[];
+            const issues: string[] = [];
+            for (const el of targets) {
+              const style = window.getComputedStyle(el);
+              if (style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth + 1) {
+                issues.push(
+                  `${el.tagName}: scrollWidth=${el.scrollWidth}, clientWidth=${el.clientWidth}`
+                );
+              }
+              if (style.overflowY !== 'visible' && el.scrollHeight > el.clientHeight + 1) {
+                issues.push(
+                  `${el.tagName}: scrollHeight=${el.scrollHeight}, clientHeight=${el.clientHeight}`
+                );
+              }
+            }
+            return issues;
+          });
+          for (const issue of promoClipping) {
+            failures.push(`[${vp.label}] ${promoRoute} promo code clipping: ${issue}`);
+          }
+        }
+      } finally {
+        await context.close();
+      }
+    }
+
+    expect(failures, failures.join('\n')).toEqual([]);
+  });
 });

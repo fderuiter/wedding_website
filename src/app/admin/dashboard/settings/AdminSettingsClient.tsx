@@ -942,7 +942,7 @@ export default function AdminSettingsPage() {
           onRestore={handlePreviewRestore}
         >
           <div className="mx-auto max-w-4xl p-6">
-            <div className="flex justify-between items-center mb-8">
+            <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
               <h1 className="text-3xl font-bold">Site Settings</h1>
               <Button variant="ghost" onClick={() => void handleBackToDashboard()}>
                 Back to Dashboard

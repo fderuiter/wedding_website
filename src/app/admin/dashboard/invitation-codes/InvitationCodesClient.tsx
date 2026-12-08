@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAdminInvitationCodes } from '@/hooks/admin/useAdminInvitationCodes';
 import { useAdminSubEvents } from '@/hooks/admin/useAdminSubEvents';
 import { FormGroup, Label, Input, Select } from '@/components/ui/forms';
-import { Button } from '@/components/ui/Button';
+import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
@@ -2119,7 +2119,7 @@ export default function InvitationCodesDashboardPage() {
       loadingMessage="Loading..."
     >
       <div className="py-10 px-4 sm:px-6 max-w-5xl mx-auto relative pb-28">
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
           <h1 className="text-3xl font-extrabold text-primary">Pre-Authorized Guest Invitation Codes</h1>
           <div className="flex gap-4 flex-wrap">
             <Button variant="ghost" onClick={() => router.push('/admin/dashboard')}>Back to Dashboard</Button>
@@ -2150,7 +2150,8 @@ export default function InvitationCodesDashboardPage() {
             <Link
               href="/admin/dashboard/history?tab=broadcasts"
               prefetch={false}
-              className="inline-flex items-center justify-center h-10 py-2 px-4 text-sm font-medium rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 bg-[var(--btn-secondary-bg,var(--color-secondary,#B45309))] text-[var(--btn-secondary-text,#ffffff)] hover:bg-[var(--btn-secondary-hover-bg,var(--color-secondary,#B45309))] border border-[var(--btn-secondary-border,transparent)]"
+              style={BUTTON_DEFAULT_STYLE}
+              className={getButtonClassName({ variant: 'secondary', size: 'md' })}
             >
               Broadcast Delivery Logs
             </Link>

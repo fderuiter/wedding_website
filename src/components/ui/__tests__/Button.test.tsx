@@ -34,7 +34,10 @@ describe('Button', () => {
     const linkClasses = getButtonClassName({ variant: 'inverse', size: 'sm' });
     expect(linkClasses).toContain('bg-[var(--toast-action-bg,#ffffff)]');
     expect(linkClasses).toContain('text-[var(--toast-action-text,#111827)]');
-    expect(linkClasses).toContain('h-8 px-3 text-xs');
+    expect(linkClasses).toContain('text-center');
+    expect(linkClasses).toContain('min-h-8 py-1.5 px-3 text-xs');
+    expect(getButtonClassName({ size: 'md' })).toContain('min-h-10 py-2 px-4');
+    expect(getButtonClassName({ size: 'lg' })).toContain('min-h-12 py-2.5 px-8 text-lg');
   });
 
   test('applies disabled cursor styling without disabling pointer events', () => {
