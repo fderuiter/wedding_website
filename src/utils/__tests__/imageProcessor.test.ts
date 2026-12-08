@@ -342,6 +342,53 @@ describe('imageProcessor - sanitizeImage', () => {
     const sanitizedEmptyMime = await sanitizeImage(emptyMimeHeicFile);
     expect(sanitizedEmptyMime.name).toBe('IMG_9999.jpg');
     expect(sanitizedEmptyMime.type).toBe('image/jpeg');
+
+    // iOS HEIC payload uploaded with .jpg extension and image/jpeg MIME type still transcodes to JPEG
+    const mislabeledHeicFile = createTestFile(new Uint8Array(VALID_HEIC_BUFFER), 'IMG_5678.jpg', 'image/jpeg');
+    const sanitizedMislabeledHeic = await sanitizeImage(mislabeledHeicFile);
+    expect(sanitizedMislabeledHeic.name).toBe('IMG_5678.jpg');
+    expect(sanitizedMislabeledHeic.type).toBe('image/jpeg');
+    const mislabeledMeta = await sharp(Buffer.from(await getFileArrayBuffer(sanitizedMislabeledHeic))).metadata();
+    expect(mislabeledMeta.format).toBe('jpeg');
+  });
+
+  it('should reject SVG, GIF, and mismatched raster payloads declared as image/png or image/jpeg with ApiError(400)', async () => {
+    const svgBytes = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#00ff00"/></svg>',
+      'utf8'
+    );
+    const gifBytes = Buffer.from(
+      'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+      'base64'
+    );
+    const jpegBytes = await sharp({
+      create: { width: 8, height: 8, channels: 3, background: { r: 255, g: 0, b: 0 } },
+    })
+      .jpeg()
+      .toBuffer();
+    const pngBytes = await sharp({
+      create: { width: 8, height: 8, channels: 4, background: { r: 0, g: 255, b: 0, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+
+    const spoofedSvgAsPng = createTestFile(new Uint8Array(svgBytes), 'marker-svg.png', 'image/png');
+    await expect(sanitizeImage(spoofedSvgAsPng)).rejects.toMatchObject({ statusCode: 400 });
+
+    const spoofedGifAsPng = createTestFile(new Uint8Array(gifBytes), 'marker-gif.png', 'image/png');
+    await expect(sanitizeImage(spoofedGifAsPng)).rejects.toMatchObject({ statusCode: 400 });
+
+    const jpegDeclaredAsPng = createTestFile(new Uint8Array(jpegBytes), 'mismatched.png', 'image/png');
+    await expect(sanitizeImage(jpegDeclaredAsPng)).rejects.toMatchObject({ statusCode: 400 });
+
+    const pngDeclaredAsJpeg = createTestFile(new Uint8Array(pngBytes), 'mismatched.jpg', 'image/jpeg');
+    await expect(sanitizeImage(pngDeclaredAsJpeg)).rejects.toMatchObject({ statusCode: 400 });
+
+    // image/jpg alias normalizes to 'jpeg' and succeeds for valid JPEG bytes
+    const jpgAliasFile = createTestFile(new Uint8Array(jpegBytes), 'alias.jpg', 'image/jpg');
+    const sanitizedAlias = await sanitizeImage(jpgAliasFile);
+    const aliasMeta = await sharp(Buffer.from(await getFileArrayBuffer(sanitizedAlias))).metadata();
+    expect(aliasMeta.format).toBe('jpeg');
   });
 
   it('should throw an error when a corrupt or spoofed HEIC file is passed', async () => {
@@ -365,10 +412,45 @@ describe('imageProcessor - sanitizeImage', () => {
         .png()
         .toBuffer();
 
-      const resultUint8Array = await processImageWorkerBuffer(originalBuffer);
+      const resultUint8Array = await processImageWorkerBuffer(originalBuffer, {
+        expectedFormat: 'png',
+      });
       const meta = await sharp(Buffer.from(resultUint8Array)).metadata();
+      expect(meta.format).toBe('png');
       expect(meta.width).toBe(30);
       expect(meta.height).toBe(30);
+    });
+
+    it('should reject non-allowlisted formats (SVG, GIF) and expectedFormat mismatches in processImageWorkerBuffer', async () => {
+      const svgBytes = Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#00ff00"/></svg>',
+        'utf8'
+      );
+      const gifBytes = Buffer.from(
+        'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+        'base64'
+      );
+      const jpegBytes = await sharp({
+        create: { width: 12, height: 12, channels: 3, background: { r: 10, g: 20, b: 30 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      await expect(processImageWorkerBuffer(svgBytes)).rejects.toThrow(
+        /Unsupported or unrecognized raster image format/
+      );
+      await expect(
+        processImageWorkerBuffer(svgBytes, { expectedFormat: 'png' })
+      ).rejects.toThrow(/Unsupported or unrecognized raster image format/);
+      await expect(processImageWorkerBuffer(gifBytes)).rejects.toThrow(
+        /Unsupported or unrecognized raster image format/
+      );
+      await expect(
+        processImageWorkerBuffer(gifBytes, { expectedFormat: 'png' })
+      ).rejects.toThrow(/Unsupported or unrecognized raster image format/);
+      await expect(
+        processImageWorkerBuffer(jpegBytes, { expectedFormat: 'png' })
+      ).rejects.toThrow(/Image format mismatch/);
     });
 
     it('should keep worker input byte limit aligned with MAX_GUEST_PHOTO_SIZE and parse ISOBMFF ispe extents', () => {

@@ -38,11 +38,20 @@ export interface WorkerReadyMessage {
   type: 'ready';
 }
 
+export type AllowedRasterFormat = 'jpeg' | 'png' | 'webp';
+
+const ALLOWED_RASTER_FORMATS: ReadonlySet<string> = new Set<AllowedRasterFormat>([
+  'jpeg',
+  'png',
+  'webp',
+]);
+
 export interface WorkerTaskMessage {
   id: number;
   buffer: Uint8Array;
   expectHeic?: boolean;
   expectIco?: boolean;
+  expectedFormat?: AllowedRasterFormat;
   maxBytes?: number;
 }
 
@@ -51,6 +60,7 @@ export type WorkerResult = WorkerSuccessResult | WorkerErrorResult;
 export interface ProcessImageWorkerOptions {
   expectHeic?: boolean;
   expectIco?: boolean;
+  expectedFormat?: AllowedRasterFormat;
   maxBytes?: number;
 }
 
@@ -728,11 +738,27 @@ export async function processImageWorkerBuffer(
   }
 
   const metadata = await sharp(buffer, { limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+  const detectedFormat = metadata.format;
+  if (!detectedFormat || !ALLOWED_RASTER_FORMATS.has(detectedFormat)) {
+    throw new Error(`Unsupported or unrecognized raster image format: ${detectedFormat ?? 'unknown'}`);
+  }
+  const verifiedFormat = detectedFormat as AllowedRasterFormat;
+  if (options?.expectedFormat && verifiedFormat !== options.expectedFormat) {
+    throw new Error(
+      `Image format mismatch: expected ${options.expectedFormat}, received ${verifiedFormat}`
+    );
+  }
   assertWithinImageDimensionLimits(metadata.width ?? 0, metadata.height ?? 0, 'Raster image');
 
-  const sanitizedBuffer = await sharp(buffer, { limitInputPixels: MAX_IMAGE_PIXELS })
-    .rotate()
-    .toBuffer();
+  const pipeline = sharp(buffer, { limitInputPixels: MAX_IMAGE_PIXELS }).rotate();
+  let sanitizedBuffer: Buffer;
+  if (verifiedFormat === 'jpeg') {
+    sanitizedBuffer = await pipeline.jpeg({ quality: 90 }).toBuffer();
+  } else if (verifiedFormat === 'png') {
+    sanitizedBuffer = await pipeline.png().toBuffer();
+  } else {
+    sanitizedBuffer = await pipeline.webp().toBuffer();
+  }
   return new Uint8Array(sanitizedBuffer);
 }
 
@@ -764,6 +790,7 @@ if (parentPort && isPoolWorker) {
       const sanitized = await processImageWorkerBuffer(task.buffer, {
         expectHeic: Boolean(task.expectHeic),
         expectIco: Boolean(task.expectIco),
+        expectedFormat: task.expectedFormat,
         maxBytes: typeof task.maxBytes === 'number' ? task.maxBytes : undefined,
       });
       const response: WorkerSuccessResult = {
@@ -799,11 +826,13 @@ if (parentPort && isPoolWorker) {
         buffer: Uint8Array;
         expectHeic?: boolean;
         expectIco?: boolean;
+        expectedFormat?: AllowedRasterFormat;
         maxBytes?: number;
       };
       const sanitized = await processImageWorkerBuffer(legacyData.buffer, {
         expectHeic: Boolean(legacyData.expectHeic),
         expectIco: Boolean(legacyData.expectIco),
+        expectedFormat: legacyData.expectedFormat,
         maxBytes: typeof legacyData.maxBytes === 'number' ? legacyData.maxBytes : undefined,
       });
       parentPort?.postMessage(
