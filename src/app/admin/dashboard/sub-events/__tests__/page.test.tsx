@@ -105,6 +105,15 @@ describe('SubEventsMatrixPage', () => {
       expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
       expect(screen.getByText('Main Ceremony')).toBeInTheDocument();
     });
+
+    const accessGetCalls = (global.fetch as jest.Mock).mock.calls.filter(
+      ([url, opts]) =>
+        typeof url === 'string' &&
+        url.startsWith('/api/admin/sub-events/access?') &&
+        (!opts || !opts.method || opts.method === 'GET')
+    );
+    expect(accessGetCalls.length).toBeGreaterThanOrEqual(1);
+    expect(accessGetCalls[0][0]).toContain('includeAllAllowedIds=false');
   });
 
   test('filters guests when search query is typed', async () => {
