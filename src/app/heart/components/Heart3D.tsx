@@ -1,8 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { Text } from '@react-three/drei';
 import { useTheme } from '../../../components/ThemeProvider';
+import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
+import { ASSET_REGISTRY } from '../registry';
 
 export function Heart3D({
   scale,
@@ -12,7 +14,8 @@ export function Heart3D({
   partner2Name,
   brideName,
   groomName,
-  shardSide
+  shardSide,
+  assetPreset = 'extruded-heart',
 }: {
   scale: number;
   primaryColor: string;
@@ -22,6 +25,7 @@ export function Heart3D({
   brideName?: string;
   groomName?: string;
   shardSide?: 'left' | 'right';
+  assetPreset?: Scene3DAssetId;
 }) {
   const p1 = partner1Name || brideName || '';
   const p2 = partner2Name || groomName || '';
@@ -34,60 +38,106 @@ export function Heart3D({
   const bevelThickness = extrusion?.bevelThickness ?? 0.25;
   const bevelSize = extrusion?.bevelSize ?? 0.18;
 
-  const geom = useMemo(() => {
-    const s = new THREE.Shape();
-    s.moveTo(0, -1.4);
-    s.bezierCurveTo(-1.6, -3.2, -4, -0.8, 0, 2.5);
-    s.bezierCurveTo(4, -0.8, 1.6, -3.2, 0, -1.4);
-    const g = new THREE.ExtrudeGeometry(s, {
+  const builtAsset = useMemo(() => {
+    const preset = ASSET_REGISTRY[assetPreset] ?? ASSET_REGISTRY['extruded-heart'];
+    return preset.build({
       depth,
       bevelEnabled,
       bevelSegments,
       bevelThickness,
       bevelSize,
     });
-    g.center();
-    return g;
-  }, [depth, bevelEnabled, bevelSegments, bevelThickness, bevelSize]);
+  }, [assetPreset, depth, bevelEnabled, bevelSegments, bevelThickness, bevelSize]);
+
+  useEffect(() => {
+    return () => {
+      for (const geom of builtAsset.disposables) {
+        if (typeof geom?.dispose === 'function') {
+          geom.dispose();
+        }
+      }
+    };
+  }, [builtAsset]);
 
   const planeLeft = useMemo(() => new THREE.Plane(new THREE.Vector3(1, 0, 0), 0), []);
   const planeRight = useMemo(() => new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0), []);
 
-  const gold = useMemo(
-    () =>
-      new THREE.MeshPhysicalMaterial({
-        color: primaryColor,
-        metalness,
-        roughness,
-        envMapIntensity,
-        clippingPlanes: [planeLeft],
-        clipShadows: true,
-      }),
-    [planeLeft, primaryColor, metalness, roughness, envMapIntensity],
-  );
+  const materials = useMemo(() => {
+    const goldClipped = new THREE.MeshPhysicalMaterial({
+      color: primaryColor,
+      metalness,
+      roughness,
+      envMapIntensity,
+      clippingPlanes: [planeLeft],
+      clipShadows: true,
+    });
+    const silverClipped = new THREE.MeshPhysicalMaterial({
+      color: secondaryColor,
+      metalness,
+      roughness: roughness + 0.05,
+      envMapIntensity,
+      clippingPlanes: [planeRight],
+      clipShadows: true,
+    });
+    const goldSolid = new THREE.MeshPhysicalMaterial({
+      color: primaryColor,
+      metalness,
+      roughness,
+      envMapIntensity,
+    });
+    const silverSolid = new THREE.MeshPhysicalMaterial({
+      color: secondaryColor,
+      metalness,
+      roughness: roughness + 0.05,
+      envMapIntensity,
+    });
+    return { goldClipped, silverClipped, goldSolid, silverSolid };
+  }, [planeLeft, planeRight, primaryColor, secondaryColor, metalness, roughness, envMapIntensity]);
 
-  const silver = useMemo(
-    () =>
-      new THREE.MeshPhysicalMaterial({
-        color: secondaryColor,
-        metalness,
-        roughness: roughness + 0.05,
-        envMapIntensity,
-        clippingPlanes: [planeRight],
-        clipShadows: true,
-      }),
-    [planeRight, secondaryColor, metalness, roughness, envMapIntensity],
-  );
+  useEffect(() => {
+    return () => {
+      Object.values(materials).forEach((mat) => {
+        if (typeof mat?.dispose === 'function') {
+          mat.dispose();
+        }
+      });
+    };
+  }, [materials]);
+
+  const visibleParts = builtAsset.parts.filter((part) => {
+    if (!shardSide) return true;
+    return part.id === shardSide;
+  });
+
+  const [leftLabel, rightLabel] = builtAsset.labels;
 
   return (
-    <group scale={scale} rotation={[0, Math.PI, Math.PI]}>
-      {(!shardSide || shardSide === 'left') && <mesh geometry={geom} material={gold} />}
-      {(!shardSide || shardSide === 'right') && <mesh geometry={geom} material={silver} />}
+    <group scale={scale} rotation={builtAsset.groupRotation}>
+      {visibleParts.map((part, idx) => {
+        const material =
+          part.clipSide === 'left'
+            ? materials.goldClipped
+            : part.clipSide === 'right'
+              ? materials.silverClipped
+              : part.materialSlot === 'primary'
+                ? materials.goldSolid
+                : materials.silverSolid;
+
+        return (
+          <mesh
+            key={`${assetPreset}-${part.id}-${idx}`}
+            geometry={part.geometry}
+            material={material}
+            position={part.position}
+            rotation={part.rotation}
+          />
+        );
+      })}
       {(!shardSide || shardSide === 'left') && (
         <Text
           font={fontUrl}
-          position={[-1, 0.1, 0.71]}
-          fontSize={0.35}
+          position={leftLabel.position}
+          fontSize={leftLabel.fontSize}
           anchorX="center"
           anchorY="middle"
           outlineWidth={0.015}
@@ -99,8 +149,8 @@ export function Heart3D({
       {(!shardSide || shardSide === 'right') && (
         <Text
           font={fontUrl}
-          position={[1, 0.1, 0.71]}
-          fontSize={0.35}
+          position={rightLabel.position}
+          fontSize={rightLabel.fontSize}
           anchorX="center"
           anchorY="middle"
           outlineWidth={0.015}
