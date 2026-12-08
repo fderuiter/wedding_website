@@ -1260,6 +1260,60 @@ describe('HomePageClient', () => {
       global.fetch = originalFetch;
     }
   });
+
+  test('renders the themed Interactive 3D Keepsake showcase card with /heart CTA when interactive3D is enabled and hides it when disabled', () => {
+    const { rerender } = render(
+      <HomePageClient
+        config={{
+          ...mockConfig,
+          modules: { ...mockConfig.modules, interactive3D: true },
+        }}
+      />
+    );
+
+    const showcaseCard = screen.getByTestId('home-heart-showcase-card');
+    expect(showcaseCard).toBeInTheDocument();
+    expect(showcaseCard).toHaveAttribute('data-theme-preset', 'classic');
+    expect(within(showcaseCard).getByRole('heading', { name: 'Interactive 3D Keepsake' })).toBeInTheDocument();
+    expect(within(showcaseCard).getByRole('link', { name: 'Play with the Heart' })).toHaveAttribute(
+      'href',
+      '/heart'
+    );
+    expect(within(showcaseCard).getByText('Alice & Bob')).toBeInTheDocument();
+
+    // Empty partner names should omit the engraving without leaving a stray ampersand
+    rerender(
+      <HomePageClient
+        config={{
+          ...mockConfig,
+          partner1Name: '',
+          partner2Name: '',
+          brideName: '',
+          groomName: '',
+          modules: { ...mockConfig.modules, interactive3D: true },
+        }}
+      />
+    );
+
+    const emptyNamesCard = screen.getByTestId('home-heart-showcase-card');
+    expect(within(emptyNamesCard).queryByText('&')).not.toBeInTheDocument();
+    expect(within(emptyNamesCard).getByRole('link', { name: 'Play with the Heart' })).toHaveAttribute(
+      'href',
+      '/heart'
+    );
+
+    // Disabled interactive3D hides the showcase card completely
+    rerender(
+      <HomePageClient
+        config={{
+          ...mockConfig,
+          modules: { ...mockConfig.modules, interactive3D: false },
+        }}
+      />
+    );
+
+    expect(screen.queryByTestId('home-heart-showcase-card')).not.toBeInTheDocument();
+  });
 });
 
 

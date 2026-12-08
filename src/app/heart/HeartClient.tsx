@@ -4,10 +4,16 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 
-import { useTheme } from '@/components/ThemeProvider';
+import { type ThemeLighting, useTheme } from '@/components/ThemeProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
+import {
+  resolveHeart2DSceneStyle,
+  SculptedHeartSvg,
+  ThemedHeartBackdrop,
+} from '@/components/heart/ThemedHeartArtwork';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
+import type { ThemePreset } from '@/lib/theme/presets';
 import type { PerformanceTier } from './components/HeartScene';
 
 const HeartScene = dynamic(() => import('./components/HeartScene'), {
@@ -65,6 +71,11 @@ function WebGLFallback({
   primaryColor,
   secondaryColor,
   accentColor,
+  themePreset,
+  lighting,
+  metalness,
+  roughness,
+  glowFilter,
   isPaused = false,
   statusNotice,
 }: {
@@ -75,12 +86,33 @@ function WebGLFallback({
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;
+  themePreset?: ThemePreset | string;
+  lighting?: Partial<ThemeLighting>;
+  metalness?: number;
+  roughness?: number;
+  glowFilter?: string;
   isPaused?: boolean;
   statusNotice?: string;
 }) {
-  const { glowFilter } = useTheme();
-  const p1 = partner1Name || brideName || '';
-  const p2 = partner2Name || groomName || '';
+  const theme = useTheme();
+  const p1 = (partner1Name || brideName || '').trim();
+  const p2 = (partner2Name || groomName || '').trim();
+  const namesLabel = p1 && p2 ? `${p1} and ${p2}` : p1 || p2;
+  const heartAriaLabel = namesLabel
+    ? `Interactive 2D Heart: ${namesLabel}. Use arrow keys to move, or drag with mouse/touch.`
+    : 'Interactive 2D Heart. Use arrow keys to move, or drag with mouse/touch.';
+
+  const sceneStyle = resolveHeart2DSceneStyle({
+    themePreset: themePreset ?? theme.themePreset,
+    primaryColor: primaryColor || theme.themePrimary,
+    secondaryColor: secondaryColor || theme.themeSecondary,
+    accentColor: accentColor || theme.themeAccent,
+    lighting: lighting ?? theme.lighting,
+    metalness: metalness ?? theme.metalness,
+    roughness: roughness ?? theme.roughness,
+    glowFilter: glowFilter ?? theme.glowFilter,
+  });
+
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const dragStart = useRef({ x: 0, y: 0 });
@@ -150,7 +182,19 @@ function WebGLFallback({
   };
 
   return (
-    <div className="flex items-center justify-center h-full w-full relative overflow-hidden bg-black text-white">
+    <div
+      data-testid="webgl-fallback-scene"
+      data-theme-preset={sceneStyle.preset}
+      data-ambient-intensity={String(sceneStyle.ambientIntensity)}
+      data-directional-intensity={String(sceneStyle.directionalIntensity)}
+      data-metalness={String(sceneStyle.metalness)}
+      data-roughness={String(sceneStyle.roughness)}
+      className="flex items-center justify-center h-full w-full relative overflow-hidden text-white"
+      style={{
+        background: sceneStyle.backdropBackground,
+      }}
+    >
+      <ThemedHeartBackdrop sceneStyle={sceneStyle} isPaused={isPaused} variant="fullscreen" />
       <div className="sr-only" role="status" aria-live="polite">
         {announcement}
       </div>
@@ -158,8 +202,8 @@ function WebGLFallback({
         data-testid="webgl-fallback-heart"
         tabIndex={0}
         role="button"
-        aria-label={`Interactive 2D Heart: ${p1} and ${p2}. Use arrow keys to move, or drag with mouse/touch.`}
-        className="absolute cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 select-none"
+        aria-label={heartAriaLabel}
+        className="relative z-10 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 select-none"
         style={{
           transform: `translate(${position.x}px, ${position.y}px)`,
         }}
@@ -168,35 +212,24 @@ function WebGLFallback({
         onPointerUp={handlePointerUp}
         onKeyDown={handleKeyDown}
       >
-        <svg
-          width="240"
-          height="220"
-          viewBox="0 0 24 24"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
-          role="img"
-          className={isPaused ? 'animate-none' : 'animate-pulse motion-reduce:animate-none'}
-          style={{
-            filter:
-              glowFilter ||
-              `drop-shadow(0 0 25px ${accentColor || 'rgba(244, 63, 94, 0.45)'}) drop-shadow(0 0 50px rgba(225, 29, 72, 0.25))`,
-          }}
-        >
-          <path
-            d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"
-            fill={primaryColor || '#f43f5e'}
-            stroke={secondaryColor || 'rgba(255, 255, 255, 0.85)'}
-            strokeWidth="0.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center pb-4 px-8 text-center pointer-events-none select-none text-white">
-          <span className="text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">{p1}</span>
-          <span className="text-xs font-normal opacity-80 leading-none my-0.5">&amp;</span>
-          <span className="text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">{p2}</span>
-        </div>
+        <SculptedHeartSvg sceneStyle={sceneStyle} isPaused={isPaused} width={240} height={228} />
+        {(p1 || p2) && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center pb-5 px-8 text-center pointer-events-none select-none text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
+            {p1 && (
+              <span className="font-serif text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">
+                {p1}
+              </span>
+            )}
+            {p1 && p2 && (
+              <span className="text-xs font-normal opacity-85 leading-none my-0.5">&amp;</span>
+            )}
+            {p2 && (
+              <span className="font-serif text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">
+                {p2}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -226,7 +259,16 @@ export default function HeartClient({
 }) {
   const p1 = partner1Name || brideName || '';
   const p2 = partner2Name || groomName || '';
-  const { themePrimary, themeSecondary, themeAccent, lighting } = useTheme();
+  const {
+    themePrimary,
+    themeSecondary,
+    themeAccent,
+    themePreset,
+    lighting,
+    metalness,
+    roughness,
+    glowFilter,
+  } = useTheme();
   const demo = useOptionalDemo();
   const hasExpandedDemoToolbar = Boolean(demo?.isDemoMode && !demo.isToolbarCollapsed);
   const hasCollapsedDemoToolbar = Boolean(demo?.isDemoMode && demo.isToolbarCollapsed);
@@ -347,6 +389,11 @@ export default function HeartClient({
           primaryColor={themePrimary}
           secondaryColor={themeSecondary}
           accentColor={themeAccent}
+          themePreset={themePreset}
+          lighting={lighting}
+          metalness={metalness}
+          roughness={roughness}
+          glowFilter={glowFilter}
           isPaused={isPaused}
           statusNotice={
             isRuntimeFallback ? 'Switched to 2D heart after 3D graphics reset.' : undefined
