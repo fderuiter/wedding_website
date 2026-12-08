@@ -38,6 +38,8 @@ export function AdminLinkedStoreRegistries({
   const { addToast, confirm } = useToast();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editingStore, setEditingStore] = useState<ExternalRegistry | null>(null);
+  const [isCreateDirty, setIsCreateDirty] = useState(false);
+  const [isEditDirty, setIsEditDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [busyStoreId, setBusyStoreId] = useState<string | null>(null);
 
@@ -49,6 +51,7 @@ export function AdminLinkedStoreRegistries({
       const message = `Linked ${values.name}.`;
       onAnnounce?.(message);
       addToast(message, 'success');
+      setIsCreateDirty(false);
       setIsCreateOpen(false);
     } catch (error) {
       addToast(
@@ -68,6 +71,7 @@ export function AdminLinkedStoreRegistries({
       const message = `Updated ${values.name}.`;
       onAnnounce?.(message);
       addToast(message, 'success');
+      setIsEditDirty(false);
       setEditingStore(null);
     } catch (error) {
       addToast(
@@ -311,8 +315,10 @@ export function AdminLinkedStoreRegistries({
 
       <Dialog
         isOpen={isCreateOpen}
+        isDirty={isCreateDirty}
         onClose={() => {
           if (!isSaving) {
+            setIsCreateDirty(false);
             setIsCreateOpen(false);
           }
         }}
@@ -321,7 +327,11 @@ export function AdminLinkedStoreRegistries({
       >
         <ExternalRegistryForm
           onSubmit={handleCreate}
-          onCancel={() => setIsCreateOpen(false)}
+          onCancel={() => {
+            setIsCreateDirty(false);
+            setIsCreateOpen(false);
+          }}
+          onDirtyChange={setIsCreateDirty}
           isSubmitting={isSaving}
           submitLabel="Link Store Registry"
           idPrefix="admin-create-store"
@@ -330,8 +340,10 @@ export function AdminLinkedStoreRegistries({
 
       <Dialog
         isOpen={Boolean(editingStore)}
+        isDirty={isEditDirty}
         onClose={() => {
           if (!isSaving) {
+            setIsEditDirty(false);
             setEditingStore(null);
           }
         }}
@@ -343,7 +355,11 @@ export function AdminLinkedStoreRegistries({
             key={editingStore.id}
             initialValues={editingStore}
             onSubmit={handleUpdate}
-            onCancel={() => setEditingStore(null)}
+            onCancel={() => {
+              setIsEditDirty(false);
+              setEditingStore(null);
+            }}
+            onDirtyChange={setIsEditDirty}
             isSubmitting={isSaving}
             submitLabel="Save Changes"
             idPrefix="admin-edit-store"

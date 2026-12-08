@@ -30167,6 +30167,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "includeSample",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {

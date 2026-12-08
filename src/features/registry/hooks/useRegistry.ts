@@ -217,8 +217,15 @@ export function useRegistry() {
     ExternalStoresQueryData,
     Error
   >({
-    queryKey: EXTERNAL_STORES_QUERY_KEY,
-    queryFn: async () => apiClient.get<ExternalStoresQueryData>(EXTERNAL_STORES_ENDPOINT),
+    queryKey: isAdmin
+      ? [...EXTERNAL_STORES_QUERY_KEY, 'include-sample']
+      : EXTERNAL_STORES_QUERY_KEY,
+    queryFn: async () =>
+      apiClient.get<ExternalStoresQueryData>(
+        isAdmin
+          ? `${EXTERNAL_STORES_ENDPOINT}?includeSample=true`
+          : EXTERNAL_STORES_ENDPOINT
+      ),
     enabled: !isDemoMode,
     placeholderData: (previousData) => previousData,
   });
@@ -433,14 +440,16 @@ export function useRegistry() {
   });
 
   const [minPrice, maxPrice] = useMemo(() => {
-    if (items.length === 0) return [0, 1000];
+    if (items.length === 0) {
+      return externalStores.length > 0 ? [0, 0] : [0, 1000];
+    }
     let min = items[0].price, max = items[0].price;
     for (const item of items) {
       if (item.price < min) min = item.price;
       if (item.price > max) max = item.price;
     }
     return [Math.floor(min), Math.ceil(max)];
-  }, [items]);
+  }, [items, externalStores.length]);
 
   const effectivePriceRange = useMemo<[number, number]>(
     () => (priceRangeUserSet ? priceRange : [minPrice, maxPrice]),
