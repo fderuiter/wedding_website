@@ -133,6 +133,8 @@ model WeddingPartyMember {
   isSample  Boolean           @default(false)
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
+
+  @@index([photoId])
 }
 
 model Attraction {
@@ -155,6 +157,8 @@ model Attraction {
   isSample    Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  @@index([imageId])
 }
 
 model RegistryItem {
@@ -285,6 +289,7 @@ model InvitationCode {
 
   @@index([email])
   @@index([guestName])
+  @@index([tableId])
   @@index([partyTags], type: Gin)
 }
 
@@ -381,6 +386,7 @@ model SubEventAccess {
   createdAt        DateTime       @default(now())
 
   @@unique([subEventId, invitationCodeId])
+  @@index([invitationCodeId])
 }
 
 model SubEventRsvp {
@@ -401,6 +407,7 @@ model SubEventRsvp {
   memberRsvps SubEventMemberRsvp[]
 
   @@unique([subEventId, invitationCodeId])
+  @@index([invitationCodeId])
 }
 
 model SubEventMemberRsvp {
