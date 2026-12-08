@@ -2052,7 +2052,7 @@ export default function AdminRegistryPage() {
           <div className="hidden md:block">
             <div className="overflow-x-auto rounded-xl shadow-lg bg-white dark:bg-gray-800 border border-primary dark:border-gray-700">
               <DragDropContext onDragEnd={handleDragEnd}>
-                <Table>
+                <Table aria-label="Wedding registry items">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Order</TableHead>

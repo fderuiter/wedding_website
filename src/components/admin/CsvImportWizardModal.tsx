@@ -2624,7 +2624,7 @@ export function CsvImportWizardModal({
 
             {/* Interactive Preview Table */}
             <div className="max-h-80 overflow-auto border border-gray-200 dark:border-zinc-700 rounded-lg">
-              <table className="w-full text-left text-xs">
+              <table aria-label="CSV guest import preview" className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 uppercase font-bold border-b border-gray-200 dark:border-zinc-700">
                   <tr>
                     <th scope="col" className="p-2 w-10 text-center">#</th>

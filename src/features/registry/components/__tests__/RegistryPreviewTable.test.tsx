@@ -50,8 +50,20 @@ describe('RegistryPreviewTable', () => {
     expect(screen.getByText('1 Needs Attention')).toBeInTheDocument();
     expect(screen.getByText('Stand Mixer')).toBeInTheDocument();
     expect(screen.getByText('$299.99')).toBeInTheDocument();
-    expect(screen.getByText('Valid')).toBeInTheDocument();
-    expect(screen.getByText('Invalid')).toBeInTheDocument();
+
+    const previewTable = screen.getByRole('table', { name: 'Registry import preview' });
+    expect(previewTable).toBeInTheDocument();
+    expect(previewTable).not.toHaveAttribute('role');
+
+    const validBadge = screen.getByText('Valid');
+    expect(validBadge).toBeInTheDocument();
+    expect(validBadge.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(validBadge.querySelector('svg')).toHaveAttribute('focusable', 'false');
+
+    const invalidBadge = screen.getByText('Invalid');
+    expect(invalidBadge).toBeInTheDocument();
+    expect(invalidBadge.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(invalidBadge.querySelector('svg')).toHaveAttribute('focusable', 'false');
   });
 
   it('triggers onRemoveItem when Remove button is clicked', () => {

@@ -188,12 +188,21 @@ describe('FloorplanCanvas component', () => {
     fireEvent.dragOver(tableOuterDiv, { dataTransfer });
 
     expect(dataTransfer.dropEffect).toBe('none');
-    expect(tableOuterDiv.className).toContain('ring-red-500');
-    expect(tableOuterDiv.className).toContain('border-red-500');
+    expect(tableOuterDiv.className).toContain('outline-dashed');
+    expect(tableOuterDiv.className).toContain('outline-red-700');
     expect(tableOuterDiv.className).toContain('cursor-not-allowed');
     expect(tableOuterDiv.className).not.toContain('ring-4 ring-primary');
     expect(tableOuterDiv).toHaveAttribute('data-drop-disabled', 'true');
     expect(tableOuterDiv).toHaveAttribute('aria-disabled', 'true');
+
+    const tableSurface = tableOuterDiv.firstElementChild as HTMLElement;
+    expect(tableSurface.className).toContain('border-dashed');
+    expect(tableSurface.className).toContain('border-red-700');
+
+    const invalidPill = screen.getByTestId('table-drop-invalid-badge');
+    expect(invalidPill).toHaveTextContent('Table full');
+    expect(invalidPill.className).toContain('pointer-events-none');
+    expect(invalidPill.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 
   it('announces table capacity limits to screen readers and rejects drop when invalid drop targets a full table', () => {
@@ -287,7 +296,7 @@ describe('FloorplanCanvas component', () => {
     expect(unassignedSeat.className).toContain('hover:bg-[var(--floorplan-seat-unassigned-hover,#fef2f2)]');
   });
 
-  it('applies ring-4 ring-primary and border-primary visual feedback when hovering dragged guest over a table', () => {
+  it('applies solid emerald ring and Drop to seat pill when hovering dragged guest over a valid table', () => {
     render(<FloorplanCanvas {...defaultProps} />);
 
     const tableOuterDiv = screen.getByRole('button', { name: /Head Table/i });
@@ -295,12 +304,38 @@ describe('FloorplanCanvas component', () => {
       dataTransfer: { types: ['text/plain'] },
     });
 
-    expect(tableOuterDiv.className).toContain('ring-4 ring-primary');
-    expect(tableOuterDiv.className).toContain('border-primary');
+    expect(tableOuterDiv.className).toContain('ring-4');
+    expect(tableOuterDiv.className).toContain('ring-emerald-700/80');
+    expect(tableOuterDiv.className).not.toContain('ring-4 ring-primary');
+
+    const tableSurface = tableOuterDiv.firstElementChild as HTMLElement;
+    expect(tableSurface.className).toContain('border-solid');
+    expect(tableSurface.className).toContain('border-emerald-700');
+
+    const validPill = screen.getByTestId('table-drop-valid-badge');
+    expect(validPill).toHaveTextContent('Drop to seat');
+    expect(validPill.className).toContain('pointer-events-none');
+    expect(validPill.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 
-  it('applies scale-125 bg-primary/20 border-primary feedback when hovering dragged guest over an individual seat', () => {
-    render(<FloorplanCanvas {...defaultProps} />);
+  it('applies solid emerald ring with checkmark badge for valid seat drop and dashed red ring with X badge for invalid seat drop', () => {
+    const fullTable: SeatingTableDTO = {
+      id: 'table-full',
+      name: 'Full Table',
+      shape: 'round',
+      capacity: 1,
+      x: 300,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      isSample: false,
+      invitationCodes: [
+        { id: 'guest-a', guestName: 'Guest A', tableId: 'table-full', seatNumber: 1 } as InvitationCodeDTO,
+      ],
+    };
+
+    render(<FloorplanCanvas {...defaultProps} tables={[mockTables[0], fullTable]} />);
 
     const unassignedSeat = screen.getByTitle(/Seat 2: Empty/).closest('button, div') as HTMLElement;
     fireEvent.dragEnter(unassignedSeat, {
@@ -308,8 +343,30 @@ describe('FloorplanCanvas component', () => {
     });
 
     expect(unassignedSeat.className).toContain('scale-125');
-    expect(unassignedSeat.className).toContain('bg-primary/20');
-    expect(unassignedSeat.className).toContain('border-primary');
+    expect(unassignedSeat.className).toContain('border-solid');
+    expect(unassignedSeat.className).toContain('border-emerald-700');
+    expect(unassignedSeat.className).toContain('ring-emerald-700');
+    expect(unassignedSeat.className).not.toContain('border-primary');
+
+    const validSeatBadge = screen.getByTestId('seat-drop-valid-badge');
+    expect(validSeatBadge).toHaveAttribute('aria-hidden', 'true');
+    expect(validSeatBadge.className).toContain('pointer-events-none');
+    expect(validSeatBadge.className).toContain('bg-emerald-700');
+
+    const fullTableSeat = screen.getByTitle(/Seat 1: Guest A/).closest('button, div') as HTMLElement;
+    fireEvent.dragOver(fullTableSeat, {
+      dataTransfer: { types: ['text/plain'], dropEffect: 'move' },
+    });
+
+    expect(fullTableSeat.className).toContain('scale-125');
+    expect(fullTableSeat.className).toContain('border-dashed');
+    expect(fullTableSeat.className).toContain('border-red-700');
+    expect(fullTableSeat.className).toContain('cursor-not-allowed');
+
+    const invalidSeatBadge = screen.getByTestId('seat-drop-invalid-badge');
+    expect(invalidSeatBadge).toHaveAttribute('aria-hidden', 'true');
+    expect(invalidSeatBadge.className).toContain('pointer-events-none');
+    expect(invalidSeatBadge.className).toContain('bg-red-700');
   });
 
   it('resets active drop target state when leaving or ending drag gesture', () => {
@@ -319,12 +376,14 @@ describe('FloorplanCanvas component', () => {
     fireEvent.dragEnter(tableOuterDiv, {
       dataTransfer: { types: ['text/plain'] },
     });
-    expect(tableOuterDiv.className).toContain('ring-4 ring-primary');
+    expect(tableOuterDiv.className).toContain('ring-emerald-700/80');
+    expect(screen.getByTestId('table-drop-valid-badge')).toBeInTheDocument();
 
     fireEvent.dragLeave(tableOuterDiv, {
       relatedTarget: document.body,
     });
-    expect(tableOuterDiv.className).not.toContain('border-primary shadow-xl shadow-primary/20');
+    expect(tableOuterDiv.className).not.toContain('ring-emerald-700/80');
+    expect(screen.queryByTestId('table-drop-valid-badge')).not.toBeInTheDocument();
   });
 
   it('displays zero-state UI containing empty floorplan icon, setup copy, and Add First Table button when tables is empty', () => {
@@ -333,7 +392,11 @@ describe('FloorplanCanvas component', () => {
     expect(screen.getByTestId('empty-floorplan-icon')).toBeInTheDocument();
     expect(screen.getByText('No Tables Created Yet')).toBeInTheDocument();
     expect(screen.getByText(/Get started by adding your first reception table/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Add First Table/i })).toBeInTheDocument();
+    const addFirstTableButton = screen.getByRole('button', { name: /Add First Table/i });
+    expect(addFirstTableButton).toBeInTheDocument();
+    const addFirstTableSvg = addFirstTableButton.querySelector('svg');
+    expect(addFirstTableSvg).toHaveAttribute('aria-hidden', 'true');
+    expect(addFirstTableSvg).toHaveAttribute('focusable', 'false');
 
     const emptyCard = screen.getByText('No Tables Created Yet').closest('div.rounded-2xl') as HTMLElement;
     expect(emptyCard).toBeInTheDocument();
