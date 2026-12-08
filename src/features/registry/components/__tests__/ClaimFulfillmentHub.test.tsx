@@ -173,16 +173,27 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
     expect(screen.getByTestId('claim-hub-hold-card-hold-duvet')).toBeInTheDocument();
     expect(screen.getByTestId('claim-hub-hold-count-badge')).toHaveTextContent('2 Items on Hold');
 
-    // Verify shipping card & copy button
+    // Verify shipping card, pre-mounted polite live region, & copy button
     expect(screen.getByTestId('claim-shipping-address-card')).toHaveTextContent(
       '742 Evergreen Terrace'
     );
+    const copyStatusRegion = screen.getByTestId('shipping-address-copy-status');
+    expect(copyStatusRegion).toHaveAttribute('role', 'status');
+    expect(copyStatusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(copyStatusRegion).toHaveAttribute('aria-atomic', 'true');
+    expect(copyStatusRegion).toHaveClass('sr-only');
+    expect(copyStatusRegion).toHaveTextContent('');
+
+    const copyBtn = screen.getByTestId('copy-shipping-address-button');
+    copyBtn.focus();
     await act(async () => {
-      fireEvent.click(screen.getByTestId('copy-shipping-address-button'));
+      fireEvent.click(copyBtn);
     });
     expect(writeTextMock).toHaveBeenCalledWith(
       expect.stringContaining('742 Evergreen Terrace')
     );
+    expect(copyStatusRegion).toHaveTextContent('Shipping address copied to clipboard.');
+    expect(copyBtn).toHaveFocus();
 
     // Check accessibility on active two-column multi-item workspace
     const a11yResults = await axe(container);

@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider, QueryClientContext } from '@tanstack/
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { Button } from '@/components/ui/Button';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { Table } from '@/components/ui/Table';
 import { useAdminSubEvents } from '@/hooks/admin/useAdminSubEvents';
@@ -824,7 +825,12 @@ function SubEventsMatrixPageContent() {
       {/* Access Matrix Table Container */}
       <div className="bg-white dark:bg-gray-800 rounded-xl shadow border border-gray-200 dark:border-gray-700 overflow-hidden">
         {isLoading ? (
-          <div className="p-12 text-center text-gray-500 dark:text-gray-400">Loading sub-event access matrix...</div>
+          <LiveStatusRegion
+            visuallyHidden={false}
+            className="p-12 text-center text-gray-500 dark:text-gray-400"
+          >
+            Loading sub-event access matrix...
+          </LiveStatusRegion>
         ) : subEvents.length === 0 ? (
           <div className="p-12 text-center text-gray-500 dark:text-gray-400">
             No sub-events created yet. Click &quot;+ Create New Sub-Event&quot; to get started.
