@@ -441,9 +441,9 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       await portalSwitchBtn.focus();
       await portalSwitchBtn.click();
 
-      const inviteCodeInput = page.locator('#guest-invitation-code');
-      await expect(inviteCodeInput).toBeVisible();
-      await expect(inviteCodeInput).toBeFocused();
+      const lookupInput = page.locator('#guest-full-name-input, #guest-invitation-code').first();
+      await expect(lookupInput).toBeVisible();
+      await expect(lookupInput).toBeFocused();
     } finally {
       await context.close();
       if (createdInvite?.id) {

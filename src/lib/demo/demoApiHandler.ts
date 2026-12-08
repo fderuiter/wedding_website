@@ -80,6 +80,12 @@ export async function dispatchDemoApiRequest(
   return routeDemoApiUrl(apiUrl, init, input);
 }
 
+declare global {
+  interface Window {
+    __DEMO_API_DISPATCH__?: typeof dispatchDemoApiRequest;
+  }
+}
+
 export function installDemoFetchInterceptor(): () => void {
   if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
     return () => {};
@@ -89,6 +95,7 @@ export function installDemoFetchInterceptor(): () => void {
   if (activeInterceptCount === 1) {
     originalFetchRef = window.fetch.bind(window);
     const fallbackFetch = originalFetchRef;
+    window.__DEMO_API_DISPATCH__ = dispatchDemoApiRequest;
 
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const demoResponse = await dispatchDemoApiRequest(input, init);
@@ -104,6 +111,7 @@ export function installDemoFetchInterceptor(): () => void {
     if (activeInterceptCount === 0) {
       primedForMount = false;
       primedInterceptorCleanup = null;
+      delete window.__DEMO_API_DISPATCH__;
       if (originalFetchRef) {
         window.fetch = originalFetchRef;
         originalFetchRef = null;

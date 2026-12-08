@@ -30,6 +30,10 @@ interface InstalledDemoState {
 declare global {
   interface Window {
     __STATIC_DEMO_INSTALLED__?: InstalledDemoState;
+    __DEMO_API_DISPATCH__?: (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => Promise<Response | null>;
   }
 }
 
@@ -101,6 +105,13 @@ export function installStaticDemoFetchRouter(options?: {
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> => {
+    const primaryDispatch = window.__DEMO_API_DISPATCH__;
+    if (typeof primaryDispatch === 'function') {
+      const primaryResponse = await primaryDispatch(input, init);
+      if (primaryResponse) {
+        return primaryResponse;
+      }
+    }
     const demoResponse = await routeRequest(input, init);
     if (demoResponse) {
       return demoResponse;

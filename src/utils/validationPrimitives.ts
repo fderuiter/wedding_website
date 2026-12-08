@@ -463,6 +463,9 @@ export const trimmedEmailPipe = z
 
 export const optionalNullableEmailField = z
   .string()
+  .refine((raw) => raw === '' || raw.trim().length > 0, {
+    message: 'Invalid email address.',
+  })
   .trim()
   .refine((val) => val === '' || z.email().safeParse(val).success, {
     message: 'Invalid email address.',
