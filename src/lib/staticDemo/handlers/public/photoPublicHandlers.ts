@@ -22,6 +22,20 @@ export async function handlePhotoPublicRoutes(
 
   if (pathname === '/api/photos' && method === 'GET') {
     const snapshot = store.getSnapshot();
+    const sinceParam = searchParams.get('since');
+    const includeQr = searchParams.get('includeQr')?.trim().toLowerCase() !== 'false';
+    let sinceTime: number | undefined;
+    if (sinceParam) {
+      const parsed = new Date(sinceParam).getTime();
+      if (Number.isNaN(parsed)) {
+        return errorJson(
+          400,
+          'Invalid "since" parameter. Must be a valid ISO 8601 date string.',
+        );
+      }
+      sinceTime = parsed;
+    }
+
     const categoryFilter = searchParams.get('category')?.trim().toLowerCase();
     const hasExplicitPagination =
       searchParams.has('page') || searchParams.has('limit');
@@ -42,14 +56,49 @@ export async function handlePhotoPublicRoutes(
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((node) => toPhotoDto(snapshot, node));
 
-    const total = allPhotos.length;
+    const activeIds =
+      sinceTime !== undefined
+        ? allPhotos.map((photo) => String(photo.id))
+        : undefined;
+
+    const matchedPhotos =
+      sinceTime !== undefined
+        ? allPhotos.filter((photo) => {
+          const rawTimestamp =
+            typeof photo.updatedAt === 'string' && photo.updatedAt
+              ? photo.updatedAt
+              : typeof photo.createdAt === 'string'
+                ? photo.createdAt
+                : '';
+          const updatedMs = new Date(rawTimestamp).getTime();
+          return !Number.isNaN(updatedMs) && updatedMs > sinceTime;
+        })
+        : allPhotos;
+
+    const total = matchedPhotos.length;
     const limit = hasExplicitPagination
       ? Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50))
       : Math.max(1, total);
     const totalPages = Math.max(1, Math.ceil(total / limit));
     const paged = hasExplicitPagination
-      ? allPhotos.slice((page - 1) * limit, page * limit)
-      : allPhotos;
+      ? matchedPhotos.slice((page - 1) * limit, page * limit)
+      : matchedPhotos;
+
+    const basePayload = {
+      success: true,
+      data: paged,
+      photos: paged,
+      ...(activeIds !== undefined ? { activeIds } : {}),
+      total,
+      page,
+      limit,
+      totalPages,
+      hasMore: page < totalPages,
+    };
+
+    if (!includeQr) {
+      return wrapMiddlewareJson(basePayload);
+    }
 
     const cfg = getActiveAppConfig(snapshot);
     const tokenVersion = cfg.guestPhotoQrTokenVersion || 1;
@@ -60,14 +109,7 @@ export async function handlePhotoPublicRoutes(
     const configuredUploadUrl = `${configuredBase}${photosPath}?qr=demo-signed-qr-v${tokenVersion}`;
 
     return wrapMiddlewareJson({
-      success: true,
-      data: paged,
-      photos: paged,
-      total,
-      page,
-      limit,
-      totalPages,
-      hasMore: page < totalPages,
+      ...basePayload,
       uploadUrl: configuredUploadUrl,
       activeUploadUrl,
       configuredUploadUrl,
