@@ -1249,7 +1249,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(cleanupDockerIdx).toBeGreaterThan(secondaryAttestIdx);
     expect(summaryIdx).toBeGreaterThan(cleanupDockerIdx);
 
-    // Verify per-architecture provenance and GHCR per-architecture SBOM signing skip when promote_existing == 'true', while index attestations always stay active
+    // Verify GHCR per-architecture provenance and GHCR per-architecture SBOM signing skip when promote_existing == 'true', while index attestations and Docker Hub per-architecture provenance always stay active
     const parsedPublishDoc = parseDocument(publishWorkflow, { version: '1.2', strict: true }).toJS() as {
       jobs?: {
         publish?: {
@@ -1265,20 +1265,28 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'Attest arm64 Build Provenance',
       'Attest amd64 SPDX SBOM',
       'Attest arm64 SPDX SBOM',
-      'Attest Docker Hub amd64 Build Provenance (optional)',
-      'Attest Docker Hub arm64 Build Provenance (optional)',
     ]) {
       expect(findPublishStep(gatedStepName)?.if ?? '').toContain(
         "needs.preflight.outputs.promote_existing != 'true'"
       );
     }
-    for (const activeIndexStepName of [
+    for (const activeStepName of [
       'Attest Build Provenance',
       'Attest Index SPDX SBOM',
+      'Attest Docker Hub amd64 Build Provenance (optional)',
+      'Attest Docker Hub arm64 Build Provenance (optional)',
       'Attest Docker Hub Build Provenance (optional)',
       'Attest Docker Hub Index SPDX SBOM (optional)',
     ]) {
-      expect(findPublishStep(activeIndexStepName)?.if ?? '').not.toContain('promote_existing');
+      expect(findPublishStep(activeStepName)?.if ?? '').not.toContain('promote_existing');
+    }
+    for (const dockerHubPerArchProvenanceStepName of [
+      'Attest Docker Hub amd64 Build Provenance (optional)',
+      'Attest Docker Hub arm64 Build Provenance (optional)',
+    ]) {
+      expect(findPublishStep(dockerHubPerArchProvenanceStepName)?.if ?? '').toBe(
+        "needs.preflight.outputs.dockerhub_repository != '' && steps.merge.outputs.dockerhub_digest != ''"
+      );
     }
   });
 
