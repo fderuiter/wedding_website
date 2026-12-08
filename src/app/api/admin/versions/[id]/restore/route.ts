@@ -26,6 +26,7 @@ import {
   stripAppConfigSecrets,
 } from '@/lib/backupPersistence';
 import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
+import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 
 const BATCH_SUMMARY_IDS = BATCH_SUMMARY_ENTITY_IDS;
 
@@ -635,6 +636,7 @@ export const POST = withApiMiddleware(
         update: data,
         create: { id: version.entityId, ...data },
       });
+      clearUploadAccessCache();
     } else if (version.entityType === 'WeddingPartyMember') {
       if (
         snapshotData.link !== undefined &&
@@ -838,6 +840,7 @@ export const POST = withApiMiddleware(
         update: data,
         create: { id: version.entityId, ...data },
       });
+      clearUploadAccessCache();
     } else if (version.entityType === 'InvitationCode') {
       if (BATCH_SUMMARY_IDS.has(version.entityId)) {
         throw new ApiError(
