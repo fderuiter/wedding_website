@@ -159,4 +159,55 @@ describe('downloadExportBlob', () => {
 
     submitSpy.mockRestore();
   });
+
+  it('parses JSON error reasons on POST and GET preflight 404 failures in triggerNativeExportDownload', async () => {
+    const submitSpy = jest
+      .spyOn(HTMLFormElement.prototype, 'submit')
+      .mockImplementation(() => {});
+    const clickSpy = jest
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: 'No eligible wedding photos matched the selected items.' }),
+          {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ message: 'No eligible wedding photos found for export.' }),
+          {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        )
+      );
+
+    await expect(
+      triggerNativeExportDownload({
+        url: '/api/media/export',
+        filename: 'selected-media.zip',
+        payload: { ids: ['sample-1'] },
+      })
+    ).rejects.toThrow('No eligible wedding photos matched the selected items.');
+
+    await expect(
+      triggerNativeExportDownload({
+        url: '/api/media/export',
+        filename: 'media-export.zip',
+      })
+    ).rejects.toThrow('No eligible wedding photos found for export.');
+
+    expect(submitSpy).not.toHaveBeenCalled();
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    submitSpy.mockRestore();
+    clickSpy.mockRestore();
+  });
 });

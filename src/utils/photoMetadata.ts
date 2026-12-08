@@ -107,7 +107,17 @@ export function buildApprovedPhotoNodeData(
       updatedData.uploaderName
     );
     updatedData.title = nextTitle;
-    updatedData.altText = nextTitle;
+    const currentAlt =
+      typeof currentData.altText === 'string' ? currentData.altText.trim() : '';
+    const altWasAutoDerived =
+      !currentAlt ||
+      currentAlt === previousAutoLabel ||
+      (typeof currentData.title === 'string' &&
+        currentAlt === currentData.title.trim() &&
+        (isGuestNode || currentData.title === previousAutoLabel));
+    if (altWasAutoDerived) {
+      updatedData.altText = nextTitle;
+    }
   }
 
   return updatedData;
