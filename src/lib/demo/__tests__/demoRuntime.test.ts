@@ -48,8 +48,7 @@ import { createElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import { DatabaseBackupSchema, formatZodIssues, reviveDates } from '@/utils/backupValidation';
 import { isDemoRuntimeFlagActive } from '../runtimeFlag';
-import { buildRegistryEditItemHref as buildRegistryEditItemHrefDirect } from '@/lib/sampleData/registryEditHref';
-import { buildRegistryEditItemHref as buildRegistryEditItemHrefFromBuilder } from '@/lib/sampleData/builder';
+import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
 describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
   beforeEach(() => {
@@ -1381,11 +1380,9 @@ describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
     expect(isDemoRuntimeFlagActive()).toBe(true);
     expect(isDemoRuntimeActive()).toBe(true);
 
-    // Lightweight registryEditHref module matches builder re-export
-    expect(buildRegistryEditItemHrefDirect('item-42', true)).toBe(
-      buildRegistryEditItemHrefFromBuilder('item-42', true)
-    );
-    expect(buildRegistryEditItemHrefDirect('item-42', false)).toBe('/registry/edit-item/item-42');
+    // Lightweight registryEditHref module builds both fallback-query and direct edit URLs
+    expect(buildRegistryEditItemHref('item-42', true)).toBe('/registry/edit-item/fallback?id=item-42');
+    expect(buildRegistryEditItemHref('item-42', false)).toBe('/registry/edit-item/item-42');
 
     // Reading the active ('classic') dataset builds only 'classic'
     const classicDataset = getActiveArchetypeDataset();

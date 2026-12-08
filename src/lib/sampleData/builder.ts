@@ -23,12 +23,9 @@ import {
   type ArchetypeId,
 } from './archetypes';
 import { ArchetypeIdSchema } from './schemas';
-import {
-  REGISTRY_EDIT_FALLBACK_ID,
-  buildRegistryEditItemHref,
-} from './registryEditHref';
+import { REGISTRY_EDIT_FALLBACK_ID } from './registryEditHref';
 
-export { REGISTRY_EDIT_FALLBACK_ID, buildRegistryEditItemHref };
+export { REGISTRY_EDIT_FALLBACK_ID };
 export const SAMPLE_SUBEVENT_ID_PREFIX = 'sample-subevent-';
 
 const BASE_SEED_TIMESTAMP_MS = Date.parse('2026-01-15T12:00:00.000Z');

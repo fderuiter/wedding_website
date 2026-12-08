@@ -114,7 +114,7 @@ export interface SetupWizardMachineState extends SetupWizardPersistedState {
   importedGuestCount: number;
 }
 
-export type SetupWizardAction =
+type SetupWizardAction =
   | { type: 'SESSION_VERIFIED'; isAuthenticated: boolean }
   | { type: 'LOGIN_SUCCESS' }
   | { type: 'SUBMIT_START' }

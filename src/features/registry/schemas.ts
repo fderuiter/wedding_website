@@ -617,7 +617,7 @@ export const ExternalRegistryUrlSchema = z
   })
   .transform((val) => sanitizeExternalRegistryHref(val) ?? val);
 
-export const ExternalRegistryBaseSchema = z.object(
+const ExternalRegistryBaseSchema = z.object(
   {
     name: z
       .string({

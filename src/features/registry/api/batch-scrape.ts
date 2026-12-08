@@ -7,7 +7,7 @@ import { isFeatureEnabled } from '@/lib/modules';
 import { BatchScrapeUrlsSchema } from '../schemas';
 import { scrapeProductUrl, ScrapedProductData } from './scrape';
 
-export interface BatchScrapeResultItem {
+interface BatchScrapeResultItem {
   url: string;
   success: boolean;
   data?: ScrapedProductData;

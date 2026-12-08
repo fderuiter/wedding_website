@@ -14,8 +14,9 @@ import {
   InvitationCodeAdminService,
   OPEN_PLUS_ONE_PLACEHOLDER,
   getAttendanceStatus,
-  projectHouseholdScalarsInTx,
 } from '@/features/registry';
+// eslint-disable-next-line no-restricted-imports
+import { projectHouseholdScalarsInTx } from '@/features/registry/invitation-code.admin.service';
 import { POST as submitPublicAddress } from '@/app/api/guest/address/public/route';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 
