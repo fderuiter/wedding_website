@@ -330,15 +330,14 @@ export default function AdminDashboardPage() {
               <Link
                 href="/admin/dashboard/invitation-codes"
                 data-testid="overview-kpi-rsvp"
-                aria-label={`RSVPs Attending: ${overviewSummary.rsvp.attendingHeadcount} guests across ${overviewSummary.rsvp.attendingHouseholds} of ${overviewSummary.rsvp.totalInvitations} households`}
                 className="group px-5 py-4 flex flex-col justify-center hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
               >
-                <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors">
-                  {overviewSummary.rsvp.attendingHeadcount}
-                </span>
-                <span className="text-xs font-semibold text-gray-700 dark:text-gray-200 mt-0.5">
+                <span className="text-xs font-semibold text-gray-700 dark:text-gray-200">
                   RSVPs Attending
-                </span>
+                </span>{' '}
+                <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors mt-0.5">
+                  {overviewSummary.rsvp.attendingHeadcount}
+                </span>{' '}
                 <span className="text-xs text-gray-600 dark:text-gray-300 mt-0.5">
                   {overviewSummary.rsvp.attendingHouseholds} of {overviewSummary.rsvp.totalInvitations}{' '}
                   households · {overviewSummary.rsvp.pendingHouseholds} pending
@@ -350,15 +349,14 @@ export default function AdminDashboardPage() {
                   <Link
                     href="/admin/dashboard/registry"
                     data-testid="overview-kpi-gift-funding"
-                    aria-label={`Gift Funding: ${formatCurrency(overviewSummary.registry.totalFundedAmount)} funded, ${overviewSummary.registry.claimedItems} of ${overviewSummary.registry.totalItems} gifts claimed`}
                     className="group px-5 py-4 flex flex-col justify-center hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                   >
-                    <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors">
-                      {formatCurrency(overviewSummary.registry.totalFundedAmount)}
-                    </span>
-                    <span className="text-xs font-semibold text-gray-700 dark:text-gray-200 mt-0.5">
+                    <span className="text-xs font-semibold text-gray-700 dark:text-gray-200">
                       Gift Funding
-                    </span>
+                    </span>{' '}
+                    <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors mt-0.5">
+                      {formatCurrency(overviewSummary.registry.totalFundedAmount)}
+                    </span>{' '}
                     <span className="text-xs text-gray-600 dark:text-gray-300 mt-0.5">
                       {overviewSummary.registry.claimedItems} of {overviewSummary.registry.totalItems}{' '}
                       gifts claimed
@@ -368,7 +366,6 @@ export default function AdminDashboardPage() {
                   <Link
                     href="/admin/dashboard/registry?filter=pending-holds"
                     data-testid="overview-kpi-pending-holds"
-                    aria-label={`Pending Holds: ${overviewSummary.registry.pendingHoldsCount} reserved contributions awaiting confirmation`}
                     className={`group px-5 py-4 flex flex-col justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                       overviewSummary.registry.pendingHoldsCount > 0
                         ? 'bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-50 dark:hover:bg-amber-950/50'
@@ -376,23 +373,23 @@ export default function AdminDashboardPage() {
                     }`}
                   >
                     <span
-                      className={`text-2xl font-bold transition-colors ${
-                        overviewSummary.registry.pendingHoldsCount > 0
-                          ? 'text-amber-800 dark:text-amber-300'
-                          : 'text-gray-900 dark:text-gray-100 group-hover:text-primary'
-                      }`}
-                    >
-                      {overviewSummary.registry.pendingHoldsCount}
-                    </span>
-                    <span
-                      className={`text-xs font-semibold mt-0.5 ${
+                      className={`text-xs font-semibold ${
                         overviewSummary.registry.pendingHoldsCount > 0
                           ? 'text-amber-900 dark:text-amber-200'
                           : 'text-gray-700 dark:text-gray-200'
                       }`}
                     >
                       Pending Holds
-                    </span>
+                    </span>{' '}
+                    <span
+                      className={`text-2xl font-bold transition-colors mt-0.5 ${
+                        overviewSummary.registry.pendingHoldsCount > 0
+                          ? 'text-amber-800 dark:text-amber-300'
+                          : 'text-gray-900 dark:text-gray-100 group-hover:text-primary'
+                      }`}
+                    >
+                      {overviewSummary.registry.pendingHoldsCount}
+                    </span>{' '}
                     <span className="text-xs text-gray-600 dark:text-gray-300 mt-0.5">
                       {overviewSummary.registry.pendingHoldsCount > 0
                         ? 'Review & confirm reservations'
@@ -403,15 +400,14 @@ export default function AdminDashboardPage() {
                   <Link
                     href="/admin/dashboard/thank-you-notes"
                     data-testid="overview-kpi-thank-you"
-                    aria-label={`Thank-You Notes: ${overviewSummary.thankYou.unsent} unsent, ${overviewSummary.thankYou.sent} of ${overviewSummary.thankYou.total} sent`}
                     className="group px-5 py-4 flex flex-col justify-center hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                   >
-                    <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors">
-                      {overviewSummary.thankYou.unsent}
-                    </span>
-                    <span className="text-xs font-semibold text-gray-700 dark:text-gray-200 mt-0.5">
+                    <span className="text-xs font-semibold text-gray-700 dark:text-gray-200">
                       Unsent Thank-You Notes
-                    </span>
+                    </span>{' '}
+                    <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors mt-0.5">
+                      {overviewSummary.thankYou.unsent}
+                    </span>{' '}
                     <span className="text-xs text-gray-600 dark:text-gray-300 mt-0.5">
                       {overviewSummary.thankYou.sent} of {overviewSummary.thankYou.total} sent (
                       {overviewSummary.thankYou.completionPercentage}%)
