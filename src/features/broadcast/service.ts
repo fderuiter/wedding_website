@@ -1,5 +1,5 @@
 import { after } from 'next/server';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import {
@@ -34,7 +34,198 @@ import {
 
 const RECIPIENT_CHUNK_SIZE = 250;
 const BATCH_WRITE_CONCURRENCY = 2;
+const RETRY_FALLBACK_WRITE_CONCURRENCY = 8;
+const DEFAULT_SCHEDULED_DISPATCH_CONCURRENCY = 3;
 const DEFAULT_FALLBACK_ORIGIN = 'http://localhost:3000';
+const ADDRESS_COLLECTION_TAG = 'address-collection';
+
+function hasAddressCollectionFilterTag(tags?: string[]): boolean {
+  if (!Array.isArray(tags) || tags.length === 0) {
+    return false;
+  }
+  return tags.some(
+    (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG
+  );
+}
+
+function hasInMemoryOnlyFilters(filters?: BroadcastTargetFilters): boolean {
+  if (!filters) {
+    return false;
+  }
+  if (filters.attendanceStatus && filters.attendanceStatus !== 'all') {
+    return true;
+  }
+  const hasSelectedIds = Boolean(filters.selectedIds && filters.selectedIds.length > 0);
+  if (hasSelectedIds) {
+    return false;
+  }
+  const rawAddress = filters.addressStatus ?? filters.addressFilter;
+  if (rawAddress && rawAddress !== 'all') {
+    return true;
+  }
+  const rawDietary = filters.dietaryCategory ?? filters.dietaryFilter;
+  if (rawDietary && rawDietary !== 'all') {
+    return true;
+  }
+  if (filters.searchQuery && filters.searchQuery.trim()) {
+    return true;
+  }
+  return false;
+}
+
+function buildPreviewSampleGuestSelect(
+  hasHouseholdMembers: boolean
+): Prisma.InvitationCodeSelect {
+  return {
+    id: true,
+    code: true,
+    guestName: true,
+    householdName: true,
+    email: true,
+    extraFields: true,
+    ...(hasHouseholdMembers
+      ? {
+        members: {
+          orderBy: { displayOrder: 'asc' as const },
+          select: {
+            role: true,
+            email: true,
+            phone: true,
+            displayOrder: true,
+          },
+        },
+      }
+      : {}),
+  };
+}
+
+function buildTargetGuestSelect(
+  filters: BroadcastTargetFilters | undefined,
+  hasHouseholdMembers: boolean,
+  mode: 'dispatch' | 'count' = 'dispatch'
+): Prisma.InvitationCodeSelect {
+  const hasSelectedIds = Boolean(filters?.selectedIds && filters.selectedIds.length > 0);
+  const hasAttendanceFilter = Boolean(
+    filters?.attendanceStatus && filters.attendanceStatus !== 'all'
+  );
+  const hasStatusFilter = Boolean(
+    !hasSelectedIds && (filters?.status === 'redeemed' || filters?.status === 'unused')
+  );
+  const rawAddress = !hasSelectedIds ? (filters?.addressStatus ?? filters?.addressFilter) : undefined;
+  const hasAddressFilter = Boolean(rawAddress && rawAddress !== 'all');
+  const rawDietary = !hasSelectedIds ? (filters?.dietaryCategory ?? filters?.dietaryFilter) : undefined;
+  const hasDietaryFilter = Boolean(rawDietary && rawDietary !== 'all');
+  const hasPartyGroupFilter = Boolean(
+    !hasSelectedIds && filters?.partyGroup && filters.partyGroup !== 'all'
+  );
+  const hasSearchQuery = Boolean(!hasSelectedIds && filters?.searchQuery && filters.searchQuery.trim());
+
+  if (mode === 'count') {
+    const needsMembersForCount = hasHouseholdMembers && (hasDietaryFilter || hasSearchQuery);
+    return {
+      id: true,
+      partyTags: true,
+      isSample: true,
+      ...(hasAttendanceFilter || hasStatusFilter ? { used: true } : {}),
+      ...(hasAttendanceFilter || hasDietaryFilter ? { extraFields: true } : {}),
+      ...(hasPartyGroupFilter || hasSearchQuery ? { partyGroup: true } : {}),
+      ...(hasAddressFilter || hasSearchQuery
+        ? {
+          addressLine1: true,
+          city: true,
+          state: true,
+          zipCode: true,
+        }
+        : {}),
+      ...(hasSearchQuery
+        ? {
+          guestName: true,
+          code: true,
+          email: true,
+          householdName: true,
+          plusOneFirstName: true,
+          plusOneLastName: true,
+          addressLine2: true,
+          country: true,
+          dietaryNotes: true,
+        }
+        : {}),
+      ...(hasDietaryFilter ? { dietaryNotes: true } : {}),
+      ...(needsMembersForCount
+        ? {
+          members: {
+            orderBy: { displayOrder: 'asc' as const },
+            select: {
+              role: true,
+              displayOrder: true,
+              ...(hasDietaryFilter ? { dietaryNotes: true } : {}),
+              ...(hasSearchQuery
+                ? {
+                  fullName: true,
+                  firstName: true,
+                  lastName: true,
+                  email: true,
+                  phone: true,
+                }
+                : {}),
+            },
+          },
+        }
+        : {}),
+    };
+  }
+
+  return {
+    id: true,
+    code: true,
+    guestName: true,
+    householdName: true,
+    email: true,
+    extraFields: true,
+    partyTags: true,
+    isSample: true,
+    ...(hasAttendanceFilter || hasStatusFilter ? { used: true } : {}),
+    ...(hasPartyGroupFilter || hasSearchQuery ? { partyGroup: true } : {}),
+    ...(hasAddressFilter || hasSearchQuery
+      ? {
+        addressLine1: true,
+        city: true,
+        state: true,
+        zipCode: true,
+      }
+      : {}),
+    ...(hasSearchQuery
+      ? {
+        plusOneFirstName: true,
+        plusOneLastName: true,
+        addressLine2: true,
+        country: true,
+      }
+      : {}),
+    ...(hasDietaryFilter || hasSearchQuery ? { dietaryNotes: true } : {}),
+    ...(hasHouseholdMembers
+      ? {
+        members: {
+          orderBy: { displayOrder: 'asc' as const },
+          select: {
+            role: true,
+            email: true,
+            phone: true,
+            displayOrder: true,
+            ...(hasDietaryFilter ? { dietaryNotes: true } : {}),
+            ...(hasSearchQuery
+              ? {
+                fullName: true,
+                firstName: true,
+                lastName: true,
+              }
+              : {}),
+          },
+        },
+      }
+      : {}),
+  };
+}
 
 function sanitizeBroadcastHttpOrigin(url: string | null | undefined): string {
   const sanitized = sanitizeUrl(url);
@@ -657,34 +848,86 @@ export class BroadcastService {
       updateMany?: typeof prisma.broadcastRecipient.updateMany;
     };
     const canUpdateMany = typeof recipientDelegate?.updateMany === 'function';
+    const canExecuteRaw =
+      typeof (prisma as unknown as { $executeRaw?: unknown }).$executeRaw === 'function';
     const writeOperations: Array<() => Promise<unknown>> = [];
     const sentAt = new Date();
 
-    for (const item of destinationChangedSuccesses) {
-      writeOperations.push(() =>
-        prisma.broadcastRecipient.update({
-          where: { id: item.recipientId },
-          data: {
-            destination: item.destination,
-            status: 'SENT',
-            error: null,
-            sentAt,
-          },
-        })
-      );
+    if (destinationChangedSuccesses.length > 0) {
+      if (canExecuteRaw) {
+        for (let i = 0; i < destinationChangedSuccesses.length; i += RECIPIENT_CHUNK_SIZE) {
+          const chunk = destinationChangedSuccesses.slice(i, i + RECIPIENT_CHUNK_SIZE);
+          const valueTuples = chunk.map(
+            (item) => Prisma.sql`(${item.recipientId}::text, ${item.destination}::text)`
+          );
+          writeOperations.push(() =>
+            prisma.$executeRaw(
+              Prisma.sql`
+                UPDATE "BroadcastRecipient" AS br
+                SET "destination" = v.destination,
+                    "status" = 'SENT',
+                    "error" = NULL,
+                    "sentAt" = ${sentAt},
+                    "updatedAt" = ${sentAt}
+                FROM (VALUES ${Prisma.join(valueTuples)}) AS v(id, destination)
+                WHERE br."id" = v.id
+              `
+            )
+          );
+        }
+      } else {
+        for (const item of destinationChangedSuccesses) {
+          writeOperations.push(() =>
+            prisma.broadcastRecipient.update({
+              where: { id: item.recipientId },
+              data: {
+                destination: item.destination,
+                status: 'SENT',
+                error: null,
+                sentAt,
+              },
+            })
+          );
+        }
+      }
     }
 
-    for (const item of destinationChangedFailures) {
-      writeOperations.push(() =>
-        prisma.broadcastRecipient.update({
-          where: { id: item.recipientId },
-          data: {
-            destination: item.destination,
-            status: 'FAILED',
-            error: item.error,
-          },
-        })
-      );
+    if (destinationChangedFailures.length > 0) {
+      if (canExecuteRaw) {
+        for (let i = 0; i < destinationChangedFailures.length; i += RECIPIENT_CHUNK_SIZE) {
+          const chunk = destinationChangedFailures.slice(i, i + RECIPIENT_CHUNK_SIZE);
+          const valueTuples = chunk.map(
+            (item) =>
+              Prisma.sql`(${item.recipientId}::text, ${item.destination}::text, ${item.error}::text)`
+          );
+          writeOperations.push(() =>
+            prisma.$executeRaw(
+              Prisma.sql`
+                UPDATE "BroadcastRecipient" AS br
+                SET "destination" = v.destination,
+                    "status" = 'FAILED',
+                    "error" = v.error,
+                    "updatedAt" = ${sentAt}
+                FROM (VALUES ${Prisma.join(valueTuples)}) AS v(id, destination, error)
+                WHERE br."id" = v.id
+              `
+            )
+          );
+        }
+      } else {
+        for (const item of destinationChangedFailures) {
+          writeOperations.push(() =>
+            prisma.broadcastRecipient.update({
+              where: { id: item.recipientId },
+              data: {
+                destination: item.destination,
+                status: 'FAILED',
+                error: item.error,
+              },
+            })
+          );
+        }
+      }
     }
 
     if (successfulRecipientIds.length > 0) {
@@ -745,8 +988,15 @@ export class BroadcastService {
       return;
     }
 
+    const usesChangedDestinationFallback =
+      !canExecuteRaw &&
+      (destinationChangedSuccesses.length > 0 || destinationChangedFailures.length > 0);
+    const writeConcurrency = usesChangedDestinationFallback
+      ? RETRY_FALLBACK_WRITE_CONCURRENCY
+      : BATCH_WRITE_CONCURRENCY;
+
     let nextIndex = 0;
-    const workerCount = Math.min(BATCH_WRITE_CONCURRENCY, writeOperations.length);
+    const workerCount = Math.min(writeConcurrency, writeOperations.length);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
         while (nextIndex < writeOperations.length) {
@@ -831,145 +1081,137 @@ export class BroadcastService {
       await provider.close();
     }
   }
-  /**
-   * Resolves target invitation code records based on filter criteria.
-   */
-  static async resolveTargetGuests(filters?: BroadcastTargetFilters) {
+  private static async buildTargetGuestQuery(filters?: BroadcastTargetFilters): Promise<{
+    where: Prisma.InvitationCodeWhereInput;
+    excludeSampleGuests: boolean;
+    isPublicSubEvent: boolean;
+    hasHouseholdMembers: boolean;
+  }> {
     const rawStaticExport = process.env.STATIC_EXPORT;
     const excludeSampleGuests = rawStaticExport !== 'true' && rawStaticExport !== '1';
     const hasHouseholdMembers =
       typeof (prisma as unknown as { householdMember?: { findMany?: unknown } }).householdMember
         ?.findMany === 'function';
-    const membersInclude = hasHouseholdMembers
-      ? { members: { orderBy: { displayOrder: 'asc' as const } } }
-      : undefined;
 
-    if (!filters) {
-      const allRecords = membersInclude
-        ? await prisma.invitationCode.findMany({ include: membersInclude })
-        : await prisma.invitationCode.findMany();
-      if (!Array.isArray(allRecords)) {
-        return allRecords;
-      }
-      return filterTargetGuestsInMemory(allRecords, undefined, { excludeSampleGuests });
+    const where: Prisma.InvitationCodeWhereInput = {};
+    if (excludeSampleGuests) {
+      where.isSample = false;
     }
 
-    const hasDbPushdownFilter = Boolean(
-      filters.selectedIds?.length ||
-        filters.partyTags?.length ||
-        (filters.householdName && filters.householdName.trim()) ||
-        filters.status === 'redeemed' ||
-        filters.status === 'unused' ||
-        (filters.partyGroup && filters.partyGroup !== 'all') ||
-        filters.subEventId
-    );
-
-    if (!hasDbPushdownFilter) {
-      const records = membersInclude
-        ? await prisma.invitationCode.findMany({ where: {}, include: membersInclude })
-        : await prisma.invitationCode.findMany({ where: {} });
-      if (!Array.isArray(records)) {
-        return records;
-      }
-      return filterTargetGuestsInMemory(records, filters, {
-        applyDbPredicates: false,
-        isPublicSubEvent: false,
-        excludeSampleGuests,
-      });
+    const hasSelectedIds = Boolean(filters?.selectedIds && filters.selectedIds.length > 0);
+    const explicitlyIncludesAddressCollection = hasAddressCollectionFilterTag(filters?.partyTags);
+    if (!hasSelectedIds && !explicitlyIncludesAddressCollection) {
+      where.NOT = { partyTags: { has: ADDRESS_COLLECTION_TAG } };
     }
 
-    const where: any = {};
     let isPublicSubEvent = false;
 
-    if (filters.selectedIds && filters.selectedIds.length > 0) {
+    if (!filters) {
+      return { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers };
+    }
+
+    if (hasSelectedIds) {
       where.id = { in: filters.selectedIds };
-    } else {
-      if (filters.partyTags && filters.partyTags.length > 0) {
-        where.partyTags = { hasSome: filters.partyTags };
-      }
+      return { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers };
+    }
 
-      if (filters.householdName && filters.householdName.trim()) {
-        where.householdName = {
-          contains: filters.householdName.trim(),
-          mode: 'insensitive',
-        };
-      }
+    if (filters.partyTags && filters.partyTags.length > 0) {
+      where.partyTags = { hasSome: filters.partyTags };
+    }
 
-      if (filters.status === 'redeemed') {
-        where.used = true;
-      } else if (filters.status === 'unused') {
-        where.used = false;
-      }
+    if (filters.householdName && filters.householdName.trim()) {
+      where.householdName = {
+        contains: filters.householdName.trim(),
+        mode: 'insensitive',
+      };
+    }
 
-      if (filters.partyGroup && filters.partyGroup !== 'all') {
-        where.partyGroup = filters.partyGroup;
-      }
+    if (filters.status === 'redeemed') {
+      where.used = true;
+    } else if (filters.status === 'unused') {
+      where.used = false;
+    }
 
-      if (filters.subEventId) {
-        const subEvent =
-          typeof (prisma as any).subEvent?.findUnique === 'function'
-            ? await (prisma as any).subEvent.findUnique({
-              where: { id: filters.subEventId },
-              select: { id: true, isPrivate: true },
-            })
-            : undefined;
+    if (filters.partyGroup && filters.partyGroup !== 'all') {
+      where.partyGroup = filters.partyGroup;
+    }
 
-        isPublicSubEvent = Boolean(subEvent && subEvent.isPrivate === false);
-        const rsvpStatus = filters.subEventRsvpStatus || 'all';
-        const andClauses: any[] = [];
+    if (filters.subEventId) {
+      const subEvent =
+        typeof (prisma as any).subEvent?.findUnique === 'function'
+          ? await (prisma as any).subEvent.findUnique({
+            where: { id: filters.subEventId },
+            select: { id: true, isPrivate: true },
+          })
+          : undefined;
 
-        if (!isPublicSubEvent) {
-          andClauses.push({
-            subEventAccesses: {
-              some: {
-                subEventId: filters.subEventId,
-              },
+      isPublicSubEvent = Boolean(subEvent && subEvent.isPrivate === false);
+      const rsvpStatus = filters.subEventRsvpStatus || 'all';
+      const andClauses: Prisma.InvitationCodeWhereInput[] = [];
+
+      if (!isPublicSubEvent) {
+        andClauses.push({
+          subEventAccesses: {
+            some: {
+              subEventId: filters.subEventId,
             },
-          });
-        }
+          },
+        });
+      }
 
-        if (rsvpStatus === 'pending') {
-          andClauses.push({
-            OR: [
-              {
-                subEventRsvps: {
-                  none: {
-                    subEventId: filters.subEventId,
-                  },
+      if (rsvpStatus === 'pending') {
+        andClauses.push({
+          OR: [
+            {
+              subEventRsvps: {
+                none: {
+                  subEventId: filters.subEventId,
                 },
               },
-              {
-                subEventRsvps: {
-                  some: {
-                    subEventId: filters.subEventId,
-                    status: 'pending',
-                  },
+            },
+            {
+              subEventRsvps: {
+                some: {
+                  subEventId: filters.subEventId,
+                  status: 'pending',
                 },
               },
-            ],
-          });
-        } else if (rsvpStatus !== 'all') {
-          andClauses.push({
-            subEventRsvps: {
-              some: {
-                subEventId: filters.subEventId,
-                status: rsvpStatus,
-              },
             },
-          });
-        }
+          ],
+        });
+      } else if (rsvpStatus !== 'all') {
+        andClauses.push({
+          subEventRsvps: {
+            some: {
+              subEventId: filters.subEventId,
+              status: rsvpStatus,
+            },
+          },
+        });
+      }
 
-        if (andClauses.length === 1 && !('OR' in andClauses[0])) {
-          Object.assign(where, andClauses[0]);
-        } else if (andClauses.length > 0) {
-          where.AND = andClauses;
-        }
+      if (andClauses.length === 1 && !('OR' in andClauses[0])) {
+        Object.assign(where, andClauses[0]);
+      } else if (andClauses.length > 0) {
+        where.AND = andClauses;
       }
     }
+
+    return { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers };
+  }
+
+  /**
+   * Resolves target invitation code records based on filter criteria using
+   * minimal column projections and SQL sample/tag pushdown.
+   */
+  static async resolveTargetGuests(filters?: BroadcastTargetFilters) {
+    const { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers } =
+      await this.buildTargetGuestQuery(filters);
+    const select = buildTargetGuestSelect(filters, hasHouseholdMembers, 'dispatch');
 
     const records = await prisma.invitationCode.findMany({
       where,
-      ...(membersInclude ? { include: membersInclude } : {}),
+      select,
     });
 
     if (!Array.isArray(records)) {
@@ -984,6 +1226,181 @@ export class BroadcastService {
   }
 
   /**
+   * Computes the matched recipient count for the given target filters without
+   * hydrating full guest objects when filters are SQL-expressible.
+   */
+  private static async countTargetGuests(filters?: BroadcastTargetFilters): Promise<number> {
+    const { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers } =
+      await this.buildTargetGuestQuery(filters);
+
+    if (
+      !hasInMemoryOnlyFilters(filters) &&
+      typeof (prisma.invitationCode as { count?: unknown })?.count === 'function'
+    ) {
+      const count = await prisma.invitationCode.count({ where });
+      if (typeof count === 'number') {
+        return count;
+      }
+    }
+
+    const select = buildTargetGuestSelect(filters, hasHouseholdMembers, 'count');
+    const records = await prisma.invitationCode.findMany({
+      where,
+      select,
+    });
+
+    if (!Array.isArray(records)) {
+      return 0;
+    }
+
+    return filterTargetGuestsInMemory(records, filters, {
+      applyDbPredicates: false,
+      isPublicSubEvent,
+      excludeSampleGuests,
+    }).length;
+  }
+
+  /**
+   * Resolves preview audience counts and at most one sample guest row using
+   * SQL count queries when filters are SQL-expressible.
+   */
+  private static async resolvePreviewAudienceSummary(params: {
+    filters?: BroadcastTargetFilters;
+    channel: BroadcastChannel;
+    needSampleGuest: boolean;
+  }): Promise<{
+    sampleGuest: any | null;
+    matchedCount: number;
+    missingContactCount: number;
+  } | null> {
+    const { filters, channel, needSampleGuest } = params;
+    const { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers } =
+      await this.buildTargetGuestQuery(filters);
+
+    const canSqlCount =
+      !hasInMemoryOnlyFilters(filters) &&
+      typeof (prisma.invitationCode as { count?: unknown })?.count === 'function';
+
+    if (canSqlCount) {
+      const matchedCount = await prisma.invitationCode.count({ where });
+      if (typeof matchedCount === 'number') {
+        if (matchedCount === 0) {
+          return {
+            sampleGuest: null,
+            matchedCount: 0,
+            missingContactCount: 0,
+          };
+        }
+
+        const previewSelect = buildPreviewSampleGuestSelect(hasHouseholdMembers);
+        const sampleGuestPromise = needSampleGuest
+          ? typeof (prisma.invitationCode as { findFirst?: unknown })?.findFirst === 'function'
+            ? prisma.invitationCode.findFirst({ where, select: previewSelect })
+            : prisma.invitationCode
+              .findMany({ where, take: 1, select: previewSelect })
+              .then((rows) => (Array.isArray(rows) ? rows[0] ?? null : null))
+          : Promise.resolve(null);
+
+        const missingContactCountPromise = (async (): Promise<number> => {
+          if (channel === 'EMAIL') {
+            const missingEmailWhere: Prisma.InvitationCodeWhereInput = {
+              AND: [
+                where,
+                { OR: [{ email: null }, { email: '' }] },
+                ...(hasHouseholdMembers
+                  ? [
+                    {
+                      members: {
+                        none: {
+                          role: { not: 'CHILD' },
+                          AND: [{ email: { not: null } }, { email: { not: '' } }],
+                        },
+                      },
+                    },
+                  ]
+                  : []),
+              ],
+            };
+            const missingEmailCount = await prisma.invitationCode.count({
+              where: missingEmailWhere,
+            });
+            if (typeof missingEmailCount === 'number') {
+              return missingEmailCount;
+            }
+          }
+
+          const contactSelect: Prisma.InvitationCodeSelect =
+            channel === 'EMAIL'
+              ? {
+                email: true,
+                ...(hasHouseholdMembers
+                  ? {
+                    members: {
+                      where: { role: { not: 'CHILD' } },
+                      orderBy: { displayOrder: 'asc' as const },
+                      select: { role: true, email: true, displayOrder: true },
+                    },
+                  }
+                  : {}),
+              }
+              : {
+                extraFields: true,
+                ...(hasHouseholdMembers
+                  ? {
+                    members: {
+                      where: { role: { not: 'CHILD' } },
+                      orderBy: { displayOrder: 'asc' as const },
+                      select: { role: true, phone: true, displayOrder: true },
+                    },
+                  }
+                  : {}),
+              };
+          const contactRows = await prisma.invitationCode.findMany({
+            where,
+            select: contactSelect,
+          });
+          if (!Array.isArray(contactRows)) {
+            return 0;
+          }
+          return contactRows.filter((g) => !hasBroadcastChannelContact(g, channel)).length;
+        })();
+
+        const [sampleGuest, missingContactCount] = await Promise.all([
+          sampleGuestPromise,
+          missingContactCountPromise,
+        ]);
+
+        return {
+          sampleGuest,
+          matchedCount,
+          missingContactCount,
+        };
+      }
+    }
+
+    const select = buildTargetGuestSelect(filters, hasHouseholdMembers, 'dispatch');
+    const records = await prisma.invitationCode.findMany({
+      where,
+      select,
+    });
+    if (!Array.isArray(records)) {
+      return null;
+    }
+
+    const matched = filterTargetGuestsInMemory(records, filters, {
+      applyDbPredicates: false,
+      isPublicSubEvent,
+      excludeSampleGuests,
+    });
+
+    return {
+      sampleGuest: needSampleGuest && matched.length > 0 ? matched[0] : null,
+      matchedCount: matched.length,
+      missingContactCount: matched.filter((g) => !hasBroadcastChannelContact(g, channel)).length,
+    };
+  }
+
+  /**
    * Generates a preview rendered with context from a sample guest or defaults.
    */
   static async renderPreview(input: PreviewBroadcastInput) {
@@ -993,7 +1410,10 @@ export class BroadcastService {
       input.requestOrigin
     );
     let sampleGuest: any = null;
-    let matchedGuests: any[] | null = null;
+    let audienceSummary: {
+      matchedCount: number;
+      missingContactCount: number;
+    } | null = null;
 
     if (input.sampleGuestId) {
       const hasHouseholdMembers =
@@ -1001,18 +1421,23 @@ export class BroadcastService {
           ?.findMany === 'function';
       sampleGuest = await prisma.invitationCode.findUnique({
         where: { id: input.sampleGuestId },
-        ...(hasHouseholdMembers
-          ? { include: { members: { orderBy: { displayOrder: 'asc' } } } }
-          : {}),
+        select: buildPreviewSampleGuestSelect(hasHouseholdMembers),
       });
     }
 
     if (!input.sampleGuestId || input.targetFilters) {
-      const matched = await this.resolveTargetGuests(input.targetFilters);
-      if (Array.isArray(matched)) {
-        matchedGuests = matched;
-        if (!sampleGuest && matched.length > 0) {
-          sampleGuest = matched[0];
+      const summary = await this.resolvePreviewAudienceSummary({
+        filters: input.targetFilters,
+        channel: input.channel,
+        needSampleGuest: !sampleGuest,
+      });
+      if (summary) {
+        audienceSummary = {
+          matchedCount: summary.matchedCount,
+          missingContactCount: summary.missingContactCount,
+        };
+        if (!sampleGuest && summary.sampleGuest) {
+          sampleGuest = summary.sampleGuest;
         }
       }
     }
@@ -1045,13 +1470,11 @@ export class BroadcastService {
       : (getGuestPhone(sampleGuest) || '+15551234567');
 
     const audienceCounts =
-      matchedGuests !== null
+      audienceSummary !== null
         ? {
-          recipientCount: matchedGuests.length,
-          matchedCount: matchedGuests.length,
-          missingContactCount: matchedGuests.filter(
-            (g) => !hasBroadcastChannelContact(g, input.channel)
-          ).length,
+          recipientCount: audienceSummary.matchedCount,
+          matchedCount: audienceSummary.matchedCount,
+          missingContactCount: audienceSummary.missingContactCount,
         }
         : {};
 
@@ -1151,16 +1574,16 @@ export class BroadcastService {
    */
   static async sendBroadcast(input: SendBroadcastInput) {
     const config = await getAppConfig('global');
-    const guests = await this.resolveTargetGuests(input.targetFilters);
-
-    if (guests.length === 0) {
-      throw new Error('No target recipients found matching the filter criteria.');
-    }
-
     const scheduledDate = input.scheduledFor ? new Date(input.scheduledFor) : null;
-    const isFutureScheduled = scheduledDate && !isNaN(scheduledDate.getTime()) && scheduledDate > new Date();
+    const isFutureScheduled =
+      scheduledDate && !isNaN(scheduledDate.getTime()) && scheduledDate > new Date();
 
     if (isFutureScheduled) {
+      const totalRecipients = await this.countTargetGuests(input.targetFilters);
+      if (totalRecipients === 0) {
+        throw new Error('No target recipients found matching the filter criteria.');
+      }
+
       const { baseUrlWarning } = resolveBroadcastBaseUrl(
         (config as any)?.baseUrl,
         input.requestOrigin
@@ -1173,10 +1596,16 @@ export class BroadcastService {
           targetFilters: (input.targetFilters as any) || {},
           status: 'SCHEDULED',
           scheduledFor: scheduledDate,
-          totalRecipients: guests.length,
+          totalRecipients,
         },
       });
       return baseUrlWarning ? { ...broadcastMessage, baseUrlWarning } : broadcastMessage;
+    }
+
+    const guests = await this.resolveTargetGuests(input.targetFilters);
+
+    if (guests.length === 0) {
+      throw new Error('No target recipients found matching the filter criteria.');
     }
 
     return this.executeDispatch(
@@ -1203,13 +1632,16 @@ export class BroadcastService {
     config: any,
     guests: any[],
     scheduledFor?: Date,
-    existingBroadcastId?: string,
+    existingBroadcast?: string | { id: string; [key: string]: unknown },
     requestOrigin?: string
   ) {
     const { baseUrl, baseUrlWarning } = resolveBroadcastBaseUrl(config?.baseUrl, requestOrigin);
     let broadcastMessage;
-    if (existingBroadcastId) {
-      broadcastMessage = await prisma.broadcastMessage.findUnique({ where: { id: existingBroadcastId } });
+    if (existingBroadcast) {
+      broadcastMessage =
+        typeof existingBroadcast === 'string'
+          ? await prisma.broadcastMessage.findUnique({ where: { id: existingBroadcast } })
+          : existingBroadcast;
     } else {
       broadcastMessage = await prisma.broadcastMessage.create({
         data: {
@@ -1330,9 +1762,13 @@ export class BroadcastService {
 
   /**
    * Processes all due scheduled broadcasts whose scheduledFor timestamp is in the past or present.
-   * Uses atomic status updates to prevent race conditions across parallel workers.
+   * Uses atomic status updates to prevent race conditions across parallel workers, dispatching
+   * claimed broadcasts concurrently up to a bounded worker limit with isolated error handling.
    */
-  static async processScheduledBroadcasts(requestOrigin?: string) {
+  static async processScheduledBroadcasts(
+    requestOrigin?: string,
+    options?: { concurrency?: number }
+  ) {
     const now = new Date();
     const config = await getAppConfig('global');
 
@@ -1345,44 +1781,69 @@ export class BroadcastService {
       },
     });
 
-    const processed = [];
-
-    for (const broadcast of dueBroadcasts) {
-      // Atomic state update from SCHEDULED to SENDING
-      const updateResult = await prisma.broadcastMessage.updateMany({
-        where: {
-          id: broadcast.id,
-          status: 'SCHEDULED',
-        },
-        data: {
-          status: 'SENDING',
-        },
-      });
-
-      if (updateResult.count === 0) {
-        // Concurrently processed by another worker
-        continue;
-      }
-
-      // Resolve guests at execution time
-      const guests = await this.resolveTargetGuests(broadcast.targetFilters as BroadcastTargetFilters);
-
-      const result = await this.executeDispatch(
-        (broadcast.channel as unknown) as BroadcastChannel,
-        broadcast.subject,
-        broadcast.body,
-        broadcast.targetFilters as BroadcastTargetFilters,
-        config,
-        guests,
-        broadcast.scheduledFor || undefined,
-        broadcast.id,
-        requestOrigin
-      );
-
-      processed.push(result);
+    if (!Array.isArray(dueBroadcasts) || dueBroadcasts.length === 0) {
+      return [];
     }
 
-    return processed;
+    const rawConcurrency = options?.concurrency ?? DEFAULT_SCHEDULED_DISPATCH_CONCURRENCY;
+    const maxConcurrency = Number.isFinite(rawConcurrency)
+      ? Math.max(1, Math.trunc(rawConcurrency))
+      : DEFAULT_SCHEDULED_DISPATCH_CONCURRENCY;
+    const workerCount = Math.min(maxConcurrency, dueBroadcasts.length);
+    const processedByIndex: Array<any> = new Array(dueBroadcasts.length);
+    let nextIndex = 0;
+
+    const workerTasks = Array.from({ length: workerCount }, async () => {
+      while (nextIndex < dueBroadcasts.length) {
+        const currentIndex = nextIndex++;
+        const broadcast = dueBroadcasts[currentIndex];
+        try {
+          // Atomic state update from SCHEDULED to SENDING
+          const updateResult = await prisma.broadcastMessage.updateMany({
+            where: {
+              id: broadcast.id,
+              status: 'SCHEDULED',
+            },
+            data: {
+              status: 'SENDING',
+            },
+          });
+
+          if (updateResult.count === 0) {
+            // Concurrently processed by another worker
+            continue;
+          }
+
+          // Resolve guests at execution time
+          const guests = await this.resolveTargetGuests(
+            broadcast.targetFilters as BroadcastTargetFilters
+          );
+
+          const result = await this.executeDispatch(
+            (broadcast.channel as unknown) as BroadcastChannel,
+            broadcast.subject,
+            broadcast.body,
+            broadcast.targetFilters as BroadcastTargetFilters,
+            config,
+            guests,
+            broadcast.scheduledFor || undefined,
+            { ...broadcast, status: 'SENDING' },
+            requestOrigin
+          );
+
+          processedByIndex[currentIndex] = result;
+        } catch (error) {
+          console.error(
+            `[BroadcastService] Failed to process scheduled broadcast ${broadcast.id}:`,
+            error
+          );
+        }
+      }
+    });
+
+    await Promise.allSettled(workerTasks);
+
+    return processedByIndex.filter((item) => item !== undefined);
   }
 
   /**
