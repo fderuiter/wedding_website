@@ -345,6 +345,209 @@ export interface MatchedRecoverableInvitation<T extends RecoverableInvitationRec
   preferredEmail: string | null;
 }
 
+export function parseGuestLookupFullName(
+  rawName: string | null | undefined,
+):
+  | { ok: true; data: Extract<ParsedRecoveryIdentifier, { kind: 'name' }> }
+  | { ok: false; error: string } {
+  const candidateName = typeof rawName === 'string' ? rawName.replace(/\s+/g, ' ').trim() : '';
+  if (!candidateName) {
+    return {
+      ok: false,
+      error: 'Please enter your full first and last name as shown on your invitation.',
+    };
+  }
+
+  if (
+    candidateName.length < 3 ||
+    candidateName.length > 120 ||
+    candidateName.includes('@') ||
+    /[<>[\]\u0000-\u001F\u007F]/.test(candidateName)
+  ) {
+    return {
+      ok: false,
+      error: 'Please enter your full first and last name as shown on your invitation.',
+    };
+  }
+
+  if (countSignificantNameWords(candidateName) < 2) {
+    return {
+      ok: false,
+      error: 'Please enter both your first and last name as shown on your invitation.',
+    };
+  }
+
+  const normalizedName = normalizeNameForComparison(candidateName);
+  const strippedHonorificName = stripHonorificTokens(normalizedName);
+
+  return {
+    ok: true,
+    data: {
+      kind: 'name',
+      fullName: candidateName,
+      normalizedName,
+      strippedHonorificName,
+    },
+  };
+}
+
+export function findMatchingInvitationsByName<T extends RecoverableInvitationRecord>(
+  invitations: readonly T[],
+  parsed: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>,
+): T[] {
+  const matches: T[] = [];
+
+  for (const invite of invitations) {
+    if (!invite || invite.isSample === true) continue;
+    if (!invite.code || !invite.code.trim()) continue;
+    if (isAddressCollectionOnlyRecord(invite.partyTags)) continue;
+
+    const candidates = collectCandidateNameForms(invite);
+    if (
+      candidates.has(parsed.normalizedName) ||
+      (parsed.strippedHonorificName.split(' ').length >= 2 &&
+        candidates.has(parsed.strippedHonorificName))
+    ) {
+      matches.push(invite);
+    }
+  }
+
+  return matches;
+}
+
+function normalizePostalCode(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[^a-z0-9]/gi, '').toLowerCase();
+}
+
+export function filterInvitationsByVerifier<
+  T extends RecoverableInvitationRecord & { zipCode?: string | null },
+>(
+  matches: readonly T[],
+  rawVerifier: string,
+  queriedName: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>,
+): T[] {
+  const trimmed = rawVerifier.trim();
+  if (!trimmed) {
+    return [];
+  }
+
+  const isEmailQuery = trimmed.includes('@');
+  const targetEmail = trimmed.toLowerCase();
+  const normalizedPostalQuery = normalizePostalCode(trimmed);
+  const normalizedTextQuery = normalizeNameForComparison(trimmed);
+  const strippedTextQuery = stripHonorificTokens(normalizedTextQuery);
+  const queriedTokens = new Set(
+    queriedName.strippedHonorificName.split(' ').filter(Boolean),
+  );
+
+  return matches.filter((invite) => {
+    // 1. Email verifier
+    if (isEmailQuery) {
+      const primaryEmail = typeof invite.email === 'string' ? invite.email.trim().toLowerCase() : '';
+      if (primaryEmail && primaryEmail === targetEmail) {
+        return true;
+      }
+      if (
+        Array.isArray(invite.members) &&
+        invite.members.some(
+          (m) =>
+            m &&
+            m.role !== 'CHILD' &&
+            typeof m.email === 'string' &&
+            m.email.trim().toLowerCase() === targetEmail,
+        )
+      ) {
+        return true;
+      }
+      const extraEmail = readExtraFieldString(invite.extraFields, [
+        'email',
+        'Email',
+        'guestEmail',
+        'contactEmail',
+      ]);
+      if (extraEmail && extraEmail.toLowerCase() === targetEmail) {
+        return true;
+      }
+      return false;
+    }
+
+    // 2. Postal / ZIP code verifier
+    if (normalizedPostalQuery.length >= 3 && /\d/.test(normalizedPostalQuery)) {
+      const inviteZip = normalizePostalCode(invite.zipCode);
+      if (inviteZip) {
+        if (inviteZip === normalizedPostalQuery) {
+          return true;
+        }
+        if (/^\d{5}$/.test(normalizedPostalQuery) && inviteZip.startsWith(normalizedPostalQuery)) {
+          return true;
+        }
+      }
+    }
+
+    // 3. Co-guest / partner / household name verifier
+    if (!normalizedTextQuery) {
+      return false;
+    }
+
+    const distinctForms = new Set<string>();
+    for (const form of collectCandidateNameForms(invite)) {
+      if (form !== queriedName.normalizedName && form !== queriedName.strippedHonorificName) {
+        distinctForms.add(form);
+      }
+    }
+
+    if (typeof invite.householdName === 'string' && invite.householdName.trim()) {
+      const normHousehold = normalizeNameForComparison(invite.householdName);
+      if (normHousehold) distinctForms.add(normHousehold);
+      const strippedHousehold = stripHonorificTokens(normHousehold);
+      if (strippedHousehold) distinctForms.add(strippedHousehold);
+    }
+
+    if (
+      distinctForms.has(normalizedTextQuery) ||
+      (strippedTextQuery && distinctForms.has(strippedTextQuery))
+    ) {
+      return true;
+    }
+
+    // Allow distinct adult co-guest first name (e.g., partner's first name in "Alex & Jordan Smith")
+    const distinctFirstNames = new Set<string>();
+    const addDistinctFirstName = (raw: string | null | undefined) => {
+      if (!raw || typeof raw !== 'string') return;
+      const firstToken = stripHonorificTokens(normalizeNameForComparison(raw))
+        .split(' ')
+        .filter(Boolean)[0];
+      if (firstToken && firstToken.length >= 2 && !queriedTokens.has(firstToken)) {
+        distinctFirstNames.add(firstToken);
+      }
+    };
+
+    const rawGuestName = typeof invite.guestName === 'string' ? invite.guestName.trim() : '';
+    const splitParts = rawGuestName
+      .split(/\s+(?:&|and|\+)\s+/i)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (splitParts.length === 2) {
+      addDistinctFirstName(splitParts[0]);
+      addDistinctFirstName(splitParts[1]);
+    }
+    addDistinctFirstName(invite.plusOneFirstName);
+
+    if (Array.isArray(invite.members)) {
+      for (const member of invite.members) {
+        if (!member || member.role === 'CHILD') continue;
+        addDistinctFirstName(member.firstName || member.fullName);
+      }
+    }
+
+    return Boolean(
+      (strippedTextQuery && distinctFirstNames.has(strippedTextQuery)) ||
+        distinctFirstNames.has(normalizedTextQuery),
+    );
+  });
+}
+
 export function findUnambiguousRecoverableInvitation<T extends RecoverableInvitationRecord>(
   invitations: readonly T[],
   parsed: ParsedRecoveryIdentifier,

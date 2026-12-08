@@ -262,6 +262,7 @@ function createSeedDataForArchetype(archetypeId: ArchetypeId): ArchetypeSeedData
     rsvpDeadlineDate: '',
     rsvpGracePeriodHours: 0,
     rsvpClosedMessage: '',
+    rsvpAccessMode: 'PASSCODE_AND_NAME',
     emailProvider: 'smtp',
     smtpHost: '',
     smtpPort: 587,

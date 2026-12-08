@@ -1671,6 +1671,7 @@ export function getEffectiveDemoSettings(
     defaultPaymentHandleType: cfg.defaultPaymentHandleType,
     defaultPaymentHandle: cfg.defaultPaymentHandle,
     registryGiftAccessTier: cfg.registryGiftAccessTier,
+    rsvpAccessMode: cfg.rsvpAccessMode ?? 'PASSCODE_AND_NAME',
     shippingDisclosureTier: cfg.shippingDisclosureTier,
     maxPendingReservations: cfg.maxPendingReservations,
     emailProvider: 'demo-simulated',

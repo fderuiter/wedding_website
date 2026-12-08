@@ -1233,5 +1233,49 @@ describe('AdminSettingsPage Unsaved Draft Guard & Secret Storage Safety', () => 
     expect(putPayloads[0].latitude).toBe(0);
     expect(putPayloads[0].longitude).toBe(0);
   });
+
+  it('renders and saves the RSVP Entry Policy (rsvpAccessMode) selector', async () => {
+    const putPayloads: Record<string, unknown>[] = [];
+    const configWithPolicy = {
+      ...mockConfig,
+      rsvpAccessMode: 'PASSCODE_AND_NAME',
+    };
+
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (typeof url === 'string' && url.startsWith('/api/admin/settings')) {
+        if (options?.method === 'PUT') {
+          const parsed = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+          putPayloads.push(parsed);
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ ...configWithPolicy, ...parsed }),
+          });
+        }
+        if (url.includes('list=true')) {
+          return Promise.resolve({ ok: true, json: async () => [configWithPolicy] });
+        }
+        return Promise.resolve({ ok: true, json: async () => configWithPolicy });
+      }
+      return Promise.reject(new Error(`Unhandled: ${url}`));
+    });
+
+    render(<AdminSettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Loading settings...')).not.toBeInTheDocument();
+    });
+
+    const policySelect = screen.getByLabelText(/RSVP Entry Policy/i) as HTMLSelectElement;
+    expect(policySelect.value).toBe('PASSCODE_AND_NAME');
+
+    fireEvent.change(policySelect, { target: { value: 'CODE_ONLY' } });
+    expect(policySelect.value).toBe('CODE_ONLY');
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+    await waitFor(() => {
+      expect(putPayloads.length).toBe(1);
+    });
+    expect(putPayloads[0].rsvpAccessMode).toBe('CODE_ONLY');
+  });
 });
 

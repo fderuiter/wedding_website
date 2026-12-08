@@ -163,6 +163,7 @@ function RootLayoutInner({
       colorSecondary: demoOverrides.config.colorSecondary,
       contactEmail: demoOverrides.config.contactEmail,
       isMessagingActive: demoOverrides.config.isMessagingActive,
+      rsvpAccessMode: demoOverrides.config.rsvpAccessMode,
     });
   }, [
     isDemoMode,
@@ -173,6 +174,7 @@ function RootLayoutInner({
     demoOverrides?.config.colorSecondary,
     demoOverrides?.config.contactEmail,
     demoOverrides?.config.isMessagingActive,
+    demoOverrides?.config.rsvpAccessMode,
     setPreviewConfig,
   ]);
 

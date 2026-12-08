@@ -120,7 +120,8 @@ type GuestAddressPortalAction =
   }
   | { type: 'SAVE_FAILURE'; error: string; isAuthError: boolean }
   | { type: 'SET_FIELD'; field: keyof AddressFormData; value: string }
-  | { type: 'SET_CODE'; code: string };
+  | { type: 'SET_CODE'; code: string }
+  | { type: 'CLEAR_AUTH_ERROR' };
 
 const initialAddressData: AddressFormData = {
   addressLine1: '',
@@ -378,6 +379,14 @@ function guestAddressPortalReducer(
       return {
         ...state,
         code: action.code,
+        error: null,
+        codeGuidance: null,
+      };
+
+    case 'CLEAR_AUTH_ERROR':
+      return {
+        ...state,
+        status: state.sessionActive ? 'authenticated' : 'idle',
         error: null,
         codeGuidance: null,
       };
@@ -1227,6 +1236,210 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     [cancelInFlightValidation, dispatch, requestCodeInputFocus, validateCode]
   );
 
+  const handleLookupByName = useCallback(
+    async (
+      rawFullName: string,
+      rawVerifier?: string
+    ): Promise<{
+      ok: boolean;
+      requiresVerifier?: boolean;
+      message?: string;
+      error?: string;
+    }> => {
+      const trimmedName = rawFullName.trim();
+      const trimmedVerifier = rawVerifier?.trim() || '';
+
+      if (!trimmedName) {
+        return {
+          ok: false,
+          error: 'Please enter your full first and last name as shown on your invitation.',
+        };
+      }
+
+      cancelInFlightValidation();
+      const controller = new AbortController();
+      validationAbortControllerRef.current = controller;
+      const { signal } = controller;
+
+      dispatch({ type: 'VALIDATE_START' });
+
+      try {
+        const data = await apiClient.post<{
+          success?: boolean;
+          valid?: boolean;
+          status?: string;
+          requiresVerifier?: boolean;
+          message?: string;
+          guestName?: string | null;
+          code?: string;
+          error?: string;
+          bootstrap?: GuestWorkspaceBootstrapSnapshot;
+          data?: {
+            success?: boolean;
+            valid?: boolean;
+            status?: string;
+            requiresVerifier?: boolean;
+            message?: string;
+            guestName?: string | null;
+            code?: string;
+            error?: string;
+            bootstrap?: GuestWorkspaceBootstrapSnapshot;
+          };
+        }>(
+          '/api/guest/name-lookup?bootstrap=1',
+          {
+            fullName: trimmedName,
+            ...(trimmedVerifier ? { verifier: trimmedVerifier } : {}),
+          },
+          { signal }
+        );
+        if (signal.aborted) return { ok: false };
+
+        const payload = data?.data ?? data;
+        if (payload?.requiresVerifier || payload?.status === 'disambiguation_required') {
+          dispatch({ type: 'CLEAR_AUTH_ERROR' });
+          return {
+            ok: false,
+            requiresVerifier: true,
+            message:
+              payload.message ||
+              'Multiple households match that name. Please enter a partner name, email address, or postal code to confirm your household.',
+          };
+        }
+
+        const isOk = Boolean(data?.success || payload?.valid || payload?.status === 'authenticated');
+        if (!isOk) {
+          dispatch({ type: 'CLEAR_AUTH_ERROR' });
+          return {
+            ok: false,
+            error:
+              payload?.error ||
+              data?.error ||
+              'We could not find a matching household. Please check the spelling of your first and last name, or enter your personal invitation code.',
+          };
+        }
+
+        const resolvedCode = payload?.code || data?.code || '';
+        const guest = payload?.guestName || data?.guestName || '';
+        const bootstrap =
+          payload?.bootstrap && typeof payload.bootstrap === 'object'
+            ? payload.bootstrap
+            : data?.bootstrap && typeof data.bootstrap === 'object'
+              ? data.bootstrap
+              : undefined;
+
+        if (bootstrap) {
+          const resolvedHydration = resolveHydratedAddressDraft(
+            resolvedCode,
+            bootstrap.rsvpDraft
+          );
+          if (resolvedHydration.fromServer && resolvedHydration.draftAddress) {
+            lastSyncedAddressJsonRef.current = JSON.stringify({
+              addressLine1:
+                resolvedHydration.draftAddress.addressLine1 ??
+                bootstrap.address.addressLine1 ??
+                '',
+              addressLine2:
+                resolvedHydration.draftAddress.addressLine2 ??
+                bootstrap.address.addressLine2 ??
+                '',
+              city: resolvedHydration.draftAddress.city ?? bootstrap.address.city ?? '',
+              state: resolvedHydration.draftAddress.state ?? bootstrap.address.state ?? '',
+              zipCode:
+                resolvedHydration.draftAddress.zipCode ?? bootstrap.address.zipCode ?? '',
+              country:
+                resolvedHydration.draftAddress.country ?? bootstrap.address.country ?? '',
+            });
+          }
+          locallyValidatedSessionRef.current = true;
+          dispatch({
+            type: 'VALIDATE_SUCCESS',
+            guestName: guest,
+            code: resolvedCode,
+            householdName: bootstrap.householdName ?? null,
+            members: Array.isArray(bootstrap.members) ? bootstrap.members : [],
+            rsvpDraft: bootstrap.rsvpDraft ?? null,
+            schedule: bootstrap.schedule ?? null,
+            draftAddress: resolvedHydration.draftAddress,
+            address: bootstrap.address ?? initialAddressData,
+          });
+          emitSessionChanged();
+          addToast(`Welcome ${guest}!`, 'success');
+          return { ok: true };
+        }
+
+        const addrResult = await fetchAddressData(signal);
+        if (signal.aborted) return { ok: false };
+
+        if (addrResult.success && addrResult.data) {
+          const finalCode = addrResult.data.code || resolvedCode;
+          const resolvedHydration = resolveHydratedAddressDraft(
+            finalCode,
+            addrResult.data.rsvpDraft
+          );
+          locallyValidatedSessionRef.current = true;
+          dispatch({
+            type: 'VALIDATE_SUCCESS',
+            guestName: addrResult.data.guestName || guest,
+            code: finalCode,
+            householdName: addrResult.data.householdName ?? null,
+            members: addrResult.data.members,
+            rsvpDraft: addrResult.data.rsvpDraft ?? null,
+            schedule: null,
+            draftAddress: resolvedHydration.draftAddress,
+            address: addrResult.data,
+          });
+        } else {
+          locallyValidatedSessionRef.current = true;
+          dispatch({
+            type: 'VALIDATE_SUCCESS',
+            guestName: guest,
+            code: resolvedCode,
+            schedule: null,
+            address: initialAddressData,
+          });
+        }
+
+        emitSessionChanged();
+        addToast(`Welcome ${guest}!`, 'success');
+        return { ok: true };
+      } catch (err: unknown) {
+        if (isAbortError(err) || signal.aborted) return { ok: false };
+
+        let errorMsg =
+          err instanceof Error
+            ? err.message
+            : 'We could not find a matching household. Please try again.';
+
+        if (err instanceof ApiError) {
+          const payloadError =
+            err.data &&
+            typeof err.data === 'object' &&
+            'error' in err.data &&
+            typeof (err.data as { error?: unknown }).error === 'string'
+              ? (err.data as { error: string }).error
+              : '';
+          const hasSpecificMessage =
+            Boolean(payloadError) ||
+            (Boolean(err.message) && err.message !== 'API Error' && err.message !== 'Error');
+          errorMsg =
+            payloadError ||
+            (hasSpecificMessage
+              ? err.message
+              : 'We could not find a matching household. Please check the spelling of your first and last name, or enter your personal invitation code.');
+        }
+
+        dispatch({ type: 'CLEAR_AUTH_ERROR' });
+        return { ok: false, error: errorMsg };
+      }
+    },
+    [addToast, cancelInFlightValidation, dispatch, emitSessionChanged, fetchAddressData]
+  );
+
+  const clearAuthError = useCallback(() => {
+    dispatch({ type: 'CLEAR_AUTH_ERROR' });
+  }, [dispatch]);
+
   const handleSaveAddress = useCallback(
     async (e?: SubmitEvent<HTMLFormElement>) => {
       if (e?.preventDefault) {
@@ -1584,6 +1797,8 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   return {
     state,
     handleValidateCode,
+    handleLookupByName,
+    clearAuthError,
     handleSaveAddress,
     handleSaveRoster,
     handleSwitchHousehold,

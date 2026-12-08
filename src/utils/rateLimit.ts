@@ -125,6 +125,7 @@ const KNOWN_STATIC_API_PATHS = new Set([
   '/api/guest/address/public',
   '/api/guest/login',
   '/api/guest/lookup',
+  '/api/guest/name-lookup',
   '/api/guest/photos/upload',
   '/api/guest/recover',
   '/api/guest/session',
@@ -172,6 +173,7 @@ function isAuthLockoutRoute(pathname: string, method: string = 'GET'): boolean {
     normalized === '/api/admin/login' ||
     normalized === '/api/guest/login' ||
     normalized === '/api/guest/lookup' ||
+    normalized === '/api/guest/name-lookup' ||
     (normalized === '/api/guest/recover' && upperMethod === 'POST') ||
     (normalized === '/api/admin/setup' && upperMethod === 'POST') ||
     normalized === '/api/registry/validate-code'

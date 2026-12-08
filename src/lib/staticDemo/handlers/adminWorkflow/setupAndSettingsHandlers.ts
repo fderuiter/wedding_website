@@ -827,6 +827,7 @@ export async function handleSetupAndSettingsWorkflowRoutes(
           'defaultPaymentHandle',
           'registryGiftAccessTier',
           'shippingDisclosureTier',
+          'rsvpAccessMode',
         ] as const;
 
         const configMap = config as unknown as Record<string, unknown>;
