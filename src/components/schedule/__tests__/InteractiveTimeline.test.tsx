@@ -753,6 +753,73 @@ describe('InteractiveTimeline Component', () => {
       expect(screen.getByText('Black Tie Optional')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /add to calendar/i })).not.toBeInTheDocument();
     });
+
+    it('hides attending ICS export option when invitationCode is null and shows it for authenticated guests', async () => {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          isGuest: true,
+          invitationCode: null,
+          guestName: 'Preview Guest',
+          rsvpOpen: true,
+          timezone: 'UTC',
+          showAddToCalendar: true,
+          data: [
+            {
+              id: 'se-unauth-1',
+              title: 'Wedding Ceremony',
+              startTime: '2026-06-20T15:00:00.000Z',
+              endTime: '2026-06-20T16:00:00.000Z',
+              category: 'Ceremony',
+              isPrivate: false,
+              isReadOnly: false,
+              userRsvp: { status: 'attending', plusOneCount: 0, dietaryNotes: '' },
+            },
+          ],
+        }),
+      });
+
+      const { unmount } = render(<InteractiveTimeline events={[]} timezone="UTC" />);
+      expect(await screen.findByText('Wedding Ceremony')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('export-schedule-trigger'));
+      expect(screen.getByTestId('export-schedule-all-option')).toBeInTheDocument();
+      expect(screen.queryByTestId('export-schedule-attending-option')).not.toBeInTheDocument();
+      unmount();
+
+      (global.fetch as jest.Mock).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          isGuest: true,
+          invitationCode: 'SMITH2026',
+          guestName: 'Jane Smith',
+          rsvpOpen: true,
+          timezone: 'UTC',
+          showAddToCalendar: true,
+          data: [
+            {
+              id: 'se-auth-1',
+              title: 'Wedding Ceremony',
+              startTime: '2026-06-20T15:00:00.000Z',
+              endTime: '2026-06-20T16:00:00.000Z',
+              category: 'Ceremony',
+              isPrivate: false,
+              isReadOnly: false,
+              userRsvp: { status: 'attending', plusOneCount: 0, dietaryNotes: '' },
+            },
+          ],
+        }),
+      });
+
+      render(<InteractiveTimeline events={[]} timezone="UTC" />);
+      expect(await screen.findByText('Wedding Ceremony')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('export-schedule-trigger'));
+      expect(screen.getByTestId('export-schedule-all-option')).toBeInTheDocument();
+      expect(screen.getByTestId('export-schedule-attending-option')).toBeInTheDocument();
+    });
   });
 
   describe('Day grouping, day jump navigation, and persistent timezone context', () => {
@@ -941,6 +1008,73 @@ describe('InteractiveTimeline Component', () => {
       expect(tzBar).toHaveTextContent('All times in Central Time (CT)');
       expect(screen.queryByTestId('schedule-rsvp-deadline-banner')).not.toBeInTheDocument();
       expect(await axe(container)).toHaveNoViolations();
+    });
+
+    it('moves keyboard focus to the target day heading and updates the URL hash on day jump activation', async () => {
+      const replaceStateSpy = jest.spyOn(window.history, 'replaceState');
+      const originalMatchMedia = window.matchMedia;
+      try {
+        const { container } = render(
+          <InteractiveTimeline events={sampleEvents} timezone="UTC" />
+        );
+
+        const jumpNav = screen.getByTestId('timeline-day-jump-nav');
+        const jumpLinks = within(jumpNav).getAllByRole('link');
+        const saturdayGroup = screen.getByTestId('timeline-day-group-2026-06-20');
+        const saturdayHeading = within(saturdayGroup).getByRole('heading', {
+          level: 3,
+          name: 'Saturday, June 20, 2026',
+        });
+
+        expect(saturdayHeading).toHaveAttribute('tabindex', '-1');
+
+        const scrollIntoViewMock = jest.fn();
+        saturdayGroup.scrollIntoView = scrollIntoViewMock;
+
+        fireEvent.click(jumpLinks[1]);
+
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'start',
+        });
+        expect(saturdayHeading).toHaveFocus();
+        expect(replaceStateSpy).toHaveBeenCalledWith(null, '', '#timeline-day-2026-06-20');
+        expect(window.location.hash).toBe('#timeline-day-2026-06-20');
+
+        // Reduced-motion preference preserves instant scroll while still moving focus
+        window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+          matches: query === '(prefers-reduced-motion: reduce)',
+          media: query,
+          onchange: null,
+          addListener: jest.fn(),
+          removeListener: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+          dispatchEvent: jest.fn(),
+        }));
+
+        const fridayGroup = screen.getByTestId('timeline-day-group-2026-06-19');
+        const fridayHeading = within(fridayGroup).getByRole('heading', {
+          level: 3,
+          name: 'Friday, June 19, 2026',
+        });
+        const fridayScrollMock = jest.fn();
+        fridayGroup.scrollIntoView = fridayScrollMock;
+
+        fireEvent.click(jumpLinks[0]);
+
+        expect(fridayScrollMock).toHaveBeenCalledWith({
+          behavior: 'auto',
+          block: 'start',
+        });
+        expect(fridayHeading).toHaveFocus();
+        expect(window.location.hash).toBe('#timeline-day-2026-06-19');
+        expect(await axe(container)).toHaveNoViolations();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+        replaceStateSpy.mockRestore();
+        window.history.replaceState(null, '', window.location.pathname);
+      }
     });
   });
 });

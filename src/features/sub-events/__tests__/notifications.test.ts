@@ -2,7 +2,7 @@ import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import { logger } from '@/lib/logger';
 import { MultiChannelMessagingProvider } from '@/features/broadcast';
-import { maskEmailAddress, sendRsvpConfirmationEmail } from '../notifications';
+import { sendRsvpConfirmationEmail } from '../notifications';
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
@@ -31,12 +31,37 @@ describe('RSVP confirmation email notifications', () => {
     sendEmailSpy.mockRestore();
   });
 
-  describe('maskEmailAddress', () => {
-    it('masks local part while preserving domain', () => {
-      expect(maskEmailAddress('elena@example.com')).toBe('e***a@example.com');
-      expect(maskEmailAddress('ab@example.com')).toBe('a***@example.com');
-      expect(maskEmailAddress('a@example.com')).toBe('***@example.com');
-      expect(maskEmailAddress('invalid')).toBe('***');
+  describe('email address masking via sendRsvpConfirmationEmail', () => {
+    it('masks local part while preserving domain across email lengths', async () => {
+      mockGetAppConfig.mockResolvedValue({
+        emailProvider: 'resend',
+        resendApiKey: 're_test_key',
+        coupleNames: 'Elena & Marcus',
+      } as never);
+      sendEmailSpy.mockResolvedValue({ success: true });
+
+      const cases = [
+        { email: 'elena@example.com', expected: 'e***a@example.com' },
+        { email: 'ab@example.com', expected: 'a***@example.com' },
+        { email: 'a@example.com', expected: '***@example.com' },
+      ];
+
+      for (const { email, expected } of cases) {
+        mockFindFirst.mockResolvedValueOnce({
+          id: 'inv-mask',
+          code: 'MASK26',
+          guestName: 'Elena Rivera',
+          email,
+          members: [],
+          subEventRsvps: [],
+        });
+
+        const res = await sendRsvpConfirmationEmail({
+          invitationCode: 'MASK26',
+          submittedRsvps: [],
+        });
+        expect(res).toEqual({ status: 'sent', maskedEmail: expected });
+      }
     });
   });
 

@@ -10,9 +10,7 @@ import {
   resolveStripeClient,
   runContributionNotifications,
   serializeStripePaymentIntentMetadata,
-  truncateStripeMetadata,
   validateSettlementPaymentIntent,
-  verifyClientSecretConstantTime,
   verifyPaymentIntentOwnership,
 } from '../stripeSettlementHelpers';
 import { dispatchContributionNotifications } from '../../notifications';
@@ -81,12 +79,56 @@ describe('stripeSettlementHelpers', () => {
   });
 
   describe('Constant-time secret checks and PaymentIntent ownership verification', () => {
-    it('verifies client secrets in constant time and rejects empty or mismatched values', () => {
-      expect(verifyClientSecretConstantTime('pi_1_secret_abc', 'pi_1_secret_abc')).toBe(true);
-      expect(verifyClientSecretConstantTime('pi_1_secret_abc', 'pi_1_secret_xyz')).toBe(false);
-      expect(verifyClientSecretConstantTime('pi_1_secret_abc', 'pi_1_secret_longer')).toBe(false);
-      expect(verifyClientSecretConstantTime('', 'pi_1_secret_abc')).toBe(false);
-      expect(verifyClientSecretConstantTime('pi_1_secret_abc', null)).toBe(false);
+    it('verifies client secrets in constant time and rejects empty, null, or mismatched values', async () => {
+      const retrieve = jest.fn().mockResolvedValue({
+        id: 'pi_1',
+        client_secret: 'pi_1_secret_abc',
+        metadata: { itemId: 'item-1' },
+      } as unknown as Stripe.PaymentIntent);
+
+      await expect(
+        verifyPaymentIntentOwnership(
+          {
+            source: { stripe: { paymentIntents: { retrieve } }, paymentIntentId: 'pi_1' },
+            requireClientSecret: true,
+            clientSecret: 'pi_1_secret_abc',
+          },
+          403
+        )
+      ).resolves.toMatchObject({ resolvedItemId: 'item-1' });
+
+      for (const badSecret of ['pi_1_secret_xyz', 'pi_1_secret_longer', '']) {
+        await expect(
+          verifyPaymentIntentOwnership(
+            {
+              source: { stripe: { paymentIntents: { retrieve } }, paymentIntentId: 'pi_1' },
+              requireClientSecret: true,
+              clientSecret: badSecret,
+            },
+            403
+          )
+        ).rejects.toMatchObject({ statusCode: 403 });
+      }
+
+      const retrieveNullSecret = jest.fn().mockResolvedValue({
+        id: 'pi_null_secret',
+        client_secret: null,
+        metadata: { itemId: 'item-1' },
+      } as unknown as Stripe.PaymentIntent);
+
+      await expect(
+        verifyPaymentIntentOwnership(
+          {
+            source: {
+              stripe: { paymentIntents: { retrieve: retrieveNullSecret } },
+              paymentIntentId: 'pi_null_secret',
+            },
+            requireClientSecret: true,
+            clientSecret: 'pi_1_secret_abc',
+          },
+          403
+        )
+      ).rejects.toMatchObject({ statusCode: 403 });
     });
 
     it('enforces 403 ownership and item-binding checks when requireClientSecret is true', async () => {
@@ -191,9 +233,6 @@ describe('stripeSettlementHelpers', () => {
 
   describe('Metadata codec and settlement invariant validation', () => {
     it('serializes all 16 Stripe metadata keys and truncates values to 500 characters', () => {
-      expect(truncateStripeMetadata(null)).toBe('');
-      expect(truncateStripeMetadata('x'.repeat(600))).toHaveLength(500);
-
       const metadata = serializeStripePaymentIntentMetadata({
         itemId: 'fund-1',
         itemName: 'Honeymoon Fund',
@@ -212,6 +251,20 @@ describe('stripeSettlementHelpers', () => {
         zipCode: ' 98101 ',
         country: ' USA ',
       });
+
+      const emptyOptionalMetadata = serializeStripePaymentIntentMetadata({
+        itemId: 'fund-1',
+        itemName: 'Honeymoon Fund',
+        baseAmount: 100,
+        feeAmount: 0,
+        coverFee: false,
+        totalChargeAmount: 100,
+        contributorName: null,
+        contributorEmail: null,
+        contributorMessage: 'x'.repeat(600),
+      });
+      expect(emptyOptionalMetadata.contributorName).toBe('');
+      expect(emptyOptionalMetadata.contributorMessage).toHaveLength(500);
 
       expect(Object.keys(metadata)).toHaveLength(16);
       expect(metadata).toEqual({

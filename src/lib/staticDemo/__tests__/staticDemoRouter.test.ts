@@ -1936,4 +1936,98 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(invalidJson.success).toBe(false);
     expect(invalidJson.error).toContain('Invalid "since" parameter');
   });
+
+  it('aligns GET /api/schedule isGuest with authenticated sessions and enforces private access on single-event ICS routes', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    const [authorizedInvite, unauthorizedInvite] = store.getSnapshot().invitationCode;
+    expect(authorizedInvite).toBeDefined();
+    expect(unauthorizedInvite).toBeDefined();
+
+    // Seed a private sub-event accessible only to authorizedInvite
+    const privateEventId = 'sub-private-vip-ics';
+    const privateEventTitle = 'Secret VIP Rehearsal Toast';
+    store.mutate((draft) => {
+      draft.subEvent.push({
+        id: privateEventId,
+        title: privateEventTitle,
+        description: 'Private toast for close family.',
+        startTime: '2026-09-18T22:00:00.000Z',
+        endTime: '2026-09-18T23:30:00.000Z',
+        locationName: 'Conservatory',
+        location: '100 Main St',
+        attireRules: 'Cocktail',
+        category: 'VIP',
+        isPrivate: true,
+        mealOptions: [],
+        customQuestions: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      draft.subEventAccess.push({
+        id: 'acc-private-vip-ics',
+        subEventId: privateEventId,
+        invitationCodeId: authorizedInvite!.id,
+        createdAt: new Date().toISOString(),
+      });
+    });
+
+    // Unauthenticated GET /api/schedule reports isGuest: false and invitationCode: null
+    const unauthScheduleRes = await router('http://localhost:3000/api/schedule', { method: 'GET' });
+    expect(unauthScheduleRes?.status).toBe(200);
+    const unauthScheduleJson = await unauthScheduleRes!.json();
+    expect(unauthScheduleJson.isGuest).toBe(false);
+    expect(unauthScheduleJson.invitationCode).toBeNull();
+
+    // Unauthenticated attending ICS returns 401
+    const unauthAttendingRes = await router(
+      'http://localhost:3000/api/schedule/ics?scope=attending',
+      { method: 'GET' },
+    );
+    expect(unauthAttendingRes?.status).toBe(401);
+
+    // Unauthenticated single-event ICS for private event returns generic 404 without leaking title
+    const unauthPrivateIcsRes = await router(
+      `http://localhost:3000/api/schedule/${privateEventId}/ics`,
+      { method: 'GET' },
+    );
+    expect(unauthPrivateIcsRes?.status).toBe(404);
+    const unauthPrivateBody = await unauthPrivateIcsRes!.json();
+    expect(unauthPrivateBody.error).toBe('Schedule event not found.');
+    expect(JSON.stringify(unauthPrivateBody)).not.toContain(privateEventTitle);
+
+    // Authenticated guest without access still receives generic 404
+    const unauthGuestLogin = await router('http://localhost:3000/api/guest/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: unauthorizedInvite!.code }),
+    });
+    expect(unauthGuestLogin?.status).toBe(200);
+
+    const forbiddenPrivateIcsRes = await router(
+      `http://localhost:3000/api/schedule/${privateEventId}/ics`,
+      { method: 'GET' },
+    );
+    expect(forbiddenPrivateIcsRes?.status).toBe(404);
+    const forbiddenPrivateBody = await forbiddenPrivateIcsRes!.json();
+    expect(forbiddenPrivateBody.error).toBe('Schedule event not found.');
+    expect(JSON.stringify(forbiddenPrivateBody)).not.toContain(privateEventTitle);
+
+    // Authenticated guest with access receives 200 text/calendar
+    const authGuestLogin = await router('http://localhost:3000/api/guest/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: authorizedInvite!.code }),
+    });
+    expect(authGuestLogin?.status).toBe(200);
+
+    const authPrivateIcsRes = await router(
+      `http://localhost:3000/api/schedule/${privateEventId}/ics`,
+      { method: 'GET' },
+    );
+    expect(authPrivateIcsRes?.status).toBe(200);
+    expect(authPrivateIcsRes?.headers.get('Content-Type')).toContain('text/calendar');
+    expect(await authPrivateIcsRes!.text()).toContain(privateEventTitle);
+  });
 });

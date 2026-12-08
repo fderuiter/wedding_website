@@ -6,7 +6,7 @@ import type { RegistryShippingAddress } from '../types';
 /**
  * Sanitizes a raw payment handle by removing leading symbols (@, $, u/, paypal.me/, etc.).
  */
-export function sanitizePaymentHandle(
+function sanitizePaymentHandle(
   handleType?: string | null,
   handle?: string | null
 ): string {
