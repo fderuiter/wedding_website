@@ -2,11 +2,11 @@ import { Profiler } from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
+import { HouseholdRsvpWorkspace } from '../HouseholdRsvpWorkspace';
 import {
-  HouseholdRsvpWorkspace,
   deriveMemberDietaryBadges,
   formatRoleLabel,
-} from '../HouseholdRsvpWorkspace';
+} from '../rsvp-workspace/helpers';
 import GuestPortalClient from '@/app/guest/GuestPortalClient';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { clearAllGuestSurfaceDirty } from '@/utils/guestDraftSync';

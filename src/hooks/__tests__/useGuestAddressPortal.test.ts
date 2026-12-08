@@ -1,14 +1,6 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
-import {
-  useGuestAddressPortal,
-  guestAddressPortalReducer,
-  initialGuestPortalState,
-  initialAddressData,
-  isAuthError,
-  isAbortError,
-  type GuestAddressPortalState,
-} from '../useGuestAddressPortal';
+import { useGuestAddressPortal } from '../useGuestAddressPortal';
 
 const mockAddToast = jest.fn();
 jest.mock('@/components/ui/ToastProvider', () => ({
@@ -20,180 +12,242 @@ jest.mock('@/components/ui/ToastProvider', () => ({
 const globalFetch = jest.fn();
 global.fetch = globalFetch;
 
-describe('guestAddressPortalReducer', () => {
-  it('handles INIT_START and INIT_UNAUTHENTICATED transitions', () => {
-    let state = guestAddressPortalReducer(initialGuestPortalState, { type: 'INIT_START' });
-    expect(state.status).toBe('validating');
-    expect(state.isInitialLoading).toBe(true);
-
-    state = guestAddressPortalReducer(state, { type: 'INIT_UNAUTHENTICATED' });
-    expect(state.status).toBe('idle');
-    expect(state.isInitialLoading).toBe(false);
-    expect(state.sessionActive).toBe(false);
+describe('useGuestAddressPortal state transitions & error handling', () => {
+  beforeEach(() => {
+    global.fetch = globalFetch;
+    globalFetch.mockReset();
+    mockAddToast.mockReset();
+    window.history.pushState({}, '', '/guest');
   });
 
-  it('handles VALIDATE_START and VALIDATE_SUCCESS transitions', () => {
-    let state = guestAddressPortalReducer(initialGuestPortalState, {
-      type: 'VALIDATE_START',
-      code: 'SUMMER2026',
+  it('transitions from initial loading to idle when unauthenticated', async () => {
+    globalFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'Unauthorized' }),
     });
-    expect(state.status).toBe('validating');
-    expect(state.code).toBe('SUMMER2026');
 
-    state = guestAddressPortalReducer(state, {
-      type: 'VALIDATE_SUCCESS',
-      guestName: 'Jane Bennett',
-      code: 'SUMMER2026',
-      address: {
-        addressLine1: 'Netherfield Park',
-        city: 'Hertfordshire',
-      },
+    const { result } = renderHook(() => useGuestAddressPortal());
+    expect(result.current.state.status).toBe('validating');
+    expect(result.current.state.isInitialLoading).toBe(true);
+
+    await waitFor(() => {
+      expect(result.current.state.isInitialLoading).toBe(false);
     });
-    expect(state.status).toBe('authenticated');
-    expect(state.sessionActive).toBe(true);
-    expect(state.guestName).toBe('Jane Bennett');
-    expect(state.form.addressLine1).toBe('Netherfield Park');
-    expect(state.baseline.addressLine1).toBe('Netherfield Park');
-    expect(state.form.city).toBe('Hertfordshire');
+    expect(result.current.state.status).toBe('idle');
+    expect(result.current.state.sessionActive).toBe(false);
   });
 
-  it('handles VALIDATE_FAILURE for auth vs non-auth errors', () => {
-    // Auth error (401/403/invalid code)
-    const authFail = guestAddressPortalReducer(initialGuestPortalState, {
-      type: 'VALIDATE_FAILURE',
-      error: 'Invalid code',
-      isAuthError: true,
-    });
-    expect(authFail.status).toBe('idle');
-    expect(authFail.sessionActive).toBe(false);
-    expect(authFail.error).toBe('Invalid code');
+  it('validates an invitation code and hydrates guestName, form, and baseline on success', async () => {
+    globalFetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'Unauthorized' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          valid: true,
+          guestName: 'Jane Bennett',
+          code: 'SUMMER2026',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            guestName: 'Jane Bennett',
+            code: 'SUMMER2026',
+            addressLine1: 'Netherfield Park',
+            city: 'Hertfordshire',
+          },
+        }),
+      });
 
-    // Transient / server error
-    const serverFail = guestAddressPortalReducer(initialGuestPortalState, {
-      type: 'VALIDATE_FAILURE',
-      error: 'Network timeout',
-      isAuthError: false,
+    const { result } = renderHook(() => useGuestAddressPortal());
+    await waitFor(() => expect(result.current.state.status).toBe('idle'));
+
+    act(() => {
+      result.current.setCode('SUMMER2026');
     });
-    expect(serverFail.status).toBe('error');
-    expect(serverFail.error).toBe('Network timeout');
+    expect(result.current.state.code).toBe('SUMMER2026');
+
+    await act(async () => {
+      await result.current.handleValidateCode();
+    });
+
+    expect(result.current.state.status).toBe('authenticated');
+    expect(result.current.state.sessionActive).toBe(true);
+    expect(result.current.state.guestName).toBe('Jane Bennett');
+    expect(result.current.state.form.addressLine1).toBe('Netherfield Park');
+    expect(result.current.state.form.city).toBe('Hertfordshire');
+    expect(result.current.isAddressDirty).toBe(false);
   });
 
-  it('preserves sessionActive and form inputs on transient SAVE_FAILURE', () => {
-    const authenticatedState: GuestAddressPortalState = {
-      ...initialGuestPortalState,
-      status: 'authenticated',
-      sessionActive: true,
-      sessionType: 'invitation',
-      isInitialLoading: false,
-      code: 'SUMMER2026',
-      guestName: 'Elizabeth Bennet',
-      form: {
-        addressLine1: 'Longbourn Estate',
-        addressLine2: 'Main Hall',
-        city: 'Hertfordshire',
-        state: 'England',
-        zipCode: 'AL1',
-        country: 'UK',
-      },
-      baseline: {
-        ...initialAddressData,
-        addressLine1: 'Old Address',
-      },
-      error: null,
-    };
+  it('distinguishes auth errors (401/403) from transient server errors (500) during validation', async () => {
+    globalFetch
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'Unauthorized' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'Invalid code' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({ error: 'Network timeout' }),
+      });
 
-    const savingState = guestAddressPortalReducer(authenticatedState, { type: 'SAVE_START' });
-    expect(savingState.status).toBe('saving');
+    const { result } = renderHook(() => useGuestAddressPortal());
+    await waitFor(() => expect(result.current.state.status).toBe('idle'));
 
-    const errorState = guestAddressPortalReducer(savingState, {
-      type: 'SAVE_FAILURE',
-      error: '504 Gateway Timeout',
-      isAuthError: false,
+    act(() => {
+      result.current.setCode('BADCODE');
+    });
+    await act(async () => {
+      await result.current.handleValidateCode();
     });
 
-    // Validates that session is NOT reset and form inputs are preserved
-    expect(errorState.status).toBe('error');
-    expect(errorState.sessionActive).toBe(true);
-    expect(errorState.form.addressLine1).toBe('Longbourn Estate');
-    expect(errorState.form.city).toBe('Hertfordshire');
-    expect(errorState.error).toBe('504 Gateway Timeout');
+    expect(result.current.state.status).toBe('idle');
+    expect(result.current.state.sessionActive).toBe(false);
+    expect(result.current.state.error).toBe('Invalid code');
+
+    await act(async () => {
+      await result.current.handleValidateCode();
+    });
+
+    expect(result.current.state.status).toBe('error');
+    expect(result.current.state.error).toBe('Network timeout');
   });
 
-  it('resets sessionActive to false on auth-related SAVE_FAILURE (401/403)', () => {
-    const authenticatedState: GuestAddressPortalState = {
-      ...initialGuestPortalState,
-      status: 'authenticated',
-      sessionActive: true,
-      sessionType: 'invitation',
-      isInitialLoading: false,
-      code: 'SUMMER2026',
-      guestName: 'Elizabeth Bennet',
-      form: { ...initialAddressData },
-      baseline: { ...initialAddressData },
-      error: null,
-    };
+  it('preserves sessionActive and form inputs on transient save failure (504) and resets sessionActive on auth failure (401)', async () => {
+    globalFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            guestName: 'Elizabeth Bennet',
+            code: 'SUMMER2026',
+            addressLine1: 'Old Address',
+            addressLine2: '',
+            city: '',
+            state: '',
+            zipCode: '',
+            country: '',
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 504,
+        json: async () => ({ error: '504 Gateway Timeout' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'Session expired' }),
+      });
 
-    const authErrorState = guestAddressPortalReducer(authenticatedState, {
-      type: 'SAVE_FAILURE',
-      error: 'Session expired',
-      isAuthError: true,
+    const { result } = renderHook(() => useGuestAddressPortal());
+    await waitFor(() => expect(result.current.state.status).toBe('authenticated'));
+
+    act(() => {
+      result.current.setField('addressLine1', 'Longbourn Estate');
+      result.current.setField('city', 'Hertfordshire');
     });
 
-    expect(authErrorState.status).toBe('idle');
-    expect(authErrorState.sessionActive).toBe(false);
+    await act(async () => {
+      await result.current.handleSaveAddress();
+    });
+
+    expect(result.current.state.status).toBe('error');
+    expect(result.current.state.sessionActive).toBe(true);
+    expect(result.current.state.form.addressLine1).toBe('Longbourn Estate');
+    expect(result.current.state.form.city).toBe('Hertfordshire');
+    expect(result.current.state.error).toBe('504 Gateway Timeout');
+
+    await act(async () => {
+      await result.current.handleSaveAddress();
+    });
+
+    expect(result.current.state.status).toBe('idle');
+    expect(result.current.state.sessionActive).toBe(false);
   });
 
-  it('updates baseline and form upon SAVE_SUCCESS', () => {
-    const authenticatedState: GuestAddressPortalState = {
-      ...initialGuestPortalState,
-      status: 'saving',
-      sessionActive: true,
-      sessionType: 'invitation',
-      isInitialLoading: false,
-      code: 'SUMMER2026',
-      guestName: 'Elizabeth Bennet',
-      form: {
-        addressLine1: 'Pemberley House',
-        addressLine2: '',
-        city: 'Derbyshire',
-        state: '',
-        zipCode: 'DE4',
-        country: 'UK',
-      },
-      baseline: { ...initialAddressData },
-      error: null,
-    };
+  it('updates baseline and form upon successful address save and ignores AbortError rejections', async () => {
+    globalFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            guestName: 'Elizabeth Bennet',
+            code: 'SUMMER2026',
+            addressLine1: '',
+            addressLine2: '',
+            city: '',
+            state: '',
+            zipCode: '',
+            country: '',
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            addressLine1: 'Pemberley House',
+            addressLine2: '',
+            city: 'Derbyshire',
+            state: '',
+            zipCode: 'DE4',
+            country: 'UK',
+          },
+        }),
+      });
 
-    const updatedState = guestAddressPortalReducer(authenticatedState, {
-      type: 'SAVE_SUCCESS',
-      address: {
-        addressLine1: 'Pemberley House',
-        addressLine2: '',
-        city: 'Derbyshire',
-        state: '',
-        zipCode: 'DE4',
-        country: 'UK',
-      },
+    const { result } = renderHook(() => useGuestAddressPortal());
+    await waitFor(() => expect(result.current.state.status).toBe('authenticated'));
+
+    act(() => {
+      result.current.setField('addressLine1', 'Pemberley House');
+      result.current.setField('city', 'Derbyshire');
+      result.current.setField('zipCode', 'DE4');
+      result.current.setField('country', 'UK');
+    });
+    expect(result.current.isAddressDirty).toBe(true);
+
+    await act(async () => {
+      await result.current.handleSaveAddress();
     });
 
-    expect(updatedState.status).toBe('authenticated');
-    expect(updatedState.baseline.addressLine1).toBe('Pemberley House');
-    expect(updatedState.form.addressLine1).toBe('Pemberley House');
-  });
+    expect(result.current.state.status).toBe('authenticated');
+    expect(result.current.state.form.addressLine1).toBe('Pemberley House');
+    expect(result.current.isAddressDirty).toBe(false);
 
-  it('handles SET_FIELD and SET_CODE', () => {
-    let state = guestAddressPortalReducer(initialGuestPortalState, {
-      type: 'SET_CODE',
-      code: 'ABC',
+    // AbortError during save is ignored without transitioning to error
+    const abortErr = new DOMException('Aborted', 'AbortError');
+    globalFetch.mockRejectedValueOnce(abortErr);
+    act(() => {
+      result.current.setField('city', 'London');
     });
-    expect(state.code).toBe('ABC');
-
-    state = guestAddressPortalReducer(state, {
-      type: 'SET_FIELD',
-      field: 'city',
-      value: 'London',
+    await act(async () => {
+      await result.current.handleSaveAddress();
     });
-    expect(state.form.city).toBe('London');
+    expect(result.current.state.error).toBeNull();
   });
 });
 
@@ -1022,22 +1076,5 @@ describe('useGuestAddressPortal hook', () => {
 
     codeInput.remove();
     submitTrigger.remove();
-  });
-});
-
-describe('Helper error utilities', () => {
-  it('isAuthError identifies 401 and 403 correctly', () => {
-    expect(isAuthError(401)).toBe(true);
-    expect(isAuthError(403)).toBe(true);
-    expect(isAuthError(404)).toBe(false);
-    expect(isAuthError(500)).toBe(false);
-    expect(isAuthError(undefined)).toBe(false);
-  });
-
-  it('isAbortError identifies AbortError objects', () => {
-    const abortErr = new DOMException('Aborted', 'AbortError');
-    expect(isAbortError(abortErr)).toBe(true);
-    expect(isAbortError(new Error('Network error'))).toBe(false);
-    expect(isAbortError(null)).toBe(false);
   });
 });

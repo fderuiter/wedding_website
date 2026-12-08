@@ -1,15 +1,10 @@
 import { renderHook, act } from '@testing-library/react';
 import {
   useGuestLoginMachine,
-  guestLoginMachineReducer,
-  initialGuestLoginMachineState,
-  isAbortError,
-  getSafeCallbackUrl,
-  stripCodeFromCallbackUrl,
   type GuestLoginMachineState,
-  type GuestLoginMachineAction,
   type UseGuestLoginMachineOptions,
 } from '../useGuestLoginMachine';
+import { getSafeCallbackUrl } from '@/utils/safeCallbackUrl';
 import { useRouter, useSearchParams } from 'next/navigation';
 
 jest.mock('next/navigation', () => ({
@@ -20,54 +15,52 @@ jest.mock('next/navigation', () => ({
 const globalWithFetch = global as unknown as { fetch?: typeof fetch };
 const originalFetch = globalWithFetch.fetch;
 
-describe('guestLoginMachineReducer', () => {
-  it('returns initial state for unknown action', () => {
-    const state = guestLoginMachineReducer(initialGuestLoginMachineState, {
-      type: 'UNKNOWN' as unknown as GuestLoginMachineAction['type'],
-    } as unknown as GuestLoginMachineAction);
-    expect(state).toEqual(initialGuestLoginMachineState);
+describe('useGuestLoginMachine state transitions & helpers', () => {
+  const mockPush = jest.fn();
+  const mockGetParam = jest.fn().mockReturnValue(null);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (useRouter as jest.Mock).mockReturnValue({ push: mockPush });
+    (useSearchParams as jest.Mock).mockReturnValue({ get: mockGetParam });
   });
 
-  it('handles LOGIN_START, LOGIN_SUCCESS, and LOGIN_FAILURE', () => {
-    let state = guestLoginMachineReducer(initialGuestLoginMachineState, { type: 'LOGIN_START' });
-    expect(state.status).toBe('logging_in');
-    expect(state.error).toBe('');
-
-    state = guestLoginMachineReducer(state, { type: 'LOGIN_SUCCESS' });
-    expect(state.status).toBe('authenticated');
-    expect(state.error).toBe('');
-
-    state = guestLoginMachineReducer(state, {
-      type: 'LOGIN_FAILURE',
-      error: 'Incorrect passcode or invitation code.',
-    });
-    expect(state.status).toBe('idle');
-    expect(state.error).toBe('Incorrect passcode or invitation code.');
+  afterEach(() => {
+    if (originalFetch) {
+      globalWithFetch.fetch = originalFetch;
+    } else {
+      delete globalWithFetch.fetch;
+    }
+    jest.restoreAllMocks();
   });
 
-  it('handles field changes: SET_PASSCODE, SET_SHOW_PASSCODE, SET_SHOW_HELP', () => {
-    let state: GuestLoginMachineState = guestLoginMachineReducer(initialGuestLoginMachineState, {
-      type: 'SET_PASSCODE',
-      passcode: 'pass123',
-    });
-    expect(state.passcode).toBe('pass123');
+  it('manages passcode, showPasscode, and showHelp state transitions through the public hook API', () => {
+    const initialState: Partial<GuestLoginMachineState> = { status: 'idle' };
+    const { result } = renderHook(() => useGuestLoginMachine({ initialState }));
 
-    state = guestLoginMachineReducer(state, {
-      type: 'SET_SHOW_PASSCODE',
-      show: true,
-    });
-    expect(state.showPasscode).toBe(true);
+    expect(result.current.passcode).toBe('');
+    expect(result.current.showPasscode).toBe(false);
+    expect(result.current.showHelp).toBe(false);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.error).toBe('');
 
-    state = guestLoginMachineReducer(state, {
-      type: 'SET_SHOW_HELP',
-      show: true,
+    act(() => {
+      result.current.setPasscode('pass123');
     });
-    expect(state.showHelp).toBe(true);
+    expect(result.current.passcode).toBe('pass123');
+
+    act(() => {
+      result.current.setShowPasscode(true);
+    });
+    expect(result.current.showPasscode).toBe(true);
+
+    act(() => {
+      result.current.setShowHelp(true);
+    });
+    expect(result.current.showHelp).toBe(true);
   });
-});
 
-describe('Helper Utilities', () => {
-  it('validates safe callback URLs', () => {
+  it('validates safe callback URLs via getSafeCallbackUrl', () => {
     expect(getSafeCallbackUrl(null)).toBe('/');
     expect(getSafeCallbackUrl(undefined)).toBe('/');
     expect(getSafeCallbackUrl('')).toBe('/');
@@ -90,21 +83,56 @@ describe('Helper Utilities', () => {
     expect(getSafeCallbackUrl('/rsvp/../guest/login')).toBe('/');
   });
 
-  it('strips code query parameters from callbackUrl while preserving other query parameters and hashes', () => {
-    expect(stripCodeFromCallbackUrl('/guest?code=ALICE2026')).toBe('/guest');
-    expect(stripCodeFromCallbackUrl('/guest?tab=rsvp&code=ALICE2026&view=full#details')).toBe(
-      '/guest?tab=rsvp&view=full#details'
-    );
-    expect(stripCodeFromCallbackUrl('/rsvp')).toBe('/rsvp');
+  it('strips code query parameters from callbackUrl during navigation while preserving other query parameters and hashes', async () => {
+    const fetchMock = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    } as unknown as Response);
+    globalWithFetch.fetch = fetchMock;
+
+    const cases: Array<[string, string]> = [
+      ['/guest?code=ALICE2026', '/guest'],
+      ['/guest?tab=rsvp&code=ALICE2026&view=full#details', '/guest?tab=rsvp&view=full#details'],
+      ['/rsvp', '/rsvp'],
+    ];
+
+    for (const [callbackUrl, expectedTarget] of cases) {
+      const onNavigate = jest.fn();
+      const { result } = renderHook(() =>
+        useGuestLoginMachine({
+          callbackUrl,
+          onNavigate,
+          initialState: { passcode: 'LOVE2026' },
+        })
+      );
+
+      await act(async () => {
+        await result.current.handleLogin();
+      });
+
+      expect(onNavigate).toHaveBeenCalledWith(expectedTarget);
+    }
   });
 
-  it('identifies AbortError objects correctly', () => {
-    expect(isAbortError(null)).toBe(false);
-    expect(isAbortError('error')).toBe(false);
-    expect(isAbortError(new Error('Normal error'))).toBe(false);
+  it('ignores AbortError rejections without surfacing a login error', async () => {
     const abortErr = new Error('The user aborted a request.');
     abortErr.name = 'AbortError';
-    expect(isAbortError(abortErr)).toBe(true);
+    const fetchMock = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockRejectedValueOnce(abortErr);
+    globalWithFetch.fetch = fetchMock;
+
+    const { result } = renderHook(() =>
+      useGuestLoginMachine({ initialState: { passcode: 'LOVE2026' } })
+    );
+
+    await act(async () => {
+      await result.current.handleLogin();
+    });
+
+    expect(result.current.error).toBe('');
+    expect(mockPush).not.toHaveBeenCalled();
   });
 });
 

@@ -18,7 +18,7 @@ export interface GuestLoginMachineState {
   showHelp: boolean;
 }
 
-export type GuestLoginMachineAction =
+type GuestLoginMachineAction =
   | { type: 'LOGIN_START' }
   | { type: 'LOGIN_SUCCESS' }
   | { type: 'LOGIN_FAILURE'; error: string }
@@ -26,7 +26,7 @@ export type GuestLoginMachineAction =
   | { type: 'SET_SHOW_PASSCODE'; show: boolean }
   | { type: 'SET_SHOW_HELP'; show: boolean };
 
-export const initialGuestLoginMachineState: GuestLoginMachineState = {
+const initialGuestLoginMachineState: GuestLoginMachineState = {
   status: 'idle',
   passcode: '',
   showPasscode: false,
@@ -34,15 +34,13 @@ export const initialGuestLoginMachineState: GuestLoginMachineState = {
   showHelp: false,
 };
 
-export function isAbortError(err: unknown): boolean {
+function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const errorObj = err as { name?: string };
   return errorObj.name === 'AbortError';
 }
 
-export { getSafeCallbackUrl };
-
-export function stripCodeFromCallbackUrl(url: string): string {
+function stripCodeFromCallbackUrl(url: string): string {
   const hashIdx = url.indexOf('#');
   const hash = hashIdx !== -1 ? url.slice(hashIdx) : '';
   const withoutHash = hashIdx !== -1 ? url.slice(0, hashIdx) : url;
@@ -121,7 +119,7 @@ function toPlainLoginErrorMessage(rawError: unknown, status: number): string {
   return trimmed;
 }
 
-export function guestLoginMachineReducer(
+function guestLoginMachineReducer(
   state: GuestLoginMachineState,
   action: GuestLoginMachineAction
 ): GuestLoginMachineState {

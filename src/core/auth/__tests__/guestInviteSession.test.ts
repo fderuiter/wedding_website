@@ -1,16 +1,37 @@
 /** @jest-environment node */
 
 import { NextRequest } from 'next/server';
+import { cookies, headers } from 'next/headers';
+import { redirect } from 'next/navigation';
 import {
   GUEST_INVITE_COOKIE,
-  buildGuestLoginRedirectTarget,
+  enforceActiveGuestPageSession,
   getGuestInviteSession,
   signGuestInviteSessionToken,
   verifyGuestInviteSessionToken,
 } from '../guestInviteSession';
+import {
+  GUEST_CALLBACK_URL_HEADER,
+  GUEST_GATED_PAGE_HEADER,
+  GUEST_HEADER_SIGNATURE_HEADER,
+  signGuestInternalHeaders,
+} from '../guestHeaderSignature';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/env';
 import { base64urlEncode, hmacSha256 } from '@/utils/crypto';
+
+jest.mock('next/headers', () => ({
+  cookies: jest.fn(),
+  headers: jest.fn(),
+}));
+
+jest.mock('next/navigation', () => ({
+  redirect: jest.fn((url: string) => {
+    const err = new Error(`NEXT_REDIRECT:${url}`) as Error & { digest?: string };
+    err.digest = `NEXT_REDIRECT;replace;${url};307;`;
+    throw err;
+  }),
+}));
 
 describe('guestInviteSession', () => {
   it('signs and verifies a valid guest invite token', async () => {
@@ -373,28 +394,75 @@ describe('guestInviteSession', () => {
     });
   });
 
-  describe('buildGuestLoginRedirectTarget', () => {
-    it('preserves valid same-origin relative paths including query strings and hashes', () => {
-      expect(buildGuestLoginRedirectTarget('/photos')).toBe('/guest/login?callbackUrl=%2Fphotos');
-      expect(buildGuestLoginRedirectTarget('/rsvp?tab=dinner#details')).toBe(
+  describe('enforceActiveGuestPageSession redirect target construction', () => {
+    const mockCookies = cookies as jest.MockedFunction<typeof cookies>;
+    const mockHeaders = headers as jest.MockedFunction<typeof headers>;
+    const mockRedirect = redirect as jest.MockedFunction<typeof redirect>;
+    const mockFindUnique = prisma.invitationCode.findUnique as jest.Mock;
+
+    beforeEach(() => {
+      mockRedirect.mockClear();
+      mockFindUnique.mockReset();
+    });
+
+    async function runRevokedSessionRedirect(callbackUrl: string | null): Promise<string | null> {
+      const token = await signGuestInviteSessionToken({
+        code: 'REVOKED2026',
+        guestName: 'Revoked Guest',
+      });
+      mockFindUnique.mockResolvedValue(null);
+      mockCookies.mockResolvedValue({
+        get: (name: string) => (name === GUEST_INVITE_COOKIE ? { name, value: token } : undefined),
+        getAll: (name?: string) =>
+          !name || name === GUEST_INVITE_COOKIE ? [{ name: GUEST_INVITE_COOKIE, value: token }] : [],
+        delete: jest.fn(),
+      } as unknown as Awaited<ReturnType<typeof cookies>>);
+
+      const headerMap = new Map<string, string>();
+      if (callbackUrl !== null) {
+        const sig = await signGuestInternalHeaders('1', callbackUrl);
+        headerMap.set(GUEST_GATED_PAGE_HEADER, '1');
+        headerMap.set(GUEST_CALLBACK_URL_HEADER, callbackUrl);
+        if (sig) {
+          headerMap.set(GUEST_HEADER_SIGNATURE_HEADER, sig);
+        }
+      }
+      mockHeaders.mockResolvedValue({
+        get: (key: string) => headerMap.get(key.toLowerCase()) ?? null,
+      } as unknown as Awaited<ReturnType<typeof headers>>);
+
+      mockRedirect.mockClear();
+      try {
+        await enforceActiveGuestPageSession();
+        return null;
+      } catch {
+        return (mockRedirect.mock.calls[0]?.[0] as string | undefined) ?? null;
+      }
+    }
+
+    it('preserves valid same-origin relative paths including query strings and hashes', async () => {
+      expect(await runRevokedSessionRedirect('/photos')).toBe('/guest/login?callbackUrl=%2Fphotos');
+      expect(await runRevokedSessionRedirect('/rsvp?tab=dinner#details')).toBe(
         '/guest/login?callbackUrl=%2Frsvp%3Ftab%3Ddinner%23details'
       );
     });
 
-    it('falls back to /guest/login for control characters, backslashes, protocol-relative URLs, or /guest/login loops', () => {
-      expect(buildGuestLoginRedirectTarget(null)).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('//evil.test')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('///evil.test')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/\\evil.test')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/\t/evil.test')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/\n/evil.test')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/\r/evil.test')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('https://evil.test')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/guest/login')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/guest/login?callbackUrl=%2Frsvp')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/guest/login#help')).toBe('/guest/login');
-      expect(buildGuestLoginRedirectTarget('/rsvp/../guest/login')).toBe('/guest/login');
+    it('falls back to /guest/login for unsafe callback URLs and skips redirecting on /guest/login routes', async () => {
+      expect(await runRevokedSessionRedirect(null)).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('//evil.test')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('///evil.test')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('/\\evil.test')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('/\t/evil.test')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('/\n/evil.test')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('/\r/evil.test')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('https://evil.test')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('/rsvp/../guest/login')).toBe('/guest/login');
+      expect(await runRevokedSessionRedirect('/guest/login#help')).toBe('/guest/login');
+
+      // Excluded /guest/login callback routes avoid redirect loops altogether
+      expect(await runRevokedSessionRedirect('/guest/login')).toBeNull();
+      expect(await runRevokedSessionRedirect('/guest/login?callbackUrl=%2Frsvp')).toBeNull();
     });
   });
 });

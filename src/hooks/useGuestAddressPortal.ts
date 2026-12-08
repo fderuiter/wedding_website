@@ -59,7 +59,7 @@ export interface GuestPartyRosterMemberInput {
   dietaryNotes?: string | null;
 }
 
-export interface GuestAddressPortalState {
+interface GuestAddressPortalState {
   status: GuestPortalStatus;
   sessionActive: boolean;
   sessionType: GuestSessionType;
@@ -77,7 +77,7 @@ export interface GuestAddressPortalState {
   codeGuidance: string | null;
 }
 
-export type GuestAddressPortalAction =
+type GuestAddressPortalAction =
   | { type: 'INIT_START' }
   | {
     type: 'INIT_UNAUTHENTICATED';
@@ -122,7 +122,7 @@ export type GuestAddressPortalAction =
   | { type: 'SET_FIELD'; field: keyof AddressFormData; value: string }
   | { type: 'SET_CODE'; code: string };
 
-export const initialAddressData: AddressFormData = {
+const initialAddressData: AddressFormData = {
   addressLine1: '',
   addressLine2: '',
   city: '',
@@ -131,7 +131,7 @@ export const initialAddressData: AddressFormData = {
   country: '',
 };
 
-export const initialGuestPortalState: GuestAddressPortalState = {
+const initialGuestPortalState: GuestAddressPortalState = {
   status: 'validating',
   sessionActive: false,
   sessionType: 'none',
@@ -160,17 +160,17 @@ function isAddressFormDirty(form: AddressFormData, baseline: AddressFormData): b
   );
 }
 
-export function isAuthError(status?: number): boolean {
+function isAuthError(status?: number): boolean {
   return status === 401 || status === 403;
 }
 
-export function isAbortError(err: unknown): boolean {
+function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const errorObj = err as { name?: string };
   return errorObj.name === 'AbortError';
 }
 
-export function guestAddressPortalReducer(
+function guestAddressPortalReducer(
   state: GuestAddressPortalState,
   action: GuestAddressPortalAction
 ): GuestAddressPortalState {
@@ -388,9 +388,6 @@ export function guestAddressPortalReducer(
 }
 
 export interface UseGuestAddressPortalOptions {
-  onSuccessToast?: (msg: string) => void;
-  onErrorToast?: (msg: string) => void;
-  initialCode?: string;
   preloadedSession?: HomepageScheduleSessionSnapshot | null;
   enableAddressForm?: boolean;
 }
@@ -446,7 +443,7 @@ function buildInitialGuestPortalState(
   if (!hasUrlCode && options?.preloadedSession) {
     const preloaded = options.preloadedSession;
     if (preloaded.isGuest) {
-      const code = preloaded.invitationCode || options.initialCode || '';
+      const code = preloaded.invitationCode || '';
       const addressEnabled = options.enableAddressForm !== false;
       const resolvedHydration = addressEnabled
         ? resolveHydratedAddressDraft(code, preloaded.rsvpDraft)
@@ -485,13 +482,13 @@ function buildInitialGuestPortalState(
       sessionActive: false,
       sessionType: 'none',
       isInitialLoading: false,
-      code: options.initialCode || '',
+      code: '',
     };
   }
 
   return {
     ...initialGuestPortalState,
-    code: options?.initialCode || '',
+    code: '',
   };
 }
 
@@ -509,13 +506,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   }, [options]);
 
   const addToast = useCallback((message: string, type: 'success' | 'error' | 'info') => {
-    if (type === 'success' && optionsRef.current?.onSuccessToast) {
-      optionsRef.current.onSuccessToast(message);
-    } else if (type === 'error' && optionsRef.current?.onErrorToast) {
-      optionsRef.current.onErrorToast(message);
-    } else {
-      toastRef.current.addToast(message, type);
-    }
+    toastRef.current.addToast(message, type);
   }, []);
 
   const [state, rawDispatch] = useReducer(
@@ -556,7 +547,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       preloaded.rsvpDraft?.address &&
       stateRef.current.sessionActive
     ) {
-      const code = preloaded.invitationCode || options?.initialCode || '';
+      const code = preloaded.invitationCode || '';
       const resolvedHydration = resolveHydratedAddressDraft(code, preloaded.rsvpDraft);
       if (
         resolvedHydration.fromServer &&

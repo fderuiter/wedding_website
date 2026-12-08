@@ -19,7 +19,7 @@ import type {
 } from '@/features/sub-events';
 import { withBasePath } from '@/lib/basePath';
 
-export type EventRsvpFiniteState = 'idle' | 'dirty' | 'submitting' | 'success' | 'error';
+type EventRsvpFiniteState = 'idle' | 'dirty' | 'submitting' | 'success' | 'error';
 
 export interface ScheduleHouseholdMember {
   id: string;
@@ -84,9 +84,6 @@ export interface UseScheduleRsvpManagerOptions {
   maxPlusOnes?: number | null;
   defaultPlusOneNames?: string[] | null;
   householdMembers?: ScheduleHouseholdMember[] | null;
-  apiEndpoint?: string;
-  onSuccess?: (_updatedRsvps: any[]) => void;
-  onError?: (_error: Error) => void;
   onRsvpClosed?: (_message: string) => void;
 }
 
@@ -852,7 +849,6 @@ function extractSharedPlusOneNames(
 }
 
 export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) {
-  const apiEndpoint = options?.apiEndpoint || '/api/rsvp';
   const householdMembersRef = useRef<ScheduleHouseholdMember[]>(
     Array.isArray(options?.householdMembers) ? options.householdMembers : []
   );
@@ -1643,323 +1639,6 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     return Object.values(eventsMap).some((item) => item.isSubmitting);
   }, [isBatchSubmitting, eventsMap]);
 
-  const submitSingle = useCallback(
-    async (subEventId: string): Promise<boolean> => {
-      if (inFlightSubmittingRef.current || isAnySubmitting) {
-        return false;
-      }
-
-      const item = eventsMap[subEventId];
-      if (!item) return false;
-
-      const effectivePlusOneCount =
-        item.current.status === 'declined' ? 0 : item.current.plusOneCount;
-      const meta = eventMetaRef.current?.[subEventId];
-      const activeMembers = householdMembersRef.current;
-      const { summaryError: validationError, fieldErrors } = validateEventRsvp(
-        item.current,
-        effectivePlusOneCount,
-        optionsRef.current?.maxPlusOnes,
-        meta,
-        activeMembers
-      );
-      if (validationError) {
-        const err = new Error(validationError);
-        setEventsMap((prev) => ({
-          ...prev,
-          [subEventId]: {
-            ...prev[subEventId],
-            state: 'error',
-            isSubmitting: false,
-            message: validationError,
-            error: validationError,
-            fieldErrors,
-          },
-        }));
-        setLiveMessage(null);
-        optionsRef.current?.onError?.(err);
-        return false;
-      }
-
-      inFlightSubmittingRef.current = true;
-
-      setEventsMap((prev) => ({
-        ...prev,
-        [subEventId]: {
-          ...prev[subEventId],
-          state: 'submitting',
-          isSubmitting: true,
-          message: null,
-          error: null,
-          fieldErrors: {},
-        },
-      }));
-
-      const payloadBody = buildSubmissionPayloadItem(item, meta, activeMembers);
-
-      try {
-        const res = await fetch(withBasePath(apiEndpoint), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payloadBody),
-        });
-
-        const json = await res.json();
-        if (!res.ok) {
-          const httpErr = Object.assign(
-            new Error(json.error || 'Failed to submit RSVP.'),
-            { status: res.status }
-          );
-          throw httpErr;
-        }
-
-        const returnedRecords = Array.isArray(json.data) ? json.data : [];
-        const record = returnedRecords.find((r: any) => r.subEventId === subEventId);
-
-        const newBaseline: SubEventRsvpData = record
-          ? normalizeRsvpData(
-            {
-              status: record.status ?? item.current.status,
-              plusOneCount: record.plusOneCount ?? effectivePlusOneCount,
-              dietaryNotes: record.dietaryNotes ?? item.current.dietaryNotes,
-              mealSelections: record.mealSelections ?? item.current.mealSelections,
-              customAnswers: record.customAnswers ?? item.current.customAnswers,
-              plusOneNames: record.plusOneNames ?? item.current.plusOneNames,
-              memberRsvps: record.memberRsvps ?? item.current.memberRsvps,
-            },
-            activeMembers,
-            sharedPlusOneNamesRef.current ?? []
-          )
-          : cloneRsvpData(item.current);
-
-        setEventsMap((prev) => ({
-          ...prev,
-          [subEventId]: {
-            ...prev[subEventId],
-            baseline: newBaseline,
-            current: cloneRsvpData(newBaseline),
-            state: 'success',
-            isDirty: false,
-            isSubmitting: false,
-            message: 'RSVP submitted successfully!',
-            error: null,
-            fieldErrors: {},
-          },
-        }));
-
-        setLiveMessage('Successfully saved RSVP.');
-        optionsRef.current?.onSuccess?.(json.data);
-        return true;
-      } catch (err: any) {
-        const errorMessage = err.message || 'Error submitting RSVP.';
-        const isRsvpClosedError =
-          err?.status === 403 && !/^Forbidden:\s*You do not have access/i.test(errorMessage);
-        setEventsMap((prev) => ({
-          ...prev,
-          [subEventId]: {
-            ...prev[subEventId],
-            state: 'error',
-            isSubmitting: false,
-            message: errorMessage,
-            error: errorMessage,
-            fieldErrors: {},
-          },
-        }));
-        setLiveMessage(isRsvpClosedError ? errorMessage : null);
-        if (isRsvpClosedError) {
-          optionsRef.current?.onRsvpClosed?.(errorMessage);
-        }
-        optionsRef.current?.onError?.(err);
-        return false;
-      } finally {
-        inFlightSubmittingRef.current = false;
-      }
-    },
-    [eventsMap, apiEndpoint, isAnySubmitting]
-  );
-
-  const submitBatch = useCallback(async (): Promise<boolean> => {
-    if (inFlightSubmittingRef.current || isAnySubmitting) {
-      return false;
-    }
-
-    const dirtyItems = dirtyEventIds
-      .map((id) => eventsMap[id])
-      .filter((item): item is SubEventRsvpItemState => Boolean(item && item.isDirty));
-
-    if (dirtyItems.length === 0) {
-      return true;
-    }
-
-    const configuredMax = optionsRef.current?.maxPlusOnes;
-    const activeMembers = householdMembersRef.current;
-    const invalidItems = dirtyItems
-      .map((item) => {
-        const effectiveCount =
-          item.current.status === 'declined' ? 0 : item.current.plusOneCount;
-        const meta = eventMetaRef.current?.[item.id];
-        const { summaryError, fieldErrors } = validateEventRsvp(
-          item.current,
-          effectiveCount,
-          configuredMax,
-          meta,
-          activeMembers
-        );
-        return {
-          id: item.id,
-          error: summaryError,
-          fieldErrors,
-        };
-      })
-      .filter(
-        (entry): entry is { id: string; error: string; fieldErrors: Record<string, string> } =>
-          Boolean(entry.error)
-      );
-
-    if (invalidItems.length > 0) {
-      const firstError = invalidItems[0].error;
-      setBatchError(firstError);
-      setLiveMessage(null);
-      setEventsMap((prev) => {
-        const next = { ...prev };
-        invalidItems.forEach(({ id, error, fieldErrors }) => {
-          if (next[id]) {
-            next[id] = {
-              ...next[id],
-              state: 'error',
-              isSubmitting: false,
-              message: error,
-              error,
-              fieldErrors,
-            };
-          }
-        });
-        return next;
-      });
-      optionsRef.current?.onError?.(new Error(firstError));
-      return false;
-    }
-
-    inFlightSubmittingRef.current = true;
-    setIsBatchSubmitting(true);
-    setBatchError(null);
-    setBatchSuccessMessage(null);
-
-    setEventsMap((prev) => {
-      const next = { ...prev };
-      dirtyItems.forEach((item) => {
-        next[item.id] = {
-          ...next[item.id],
-          state: 'submitting',
-          isSubmitting: true,
-          message: null,
-          error: null,
-          fieldErrors: {},
-        };
-      });
-      return next;
-    });
-
-    const payload: { rsvps: SubEventRsvpSubmissionItem[] } = {
-      rsvps: dirtyItems.map((item) =>
-        buildSubmissionPayloadItem(item, eventMetaRef.current?.[item.id], activeMembers)
-      ),
-    };
-
-    try {
-      const res = await fetch(withBasePath(apiEndpoint), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const json = await res.json();
-      if (!res.ok) {
-        const httpErr = Object.assign(
-          new Error(json.error || 'Failed to submit batch RSVPs.'),
-          { status: res.status }
-        );
-        throw httpErr;
-      }
-
-      const returnedRecords: any[] = Array.isArray(json.data) ? json.data : [];
-
-      setEventsMap((prev) => {
-        const next = { ...prev };
-        dirtyItems.forEach((item) => {
-          const record = returnedRecords.find((r) => r.subEventId === item.id);
-          const effectivePlusOnes =
-            item.current.status === 'declined' ? 0 : item.current.plusOneCount;
-          const newBaseline: SubEventRsvpData = record
-            ? normalizeRsvpData(
-              {
-                status: record.status ?? item.current.status,
-                plusOneCount: record.plusOneCount ?? effectivePlusOnes,
-                dietaryNotes: record.dietaryNotes ?? item.current.dietaryNotes,
-                mealSelections: record.mealSelections ?? item.current.mealSelections,
-                customAnswers: record.customAnswers ?? item.current.customAnswers,
-                plusOneNames: record.plusOneNames ?? item.current.plusOneNames,
-                memberRsvps: record.memberRsvps ?? item.current.memberRsvps,
-              },
-              activeMembers,
-              sharedPlusOneNamesRef.current ?? []
-            )
-            : cloneRsvpData(item.current);
-
-          next[item.id] = {
-            ...next[item.id],
-            baseline: newBaseline,
-            current: cloneRsvpData(newBaseline),
-            state: 'success',
-            isDirty: false,
-            isSubmitting: false,
-            message: 'RSVP submitted successfully!',
-            error: null,
-            fieldErrors: {},
-          };
-        });
-        return next;
-      });
-
-      const count = dirtyItems.length;
-      const successText = `Saved ${count} RSVP update${count === 1 ? '' : 's'}.`;
-      setBatchSuccessMessage(successText);
-      setLiveMessage(`Successfully saved RSVPs for ${count} event${count === 1 ? '' : 's'}.`);
-      optionsRef.current?.onSuccess?.(json.data);
-      return true;
-    } catch (err: any) {
-      const errorMessage = err.message || 'Error submitting batch RSVPs.';
-      const isRsvpClosedError =
-        err?.status === 403 && !/^Forbidden:\s*You do not have access/i.test(errorMessage);
-      setBatchError(errorMessage);
-      setLiveMessage(isRsvpClosedError ? errorMessage : null);
-
-      setEventsMap((prev) => {
-        const next = { ...prev };
-        dirtyItems.forEach((item) => {
-          next[item.id] = {
-            ...next[item.id],
-            state: 'error',
-            isSubmitting: false,
-            message: errorMessage,
-            error: errorMessage,
-            fieldErrors: {},
-          };
-        });
-        return next;
-      });
-
-      if (isRsvpClosedError) {
-        optionsRef.current?.onRsvpClosed?.(errorMessage);
-      }
-      optionsRef.current?.onError?.(err);
-      return false;
-    } finally {
-      inFlightSubmittingRef.current = false;
-      setIsBatchSubmitting(false);
-    }
-  }, [dirtyEventIds, eventsMap, apiEndpoint, isAnySubmitting]);
-
   const syncHouseholdMembers = useCallback((nextMembers: ScheduleHouseholdMember[]) => {
     householdMembersRef.current = nextMembers;
     if (!haveSyncedMemberKeysChanged(syncedMembersRef.current, nextMembers)) {
@@ -2279,7 +1958,6 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           }
           return next;
         });
-        optionsRef.current?.onError?.(new Error(formattedSummary));
         return false;
       }
 
@@ -2320,7 +1998,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       };
 
       try {
-        const res = await fetch(withBasePath(apiEndpoint), {
+        const res = await fetch(withBasePath('/api/rsvp'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -2379,7 +2057,6 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         const successText = `Saved RSVPs for all ${count} event${count === 1 ? '' : 's'}.`;
         setBatchSuccessMessage(successText);
         setLiveMessage(`Successfully saved RSVPs for ${count} event${count === 1 ? '' : 's'}.`);
-        optionsRef.current?.onSuccess?.(json.data);
         return true;
       } catch (err: any) {
         const errorMessage = err.message || 'Error submitting RSVPs.';
@@ -2406,14 +2083,13 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         if (isRsvpClosedError) {
           optionsRef.current?.onRsvpClosed?.(errorMessage);
         }
-        optionsRef.current?.onError?.(err);
         return false;
       } finally {
         inFlightSubmittingRef.current = false;
         setIsBatchSubmitting(false);
       }
     },
-    [eventsMap, apiEndpoint, isAnySubmitting]
+    [eventsMap, isAnySubmitting]
   );
 
   return {
@@ -2421,8 +2097,6 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     getRsvpState,
     updateRsvp,
     updateMemberRsvp,
-    submitSingle,
-    submitBatch,
     submitAll,
     initializeEvents,
     hydrateDraftEvents,
@@ -2432,7 +2106,6 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       setBatchSuccessMessage(null);
     }, []),
     dirtyCount,
-    isBatchSubmitting,
     isAnySubmitting,
     batchError,
     batchSuccessMessage,

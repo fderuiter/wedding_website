@@ -136,7 +136,7 @@ async function verifyCachedInviteCookieCandidate(
  * cookie with per-request WeakMap deduplication, prior to tenant claim filtering.
  * Prefers `__Host-` cookies and checks every matching `Cookie` entry.
  */
-export async function getRawSignedGuestInviteSessionWithToken(
+async function getRawSignedGuestInviteSessionWithToken(
   req?: NextRequest
 ): Promise<{ token: string; payload: GuestInviteSessionPayload } | null> {
   const candidates = await readRequestCookieCandidates(GUEST_INVITE_COOKIE, req, {

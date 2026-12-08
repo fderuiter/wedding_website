@@ -64,7 +64,7 @@ const HEADING_SM_CLS = 'font-bold text-gray-900 dark:text-zinc-100';
 const LINK_BTN_CLS =
   'inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold focus-visible:ring-offset-2';
 
-export function sanitizeConfigText(value?: string | null, maxLength = 120): string {
+function sanitizeConfigText(value?: string | null, maxLength = 120): string {
   if (!value || typeof value !== 'string') return '';
   return value
     .replace(/[\u0000-\u001F\u007F]/g, '')
@@ -173,7 +173,7 @@ const HELP_TABS: readonly {
   },
 ];
 
-export interface GuestHelpModalProps {
+interface GuestHelpModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialCategory?: GuestHelpCategory;
@@ -182,7 +182,7 @@ export interface GuestHelpModalProps {
   ref?: React.Ref<HTMLDivElement>;
 }
 
-export function GuestHelpModal({
+function GuestHelpModal({
   isOpen,
   onClose,
   initialCategory = 'passcode',
