@@ -1,19 +1,26 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { MediaImage } from '@/components/MediaImage';
-import { Button } from '@/components/ui/Button';
+import {
+  Button,
+  BUTTON_DEFAULT_STYLE,
+  getButtonClassName,
+} from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
 import { FormGroup, Input, Label, Select } from '@/components/ui/forms';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
-import { apiClient } from '@/lib/apiClient';
+import { apiClient, ApiError } from '@/lib/apiClient';
 import { formatCurrency } from '@/utils/intl';
+import { useGuestSession } from '../context/GuestSessionContext';
 import { ContributorLifecycleBadge } from './ContributorLifecycleBadge';
 import {
   readStoredSessionClaimHolds,
   removeStoredSessionClaimHoldByToken,
+  removeStoredSessionClaimHoldsByTokens,
+  subscribeClaimHubStorage,
 } from '../lib/claimHubStorage';
 import {
   formatRegistryShippingAddress,
@@ -129,6 +136,30 @@ function extractVendorHostname(url: string | null): string | null {
   }
 }
 
+const EMPTY_HUB_DATA: ClaimHubResponse = {
+  holds: [],
+  maxPendingReservations: 5,
+  coupleNames: 'the couple',
+  shippingAddress: null,
+  selectedContributorId: null,
+  selectedAction: 'confirm',
+};
+
+function subscribeCrossTabClaimHubStorage(listener: () => void): () => void {
+  return subscribeClaimHubStorage(listener, { crossTabOnly: true });
+}
+
+function getStoredClaimTokensSnapshot(): string {
+  return readStoredSessionClaimHolds()
+    .map((entry) => entry.confirmToken)
+    .filter(Boolean)
+    .join(',');
+}
+
+function getServerClaimTokensSnapshot(): string {
+  return '';
+}
+
 export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   mode,
   initialToken = '',
@@ -139,8 +170,32 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   onHoldsChanged,
 }) => {
   const token = initialToken.trim();
+  const {
+    isVerified: isHouseholdVerified,
+    isLoading: isSessionLoading,
+    setSession,
+  } = useGuestSession();
+  const [hasVerifiedLookupCode, setHasVerifiedLookupCode] = useState(false);
+  const [isHouseholdLookupExpanded, setIsHouseholdLookupExpanded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const requestKey = `${mode}:${token}:${reloadNonce}`;
+  const storedTokensSnapshot = useSyncExternalStore(
+    subscribeCrossTabClaimHubStorage,
+    getStoredClaimTokensSnapshot,
+    getServerClaimTokensSnapshot
+  );
+  const extraTokens = useMemo(
+    () =>
+      storedTokensSnapshot
+        ? storedTokensSnapshot
+          .split(',')
+          .filter((t) => Boolean(t) && t !== token)
+        : [],
+    [storedTokensSnapshot, token]
+  );
+  const hasVerifiedSession = isHouseholdVerified || hasVerifiedLookupCode;
+  const shouldSkipFetch =
+    !isSessionLoading && !token && extraTokens.length === 0 && !hasVerifiedSession;
+  const requestKey = `${mode}:${token}:${hasVerifiedSession ? 'verified' : 'anon'}:${storedTokensSnapshot}:${reloadNonce}`;
 
   const [fetchState, setFetchState] = useState<{
     key: string;
@@ -198,12 +253,11 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   }, []);
 
   useEffect(() => {
-    let active = true;
-    const storedHolds = readStoredSessionClaimHolds();
-    const extraTokens = storedHolds
-      .map((entry) => entry.confirmToken)
-      .filter((t) => Boolean(t) && t !== token);
+    if (isSessionLoading || shouldSkipFetch) {
+      return;
+    }
 
+    let active = true;
     let endpoint: string;
     if (token) {
       endpoint = `/api/registry/claim?token=${encodeURIComponent(token)}&hub=1`;
@@ -221,6 +275,9 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
       .then((raw) => {
         if (!active) return;
         const normalized = normalizeClaimResponse(raw, token);
+        if (!token && extraTokens.length > 0 && normalized.holds.length === 0) {
+          removeStoredSessionClaimHoldsByTokens(extraTokens);
+        }
         setFetchState({ key: requestKey, hubData: normalized, error: null });
         setSelectedId((prev) => {
           if (prev && normalized.holds.some((h) => h.contributorId === prev)) {
@@ -259,25 +316,14 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
       })
       .catch((err: unknown) => {
         if (!active) return;
-        if (mode === 'modal' && !token && extraTokens.length === 0) {
+        const isStaleTokenStatus =
+          err instanceof ApiError && (err.status === 401 || err.status === 404);
+        if (!token && extraTokens.length > 0 && isStaleTokenStatus) {
+          removeStoredSessionClaimHoldsByTokens(extraTokens);
           setFetchState({
             key: requestKey,
-            hubData: {
-              holds: [],
-              maxPendingReservations: 5,
-              coupleNames: 'the couple',
-              shippingAddress: null,
-              selectedContributorId: null,
-              selectedAction: 'confirm',
-            },
+            hubData: EMPTY_HUB_DATA,
             error: null,
-          });
-        } else if (!token && extraTokens.length === 0) {
-          setFetchState({
-            key: requestKey,
-            hubData: null,
-            error:
-              'Missing gift verification link. Please open the complete link from your email or verify your household invitation code below.',
           });
         } else {
           setFetchState({
@@ -294,11 +340,19 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
     return () => {
       active = false;
     };
-  }, [mode, requestKey, token]);
+  }, [extraTokens, isSessionLoading, requestKey, shouldSkipFetch, token]);
 
-  const isLoading = fetchState?.key !== requestKey;
-  const hubData = fetchState?.key === requestKey ? fetchState.hubData : null;
-  const loadError = fetchState?.key === requestKey ? fetchState.error : null;
+  const isLoading = !shouldSkipFetch && (isSessionLoading || fetchState?.key !== requestKey);
+  const hubData = shouldSkipFetch
+    ? EMPTY_HUB_DATA
+    : fetchState?.key === requestKey
+      ? fetchState.hubData
+      : null;
+  const loadError = shouldSkipFetch
+    ? null
+    : fetchState?.key === requestKey
+      ? fetchState.error
+      : null;
 
   const holds = useMemo(
     () =>
@@ -560,9 +614,9 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
         },
       }));
 
-      if (selectedHold.confirmToken) {
-        removeStoredSessionClaimHoldByToken(selectedHold.confirmToken);
-      }
+      removeStoredSessionClaimHoldByToken(selectedHold.confirmToken || token, {
+        contributorId: selectedHold.contributorId,
+      });
       if (response.item) {
         onItemUpdated?.(response.item);
       }
@@ -599,6 +653,8 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
       const res = await apiClient.post<{
         valid?: boolean;
         code?: string;
+        guestName?: string;
+        email?: string | null;
         error?: string;
       }>('/api/registry/validate-code', { code: cleanCode });
       if (!res?.valid) {
@@ -606,6 +662,13 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
         return;
       }
       setLookupCode('');
+      setHasVerifiedLookupCode(true);
+      setSession({
+        invitationCode: res.code || cleanCode,
+        guestName: res.guestName || '',
+        email: res.email ?? null,
+        isVerified: true,
+      });
       setReloadNonce((n) => n + 1);
     } catch (err: unknown) {
       setLookupCodeError(
@@ -622,13 +685,15 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
     ? 'Loading Gift Reservation...'
     : loadError
       ? 'Gift Link Unavailable'
-      : selectedCompletion
-        ? selectedCompletion.action === 'confirm'
-          ? 'Gift Confirmed!'
-          : 'Reservation Released'
-        : activeActionMode === 'cancel'
-          ? 'Release Gift Reservation'
-          : 'Confirm Your Wedding Gift';
+      : holds.length === 0
+        ? 'My Reserved Gifts'
+        : selectedCompletion
+          ? selectedCompletion.action === 'confirm'
+            ? 'Gift Confirmed!'
+            : 'Reservation Released'
+          : activeActionMode === 'cancel'
+            ? 'Release Gift Reservation'
+            : 'Confirm Your Wedding Gift';
 
   const SectionHeadingTag = mode === 'page' ? 'h2' : 'h3';
   const SubCardHeadingTag = mode === 'page' ? 'h3' : 'h4';
@@ -747,55 +812,110 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
           </form>
         </div>
       ) : holds.length === 0 ? (
-        <div className="p-6 sm:p-8 space-y-6" data-testid="claim-hub-empty-state">
-          <div className="rounded-xl bg-stone-50 dark:bg-gray-900 border border-stone-200 dark:border-gray-700 p-6 text-center space-y-2">
-            <SectionHeadingTag className="font-serif text-lg font-bold text-gray-900 dark:text-white">
+        <div className="p-5 sm:p-8 flex flex-col gap-5" data-testid="claim-hub-empty-state">
+          <div className="rounded-xl bg-stone-50 dark:bg-gray-900 border border-stone-200 dark:border-gray-700 px-5 py-8 text-center flex flex-col items-center">
+            <div
+              className="w-12 h-12 rounded-full bg-white dark:bg-gray-800 border border-stone-200 dark:border-gray-700 flex items-center justify-center mb-4 text-gray-700 dark:text-gray-300"
+              aria-hidden="true"
+            >
+              <Icon name="Gift" className="w-6 h-6" />
+            </div>
+            <SectionHeadingTag className="font-serif text-xl font-bold text-gray-900 dark:text-white mb-2">
               No Active Gift Reservations
             </SectionHeadingTag>
-            <p className="text-sm text-gray-700 dark:text-gray-300 max-w-md mx-auto">
-              You do not currently have any pending gift holds in this session. Browse the registry to claim a gift, or verify your household invitation code below to pull up reservations from another device.
+            <p className="text-sm text-gray-700 dark:text-gray-300 max-w-md mx-auto leading-relaxed">
+              You do not currently have any pending gift holds in this browser. Browse the registry to reserve a gift, or open the confirmation link sent to your email if you reserved on another device.
             </p>
           </div>
 
-          <form
-            onSubmit={handleVerifyHouseholdLookup}
-            className="rounded-xl bg-white dark:bg-gray-900/60 border border-stone-200 dark:border-gray-700 p-4 sm:p-5 space-y-3"
-          >
-            <FormGroup
-              busy={isVerifyingLookupCode}
-              state={lookupCodeError ? 'error' : 'default'}
-              className="mb-0"
+          {mode === 'modal' && onClose ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              onClick={onClose}
+              className="w-full h-auto py-3 px-6 font-semibold"
+              data-testid="claim-hub-browse-registry-action"
             >
-              <Label htmlFor="claim-hub-empty-code-input">
-                Look Up Household Reservations by Invitation Code
-              </Label>
-              <div className="flex flex-col sm:flex-row gap-2.5 mt-1">
-                <Input
-                  id="claim-hub-empty-code-input"
-                  type="text"
-                  placeholder="e.g. ABCDEF12"
-                  value={lookupCode}
-                  onChange={(e) => {
-                    setLookupCode(e.target.value);
-                    setLookupCodeError(null);
-                  }}
+              Browse Wedding Registry
+            </Button>
+          ) : (
+            <Link
+              href="/registry"
+              style={BUTTON_DEFAULT_STYLE}
+              className={getButtonClassName({
+                variant: 'primary',
+                size: 'md',
+                className: 'w-full h-auto py-3 px-6 font-semibold',
+              })}
+              data-testid="claim-hub-browse-registry-action"
+            >
+              Browse Wedding Registry
+            </Link>
+          )}
+
+          <div className="border-t border-stone-200 dark:border-gray-700 pt-4">
+            <button
+              type="button"
+              aria-expanded={isHouseholdLookupExpanded}
+              aria-controls="claim-hub-household-lookup-panel"
+              data-testid="claim-hub-household-lookup-toggle"
+              onClick={() => setIsHouseholdLookupExpanded((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-3 text-left py-1.5 text-sm text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+            >
+              <span>Have a household invitation code? Look up family reservations</span>
+              <Icon
+                name="ChevronDown"
+                aria-hidden="true"
+                className={`w-5 h-5 shrink-0 text-gray-700 dark:text-gray-300 transition-transform duration-200 ${
+                  isHouseholdLookupExpanded ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isHouseholdLookupExpanded && (
+              <form
+                id="claim-hub-household-lookup-panel"
+                onSubmit={handleVerifyHouseholdLookup}
+                className="mt-4 rounded-xl bg-stone-50 dark:bg-gray-900/60 border border-stone-200 dark:border-gray-700 p-4 sm:p-5 space-y-3"
+              >
+                <FormGroup
                   busy={isVerifyingLookupCode}
-                />
-                <Button
-                  type="submit"
-                  variant="secondary"
-                  disabled={isVerifyingLookupCode || !lookupCode.trim()}
+                  state={lookupCodeError ? 'error' : 'default'}
+                  className="mb-0"
                 >
-                  {isVerifyingLookupCode ? 'Verifying...' : 'Verify Code'}
-                </Button>
-              </div>
-              {lookupCodeError && (
-                <p role="alert" className="mt-1.5 text-xs font-medium text-rose-800 dark:text-rose-300">
-                  {lookupCodeError}
-                </p>
-              )}
-            </FormGroup>
-          </form>
+                  <Label htmlFor="claim-hub-empty-code-input">
+                    Household Invitation Code
+                  </Label>
+                  <div className="flex flex-col sm:flex-row gap-2.5 mt-1">
+                    <Input
+                      id="claim-hub-empty-code-input"
+                      type="text"
+                      placeholder="e.g. ABCDEF12"
+                      value={lookupCode}
+                      onChange={(e) => {
+                        setLookupCode(e.target.value);
+                        setLookupCodeError(null);
+                      }}
+                      busy={isVerifyingLookupCode}
+                    />
+                    <Button
+                      type="submit"
+                      variant="secondary"
+                      disabled={isVerifyingLookupCode || !lookupCode.trim()}
+                    >
+                      {isVerifyingLookupCode ? 'Verifying...' : 'Verify Code'}
+                    </Button>
+                  </div>
+                  {lookupCodeError && (
+                    <p role="alert" className="mt-1.5 text-xs font-medium text-rose-800 dark:text-rose-300">
+                      {lookupCodeError}
+                    </p>
+                  )}
+                </FormGroup>
+              </form>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12">
