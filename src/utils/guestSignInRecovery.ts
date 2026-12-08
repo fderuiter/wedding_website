@@ -128,7 +128,10 @@ export type ParsedRecoveryIdentifier =
 function normalizeNameForComparison(raw: string): string {
   return raw
     .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/[\u2010-\u2015-]+/g, ' ')
     .replace(/[.,'`’"]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -615,7 +618,7 @@ export function extractSignificantRecoveryNameSearchGroups(
 ): string[][] {
   const rawTokens = parsed.fullName
     .trim()
-    .split(/\s+/)
+    .split(/[\s\u2010-\u2015-]+/)
     .filter(Boolean);
 
   const groups: string[][] = [];
@@ -640,6 +643,10 @@ export function extractSignificantRecoveryNameSearchGroups(
       .map((part) => part.trim())
       .filter((part) => part.length >= 2 && /[\p{L}\p{N}]/u.test(part));
     for (const part of punctuationParts) {
+      const normalizedPart = normalizeNameForComparison(part);
+      if (normalizedPart && !HONORIFIC_AND_CONNECTOR_TOKENS.has(normalizedPart)) {
+        variants.add(normalizedPart);
+      }
       if (!HONORIFIC_AND_CONNECTOR_TOKENS.has(part)) {
         variants.add(part);
       }

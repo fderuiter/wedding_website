@@ -817,5 +817,76 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
       expect(validRes.status).toBe(200);
       expect(validHandler).toHaveBeenCalledTimes(1);
     });
+
+    test('exempts HTTP 400 and disambiguation_required responses on POST /api/guest/name-lookup from AuthLockout while still counting 404 failures', async () => {
+      const clientHeaders = createVerifiedSocketIpHeaders('203.0.113.210');
+
+      const badReqMiddleware = withApiMiddleware(async () =>
+        new Response(JSON.stringify({ success: false, error: 'Validation error' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+      for (let i = 0; i < 6; i += 1) {
+        const res = await badReqMiddleware(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: clientHeaders,
+          }),
+          {}
+        );
+        expect(res.status).toBe(400);
+      }
+
+      const disambigMiddleware = withApiMiddleware(async () =>
+        new Response(
+          JSON.stringify({
+            success: false,
+            status: 'disambiguation_required',
+            requiresVerifier: true,
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }
+        )
+      );
+      for (let i = 0; i < 6; i += 1) {
+        const res = await disambigMiddleware(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: clientHeaders,
+          }),
+          {}
+        );
+        expect(res.status).toBe(200);
+      }
+
+      const notFoundMiddleware = withApiMiddleware(async () =>
+        new Response(JSON.stringify({ success: false, error: 'Not found' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+      for (let i = 0; i < 5; i += 1) {
+        const res = await notFoundMiddleware(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: clientHeaders,
+          }),
+          {}
+        );
+        expect(res.status).toBe(404);
+      }
+
+      const lockedRes = await notFoundMiddleware(
+        new NextRequest('http://localhost/api/guest/name-lookup', {
+          method: 'POST',
+          headers: clientHeaders,
+        }),
+        {}
+      );
+      expect(lockedRes.status).toBe(429);
+    });
   });
 });

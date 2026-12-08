@@ -28,6 +28,26 @@ export async function handleDemoGuestSessionAndAuthRoutes(
   // 1. Unified Guest Session Endpoint (#1277)
   if (path === '/api/guest/session') {
     if (method === 'DELETE') {
+      const currentSession = getDemoState().guestSession;
+      const hadPasscode =
+        currentSession?.sessionType === 'passcode' ||
+        Boolean(currentSession?.hasPasscodeSession);
+      if (hadPasscode) {
+        setDemoGuestSession({
+          invitationCode: '',
+          guestName: 'Wedding Guest',
+          sessionType: 'passcode',
+          hasPasscodeSession: true,
+        });
+        return jsonResponse({
+          status: 'passcode',
+          isVerified: false,
+          invitationCode: null,
+          code: null,
+          guestName: null,
+          hasPasscodeSession: true,
+        });
+      }
       setDemoGuestSession(null);
       return jsonResponse({
         status: 'none',
@@ -41,8 +61,30 @@ export async function handleDemoGuestSessionAndAuthRoutes(
     if (method === 'GET') {
       const includeBootstrap = isBootstrapFlagEnabled(url.searchParams.get('bootstrap'));
       const session = getDemoState().guestSession;
-      const activeGuest = session ? findDemoGuestByCode(session.invitationCode) : null;
+      if (session?.sessionType === 'passcode') {
+        return jsonResponse({
+          status: 'passcode',
+          isVerified: false,
+          invitationCode: null,
+          code: null,
+          guestName: null,
+          hasPasscodeSession: true,
+        });
+      }
+      const activeGuest = session?.invitationCode
+        ? findDemoGuestByCode(session.invitationCode)
+        : null;
       if (!session || !activeGuest) {
+        if (session?.hasPasscodeSession) {
+          return jsonResponse({
+            status: 'passcode',
+            isVerified: false,
+            invitationCode: null,
+            code: null,
+            guestName: null,
+            hasPasscodeSession: true,
+          });
+        }
         return jsonResponse({
           status: 'none',
           isVerified: false,
@@ -58,7 +100,7 @@ export async function handleDemoGuestSessionAndAuthRoutes(
         invitationCode: activeGuest.code,
         code: activeGuest.code,
         guestName: activeGuest.guestName || session.guestName,
-        hasPasscodeSession: false,
+        hasPasscodeSession: Boolean(session.hasPasscodeSession),
         ...(includeBootstrap ? { bootstrap: buildDemoGuestBootstrap(activeGuest) } : {}),
       });
     }
@@ -124,6 +166,15 @@ export async function handleDemoGuestSessionAndAuthRoutes(
         setDemoGuestSession({
           invitationCode: firstInvitee.code,
           guestName: firstInvitee.guestName,
+          sessionType: 'invite',
+          hasPasscodeSession: true,
+        });
+      } else {
+        setDemoGuestSession({
+          invitationCode: '',
+          guestName: 'Wedding Guest',
+          sessionType: 'passcode',
+          hasPasscodeSession: true,
         });
       }
       const payload = {
@@ -387,6 +438,29 @@ export async function handleDemoGuestSessionAndAuthRoutes(
       );
     }
 
+    if (rsvpAccessMode === 'PASSCODE_AND_NAME') {
+      const state = getDemoState();
+      const hasPasscode =
+        state.guestSession?.sessionType === 'passcode' ||
+        Boolean(state.guestSession?.hasPasscodeSession);
+      const isAdmin = state.persona === 'admin';
+      const existingInvite = Boolean(
+        state.guestSession?.invitationCode &&
+          findDemoGuestByCode(state.guestSession.invitationCode),
+      );
+
+      if (!hasPasscode && !isAdmin && !existingInvite) {
+        return jsonResponse(
+          {
+            success: false,
+            error:
+              'Please sign in with the shared event passcode first, or enter your personal invitation code.',
+          },
+          401,
+        );
+      }
+    }
+
     const {
       filterInvitationsByVerifier,
       findMatchingInvitationsByName,
@@ -454,9 +528,15 @@ export async function handleDemoGuestSessionAndAuthRoutes(
       return jsonResponse({ success: false, error: notFoundMessage }, 404);
     }
 
+    const previousSession = getDemoState().guestSession;
+    const hadPasscode =
+      previousSession?.sessionType === 'passcode' ||
+      Boolean(previousSession?.hasPasscodeSession);
     setDemoGuestSession({
       invitationCode: selectedGuest.code,
       guestName: selectedGuest.guestName,
+      sessionType: 'invite',
+      ...(hadPasscode ? { hasPasscodeSession: true } : {}),
     });
 
     const nowIso = new Date().toISOString();

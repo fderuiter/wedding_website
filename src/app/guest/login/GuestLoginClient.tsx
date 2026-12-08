@@ -115,6 +115,15 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
       return;
     }
 
+    const trimmedVerifier = verifier.trim();
+    if (requiresVerifier && !trimmedVerifier) {
+      setNameError(
+        'Please enter a partner name, email address, or postal code to confirm your household.'
+      );
+      verifierInputRef.current?.focus();
+      return;
+    }
+
     setNameLoading(true);
     try {
       const res = await fetch(withBasePath('/api/guest/name-lookup'), {
@@ -122,7 +131,7 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: trimmedName,
-          ...(requiresVerifier && verifier.trim() ? { verifier: verifier.trim() } : {}),
+          ...(requiresVerifier && trimmedVerifier ? { verifier: trimmedVerifier } : {}),
         }),
       });
       const json = await res.json().catch(() => null);
@@ -274,6 +283,7 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
                 }}
                 busy={nameLoading}
                 required
+                aria-describedby={nameError && !requiresVerifier ? 'guest-login-name-error' : undefined}
                 placeholder="e.g. Eleanor Vance"
                 style={{ borderRadius: '1rem' }}
                 className="h-auto p-4 rounded-2xl bg-gray-50/50 dark:bg-gray-700/50 text-lg text-gray-800 dark:text-gray-100 transition-all hover:bg-gray-100 dark:hover:bg-gray-700"
@@ -309,6 +319,7 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
                   }}
                   busy={nameLoading}
                   required
+                  aria-describedby={nameError ? 'guest-login-verifier-error' : undefined}
                   placeholder="e.g. partner name, email, or ZIP/postal code"
                   style={{ borderRadius: '1rem' }}
                   className="h-auto p-4 rounded-2xl bg-gray-50/50 dark:bg-gray-700/50 text-base text-gray-800 dark:text-gray-100 transition-all hover:bg-gray-100 dark:hover:bg-gray-700"
@@ -323,6 +334,21 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
                 )}
               </FormGroup>
             )}
+
+            <div className="flex justify-end pt-1">
+              <Button
+                ref={helpTriggerRef}
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowHelp(true)}
+                aria-expanded={showHelp}
+                aria-controls={showHelp ? 'guest-help-drawer' : undefined}
+                className="h-auto text-xs sm:text-sm font-medium text-primary hover:underline hover:bg-transparent dark:text-primary-light rounded-lg px-1 py-0.5"
+              >
+                Need help finding your code?
+              </Button>
+            </div>
 
             <Button
               type="submit"

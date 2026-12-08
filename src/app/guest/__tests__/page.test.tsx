@@ -1277,6 +1277,26 @@ describe('GuestAddressPage (/guest)', () => {
     const verifierInput = screen.getByLabelText(/Partner.*Postal Code/i);
     expect(await axe(container)).toHaveNoViolations();
 
+    // Submitting with a blank verifier displays an inline error, focuses the input, and sends no HTTP request
+    const lookupCallsBeforeBlank = globalFetch.mock.calls.filter(([input]) =>
+      String(input).includes('/api/guest/name-lookup')
+    ).length;
+    fireEvent.click(screen.getByRole('button', { name: /Verify|Confirm/i }));
+    expect(
+      await screen.findByText(
+        /Please enter a partner name, email address, or postal code to confirm your household/i
+      )
+    ).toBeInTheDocument();
+    expect(verifierInput).toHaveAttribute(
+      'aria-describedby',
+      expect.stringContaining('guest-lookup-verifier-error')
+    );
+    expect(document.activeElement).toBe(verifierInput);
+    const lookupCallsAfterBlank = globalFetch.mock.calls.filter(([input]) =>
+      String(input).includes('/api/guest/name-lookup')
+    ).length;
+    expect(lookupCallsAfterBlank).toBe(lookupCallsBeforeBlank);
+
     fireEvent.change(verifierInput, { target: { value: 'Sarah Smith' } });
     fireEvent.click(screen.getByRole('button', { name: /Verify|Confirm/i }));
 

@@ -63,22 +63,53 @@ function isAuthFailureStatus(status: number): boolean {
   return status === 401 || status === 403 || status === 404;
 }
 
+function isNameLookupDisambiguationResponse(
+  pathname: string,
+  method: string,
+  status: number,
+  responseData?: unknown
+): boolean {
+  if (
+    pathname !== '/api/guest/name-lookup' ||
+    method.toUpperCase() !== 'POST' ||
+    status !== 200 ||
+    !responseData ||
+    typeof responseData !== 'object'
+  ) {
+    return false;
+  }
+  const record = responseData as Record<string, unknown>;
+  const nested =
+    record.data && typeof record.data === 'object'
+      ? (record.data as Record<string, unknown>)
+      : null;
+  return (
+    record.status === 'disambiguation_required' ||
+    record.requiresVerifier === true ||
+    nested?.status === 'disambiguation_required' ||
+    nested?.requiresVerifier === true
+  );
+}
+
 function shouldRecordAuthLockoutAttempt(
   pathname: string,
   method: string,
-  status: number
+  status: number,
+  responseData?: unknown
 ): boolean {
   if (isAuthFailureStatus(status)) {
     return true;
   }
   const upperMethod = method.toUpperCase();
+  if (isNameLookupDisambiguationResponse(pathname, method, status, responseData)) {
+    return false;
+  }
   return (
-    ((pathname === '/api/guest/lookup' ||
+    (pathname === '/api/guest/lookup' ||
       pathname === '/api/guest/recover' ||
       pathname === '/api/guest/name-lookup') &&
-      upperMethod === 'POST' &&
-      status === 200) ||
-    (pathname === '/api/guest/name-lookup' && upperMethod === 'POST' && status === 400)
+    upperMethod === 'POST' &&
+    status === 200
   );
 }
 
@@ -306,23 +337,25 @@ export function withApiMiddleware(
       // 3. Execute Handler
       const response = await handler(req as NextRequest, context);
 
-      if (
-        shouldTrackAuthFailures &&
-        !isHealthPath &&
-        prechecksCompleted &&
-        req &&
-        shouldRecordAuthLockoutAttempt(normalizedPathname, method, response.status) &&
-        typeof recordAuthFailure === 'function'
-      ) {
-        await recordAuthFailure(
-          req,
-          authWindowMs,
-          options?.keyPrefix,
-          options?.authInstance,
-          authLimit
-        );
-      }
-      
+      const recordLockoutIfNeeded = async (responseData?: unknown) => {
+        if (
+          shouldTrackAuthFailures &&
+          !isHealthPath &&
+          prechecksCompleted &&
+          req &&
+          shouldRecordAuthLockoutAttempt(normalizedPathname, method, response.status, responseData) &&
+          typeof recordAuthFailure === 'function'
+        ) {
+          await recordAuthFailure(
+            req,
+            authWindowMs,
+            options?.keyPrefix,
+            options?.authInstance,
+            authLimit
+          );
+        }
+      };
+
       // Pass-through attachments (e.g. backup files) and HTTP redirects
       const contentType = response.headers?.get?.('content-type') || 'application/json';
       const isAttachment = response.headers?.get?.('content-disposition')?.includes('attachment');
@@ -333,6 +366,7 @@ export function withApiMiddleware(
       
       // We assume it's JSON unless it's explicitly something else, to handle test mocks
       if ((contentType && !contentType.includes('application/json')) || isAttachment || isRedirect) {
+        await recordLockoutIfNeeded();
         if (shouldClearRevokedInviteCookie) {
           if (
             'cookies' in response &&
@@ -365,6 +399,7 @@ export function withApiMiddleware(
       }
 
       const data = await response.json().catch(() => ({}));
+      await recordLockoutIfNeeded(data);
 
       let finalResponse: NextResponse;
       if (response.status >= 400) {

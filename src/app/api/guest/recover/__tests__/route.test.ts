@@ -1404,7 +1404,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
         })
       );
 
-      expect(mockFindMany).toHaveBeenCalledTimes(1);
+      expect(mockFindMany).toHaveBeenCalledTimes(2);
       const nameQueryArg = mockFindMany.mock.calls[0][0] as {
         where: { OR?: Array<{ AND?: unknown[] }> };
       };
@@ -1412,6 +1412,83 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
       expect(andClause?.AND).toHaveLength(2);
       expect(JSON.stringify(andClause?.AND)).toContain('"sean"');
       expect(JSON.stringify(andClause?.AND)).toContain('"connor"');
+      expect(mockFindMany.mock.calls[1][0]).toEqual(
+        expect.objectContaining({
+          where: {
+            isSample: false,
+            NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+          },
+          take: 500,
+        })
+      );
+    });
+
+    it('matches accented names via bounded fallback and hyphenated names on /api/guest/recover', async () => {
+      const accentedHousehold = {
+        id: 'inv-recover-accent',
+        code: 'GARCIA26',
+        guestName: 'José García',
+        householdName: 'García Household',
+        email: 'jose.garcia@example.org',
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        partyTags: [],
+        extraFields: null,
+        isSample: false,
+        members: [],
+      };
+      const hyphenatedHousehold = {
+        id: 'inv-recover-hyphen',
+        code: 'AMSMITH26',
+        guestName: 'Anne-Marie Smith',
+        householdName: 'Smith Household',
+        email: 'anne.marie@example.org',
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        partyTags: [],
+        extraFields: null,
+        isSample: false,
+        members: [],
+      };
+
+      mockFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([accentedHousehold]);
+      const accentRes = await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.130',
+          },
+          body: JSON.stringify({ identifier: 'Jose Garcia' }),
+        })
+      );
+      expect(accentRes.status).toBe(200);
+      await BroadcastService.flushPendingRecoveryDispatches();
+      expect(sendEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'jose.garcia@example.org',
+        })
+      );
+
+      sendEmailSpy.mockClear();
+      mockFindMany.mockResolvedValueOnce([hyphenatedHousehold]);
+      const hyphenRes = await recoverPost(
+        new NextRequest('http://localhost:3000/api/guest/recover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': '198.51.100.131',
+          },
+          body: JSON.stringify({ identifier: 'Anne Marie Smith' }),
+        })
+      );
+      expect(hyphenRes.status).toBe(200);
+      await BroadcastService.flushPendingRecoveryDispatches();
+      expect(sendEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'anne.marie@example.org',
+        })
+      );
     });
   });
 });
