@@ -393,13 +393,13 @@ describe('Maintenance API Routes Integration Tests', () => {
     });
 
     test('fetches records sequentially using cursor pagination across multiple chunks', async () => {
-      const chunk1 = Array.from({ length: 100 }, (_, i) => ({
+      const chunk1 = Array.from({ length: 500 }, (_, i) => ({
         id: `ri_${i + 1}`,
         name: `Item ${i + 1}`,
       }));
       const chunk2 = Array.from({ length: 50 }, (_, i) => ({
-        id: `ri_${i + 101}`,
-        name: `Item ${i + 101}`,
+        id: `ri_${i + 501}`,
+        name: `Item ${i + 501}`,
       }));
 
       mockPrisma.appConfig.findMany.mockResolvedValue([]);
@@ -430,18 +430,18 @@ describe('Maintenance API Routes Integration Tests', () => {
 
       expect(res.status).toBe(200);
       const data = await res.json();
-      expect(data.registryItem).toHaveLength(150);
+      expect(data.registryItem).toHaveLength(550);
       expect(data.registryItem[0].id).toBe('ri_1');
-      expect(data.registryItem[149].id).toBe('ri_150');
+      expect(data.registryItem[549].id).toBe('ri_550');
 
       expect(mockPrisma.registryItem.findMany).toHaveBeenNthCalledWith(1, {
-        take: 100,
+        take: 500,
         orderBy: { id: 'asc' },
       });
       expect(mockPrisma.registryItem.findMany).toHaveBeenNthCalledWith(2, {
-        take: 100,
+        take: 500,
         orderBy: { id: 'asc' },
-        cursor: { id: 'ri_100' },
+        cursor: { id: 'ri_500' },
         skip: 1,
       });
     });
@@ -540,6 +540,159 @@ describe('Maintenance API Routes Integration Tests', () => {
       expect(data.snapshotVersion[0].data.multisiteEnabled).toBeUndefined();
       expect(data.snapshotVersion[0].data.smtpPass).toBeUndefined();
       expect(data.snapshotVersion[0].data.twilioAuthToken).toBeUndefined();
+    });
+
+    test('fetches models on demand via pull() without eagerly draining all tables', async () => {
+      mockPrisma.appConfig.findMany.mockResolvedValue([{ id: 'global', brideName: 'Alice' }]);
+      mockPrisma.contentNode.findMany.mockResolvedValue([]);
+      mockPrisma.media.findMany.mockResolvedValue([]);
+      mockPrisma.seatingTable.findMany.mockResolvedValue([]);
+      mockPrisma.invitationCode.findMany.mockResolvedValue([]);
+      mockPrisma.householdMember.findMany.mockResolvedValue([]);
+      mockPrisma.subEventMemberRsvp.findMany.mockResolvedValue([]);
+      mockPrisma.weddingPartyMember.findMany.mockResolvedValue([]);
+      mockPrisma.attraction.findMany.mockResolvedValue([]);
+      mockPrisma.registryItem.findMany.mockResolvedValue([]);
+      mockPrisma.externalRegistry.findMany.mockResolvedValue([]);
+      mockPrisma.contributor.findMany.mockResolvedValue([]);
+      mockPrisma.subEvent.findMany.mockResolvedValue([]);
+      mockPrisma.subEventAccess.findMany.mockResolvedValue([]);
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([]);
+      mockPrisma.broadcastMessage.findMany.mockResolvedValue([]);
+      mockPrisma.broadcastRecipient.findMany.mockResolvedValue([]);
+      mockPrisma.snapshotVersion.findMany.mockResolvedValue([]);
+
+      const req = new NextRequest(
+        'http://localhost/api/admin/maintenance/export',
+      );
+      const res = await GET(req);
+      const stream = (res as unknown as { bodyContent: ReadableStream<Uint8Array> })
+        .bodyContent;
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+
+      // Before any read(), only the header chunk is buffered; no DB queries have run.
+      expect(mockPrisma.appConfig.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.contentNode.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.snapshotVersion.findMany).not.toHaveBeenCalled();
+
+      // Reading the header triggers the next pull which opens "appConfig":[ without querying yet.
+      const firstChunk = await reader.read();
+      expect(firstChunk.done).toBe(false);
+      expect(decoder.decode(firstChunk.value)).toContain('"version":"2.0"');
+      expect(mockPrisma.appConfig.findMany).not.toHaveBeenCalled();
+
+      // Reading the model opener triggers the pull for appConfig rows only.
+      const secondChunk = await reader.read();
+      expect(secondChunk.done).toBe(false);
+      expect(decoder.decode(secondChunk.value)).toBe(',"appConfig":[');
+
+      const thirdChunk = await reader.read();
+      expect(thirdChunk.done).toBe(false);
+      expect(decoder.decode(thirdChunk.value)).toContain('"brideName":"Alice"');
+      expect(mockPrisma.appConfig.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.contentNode.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.snapshotVersion.findMany).not.toHaveBeenCalled();
+
+      await reader.cancel();
+    });
+
+    test('stops querying subsequent models when stream reader is cancelled', async () => {
+      mockPrisma.appConfig.findMany.mockResolvedValue([{ id: 'global', brideName: 'Alice' }]);
+      mockPrisma.contentNode.findMany.mockResolvedValue([]);
+      mockPrisma.media.findMany.mockResolvedValue([]);
+      mockPrisma.seatingTable.findMany.mockResolvedValue([]);
+      mockPrisma.invitationCode.findMany.mockResolvedValue([]);
+      mockPrisma.householdMember.findMany.mockResolvedValue([]);
+      mockPrisma.subEventMemberRsvp.findMany.mockResolvedValue([]);
+      mockPrisma.weddingPartyMember.findMany.mockResolvedValue([]);
+      mockPrisma.attraction.findMany.mockResolvedValue([]);
+      mockPrisma.registryItem.findMany.mockResolvedValue([]);
+      mockPrisma.externalRegistry.findMany.mockResolvedValue([]);
+      mockPrisma.contributor.findMany.mockResolvedValue([]);
+      mockPrisma.subEvent.findMany.mockResolvedValue([]);
+      mockPrisma.subEventAccess.findMany.mockResolvedValue([]);
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([]);
+      mockPrisma.broadcastMessage.findMany.mockResolvedValue([]);
+      mockPrisma.broadcastRecipient.findMany.mockResolvedValue([]);
+      mockPrisma.snapshotVersion.findMany.mockResolvedValue([]);
+
+      const req = new NextRequest(
+        'http://localhost/api/admin/maintenance/export',
+      );
+      const res = await GET(req);
+      const stream = (res as unknown as { bodyContent: ReadableStream<Uint8Array> })
+        .bodyContent;
+      const reader = stream.getReader();
+
+      // Read header and cancel immediately before any model query runs.
+      await reader.read();
+      await reader.cancel('Client disconnected');
+
+      expect(mockPrisma.appConfig.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.contentNode.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.registryItem.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.snapshotVersion.findMany).not.toHaveBeenCalled();
+    });
+
+    test('handles exact 500-row chunk multiples and stops on missing or repeated cursor id', async () => {
+      const exactPage = Array.from({ length: 500 }, (_, i) => ({
+        id: `ri_${i + 1}`,
+        name: `Item ${i + 1}`,
+      }));
+      const missingIdPage = Array.from({ length: 500 }, (_, i) =>
+        i === 499 ? { name: 'No Id Row' } : { id: `att_${i + 1}`, name: `Spot ${i + 1}` },
+      );
+
+      mockPrisma.appConfig.findMany.mockResolvedValue([]);
+      mockPrisma.contentNode.findMany.mockResolvedValue([]);
+      mockPrisma.media.findMany.mockResolvedValue([]);
+      mockPrisma.seatingTable.findMany.mockResolvedValue([]);
+      mockPrisma.invitationCode.findMany.mockResolvedValue([]);
+      mockPrisma.householdMember.findMany.mockResolvedValue([]);
+      mockPrisma.subEventMemberRsvp.findMany.mockResolvedValue([]);
+      mockPrisma.weddingPartyMember.findMany.mockResolvedValue([]);
+      mockPrisma.attraction.findMany.mockResolvedValueOnce(missingIdPage);
+      mockPrisma.registryItem.findMany
+        .mockResolvedValueOnce(exactPage)
+        .mockResolvedValueOnce([]);
+      mockPrisma.externalRegistry.findMany.mockResolvedValue([]);
+      mockPrisma.contributor.findMany.mockResolvedValue([]);
+      mockPrisma.subEvent.findMany.mockResolvedValue([]);
+      mockPrisma.subEventAccess.findMany.mockResolvedValue([]);
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([]);
+      mockPrisma.broadcastMessage.findMany.mockResolvedValue([]);
+      mockPrisma.broadcastRecipient.findMany.mockResolvedValue([]);
+      mockPrisma.snapshotVersion.findMany.mockResolvedValue([]);
+
+      const req = new NextRequest(
+        'http://localhost/api/admin/maintenance/export',
+      );
+      const res = await GET(req);
+
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data.registryItem).toHaveLength(500);
+      expect(data.registryItem[499].id).toBe('ri_500');
+      expect(mockPrisma.registryItem.findMany).toHaveBeenCalledTimes(2);
+      expect(data.attraction).toHaveLength(500);
+      expect(mockPrisma.attraction.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    test('propagates database errors to the stream consumer via controller.error', async () => {
+      mockPrisma.appConfig.findMany.mockResolvedValue([]);
+      mockPrisma.contentNode.findMany.mockRejectedValue(
+        new Error('Database connection lost'),
+      );
+      mockPrisma.snapshotVersion.findMany.mockResolvedValue([]);
+
+      const req = new NextRequest(
+        'http://localhost/api/admin/maintenance/export',
+      );
+      const res = await GET(req);
+
+      await expect(res.json()).rejects.toThrow('Database connection lost');
+      expect(mockPrisma.snapshotVersion.findMany).not.toHaveBeenCalled();
     });
   });
 
