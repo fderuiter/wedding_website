@@ -1846,4 +1846,141 @@ describe('ReceptionSlideshowClient', () => {
       'http://localhost/photos?qr=rotated-v2-token'
     );
   });
+
+  it('aligns activeUploadUrl with window.location.origin on mismatches, renders origin toggle in SlideshowQrOverlay, and heals stale URLs at the same tokenVersion', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        photos: [],
+        activeIds: ['1', '2', '3'],
+        uploadUrl: 'https://updated-venue.example.com/photos?qr=healed-same-v1',
+        activeUploadUrl: 'https://updated-venue.example.com/photos?qr=healed-same-v1',
+        configuredUploadUrl: 'https://updated-venue.example.com/photos?qr=healed-same-v1',
+        tokenVersion: 1,
+      }),
+    });
+
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={samplePhotos}
+        uploadUrl="https://wedding.example.com/photos?qr=stale-v1"
+        activeUploadUrl="https://wedding.example.com/photos?qr=stale-v1"
+        configuredUploadUrl="https://wedding.example.com/photos?qr=stale-v1"
+      />
+    );
+
+    // Aligned to window.location.origin (http://localhost in JSDOM) by default
+    expect(screen.getByTestId('themed-qr-code')).toHaveAttribute(
+      'data-value',
+      'http://localhost/photos?qr=stale-v1'
+    );
+    expect(screen.getByTestId('slideshow-qr-origin-mismatch')).toBeInTheDocument();
+
+    // Toggle to Configured URL and back to Current Host
+    fireEvent.click(screen.getByTestId('slideshow-qr-origin-configured-btn'));
+    expect(screen.getByTestId('themed-qr-code')).toHaveAttribute(
+      'data-value',
+      'https://wedding.example.com/photos?qr=stale-v1'
+    );
+
+    fireEvent.click(screen.getByTestId('slideshow-qr-origin-active-btn'));
+    expect(screen.getByTestId('themed-qr-code')).toHaveAttribute(
+      'data-value',
+      'http://localhost/photos?qr=stale-v1'
+    );
+
+    // Poll heals URL even when tokenVersion stays 1
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+
+    fireEvent.click(screen.getByTestId('slideshow-qr-origin-configured-btn'));
+    expect(screen.getByTestId('themed-qr-code')).toHaveAttribute(
+      'data-value',
+      'https://updated-venue.example.com/photos?qr=healed-same-v1'
+    );
+  });
+
+  it('sorts newly polled uploads by createdAt descending and keeps paused slide anchored to its id across insertions and evictions', async () => {
+    const initial = [
+      {
+        id: 'slide-b',
+        url: 'https://example.com/b.jpg',
+        title: 'Slide B',
+        createdAt: '2026-06-20T18:00:00.000Z',
+        updatedAt: '2026-06-20T18:00:00.000Z',
+      },
+      {
+        id: 'slide-a',
+        url: 'https://example.com/a.jpg',
+        title: 'Slide A',
+        createdAt: '2026-06-20T17:00:00.000Z',
+        updatedAt: '2026-06-20T17:00:00.000Z',
+      },
+    ];
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        photos: [
+          {
+            id: 'slide-newest',
+            url: 'https://example.com/newest.jpg',
+            title: 'Newest Guest Photo',
+            createdAt: '2026-06-20T19:00:00.000Z',
+            updatedAt: '2026-06-20T19:00:00.000Z',
+          },
+        ],
+        // Evict slide-b while prepending slide-newest; slide-a stays active
+        activeIds: ['slide-newest', 'slide-a'],
+      }),
+    });
+
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={initial}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    // Navigate to slide-a and pause
+    fireEvent.click(screen.getByTestId('slideshow-next-btn'));
+    expect(screen.getByTestId('slideshow-photo-title')).toHaveTextContent('Slide A');
+    fireEvent.click(screen.getByTestId('slideshow-play-pause-btn'));
+
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+
+    // Paused slide remains anchored on slide-a
+    expect(screen.getByTestId('slideshow-photo-title')).toHaveTextContent('Slide A');
+
+    // Previous slide is now slide-newest (sorted by createdAt descending)
+    fireEvent.click(screen.getByTestId('slideshow-prev-btn'));
+    expect(screen.getByTestId('slideshow-photo-title')).toHaveTextContent('Newest Guest Photo');
+  });
+
+  it('omits altText from visible headline on uncaptioned curated slides', () => {
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={[
+          {
+            id: 'curated-uncaptioned',
+            url: 'https://example.com/curated.jpg',
+            altText: 'Close-up of white roses on wooden table',
+            createdAt: '2026-06-20T18:00:00.000Z',
+          },
+        ]}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'alt',
+      'Close-up of white roses on wooden table'
+    );
+    expect(screen.queryByTestId('slideshow-photo-title')).not.toBeInTheDocument();
+  });
 });

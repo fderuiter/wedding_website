@@ -1,5 +1,4 @@
 export {
-  type GroupGiftingProjectableItem,
   isRegistryFundItem,
   hasWholeUnitInventory,
   isWholeUnitContributionAmount,

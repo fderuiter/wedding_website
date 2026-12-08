@@ -332,15 +332,36 @@ export async function buildSignedPhotoUploadUrl(
   return { token, uploadUrl };
 }
 
+interface HeaderLike {
+  get(name: string): string | null | undefined;
+}
+
+export interface DualOriginPhotoQrUrlsResult {
+  uploadUrl: string;
+  activeUploadUrl: string;
+  configuredUploadUrl: string | null;
+}
+
+function resolveActiveOriginFromHeaders(
+  headerStore: HeaderLike | null | undefined,
+  fallbackHost?: string,
+  fallbackProtocol?: string
+): string {
+  if (!headerStore || typeof headerStore.get !== 'function') {
+    return '';
+  }
+  const candidateHost = resolveRequestHost(headerStore, fallbackHost);
+  if (candidateHost && isHostAllowed(candidateHost)) {
+    const protocol = resolveRequestProtocol(headerStore, fallbackProtocol) ?? 'http';
+    return `${protocol}://${candidateHost}`;
+  }
+  return '';
+}
+
 function resolveActiveRequestOrigin(req: NextRequest): string {
   try {
     const parsedUrl = new URL(req.url);
-    const candidateHost = resolveRequestHost(req.headers, parsedUrl.host);
-    if (candidateHost && isHostAllowed(candidateHost)) {
-      const protocol =
-        resolveRequestProtocol(req.headers, parsedUrl.protocol) ?? 'http';
-      return `${protocol}://${candidateHost}`;
-    }
+    return resolveActiveOriginFromHeaders(req.headers, parsedUrl.host, parsedUrl.protocol);
   } catch {
     // Fallback to empty origin when request URL cannot be parsed
   }
@@ -355,6 +376,41 @@ function formatPhotoQrUrl(origin: string, token: string): string {
 }
 
 /**
+ * Signs a QR deep-link URL using request headers (e.g., from Next.js `headers()`)
+ * and resolves both the validated request-derived origin and optional configured `baseUrl` origin.
+ */
+export async function buildDualOriginPhotoQrUrlsFromHeaders(options: {
+  headers?: HeaderLike | null;
+  fallbackHost?: string;
+  fallbackProtocol?: string;
+  configuredBaseUrl?: string | null;
+  version: number;
+  tenantClaims: TenantTokenClaims;
+}): Promise<DualOriginPhotoQrUrlsResult> {
+  const token = await signPhotoQrLinkToken({
+    v: options.version,
+    ...options.tenantClaims,
+  });
+  const cleanConfigured = options.configuredBaseUrl?.trim().replace(/\/+$/, '') || '';
+  const activeOrigin = resolveActiveOriginFromHeaders(
+    options.headers,
+    options.fallbackHost,
+    options.fallbackProtocol
+  );
+  const configuredUploadUrl = cleanConfigured
+    ? formatPhotoQrUrl(cleanConfigured, token)
+    : null;
+  const activeUploadUrl = formatPhotoQrUrl(activeOrigin, token);
+  const uploadUrl = configuredUploadUrl ?? activeUploadUrl;
+
+  return {
+    uploadUrl,
+    activeUploadUrl,
+    configuredUploadUrl,
+  };
+}
+
+/**
  * Signs a QR deep-link URL using the active database token version and resolves both
  * the request-derived origin and optional configured `baseUrl` origin.
  */
@@ -363,11 +419,7 @@ export async function buildDualOriginPhotoQrUrls(
   configuredBaseUrl: string | undefined,
   version: number,
   tenantClaims: TenantTokenClaims
-): Promise<{
-  uploadUrl: string;
-  activeUploadUrl: string;
-  configuredUploadUrl: string | null;
-}> {
+): Promise<DualOriginPhotoQrUrlsResult> {
   const token = await signPhotoQrLinkToken({
     v: version,
     ...tenantClaims,

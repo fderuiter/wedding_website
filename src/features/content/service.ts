@@ -9,6 +9,7 @@ import { ContentNodeDTO } from './schemas';
 import { contentRepository } from './repository';
 import {
   buildApprovedPhotoNodeData,
+  formatGuestPhotoFallbackLabel,
   type PhotoMetadataOverrides,
 } from '@/utils/photoMetadata';
 
@@ -188,14 +189,32 @@ export class ContentService {
         metadata !== undefined &&
         (metadata.caption !== undefined || metadata.uploaderName !== undefined);
       const updatedData = buildApprovedPhotoNodeData(node, metadata);
+      const previousAutoLabel = formatGuestPhotoFallbackLabel(
+        data.caption,
+        data.uploaderName
+      );
 
       if (hasMetadataOverrides && data.mediaId && updatedData.altText) {
         try {
           const { mediaRepository } = await import('@/features/media');
-          await mediaRepository.client?.media?.update?.({
-            where: { id: data.mediaId },
-            data: { altText: String(updatedData.altText) },
-          });
+          const mediaDelegate = mediaRepository.client?.media;
+          const existingMedia =
+            typeof mediaDelegate?.findUnique === 'function'
+              ? await mediaDelegate.findUnique({ where: { id: data.mediaId } })
+              : undefined;
+          const existingMediaAlt =
+            typeof existingMedia?.altText === 'string' ? existingMedia.altText.trim() : '';
+          const shouldSyncMediaAlt =
+            existingMedia !== undefined && existingMedia !== null
+              ? !existingMedia.isDecorative &&
+                (!existingMediaAlt || existingMediaAlt === previousAutoLabel)
+              : !data.altText || String(data.altText).trim() === previousAutoLabel;
+          if (shouldSyncMediaAlt) {
+            await mediaDelegate?.update?.({
+              where: { id: data.mediaId },
+              data: { altText: String(updatedData.altText) },
+            });
+          }
         } catch {
           // Ignore optional media altText sync failure
         }

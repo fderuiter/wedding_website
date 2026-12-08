@@ -27,6 +27,8 @@ const basePhysicalGroupItem: RegistryItem = {
   isMostWanted: true,
   itemType: 'PHYSICAL',
   category: 'Kitchen',
+  displayOrder: 0,
+  isSample: false,
   vendorUrl: 'https://example.com/mixer',
   paymentHandleType: 'Venmo',
   paymentHandle: '@couple-venmo',
@@ -52,6 +54,8 @@ const baseCashFundItem: RegistryItem = {
   isMostWanted: false,
   itemType: 'CASH_FUND',
   category: 'Funds',
+  displayOrder: 1,
+  isSample: false,
   paymentHandleType: 'Venmo',
   paymentHandle: '@couple-venmo',
   image: {

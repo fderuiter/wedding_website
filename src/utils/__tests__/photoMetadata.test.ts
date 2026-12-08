@@ -181,6 +181,22 @@ describe('photoMetadata utilities', () => {
       );
       expect(curatedAutoDerived.title).toBe('Photo by Uncle Bob');
       expect(curatedAutoDerived.altText).toBe('Photo by Uncle Bob');
+
+      const guestCustomAlt = buildApprovedPhotoNodeData(
+        {
+          tags: ['guest_upload'],
+          data: {
+            title: 'Old Guest Caption',
+            caption: 'Old Guest Caption',
+            altText: 'Bride and groom laughing under string lights',
+            uploaderName: 'Sam',
+          },
+        },
+        { caption: 'Updated Reception Caption' }
+      );
+      expect(guestCustomAlt.caption).toBe('Updated Reception Caption');
+      expect(guestCustomAlt.title).toBe('Updated Reception Caption');
+      expect(guestCustomAlt.altText).toBe('Bride and groom laughing under string lights');
     });
   });
 

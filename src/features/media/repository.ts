@@ -21,6 +21,10 @@ import {
   resolveNodeModerationStatus,
 } from './photoMetadataHelpers';
 import {
+  evaluateMediaExportEligibility,
+  type LinkedPhotoNodeForExport,
+} from '@/utils/exportEligibility';
+import {
   persistGuestPhotosBatchInTx,
   type GuestPhotoBatchCreatedItem,
   type GuestPhotoBatchItemInput,
@@ -41,7 +45,15 @@ export interface PaginatedMediaResult {
 
 type MediaWriteInput = Omit<
   MediaDTO,
-  'id' | 'createdAt' | 'updatedAt' | 'isSample' | 'caption' | 'uploaderName' | 'moderationStatus'
+  | 'id'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'isSample'
+  | 'caption'
+  | 'uploaderName'
+  | 'moderationStatus'
+  | 'exportEligible'
+  | 'exportBlockReason'
 > & {
   isSample?: boolean;
   publishToGallery?: boolean;
@@ -188,13 +200,11 @@ async function syncLinkedPhotoNodesInTx(options: SyncLinkedPhotoNodesOptions): P
         url: currentMedia.url,
         mediaId,
         altText: effectiveLabel ?? (currentMedia.isDecorative ? undefined : fallbackGuestLabel),
-        ...(effectiveLabel !== undefined
-          ? { title: effectiveLabel }
-          : currentMedia.isDecorative
-            ? { title: undefined }
-            : fallbackGuestLabel !== undefined
-              ? { title: fallbackGuestLabel }
-              : {}),
+        ...(currentMedia.isDecorative
+          ? { title: undefined }
+          : fallbackGuestLabel !== undefined
+            ? { title: fallbackGuestLabel }
+            : {}),
         status: existingStatus,
         isVisible: false,
         ...(existingStatus === 'APPROVED' ? { publishToGallery: false } : {}),
@@ -203,14 +213,19 @@ async function syncLinkedPhotoNodesInTx(options: SyncLinkedPhotoNodesOptions): P
     } else {
       const effectiveLabel =
         !currentMedia.isDecorative && currentMedia.altText ? currentMedia.altText : undefined;
+      const fallbackGuestLabel = formatGuestPhotoFallbackLabel(
+        effectiveCaption,
+        effectiveUploader,
+        undefined
+      );
       nextNodeData = {
         ...withMetadata,
         url: currentMedia.url,
         altText: effectiveLabel,
-        ...(effectiveLabel !== undefined
-          ? { title: effectiveLabel }
-          : currentMedia.isDecorative
-            ? { title: undefined }
+        ...(currentMedia.isDecorative
+          ? { title: undefined }
+          : fallbackGuestLabel !== undefined
+            ? { title: fallbackGuestLabel }
             : {}),
       };
       moderationStatus = resolveNodeModerationStatus(nextNodeData);
@@ -258,11 +273,22 @@ export class MediaRepository {
     const take = limit;
 
     if (isStaticExportBuild()) {
-      const seedMedia = buildArchetypeSeedData('classic').media;
+      const seedData = buildArchetypeSeedData('classic');
+      const seedMedia = seedData.media;
       const total = seedMedia.length;
       const data = seedMedia
         .slice(skip, skip + take)
-        .map((item) => MediaSchema.parse(item));
+        .map((item) => {
+          const eligibility = evaluateMediaExportEligibility({
+            url: item.url,
+            isSample: item.isSample,
+          });
+          return MediaSchema.parse({
+            ...item,
+            exportEligible: eligibility.exportEligible,
+            exportBlockReason: eligibility.exportBlockReason,
+          });
+        });
       const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
       return {
         data,
@@ -283,6 +309,8 @@ export class MediaRepository {
     ]);
 
     const publishedMediaIds = new Set<string>();
+    const linkedNodesByMediaId = new Map<string, LinkedPhotoNodeForExport[]>();
+    const entityBoundMediaIds = new Set<string>();
     const metadataByMediaId = new Map<
       string,
       { caption?: string; uploaderName?: string; moderationStatus?: ModerationStatus }
@@ -291,78 +319,162 @@ export class MediaRepository {
     const hasContentNodeFindMany = typeof this.client.contentNode?.findMany === 'function';
     const hasContentNodeLookup = hasQueryRaw || hasContentNodeFindMany;
 
-    if (mediaList.length > 0 && hasContentNodeLookup) {
-      let linkedNodes: Array<{ data: unknown }> = [];
-      if (hasQueryRaw) {
-        const mediaIds = mediaList.map((m: { id: string }) => m.id);
-        const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
-        const rawNodes = await this.client.$queryRaw(Prisma.sql`
-          SELECT "data"
-          FROM ${contentNodeTable}
-          WHERE "type" = ${'Photo'}
-            AND ("data"->>'mediaId') = ANY(${mediaIds}::text[])
-        `);
-        linkedNodes = Array.isArray(rawNodes) ? rawNodes : [];
-      } else if (hasContentNodeFindMany) {
-        const foundNodes = await this.client.contentNode.findMany({
-          where: {
-            type: 'Photo',
-            OR: mediaList.map((m: { id: string }) => ({
-              data: {
-                path: ['mediaId'],
-                equals: m.id,
-              },
-            })),
-          },
-          select: { data: true },
-        });
-        linkedNodes = Array.isArray(foundNodes) ? foundNodes : [];
+    if (mediaList.length > 0) {
+      const mediaIds = mediaList.map((m: { id: string }) => m.id);
+
+      if (hasContentNodeLookup) {
+        let linkedNodes: Array<{ tags?: unknown; data: unknown }> = [];
+        if (hasQueryRaw) {
+          const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+          const rawNodes = await this.client.$queryRaw(Prisma.sql`
+            SELECT "tags", "data"
+            FROM ${contentNodeTable}
+            WHERE "type" = ${'Photo'}
+              AND ("data"->>'mediaId') = ANY(${mediaIds}::text[])
+          `);
+          linkedNodes = Array.isArray(rawNodes) ? rawNodes : [];
+        } else if (hasContentNodeFindMany) {
+          const foundNodes = await this.client.contentNode.findMany({
+            where: {
+              type: 'Photo',
+              OR: mediaList.map((m: { id: string }) => ({
+                data: {
+                  path: ['mediaId'],
+                  equals: m.id,
+                },
+              })),
+            },
+            select: { tags: true, data: true },
+          });
+          linkedNodes = Array.isArray(foundNodes) ? foundNodes : [];
+        }
+
+        for (const node of linkedNodes) {
+          const nodeData = node.data as Record<string, any> | null;
+          if (nodeData?.mediaId) {
+            const mediaIdStr = String(nodeData.mediaId);
+            const existingList = linkedNodesByMediaId.get(mediaIdStr) ?? [];
+            existingList.push({
+              tags: Array.isArray(node.tags) ? (node.tags as string[]) : [],
+              data: nodeData,
+            });
+            linkedNodesByMediaId.set(mediaIdStr, existingList);
+
+            if (isNodePublishedToGallery(nodeData)) {
+              publishedMediaIds.add(mediaIdStr);
+            }
+            const moderationStatus = resolveNodeModerationStatus(nodeData);
+            const caption =
+              typeof nodeData.caption === 'string' && nodeData.caption.trim()
+                ? nodeData.caption.trim()
+                : undefined;
+            const uploaderName =
+              typeof nodeData.uploaderName === 'string' && nodeData.uploaderName.trim()
+                ? nodeData.uploaderName.trim()
+                : undefined;
+
+            const prevMeta = metadataByMediaId.get(mediaIdStr);
+            const nextStatus =
+              prevMeta?.moderationStatus === 'APPROVED'
+                ? 'APPROVED'
+                : moderationStatus === 'APPROVED'
+                  ? 'APPROVED'
+                  : prevMeta?.moderationStatus === 'PENDING'
+                    ? 'PENDING'
+                    : moderationStatus ?? prevMeta?.moderationStatus;
+
+            metadataByMediaId.set(mediaIdStr, {
+              caption: caption ?? prevMeta?.caption,
+              uploaderName: uploaderName ?? prevMeta?.uploaderName,
+              moderationStatus: nextStatus,
+            });
+          }
+        }
       }
 
-      for (const node of linkedNodes) {
-        const nodeData = node.data as Record<string, any> | null;
-        if (nodeData?.mediaId) {
-          const mediaIdStr = String(nodeData.mediaId);
-          if (isNodePublishedToGallery(nodeData)) {
-            publishedMediaIds.add(mediaIdStr);
+      try {
+        if (hasQueryRaw) {
+          const wpmTable = Prisma.raw(qualifyPostgresTable('WeddingPartyMember'));
+          const attractionTable = Prisma.raw(qualifyPostgresTable('Attraction'));
+          const registryTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+          const boundRows = await this.client.$queryRaw(Prisma.sql`
+            SELECT "photoId" AS "mediaId" FROM ${wpmTable} WHERE "photoId" = ANY(${mediaIds}::text[])
+            UNION
+            SELECT "imageId" AS "mediaId" FROM ${attractionTable} WHERE "imageId" = ANY(${mediaIds}::text[])
+            UNION
+            SELECT "imageId" AS "mediaId" FROM ${registryTable} WHERE "imageId" = ANY(${mediaIds}::text[])
+          `);
+          if (Array.isArray(boundRows)) {
+            for (const row of boundRows as Array<{ mediaId?: unknown }>) {
+              if (typeof row?.mediaId === 'string' && row.mediaId) {
+                entityBoundMediaIds.add(row.mediaId);
+              }
+            }
           }
-          const moderationStatus = resolveNodeModerationStatus(nodeData);
-          const caption =
-            typeof nodeData.caption === 'string' && nodeData.caption.trim()
-              ? nodeData.caption.trim()
-              : undefined;
-          const uploaderName =
-            typeof nodeData.uploaderName === 'string' && nodeData.uploaderName.trim()
-              ? nodeData.uploaderName.trim()
-              : undefined;
-
-          const prevMeta = metadataByMediaId.get(mediaIdStr);
-          const nextStatus =
-            prevMeta?.moderationStatus === 'APPROVED'
-              ? 'APPROVED'
-              : moderationStatus === 'APPROVED'
-                ? 'APPROVED'
-                : prevMeta?.moderationStatus === 'PENDING'
-                  ? 'PENDING'
-                  : moderationStatus ?? prevMeta?.moderationStatus;
-
-          metadataByMediaId.set(mediaIdStr, {
-            caption: caption ?? prevMeta?.caption,
-            uploaderName: uploaderName ?? prevMeta?.uploaderName,
-            moderationStatus: nextStatus,
-          });
+        } else {
+          const [wpmRows, attractionRows, registryRows] = await Promise.all([
+            typeof this.client.weddingPartyMember?.findMany === 'function'
+              ? this.client.weddingPartyMember.findMany({
+                where: { photoId: { in: mediaIds } },
+                select: { photoId: true },
+              })
+              : Promise.resolve([]),
+            typeof this.client.attraction?.findMany === 'function'
+              ? this.client.attraction.findMany({
+                where: { imageId: { in: mediaIds } },
+                select: { imageId: true },
+              })
+              : Promise.resolve([]),
+            typeof this.client.registryItem?.findMany === 'function'
+              ? this.client.registryItem.findMany({
+                where: { imageId: { in: mediaIds } },
+                select: { imageId: true },
+              })
+              : Promise.resolve([]),
+          ]);
+          for (const row of Array.isArray(wpmRows) ? wpmRows : []) {
+            if (typeof row?.photoId === 'string' && row.photoId) {
+              entityBoundMediaIds.add(row.photoId);
+            }
+          }
+          for (const row of Array.isArray(attractionRows) ? attractionRows : []) {
+            if (typeof row?.imageId === 'string' && row.imageId) {
+              entityBoundMediaIds.add(row.imageId);
+            }
+          }
+          for (const row of Array.isArray(registryRows) ? registryRows : []) {
+            if (typeof row?.imageId === 'string' && row.imageId) {
+              entityBoundMediaIds.add(row.imageId);
+            }
+          }
         }
+      } catch {
+        // Ignore optional entity-bound lookup failures in isolated unit mocks
       }
     }
 
     const data = mediaList.map((m: any) => {
       const photoMeta = metadataByMediaId.get(m.id);
+      const linkedNodes = linkedNodesByMediaId.get(m.id) ?? [];
+      const isEntityBound =
+        entityBoundMediaIds.has(m.id) ||
+        (Array.isArray(m.weddingPartyMembers) && m.weddingPartyMembers.length > 0) ||
+        (Array.isArray(m.attractions) && m.attractions.length > 0) ||
+        (Array.isArray(m.registryItems) && m.registryItems.length > 0);
+      const eligibility = evaluateMediaExportEligibility({
+        url: m.url,
+        isSample: m.isSample,
+        isEntityBound,
+        linkedNodes,
+      });
       return MediaSchema.parse({
         ...m,
         ...(hasContentNodeLookup ? { publishToGallery: publishedMediaIds.has(m.id) } : {}),
         ...(photoMeta?.moderationStatus ? { moderationStatus: photoMeta.moderationStatus } : {}),
         ...(photoMeta?.caption ? { caption: photoMeta.caption } : {}),
         ...(photoMeta?.uploaderName ? { uploaderName: photoMeta.uploaderName } : {}),
+        exportEligible: eligibility.exportEligible,
+        exportBlockReason: eligibility.exportBlockReason,
       });
     });
     const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
