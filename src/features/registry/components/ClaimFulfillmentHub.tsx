@@ -5,8 +5,9 @@ import Link from 'next/link';
 import { MediaImage } from '@/components/MediaImage';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
-import { FormGroup, Input, Label } from '@/components/ui/forms';
+import { FormGroup, Input, Label, Select } from '@/components/ui/forms';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { apiClient } from '@/lib/apiClient';
 import { formatCurrency } from '@/utils/intl';
 import { ContributorLifecycleBadge } from './ContributorLifecycleBadge';
@@ -29,6 +30,9 @@ interface LegacyClaimPreviewPayload {
   action: 'confirm' | 'cancel';
   status: string;
   amount: number;
+  unitCount?: number | null;
+  unitPrice?: number;
+  requestedUnits?: number;
   itemId: string;
   itemName: string;
   itemType: string;
@@ -42,6 +46,8 @@ interface LegacyClaimPreviewPayload {
 interface ClaimMutationResponse {
   action: 'confirm' | 'cancel';
   status: string;
+  amount?: number;
+  unitCount?: number | null;
   changed: boolean;
   item?: RegistryItem | null;
 }
@@ -51,6 +57,7 @@ export interface ClaimFulfillmentHubProps {
   initialToken?: string;
   titleId?: string;
   onClose?: () => void;
+  onDirtyChange?: (isDirty: boolean) => void;
   onItemUpdated?: (item: RegistryItem) => void;
   onHoldsChanged?: () => void;
 }
@@ -84,6 +91,9 @@ function normalizeClaimResponse(
         contributorId: syntheticId,
         status: (raw.status as ClaimHubHold['status']) || 'RESERVED',
         amount: raw.amount,
+        unitCount: raw.unitCount ?? null,
+        unitPrice: raw.unitPrice,
+        requestedUnits: raw.requestedUnits,
         createdAt: new Date().toISOString(),
         itemId: raw.itemId,
         itemName: raw.itemName,
@@ -124,6 +134,7 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   initialToken = '',
   titleId,
   onClose,
+  onDirtyChange,
   onItemUpdated,
   onHoldsChanged,
 }) => {
@@ -137,10 +148,11 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
     error: string | null;
   } | null>(null);
   const [statusOverridesByHold, setStatusOverridesByHold] = useState<
-    Record<string, ClaimHubHold['status']>
+    Record<string, { status: ClaimHubHold['status']; amount?: number; unitCount?: number | null }>
   >({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeActionMode, setActiveActionMode] = useState<'confirm' | 'cancel'>('confirm');
+  const [unitsToConfirmByHold, setUnitsToConfirmByHold] = useState<Record<string, number>>({});
 
   const [orderInputsByHold, setOrderInputsByHold] = useState<
     Record<
@@ -153,7 +165,15 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
     >
   >({});
   const [completedByHold, setCompletedByHold] = useState<
-    Record<string, { action: 'confirm' | 'cancel'; status: string }>
+    Record<
+      string,
+      {
+        action: 'confirm' | 'cancel';
+        status: string;
+        confirmedUnits?: number | null;
+        releasedUnits?: number;
+      }
+    >
   >({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -164,6 +184,10 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   const [lookupCodeError, setLookupCodeError] = useState<string | null>(null);
 
   const addressCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completedStatusRef = useRef<HTMLDivElement | null>(null);
+  const nextReservedButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const { requestFocusHandoff } = useFocusHandoff();
 
   useEffect(() => {
     return () => {
@@ -218,6 +242,20 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
           }
           return next;
         });
+        setUnitsToConfirmByHold((prev) => {
+          const next = { ...prev };
+          for (const hold of normalized.holds) {
+            if (
+              !next[hold.contributorId] &&
+              typeof hold.unitCount === 'number' &&
+              Number.isInteger(hold.unitCount) &&
+              hold.unitCount > 0
+            ) {
+              next[hold.contributorId] = hold.unitCount;
+            }
+          }
+          return next;
+        });
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -264,11 +302,16 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
 
   const holds = useMemo(
     () =>
-      (hubData?.holds ?? []).map((h) =>
-        statusOverridesByHold[h.contributorId]
-          ? { ...h, status: statusOverridesByHold[h.contributorId] }
-          : h
-      ),
+      (hubData?.holds ?? []).map((h) => {
+        const override = statusOverridesByHold[h.contributorId];
+        if (!override) return h;
+        return {
+          ...h,
+          status: override.status,
+          ...(override.amount !== undefined ? { amount: override.amount } : {}),
+          ...(override.unitCount !== undefined ? { unitCount: override.unitCount } : {}),
+        };
+      }),
     [hubData, statusOverridesByHold]
   );
   const selectedHold = useMemo(
@@ -391,6 +434,66 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
     }
   };
 
+  const selectedUnitCount =
+    selectedHold &&
+    typeof selectedHold.unitCount === 'number' &&
+    Number.isInteger(selectedHold.unitCount) &&
+    selectedHold.unitCount > 0
+      ? selectedHold.unitCount
+      : null;
+  const selectedUnitPrice =
+    selectedHold && typeof selectedHold.unitPrice === 'number' && selectedHold.unitPrice > 0
+      ? selectedHold.unitPrice
+      : selectedHold && selectedUnitCount && selectedUnitCount > 0
+        ? Math.round((selectedHold.amount / selectedUnitCount) * 100) / 100
+        : selectedHold?.amount ?? 0;
+  const selectedUnitsToConfirm =
+    selectedHold && selectedUnitCount
+      ? Math.min(
+        selectedUnitCount,
+        Math.max(1, unitsToConfirmByHold[selectedHold.contributorId] ?? selectedUnitCount)
+      )
+      : null;
+
+  const isHubDirty = useMemo(() => {
+    if (lookupCode.trim().length > 0) return true;
+    for (const hold of holds) {
+      const effectiveStatus = (
+        completedByHold[hold.contributorId]?.status || hold.status
+      ).toUpperCase();
+      if (effectiveStatus !== 'RESERVED') continue;
+      const inputs = orderInputsByHold[hold.contributorId];
+      if (inputs) {
+        if (
+          inputs.retailerOrderNumber.trim() !== (hold.retailerOrderNumber ?? '').trim() ||
+          inputs.carrier.trim() !== (hold.carrier ?? '').trim() ||
+          inputs.trackingNumber.trim() !== (hold.trackingNumber ?? '').trim()
+        ) {
+          return true;
+        }
+      }
+      if (
+        typeof hold.unitCount === 'number' &&
+        hold.unitCount > 1 &&
+        unitsToConfirmByHold[hold.contributorId] !== undefined &&
+        unitsToConfirmByHold[hold.contributorId] !== hold.unitCount
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [lookupCode, holds, completedByHold, orderInputsByHold, unitsToConfirmByHold]);
+
+  useEffect(() => {
+    onDirtyChange?.(isHubDirty);
+  }, [isHubDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
   const executeClaimMutation = async (targetAction: 'confirm' | 'cancel') => {
     if (!selectedHold || isSubmitting) return;
     const actionToken =
@@ -403,7 +506,7 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
     setSubmitError(null);
 
     try {
-      const payload: Record<string, string> = { token: actionToken };
+      const payload: Record<string, string | number> = { token: actionToken };
       if (targetAction === 'confirm' && selectedHold.itemType === 'PHYSICAL') {
         const cleanOrderNumber = selectedInputs.retailerOrderNumber.trim();
         const cleanCarrier = selectedInputs.carrier.trim();
@@ -411,6 +514,15 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
         if (cleanOrderNumber) payload.retailerOrderNumber = cleanOrderNumber;
         if (cleanCarrier) payload.carrier = cleanCarrier;
         if (cleanTracking) payload.trackingNumber = cleanTracking;
+        if (
+          selectedUnitCount &&
+          selectedUnitCount > 1 &&
+          selectedUnitsToConfirm !== null &&
+          selectedUnitsToConfirm >= 1 &&
+          selectedUnitsToConfirm <= selectedUnitCount
+        ) {
+          payload.confirmedUnitCount = selectedUnitsToConfirm;
+        }
       }
 
       const response = await apiClient.post<ClaimMutationResponse>(
@@ -418,16 +530,34 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
         payload
       );
 
+      const confirmedUnits =
+        targetAction === 'confirm'
+          ? (response.unitCount ?? selectedUnitsToConfirm ?? selectedUnitCount)
+          : null;
+      const releasedUnits =
+        targetAction === 'confirm' &&
+        selectedUnitCount &&
+        confirmedUnits &&
+        selectedUnitCount > confirmedUnits
+          ? selectedUnitCount - confirmedUnits
+          : 0;
+
       setCompletedByHold((prev) => ({
         ...prev,
         [selectedHold.contributorId]: {
           action: response.action,
           status: response.status,
+          confirmedUnits,
+          releasedUnits,
         },
       }));
       setStatusOverridesByHold((prev) => ({
         ...prev,
-        [selectedHold.contributorId]: response.status as ClaimHubHold['status'],
+        [selectedHold.contributorId]: {
+          status: response.status as ClaimHubHold['status'],
+          ...(typeof response.amount === 'number' ? { amount: response.amount } : {}),
+          ...(response.unitCount !== undefined ? { unitCount: response.unitCount } : {}),
+        },
       }));
 
       if (selectedHold.confirmToken) {
@@ -437,6 +567,10 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
         onItemUpdated?.(response.item);
       }
       onHoldsChanged?.();
+
+      requestFocusHandoff(() => completedStatusRef.current, {
+        fallback: () => nextReservedButtonRef.current,
+      });
     } catch (err: unknown) {
       setSubmitError(
         err instanceof Error && err.message
@@ -734,6 +868,23 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                           <p className="font-serif text-base font-bold text-gray-900 dark:text-white leading-snug">
                             {hold.itemName}
                           </p>
+                          {typeof hold.unitCount === 'number' && hold.unitCount > 0 && (
+                            <p
+                              data-testid={`claim-hub-hold-units-${hold.contributorId}`}
+                              className="text-xs font-medium text-gray-700 dark:text-gray-300"
+                            >
+                              {typeof hold.requestedUnits === 'number' && hold.requestedUnits > 1
+                                ? `${hold.unitCount} of ${hold.requestedUnits} units ${
+                                  holdStatus === 'CONFIRMED' ? 'confirmed' : 'reserved'
+                                }`
+                                : `${hold.unitCount} ${hold.unitCount === 1 ? 'unit' : 'units'} ${
+                                  holdStatus === 'CONFIRMED' ? 'confirmed' : 'reserved'
+                                }`}
+                              {typeof hold.unitPrice === 'number' && hold.unitPrice > 0
+                                ? ` · ${formatCurrency(hold.unitPrice)} each`
+                                : ''}
+                            </p>
+                          )}
                           {hold.itemDescription && (
                             <p className="text-xs text-gray-700 dark:text-gray-300 line-clamp-1">
                               {hold.itemDescription}
@@ -806,9 +957,11 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
 
                 {selectedCompletion ? (
                   <div
+                    ref={completedStatusRef}
+                    tabIndex={-1}
                     role="status"
                     data-testid="guest-claim-completed"
-                    className={`rounded-xl p-5 border text-sm space-y-3 ${
+                    className={`rounded-xl p-5 border text-sm space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                       selectedCompletion.action === 'confirm'
                         ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-300 dark:border-emerald-700 text-emerald-950 dark:text-emerald-100'
                         : 'bg-slate-100 dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100'
@@ -816,8 +969,14 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                   >
                     {selectedCompletion.action === 'confirm' ? (
                       <p>
-                        Thank you! Your gift for <strong>{selectedHold.itemName}</strong> has been marked as{' '}
-                        <strong>Confirmed</strong>, and the couple has been notified.
+                        Thank you! Your gift for <strong>{selectedHold.itemName}</strong>
+                        {selectedCompletion.confirmedUnits && selectedCompletion.confirmedUnits > 0
+                          ? ` (${selectedCompletion.confirmedUnits} ${selectedCompletion.confirmedUnits === 1 ? 'unit' : 'units'})`
+                          : ''}{' '}
+                        has been marked as <strong>Confirmed</strong>, and the couple has been notified.
+                        {selectedCompletion.releasedUnits && selectedCompletion.releasedUnits > 0
+                          ? ` The remaining ${selectedCompletion.releasedUnits} ${selectedCompletion.releasedUnits === 1 ? 'unit has' : 'units have'} been released back to the registry.`
+                          : ''}
                       </p>
                     ) : (
                       <p>
@@ -827,6 +986,7 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                     {nextReservedHold && (
                       <div>
                         <Button
+                          ref={nextReservedButtonRef}
                           type="button"
                           variant="outline"
                           size="sm"
@@ -849,52 +1009,133 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                   >
                     {activeActionMode === 'confirm' ? (
                       <>
-                        {/* Step 1: Retailer or Direct Payment Link */}
-                        {isVendorUrlSafe && selectedHold.vendorUrl ? (
-                          <div className="rounded-xl bg-stone-50 dark:bg-gray-900/70 border border-stone-200 dark:border-gray-700 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="flex items-start gap-3">
-                              <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-primary text-white text-xs font-bold shrink-0 mt-0.5">
-                                1
-                              </span>
-                              <div>
-                                <SubCardHeadingTag className="text-sm font-bold text-gray-900 dark:text-white">
-                                  Purchase from Retailer
-                                </SubCardHeadingTag>
-                                <p className="text-xs text-gray-700 dark:text-gray-300 mt-0.5">
-                                  {vendorHost
-                                    ? `Opens ${vendorHost} in a new tab`
-                                    : 'Opens retailer product page in a new tab'}
-                                </p>
+                        {/* Step 1: Retailer or Direct Payment Link + Partial-Unit Selector */}
+                        {(isVendorUrlSafe && selectedHold.vendorUrl) ||
+                        (selectedHold.itemType === 'PHYSICAL' &&
+                          selectedUnitCount !== null &&
+                          selectedUnitCount > 1) ? (
+                            <div className="rounded-xl bg-stone-50 dark:bg-gray-900/70 border border-stone-200 dark:border-gray-700 p-4 sm:p-5 space-y-4">
+                              <div className="flex items-start gap-3">
+                                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-primary text-white text-xs font-bold shrink-0 mt-0.5">
+                                  1
+                                </span>
+                                <div>
+                                  <SubCardHeadingTag className="text-sm font-bold text-gray-900 dark:text-white">
+                                    Purchase from Retailer
+                                  </SubCardHeadingTag>
+                                  <p className="text-xs text-gray-700 dark:text-gray-300 mt-0.5">
+                                    {vendorHost
+                                      ? `Opens ${vendorHost} in a new tab`
+                                      : 'Confirm how many reserved units you purchased.'}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div
+                                className={
+                                  isVendorUrlSafe &&
+                                selectedHold.vendorUrl &&
+                                selectedHold.itemType === 'PHYSICAL' &&
+                                selectedUnitCount !== null &&
+                                selectedUnitCount > 1
+                                    ? 'grid grid-cols-1 sm:grid-cols-2 gap-4 items-start'
+                                    : 'space-y-3'
+                                }
+                              >
+                                {isVendorUrlSafe && selectedHold.vendorUrl && (
+                                  <div className="space-y-1.5">
+                                    <span className="block text-xs font-semibold text-gray-800 dark:text-gray-200">
+                                      Retailer Link
+                                    </span>
+                                    <AccessibleExternalLink
+                                      href={selectedHold.vendorUrl}
+                                      showIcon
+                                      iconClassName="w-3.5 h-3.5"
+                                      data-testid="claim-vendor-link"
+                                      className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-gray-800 border border-stone-300 dark:border-gray-600 text-sm font-semibold text-gray-900 dark:text-white hover:bg-stone-100 dark:hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                                    >
+                                      Buy at Retailer Website
+                                    </AccessibleExternalLink>
+                                  </div>
+                                )}
+
+                                {selectedHold.itemType === 'PHYSICAL' &&
+                                selectedUnitCount !== null &&
+                                selectedUnitCount > 1 &&
+                                selectedUnitsToConfirm !== null && (
+                                  <FormGroup busy={isSubmitting} className="mb-0">
+                                    <Label htmlFor={`units-to-confirm-${selectedHold.contributorId}`}>
+                                      Units to Confirm
+                                    </Label>
+                                    <Select
+                                      id={`units-to-confirm-${selectedHold.contributorId}`}
+                                      data-testid="claim-units-to-confirm-select"
+                                      busy={isSubmitting}
+                                      value={String(selectedUnitsToConfirm)}
+                                      onChange={(e) => {
+                                        const nextUnits = Number(e.target.value);
+                                        if (Number.isInteger(nextUnits) && nextUnits >= 1) {
+                                          setUnitsToConfirmByHold((prev) => ({
+                                            ...prev,
+                                            [selectedHold.contributorId]: nextUnits,
+                                          }));
+                                        }
+                                      }}
+                                    >
+                                      {Array.from(
+                                        { length: selectedUnitCount },
+                                        (_, idx) => selectedUnitCount - idx
+                                      ).map((optionUnits) => {
+                                        const optionTotal =
+                                          Math.round(selectedUnitPrice * optionUnits * 100) / 100;
+                                        return (
+                                          <option key={optionUnits} value={optionUnits}>
+                                            {optionUnits} of {selectedUnitCount} reserved units (
+                                            {formatCurrency(optionTotal)})
+                                          </option>
+                                        );
+                                      })}
+                                    </Select>
+                                    <p
+                                      data-testid="claim-units-helper-text"
+                                      className="text-xs text-gray-700 dark:text-gray-300 mt-1.5"
+                                    >
+                                      {selectedUnitsToConfirm === selectedUnitCount
+                                        ? `All ${selectedUnitCount} reserved units will be confirmed.`
+                                        : `Release remaining ${selectedUnitCount - selectedUnitsToConfirm} ${
+                                          selectedUnitCount - selectedUnitsToConfirm === 1
+                                            ? 'unit'
+                                            : 'units'
+                                        } (${formatCurrency(
+                                          Math.round(
+                                            (selectedUnitCount - selectedUnitsToConfirm) *
+                                            selectedUnitPrice *
+                                            100
+                                          ) / 100
+                                        )}) back to the registry.`}
+                                    </p>
+                                  </FormGroup>
+                                )}
                               </div>
                             </div>
-                            <AccessibleExternalLink
-                              href={selectedHold.vendorUrl}
-                              showIcon
-                              iconClassName="w-3.5 h-3.5"
-                              data-testid="claim-vendor-link"
-                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-white dark:bg-gray-800 border border-stone-300 dark:border-gray-600 text-sm font-semibold text-gray-900 dark:text-white hover:bg-stone-100 dark:hover:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary shrink-0"
-                            >
-                              Buy at Retailer Website
-                            </AccessibleExternalLink>
-                          </div>
-                        ) : selectedHold.paymentHandle ? (
-                          <div className="rounded-xl bg-amber-50 dark:bg-amber-950 border border-amber-300 dark:border-amber-700 p-4 text-xs text-amber-950 dark:text-amber-100 space-y-1.5">
-                            <p className="font-semibold text-sm">
-                              {selectedHold.paymentHandleType || 'Direct Transfer'}:{' '}
-                              <span className="font-mono">{selectedHold.paymentHandle}</span>
-                            </p>
-                            {paymentDeepLink && (
-                              <p>
-                                <AccessibleExternalLink
-                                  href={paymentDeepLink}
-                                  className="underline font-semibold text-amber-950 dark:text-amber-100"
-                                >
-                                  Open {selectedHold.paymentHandleType || 'Payment App'}
-                                </AccessibleExternalLink>
+                          ) : selectedHold.paymentHandle ? (
+                            <div className="rounded-xl bg-amber-50 dark:bg-amber-950 border border-amber-300 dark:border-amber-700 p-4 text-xs text-amber-950 dark:text-amber-100 space-y-1.5">
+                              <p className="font-semibold text-sm">
+                                {selectedHold.paymentHandleType || 'Direct Transfer'}:{' '}
+                                <span className="font-mono">{selectedHold.paymentHandle}</span>
                               </p>
-                            )}
-                          </div>
-                        ) : null}
+                              {paymentDeepLink && (
+                                <p>
+                                  <AccessibleExternalLink
+                                    href={paymentDeepLink}
+                                    className="underline font-semibold text-amber-950 dark:text-amber-100"
+                                  >
+                                    Open {selectedHold.paymentHandleType || 'Payment App'}
+                                  </AccessibleExternalLink>
+                                </p>
+                              )}
+                            </div>
+                          ) : null}
 
                         {/* Step 2: Order & Tracking Details (Physical Gifts) */}
                         {selectedHold.itemType === 'PHYSICAL' && (
@@ -904,7 +1145,10 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                           >
                             <div className="flex items-start gap-3">
                               <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-primary text-white text-xs font-bold shrink-0 mt-0.5">
-                                {isVendorUrlSafe && selectedHold.vendorUrl ? '2' : '1'}
+                                {(isVendorUrlSafe && selectedHold.vendorUrl) ||
+                                (selectedUnitCount !== null && selectedUnitCount > 1)
+                                  ? '2'
+                                  : '1'}
                               </span>
                               <div>
                                 <SubCardHeadingTag className="text-sm font-bold text-gray-900 dark:text-white">
@@ -992,6 +1236,7 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
 
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
                       <Button
+                        ref={activeActionMode === 'cancel' ? cancelConfirmButtonRef : undefined}
                         type="submit"
                         variant={activeActionMode === 'confirm' ? 'primary' : 'danger'}
                         disabled={isSubmitting}
@@ -1011,7 +1256,11 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                           variant="outline"
                           disabled={isSubmitting}
                           data-testid="guest-claim-release-button"
-                          onClick={() => void executeClaimMutation('cancel')}
+                          onClick={() => {
+                            setActiveActionMode('cancel');
+                            setSubmitError(null);
+                            requestFocusHandoff(() => cancelConfirmButtonRef.current);
+                          }}
                         >
                           Release Reservation
                         </Button>

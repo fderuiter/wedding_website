@@ -38,14 +38,106 @@ export function getItemTotalTargetAmount(
   return getItemTotalTargetCents(item) / 100;
 }
 
+type UnitCountContributorLike = {
+  status?: string | null;
+  amount?: number | string | null;
+  refundedAmount?: number | string | null;
+  unitCount?: number | null;
+};
+
+type RegistryStatusItemLike = Pick<RegistryItem, 'price' | 'quantity' | 'amountContributed'> & {
+  itemType?: RegistryItem['itemType'];
+  isGroupGift?: RegistryItem['isGroupGift'];
+  purchased?: RegistryItem['purchased'];
+  contributors?: UnitCountContributorLike[] | null;
+};
+
+function summarizeItemContributorUnits(item: RegistryStatusItemLike): {
+  hasPersistedUnitRows: boolean;
+  persistedUnits: number;
+  hasLegacyRows: boolean;
+  hasMaskedLegacyRows: boolean;
+  legacyNetCents: number;
+} {
+  if (!Array.isArray(item.contributors) || item.contributors.length === 0) {
+    return {
+      hasPersistedUnitRows: false,
+      persistedUnits: 0,
+      hasLegacyRows: false,
+      hasMaskedLegacyRows: false,
+      legacyNetCents: 0,
+    };
+  }
+
+  let hasPersistedUnitRows = false;
+  let persistedUnits = 0;
+  let hasLegacyRows = false;
+  let hasMaskedLegacyRows = false;
+  let legacyNetCents = 0;
+
+  for (const contributor of item.contributors) {
+    if (!contributor) continue;
+    const status =
+      typeof contributor.status === 'string' ? contributor.status.trim().toUpperCase() : 'CONFIRMED';
+    if (status === 'CANCELLED' || status === 'REFUNDED') {
+      continue;
+    }
+
+    if (
+      typeof contributor.unitCount === 'number' &&
+      Number.isInteger(contributor.unitCount) &&
+      contributor.unitCount > 0
+    ) {
+      hasPersistedUnitRows = true;
+      persistedUnits += contributor.unitCount;
+      continue;
+    }
+
+    hasLegacyRows = true;
+    if (typeof contributor.amount === 'number' && Number.isFinite(contributor.amount)) {
+      const grossCents = Math.max(0, Math.round(contributor.amount * 100));
+      const refundedCents = Math.max(
+        0,
+        Math.round((Number(contributor.refundedAmount) || 0) * 100)
+      );
+      legacyNetCents += Math.max(0, grossCents - refundedCents);
+    } else {
+      hasMaskedLegacyRows = true;
+    }
+  }
+
+  return {
+    hasPersistedUnitRows,
+    persistedUnits,
+    hasLegacyRows,
+    hasMaskedLegacyRows,
+    legacyNetCents,
+  };
+}
+
 /**
  * Returns remaining unfunded/unclaimed balance in cents.
  */
-function getItemRemainingCents(
-  item: Pick<RegistryItem, 'price' | 'quantity' | 'amountContributed'> & {
-    itemType?: RegistryItem['itemType'];
+function getItemRemainingCents(item: RegistryStatusItemLike): number {
+  if (item.purchased) {
+    return 0;
   }
-): number {
+
+  const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const requestedUnits = getItemQuantity(item);
+  const unitPriceCents = Math.round(item.price * 100);
+
+  if (!isFund && unitPriceCents > 0) {
+    const summary = summarizeItemContributorUnits(item);
+    if (summary.hasPersistedUnitRows && !summary.hasMaskedLegacyRows) {
+      const openUnits = Math.max(0, requestedUnits - summary.persistedUnits);
+      const openUnitsCents = openUnits * unitPriceCents;
+      return item.isGroupGift
+        ? Math.max(0, openUnitsCents - summary.legacyNetCents)
+        : openUnitsCents;
+    }
+  }
+
   const contributedCents = Math.round((item.amountContributed || 0) * 100);
   return Math.max(0, getItemTotalTargetCents(item) - contributedCents);
 }
@@ -53,11 +145,7 @@ function getItemRemainingCents(
 /**
  * Returns remaining unfunded/unclaimed balance in dollars.
  */
-export function getItemRemainingAmount(
-  item: Pick<RegistryItem, 'price' | 'quantity' | 'amountContributed'> & {
-    itemType?: RegistryItem['itemType'];
-  }
-): number {
+export function getItemRemainingAmount(item: RegistryStatusItemLike): number {
   return getItemRemainingCents(item) / 100;
 }
 
@@ -67,6 +155,8 @@ export function getItemRemainingAmount(
 export function getItemUnitCounts(
   item: Pick<RegistryItem, 'price' | 'quantity' | 'amountContributed' | 'purchased'> & {
     itemType?: RegistryItem['itemType'];
+    isGroupGift?: RegistryItem['isGroupGift'];
+    contributors?: UnitCountContributorLike[] | null;
   }
 ): {
   requestedUnits: number;
@@ -82,6 +172,20 @@ export function getItemUnitCounts(
     };
   }
   const unitPriceCents = Math.round(item.price * 100);
+  const summary = summarizeItemContributorUnits(item);
+
+  if (summary.hasPersistedUnitRows || (summary.hasLegacyRows && !summary.hasMaskedLegacyRows)) {
+    const legacyUnits =
+      unitPriceCents > 0 ? Math.floor(summary.legacyNetCents / unitPriceCents) : 0;
+    const claimedUnits = Math.min(requestedUnits, summary.persistedUnits + legacyUnits);
+    const remainingUnits = Math.max(0, requestedUnits - claimedUnits);
+    return {
+      requestedUnits,
+      claimedUnits,
+      remainingUnits,
+    };
+  }
+
   if (unitPriceCents <= 0) {
     return {
       requestedUnits,

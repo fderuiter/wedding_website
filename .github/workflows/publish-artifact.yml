@@ -1297,7 +1297,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest Docker Hub amd64 Build Provenance (optional)
-        if: needs.preflight.outputs.promote_existing != 'true' && needs.preflight.outputs.dockerhub_repository != '' && steps.merge.outputs.dockerhub_digest != ''
+        if: needs.preflight.outputs.dockerhub_repository != '' && steps.merge.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
@@ -1309,7 +1309,7 @@ jobs:
           create-storage-record: false
 
       - name: Attest Docker Hub arm64 Build Provenance (optional)
-        if: needs.preflight.outputs.promote_existing != 'true' && needs.preflight.outputs.dockerhub_repository != '' && steps.merge.outputs.dockerhub_digest != ''
+        if: needs.preflight.outputs.dockerhub_repository != '' && steps.merge.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
