@@ -1463,4 +1463,235 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       });
     }
   });
+
+  it('persists contact edits in drafts and RSVP submissions, validates invalid email/phone inline, and shows confirmation receipt email status', async () => {
+    const scheduleWithChild = {
+      ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+      householdMembers: [
+        {
+          id: 'm-primary',
+          fullName: 'Alex Rivera',
+          firstName: 'Alex',
+          lastName: 'Rivera',
+          role: 'PRIMARY' as const,
+          email: null,
+          phone: null,
+          dietaryNotes: 'Vegetarian',
+          tags: [],
+          displayOrder: 0,
+          seatNumber: null,
+        },
+        {
+          id: 'm-child',
+          fullName: 'Sam Rivera',
+          firstName: 'Sam',
+          lastName: 'Rivera',
+          role: 'CHILD' as const,
+          email: null,
+          phone: null,
+          dietaryNotes: '',
+          tags: [],
+          displayOrder: 1,
+          seatNumber: null,
+        },
+      ],
+    };
+
+    const rsvpRequests: Array<Record<string, unknown>> = [];
+    const draftRequests: Array<Record<string, unknown>> = [];
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/rsvp/draft') && init?.method === 'PATCH') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        draftRequests.push(parsed);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { rsvpDraft: { updatedAt: new Date().toISOString(), ...parsed } },
+          }),
+        };
+      }
+      if (url.includes('/api/rsvp') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        rsvpRequests.push(parsed);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: parsed.rsvps.map((r: Record<string, unknown>, idx: number) => ({
+              id: `saved-${idx}`,
+              ...r,
+            })),
+            emailReceipt: {
+              status: 'sent',
+              maskedEmail: 'a***a@example.com',
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => scheduleWithChild,
+      };
+    });
+
+    const { unmount } = render(
+      <HouseholdRsvpWorkspace
+        invitationCode="RIVERA99"
+        guestName="Alex Rivera"
+        householdName="Rivera Household"
+        initialMembers={scheduleWithChild.householdMembers}
+        initialSchedule={{
+          events: scheduleWithChild.data,
+          plusOneAllocations: 0,
+          savedPlusOneNames: [],
+          rsvpOpen: true,
+          rsvpDeadlineDate: '2026-10-01',
+          rsvpFormattedDeadline: 'October 1, 2026',
+          rsvpClosedMessage: '',
+          showAddToCalendar: true,
+          timezone: 'UTC',
+        }}
+      />
+    );
+
+    const primaryCard = screen.getByTestId('household-member-card-m-primary');
+    fireEvent.click(within(primaryCard).getByRole('button', { name: /edit contact/i }));
+
+    // Helper copy beneath Email (Optional)
+    expect(
+      within(primaryCard).getByText(
+        /Used for RSVP confirmation emails\. Saved automatically with your RSVPs\./i
+      )
+    ).toBeInTheDocument();
+
+    const emailInput = within(primaryCard).getByLabelText(/Email \(Optional\)/i);
+    const phoneInput = within(primaryCard).getByLabelText(/Phone \(Optional\)/i);
+
+    // Choose attendance on Welcome Drinks so submission attempts are valid except for contact errors
+    const welcomeCard = screen.getByTestId('rsvp-card-se-welcome');
+    fireEvent.click(within(welcomeCard).getByRole('button', { name: /All Attending/i }));
+
+    // Enter invalid email and collapse card, then attempt Save Event RSVP
+    fireEvent.change(emailInput, { target: { value: 'bad-email' } });
+    fireEvent.change(phoneInput, { target: { value: '123' } });
+    fireEvent.click(within(primaryCard).getByRole('button', { name: /Hide Details/i }));
+
+    fireEvent.click(within(welcomeCard).getByRole('button', { name: /Save Event RSVP/i }));
+
+    // Submission must be blocked, card auto-expanded, inline errors shown, and draft values preserved
+    await waitFor(() => {
+      expect(within(primaryCard).getByText(/Invalid email address\./i)).toBeInTheDocument();
+      expect(within(primaryCard).getByText(/Invalid phone number format\./i)).toBeInTheDocument();
+    });
+    expect(rsvpRequests).toHaveLength(0);
+    expect(within(primaryCard).getByLabelText(/Email \(Optional\)/i)).toHaveValue('bad-email');
+    expect(within(primaryCard).getByLabelText(/Phone \(Optional\)/i)).toHaveValue('123');
+
+    // Fix email and phone, wait for auto-saved draft to include email and phone
+    fireEvent.change(within(primaryCard).getByLabelText(/Email \(Optional\)/i), {
+      target: { value: 'alex.rivera@example.com' },
+    });
+    fireEvent.change(within(primaryCard).getByLabelText(/Phone \(Optional\)/i), {
+      target: { value: '+1 555-0199' },
+    });
+
+    await waitFor(() => {
+      expect(draftRequests.length).toBeGreaterThan(0);
+      const latestDraft = draftRequests[draftRequests.length - 1];
+      const partyMembers = latestDraft.partyMembers as Array<Record<string, unknown>>;
+      expect(partyMembers).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'm-primary',
+            email: 'alex.rivera@example.com',
+            phone: '+1 555-0199',
+          }),
+        ])
+      );
+      const childDraft = partyMembers.find((m) => m.id === 'm-child');
+      expect(childDraft).toBeDefined();
+      expect('email' in childDraft!).toBe(false);
+      expect('phone' in childDraft!).toBe(false);
+    });
+
+    // Submit All RSVPs and verify partyMembers includes email/phone and receipt displays sent email status
+    const submitAllButtons = screen.getAllByRole('button', { name: /Submit All RSVPs|Save Responded RSVPs/i });
+    fireEvent.click(submitAllButtons[0]);
+
+    await waitFor(() => {
+      expect(rsvpRequests).toHaveLength(1);
+    });
+    expect(rsvpRequests[0].partyMembers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'm-primary',
+          fullName: 'Alex Rivera',
+          email: 'alex.rivera@example.com',
+          phone: '+1 555-0199',
+        }),
+      ])
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('rsvp-receipt-email-status')).toHaveTextContent(
+        /Confirmation email sent to a\*\*\*a@example\.com/i
+      );
+    });
+
+    unmount();
+
+    // Re-mount with server initialDraft to verify unsaved email & phone restore on reload (and CHILD ignored)
+    render(
+      <HouseholdRsvpWorkspace
+        invitationCode="RIVERA99"
+        guestName="Alex Rivera"
+        householdName="Rivera Household"
+        initialMembers={scheduleWithChild.householdMembers}
+        initialDraft={{
+          updatedAt: new Date().toISOString(),
+          partyMembers: [
+            {
+              id: 'm-primary',
+              fullName: 'Alex Rivera',
+              email: 'restored@example.com',
+              phone: '+1 555-0188',
+              dietaryNotes: 'Vegetarian',
+            },
+            {
+              id: 'm-child',
+              fullName: 'Sam Rivera',
+              email: 'ignored-child@example.com',
+              phone: '+1 555-0111',
+            },
+          ],
+        }}
+        initialSchedule={{
+          events: scheduleWithChild.data,
+          plusOneAllocations: 0,
+          savedPlusOneNames: [],
+          rsvpOpen: true,
+          rsvpDeadlineDate: '2026-10-01',
+          rsvpFormattedDeadline: 'October 1, 2026',
+          rsvpClosedMessage: '',
+          showAddToCalendar: true,
+          timezone: 'UTC',
+        }}
+      />
+    );
+
+    const reloadedPrimaryCard = screen.getByTestId('household-member-card-m-primary');
+    fireEvent.click(within(reloadedPrimaryCard).getByRole('button', { name: /edit contact/i }));
+    expect(within(reloadedPrimaryCard).getByLabelText(/Email \(Optional\)/i)).toHaveValue(
+      'restored@example.com'
+    );
+    expect(within(reloadedPrimaryCard).getByLabelText(/Phone \(Optional\)/i)).toHaveValue(
+      '+1 555-0188'
+    );
+  });
 });

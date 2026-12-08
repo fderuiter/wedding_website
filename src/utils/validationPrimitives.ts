@@ -456,3 +456,53 @@ export function isAllowedSmtpPort(port: number): boolean {
   return Number.isInteger(port) && ALLOWED_SMTP_PORT_SET.has(port);
 }
 
+export const trimmedEmailPipe = z
+  .string()
+  .trim()
+  .pipe(z.email('Invalid email address.'));
+
+export const optionalNullableEmailField = z
+  .string()
+  .trim()
+  .refine((val) => val === '' || z.email().safeParse(val).success, {
+    message: 'Invalid email address.',
+  })
+  .nullable()
+  .optional();
+
+export const optionalMemberPhoneField = z
+  .string()
+  .trim()
+  .max(30, 'Phone number must be under 30 characters.')
+  .refine(
+    (val) => {
+      if (!val) return true;
+      if (!/^\+?[\d\s().\/-]{7,30}$/.test(val)) return false;
+      const digits = val.replace(/\D/g, '');
+      return digits.length >= 7 && digits.length <= 15;
+    },
+    { message: 'Invalid phone number format.' },
+  )
+  .transform((val) => (val ? val.replace(/[^\d+]/g, '') : val))
+  .nullable()
+  .optional();
+
+export function validateOptionalContactEmail(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = optionalNullableEmailField.safeParse(trimmed);
+  return parsed.success
+    ? null
+    : parsed.error.issues[0]?.message || 'Invalid email address.';
+}
+
+export function validateOptionalContactPhone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = optionalMemberPhoneField.safeParse(trimmed);
+  return parsed.success
+    ? null
+    : parsed.error.issues[0]?.message || 'Invalid phone number format.';
+}
+
+
