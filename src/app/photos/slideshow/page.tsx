@@ -8,8 +8,7 @@ import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
 import {
-  PHOTO_QR_QUERY_PARAM,
-  signPhotoQrLinkToken,
+  buildDualOriginPhotoQrUrlsFromHeaders,
 } from '@/core/auth/photoUploadToken';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import {
@@ -65,14 +64,14 @@ export default async function PhotosSlideshowPage() {
       const uploaderName = data.uploaderName?.trim() || undefined;
       const explicitTitle = data.title?.trim() || undefined;
       const explicitAltText = data.altText?.trim() || undefined;
+      const resolvedTitle =
+        explicitTitle ||
+        caption ||
+        (uploaderName ? `Photo by ${uploaderName}` : undefined);
       return {
         id: n.id,
         url: data.url,
-        title:
-          explicitTitle ||
-          caption ||
-          explicitAltText ||
-          (uploaderName ? `Photo by ${uploaderName}` : 'Reception Photo'),
+        ...(resolvedTitle ? { title: resolvedTitle } : {}),
         altText: explicitAltText || caption || explicitTitle,
         ...(caption ? { caption } : {}),
         ...(uploaderName ? { uploaderName } : {}),
@@ -92,47 +91,40 @@ export default async function PhotosSlideshowPage() {
       : null;
     uploadUrl = configuredUploadUrl ?? undefined;
   } else {
-    let headerHost: string | undefined;
-    let headerProto: 'http' | 'https' | undefined;
+    let headerStore: Awaited<ReturnType<typeof headers>> | undefined;
     try {
-      const headerStore = await headers();
-      if (headerStore && typeof headerStore.get === 'function') {
-        headerHost = resolveRequestHost(headerStore) ?? undefined;
-        headerProto =
-          resolveRequestProtocol(
-            headerStore,
-            process.env.NODE_ENV === 'production' ? 'https' : 'http'
-          ) ?? undefined;
-      }
+      headerStore = await headers();
     } catch {
       // Request headers may be unavailable in isolated unit test renders
     }
 
+    const fallbackProtocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
     const cleanConfigured = config.baseUrl?.trim().replace(/\/+$/, '') || '';
-    let activeOrigin = '';
-    if (headerHost && isHostAllowed(headerHost)) {
-      const protocol =
-        headerProto === 'https' || headerProto === 'http'
-          ? headerProto
-          : process.env.NODE_ENV === 'production'
-            ? 'https'
-            : 'http';
-      activeOrigin = `${protocol}://${headerHost}`;
-    }
-
-    const fallbackOrigin = cleanConfigured || activeOrigin;
 
     try {
       const tenantClaims = await resolveTenantClaimsForSigning(undefined, config);
-      const token = await signPhotoQrLinkToken({
-        v: config.guestPhotoQrTokenVersion,
-        ...tenantClaims,
+      const qrUrls = await buildDualOriginPhotoQrUrlsFromHeaders({
+        headers: headerStore,
+        fallbackProtocol,
+        configuredBaseUrl: config.baseUrl,
+        version: config.guestPhotoQrTokenVersion ?? 1,
+        tenantClaims,
       });
-      const query = `${PHOTO_QR_QUERY_PARAM}=${encodeURIComponent(token)}`;
-      configuredUploadUrl = cleanConfigured ? `${cleanConfigured}/photos?${query}` : null;
-      activeUploadUrl = activeOrigin ? `${activeOrigin}/photos?${query}` : `/photos?${query}`;
-      uploadUrl = configuredUploadUrl ?? activeUploadUrl;
+      configuredUploadUrl = qrUrls.configuredUploadUrl;
+      activeUploadUrl = qrUrls.activeUploadUrl;
+      uploadUrl = qrUrls.uploadUrl;
     } catch {
+      const headerHost =
+        headerStore && typeof headerStore.get === 'function'
+          ? resolveRequestHost(headerStore) ?? undefined
+          : undefined;
+      const headerProto =
+        headerStore && typeof headerStore.get === 'function'
+          ? resolveRequestProtocol(headerStore, fallbackProtocol) ?? fallbackProtocol
+          : fallbackProtocol;
+      const activeOrigin =
+        headerHost && isHostAllowed(headerHost) ? `${headerProto}://${headerHost}` : '';
+      const fallbackOrigin = cleanConfigured || activeOrigin;
       configuredUploadUrl = cleanConfigured ? `${cleanConfigured}/photos?tab=guest` : null;
       activeUploadUrl = activeOrigin ? `${activeOrigin}/photos?tab=guest` : '/photos?tab=guest';
       uploadUrl = fallbackOrigin ? `${fallbackOrigin}/photos?tab=guest` : '/photos?tab=guest';

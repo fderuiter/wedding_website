@@ -6,6 +6,7 @@ export interface StoredSessionClaimHold {
   itemId: string;
   itemName?: string;
   amount?: number;
+  unitCount?: number | null;
   createdAt: string;
 }
 
@@ -49,6 +50,7 @@ export function recordStoredSessionClaimHold(hold: {
   itemId: string;
   itemName?: string;
   amount?: number;
+  unitCount?: number | null;
 }): void {
   if (typeof window === 'undefined') return;
   const confirmToken = hold.confirmToken?.trim();
@@ -66,6 +68,9 @@ export function recordStoredSessionClaimHold(hold: {
         itemId: hold.itemId,
         ...(hold.itemName ? { itemName: hold.itemName } : {}),
         ...(typeof hold.amount === 'number' ? { amount: hold.amount } : {}),
+        ...(typeof hold.unitCount === 'number' && Number.isInteger(hold.unitCount) && hold.unitCount > 0
+          ? { unitCount: hold.unitCount }
+          : {}),
         createdAt: new Date().toISOString(),
       },
       ...existing,

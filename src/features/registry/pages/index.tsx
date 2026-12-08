@@ -411,7 +411,16 @@ function RegistryPageContent() {
     }
   }, [clearFiltersFromHook, setCategoryFilter, setPriceRange, minPrice, maxPrice, setShowGroupGiftsOnly, setShowAvailableOnly, setSearchQuery, setSortOption]);
 
+  const [isItemModalDirty, setIsItemModalDirty] = useState(false);
+  const [isClaimHubDirty, setIsClaimHubDirty] = useState(false);
+
+  const handleCloseItemModalGuarded = useCallback(() => {
+    setIsItemModalDirty(false);
+    handleCloseModal();
+  }, [handleCloseModal]);
+
   const handleCloseClaimHub = useCallback(() => {
+    setIsClaimHubDirty(false);
     setIsClaimHubOpen(false);
   }, []);
 
@@ -969,7 +978,8 @@ function RegistryPageContent() {
         )}
         <Dialog
           isOpen={!!(selectedItem && isModalOpen)}
-          onClose={handleCloseModal}
+          onClose={handleCloseItemModalGuarded}
+          isDirty={isItemModalDirty}
           aria-labelledby={selectedItem ? `registry-item-title-${selectedItem.id}` : undefined}
           className="max-w-xl w-full p-0 border-none bg-transparent shadow-none"
           contentClassName="p-0"
@@ -985,7 +995,8 @@ function RegistryPageContent() {
                 key={selectedItem.id}
                 item={selectedItem}
                 titleId={`registry-item-title-${selectedItem.id}`}
-                onClose={handleCloseModal}
+                onClose={handleCloseItemModalGuarded}
+                onDirtyChange={setIsItemModalDirty}
                 onContribute={handleContribute}
                 onItemUpdated={syncItemInCache}
                 groupGiftingEnabled={groupGiftingEnabled}
@@ -1010,6 +1021,7 @@ function RegistryPageContent() {
         <Dialog
           isOpen={isClaimHubOpen}
           onClose={handleCloseClaimHub}
+          isDirty={isClaimHubDirty}
           aria-labelledby="registry-claim-hub-modal-title"
           className="max-w-5xl w-full p-0 border-none bg-transparent shadow-none"
           contentClassName="p-0 max-h-[92vh] overflow-y-auto"
@@ -1025,6 +1037,7 @@ function RegistryPageContent() {
                 mode="modal"
                 titleId="registry-claim-hub-modal-title"
                 onClose={handleCloseClaimHub}
+                onDirtyChange={setIsClaimHubDirty}
                 onItemUpdated={syncItemInCache}
                 onHoldsChanged={() => {
                   void refetch();

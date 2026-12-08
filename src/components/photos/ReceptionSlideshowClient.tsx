@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { MainLandmark } from '@/components/ui/Layout';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { withBasePath } from '@/lib/basePath';
+import { extractQrUrlOriginKey, resolveDualOriginQrUrls } from '@/utils/qrOrigin';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { SlideshowControlDock } from './SlideshowControlDock';
 import { SlideshowQrOverlay } from './SlideshowQrOverlay';
@@ -73,6 +74,26 @@ function extractCompactQrVersion(candidateUrl?: string | null): number | null {
   }
 }
 
+function sortSlidesByCreatedAtDesc(items: SlideshowPhoto[]): SlideshowPhoto[] {
+  return items
+    .map((photo, index) => {
+      const ms = photo.createdAt ? Date.parse(photo.createdAt) : Number.NaN;
+      return { photo, index, ms };
+    })
+    .sort((a, b) => {
+      const aValid = Number.isFinite(a.ms);
+      const bValid = Number.isFinite(b.ms);
+      if (aValid && bValid && b.ms !== a.ms) {
+        return b.ms - a.ms;
+      }
+      if (aValid !== bValid) {
+        return aValid ? -1 : 1;
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => entry.photo);
+}
+
 export function ReceptionSlideshowClient({
   initialPhotos,
   uploadUrl,
@@ -100,6 +121,10 @@ export function ReceptionSlideshowClient({
   const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set());
   const failedUrlsRef = useRef<Set<string>>(new Set());
   const [currentIndex, setCurrentIndex] = useState(0);
+  const currentIndexRef = useRef(0);
+  useEffect(() => {
+    currentIndexRef.current = currentIndex;
+  }, [currentIndex]);
 
   const [playbackOverride, setPlaybackOverride] = useState<boolean | null>(null);
   const [prevReducedMotion, setPrevReducedMotion] = useState(prefersReducedMotion);
@@ -192,6 +217,9 @@ export function ReceptionSlideshowClient({
     activeUploadUrl?: string;
     configuredUploadUrl?: string | null;
   } | null>(null);
+  const [selectedOriginSource, setSelectedOriginSource] = useState<'active' | 'configured' | null>(
+    null
+  );
 
   const effectiveQrUrls =
     polledQrState && polledQrState.sourceKey === propQrSourceKey
@@ -209,46 +237,39 @@ export function ReceptionSlideshowClient({
         configuredUploadUrl,
       };
 
-  // Derive resolved upload URL (preferring activeUploadUrl when its origin matches clientOrigin, and upgrading relative paths)
-  const resolvedUploadUrl = useMemo(() => {
-    const normalizeCandidate = (candidate?: string | null): string => {
-      if (!candidate) return '';
-      if (candidate.startsWith('/')) {
-        const prefixed = withBasePath(candidate);
-        return clientOrigin ? `${clientOrigin}${prefixed}` : prefixed;
-      }
-      return candidate;
-    };
+  const hasDualOriginContext = Boolean(
+    effectiveQrUrls.activeUploadUrl || effectiveQrUrls.configuredUploadUrl
+  );
+  const effectiveOriginSource: 'active' | 'configured' =
+    selectedOriginSource ?? (hasDualOriginContext ? 'active' : 'configured');
 
-    const normalizedActive = normalizeCandidate(effectiveQrUrls.activeUploadUrl);
-    if (normalizedActive && clientOrigin) {
-      try {
-        if (new URL(normalizedActive).origin === clientOrigin) {
-          return normalizedActive;
-        }
-      } catch {
-        // Ignore unparseable candidate URL
-      }
-    }
+  // Resolve configured & active QR URLs via shared dual-origin helper, aligning activeUploadUrl with window.location.origin on mismatches
+  const {
+    resolvedConfiguredUrl,
+    resolvedActiveUrl,
+    configuredOrigin,
+    activeOrigin,
+    hasOriginMismatch,
+  } = useMemo(
+    () =>
+      resolveDualOriginQrUrls({
+        uploadUrl: effectiveQrUrls.uploadUrl,
+        configuredUploadUrl: effectiveQrUrls.configuredUploadUrl,
+        activeUploadUrl: effectiveQrUrls.activeUploadUrl,
+        browserOrigin: clientOrigin,
+      }),
+    [
+      clientOrigin,
+      effectiveQrUrls.activeUploadUrl,
+      effectiveQrUrls.configuredUploadUrl,
+      effectiveQrUrls.uploadUrl,
+    ]
+  );
 
-    const primaryUrl = normalizeCandidate(
-      effectiveQrUrls.uploadUrl ?? effectiveQrUrls.configuredUploadUrl
-    );
-    if (primaryUrl) {
-      return primaryUrl;
-    }
-
-    const photosPath = withBasePath('/photos?tab=guest');
-    if (clientOrigin) {
-      return `${clientOrigin}${photosPath}`;
-    }
-    return photosPath;
-  }, [
-    clientOrigin,
-    effectiveQrUrls.activeUploadUrl,
-    effectiveQrUrls.configuredUploadUrl,
-    effectiveQrUrls.uploadUrl,
-  ]);
+  const resolvedUploadUrl =
+    hasOriginMismatch && effectiveOriginSource === 'configured'
+      ? resolvedConfiguredUrl
+      : resolvedActiveUrl;
 
   // Helper to determine whether an element is an interactive control in the slideshow
   const isInteractiveControl = useCallback((node: Node | null): boolean => {
@@ -451,23 +472,38 @@ export function ReceptionSlideshowClient({
         setPolledQrState((prev) => {
           const activePrev = prev && prev.sourceKey === propQrSourceKey ? prev : null;
           const currentVersion = activePrev?.tokenVersion ?? propTokenVersion ?? undefined;
-          if (
-            nextTokenVersion !== undefined &&
-            currentVersion !== undefined &&
-            nextTokenVersion === currentVersion
-          ) {
-            return prev;
-          }
+          const currentUploadUrl = activePrev?.uploadUrl ?? uploadUrl;
+          const currentActiveUploadUrl = activePrev?.activeUploadUrl ?? activeUploadUrl;
+          const currentConfiguredUploadUrl =
+            activePrev?.configuredUploadUrl !== undefined
+              ? activePrev.configuredUploadUrl
+              : configuredUploadUrl;
           const nextUploadUrl =
-            typeof data.uploadUrl === 'string' ? data.uploadUrl : activePrev?.uploadUrl;
+            typeof data.uploadUrl === 'string' ? data.uploadUrl : currentUploadUrl;
           const nextActiveUploadUrl =
             typeof data.activeUploadUrl === 'string'
               ? data.activeUploadUrl
-              : activePrev?.activeUploadUrl;
+              : currentActiveUploadUrl;
           const nextConfiguredUploadUrl =
             data.configuredUploadUrl === null || typeof data.configuredUploadUrl === 'string'
               ? data.configuredUploadUrl
-              : activePrev?.configuredUploadUrl;
+              : currentConfiguredUploadUrl;
+
+          const urlsStructureChanged =
+            extractQrUrlOriginKey(nextUploadUrl) !== extractQrUrlOriginKey(currentUploadUrl) ||
+            extractQrUrlOriginKey(nextActiveUploadUrl) !==
+              extractQrUrlOriginKey(currentActiveUploadUrl) ||
+            extractQrUrlOriginKey(nextConfiguredUploadUrl) !==
+              extractQrUrlOriginKey(currentConfiguredUploadUrl);
+
+          if (
+            nextTokenVersion !== undefined &&
+            currentVersion !== undefined &&
+            nextTokenVersion === currentVersion &&
+            !urlsStructureChanged
+          ) {
+            return prev;
+          }
           if (
             activePrev &&
             activePrev.tokenVersion === nextTokenVersion &&
@@ -516,14 +552,14 @@ export function ReceptionSlideshowClient({
           const uploaderName = p.uploaderName?.trim() || undefined;
           const explicitTitle = p.title?.trim() || undefined;
           const explicitAltText = p.altText?.trim() || undefined;
+          const resolvedTitle =
+            explicitTitle ||
+            caption ||
+            (uploaderName ? `Photo by ${uploaderName}` : undefined);
           return {
             id: p.id,
             url: p.url,
-            title:
-              explicitTitle ||
-              caption ||
-              explicitAltText ||
-              (uploaderName ? `Photo by ${uploaderName}` : 'Reception Photo'),
+            ...(resolvedTitle ? { title: resolvedTitle } : {}),
             altText: explicitAltText || caption || explicitTitle,
             ...(caption ? { caption } : {}),
             ...(uploaderName ? { uploaderName } : {}),
@@ -601,10 +637,25 @@ export function ReceptionSlideshowClient({
             .map(mapPolledSlide);
 
           if (didEvict || didUpdateExisting || newPhotos.length > 0) {
-            const nextList = [...refreshedPrev, ...newPhotos];
-            setCurrentIndex((prevIdx) =>
-              nextList.length === 0 ? 0 : Math.min(prevIdx, nextList.length - 1)
-            );
+            const activeSlide =
+              prev.length > 0
+                ? prev[currentIndexRef.current % prev.length] ?? prev[0]
+                : undefined;
+            const nextList = sortSlidesByCreatedAtDesc([...refreshedPrev, ...newPhotos]);
+            setCurrentIndex((prevIdx) => {
+              if (nextList.length === 0) {
+                return 0;
+              }
+              if (activeSlide) {
+                const anchoredIndex = activeSlide.id
+                  ? nextList.findIndex((slide) => slide.id === activeSlide.id)
+                  : nextList.findIndex((slide) => slide.url === activeSlide.url);
+                if (anchoredIndex >= 0) {
+                  return anchoredIndex;
+                }
+              }
+              return Math.min(prevIdx, nextList.length - 1);
+            });
             return nextList;
           }
           return prev;
@@ -614,7 +665,14 @@ export function ReceptionSlideshowClient({
       // Network disconnection or failure handled gracefully without crashing
       console.warn('Unable to fetch latest photos from API, continuing with cached photos:', err);
     }
-  }, [failedUrls, propQrSourceKey, propTokenVersion]);
+  }, [
+    activeUploadUrl,
+    configuredUploadUrl,
+    failedUrls,
+    propQrSourceKey,
+    propTokenVersion,
+    uploadUrl,
+  ]);
 
   useEffect(() => {
     // 30 seconds background polling to conserve server resources
@@ -916,6 +974,11 @@ export function ReceptionSlideshowClient({
           qrOverlayBottomClass={qrOverlayBottomClass}
           qrOverlayMaxHeightClass={qrOverlayMaxHeightClass}
           resolvedUploadUrl={resolvedUploadUrl}
+          hasOriginMismatch={hasOriginMismatch}
+          selectedOriginSource={effectiveOriginSource}
+          activeOrigin={activeOrigin}
+          configuredOrigin={configuredOrigin}
+          onSelectOriginSource={setSelectedOriginSource}
           onExpandChip={() => setIsQrExpandedOnCompact(true)}
           onDismiss={handleDismissQrOverlay}
           onRegionEnter={handleRegionEnter}

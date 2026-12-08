@@ -241,7 +241,7 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
     });
     const repackedCouple = state.guests.find((g) => g.id === 'g-couple')!;
     expect(repackedCouple.seatNumber).toBeLessThanOrEqual(3);
-    expect(repackedCouple.members?.every((m) => m.seatNumber === null || m.seatNumber <= 3)).toBe(true);
+    expect(repackedCouple.members?.every((m) => m.seatNumber == null || m.seatNumber <= 3)).toBe(true);
 
     // 4. Batch unassign clears members[].seatNumber, and Undo restores them
     const preUnassignCouple = state.guests.find((g) => g.id === 'g-couple')!;

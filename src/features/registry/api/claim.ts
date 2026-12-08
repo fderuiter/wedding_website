@@ -26,6 +26,18 @@ async function toClaimHubHold(
   const item = record.item!;
   const contributor = record.contributor;
   const itemType = item.itemType ?? 'PHYSICAL';
+  const requestedUnits =
+    itemType === 'PHYSICAL' ? Math.max(1, Math.floor(item.quantity || 1)) : 1;
+  const unitCount =
+    typeof contributor.unitCount === 'number' &&
+    Number.isInteger(contributor.unitCount) &&
+    contributor.unitCount > 0
+      ? contributor.unitCount
+      : null;
+  const unitPrice =
+    unitCount && unitCount > 0
+      ? Math.round((contributor.amount / unitCount) * 100) / 100
+      : item.price;
   const effectiveHandle = resolveEffectivePaymentHandle(item, config);
   const contributorId = contributor.id || '';
   const [confirmToken, cancelToken] = await Promise.all([
@@ -43,6 +55,9 @@ async function toClaimHubHold(
     contributorId,
     status: contributor.status ?? 'RESERVED',
     amount: contributor.amount,
+    unitCount,
+    unitPrice,
+    requestedUnits,
     createdAt:
       contributor.date && typeof contributor.date === 'string'
         ? contributor.date
@@ -200,10 +215,26 @@ export const GET = withApiMiddleware(
     const shippingAddress =
       itemType === 'PHYSICAL' && hasShippingAddress ? shippingCandidate : null;
 
+    const requestedUnits =
+      itemType === 'PHYSICAL' ? Math.max(1, Math.floor(record.item.quantity || 1)) : 1;
+    const unitCount =
+      typeof record.contributor.unitCount === 'number' &&
+      Number.isInteger(record.contributor.unitCount) &&
+      record.contributor.unitCount > 0
+        ? record.contributor.unitCount
+        : null;
+    const unitPrice =
+      unitCount && unitCount > 0
+        ? Math.round((record.contributor.amount / unitCount) * 100) / 100
+        : record.item.price;
+
     return NextResponse.json({
       action: tokenPayload.action,
       status: record.contributor.status,
       amount: record.contributor.amount,
+      unitCount,
+      unitPrice,
+      requestedUnits,
       itemId: record.item.id,
       itemName: record.item.name,
       itemType,
@@ -240,6 +271,7 @@ export const POST = withApiMiddleware(
 
     const {
       token,
+      confirmedUnitCount,
       retailerOrderNumber,
       carrier,
       trackingNumber,
@@ -262,7 +294,7 @@ export const POST = withApiMiddleware(
       const cleanCarrier = trimOrUndefined(carrier);
       const cleanTrackingNumber = trimOrUndefined(trackingNumber);
       const hasOrderDetails = Boolean(
-        cleanOrderNumber || cleanCarrier || cleanTrackingNumber
+        cleanOrderNumber || cleanCarrier || cleanTrackingNumber || confirmedUnitCount !== undefined
       );
 
       const result = hasOrderDetails
@@ -270,6 +302,7 @@ export const POST = withApiMiddleware(
           ...(cleanOrderNumber ? { retailerOrderNumber: cleanOrderNumber } : {}),
           ...(cleanCarrier ? { carrier: cleanCarrier } : {}),
           ...(cleanTrackingNumber ? { trackingNumber: cleanTrackingNumber } : {}),
+          ...(confirmedUnitCount !== undefined ? { confirmedUnitCount } : {}),
         })
         : await registryService.confirmContribution(tokenPayload.contributorId, 'Guest');
 
@@ -283,6 +316,8 @@ export const POST = withApiMiddleware(
       return NextResponse.json({
         action: 'confirm',
         status: result.contributor.status,
+        amount: result.contributor.amount,
+        unitCount: result.contributor.unitCount ?? null,
         changed: result.changed,
         item: result.item ? maskRegistryItem(result.item) : null,
       });

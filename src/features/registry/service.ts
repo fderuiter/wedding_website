@@ -139,6 +139,7 @@ class RegistryService {
       name: string;
       email?: string | null;
       amount: number;
+      unitCount?: number | null;
       code?: string;
       message?: string | null;
       coverFee?: boolean;

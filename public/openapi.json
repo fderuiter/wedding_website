@@ -777,6 +777,21 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
+                          },
                           "createdAt": {
                             "anyOf": [
                               {
@@ -962,6 +977,21 @@
                           "uploaderName": {
                             "type": "string",
                             "maxLength": 100
+                          },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
                           },
                           "createdAt": {
                             "anyOf": [
@@ -1164,6 +1194,21 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
+                          },
                           "createdAt": {
                             "anyOf": [
                               {
@@ -1257,6 +1302,13 @@
                               "type": "number",
                               "minimum": 0,
                               "exclusiveMinimum": true
+                            },
+                            "unitCount": {
+                              "nullable": true,
+                              "type": "integer",
+                              "minimum": 0,
+                              "exclusiveMinimum": true,
+                              "maximum": 9007199254740991
                             },
                             "refundedAmount": {
                               "default": 0,
@@ -3909,6 +3961,21 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
+                          },
                           "createdAt": {
                             "anyOf": [
                               {
@@ -4100,6 +4167,21 @@
                           "uploaderName": {
                             "type": "string",
                             "maxLength": 100
+                          },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
                           },
                           "createdAt": {
                             "anyOf": [
@@ -4350,6 +4432,21 @@
                           "uploaderName": {
                             "type": "string",
                             "maxLength": 100
+                          },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
                           },
                           "createdAt": {
                             "anyOf": [
@@ -7303,6 +7400,10 @@
                             },
                             "country": {
                               "type": "string",
+                              "nullable": true
+                            },
+                            "unitCount": {
+                              "type": "number",
                               "nullable": true
                             },
                             "message": {
@@ -12902,6 +13003,13 @@
                             "type": "number",
                             "minimum": 0
                           },
+                          "unitCount": {
+                            "nullable": true,
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true,
+                            "maximum": 9007199254740991
+                          },
                           "refundedAmount": {
                             "type": "number",
                             "minimum": 0
@@ -14819,6 +14927,13 @@
                         "amount": {
                           "type": "number",
                           "minimum": 0
+                        },
+                        "unitCount": {
+                          "nullable": true,
+                          "type": "integer",
+                          "minimum": 0,
+                          "exclusiveMinimum": true,
+                          "maximum": 9007199254740991
                         },
                         "refundedAmount": {
                           "type": "number",
@@ -20759,6 +20874,10 @@
                       "type": "string",
                       "nullable": true
                     },
+                    "unitCount": {
+                      "type": "number",
+                      "nullable": true
+                    },
                     "message": {
                       "type": "string",
                       "nullable": true
@@ -21952,6 +22071,10 @@
                         },
                         "country": {
                           "type": "string",
+                          "nullable": true
+                        },
+                        "unitCount": {
+                          "type": "number",
                           "nullable": true
                         },
                         "message": {
@@ -24794,6 +24917,22 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "exportEligible": {
+                          "type": "boolean",
+                          "nullable": true
+                        },
+                        "exportBlockReason": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "sample",
+                            "rejected",
+                            "hidden",
+                            "entity_bound",
+                            "missing_url"
+                          ],
+                          "nullable": true
+                        },
                         "createdAt": {
                           "nullable": true,
                           "anyOf": [
@@ -25528,6 +25667,22 @@
                         },
                         "uploaderName": {
                           "type": "string",
+                          "nullable": true
+                        },
+                        "exportEligible": {
+                          "type": "boolean",
+                          "nullable": true
+                        },
+                        "exportBlockReason": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "sample",
+                            "rejected",
+                            "hidden",
+                            "entity_bound",
+                            "missing_url"
+                          ],
                           "nullable": true
                         },
                         "createdAt": {
@@ -26530,6 +26685,16 @@
                             "amount": {
                               "type": "number"
                             },
+                            "unitCount": {
+                              "type": "number",
+                              "nullable": true
+                            },
+                            "unitPrice": {
+                              "type": "number"
+                            },
+                            "requestedUnits": {
+                              "type": "number"
+                            },
                             "itemId": {
                               "type": "string"
                             },
@@ -26564,6 +26729,9 @@
                             "action",
                             "status",
                             "amount",
+                            "unitCount",
+                            "unitPrice",
+                            "requestedUnits",
                             "itemId",
                             "itemName",
                             "itemType",
@@ -26650,6 +26818,12 @@
                     "type": "string",
                     "minLength": 1
                   },
+                  "confirmedUnitCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "exclusiveMinimum": true,
+                    "maximum": 9007199254740991
+                  },
                   "retailerOrderNumber": {
                     "nullable": true,
                     "anyOf": [
@@ -26710,69 +26884,149 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
-                    },
-                    "data": {
+                  "anyOf": [
+                    {
                       "type": "object",
+                      "required": [
+                        "success",
+                        "data"
+                      ],
                       "properties": {
-                        "action": {
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
+                        "success": {
+                          "type": "boolean",
                           "enum": [
-                            "CANCELLED",
-                            "RESERVED",
-                            "CONFIRMED",
-                            "REFUNDED"
+                            true
                           ]
                         },
-                        "changed": {
-                          "type": "boolean"
-                        },
-                        "item": {
-                          "nullable": true,
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "additionalProperties": true
-                            },
-                            {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "additionalProperties": true
-                              }
-                            },
-                            {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "action": {
                               "type": "string"
                             },
-                            {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "CANCELLED",
+                                "RESERVED",
+                                "CONFIRMED",
+                                "REFUNDED"
+                              ]
+                            },
+                            "amount": {
                               "type": "number"
                             },
-                            {
+                            "unitCount": {
+                              "type": "number",
+                              "nullable": true
+                            },
+                            "changed": {
                               "type": "boolean"
+                            },
+                            "item": {
+                              "nullable": true,
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                  }
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
                             }
+                          },
+                          "required": [
+                            "action",
+                            "status",
+                            "amount",
+                            "unitCount",
+                            "changed",
+                            "item"
                           ]
                         }
-                      },
+                      }
+                    },
+                    {
+                      "type": "object",
                       "required": [
-                        "action",
-                        "status",
-                        "changed",
-                        "item"
-                      ]
+                        "success",
+                        "data"
+                      ],
+                      "properties": {
+                        "success": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "action": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "CANCELLED",
+                                "RESERVED",
+                                "CONFIRMED",
+                                "REFUNDED"
+                              ]
+                            },
+                            "changed": {
+                              "type": "boolean"
+                            },
+                            "item": {
+                              "nullable": true,
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "additionalProperties": true
+                                },
+                                {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                  }
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "status",
+                            "changed",
+                            "item"
+                          ]
+                        }
+                      }
                     }
-                  }
+                  ]
                 }
               }
             }
@@ -26901,6 +27155,13 @@
                     "type": "number",
                     "minimum": 0,
                     "exclusiveMinimum": true
+                  },
+                  "unitCount": {
+                    "nullable": true,
+                    "type": "integer",
+                    "minimum": 0,
+                    "exclusiveMinimum": true,
+                    "maximum": 9007199254740991
                   },
                   "code": {
                     "type": "string"
@@ -27566,6 +27827,21 @@
                         "type": "string",
                         "maxLength": 100
                       },
+                      "exportEligible": {
+                        "type": "boolean"
+                      },
+                      "exportBlockReason": {
+                        "nullable": true,
+                        "type": "string",
+                        "enum": [
+                          "sample",
+                          "pending",
+                          "rejected",
+                          "hidden",
+                          "entity_bound",
+                          "missing_url"
+                        ]
+                      },
                       "createdAt": {
                         "anyOf": [
                           {
@@ -28131,6 +28407,21 @@
                             "uploaderName": {
                               "type": "string",
                               "maxLength": 100
+                            },
+                            "exportEligible": {
+                              "type": "boolean"
+                            },
+                            "exportBlockReason": {
+                              "nullable": true,
+                              "type": "string",
+                              "enum": [
+                                "sample",
+                                "pending",
+                                "rejected",
+                                "hidden",
+                                "entity_bound",
+                                "missing_url"
+                              ]
                             },
                             "createdAt": {
                               "anyOf": [
@@ -28806,6 +29097,21 @@
                       "uploaderName": {
                         "type": "string",
                         "maxLength": 100
+                      },
+                      "exportEligible": {
+                        "type": "boolean"
+                      },
+                      "exportBlockReason": {
+                        "nullable": true,
+                        "type": "string",
+                        "enum": [
+                          "sample",
+                          "pending",
+                          "rejected",
+                          "hidden",
+                          "entity_bound",
+                          "missing_url"
+                        ]
                       },
                       "createdAt": {
                         "anyOf": [
@@ -31530,7 +31836,8 @@
                                     "type": "string",
                                     "enum": [
                                       "attending",
-                                      "declined"
+                                      "declined",
+                                      "pending"
                                     ]
                                   },
                                   "mealOptionId": {
@@ -31659,7 +31966,8 @@
                               "type": "string",
                               "enum": [
                                 "attending",
-                                "declined"
+                                "declined",
+                                "pending"
                               ]
                             },
                             "mealOptionId": {

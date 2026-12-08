@@ -28,6 +28,10 @@ import { Prisma } from '@prisma/client';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
+import {
+  isEligibleExportPhotoNodeData,
+  isPhotoNodeAllowedForMediaExport,
+} from '@/utils/exportEligibility';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import {
@@ -115,12 +119,7 @@ function deriveOriginalFilenameFromUrl(rawUrl: string): string | undefined {
 }
 
 function isEligiblePhotoNodeData(data: Record<string, any> | null | undefined): boolean {
-  if (!data || typeof data !== 'object') return false;
-  const status = typeof data.status === 'string' ? data.status.toUpperCase() : undefined;
-  if (status === 'PENDING' || status === 'REJECTED') return false;
-  if (data.isVisible === false || data.isVisible === 'false') return false;
-  if (data.isSample === true || data.isSample === 'true') return false;
-  return true;
+  return isEligibleExportPhotoNodeData(data);
 }
 
 function isMediaEntityBound(media: Record<string, any> | null | undefined): boolean {
@@ -567,11 +566,16 @@ function isNodeAllowedForMedia(
   media: Record<string, any> | undefined
 ): boolean {
   if (!media) return true;
-  if (media.isSample === true) return false;
-  if (!isMediaEntityBound(media)) return true;
-  const tags = Array.isArray(node.tags) ? node.tags : [];
-  const data = node.data || {};
-  return data.publishToGallery === true || tags.includes('guest-upload');
+  return isPhotoNodeAllowedForMediaExport(
+    {
+      tags: Array.isArray(node.tags) ? (node.tags as string[]) : [],
+      data: node.data,
+    },
+    {
+      isSample: media.isSample === true,
+      isEntityBound: isMediaEntityBound(media),
+    }
+  );
 }
 
 function buildItemFromNode(
