@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { THEME_PRESETS, THEME_PRESET_KEYS, getPresetTokens } from '../presets';
-import { generateDynamicStyles } from '@/lib/theme/stylesheet';
+import { generateThemeStylesheet } from '@/lib/theme/stylesheet';
 import { PrintableFloorplan } from '@/features/seating';
 
 describe('Print Token Theme Preset Integration', () => {
@@ -39,8 +39,12 @@ describe('Print Token Theme Preset Integration', () => {
     }
   });
 
-  test('generateDynamicStyles includes print tokens in both :root and .dark rules', () => {
-    const css = generateDynamicStyles('#B91C1C', '#B45309', 'romantic', {}, {}, {});
+  test('generateThemeStylesheet includes print tokens in both :root and .dark rules', () => {
+    const css = generateThemeStylesheet({
+      colorPrimary: '#B91C1C',
+      colorSecondary: '#B45309',
+      themePreset: 'romantic',
+    });
     expect(css).toContain('--print-bg:');
     expect(css).toContain('--print-text:');
     expect(css).toContain('--print-border:');

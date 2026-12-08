@@ -6,10 +6,7 @@ import { reviveDates } from '@/app/api/admin/maintenance/import/route';
 import {
   createAuditSnapshot,
   createBatchAuditSnapshots,
-  generateMonotonicSnapshotId,
-  generateMonotonicSnapshotMetadata,
   pruneSnapshotsBulk,
-  resetMonotonicSnapshotIdStateForTesting,
 } from '@/lib/audit';
 import { executeInTransaction } from '@/lib/transaction';
 import { prisma } from '@/lib/prisma';
@@ -416,65 +413,116 @@ describe('High-Throughput Safe Backup Import & Audit Pruning Utilities', () => {
     });
 
     it('mints strictly monotonic RFC 9562 UUIDv7 IDs across 5,000 same-millisecond snapshots and passes them to non-mock Prisma delegates', async () => {
-      resetMonotonicSnapshotIdStateForTesting();
       const fixedNow = 1_796_250_000_123;
       const uuidV7Regex =
         /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(fixedNow);
 
-      const ids: string[] = [];
-      for (let i = 0; i < 5_000; i++) {
-        const id = generateMonotonicSnapshotId(fixedNow);
-        expect(id).toMatch(uuidV7Regex);
-        if (i > 0) {
-          expect(id > ids[i - 1]).toBe(true);
-        }
-        ids.push(id);
+      try {
+        await jest.isolateModulesAsync(async () => {
+          const isolatedAudit = await import('@/lib/audit');
+          const batchPayloads: any[] = [];
+          const createdPayloads: any[] = [];
+          const createdManyPayloads: any[] = [];
+          const realDelegateClient = {
+            snapshotVersion: {
+              async create(args: any) {
+                createdPayloads.push(args.data);
+                return args.data;
+              },
+              async createMany(args: any) {
+                if (args.data.length === 5_000) {
+                  batchPayloads.push(...args.data);
+                } else {
+                  createdManyPayloads.push(...args.data);
+                }
+                return { count: args.data.length };
+              },
+            },
+          };
+
+          const records = Array.from({ length: 5_000 }, (_, i) => ({
+            id: `item-${i}`,
+            step: i,
+          }));
+
+          await isolatedAudit.createBatchAuditSnapshots(
+            'RegistryItem',
+            records,
+            'Admin',
+            realDelegateClient,
+            { skipPrune: true }
+          );
+
+          expect(batchPayloads).toHaveLength(5_000);
+          for (let i = 0; i < batchPayloads.length; i++) {
+            const id: string = batchPayloads[i].id;
+            expect(id).toMatch(uuidV7Regex);
+            if (i > 0) {
+              expect(id > batchPayloads[i - 1].id).toBe(true);
+            }
+          }
+
+          await isolatedAudit.createAuditSnapshot(
+            'RegistryItem',
+            'item-v7',
+            { step: 1 },
+            'Admin',
+            realDelegateClient,
+            { skipPrune: true }
+          );
+          await isolatedAudit.createBatchAuditSnapshots(
+            'RegistryItem',
+            [
+              { id: 'item-v7', step: 2 },
+              { id: 'item-v7', step: 3 },
+            ],
+            'Admin',
+            realDelegateClient,
+            { skipPrune: true }
+          );
+
+          expect(createdPayloads).toHaveLength(1);
+          expect(createdPayloads[0].id).toMatch(uuidV7Regex);
+          expect(createdPayloads[0].createdAt).toBeInstanceOf(Date);
+          expect(createdManyPayloads).toHaveLength(2);
+          expect(createdManyPayloads[0].id > createdPayloads[0].id).toBe(true);
+          expect(createdManyPayloads[1].id > createdManyPayloads[0].id).toBe(true);
+          expect(createdManyPayloads[0].createdAt.getTime()).toBeGreaterThanOrEqual(
+            createdPayloads[0].createdAt.getTime()
+          );
+          expect(createdManyPayloads[1].createdAt.getTime()).toBeGreaterThanOrEqual(
+            createdManyPayloads[0].createdAt.getTime()
+          );
+
+          // Even if wall clock steps backwards by 10ms, createdAt and id remain strictly non-decreasing
+          dateNowSpy.mockReturnValue(fixedNow + 50_000);
+          await isolatedAudit.createAuditSnapshot(
+            'RegistryItem',
+            'item-clock',
+            { step: 'forward' },
+            'Admin',
+            realDelegateClient,
+            { skipPrune: true }
+          );
+          dateNowSpy.mockReturnValue(fixedNow + 49_990);
+          await isolatedAudit.createAuditSnapshot(
+            'RegistryItem',
+            'item-clock',
+            { step: 'backward' },
+            'Admin',
+            realDelegateClient,
+            { skipPrune: true }
+          );
+
+          const forward = createdPayloads[1];
+          const backward = createdPayloads[2];
+          expect(backward.createdAt.getTime()).toBeGreaterThanOrEqual(forward.createdAt.getTime());
+          expect(backward.id > forward.id).toBe(true);
+        });
+      } finally {
+        dateNowSpy.mockRestore();
       }
-
-      const createdPayloads: any[] = [];
-      const createdManyPayloads: any[] = [];
-      const realDelegateClient = {
-        snapshotVersion: {
-          async create(args: any) {
-            createdPayloads.push(args.data);
-            return args.data;
-          },
-          async createMany(args: any) {
-            createdManyPayloads.push(...args.data);
-            return { count: args.data.length };
-          },
-        },
-      };
-
-      await createAuditSnapshot('RegistryItem', 'item-v7', { step: 1 }, 'Admin', realDelegateClient);
-      await createBatchAuditSnapshots(
-        'RegistryItem',
-        [
-          { id: 'item-v7', step: 2 },
-          { id: 'item-v7', step: 3 },
-        ],
-        'Admin',
-        realDelegateClient
-      );
-
-      expect(createdPayloads).toHaveLength(1);
-      expect(createdPayloads[0].id).toMatch(uuidV7Regex);
-      expect(createdPayloads[0].createdAt).toBeInstanceOf(Date);
-      expect(createdManyPayloads).toHaveLength(2);
-      expect(createdManyPayloads[0].id > createdPayloads[0].id).toBe(true);
-      expect(createdManyPayloads[1].id > createdManyPayloads[0].id).toBe(true);
-      expect(createdManyPayloads[0].createdAt.getTime()).toBeGreaterThanOrEqual(
-        createdPayloads[0].createdAt.getTime()
-      );
-      expect(createdManyPayloads[1].createdAt.getTime()).toBeGreaterThanOrEqual(
-        createdManyPayloads[0].createdAt.getTime()
-      );
-
-      // Even if wall clock steps backwards by 10ms, createdAt and id remain strictly non-decreasing
-      const forward = generateMonotonicSnapshotMetadata(fixedNow + 50_000);
-      const backward = generateMonotonicSnapshotMetadata(fixedNow + 49_990);
-      expect(backward.createdAt.getTime()).toBeGreaterThanOrEqual(forward.createdAt.getTime());
-      expect(backward.id > forward.id).toBe(true);
     });
   });
 });

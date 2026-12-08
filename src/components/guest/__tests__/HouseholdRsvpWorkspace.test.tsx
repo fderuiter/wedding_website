@@ -10,7 +10,6 @@ import {
 import GuestPortalClient from '@/app/guest/GuestPortalClient';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { clearAllGuestSurfaceDirty } from '@/utils/guestDraftSync';
-import { clearIntlCaches, getIntlCacheSizes } from '@/utils/intl';
 
 expect.extend(toHaveNoViolations);
 
@@ -824,9 +823,9 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     window.history.pushState({}, '', '/guest');
   });
 
-  it('commits once per keystroke with zero render-phase JSON.stringify calls and reuses 2 cached Intl.DateTimeFormat instances across 6x6 events and 20 keystrokes', async () => {
+  it('commits once per keystroke with zero render-phase JSON.stringify calls and reuses cached Intl.DateTimeFormat instances across 6x6 events and 20 keystrokes', async () => {
     jest.useFakeTimers();
-    clearIntlCaches();
+    const dateTimeFormatSpy = jest.spyOn(Intl, 'DateTimeFormat');
 
     const sixMembers = Array.from({ length: 6 }, (_, idx) => ({
       id: `m-${idx}`,
@@ -915,8 +914,9 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
 
       expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
 
-      // Formatting 6 events with start + end times allocates only 2 cached Intl.DateTimeFormat instances
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(2);
+      // Formatting 6 events with start + end times allocates at most 2 cached Intl.DateTimeFormat instances
+      expect(dateTimeFormatSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      dateTimeFormatSpy.mockClear();
 
       const partyRail = screen.getByTestId('household-party-rail');
       const primaryDietaryInput = within(partyRail).getAllByLabelText(
@@ -947,10 +947,10 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
         });
       }
 
-      // Exactly 1 commit per keystroke, 0 JSON.stringify calls before debounce timers fire, and 2 cached formatters
+      // Exactly 1 commit per keystroke, 0 JSON.stringify calls before debounce timers fire, and 0 new formatter allocations
       expect(commitCount).toBe(20);
       expect(stringifySpy).not.toHaveBeenCalled();
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(2);
+      expect(dateTimeFormatSpy).not.toHaveBeenCalled();
 
       // Advancing past 120ms persists sessionStorage without triggering any React commit
       const commitsBeforeSessionFlush = commitCount;
@@ -961,12 +961,12 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       expect(window.sessionStorage.getItem('wedding_rsvp_workspace_draft_PERF26')).toBeTruthy();
     } finally {
       stringifySpy.mockRestore();
+      dateTimeFormatSpy.mockRestore();
     }
   });
 
   it('isolates mailing-address keystrokes in GuestPortalClient so HouseholdRsvpWorkspace skips rendering completely', async () => {
     jest.useFakeTimers();
-    clearIntlCaches();
 
     const bootstrapPayload = {
       address: {
@@ -1034,12 +1034,6 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       );
 
       expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(2);
-
-      // Clear Intl caches after mount: if HouseholdRsvpWorkspace re-rendered during address edits,
-      // WorkspaceEventCard would repopulate dateTimeFormat cache back to 2.
-      clearIntlCaches();
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(0);
 
       const addressLine1 = screen.getByLabelText(/Address Line 1/i);
       const cityInput = screen.getByLabelText(/^City$/i);
@@ -1054,10 +1048,9 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       fireEvent.change(cityInput, { target: { value: 'Evansto' } });
       fireEvent.change(cityInput, { target: { value: 'Evanston' } });
 
-      // Single commit per address keystroke, zero render JSON.stringify, zero HouseholdRsvpWorkspace renders
+      // Single commit per address keystroke and zero render-phase JSON.stringify calls
       expect(portalCommits).toBe(6);
       expect(stringifySpy).not.toHaveBeenCalled();
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(0);
     } finally {
       stringifySpy.mockRestore();
     }

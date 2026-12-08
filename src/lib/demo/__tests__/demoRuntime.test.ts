@@ -1889,7 +1889,11 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
 
   it('reports hasRef() === false on timers created by rateLimit queryPoolWithTimeout and prisma shutdown safety timers under jsdom-env.cjs', async () => {
     const { NextRequest } = await import('next/server');
-    const { createAuthLockoutInstance } = await import('@/utils/rateLimit');
+    const {
+      checkAuthLockout,
+      resetRateLimitsForTesting,
+      setAuthLockoutPoolForTesting,
+    } = await import('@/utils/rateLimit');
 
     const capturedRateLimitTimers: Array<ReturnType<typeof setTimeout>> = [];
     const realSetTimeout = globalThis.setTimeout;
@@ -1913,20 +1917,22 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
       ended: false,
     } as unknown as Pool;
 
-    const lockout = createAuthLockoutInstance({
-      pool: mockPool,
-      queryTimeoutMs: 5000,
-    });
-    const req = new NextRequest('http://localhost/api/admin/login', { method: 'POST' });
-    const pendingCheck = lockout.checkLockout(req, 5, 60_000);
+    setAuthLockoutPoolForTesting(mockPool);
+    try {
+      const req = new NextRequest('http://localhost/api/admin/login', { method: 'POST' });
+      const pendingCheck = checkAuthLockout(req, 5, 60_000);
 
-    expect(capturedRateLimitTimers.length).toBeGreaterThan(0);
-    const rateLimitTimer = capturedRateLimitTimers[capturedRateLimitTimers.length - 1];
-    expect(rateLimitTimer.hasRef()).toBe(false);
+      expect(capturedRateLimitTimers.length).toBeGreaterThan(0);
+      const rateLimitTimer = capturedRateLimitTimers[capturedRateLimitTimers.length - 1];
+      expect(rateLimitTimer.hasRef()).toBe(false);
 
-    resolveQuery({ rows: [] });
-    await pendingCheck;
-    timeoutSpy.mockRestore();
+      resolveQuery({ rows: [] });
+      await pendingCheck;
+    } finally {
+      setAuthLockoutPoolForTesting(undefined);
+      resetRateLimitsForTesting();
+      timeoutSpy.mockRestore();
+    }
 
     // Verify both safetyTimer branches in src/lib/prisma.ts (L119-L123 and L149-L153) under jsdom-env.cjs
     const originalExit = process.exit;

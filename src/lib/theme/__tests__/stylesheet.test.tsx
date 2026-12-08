@@ -2,21 +2,16 @@ import fs from 'fs';
 import path from 'path';
 import { compile } from 'tailwindcss';
 import {
-  generateDynamicStyles,
   generateThemeStylesheet,
   sanitizeTokenValue,
   optimizeContrast,
   hexToRgb,
   getContrastRatio,
-  clearContrastCache,
 } from '../stylesheet';
 import { render } from '@testing-library/react';
 import { ThemeProvider } from '@/components/ThemeProvider';
 
 describe('Isomorphic Theme Stylesheet Generation', () => {
-  beforeEach(() => {
-    clearContrastCache();
-  });
 
   const sampleConfig = {
     colorPrimary: '#B91C1C',
@@ -172,7 +167,11 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
     // Default solid bg-primary (#B91C1C) paired with white text retains >= 6.47:1 contrast,
     // and lighter custom brand palettes calibrate --color-primary to >= 4.5:1 against white text in .dark
     expect(getContrastRatio(hexToRgb('#B91C1C'), whiteRgb)).toBeGreaterThanOrEqual(6.47);
-    const customLightBrandCss = generateDynamicStyles('#EF4444', '#F59E0B', 'classic');
+    const customLightBrandCss = generateThemeStylesheet({
+      colorPrimary: '#EF4444',
+      colorSecondary: '#F59E0B',
+      themePreset: 'classic',
+    });
     const customDarkSolidMatch = customLightBrandCss.match(/\.dark\s*\{[^}]+--color-primary:\s*(#[0-9a-fA-F]{6});/);
     const customDarkTextMatch = customLightBrandCss.match(
       /\.dark\s*\{[^}]+--color-primary-text:\s*(#[0-9a-fA-F]{6});/
@@ -212,14 +211,24 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
     expect(getContrastRatio(hexToRgb(expected600Primary), hexToRgb('#4B5563'))).toBeGreaterThanOrEqual(4.5);
 
     // Pre-merged default light preset tokens (e.g. --card-bg: #ffffff from getAppConfig) do not clobber .dark --card-bg
-    const preMergedLightCss = generateDynamicStyles('#B91C1C', '#B45309', 'classic', {
-      '--card-bg': '#ffffff',
+    const preMergedLightCss = generateThemeStylesheet({
+      colorPrimary: '#B91C1C',
+      colorSecondary: '#B45309',
+      themePreset: 'classic',
+      themeTokens: {
+        '--card-bg': '#ffffff',
+      },
     });
     expect(preMergedLightCss).toMatch(/\.dark\s*\{[\s\S]*?--card-bg:\s*#1f2937;/i);
 
     // Lighter custom dark --card-bg raises base dark calibration to stay >= 4.5:1
-    const lighterCardCss = generateDynamicStyles('#B91C1C', '#B45309', 'classic', {
-      '--card-bg': '#2d3748',
+    const lighterCardCss = generateThemeStylesheet({
+      colorPrimary: '#B91C1C',
+      colorSecondary: '#B45309',
+      themePreset: 'classic',
+      themeTokens: {
+        '--card-bg': '#2d3748',
+      },
     });
     const expectedLighterCardPrimary = optimizeContrast('#B91C1C', '#2d3748', 4.5);
     expect(lighterCardCss).toMatch(
@@ -550,10 +559,15 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
 
     for (const preset of THEME_PRESET_KEYS) {
       for (const palette of customPalettes) {
-        const css = generateDynamicStyles(palette.primary, palette.secondary, preset, {
-          '--toast-action-bg': '#ffffff',
-          '--toast-action-hover-bg': '#fef3c7',
-          '--toast-action-text': '#f59e0b',
+        const css = generateThemeStylesheet({
+          colorPrimary: palette.primary,
+          colorSecondary: palette.secondary,
+          themePreset: preset,
+          themeTokens: {
+            '--toast-action-bg': '#ffffff',
+            '--toast-action-hover-bg': '#fef3c7',
+            '--toast-action-text': '#f59e0b',
+          },
         });
 
         const rootBlock = css.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? '';
@@ -645,9 +659,14 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
 
   it('calibrates --btn-success-* and status tokens to >= 4.5:1 across presets and custom low-contrast overrides', () => {
     for (const preset of ['classic', 'modern', 'romantic', 'minimal', 'editorial']) {
-      const css = generateDynamicStyles('#B91C1C', '#B45309', preset, {
-        '--btn-success-bg': '#059669',
-        '--btn-success-hover-bg': '#10b981',
+      const css = generateThemeStylesheet({
+        colorPrimary: '#B91C1C',
+        colorSecondary: '#B45309',
+        themePreset: preset,
+        themeTokens: {
+          '--btn-success-bg': '#059669',
+          '--btn-success-hover-bg': '#10b981',
+        },
       });
 
       const bgMatches = [...css.matchAll(/--btn-success-bg:\s*(#[0-9a-fA-F]{6});/g)];
@@ -668,7 +687,7 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
     }
   });
 
-  it('clears disallowed CSS functions and backslashes in sanitizeTokenValue and skips empty overrides in generateDynamicStyles', () => {
+  it('clears disallowed CSS functions and backslashes in sanitizeTokenValue and skips empty overrides in generateThemeStylesheet', () => {
     expect(sanitizeTokenValue('url(https://evil.example/track.png)')).toBe('');
     expect(sanitizeTokenValue('URL ("https://evil.example/track.png")')).toBe('');
     expect(sanitizeTokenValue('@import "https://evil.example/evil.css"')).toBe('');
@@ -678,24 +697,22 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
     expect(sanitizeTokenValue('0.875rem')).toBe('0.875rem');
     expect(sanitizeTokenValue('rgba(15, 23, 42, 0.72)')).toBe('rgba(15, 23, 42, 0.72)');
 
-    const css = generateDynamicStyles(
-      '#B91C1C',
-      '#B45309',
-      'classic',
-      {
+    const css = generateThemeStylesheet({
+      colorPrimary: '#B91C1C',
+      colorSecondary: '#B45309',
+      themePreset: 'classic',
+      themeTokens: {
         '--btn-radius': 'url(https://evil.example/exfil.png)',
         '--card-bg': 'expression(alert(1))',
         '--custom-import': '@import "https://evil.example/a.css"',
         '--custom-escaped': '\\65\\78\\70\\72\\65\\73\\73\\69\\6f\\6e(alert(1))',
         '--custom-valid': '1.25rem',
       },
-      undefined,
-      undefined,
-      {
+      spacingScale: {
         spacingHeader: 'url(https://evil.example/spacer.png)',
         spacingCustomSafe: '32px',
-      }
-    );
+      },
+    });
 
     expect(css).not.toContain('evil.example');
     expect(css).not.toContain('expression(');
@@ -764,7 +781,11 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
       const outlineHoverBg = compositeRgbaOverHex(lightPreset['--btn-outline-hover-bg'], cardBg);
 
       for (const palette of palettes) {
-        const css = generateDynamicStyles(palette.primary, palette.secondary, preset);
+        const css = generateThemeStylesheet({
+          colorPrimary: palette.primary,
+          colorSecondary: palette.secondary,
+          themePreset: preset,
+        });
         const rootBlock = css.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? '';
         const lightDocMatch = css.match(/\[data-surface="light"\]\s*\{([\s\S]*?)\}/);
         expect(lightDocMatch).not.toBeNull();
@@ -939,7 +960,11 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
         { primary: '#F472B6', secondary: '#FACC15' },
         { primary: '#38BDF8', secondary: '#A3E635' },
       ]) {
-        const css = generateDynamicStyles(palette.primary, palette.secondary, preset);
+        const css = generateThemeStylesheet({
+          colorPrimary: palette.primary,
+          colorSecondary: palette.secondary,
+          themePreset: preset,
+        });
         const rootBlock = css.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? '';
         const solidPrimary = extractVar(rootBlock, '--color-primary');
         const solidSecondary = extractVar(rootBlock, '--color-secondary');
@@ -953,13 +978,18 @@ describe('Isomorphic Theme Stylesheet Generation', () => {
     }
 
     // 2. Custom low-contrast button background/hover overrides calibrate against paired label tokens in :root and .dark
-    const customF24Css = generateDynamicStyles('#F472B6', '#FACC15', 'romantic', {
-      '--btn-primary-bg': '#fbcfe8',
-      '--btn-primary-hover-bg': 'color-mix(in srgb, var(--color-primary, #F472B6) 88%, #ffffff)',
-      '--btn-primary-text': '#ffffff',
-      '--btn-secondary-bg': '#fef08a',
-      '--btn-secondary-hover-bg': '#fde047',
-      '--btn-secondary-text': '#ca8a04',
+    const customF24Css = generateThemeStylesheet({
+      colorPrimary: '#F472B6',
+      colorSecondary: '#FACC15',
+      themePreset: 'romantic',
+      themeTokens: {
+        '--btn-primary-bg': '#fbcfe8',
+        '--btn-primary-hover-bg': 'color-mix(in srgb, var(--color-primary, #F472B6) 88%, #ffffff)',
+        '--btn-primary-text': '#ffffff',
+        '--btn-secondary-bg': '#fef08a',
+        '--btn-secondary-hover-bg': '#fde047',
+        '--btn-secondary-text': '#ca8a04',
+      },
     });
 
     const rootCustom = customF24Css.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? '';

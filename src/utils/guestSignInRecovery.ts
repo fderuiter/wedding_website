@@ -3,7 +3,7 @@ import { z } from 'zod';
 export const RECOVERY_CONFIRMATION_MESSAGE =
   "If your details match an invited household with saved contact information, we've sent a personal one-click sign-in link.";
 
-export const HOUSEHOLD_RECOVERY_COOLDOWN_MS = 10 * 60 * 1000;
+const HOUSEHOLD_RECOVERY_COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_COOLDOWN_ENTRIES = 5_000;
 
 const ALLOWED_SMTP_PORTS = new Set([25, 465, 587, 2525]);
@@ -603,8 +603,4 @@ export function markHouseholdRecoverySent(
   const expiresAt = nowMs + cooldownMs;
   householdRecoveryCooldownMap.set(householdKey, expiresAt);
   return expiresAt;
-}
-
-export function resetHouseholdRecoveryCooldownsForTests(): void {
-  householdRecoveryCooldownMap.clear();
 }

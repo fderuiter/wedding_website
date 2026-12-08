@@ -149,14 +149,6 @@ function normalizeNominatimItem(raw: NominatimRawItem): GeocodeCandidate | null 
 }
 
 /**
- * Clears the in-memory geocoding LRU cache and outbound rate-limit window for deterministic unit testing.
- */
-export function resetGeocodeStateForTesting(): void {
-  geocodeLruCache.clear();
-  outboundTimestamps = [];
-}
-
-/**
  * Searches a key-free public geocoding provider (OpenStreetMap Nominatim) via SSRF-hardened `safeFetch`
  * with a 5-second timeout, bounded LRU response caching, and outbound rate limiting.
  */

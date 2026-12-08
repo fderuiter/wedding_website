@@ -46,7 +46,7 @@ interface RateLimitBehaviorOptions {
 
 export type RateLimitBucket = 'general' | 'auth';
 
-export const MAX_RATE_LIMIT_KEYS = 10000;
+const MAX_RATE_LIMIT_KEYS = 10000;
 const DEFAULT_AUTH_LOCKOUT_LIMIT = 5;
 const GENERAL_IP_CEILING_MULTIPLIER = 5;
 const MIN_GENERAL_IP_CEILING = 20;
@@ -205,7 +205,7 @@ function isIpScopedGeneralRoute(
   );
 }
 
-export function normalizeApiPathname(pathname: string): string {
+function normalizeApiPathname(pathname: string): string {
   if (!pathname) return '';
   const cleaned = pathname.length > 1 ? pathname.replace(/\/+$/, '') || '/' : pathname;
   if (!cleaned.startsWith('/api/')) {
@@ -408,7 +408,7 @@ function isStoreEntryLockedOut(
  * canonicalizing IPv4-mapped IPv6 addresses, stripping IPv6 zone identifiers, and
  * validating via `node:net` `isIP`.
  */
-export function sanitizeIpToken(rawToken: string): string | null {
+function sanitizeIpToken(rawToken: string): string | null {
   if (!rawToken || typeof rawToken !== 'string') {
     return null;
   }
@@ -448,7 +448,7 @@ export function sanitizeIpToken(rawToken: string): string | null {
   return null;
 }
 
-export function getClientIp(req: NextRequest): string {
+function getClientIp(req: NextRequest): string {
   if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'ip')) {
     try {
       delete (req as { ip?: string }).ip;
@@ -740,7 +740,7 @@ function buildRateLimitKey(rawPathname: string, identifier: string, keyPrefix?: 
  * Hashes a client-IP-scoped lockout key with HMAC-SHA256 using GUEST_SESSION_SECRET
  * so raw IP addresses are never stored in PostgreSQL.
  */
-export function hashAuthLockoutKey(rawKey: string): string {
+function hashAuthLockoutKey(rawKey: string): string {
   const isProduction = (process.env.NODE_ENV || env.NODE_ENV) === 'production';
   const secret = isProduction
     ? (env.GUEST_SESSION_SECRET || process.env.GUEST_SESSION_SECRET || '')
@@ -834,7 +834,7 @@ export interface AuthLockoutInstance {
   getLocalStoreSize: () => number;
 }
 
-export function createAuthLockoutInstance(options?: {
+function createAuthLockoutInstance(options?: {
   pool?: Pool | null;
   store?: RateLimitStore;
   queryTimeoutMs?: number;
@@ -1057,16 +1057,6 @@ export async function recordAuthFailure(
   keyPrefix?: string,
   instance: AuthLockoutInstance = defaultAuthLockoutInstance,
   limit: number = DEFAULT_AUTH_LOCKOUT_LIMIT
-): Promise<void> {
-  return instance.recordFailure(req, windowMs, keyPrefix, limit);
-}
-
-export async function recordFailedAuthAttempt(
-  req: NextRequest,
-  limit: number = DEFAULT_AUTH_LOCKOUT_LIMIT,
-  windowMs: number = 15 * 60 * 1000,
-  keyPrefix?: string,
-  instance: AuthLockoutInstance = defaultAuthLockoutInstance
 ): Promise<void> {
   return instance.recordFailure(req, windowMs, keyPrefix, limit);
 }

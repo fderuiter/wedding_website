@@ -29,7 +29,7 @@ export interface LabelThemeOptions {
   skipUnaddressed?: boolean;
 }
 
-export function resolvePdfFont(fontInput?: string): 'Helvetica' | 'Times-Roman' | 'Courier' | string {
+function resolvePdfFont(fontInput?: string): 'Helvetica' | 'Times-Roman' | 'Courier' | string {
   if (!fontInput || typeof fontInput !== 'string') {
     return 'Helvetica';
   }
@@ -55,7 +55,7 @@ export function resolvePdfFont(fontInput?: string): 'Helvetica' | 'Times-Roman' 
   return 'Helvetica';
 }
 
-export function resolvePdfColor(colorInput?: string, fallback: string = '#111827'): string {
+function resolvePdfColor(colorInput?: string, fallback: string = '#111827'): string {
   if (!colorInput || typeof colorInput !== 'string') {
     return fallback;
   }
@@ -224,7 +224,7 @@ export function resolveContributorPostalAddress(
   };
 }
 
-export function formatAddressLines(data: AddressContributorInput): string[] {
+function formatAddressLines(data: AddressContributorInput): string[] {
   const lines: string[] = [];
 
   const name = (data.name || data.invitationCode?.guestName || '').trim();
@@ -421,20 +421,4 @@ export function generatePdfLabelSheetStream(
       }
     },
   });
-}
-
-export async function generatePdfLabelSheet(
-  contributors: AddressContributorInput[],
-  template: LabelTemplate = 'avery_5160',
-  themeOptions?: LabelThemeOptions
-): Promise<Buffer> {
-  const stream = generatePdfLabelSheetStream(contributors, template, themeOptions);
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) chunks.push(value);
-  }
-  return Buffer.concat(chunks);
 }

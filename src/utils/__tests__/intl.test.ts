@@ -1,13 +1,13 @@
-import {
-  formatCurrency,
-  formatDate,
-  clearIntlCaches,
-  getIntlCacheSizes,
-} from '../intl';
+let formatCurrency: typeof import('../intl').formatCurrency;
+let formatDate: typeof import('../intl').formatDate;
 
 describe('intl utils', () => {
   beforeEach(() => {
-    clearIntlCaches();
+    jest.resetModules();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const intlModule = require('../intl') as typeof import('../intl');
+    formatCurrency = intlModule.formatCurrency;
+    formatDate = intlModule.formatDate;
   });
 
   describe('formatCurrency', () => {
@@ -87,7 +87,6 @@ describe('intl utils', () => {
       formatCurrency(30, 'USD', 'en-US');
 
       expect(numberFormatSpy).toHaveBeenCalledTimes(1);
-      expect(getIntlCacheSizes().numberFormat).toBe(1);
 
       numberFormatSpy.mockRestore();
     });
@@ -101,7 +100,6 @@ describe('intl utils', () => {
       formatDate(new Date(), opts, 'en-US');
 
       expect(dateTimeFormatSpy).toHaveBeenCalledTimes(1);
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(1);
 
       dateTimeFormatSpy.mockRestore();
     });
@@ -113,44 +111,57 @@ describe('intl utils', () => {
       formatDate('2026-01-01', { month: 'long', year: 'numeric' }, 'en-US');
 
       expect(dateTimeFormatSpy).toHaveBeenCalledTimes(1);
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(1);
 
       dateTimeFormatSpy.mockRestore();
     });
 
     test('enforces max capacity bound of 100 entries and FIFO eviction for numberFormatCache', () => {
-      // Fill cache up to 100 entries with distinct locales
-      for (let i = 0; i < 100; i++) {
-        formatCurrency(100, 'USD', `en-US-x-l${i}`);
-      }
-      expect(getIntlCacheSizes().numberFormat).toBe(100);
-
-      // Accessing existing entry #0 shouldn't change cache size or evict anything
-      formatCurrency(100, 'USD', 'en-US-x-l0');
-      expect(getIntlCacheSizes().numberFormat).toBe(100);
-
-      // Adding 101st entry should trigger FIFO eviction of en-US-x-l0
-      formatCurrency(100, 'USD', 'en-US-x-l100');
-      expect(getIntlCacheSizes().numberFormat).toBe(100);
-
-      // Verify en-US-x-l0 was evicted by spying on Intl.NumberFormat and calling en-US-x-l0 again
       const numberFormatSpy = jest.spyOn(Intl, 'NumberFormat');
-      formatCurrency(100, 'USD', 'en-US-x-l0'); // should recreate
-      expect(numberFormatSpy).toHaveBeenCalledTimes(1);
-      expect(getIntlCacheSizes().numberFormat).toBe(100);
+      try {
+        // Fill cache up to 100 entries with distinct locales
+        for (let i = 0; i < 100; i++) {
+          formatCurrency(100, 'USD', `en-US-x-l${i}`);
+        }
+        expect(numberFormatSpy).toHaveBeenCalledTimes(100);
 
-      numberFormatSpy.mockRestore();
+        // Accessing existing entry #0 should hit cache and not allocate a new formatter
+        formatCurrency(100, 'USD', 'en-US-x-l0');
+        expect(numberFormatSpy).toHaveBeenCalledTimes(100);
+
+        // Adding 101st entry triggers FIFO eviction of en-US-x-l0
+        formatCurrency(100, 'USD', 'en-US-x-l100');
+        expect(numberFormatSpy).toHaveBeenCalledTimes(101);
+
+        // Accessing en-US-x-l0 again must recreate it because it was evicted
+        formatCurrency(100, 'USD', 'en-US-x-l0');
+        expect(numberFormatSpy).toHaveBeenCalledTimes(102);
+      } finally {
+        numberFormatSpy.mockRestore();
+      }
     });
 
     test('enforces max capacity bound of 100 entries and FIFO eviction for dateTimeFormatCache', () => {
-      for (let i = 0; i < 100; i++) {
-        formatDate(new Date(), { month: 'short' }, `en-US-x-l${i}`);
-      }
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(100);
+      const dateTimeFormatSpy = jest.spyOn(Intl, 'DateTimeFormat');
+      try {
+        for (let i = 0; i < 100; i++) {
+          formatDate(new Date(2026, 0, 15), { month: 'short' }, `en-US-x-l${i}`);
+        }
+        expect(dateTimeFormatSpy).toHaveBeenCalledTimes(100);
 
-      // Add 101st entry
-      formatDate(new Date(), { month: 'short' }, 'en-US-x-l100');
-      expect(getIntlCacheSizes().dateTimeFormat).toBe(100);
+        // Accessing existing entry #0 should hit cache
+        formatDate(new Date(2026, 0, 15), { month: 'short' }, 'en-US-x-l0');
+        expect(dateTimeFormatSpy).toHaveBeenCalledTimes(100);
+
+        // Adding 101st entry triggers FIFO eviction of en-US-x-l0
+        formatDate(new Date(2026, 0, 15), { month: 'short' }, 'en-US-x-l100');
+        expect(dateTimeFormatSpy).toHaveBeenCalledTimes(101);
+
+        // Accessing en-US-x-l0 again with a fresh options object must recreate it
+        formatDate(new Date(2026, 0, 15), { month: 'short' }, 'en-US-x-l0');
+        expect(dateTimeFormatSpy).toHaveBeenCalledTimes(102);
+      } finally {
+        dateTimeFormatSpy.mockRestore();
+      }
     });
   });
 
