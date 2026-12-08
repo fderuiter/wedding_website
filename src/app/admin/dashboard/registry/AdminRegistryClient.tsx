@@ -40,6 +40,11 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
 import { formatCurrency, formatDate } from '@/utils/intl';
 import { isDemoRuntimeFlagActive } from '@/lib/demo/runtimeFlag';
+import {
+  isActiveContributorStatus,
+  isGroupGiftModeLocked,
+  normalizeContributorStatus,
+} from '@/lib/registry/capacityMath';
 import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
 type RegistryLayoutVariant = 'desktop' | 'mobile';
@@ -241,10 +246,7 @@ function hasActiveClaimsOrFunding(item: RegistryItem): boolean {
   if (item.purchased || (Number(item.amountContributed) || 0) > 0) {
     return true;
   }
-  return (item.contributors || []).some((c) => {
-    const st = (c.status || 'CONFIRMED').toUpperCase();
-    return st === 'RESERVED' || st === 'CONFIRMED';
-  });
+  return (item.contributors || []).some((c) => isActiveContributorStatus(c.status));
 }
 
 function getRowScopedPendingContributorId(
@@ -257,16 +259,6 @@ function getRowScopedPendingContributorId(
   return item.contributors.some((c) => c.id === pendingContributorId)
     ? pendingContributorId
     : null;
-}
-
-function normalizeContributorStatus(status?: string | null): ContributorStatus {
-  const normalized = (status || 'CONFIRMED').toUpperCase();
-  return normalized === 'RESERVED' ||
-    normalized === 'CONFIRMED' ||
-    normalized === 'CANCELLED' ||
-    normalized === 'REFUNDED'
-    ? (normalized as ContributorStatus)
-    : 'CONFIRMED';
 }
 
 const ContributionsList = memo(function ContributionsList({
@@ -293,8 +285,8 @@ const ContributionsList = memo(function ContributionsList({
     <ul className="text-xs space-y-2">
       {contributors.map((c, idx) => {
         const transactionRef = c.stripeChargeId || c.stripePaymentIntentId;
-        const normalizedStatus = (c.status || 'CONFIRMED').toUpperCase();
-        const isInactive = normalizedStatus === 'CANCELLED' || normalizedStatus === 'REFUNDED';
+        const normalizedStatus = normalizeContributorStatus(c.status);
+        const isInactive = !isActiveContributorStatus(normalizedStatus);
         const isRowBusy = Boolean(c.id && pendingContributorId === c.id);
 
         return (
@@ -628,31 +620,7 @@ const RegistryItemFundingStatus = memo(function RegistryItemFundingStatus({
           ? 100
           : 0;
 
-  const unitPriceCents = Math.round((Number(item.price) || 0) * 100);
-  const legacyDollarContributedCents = Array.isArray(item.contributors) && item.contributors.length > 0
-    ? item.contributors.reduce((sum, contributor) => {
-      const status = String(contributor?.status || 'CONFIRMED').toUpperCase();
-      if (status !== 'RESERVED' && status !== 'CONFIRMED') return sum;
-      if (
-        typeof contributor?.unitCount === 'number' &&
-        Number.isInteger(contributor.unitCount) &&
-        contributor.unitCount > 0
-      ) {
-        return sum;
-      }
-      const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
-      const refundedCents = Math.max(
-        0,
-        Math.round((Number(contributor?.refundedAmount) || 0) * 100)
-      );
-      return sum + Math.max(0, grossCents - refundedCents);
-    }, 0)
-    : Math.round(contributed * 100);
-  const isGroupModeLocked =
-    !isFund &&
-    Boolean(item.isGroupGift) &&
-    legacyDollarContributedCents > 0 &&
-    (unitPriceCents <= 0 || legacyDollarContributedCents % unitPriceCents !== 0);
+  const isGroupModeLocked = isGroupGiftModeLocked(item);
 
   const summaryText = isFund
     ? `${item.purchased ? 'Funded' : 'Open'} · ${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)}`
@@ -1359,10 +1327,9 @@ export default function AdminRegistryPage() {
   const handleResetClaims = useCallback(
     async (item: RegistryItem) => {
       const itemLabel = item.name || item.id;
-      const activeContributors = (item.contributors || []).filter((c) => {
-        const st = (c.status || 'CONFIRMED').toUpperCase();
-        return st === 'RESERVED' || st === 'CONFIRMED';
-      });
+      const activeContributors = (item.contributors || []).filter((c) =>
+        isActiveContributorStatus(c.status)
+      );
       const hasVerifiedPayment = activeContributors.some((c) =>
         Boolean(c.stripePaymentIntentId || c.stripeChargeId)
       );
