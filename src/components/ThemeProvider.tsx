@@ -20,6 +20,7 @@ import {
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
+export type RsvpAccessMode = 'CODE_ONLY' | 'PASSCODE_AND_NAME' | 'OPEN_NAME_LOOKUP';
 
 export type ThemePhysics = {
   accessibilityImpulse: number;
@@ -55,6 +56,7 @@ type ThemeContextType = {
   contactEmail: string;
   contactPhone: string;
   isMessagingActive: boolean;
+  rsvpAccessMode: RsvpAccessMode;
   showAddToCalendar: boolean;
   themePrimary: string;
   themeSecondary: string;
@@ -92,6 +94,7 @@ const ThemeContext = createContext<ThemeContextType>({
   contactEmail: '',
   contactPhone: '',
   isMessagingActive: false,
+  rsvpAccessMode: 'PASSCODE_AND_NAME',
   showAddToCalendar: true,
   themePrimary: '#B91C1C',
   themeSecondary: '#B45309',
@@ -214,6 +217,7 @@ type ThemeProviderProps = {
     contactPhone?: string | null;
     twilioFromNumber?: string | null;
     isMessagingActive?: boolean | null;
+    rsvpAccessMode?: RsvpAccessMode | string | null;
     showAddToCalendar?: boolean | null;
     modules?: unknown;
     colorPrimary?: string | null;
@@ -286,6 +290,11 @@ function normalizeThemeConfig(propConfig?: ThemeProviderProps['config']) {
     contactEmail: propConfig?.contactEmail || '',
     contactPhone: propConfig?.contactPhone || propConfig?.twilioFromNumber || '',
     isMessagingActive: Boolean(propConfig?.isMessagingActive),
+    rsvpAccessMode:
+      propConfig?.rsvpAccessMode === 'CODE_ONLY' ||
+      propConfig?.rsvpAccessMode === 'OPEN_NAME_LOOKUP'
+        ? (propConfig.rsvpAccessMode as RsvpAccessMode)
+        : ('PASSCODE_AND_NAME' as RsvpAccessMode),
     showAddToCalendar:
       typeof propConfig?.showAddToCalendar === 'boolean' ? propConfig.showAddToCalendar : true,
     modules: propConfig?.modules,
@@ -614,6 +623,7 @@ export function ThemeProvider({
     contactEmail: config.contactEmail || '',
     contactPhone: config.contactPhone || '',
     isMessagingActive: Boolean(config.isMessagingActive),
+    rsvpAccessMode: config.rsvpAccessMode,
     showAddToCalendar: config.resolvedShowAddToCalendar,
     ...theme,
     fontHeading,

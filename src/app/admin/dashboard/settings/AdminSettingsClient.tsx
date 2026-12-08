@@ -1063,6 +1063,7 @@ export default function AdminSettingsPage() {
                 rsvpDeadlineDate={localConfig.rsvpDeadlineDate || ''}
                 rsvpGracePeriodHours={localConfig.rsvpGracePeriodHours ?? 0}
                 rsvpClosedMessage={localConfig.rsvpClosedMessage || ''}
+                rsvpAccessMode={localConfig.rsvpAccessMode || 'PASSCODE_AND_NAME'}
                 timezone={localConfig.timezone || ''}
                 onChange={handleChange}
                 onToggleRsvpOpen={handleToggleRsvpOpen}

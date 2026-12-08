@@ -57,6 +57,7 @@ export interface SettingsDraftConfig {
   rsvpDeadlineDate?: string;
   rsvpGracePeriodHours?: number;
   rsvpClosedMessage?: string;
+  rsvpAccessMode?: 'CODE_ONLY' | 'PASSCODE_AND_NAME' | 'OPEN_NAME_LOOKUP' | string;
   heroTitle?: string;
   heroSubtitle?: string;
   storyText?: string;

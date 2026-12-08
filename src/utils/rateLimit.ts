@@ -99,6 +99,7 @@ function isAuthLockoutRoute(pathname: string, method: string = 'GET'): boolean {
     normalized === '/api/admin/login' ||
     normalized === '/api/guest/login' ||
     normalized === '/api/guest/lookup' ||
+    normalized === '/api/guest/name-lookup' ||
     (normalized === '/api/guest/recover' && upperMethod === 'POST') ||
     (normalized === '/api/admin/setup' && upperMethod === 'POST') ||
     normalized === '/api/registry/validate-code'

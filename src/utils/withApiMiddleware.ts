@@ -52,6 +52,7 @@ function isAuthLockoutRoute(pathname: string, method: string): boolean {
     pathname === '/api/admin/login' ||
     pathname === '/api/guest/login' ||
     pathname === '/api/guest/lookup' ||
+    pathname === '/api/guest/name-lookup' ||
     (pathname === '/api/guest/recover' && upperMethod === 'POST') ||
     (pathname === '/api/admin/setup' && upperMethod === 'POST') ||
     pathname === '/api/registry/validate-code'
@@ -72,9 +73,12 @@ function shouldRecordAuthLockoutAttempt(
   }
   const upperMethod = method.toUpperCase();
   return (
-    (pathname === '/api/guest/lookup' || pathname === '/api/guest/recover') &&
-    upperMethod === 'POST' &&
-    status === 200
+    ((pathname === '/api/guest/lookup' ||
+      pathname === '/api/guest/recover' ||
+      pathname === '/api/guest/name-lookup') &&
+      upperMethod === 'POST' &&
+      status === 200) ||
+    (pathname === '/api/guest/name-lookup' && upperMethod === 'POST' && status === 400)
   );
 }
 
@@ -101,6 +105,7 @@ function isInviteRevocationExcludedApiPath(normalizedPathname: string): boolean 
     normalizedPathname === '/api/cron' ||
     normalizedPathname.startsWith('/api/cron/') ||
     normalizedPathname === '/api/guest/login' ||
+    normalizedPathname === '/api/guest/name-lookup' ||
     normalizedPathname === '/api/guest/recover' ||
     normalizedPathname === '/api/guest/session' ||
     normalizedPathname === '/api/guest/address' ||

@@ -151,6 +151,8 @@ function buildOpenApiRequestInit(
     body = { code: firstInvite?.code ?? 'DEMO2026' };
   } else if (resolvedPath === '/api/guest/lookup') {
     body = { query: firstInvite?.guestName ?? 'Alex' };
+  } else if (resolvedPath === '/api/guest/name-lookup') {
+    body = { fullName: firstInvite?.guestName ?? 'Eleanor Vance' };
   } else if (resolvedPath === '/api/guest/address/public') {
     body = {
       guestName: 'Casey Taylor',
