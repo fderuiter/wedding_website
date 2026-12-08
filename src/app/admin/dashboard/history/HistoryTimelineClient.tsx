@@ -16,6 +16,7 @@ import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table';
 import { formatDate } from '@/utils/intl';
 import { formatEntitySectionLabel } from '@/utils/adminLabels';
+import { isBatchSummaryEntityId } from '@/utils/versionSnapshots';
 import { apiClient } from '@/features/admin';
 import type { BroadcastHistoryItem } from '@/features/broadcast';
 import { useAdminBroadcast } from '@/hooks/admin/useAdminBroadcast';
@@ -104,6 +105,8 @@ function HistoryTimelineContent({
     setTabSelection({ sourceTab: requestedTab, value: nextTab });
   };
   const [selectedBroadcast, setSelectedBroadcast] = useState<BroadcastHistoryItem | null>(null);
+  const [pendingRestoreVersion, setPendingRestoreVersion] = useState<any | null>(null);
+  const [restoringVersion, setRestoringVersion] = useState(false);
 
   const queryClient = useQueryClient();
   const { addToast, confirm } = useToast();
@@ -150,14 +153,18 @@ function HistoryTimelineContent({
   const showDetailError =
     Boolean(broadcastDetailError) && !hasPreloadedRecipients && !fetchedBroadcastDetail;
 
-  const handleRestore = async (versionId: string) => {
-    if (!(await confirm('Are you sure you want to restore this version? This will instantly replace the Live content.'))) return;
+  const handleConfirmRestore = async () => {
+    if (!pendingRestoreVersion || restoringVersion) return;
+    setRestoringVersion(true);
     try {
-      await apiClient.post(`/api/admin/versions/${versionId}/restore`);
+      await apiClient.post(`/api/admin/versions/${pendingRestoreVersion.id}/restore`);
       addToast('Restored successfully.', 'success');
+      setPendingRestoreVersion(null);
       fetchVersions(page, limit, { background: true });
     } catch (e: any) {
       addToast(e.message || 'Failed to restore.', 'error');
+    } finally {
+      setRestoringVersion(false);
     }
   };
 
@@ -262,10 +269,35 @@ function HistoryTimelineContent({
                   )}
                   {versions.map((v) => {
                     const isDelete = v.data?.deleted === true;
+                    const formattedTimestamp = formatDate(v.createdAt, {
+                      year: 'numeric',
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    });
+                    const sectionLabel = formatEntitySectionLabel(v.entityType);
+                    const summaryLabel =
+                      typeof v.summaryLabel === 'string' && v.summaryLabel.trim().length > 0
+                        ? v.summaryLabel.trim()
+                        : null;
+                    const isRestorable =
+                      v.restorable !== false && !isBatchSummaryEntityId(v.entityId);
+                    const restoreSrContext = summaryLabel
+                      ? `${sectionLabel}: ${summaryLabel} from ${formattedTimestamp}`
+                      : `${sectionLabel} from ${formattedTimestamp} (${v.id})`;
                     return (
                       <TableRow key={v.id}>
-                        <TableCell>{formatDate(v.createdAt, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</TableCell>
-                        <TableCell className="font-semibold">{formatEntitySectionLabel(v.entityType)}</TableCell>
+                        <TableCell>{formattedTimestamp}</TableCell>
+                        <TableCell className="font-semibold">
+                          <div>{sectionLabel}</div>
+                          {summaryLabel && (
+                            <div className="text-xs font-normal text-gray-600 dark:text-gray-300 mt-0.5">
+                              {summaryLabel}
+                            </div>
+                          )}
+                        </TableCell>
                         <TableCell>{v.author || 'System'}</TableCell>
                         <TableCell>
                           <span className={`px-2 py-1 rounded-full text-xs font-bold ${isDelete ? 'bg-red-100 text-red-800' : 'bg-blue-100 text-blue-800'}`}>
@@ -273,13 +305,20 @@ function HistoryTimelineContent({
                           </span>
                         </TableCell>
                         <TableCell>
-                          <Button 
-                            size="sm" 
-                            variant="primary" 
-                            onClick={() => handleRestore(v.id)}
-                          >
-                            Restore
-                          </Button>
+                          {isRestorable ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              srContext={restoreSrContext}
+                              onClick={() => setPendingRestoreVersion(v)}
+                            >
+                              Restore
+                            </Button>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200">
+                              Summary only
+                            </span>
+                          )}
                         </TableCell>
                       </TableRow>
                     );
@@ -423,6 +462,78 @@ function HistoryTimelineContent({
           </div>
         )}
       </SegmentedTabPanel>
+
+      {/* Snapshot Restore Confirmation Dialog */}
+      {pendingRestoreVersion && (
+        <Dialog
+          isOpen={Boolean(pendingRestoreVersion)}
+          onClose={() => {
+            if (!restoringVersion) {
+              setPendingRestoreVersion(null);
+            }
+          }}
+          title="Confirm Version Restore"
+          role="alertdialog"
+          className="max-w-lg"
+        >
+          <div className="space-y-4">
+            <p className="text-sm text-gray-700 dark:text-gray-200">
+              Restoring this snapshot will replace the current live record with the saved state below.
+            </p>
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm bg-gray-50 dark:bg-zinc-800 p-3 rounded-lg border border-gray-200 dark:border-zinc-700">
+              <div>
+                <dt className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400">Section</dt>
+                <dd className="font-semibold text-gray-900 dark:text-gray-100">
+                  {formatEntitySectionLabel(pendingRestoreVersion.entityType)}
+                </dd>
+              </div>
+              {pendingRestoreVersion.summaryLabel && (
+                <div>
+                  <dt className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400">Target Item</dt>
+                  <dd className="font-medium text-gray-900 dark:text-gray-100">
+                    {pendingRestoreVersion.summaryLabel}
+                  </dd>
+                </div>
+              )}
+              <div>
+                <dt className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400">Snapshot Date</dt>
+                <dd className="text-gray-900 dark:text-gray-100">
+                  {formatDate(pendingRestoreVersion.createdAt, {
+                    year: 'numeric',
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400">Author</dt>
+                <dd className="text-gray-900 dark:text-gray-100">
+                  {pendingRestoreVersion.author || 'System'}
+                </dd>
+              </div>
+            </dl>
+            <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-zinc-700">
+              <Button
+                variant="secondary"
+                disabled={restoringVersion}
+                onClick={() => setPendingRestoreVersion(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                busy={restoringVersion}
+                onClick={() => void handleConfirmRestore()}
+              >
+                {restoringVersion ? 'Restoring...' : 'Confirm Restore'}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
 
       {/* Broadcast Details Modal */}
       {selectedBroadcast && resolvedBroadcast && (
