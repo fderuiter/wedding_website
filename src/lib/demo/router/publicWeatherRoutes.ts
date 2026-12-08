@@ -101,7 +101,8 @@ export async function handlePublicAndWeatherRoutes(
   if (path === '/api/photos' && method === 'GET') {
     const dataset = getActiveArchetypeDataset();
     const sinceParam = url.searchParams.get('since');
-    let sinceTime = 0;
+    const includeQr = url.searchParams.get('includeQr')?.trim().toLowerCase() !== 'false';
+    let sinceTime: number | undefined;
     if (sinceParam) {
       const parsed = new Date(sinceParam).getTime();
       if (Number.isNaN(parsed)) {
@@ -122,7 +123,7 @@ export async function handlePublicAndWeatherRoutes(
 
     const approvedPhotos = allActivePhotos
       .filter((p) => {
-        if (sinceTime > 0) {
+        if (sinceTime !== undefined) {
           const updated = new Date(p.updatedAt || p.createdAt).getTime();
           return updated > sinceTime;
         }
@@ -142,6 +143,15 @@ export async function handlePublicAndWeatherRoutes(
         updatedAt: p.updatedAt,
       }));
 
+    if (!includeQr) {
+      return jsonResponse({
+        success: true,
+        photos: approvedPhotos,
+        data: approvedPhotos,
+        ...(sinceTime !== undefined ? { activeIds: allActivePhotos.map((p) => p.nodeId) } : {}),
+      });
+    }
+
     const tokenVersion = getDemoPhotoQrTokenVersion();
     const activeUploadUrl = `${url.origin}${withBasePath('/photos')}?tab=guest&v=${tokenVersion}`;
     const configuredBase = (dataset.siteConfig.baseUrl || url.origin).trim().replace(/\/+$/, '');
@@ -155,7 +165,7 @@ export async function handlePublicAndWeatherRoutes(
       activeUploadUrl,
       configuredUploadUrl,
       tokenVersion,
-      ...(sinceTime > 0 ? { activeIds: allActivePhotos.map((p) => p.nodeId) } : {}),
+      ...(sinceTime !== undefined ? { activeIds: allActivePhotos.map((p) => p.nodeId) } : {}),
     });
   }
 

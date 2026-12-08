@@ -25705,6 +25705,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "includeQr",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -25714,44 +25722,73 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean",
-                      "enum": [
-                        true
-                      ]
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "success": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "photos": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "nullable": true
+                          }
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "photos"
+                      ],
+                      "additionalProperties": true
                     },
-                    "photos": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "additionalProperties": true,
-                        "nullable": true
-                      }
-                    },
-                    "uploadUrl": {
-                      "type": "string"
-                    },
-                    "activeUploadUrl": {
-                      "type": "string"
-                    },
-                    "configuredUploadUrl": {
-                      "type": "string",
-                      "nullable": true
-                    },
-                    "tokenVersion": {
-                      "type": "number"
+                    {
+                      "type": "object",
+                      "properties": {
+                        "success": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "photos": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "nullable": true
+                          }
+                        },
+                        "uploadUrl": {
+                          "type": "string"
+                        },
+                        "activeUploadUrl": {
+                          "type": "string"
+                        },
+                        "configuredUploadUrl": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "tokenVersion": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "photos",
+                        "uploadUrl",
+                        "activeUploadUrl",
+                        "configuredUploadUrl",
+                        "tokenVersion"
+                      ],
+                      "additionalProperties": true
                     }
-                  },
-                  "required": [
-                    "success",
-                    "photos",
-                    "uploadUrl",
-                    "activeUploadUrl",
-                    "configuredUploadUrl",
-                    "tokenVersion"
-                  ],
-                  "additionalProperties": true
+                  ]
                 }
               }
             }
@@ -31643,16 +31680,6 @@
           },
           "401": {
             "description": "Unauthorized",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {

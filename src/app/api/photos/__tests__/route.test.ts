@@ -229,4 +229,48 @@ describe('GET /api/photos', () => {
     expect(jsonV2.activeUploadUrl).not.toBe(jsonV1.activeUploadUrl);
     expect(jsonV2.uploadUrl).toBe(jsonV2.configuredUploadUrl);
   });
+
+  it('skips AppConfig token lookup and omits signed QR URLs when includeQr=false is requested', async () => {
+    mockGetPublicPhotos.mockResolvedValueOnce([
+      {
+        id: 'photo-ordered-1',
+        type: 'Photo',
+        createdAt: new Date('2026-06-20T18:00:00.000Z'),
+        updatedAt: new Date('2026-06-20T18:05:00.000Z'),
+        data: {
+          url: '/uploads/photos/ordered-1.jpg',
+          title: 'Ordered Photo',
+          displayOrder: 3,
+          status: 'APPROVED',
+          isVisible: true,
+        },
+      },
+    ] as any);
+    mockGetActivePublicPhotoIds.mockResolvedValueOnce(['photo-ordered-1']);
+
+    const req = new NextRequest(
+      'http://localhost:3000/api/photos?since=2026-06-20T18:00:00.000Z&includeQr=false'
+    );
+    const res = await GET(req);
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(json.activeIds).toEqual(['photo-ordered-1']);
+    expect(json.photos).toEqual([
+      expect.objectContaining({
+        id: 'photo-ordered-1',
+        displayOrder: 3,
+      }),
+    ]);
+    expect(json.uploadUrl).toBeUndefined();
+    expect(json.activeUploadUrl).toBeUndefined();
+    expect(json.configuredUploadUrl).toBeUndefined();
+    expect(json.tokenVersion).toBeUndefined();
+    expect(mockFindFirstPrismaAppConfig).not.toHaveBeenCalled();
+    expect(mockGetPublicPhotos).toHaveBeenCalledWith({
+      since: new Date('2026-06-20T18:00:00.000Z'),
+    });
+    expect(mockGetActivePublicPhotoIds).toHaveBeenCalledTimes(1);
+  });
 });

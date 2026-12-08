@@ -2,53 +2,73 @@
  * Stateless utilities for converting, validating, and formatting schedule timestamps.
  */
 
-interface ZonedWallClockParts {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
+import {
+  getZonedDateTimeParts,
+  isValidCalendarDateParts,
+  isValidIanaTimeZone,
+  resolveZonedDateTimeInstant,
+  setBoundedCacheEntry,
+} from './zonedDateTime';
+
+export { isValidIanaTimeZone };
+
+const LOCAL_FORMATTER_CACHE_KEY = '__LOCAL__';
+
+const SUB_EVENT_SCHEDULE_FORMATTER_CACHE = new Map<
+  string,
+  { dateTimeFmt: Intl.DateTimeFormat; timeOnlyFmt: Intl.DateTimeFormat }
+>();
+
+const FRIENDLY_TIMEZONE_FORMATTER_CACHE = new Map<
+  string,
+  Intl.DateTimeFormat | null
+>();
+
+function getSubEventScheduleFormatters(tz?: string): {
+  dateTimeFmt: Intl.DateTimeFormat;
+  timeOnlyFmt: Intl.DateTimeFormat;
+} {
+  const cacheKey = tz ?? LOCAL_FORMATTER_CACHE_KEY;
+  let cached = SUB_EVENT_SCHEDULE_FORMATTER_CACHE.get(cacheKey);
+  if (!cached) {
+    cached = {
+      dateTimeFmt: new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        ...(tz ? { timeZone: tz } : {}),
+      }),
+      timeOnlyFmt: new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        ...(tz ? { timeZone: tz } : {}),
+      }),
+    };
+    setBoundedCacheEntry(SUB_EVENT_SCHEDULE_FORMATTER_CACHE, cacheKey, cached);
+  }
+  return cached;
 }
 
-export function isValidIanaTimeZone(timeZone?: string | null): timeZone is string {
-  if (!timeZone || typeof timeZone !== 'string' || !timeZone.trim()) {
-    return false;
+function getFriendlyTimezoneFormatter(
+  validTimeZone: string,
+  style: 'longGeneric' | 'shortGeneric' | 'short'
+): Intl.DateTimeFormat | null {
+  const cacheKey = `${validTimeZone}:${style}`;
+  if (FRIENDLY_TIMEZONE_FORMATTER_CACHE.has(cacheKey)) {
+    return FRIENDLY_TIMEZONE_FORMATTER_CACHE.get(cacheKey) ?? null;
   }
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: timeZone.trim() });
-    return true;
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: validTimeZone,
+      timeZoneName: style,
+    });
+    setBoundedCacheEntry(FRIENDLY_TIMEZONE_FORMATTER_CACHE, cacheKey, formatter);
+    return formatter;
   } catch {
-    return false;
+    setBoundedCacheEntry(FRIENDLY_TIMEZONE_FORMATTER_CACHE, cacheKey, null);
+    return null;
   }
-}
-
-function getZonedWallParts(date: Date, timeZone: string): ZonedWallClockParts {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
-
-  const getNum = (type: string): number => {
-    const val = parts.find((p) => p.type === type)?.value;
-    return val ? Number.parseInt(val, 10) : 0;
-  };
-
-  const rawHour = getNum('hour');
-  return {
-    year: getNum('year'),
-    month: getNum('month'),
-    day: getNum('day'),
-    hour: rawHour === 24 ? 0 : rawHour,
-    minute: getNum('minute'),
-    second: getNum('second'),
-  };
 }
 
 export function toDateTimeLocalValue(
@@ -61,13 +81,13 @@ export function toDateTimeLocalValue(
   }
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  const pad = (n: number) => String(n).padStart(2, '0');
 
   if (isValidIanaTimeZone(timeZone)) {
-    const parts = getZonedWallParts(date, timeZone.trim());
-    return `${String(parts.year).padStart(4, '0')}-${pad(parts.month)}-${pad(parts.day)}T${pad(parts.hour)}:${pad(parts.minute)}`;
+    const parts = getZonedDateTimeParts(date, timeZone.trim());
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
   }
 
+  const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
@@ -87,50 +107,15 @@ export function fromDateTimeLocalValue(
     const minute = Number.parseInt(localMatch[5], 10);
     const second = localMatch[6] ? Number.parseInt(localMatch[6], 10) : 0;
 
-    if (
-      month < 1 ||
-      month > 12 ||
-      day < 1 ||
-      day > 31 ||
-      hour < 0 ||
-      hour > 23 ||
-      minute < 0 ||
-      minute > 59 ||
-      second < 0 ||
-      second > 59
-    ) {
+    if (!isValidCalendarDateParts(year, month, day)) {
       return null;
     }
 
-    const calendarCheck = new Date(Date.UTC(year, month - 1, day));
-    if (
-      calendarCheck.getUTCFullYear() !== year ||
-      calendarCheck.getUTCMonth() !== month - 1 ||
-      calendarCheck.getUTCDate() !== day
-    ) {
-      return null;
-    }
-
-    const tz = timeZone.trim();
-    const targetUtcLike = Date.UTC(year, month - 1, day, hour, minute, second);
-    let guessMs = targetUtcLike;
-
-    for (let i = 0; i < 3; i++) {
-      const rendered = getZonedWallParts(new Date(guessMs), tz);
-      const renderedUtcLike = Date.UTC(
-        rendered.year,
-        rendered.month - 1,
-        rendered.day,
-        rendered.hour,
-        rendered.minute,
-        rendered.second
-      );
-      const diff = targetUtcLike - renderedUtcLike;
-      if (diff === 0) break;
-      guessMs += diff;
-    }
-
-    return new Date(guessMs).toISOString();
+    const resolved = resolveZonedDateTimeInstant(
+      { year, month, day, hour, minute, second },
+      timeZone.trim()
+    );
+    return resolved ? resolved.instant.toISOString() : null;
   }
 
   const date = new Date(trimmed);
@@ -182,25 +167,13 @@ export function formatSubEventSchedule(
 
   if (!validStart && !validEnd) return null;
 
-  const dateTimeFmt = new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    ...(tz ? { timeZone: tz } : {}),
-  });
-
-  const timeOnlyFmt = new Intl.DateTimeFormat('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-    ...(tz ? { timeZone: tz } : {}),
-  });
+  const { dateTimeFmt, timeOnlyFmt } = getSubEventScheduleFormatters(tz);
 
   if (validStart && validEnd) {
     let sameDay: boolean;
     if (tz) {
-      const startParts = getZonedWallParts(validStart, tz);
-      const endParts = getZonedWallParts(validEnd, tz);
+      const startParts = getZonedDateTimeParts(validStart, tz);
+      const endParts = getZonedDateTimeParts(validEnd, tz);
       sameDay =
         startParts.year === endParts.year &&
         startParts.month === endParts.month &&
@@ -242,11 +215,10 @@ export function formatFriendlyTimezone(
   const ref = Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
 
   const extractTzName = (style: 'longGeneric' | 'shortGeneric' | 'short'): string => {
+    const formatter = getFriendlyTimezoneFormatter(raw, style);
+    if (!formatter) return '';
     try {
-      const part = new Intl.DateTimeFormat('en-US', {
-        timeZone: raw,
-        timeZoneName: style,
-      })
+      const part = formatter
         .formatToParts(ref)
         .find((p) => p.type === 'timeZoneName')?.value;
       return part ? part.trim() : '';

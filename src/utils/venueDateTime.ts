@@ -6,6 +6,15 @@
  * while healing legacy `T00:00:00.000Z` UTC-midnight records without schema migrations.
  */
 
+import {
+  getZonedDateTimeParts,
+  isValidDateOnly,
+  resolveIanaTimeZone,
+  resolveZonedDateTimeInstant,
+  setBoundedCacheEntry,
+} from './zonedDateTime';
+
+export { isValidDateOnly };
 export const DEFAULT_CEREMONY_TIME = '16:00';
 
 const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -13,20 +22,6 @@ const TIME_24H_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const LEGACY_UTC_MIDNIGHT_STRING_REGEX =
   /^\d{4}-\d{2}-\d{2}T00:00(?::00(?:\.0{1,6})?)?(?:Z|[+-]00:?00)$/i;
 
-interface ZonedDateTimeParts {
-  year: string;
-  month: string;
-  day: string;
-  hour: string;
-  minute: string;
-  second: string;
-}
-
-const VALID_TIMEZONE_CACHE = new Map<string, boolean>([
-  ['UTC', true],
-  ['GMT', true],
-]);
-const ZONED_PARTS_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 const CEREMONY_CONFIRMATION_FORMATTER_CACHE = new Map<
   string,
   { dateFormatter: Intl.DateTimeFormat; timeFormatter: Intl.DateTimeFormat }
@@ -37,24 +32,6 @@ const DEFAULT_WEDDING_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
   year: 'numeric',
 };
 const WEDDING_DATE_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
-
-function getZonedPartsFormatter(validTimeZone: string): Intl.DateTimeFormat {
-  let formatter = ZONED_PARTS_FORMATTER_CACHE.get(validTimeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: validTimeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-    ZONED_PARTS_FORMATTER_CACHE.set(validTimeZone, formatter);
-  }
-  return formatter;
-}
 
 function getCeremonyConfirmationFormatters(validTimeZone: string): {
   dateFormatter: Intl.DateTimeFormat;
@@ -77,7 +54,11 @@ function getCeremonyConfirmationFormatters(validTimeZone: string): {
         timeZone: validTimeZone,
       }),
     };
-    CEREMONY_CONFIRMATION_FORMATTER_CACHE.set(validTimeZone, cached);
+    setBoundedCacheEntry(
+      CEREMONY_CONFIRMATION_FORMATTER_CACHE,
+      validTimeZone,
+      cached,
+    );
   }
   return cached;
 }
@@ -90,44 +71,7 @@ export function resolveVenueTimezone(
   timeZone?: string | null,
   fallback: string = 'UTC',
 ): string {
-  if (!timeZone || typeof timeZone !== 'string') return fallback;
-  const trimmed = timeZone.trim();
-  if (!trimmed) return fallback;
-  if (trimmed === 'UTC' || trimmed === 'GMT') return trimmed;
-  const cachedValid = VALID_TIMEZONE_CACHE.get(trimmed);
-  if (cachedValid !== undefined) {
-    return cachedValid ? trimmed : fallback;
-  }
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
-    VALID_TIMEZONE_CACHE.set(trimmed, true);
-    return trimmed;
-  } catch {
-    VALID_TIMEZONE_CACHE.set(trimmed, false);
-    return fallback;
-  }
-}
-
-/**
- * Validates that a string is a real calendar date in `YYYY-MM-DD` format.
- */
-export function isValidDateOnly(value?: string | null): boolean {
-  if (!value || typeof value !== 'string') return false;
-  const match = DATE_ONLY_REGEX.exec(value.trim());
-  if (!match) return false;
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-
-  const probe = new Date(Date.UTC(year, month - 1, day));
-  return (
-    !Number.isNaN(probe.getTime()) &&
-    probe.getUTCFullYear() === year &&
-    probe.getUTCMonth() === month - 1 &&
-    probe.getUTCDate() === day
-  );
+  return resolveIanaTimeZone(timeZone, fallback);
 }
 
 /**
@@ -161,46 +105,6 @@ function isLegacyUtcMidnightDate(date: Date): boolean {
   );
 }
 
-function getZonedDateTimeParts(
-  date: Date,
-  validTimeZone: string,
-): ZonedDateTimeParts {
-  const parts = getZonedPartsFormatter(validTimeZone).formatToParts(date);
-
-  const lookup: Record<string, string> = {};
-  for (const part of parts) {
-    if (part.type !== 'literal') {
-      lookup[part.type] = part.value;
-    }
-  }
-
-  const rawHour = lookup.hour || '00';
-  const normalizedHour = rawHour === '24' ? '00' : rawHour.padStart(2, '0');
-
-  return {
-    year: (lookup.year || '1970').padStart(4, '0'),
-    month: (lookup.month || '01').padStart(2, '0'),
-    day: (lookup.day || '01').padStart(2, '0'),
-    hour: normalizedHour,
-    minute: (lookup.minute || '00').padStart(2, '0'),
-    second: (lookup.second || '00').padStart(2, '0'),
-  };
-}
-
-function getOffsetMinutesAtInstant(instant: Date, validTimeZone: string): number {
-  const parts = getZonedDateTimeParts(instant, validTimeZone);
-  const wallUtcMs = Date.UTC(
-    Number(parts.year),
-    Number(parts.month) - 1,
-    Number(parts.day),
-    Number(parts.hour),
-    Number(parts.minute),
-    Number(parts.second),
-  );
-  const instantSecondsMs = Math.trunc(instant.getTime() / 1000) * 1000;
-  return Math.round((wallUtcMs - instantSecondsMs) / 60000);
-}
-
 /**
  * Converts a local `YYYY-MM-DD` date and `HH:MM` ceremony start time in `timeZone`
  * into its exact UTC `Date` instant using DST-safe iterative offset convergence.
@@ -218,30 +122,21 @@ export function resolveVenueDateTimeInstant(
   const timeMatch = TIME_24H_REGEX.exec(resolvedTime);
   if (!timeMatch) return null;
 
-  const year = Number(dateMatch[1]);
-  const month = Number(dateMatch[2]);
-  const day = Number(dateMatch[3]);
-  const hour = Number(timeMatch[1]);
-  const minute = Number(timeMatch[2]);
-
-  const targetWallUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
-  if (Number.isNaN(targetWallUtcMs)) return null;
-
-  const validTimeZone = resolveVenueTimezone(timeZone);
-
-  const offset0 = getOffsetMinutesAtInstant(
-    new Date(targetWallUtcMs),
-    validTimeZone,
+  const resolved = resolveZonedDateTimeInstant(
+    {
+      year: Number(dateMatch[1]),
+      month: Number(dateMatch[2]),
+      day: Number(dateMatch[3]),
+      hour: Number(timeMatch[1]),
+      minute: Number(timeMatch[2]),
+      second: 0,
+    },
+    timeZone,
   );
-  const candidate1Ms = targetWallUtcMs - offset0 * 60000;
-  const offset1 = getOffsetMinutesAtInstant(
-    new Date(candidate1Ms),
-    validTimeZone,
-  );
-  let finalMs = targetWallUtcMs - offset1 * 60000;
+  if (!resolved) return null;
 
-  const candidateInstant = new Date(finalMs);
-  if (isLegacyUtcMidnightDate(candidateInstant)) {
+  let finalMs = resolved.instant.getTime();
+  if (isLegacyUtcMidnightDate(resolved.instant)) {
     // Disambiguate an explicit wall-clock ceremony instant that coincides with 00:00:00.000Z
     // (e.g. 17:00 PDT in America/Los_Angeles) from unhealed legacy date-only UTC-midnight rows.
     finalMs += 1;
@@ -375,7 +270,7 @@ export function formatVenueWeddingDate(
         ...DEFAULT_WEDDING_DATE_OPTIONS,
         timeZone: validTimeZone,
       });
-      WEDDING_DATE_FORMATTER_CACHE.set(validTimeZone, formatter);
+      setBoundedCacheEntry(WEDDING_DATE_FORMATTER_CACHE, validTimeZone, formatter);
     }
     return formatter.format(normalized);
   }

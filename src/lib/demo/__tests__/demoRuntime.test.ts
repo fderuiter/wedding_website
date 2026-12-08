@@ -1072,10 +1072,25 @@ describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
       const photosInitial = await (await window.fetch('/api/photos')).json();
       expect(Array.isArray(photosInitial.photos)).toBe(true);
       expect(photosInitial.photos.length).toBeGreaterThan(0);
+      expect(photosInitial.uploadUrl).toEqual(expect.any(String));
+      expect(photosInitial.tokenVersion).toEqual(expect.any(Number));
       const photosSince = await (
         await window.fetch('/api/photos?since=2026-02-01T00%3A00%3A00.000Z')
       ).json();
       expect(photosSince.photos).toEqual([]);
+      expect(Array.isArray(photosSince.activeIds)).toBe(true);
+      expect(photosSince.activeIds.length).toBe(photosInitial.photos.length);
+      const photosNoQr = await (
+        await window.fetch('/api/photos?since=2026-02-01T00%3A00%3A00.000Z&includeQr=false')
+      ).json();
+      expect(photosNoQr.photos).toEqual([]);
+      expect(photosNoQr.activeIds).toEqual(photosSince.activeIds);
+      expect(photosNoQr.uploadUrl).toBeUndefined();
+      expect(photosNoQr.activeUploadUrl).toBeUndefined();
+      expect(photosNoQr.configuredUploadUrl).toBeUndefined();
+      expect(photosNoQr.tokenVersion).toBeUndefined();
+      const photosInvalidSince = await window.fetch('/api/photos?since=not-a-date');
+      expect(photosInvalidSince.status).toBe(400);
       expect(Array.isArray((await (await window.fetch('/api/media')).json()).data)).toBe(true);
       const moderationPayload = await (
         await window.fetch('/api/admin/photos/moderation')
@@ -1889,7 +1904,11 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
 
   it('reports hasRef() === false on timers created by rateLimit queryPoolWithTimeout and prisma shutdown safety timers under jsdom-env.cjs', async () => {
     const { NextRequest } = await import('next/server');
-    const { createAuthLockoutInstance } = await import('@/utils/rateLimit');
+    const {
+      checkAuthLockout,
+      resetRateLimitsForTesting,
+      setAuthLockoutPoolForTesting,
+    } = await import('@/utils/rateLimit');
 
     const capturedRateLimitTimers: Array<ReturnType<typeof setTimeout>> = [];
     const realSetTimeout = globalThis.setTimeout;
@@ -1913,20 +1932,22 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
       ended: false,
     } as unknown as Pool;
 
-    const lockout = createAuthLockoutInstance({
-      pool: mockPool,
-      queryTimeoutMs: 5000,
-    });
-    const req = new NextRequest('http://localhost/api/admin/login', { method: 'POST' });
-    const pendingCheck = lockout.checkLockout(req, 5, 60_000);
+    setAuthLockoutPoolForTesting(mockPool);
+    try {
+      const req = new NextRequest('http://localhost/api/admin/login', { method: 'POST' });
+      const pendingCheck = checkAuthLockout(req, 5, 60_000);
 
-    expect(capturedRateLimitTimers.length).toBeGreaterThan(0);
-    const rateLimitTimer = capturedRateLimitTimers[capturedRateLimitTimers.length - 1];
-    expect(rateLimitTimer.hasRef()).toBe(false);
+      expect(capturedRateLimitTimers.length).toBeGreaterThan(0);
+      const rateLimitTimer = capturedRateLimitTimers[capturedRateLimitTimers.length - 1];
+      expect(rateLimitTimer.hasRef()).toBe(false);
 
-    resolveQuery({ rows: [] });
-    await pendingCheck;
-    timeoutSpy.mockRestore();
+      resolveQuery({ rows: [] });
+      await pendingCheck;
+    } finally {
+      setAuthLockoutPoolForTesting(undefined);
+      resetRateLimitsForTesting();
+      timeoutSpy.mockRestore();
+    }
 
     // Verify both safetyTimer branches in src/lib/prisma.ts (L119-L123 and L149-L153) under jsdom-env.cjs
     const originalExit = process.exit;

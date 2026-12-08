@@ -1,9 +1,13 @@
 import {
   APP_CONFIG_SECRET_KEYS,
+  BACKUP_DOMAIN_TABLES,
+  buildBackupTruncateSql,
+  buildTieredBackupInsertQueries,
   hasNonEmptySecret,
   mergeAppConfigSecrets,
   parseOptionalDate,
   sanitizeAppConfigForBackup,
+  sanitizeInvitationCodeForBackup,
   sanitizeSnapshotForBackup,
   stripAppConfigSecrets,
 } from '../backupPersistence';
@@ -123,5 +127,143 @@ describe('backupPersistence helpers', () => {
     });
     expect((sanitized.data as Record<string, unknown>).smtpPass).toBeUndefined();
     expect((sanitized.data as Record<string, unknown>).multisiteEnabled).toBeUndefined();
+  });
+
+  it('sanitizes rsvpDraft out of InvitationCode extraFields', () => {
+    const invite = {
+      id: 'inv-1',
+      code: 'ABC123',
+      extraFields: { shuttleNeeded: true, rsvpDraft: { step: 2, notes: 'wip' } },
+    };
+    const sanitized = sanitizeInvitationCodeForBackup(invite);
+    expect(sanitized.extraFields).toEqual({ shuttleNeeded: true });
+    expect((invite.extraFields as Record<string, unknown>).rsvpDraft).toBeDefined();
+  });
+
+  it('builds a single schema-qualified TRUNCATE TABLE statement covering all 18 domain tables without CASCADE or AuthLockout', () => {
+    const sql = buildBackupTruncateSql(
+      'postgresql://wedding:secret@localhost:5432/wedding_db?schema=tenant_ceremony',
+    );
+    expect(sql.startsWith('TRUNCATE TABLE ')).toBe(true);
+    expect(sql).not.toMatch(/\bCASCADE\b/i);
+    expect(sql).not.toContain('AuthLockout');
+    expect(BACKUP_DOMAIN_TABLES).toHaveLength(18);
+    expect(sql).toContain('"tenant_ceremony"."SnapshotVersion"');
+    expect(sql).toContain('"tenant_ceremony"."AppConfig"');
+    for (const table of BACKUP_DOMAIN_TABLES) {
+      expect(sql).toContain(`"tenant_ceremony"."${table}"`);
+    }
+  });
+
+  it('builds up to 4 FK-ordered jsonb_to_recordset insert queries with custom schema and enum qualification and explicit column lists', () => {
+    const customUrl =
+      'postgresql://wedding:secret@localhost:5432/wedding_db?schema=tenant_ceremony';
+    const plans = buildTieredBackupInsertQueries(
+      {
+        appConfig: [
+          {
+            id: 'global',
+            partner1Name: 'Alex',
+            smtpHost: null,
+            smtpPort: null,
+            createdAt: new Date('2026-09-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+          },
+        ],
+        media: [
+          {
+            id: 'm1',
+            url: '/images/hero.jpg',
+            createdAt: new Date('2026-09-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+          },
+        ],
+        snapshotVersion: [
+          {
+            id: 'snap-1',
+            entityType: 'AppConfig',
+            entityId: 'global',
+            data: { id: 'global', partner1Name: 'Alex' },
+            author: 'Admin',
+            createdAt: new Date('2026-09-01T00:00:00.000Z'),
+          },
+        ],
+        weddingPartyMember: [
+          {
+            id: 'wp1',
+            name: 'Morgan',
+            role: 'Best Person',
+            bio: 'Friend',
+            side: 'BRIDE',
+            photoId: 'm1',
+            createdAt: new Date('2026-09-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+          },
+        ],
+        invitationCode: [
+          {
+            id: 'inv1',
+            code: 'CODE1',
+            guestName: 'Guest 1',
+            partyTags: ['family'],
+            plusOneSeatNumbers: [1, 2],
+            createdAt: new Date('2026-09-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+          },
+        ],
+        householdMember: [
+          {
+            id: 'hm1',
+            invitationCodeId: 'inv1',
+            fullName: 'Guest 1',
+            createdAt: new Date('2026-09-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+          },
+        ],
+        subEventMemberRsvp: [
+          {
+            id: 'mr1',
+            subEventRsvpId: 'rsvp1',
+            householdMemberId: 'hm1',
+            status: 'attending',
+          },
+        ],
+      },
+      customUrl,
+    );
+
+    expect(plans.map((p) => p.tier)).toEqual([1, 2, 3, 4]);
+
+    // Tier 1: AppConfig, Media, SnapshotVersion -> 1 CTE query, 3 JSONB bind params
+    const tier1Sql = plans[0].segments.join('$PARAM');
+    expect(plans[0].tables).toEqual(['AppConfig', 'Media', 'SnapshotVersion']);
+    expect(plans[0].params).toHaveLength(3);
+    expect(tier1Sql).toContain('WITH "ins_0" AS (INSERT INTO "tenant_ceremony"."AppConfig"');
+    expect(tier1Sql).toContain('"tenant_ceremony"."SnapshotVersion"');
+    expect(tier1Sql).toContain('ON CONFLICT DO NOTHING');
+    // Omitted columns like colorPrimary are excluded so PostgreSQL applies SQL defaults
+    expect(tier1Sql).not.toContain('"colorPrimary"');
+    // Explicit nulls on smtpHost/smtpPort are preserved in JSONB payload
+    const appConfigJson = JSON.parse(plans[0].params[0]);
+    expect(appConfigJson[0].smtpHost).toBeNull();
+    expect(appConfigJson[0].smtpPort).toBeNull();
+
+    // Tier 2: InvitationCode, WeddingPartyMember -> schema-qualified enum cast
+    const tier2Sql = plans[1].segments.join('$PARAM');
+    expect(plans[1].tables).toEqual(['InvitationCode', 'WeddingPartyMember']);
+    expect(plans[1].params).toHaveLength(2);
+    expect(tier2Sql).toContain('r."side"::"tenant_ceremony"."WeddingPartySide"');
+    expect(tier2Sql).toContain('"partyTags" text[]');
+    expect(tier2Sql).toContain('"plusOneSeatNumbers" integer[]');
+
+    // Tier 3: HouseholdMember (single table -> direct INSERT without CTE wrapper)
+    const tier3Sql = plans[2].segments.join('$PARAM');
+    expect(plans[2].tables).toEqual(['HouseholdMember']);
+    expect(plans[2].params).toHaveLength(1);
+    expect(tier3Sql.startsWith('INSERT INTO "tenant_ceremony"."HouseholdMember"')).toBe(true);
+
+    // Tier 4: SubEventMemberRsvp (missing updatedAt auto-populated)
+    const tier4Json = JSON.parse(plans[3].params[0]);
+    expect(typeof tier4Json[0].updatedAt).toBe('string');
   });
 });

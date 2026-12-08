@@ -24,7 +24,7 @@ function isMockDelegateFn(fn: unknown): boolean {
  * sequentially never suffer from Wasm/OS clock skew or random UUIDv4 tie-breaks
  * under `ORDER BY "createdAt" DESC, "id" DESC`.
  */
-export function generateMonotonicSnapshotMetadata(
+function generateMonotonicSnapshotMetadata(
   nowMs: number = Date.now()
 ): { id: string; createdAt: Date } {
   let ts = Math.max(0, Math.floor(nowMs));
@@ -56,15 +56,6 @@ export function generateMonotonicSnapshotMetadata(
     id: `${tsHex.slice(0, 8)}-${tsHex.slice(8, 12)}-${verSeqHex}-${varHiHex}${varLoHex}-${tailHex}`,
     createdAt: new Date(ts),
   };
-}
-
-export function generateMonotonicSnapshotId(nowMs: number = Date.now()): string {
-  return generateMonotonicSnapshotMetadata(nowMs).id;
-}
-
-export function resetMonotonicSnapshotIdStateForTesting(): void {
-  lastSnapshotIdMs = 0;
-  snapshotIdSeq = 0;
 }
 
 function normalizeEntityType(entityType: string): string {

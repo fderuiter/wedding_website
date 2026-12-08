@@ -24,7 +24,7 @@ const numberFormatFnCache = new Map<string, NumberFormatFn>();
 const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
 const dateTimeFormatFnCache = new Map<string, DateTimeFormatFn>();
 
-let optionsLocaleCache = new WeakMap<
+const optionsLocaleCache = new WeakMap<
   object,
   Map<string, DateTimeFormatFn>
 >();
@@ -226,35 +226,4 @@ export function formatDate(
   lastLocale = locale;
   lastFormattedResult = result;
   return result;
-}
-
-/**
- * Clears the internal Intl caches. Useful for test isolation.
- */
-export function clearIntlCaches(): void {
-  numberFormatCache.clear();
-  numberFormatFnCache.clear();
-  dateTimeFormatCache.clear();
-  dateTimeFormatFnCache.clear();
-  optionsLocaleCache = new WeakMap();
-  defaultNumberFormatter = null;
-  activeUsdMap = EMPTY_USD_MAP;
-  lastCurrencyValue = null;
-  lastCurrencyCode = null;
-  lastCurrencyLocale = null;
-  lastFormattedCurrencyResult = '';
-  lastDateInput = null;
-  lastOptions = null;
-  lastLocale = null;
-  lastFormattedResult = '';
-}
-
-/**
- * Returns current cache sizes. Useful for testing capacity enforcement.
- */
-export function getIntlCacheSizes(): { numberFormat: number; dateTimeFormat: number } {
-  return {
-    numberFormat: numberFormatCache.size,
-    dateTimeFormat: dateTimeFormatCache.size,
-  };
 }

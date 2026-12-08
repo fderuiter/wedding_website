@@ -138,8 +138,12 @@ describe('PhotosPage', () => {
     );
   });
 
-  it('preserves real UUIDs, captions, guest category, and admin status when hydrating approved nodes', async () => {
+  it('preserves real UUIDs, captions, guest category, timestamps, displayOrder, and admin status when hydrating approved nodes', async () => {
     (isAdminRequest as jest.Mock).mockResolvedValue(true);
+    const curatedCreatedAt = new Date('2026-06-20T18:00:00.000Z');
+    const curatedUpdatedAt = new Date('2026-06-20T18:05:00.000Z');
+    const guestCreatedAt = new Date('2026-06-20T19:00:00.000Z');
+    const guestUpdatedAt = new Date('2026-06-20T19:10:00.000Z');
     (contentService.getPublicPhotos as jest.Mock).mockResolvedValue([
       {
         id: '11111111-1111-4111-8111-111111111111',
@@ -148,11 +152,12 @@ describe('PhotosPage', () => {
         data: {
           url: '/uploads/curated-vows.jpg',
           title: 'First Kiss',
+          displayOrder: 2,
           status: 'APPROVED',
           isVisible: true,
         },
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: curatedCreatedAt,
+        updatedAt: curatedUpdatedAt,
       },
       {
         id: '22222222-2222-4222-8222-222222222222',
@@ -164,8 +169,8 @@ describe('PhotosPage', () => {
           status: 'APPROVED',
           isVisible: true,
         },
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt: guestCreatedAt,
+        updatedAt: guestUpdatedAt,
       },
     ]);
 
@@ -183,6 +188,9 @@ describe('PhotosPage', () => {
             title: 'First Kiss',
             isGuestUpload: false,
             category: 'curated',
+            createdAt: curatedCreatedAt.toISOString(),
+            updatedAt: curatedUpdatedAt.toISOString(),
+            displayOrder: 2,
           },
           {
             id: '22222222-2222-4222-8222-222222222222',
@@ -190,6 +198,8 @@ describe('PhotosPage', () => {
             title: 'Dance Floor Joy',
             isGuestUpload: true,
             category: 'guest',
+            createdAt: guestCreatedAt.toISOString(),
+            updatedAt: guestUpdatedAt.toISOString(),
           },
         ],
       }),
@@ -197,7 +207,9 @@ describe('PhotosPage', () => {
     );
   });
 
-  it('maps mediaId, caption, and uploaderName onto PublicPhotoItem objects and defaults to guest tab when only guest photos exist', async () => {
+  it('maps mediaId, caption, uploaderName, and timestamps onto PublicPhotoItem objects and defaults to guest tab when only guest photos exist', async () => {
+    const createdAt = new Date('2026-06-20T21:00:00.000Z');
+    const updatedAt = new Date('2026-06-20T21:15:00.000Z');
     (contentService.getPublicPhotos as jest.Mock).mockResolvedValue([
       {
         id: '33333333-3333-4333-8333-333333333333',
@@ -213,8 +225,8 @@ describe('PhotosPage', () => {
           status: 'APPROVED',
           isVisible: true,
         },
-        createdAt: new Date(),
-        updatedAt: new Date(),
+        createdAt,
+        updatedAt,
       },
     ]);
 
@@ -234,6 +246,8 @@ describe('PhotosPage', () => {
             uploaderName: 'Aunt Clara',
             isGuestUpload: true,
             category: 'guest',
+            createdAt: createdAt.toISOString(),
+            updatedAt: updatedAt.toISOString(),
           },
         ],
       }),

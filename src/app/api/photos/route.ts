@@ -69,6 +69,8 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   const { searchParams } = new URL(request.url);
   const sinceParam = searchParams.get('since');
+  const includeQrParam = searchParams.get('includeQr');
+  const includeQr = includeQrParam?.trim().toLowerCase() !== 'false';
   let sinceDate: Date | undefined;
 
   if (sinceParam) {
@@ -97,7 +99,9 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
             : []
         )
       : Promise.resolve(undefined),
-    resolveLivePhotoQrTokenVersion(config.id, config.guestPhotoQrTokenVersion),
+    includeQr
+      ? resolveLivePhotoQrTokenVersion(config.id, config.guestPhotoQrTokenVersion)
+      : Promise.resolve(undefined),
   ]);
 
   const photos = nodes
@@ -110,6 +114,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
           caption?: string;
           uploaderName?: string;
           mediaId?: string;
+          displayOrder?: unknown;
         }
         | undefined;
       const url = data?.url;
@@ -120,6 +125,10 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       const explicitAltText = data?.altText?.trim() || undefined;
       const fallbackLabel = caption || (uploaderName ? `Photo by ${uploaderName}` : undefined);
       const isGuestUpload = Boolean(node.tags?.includes('guest-upload'));
+      const displayOrder =
+        typeof data?.displayOrder === 'number' && Number.isFinite(data.displayOrder)
+          ? data.displayOrder
+          : undefined;
       return {
         id: node.id,
         ...(data?.mediaId ? { mediaId: data.mediaId } : {}),
@@ -129,11 +138,22 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         ...(caption ? { caption } : {}),
         ...(uploaderName ? { uploaderName } : {}),
         ...(isGuestUpload ? { isGuestUpload: true } : {}),
+        ...(displayOrder !== undefined ? { displayOrder } : {}),
         createdAt: node.createdAt ? new Date(node.createdAt).toISOString() : undefined,
         ...(node.updatedAt ? { updatedAt: new Date(node.updatedAt).toISOString() } : {}),
       };
     })
     .filter(Boolean);
+
+  if (!includeQr) {
+    return NextResponse.json({
+      success: true,
+      photos,
+      ...(activeIds !== undefined ? { activeIds } : {}),
+    });
+  }
+
+  const resolvedTokenVersion = tokenVersion ?? 1;
 
   let uploadUrl = '/photos?tab=guest';
   let activeUploadUrl = '/photos?tab=guest';
@@ -146,7 +166,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     const qrUrls = await buildDualOriginPhotoQrUrls(
       request,
       config.baseUrl,
-      tokenVersion,
+      resolvedTokenVersion,
       tenantClaims
     );
     uploadUrl = qrUrls.uploadUrl;
@@ -163,6 +183,6 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     uploadUrl,
     activeUploadUrl,
     configuredUploadUrl,
-    tokenVersion,
+    tokenVersion: resolvedTokenVersion,
   });
 });
