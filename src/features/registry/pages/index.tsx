@@ -10,8 +10,8 @@ import { VisibilitySentinel } from '@/components/VisibilitySentinel';
 import RegistryCard from '../components/RegistryCard';
 import { ExternalStoreRegistriesSection } from '../components/ExternalStoreRegistriesSection';
 import {
-  CLAIM_HUB_UPDATED_EVENT,
   readStoredSessionClaimHolds,
+  subscribeClaimHubStorage,
 } from '../lib/claimHubStorage';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { CategoryFilter } from '@/components/ui/CategoryFilter';
@@ -246,10 +246,7 @@ function RegistryPageContent() {
       setStoredHoldCount(readStoredSessionClaimHolds().length);
     };
     syncStoredCount();
-    window.addEventListener(CLAIM_HUB_UPDATED_EVENT, syncStoredCount);
-    return () => {
-      window.removeEventListener(CLAIM_HUB_UPDATED_EVENT, syncStoredCount);
-    };
+    return subscribeClaimHubStorage(syncStoredCount);
   }, []);
 
   const isStoreOnlyRegistry = Boolean(
