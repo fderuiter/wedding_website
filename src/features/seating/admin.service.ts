@@ -20,9 +20,17 @@ import {
   isGuestEligibleForSeating,
   isLandmarkTable,
   isLandmarkTableShape,
+  syncGuestMemberSeatNumbers,
 } from './utils/seatingHelpers';
 
 type BatchSeatAuditAction = 'assignBatch' | 'clearTable' | 'undo' | 'autoAssign' | 'repackSeats';
+
+export interface AssignSeatOptions {
+  memberId?: string | null;
+  companionIndex?: number | null;
+  scope?: 'attendee' | 'household';
+  swapWithSeatNumber?: number | null;
+}
 
 interface PlannedSeatUpdate {
   guestId: string;
@@ -342,6 +350,13 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             }
           }
         }
+        if (Array.isArray((occ as any).members)) {
+          for (const m of (occ as any).members) {
+            if (typeof m?.seatNumber === 'number' && m.seatNumber >= 1 && m.seatNumber <= safeCap) {
+              usedSeats.add(m.seatNumber);
+            }
+          }
+        }
       }
     }
 
@@ -532,13 +547,21 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
 
     await createBatchAuditSnapshots('InvitationCode', auditRecords, author, client);
 
-    return updates.map((item) => ({
-      ...(guestById.get(item.guestId) || {}),
-      id: item.guestId,
-      tableId: item.tableId,
-      seatNumber: item.seatNumber,
-      plusOneSeatNumbers: item.plusOneSeatNumbers,
-    }));
+    return updates.map((item) => {
+      const merged = {
+        ...(guestById.get(item.guestId) || {}),
+        id: item.guestId,
+        tableId: item.tableId,
+        seatNumber: item.seatNumber,
+        plusOneSeatNumbers: item.plusOneSeatNumbers,
+      };
+      return syncGuestMemberSeatNumbers(
+        merged,
+        item.tableId,
+        item.seatNumber,
+        item.plusOneSeatNumbers
+      );
+    });
   }
 
   protected async validate(data: any): Promise<void> {
@@ -607,11 +630,13 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
         Number(processedData.capacity) > 0
       ) {
         const newCapacity = Number(processedData.capacity);
+        const relInclude = this.getGuestRelationalInclude(client);
         const queriedOccupants =
           typeof client?.invitationCode?.findMany === 'function'
             ? await client.invitationCode.findMany({
               where: { tableId: id },
               orderBy: { seatNumber: 'asc' },
+              ...(relInclude ? { include: relInclude } : {}),
             })
             : undefined;
         const occupants =
@@ -667,15 +692,15 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           repackedInvitationCodes = occupants
             .map((occ: any) => {
               const upd = updateLookup.get(occ.id);
-              return upd
-                ? {
-                  ...occ,
-                  seatNumber: upd.seatNumber,
-                  ...(Array.isArray(occ.plusOneSeatNumbers)
-                    ? { plusOneSeatNumbers: upd.plusOneSeatNumbers }
-                    : {}),
-                }
-                : occ;
+              if (!upd) return occ;
+              const merged = {
+                ...occ,
+                seatNumber: upd.seatNumber,
+                ...(Array.isArray(occ.plusOneSeatNumbers)
+                  ? { plusOneSeatNumbers: upd.plusOneSeatNumbers }
+                  : {}),
+              };
+              return syncGuestMemberSeatNumbers(merged, id, upd.seatNumber, upd.plusOneSeatNumbers);
             })
             .sort((a: any, b: any) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999));
         }
@@ -737,7 +762,8 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
     invitationCodeId: string,
     tableId: string | null,
     seatNumber?: number | null,
-    author: string = 'Admin'
+    author: string = 'Admin',
+    options?: AssignSeatOptions
   ) {
     if (!invitationCodeId) {
       throw new Error('Validation Error: Invitation code ID is required.');
@@ -764,29 +790,430 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           incomingHeadcount
         );
 
-        let effectiveOccupants = otherOccupants;
         const requestedSeatInRange =
           typeof seatNumber === 'number' && seatNumber >= 1 && seatNumber <= table.capacity
             ? seatNumber
             : null;
+        const requestedSwapSeat =
+          typeof options?.swapWithSeatNumber === 'number' &&
+          options.swapWithSeatNumber >= 1 &&
+          options.swapWithSeatNumber <= table.capacity
+            ? options.swapWithSeatNumber
+            : null;
+        const isAttendeeScoped =
+          options?.scope === 'attendee' ||
+          Boolean(options?.memberId) ||
+          (typeof options?.companionIndex === 'number' && options.companionIndex >= 0);
 
-        // If a valid seatNumber is specified, displace any other occupant holding that primary seat
-        if (requestedSeatInRange !== null) {
-          const occupant = await client.invitationCode.findFirst({
-            where: {
-              tableId,
-              seatNumber: requestedSeatInRange,
-              NOT: { id: invitationCodeId },
-            },
-          });
-          if (occupant) {
-            await client.invitationCode.update({
-              where: { id: occupant.id },
-              data: { seatNumber: null },
-            });
-            effectiveOccupants = otherOccupants.map((occ) =>
-              occ.id === occupant.id ? { ...occ, seatNumber: null } : occ
+        // Attendee-scoped single-chair move or atomic chair swap on the same table
+        if (
+          (isAttendeeScoped || requestedSwapSeat !== null) &&
+          (existingAtTable || incomingHeadcount === 1)
+        ) {
+          if (!existingAtTable && incomingHeadcount > 1) {
+            throw new Error(
+              'Validation Error: Individual attendee moves and swaps must stay on the same table.'
             );
+          }
+
+          if (existingAtTable) {
+            const destSeat = requestedSwapSeat ?? requestedSeatInRange;
+            if (destSeat === null) {
+              throw new Error(
+                'Validation Error: A valid destination seat number is required for attendee moves or swaps.'
+              );
+            }
+
+            const resolvedTableSeats = resolveDetailedSeatAssignments(
+              (table.invitationCodes || []) as InvitationCodeDTO[],
+              table.capacity
+            );
+
+            const resolvedEntries = Array.from(resolvedTableSeats.values());
+            const sourceEntry =
+              (options?.memberId
+                ? resolvedEntries.find(
+                  (entry) =>
+                    entry.guest.id === invitationCodeId && entry.memberId === options.memberId
+                )
+                : undefined) ||
+              (typeof options?.companionIndex === 'number'
+                ? resolvedEntries.find(
+                  (entry) =>
+                    entry.guest.id === invitationCodeId &&
+                    (options.companionIndex === -1
+                      ? !entry.isCompanion
+                      : entry.companionIndex === options.companionIndex)
+                )
+                : undefined) ||
+              resolvedEntries.find(
+                (entry) => entry.guest.id === invitationCodeId && !entry.isCompanion
+              );
+
+            if (!sourceEntry) {
+              throw new Error('Validation Error: Seated attendee not found at this table.');
+            }
+
+            const buildSeatListForGuest = (guestId: string, partySize: number): number[] => {
+              const slots = new Array<number>(partySize).fill(0);
+              for (const entry of resolvedEntries) {
+                if (entry.guest.id !== guestId) continue;
+                const slotIdx = entry.isCompanion ? entry.companionIndex + 1 : 0;
+                if (slotIdx >= 0 && slotIdx < partySize) {
+                  slots[slotIdx] = entry.seatNumber;
+                }
+              }
+              return slots;
+            };
+
+            const sourceSlotIdx = sourceEntry.isCompanion ? sourceEntry.companionIndex + 1 : 0;
+            const sourceSeats = buildSeatListForGuest(invitationCodeId, incomingHeadcount);
+            const destEntry = resolvedTableSeats.get(destSeat);
+
+            if (destEntry && destEntry.seatNumber === sourceEntry.seatNumber) {
+              const unchangedPrimary = sourceSeats[0] || targetGuest?.seatNumber || null;
+              const unchangedPlusOnes = sourceSeats.slice(1).filter((s) => s >= 1);
+              return syncGuestMemberSeatNumbers(
+                { ...(targetGuest || {}) },
+                tableId,
+                unchangedPrimary,
+                unchangedPlusOnes
+              );
+            }
+
+            if (destEntry && destEntry.guest.id === invitationCodeId) {
+              // Intra-household swap between two members of the same invitation
+              const destSlotIdx = destEntry.isCompanion ? destEntry.companionIndex + 1 : 0;
+              const nextSourceSeats = [...sourceSeats];
+              const tmp = nextSourceSeats[sourceSlotIdx];
+              nextSourceSeats[sourceSlotIdx] = nextSourceSeats[destSlotIdx];
+              nextSourceSeats[destSlotIdx] = tmp;
+
+              const nextPrimary = nextSourceSeats[0] || null;
+              const nextPlusOnes = nextSourceSeats.slice(1).filter((s) => s >= 1);
+
+              const updatedGuest = await client.invitationCode.update({
+                where: { id: invitationCodeId },
+                data: {
+                  tableId,
+                  seatNumber: nextPrimary,
+                  plusOneSeatNumbers: nextPlusOnes,
+                },
+              });
+
+              await this.syncHouseholdMemberSeatsForBatch(
+                client,
+                [
+                  {
+                    guestId: invitationCodeId,
+                    tableId,
+                    seatNumber: nextPrimary,
+                    plusOneSeatNumbers: nextPlusOnes,
+                  },
+                ],
+                new Map([[invitationCodeId, targetGuest || updatedGuest]])
+              );
+
+              await createAuditSnapshot(
+                'InvitationCode',
+                invitationCodeId,
+                {
+                  tableId,
+                  seatNumber: nextPrimary,
+                  plusOneSeatNumbers: nextPlusOnes,
+                  action: 'assignSeat',
+                },
+                author,
+                client
+              );
+
+              return syncGuestMemberSeatNumbers(
+                {
+                  ...(targetGuest
+                    ? { members: targetGuest.members, subEventRsvps: targetGuest.subEventRsvps }
+                    : {}),
+                  ...updatedGuest,
+                  seatNumber: nextPrimary,
+                  plusOneSeatNumbers: nextPlusOnes,
+                },
+                tableId,
+                nextPrimary,
+                nextPlusOnes
+              );
+            }
+
+            if (destEntry && destEntry.guest.id !== invitationCodeId) {
+              // Cross-household atomic chair swap on the same table
+              const peerGuest = (table.invitationCodes || []).find(
+                (ic: any) => ic.id === destEntry.guest.id
+              );
+              const peerPartySize = peerGuest ? getGuestPartySize(peerGuest) : 1;
+              const peerSeats = buildSeatListForGuest(destEntry.guest.id, peerPartySize);
+              const peerSlotIdx = destEntry.isCompanion ? destEntry.companionIndex + 1 : 0;
+
+              const nextSourceSeats = [...sourceSeats];
+              nextSourceSeats[sourceSlotIdx] = destEntry.seatNumber;
+              const nextPeerSeats = [...peerSeats];
+              nextPeerSeats[peerSlotIdx] = sourceEntry.seatNumber;
+
+              const nextSourcePrimary = nextSourceSeats[0] || null;
+              const nextSourcePlusOnes = nextSourceSeats.slice(1).filter((s) => s >= 1);
+              const nextPeerPrimary = nextPeerSeats[0] || null;
+              const nextPeerPlusOnes = nextPeerSeats.slice(1).filter((s) => s >= 1);
+
+              const updatedSource = await client.invitationCode.update({
+                where: { id: invitationCodeId },
+                data: {
+                  tableId,
+                  seatNumber: nextSourcePrimary,
+                  plusOneSeatNumbers: nextSourcePlusOnes,
+                },
+              });
+              const updatedPeer = await client.invitationCode.update({
+                where: { id: destEntry.guest.id },
+                data: {
+                  tableId,
+                  seatNumber: nextPeerPrimary,
+                  plusOneSeatNumbers: nextPeerPlusOnes,
+                },
+              });
+
+              await this.syncHouseholdMemberSeatsForBatch(
+                client,
+                [
+                  {
+                    guestId: invitationCodeId,
+                    tableId,
+                    seatNumber: nextSourcePrimary,
+                    plusOneSeatNumbers: nextSourcePlusOnes,
+                  },
+                  {
+                    guestId: destEntry.guest.id,
+                    tableId,
+                    seatNumber: nextPeerPrimary,
+                    plusOneSeatNumbers: nextPeerPlusOnes,
+                  },
+                ],
+                new Map([
+                  [invitationCodeId, targetGuest || updatedSource],
+                  [destEntry.guest.id, peerGuest || updatedPeer],
+                ])
+              );
+
+              await createAuditSnapshot(
+                'InvitationCode',
+                invitationCodeId,
+                {
+                  tableId,
+                  seatNumber: nextSourcePrimary,
+                  plusOneSeatNumbers: nextSourcePlusOnes,
+                  action: 'assignSeat',
+                },
+                author,
+                client
+              );
+              await createAuditSnapshot(
+                'InvitationCode',
+                destEntry.guest.id,
+                {
+                  tableId,
+                  seatNumber: nextPeerPrimary,
+                  plusOneSeatNumbers: nextPeerPlusOnes,
+                  action: 'assignSeat',
+                },
+                author,
+                client
+              );
+
+              const refreshedSource = syncGuestMemberSeatNumbers(
+                {
+                  ...(targetGuest
+                    ? { members: targetGuest.members, subEventRsvps: targetGuest.subEventRsvps }
+                    : {}),
+                  ...updatedSource,
+                  seatNumber: nextSourcePrimary,
+                  plusOneSeatNumbers: nextSourcePlusOnes,
+                },
+                tableId,
+                nextSourcePrimary,
+                nextSourcePlusOnes
+              );
+              const refreshedPeer = syncGuestMemberSeatNumbers(
+                {
+                  ...(peerGuest
+                    ? { members: peerGuest.members, subEventRsvps: peerGuest.subEventRsvps }
+                    : {}),
+                  ...updatedPeer,
+                  seatNumber: nextPeerPrimary,
+                  plusOneSeatNumbers: nextPeerPlusOnes,
+                },
+                tableId,
+                nextPeerPrimary,
+                nextPeerPlusOnes
+              );
+
+              return {
+                ...refreshedSource,
+                displacedGuests: [refreshedPeer],
+                updatedGuests: [refreshedSource, refreshedPeer],
+              };
+            }
+
+            // Destination chair is empty: move only this attendee to destSeat
+            const nextSourceSeats = [...sourceSeats];
+            nextSourceSeats[sourceSlotIdx] = destSeat;
+            const nextPrimary = nextSourceSeats[0] || null;
+            const nextPlusOnes = nextSourceSeats.slice(1).filter((s) => s >= 1);
+
+            const updatedGuest = await client.invitationCode.update({
+              where: { id: invitationCodeId },
+              data: {
+                tableId,
+                seatNumber: nextPrimary,
+                plusOneSeatNumbers: nextPlusOnes,
+              },
+            });
+
+            await this.syncHouseholdMemberSeatsForBatch(
+              client,
+              [
+                {
+                  guestId: invitationCodeId,
+                  tableId,
+                  seatNumber: nextPrimary,
+                  plusOneSeatNumbers: nextPlusOnes,
+                },
+              ],
+              new Map([[invitationCodeId, targetGuest || updatedGuest]])
+            );
+
+            await createAuditSnapshot(
+              'InvitationCode',
+              invitationCodeId,
+              {
+                tableId,
+                seatNumber: nextPrimary,
+                plusOneSeatNumbers: nextPlusOnes,
+                action: 'assignSeat',
+              },
+              author,
+              client
+            );
+
+            return syncGuestMemberSeatNumbers(
+              {
+                ...(targetGuest
+                  ? { members: targetGuest.members, subEventRsvps: targetGuest.subEventRsvps }
+                  : {}),
+                ...updatedGuest,
+                seatNumber: nextPrimary,
+                plusOneSeatNumbers: nextPlusOnes,
+              },
+              tableId,
+              nextPrimary,
+              nextPlusOnes
+            );
+          }
+        } else if (isAttendeeScoped && incomingHeadcount > 1 && !existingAtTable) {
+          throw new Error(
+            'Validation Error: Individual attendee moves must stay on the same table. Move the entire household to change tables.'
+          );
+        }
+
+        let effectiveOccupants = otherOccupants;
+        const displacedBatchUpdates: PlannedSeatUpdate[] = [];
+        const displacedGuestById = new Map<string, any>();
+        const displacedPeerDtos: any[] = [];
+
+        // If a valid seatNumber is specified, check primary seatNumber, plusOneSeatNumbers,
+        // and HouseholdMember.seatNumber collisions and displace cleanly
+        if (requestedSeatInRange !== null) {
+          const resolvedOthers = resolveDetailedSeatAssignments(
+            otherOccupants as unknown as InvitationCodeDTO[],
+            table.capacity
+          );
+          const resolvedColliderId = resolvedOthers.get(requestedSeatInRange)?.guest.id;
+
+          const collidingOccupants = otherOccupants.filter((occ) => {
+            if (occ.seatNumber === requestedSeatInRange) return true;
+            if (
+              Array.isArray(occ.plusOneSeatNumbers) &&
+              occ.plusOneSeatNumbers.includes(requestedSeatInRange)
+            ) {
+              return true;
+            }
+            if (
+              Array.isArray((occ as any).members) &&
+              (occ as any).members.some((m: any) => m?.seatNumber === requestedSeatInRange)
+            ) {
+              return true;
+            }
+            return resolvedColliderId === occ.id;
+          });
+
+          // Preserve fallback query for mocked clients where table.invitationCodes may be empty
+          if (
+            collidingOccupants.length === 0 &&
+            typeof client?.invitationCode?.findFirst === 'function'
+          ) {
+            const fallbackOccupant = await client.invitationCode.findFirst({
+              where: {
+                tableId,
+                seatNumber: requestedSeatInRange,
+                NOT: { id: invitationCodeId },
+              },
+            });
+            if (fallbackOccupant) {
+              collidingOccupants.push(fallbackOccupant);
+            }
+          }
+
+          const displacedById = new Map<string, TableOccupantRecord>();
+          for (const occupant of collidingOccupants) {
+            const primaryCollides = occupant.seatNumber === requestedSeatInRange;
+            const prevPlusOnes = Array.isArray(occupant.plusOneSeatNumbers)
+              ? occupant.plusOneSeatNumbers
+              : [];
+            const nextPlusOnes = prevPlusOnes.filter((s) => s !== requestedSeatInRange);
+            const plusOneChanged = nextPlusOnes.length !== prevPlusOnes.length;
+            const nextPrimary = primaryCollides ? null : (occupant.seatNumber ?? null);
+
+            const displacedUpdateData: Record<string, unknown> = {
+              seatNumber: nextPrimary,
+              ...(plusOneChanged ? { plusOneSeatNumbers: nextPlusOnes } : {}),
+            };
+
+            const updatedDisplaced = await client.invitationCode.update({
+              where: { id: occupant.id },
+              data: displacedUpdateData,
+            });
+
+            displacedBatchUpdates.push({
+              guestId: occupant.id,
+              tableId,
+              seatNumber: nextPrimary,
+              plusOneSeatNumbers: nextPlusOnes,
+            });
+            displacedGuestById.set(occupant.id, occupant);
+
+            const refreshedDisplaced = syncGuestMemberSeatNumbers(
+              {
+                ...occupant,
+                ...(updatedDisplaced || {}),
+                tableId,
+                seatNumber: nextPrimary,
+                plusOneSeatNumbers: nextPlusOnes,
+              },
+              tableId,
+              nextPrimary,
+              nextPlusOnes
+            );
+            displacedById.set(occupant.id, refreshedDisplaced as TableOccupantRecord);
+            displacedPeerDtos.push(refreshedDisplaced);
+          }
+
+          if (displacedById.size > 0) {
+            effectiveOccupants = otherOccupants.map((occ) => displacedById.get(occ.id) ?? occ);
           }
         }
 
@@ -828,9 +1255,14 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           data: updateData,
         });
 
+        const memberSyncGuestMap = new Map<string, any>([
+          ...displacedGuestById.entries(),
+          [invitationCodeId, targetGuest || updatedGuest],
+        ]);
         await this.syncHouseholdMemberSeatsForBatch(
           client,
           [
+            ...displacedBatchUpdates,
             {
               guestId: invitationCodeId,
               tableId,
@@ -838,7 +1270,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
               plusOneSeatNumbers: resolvedPlusOneSeats ?? [],
             },
           ],
-          new Map([[invitationCodeId, targetGuest || updatedGuest]])
+          memberSyncGuestMap
         );
 
         await createAuditSnapshot(
@@ -856,7 +1288,30 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           client
         );
 
-        return updatedGuest;
+        const refreshedGuest = syncGuestMemberSeatNumbers(
+          {
+            ...(targetGuest
+              ? { members: targetGuest.members, subEventRsvps: targetGuest.subEventRsvps }
+              : {}),
+            ...updatedGuest,
+            tableId,
+            seatNumber: resolvedPrimarySeat,
+            ...(resolvedPlusOneSeats !== undefined
+              ? { plusOneSeatNumbers: resolvedPlusOneSeats }
+              : {}),
+          },
+          tableId,
+          resolvedPrimarySeat,
+          resolvedPlusOneSeats ?? []
+        );
+
+        return displacedPeerDtos.length > 0
+          ? {
+            ...refreshedGuest,
+            displacedGuests: displacedPeerDtos,
+            updatedGuests: [refreshedGuest, ...displacedPeerDtos],
+          }
+          : refreshedGuest;
       }
 
       const targetGuest = await this.loadOptionalGuestById(client, invitationCodeId);
@@ -886,7 +1341,20 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
         client
       );
 
-      return updatedGuest;
+      return syncGuestMemberSeatNumbers(
+        {
+          ...(targetGuest
+            ? { members: targetGuest.members, subEventRsvps: targetGuest.subEventRsvps }
+            : {}),
+          ...updatedGuest,
+          tableId: null,
+          seatNumber: null,
+          ...(hadPlusOneSeats ? { plusOneSeatNumbers: [] } : {}),
+        },
+        null,
+        null,
+        []
+      );
     });
   }
 
@@ -1120,17 +1588,31 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             const plusOneCollides = plusOnes.some(
               (ps) => typeof ps === 'number' && incomingSeats.has(ps)
             );
-            if (primaryCollides || plusOneCollides) {
+            const memberSeatCollides =
+              Array.isArray((occ as any).members) &&
+              (occ as any).members.some(
+                (m: any) => typeof m?.seatNumber === 'number' && incomingSeats.has(m.seatNumber)
+              );
+            if (primaryCollides || plusOneCollides || memberSeatCollides) {
+              const nextPrimary = primaryCollides ? null : (occ.seatNumber ?? null);
+              const nextPlusOnes = plusOneCollides
+                ? plusOnes.filter((ps) => !incomingSeats.has(ps))
+                : plusOnes;
               displacedSeatUpdates.push({
                 guestId: occ.id,
                 tableId: tid,
-                seatNumber: primaryCollides ? null : (occ.seatNumber ?? null),
-                plusOneSeatNumbers: plusOneCollides
-                  ? plusOnes.filter((ps) => !incomingSeats.has(ps))
-                  : plusOnes,
+                seatNumber: nextPrimary,
+                plusOneSeatNumbers: nextPlusOnes,
               });
               guestById.set(occ.id, occ);
-              remainingOccupants.push({ ...occ, seatNumber: null });
+              remainingOccupants.push(
+                syncGuestMemberSeatNumbers(
+                  { ...occ, seatNumber: nextPrimary, plusOneSeatNumbers: nextPlusOnes },
+                  tid,
+                  nextPrimary,
+                  nextPlusOnes
+                ) as TableOccupantRecord
+              );
             } else {
               remainingOccupants.push(occ);
             }

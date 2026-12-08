@@ -31,8 +31,28 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       return NextResponse.json(result);
     }
 
-    const { invitationCodeId, tableId, seatNumber } = parsed.data;
-    const result = await seatingService.assignSeat(invitationCodeId, tableId, seatNumber);
+    const {
+      invitationCodeId,
+      tableId,
+      seatNumber,
+      memberId,
+      companionIndex,
+      scope,
+      swapWithSeatNumber,
+    } = parsed.data;
+    const hasAssignOptions =
+      memberId !== undefined ||
+      companionIndex !== undefined ||
+      scope !== undefined ||
+      swapWithSeatNumber !== undefined;
+    const result = hasAssignOptions
+      ? await seatingService.assignSeat(invitationCodeId, tableId, seatNumber, 'Admin', {
+        memberId,
+        companionIndex,
+        scope,
+        swapWithSeatNumber,
+      })
+      : await seatingService.assignSeat(invitationCodeId, tableId, seatNumber);
     return NextResponse.json(result);
   } catch (error: any) {
     if (error.message?.includes('Validation Error:')) {
