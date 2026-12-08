@@ -10,7 +10,6 @@ import { MultiChannelMessagingProvider } from '../providers';
 import {
   buildPinnedSmtpNetOptions,
   buildPinnedSmtpTlsOptions,
-  createPinnedSmtpLookup,
 } from '../providers/smtpSocket';
 
 function derLen(len: number): Buffer {
@@ -304,32 +303,8 @@ describe('SMTP socket IP pinning & binary CIDR SSRF guards', () => {
     mockIsAllowedSmtpPort.mockImplementation(actualValidation.isAllowedSmtpPort);
   });
 
-  describe('createPinnedSmtpLookup & option builders', () => {
+  describe('pinned SMTP option builders', () => {
     it('returns the pre-validated IP and family for both single-address and { all: true } lookup modes', () => {
-      const lookupV4 = createPinnedSmtpLookup('93.184.216.34', 4);
-      let singleResult: {
-        err: NodeJS.ErrnoException | null;
-        address: string | dns.LookupAddress[];
-        family?: number;
-      } | null = null;
-      lookupV4('smtp.public-mail.example', {}, (err, address, family) => {
-        singleResult = { err, address, family };
-      });
-      expect(singleResult).toEqual({ err: null, address: '93.184.216.34', family: 4 });
-
-      let allResult: {
-        err: NodeJS.ErrnoException | null;
-        addresses: string | dns.LookupAddress[];
-      } | null = null;
-      const lookupV6 = createPinnedSmtpLookup('2606:4700:4700::1111', 6);
-      lookupV6('smtp.public-mail.example', { all: true }, (err, addresses) => {
-        allResult = { err, addresses };
-      });
-      expect(allResult).toEqual({
-        err: null,
-        addresses: [{ address: '2606:4700:4700::1111', family: 6 }],
-      });
-
       const netOpts = buildPinnedSmtpNetOptions({
         resolved: { address: '93.184.216.34', family: 4 },
         port: 587,
@@ -338,6 +313,16 @@ describe('SMTP socket IP pinning & binary CIDR SSRF guards', () => {
       expect(netOpts.port).toBe(587);
       expect(netOpts.family).toBe(4);
       expect(typeof netOpts.lookup).toBe('function');
+
+      let singleResult: {
+        err: NodeJS.ErrnoException | null;
+        address: string | dns.LookupAddress[];
+        family?: number;
+      } | null = null;
+      netOpts.lookup?.('smtp.public-mail.example', {}, (err, address, family) => {
+        singleResult = { err, address, family };
+      });
+      expect(singleResult).toEqual({ err: null, address: '93.184.216.34', family: 4 });
 
       const tlsOpts = buildPinnedSmtpTlsOptions({
         resolved: { address: '2606:4700:4700::1111', family: 6 },
@@ -351,6 +336,18 @@ describe('SMTP socket IP pinning & binary CIDR SSRF guards', () => {
       expect(tlsOpts.servername).toBe('smtp.public-mail.example');
       expect(tlsOpts.rejectUnauthorized).toBe(true);
       expect(typeof tlsOpts.lookup).toBe('function');
+
+      let allResult: {
+        err: NodeJS.ErrnoException | null;
+        addresses: string | dns.LookupAddress[];
+      } | null = null;
+      tlsOpts.lookup?.('smtp.public-mail.example', { all: true }, (err, addresses) => {
+        allResult = { err, addresses };
+      });
+      expect(allResult).toEqual({
+        err: null,
+        addresses: [{ address: '2606:4700:4700::1111', family: 6 }],
+      });
     });
   });
 

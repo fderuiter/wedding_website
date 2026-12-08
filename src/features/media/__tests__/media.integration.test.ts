@@ -6,7 +6,10 @@ import { MediaRepository } from '../repository';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { MediaSchema } from '../schemas';
-import { ContentRepository, ContentService } from '@/features/content';
+// eslint-disable-next-line no-restricted-imports
+import { ContentRepository } from '@/features/content/repository';
+// eslint-disable-next-line no-restricted-imports
+import { ContentService } from '@/features/content/service';
 
 // Unmock @prisma/client for this test file so we can interact with the real PostgreSQL container
 jest.unmock('@prisma/client');

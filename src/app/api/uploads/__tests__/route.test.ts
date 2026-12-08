@@ -40,7 +40,8 @@ import { middleware } from '@/middleware';
 import { CSP_NONCE_HEADER } from '@/lib/csp';
 import { LocalStorageProvider, resetStorageProvider } from '@/utils/storage';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
-import { ContentRepository } from '@/features/content';
+// eslint-disable-next-line no-restricted-imports
+import { ContentRepository } from '@/features/content/repository';
 import { ADMIN_COOKIE, signAdminToken } from '@/core/auth/auth.server';
 import { GUEST_COOKIE, signGuestToken } from '@/core/auth/guest.server';
 import { GUEST_INVITE_COOKIE, signGuestInviteSessionToken } from '@/core/auth/guestInviteToken';
