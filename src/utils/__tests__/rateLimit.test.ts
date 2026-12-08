@@ -808,6 +808,7 @@ describe('rateLimit', () => {
         ['/api/media/export', '/api/media/export'],
         ['/api/media/photo-abc', '/api/media/:id'],
         ['/api/admin/evict/key-42.png', '/api/admin/:entity/:id'],
+        ['/api/schedule/ics', '/api/schedule/ics'],
         ['/api/schedule/sub-1/ics', '/api/schedule/:id/ics'],
         ['/api/admin/versions/v-1/restore', '/api/admin/versions/:id/restore'],
         ['/api/admin/registry/items/item-42/unclaim', '/api/admin/registry/items/:id/unclaim'],
