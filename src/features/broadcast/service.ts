@@ -33,6 +33,7 @@ import {
 } from './audience';
 
 const RECIPIENT_CHUNK_SIZE = 250;
+const BATCH_WRITE_CONCURRENCY = 2;
 const DEFAULT_FALLBACK_ORIGIN = 'http://localhost:3000';
 
 function sanitizeBroadcastHttpOrigin(url: string | null | undefined): string {
@@ -555,64 +556,114 @@ export class BroadcastService {
     return sentCount > 0 ? 'PARTIALLY_SENT' : 'FAILED';
   }
 
-  private static async persistDispatchBatch(outcomes: RecipientBatchOutcome[]): Promise<void> {
-    await Promise.all(
-      outcomes.map(({ target, result }) =>
-        result.success
-          ? prisma.broadcastRecipient.update({
-            where: { id: target.recipientId },
+  private static async persistOutcomeBatch(
+    outcomes: RecipientBatchOutcome[],
+    fallbackError: string
+  ): Promise<void> {
+    if (outcomes.length === 0) {
+      return;
+    }
+
+    const successfulRecipientIds: string[] = [];
+    const failedRecipientIdsByError = new Map<string, string[]>();
+
+    for (const { target, result } of outcomes) {
+      if (result.success) {
+        successfulRecipientIds.push(target.recipientId);
+      } else {
+        const errorText = result.error || fallbackError;
+        const group = failedRecipientIdsByError.get(errorText);
+        if (group) {
+          group.push(target.recipientId);
+        } else {
+          failedRecipientIdsByError.set(errorText, [target.recipientId]);
+        }
+      }
+    }
+
+    const recipientDelegate = prisma.broadcastRecipient as {
+      updateMany?: typeof prisma.broadcastRecipient.updateMany;
+    };
+    const canUpdateMany = typeof recipientDelegate?.updateMany === 'function';
+    const writeOperations: Array<() => Promise<unknown>> = [];
+
+    if (successfulRecipientIds.length > 0) {
+      const sentAt = new Date();
+      if (canUpdateMany) {
+        writeOperations.push(() =>
+          prisma.broadcastRecipient.updateMany({
+            where: { id: { in: successfulRecipientIds } },
             data: {
               status: 'SENT',
-              sentAt: new Date(),
+              error: null,
+              sentAt,
             },
           })
-          : prisma.broadcastRecipient.update({
-            where: { id: target.recipientId },
+        );
+      } else {
+        for (const recipientId of successfulRecipientIds) {
+          writeOperations.push(() =>
+            prisma.broadcastRecipient.update({
+              where: { id: recipientId },
+              data: {
+                status: 'SENT',
+                error: null,
+                sentAt,
+              },
+            })
+          );
+        }
+      }
+    }
+
+    for (const [errorText, failedIds] of failedRecipientIdsByError.entries()) {
+      if (canUpdateMany) {
+        writeOperations.push(() =>
+          prisma.broadcastRecipient.updateMany({
+            where: { id: { in: failedIds } },
             data: {
               status: 'FAILED',
-              error: result.error || 'Dispatch failed',
+              error: errorText,
             },
           })
-      )
+        );
+      } else {
+        for (const recipientId of failedIds) {
+          writeOperations.push(() =>
+            prisma.broadcastRecipient.update({
+              where: { id: recipientId },
+              data: {
+                status: 'FAILED',
+                error: errorText,
+              },
+            })
+          );
+        }
+      }
+    }
+
+    if (writeOperations.length === 0) {
+      return;
+    }
+
+    let nextIndex = 0;
+    const workerCount = Math.min(BATCH_WRITE_CONCURRENCY, writeOperations.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < writeOperations.length) {
+          const currentIndex = nextIndex++;
+          await writeOperations[currentIndex]();
+        }
+      })
     );
   }
 
+  private static async persistDispatchBatch(outcomes: RecipientBatchOutcome[]): Promise<void> {
+    await this.persistOutcomeBatch(outcomes, 'Dispatch failed');
+  }
+
   private static async persistRetryBatch(outcomes: RecipientBatchOutcome[]): Promise<void> {
-    const successfulRecipientIds = outcomes
-      .filter((item) => item.result.success)
-      .map((item) => item.target.recipientId);
-    const failedBatchItems = outcomes.filter((item) => !item.result.success);
-
-    const updatePromises: Promise<unknown>[] = [];
-
-    if (successfulRecipientIds.length > 0) {
-      updatePromises.push(
-        prisma.broadcastRecipient.updateMany({
-          where: { id: { in: successfulRecipientIds } },
-          data: {
-            status: 'SENT',
-            error: null,
-            sentAt: new Date(),
-          },
-        })
-      );
-    }
-
-    for (const item of failedBatchItems) {
-      updatePromises.push(
-        prisma.broadcastRecipient.update({
-          where: { id: item.target.recipientId },
-          data: {
-            status: 'FAILED',
-            error: item.result.error || 'Retry failed',
-          },
-        })
-      );
-    }
-
-    if (updatePromises.length > 0) {
-      await Promise.all(updatePromises);
-    }
+    await this.persistOutcomeBatch(outcomes, 'Retry failed');
   }
 
   private static async runThrottledRecipientBatches(params: {
@@ -993,9 +1044,6 @@ export class BroadcastService {
           scheduledFor: scheduledDate,
           totalRecipients: guests.length,
         },
-        include: {
-          recipients: true,
-        },
       });
       return baseUrlWarning ? { ...broadcastMessage, baseUrlWarning } : broadcastMessage;
     }
@@ -1133,7 +1181,7 @@ export class BroadcastService {
     const failedCount = initialFailedCount + batchCounts.failedCount;
     const finalStatus = this.deriveBroadcastStatus(sentCount, failedCount);
 
-    const updatedMessage = await prisma.broadcastMessage.update({
+    const updatedMessage: any = await prisma.broadcastMessage.update({
       where: { id: broadcastMessage.id },
       data: {
         status: finalStatus,
@@ -1141,9 +1189,6 @@ export class BroadcastService {
         failedCount,
         totalRecipients: guests.length,
         sentAt: new Date(),
-      },
-      include: {
-        recipients: true,
       },
     });
 
@@ -1230,10 +1275,7 @@ export class BroadcastService {
       data: {
         status: 'CANCELLED',
       },
-      include: {
-        recipients: true,
-      },
-    });
+    }) as Promise<any>;
   }
 
   /**
@@ -1331,16 +1373,37 @@ export class BroadcastService {
     requestOrigin?: string
   ) {
     const config = await getAppConfig('global');
+    const hasExplicitRecipients = Boolean(recipientIds && recipientIds.length > 0);
+    const recipientWhere: Prisma.BroadcastRecipientWhereInput = hasExplicitRecipients
+      ? { id: { in: recipientIds } }
+      : { status: 'FAILED' };
+
     const broadcast = await prisma.broadcastMessage.findUnique({
       where: { id: broadcastId },
-      include: { recipients: { include: { invitationCode: true } } },
+      include: {
+        recipients: {
+          where: recipientWhere,
+          select: {
+            id: true,
+            destination: true,
+            guestName: true,
+            status: true,
+            invitationCode: {
+              select: {
+                code: true,
+                householdName: true,
+              },
+            },
+          },
+        },
+      },
     });
 
     if (!broadcast) {
       throw new Error('Broadcast message not found.');
     }
 
-    const failedRecipients = broadcast.recipients.filter((r) => {
+    const failedRecipients = (broadcast.recipients ?? []).filter((r) => {
       if (recipientIds && recipientIds.length > 0) {
         return recipientIds.includes(r.id);
       }
@@ -1390,9 +1453,6 @@ export class BroadcastService {
         status: finalStatus,
         sentCount,
         failedCount,
-      },
-      include: {
-        recipients: true,
       },
     });
 

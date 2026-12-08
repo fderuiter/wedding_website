@@ -127,16 +127,75 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
       });
 
       expect(message.status).toBe('SCHEDULED');
-      expect(prisma.broadcastMessage.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            status: 'SCHEDULED',
-            scheduledFor: new Date(futureTime),
-          }),
-        })
-      );
+      expect(prisma.broadcastMessage.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          status: 'SCHEDULED',
+          scheduledFor: new Date(futureTime),
+        }),
+      });
       // Ensure recipient creation was NOT called during schedule phase
       expect(prisma.broadcastRecipient.create).not.toHaveBeenCalled();
+    });
+
+    it('returns baseUrlWarning without include: { recipients: true } when AppConfig.baseUrl is blank for scheduled and immediate sends', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const futureTime = new Date(Date.now() + 3600000).toISOString();
+
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValue([
+        { id: 'guest1', guestName: 'Alice', code: 'A1', email: 'alice@example.com' },
+      ]);
+      (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+        id: 'msg-sched-warn',
+        status: 'SCHEDULED',
+        scheduledFor: new Date(futureTime),
+        totalRecipients: 1,
+      });
+
+      try {
+        const scheduledResult = await BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: 'Scheduled Warning Check',
+          body: 'RSVP: {{rsvpUrl}}',
+          scheduledFor: futureTime,
+        });
+
+        expect((scheduledResult as { baseUrlWarning?: string }).baseUrlWarning).toContain(
+          'http://localhost:3000'
+        );
+        expect((prisma.broadcastMessage.create as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
+          'include'
+        );
+
+        (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+          id: 'msg-imm-warn',
+          status: 'SENDING',
+        });
+        (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValueOnce({
+          id: 'rec-imm-warn',
+          status: 'PENDING',
+        });
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+          id: 'msg-imm-warn',
+          status: 'SENT',
+          sentCount: 1,
+          failedCount: 0,
+        });
+
+        const immediateResult = await BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: 'Immediate Warning Check',
+          body: 'RSVP: {{rsvpUrl}}',
+        });
+
+        expect((immediateResult as { baseUrlWarning?: string }).baseUrlWarning).toContain(
+          'http://localhost:3000'
+        );
+        expect((prisma.broadcastMessage.update as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
+          'include'
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
     });
 
     it('dispatches immediately when scheduledFor is not provided', async () => {
@@ -351,6 +410,67 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
         })
       );
     });
+
+    it('falls back to broadcastRecipient.update capped at concurrency 2 when partial mocks omit updateMany', async () => {
+      const pastTime = new Date(Date.now() - 60000);
+
+      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'msg-fallback',
+          channel: 'EMAIL',
+          subject: 'Fallback Concurrency Test',
+          body: 'Hi {{guestName}}',
+          status: 'SCHEDULED',
+          scheduledFor: pastTime,
+          targetFilters: {},
+        },
+      ]);
+      (prisma.broadcastMessage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValue(
+        Array.from({ length: 6 }, (_, i) => ({
+          id: `g-fb-${i}`,
+          guestName: `Guest ${i}`,
+          code: `FB${i}`,
+          email: `g${i}@example.com`,
+        }))
+      );
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValue({
+        id: 'msg-fallback',
+        channel: 'EMAIL',
+        subject: 'Fallback Concurrency Test',
+        body: 'Hi {{guestName}}',
+        status: 'SENDING',
+      });
+      (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValue({ status: 'PENDING' });
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValue({
+        id: 'msg-fallback',
+        status: 'SENT',
+        sentCount: 6,
+        failedCount: 0,
+      });
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      (prisma.broadcastRecipient.update as jest.Mock).mockImplementation(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return {};
+      });
+
+      try {
+        const processed = await BroadcastService.processScheduledBroadcasts();
+        expect(processed).toHaveLength(1);
+        expect(prisma.broadcastRecipient.update).toHaveBeenCalledTimes(6);
+        expect(maxInFlight).toBe(2);
+        expect((prisma.broadcastMessage.update as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
+          'include'
+        );
+      } finally {
+        (prisma.broadcastRecipient.update as jest.Mock).mockReset();
+      }
+    });
   });
 
   describe('BroadcastService.cancelScheduledBroadcast', () => {
@@ -367,12 +487,10 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
 
       const result = await BroadcastService.cancelScheduledBroadcast('msg-sched');
       expect(result.status).toBe('CANCELLED');
-      expect(prisma.broadcastMessage.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'msg-sched' },
-          data: { status: 'CANCELLED' },
-        })
-      );
+      expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
+        where: { id: 'msg-sched' },
+        data: { status: 'CANCELLED' },
+      });
     });
 
     it('throws error if broadcast is not in SCHEDULED status', async () => {

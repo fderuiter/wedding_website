@@ -751,19 +751,17 @@ describe('BroadcastService', () => {
         expect(createdRecipients).toHaveLength(2);
         const [r1, r2] = createdRecipients;
 
-        // Verify downstream updates used the exact assigned recipient IDs
-        expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: { id: r1.id },
-            data: expect.objectContaining({ status: 'SENT' }),
-          })
-        );
-        expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: { id: r2.id },
-            data: expect.objectContaining({ status: 'SENT' }),
-          })
-        );
+        // Verify downstream updates grouped the exact assigned recipient IDs via updateMany
+        expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
+        expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledTimes(1);
+        expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
+          where: { id: { in: [r1.id, r2.id] } },
+          data: {
+            status: 'SENT',
+            error: null,
+            sentAt: expect.any(Date),
+          },
+        });
       });
 
       it('marks dispatches with invalid contact details as FAILED without interrupting the bulk insert', async () => {
@@ -811,11 +809,12 @@ describe('BroadcastService', () => {
         expect(invalidItem2.error).toBe('Missing email address');
         expect(invalidItem2.destination).toBe('Missing Contact Info');
 
-        // Only valid recipient dispatched
-        expect(prisma.broadcastRecipient.update).toHaveBeenCalledTimes(1);
-        expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith(
+        // Only valid recipient dispatched via grouped updateMany
+        expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
+        expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledTimes(1);
+        expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith(
           expect.objectContaining({
-            where: { id: validItem.id },
+            where: { id: { in: [validItem.id] } },
             data: expect.objectContaining({ status: 'SENT' }),
           })
         );
@@ -898,19 +897,136 @@ describe('BroadcastService', () => {
         expect(guest3.error).toBe('Missing phone number');
         expect(guest3.destination).toBe('Missing Contact Info');
 
-        // Verify valid recipients were updated to SENT
-        expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith(
+        // Verify valid recipients were updated to SENT in a single grouped updateMany
+        expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
+        expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledTimes(1);
+        expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith(
           expect.objectContaining({
-            where: { id: guest1.id },
+            where: { id: { in: [guest1.id, guest2.id] } },
             data: expect.objectContaining({ status: 'SENT' }),
           })
         );
-        expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: { id: guest2.id },
-            data: expect.objectContaining({ status: 'SENT' }),
-          })
-        );
+      });
+
+      it('persists a 300-guest send in 6 grouped updateMany writes across 50-recipient batches and returns scalar BroadcastMessage fields', async () => {
+        const guests = Array.from({ length: 300 }, (_, i) => ({
+          id: `guest-300-${i}`,
+          guestName: `Guest ${i}`,
+          code: `CODE300_${i}`,
+          email: `guest${i}@example.com`,
+        }));
+
+        (prisma.invitationCode.findMany as jest.Mock).mockResolvedValue(guests);
+        (prisma.broadcastMessage.create as jest.Mock).mockResolvedValue({
+          id: 'bm-300',
+          status: 'SENDING',
+        });
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValue({
+          id: 'bm-300',
+          status: 'SENT',
+          sentCount: 300,
+          failedCount: 0,
+          totalRecipients: 300,
+        });
+
+        await BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: '300 Guest Send',
+          body: 'Hello {{guestName}}!',
+        });
+
+        expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
+        expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledTimes(6);
+        for (const [callArg] of (prisma.broadcastRecipient.updateMany as jest.Mock).mock.calls) {
+          expect(callArg.where.id.in).toHaveLength(50);
+          expect(callArg.data).toEqual({
+            status: 'SENT',
+            error: null,
+            sentAt: expect.any(Date),
+          });
+        }
+
+        const messageUpdateArg = (prisma.broadcastMessage.update as jest.Mock).mock.calls[0][0];
+        expect(messageUpdateArg).not.toHaveProperty('include');
+      });
+
+      it('groups FAILED outcomes by error message into updateMany writes and caps concurrent DB writes at 2 per batch', async () => {
+        const guests = Array.from({ length: 12 }, (_, i) => ({
+          id: `g-cap-${i}`,
+          guestName: `Guest ${i}`,
+          code: `CAP${i}`,
+          email: `guest${i}@example.com`,
+        }));
+
+        (prisma.invitationCode.findMany as jest.Mock).mockResolvedValue(guests);
+        (prisma.broadcastMessage.create as jest.Mock).mockResolvedValue({
+          id: 'bm-cap',
+          status: 'SENDING',
+        });
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValue({
+          id: 'bm-cap',
+          status: 'PARTIALLY_SENT',
+          sentCount: 3,
+          failedCount: 9,
+          totalRecipients: 12,
+        });
+
+        // 3 SENT + 3 sharing 'SMTP timeout' + 6 distinct bounce errors = 1 + 1 + 6 = 8 updateMany queries
+        const sendEmailSpy = jest
+          .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+          .mockImplementation(async (opts: { to?: string }) => {
+            const match = opts.to?.match(/guest(\d+)@/);
+            const idx = match ? Number(match[1]) : 0;
+            if (idx < 3) {
+              return { success: true };
+            }
+            if (idx < 6) {
+              return { success: false, error: 'SMTP timeout' };
+            }
+            return { success: false, error: `550 recipient ${idx} rejected` };
+          });
+
+        let inFlight = 0;
+        let maxInFlight = 0;
+        (prisma.broadcastRecipient.updateMany as jest.Mock).mockImplementation(async () => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          inFlight -= 1;
+          return { count: 1 };
+        });
+
+        try {
+          await BroadcastService.sendBroadcast({
+            channel: 'EMAIL',
+            subject: 'Concurrency Cap Test',
+            body: 'Hello!',
+          });
+
+          expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
+          expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledTimes(8);
+          expect(maxInFlight).toBe(2);
+
+          const inserted = (prisma.broadcastRecipient as any).createMany.mock.calls[0][0].data;
+          expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
+            where: { id: { in: [inserted[0].id, inserted[1].id, inserted[2].id] } },
+            data: {
+              status: 'SENT',
+              error: null,
+              sentAt: expect.any(Date),
+            },
+          });
+          expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
+            where: { id: { in: [inserted[3].id, inserted[4].id, inserted[5].id] } },
+            data: {
+              status: 'FAILED',
+              error: 'SMTP timeout',
+            },
+          });
+        } finally {
+          sendEmailSpy.mockRestore();
+          (prisma.broadcastRecipient.updateMany as jest.Mock).mockReset();
+        }
       });
     });
   });
@@ -1220,7 +1336,6 @@ describe('BroadcastService', () => {
       });
 
       (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValue({ count: 2 });
-      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValue({ id: 'r-fail-1' });
       (prisma.broadcastRecipient.count as jest.Mock)
         .mockResolvedValueOnce(2)
         .mockResolvedValueOnce(1);
@@ -1233,6 +1348,27 @@ describe('BroadcastService', () => {
 
       const res = await BroadcastService.retryFailedRecipients('b-mixed');
 
+      expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
+        where: { id: 'b-mixed' },
+        include: {
+          recipients: {
+            where: { status: 'FAILED' },
+            select: {
+              id: true,
+              destination: true,
+              guestName: true,
+              status: true,
+              invitationCode: {
+                select: {
+                  code: true,
+                  householdName: true,
+                },
+              },
+            },
+          },
+        },
+      });
+
       expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['r-ok-1', 'r-ok-2'] } },
         data: {
@@ -1242,13 +1378,14 @@ describe('BroadcastService', () => {
         },
       });
 
-      expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith({
-        where: { id: 'r-fail-1' },
+      expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['r-fail-1'] } },
         data: {
           status: 'FAILED',
           error: 'Mailbox full',
         },
       });
+      expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
 
       expect(prisma.broadcastRecipient.findMany).not.toHaveBeenCalled();
       expect(prisma.broadcastRecipient.count).toHaveBeenCalledWith({
@@ -1264,9 +1401,6 @@ describe('BroadcastService', () => {
           status: 'PARTIALLY_SENT',
           sentCount: 2,
           failedCount: 1,
-        },
-        include: {
-          recipients: true,
         },
       });
 
@@ -1300,7 +1434,7 @@ describe('BroadcastService', () => {
         error: 'SMTP timeout',
       });
 
-      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValue({ id: 'r-fail-1' });
+      (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValue({ count: 2 });
       (prisma.broadcastRecipient.count as jest.Mock)
         .mockResolvedValueOnce(0)
         .mockResolvedValueOnce(2);
@@ -1313,13 +1447,19 @@ describe('BroadcastService', () => {
 
       const res = await BroadcastService.retryFailedRecipients('b-all-fail');
 
-      expect(prisma.broadcastRecipient.updateMany).not.toHaveBeenCalled();
-      expect(prisma.broadcastRecipient.update).toHaveBeenCalledTimes(2);
-      expect(prisma.broadcastMessage.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ status: 'FAILED', sentCount: 0, failedCount: 2 }),
-        })
-      );
+      expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
+      expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['r-fail-1', 'r-fail-2'] } },
+        data: {
+          status: 'FAILED',
+          error: 'SMTP timeout',
+        },
+      });
+      expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
+        where: { id: 'b-all-fail' },
+        data: { status: 'FAILED', sentCount: 0, failedCount: 2 },
+      });
       expect(res.status).toBe('FAILED');
       sendEmailSpy.mockRestore();
     });
@@ -1360,6 +1500,26 @@ describe('BroadcastService', () => {
 
       await BroadcastService.retryFailedRecipients('b-filtered', ['r-1']);
 
+      expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
+        where: { id: 'b-filtered' },
+        include: {
+          recipients: {
+            where: { id: { in: ['r-1'] } },
+            select: {
+              id: true,
+              destination: true,
+              guestName: true,
+              status: true,
+              invitationCode: {
+                select: {
+                  code: true,
+                  householdName: true,
+                },
+              },
+            },
+          },
+        },
+      });
       expect(sendEmailSpy).toHaveBeenCalledTimes(1);
       expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['r-1'] } },
@@ -1815,7 +1975,7 @@ describe('BroadcastService', () => {
         (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValueOnce({
           id: 'br-url-1',
         });
-        (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValueOnce({});
+        (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
         (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
           id: 'bm-url-1',
           status: 'SENT',
@@ -1914,7 +2074,7 @@ describe('BroadcastService', () => {
       (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValueOnce({
         id: 'br-smtp-fail',
       });
-      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValueOnce({});
+      (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
       (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
         id: 'bm-smtp-fail',
         status: 'FAILED',
@@ -1928,9 +2088,9 @@ describe('BroadcastService', () => {
         body: 'Test',
       });
 
-      expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith(
+      expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: expect.any(String) },
+          where: { id: { in: [expect.any(String)] } },
           data: expect.objectContaining({
             status: 'FAILED',
             error: expect.stringMatching(/SMTP Host is missing/i),
