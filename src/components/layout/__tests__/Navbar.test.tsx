@@ -252,7 +252,17 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     const homeTopLevelLabels = within(desktopNav)
       .getAllByRole('link')
       .map((el) => el.textContent);
-    expect(homeTopLevelLabels).toEqual(['Home', 'Guest Portal', 'Registry', 'Photos']);
+    expect(homeTopLevelLabels).toEqual([
+      'Home',
+      'Guest Portal',
+      'Registry',
+      'Photos',
+      'Travel & Stay',
+    ]);
+    expect(within(desktopNav).getByRole('link', { name: 'Travel & Stay' })).toHaveAttribute(
+      'href',
+      '/things-to-do'
+    );
     expect(within(desktopNav).getByRole('button', { name: /event guide/i })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /archive/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /^admin$/i })).not.toBeInTheDocument();
@@ -275,18 +285,25 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     const subpageTopLevelLabels = within(desktopNav)
       .getAllByRole('link')
       .map((el) => el.textContent);
-    expect(subpageTopLevelLabels).toEqual(['Home', 'Guest Portal', 'Registry', 'Photos']);
+    expect(subpageTopLevelLabels).toEqual([
+      'Home',
+      'Guest Portal',
+      'Registry',
+      'Photos',
+      'Travel & Stay',
+    ]);
 
-    // Event Guide still provides homepage section links and guide pages on subpages
+    // Event Guide still provides homepage section links and remaining guide pages on subpages
     fireEvent.click(within(desktopNav).getByRole('button', { name: /event guide/i }));
     expect(screen.getByRole('menuitem', { name: 'Wedding Day Details' })).toHaveAttribute(
       'href',
       '/#details'
     );
-    expect(screen.getByRole('menuitem', { name: 'Things to Do' })).toHaveAttribute(
+    expect(screen.getByRole('menuitem', { name: 'Accommodations' })).toHaveAttribute(
       'href',
-      '/things-to-do'
+      '/#accommodations'
     );
+    expect(screen.queryByRole('menuitem', { name: 'Travel & Stay' })).not.toBeInTheDocument();
   });
 
   it('deduplicates /#travel when /things-to-do is enabled and falls back to /#travel when attractions is disabled', () => {
@@ -299,8 +316,15 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
       />
     );
 
+    expect(screen.getByRole('link', { name: 'Travel & Stay' })).toHaveAttribute(
+      'href',
+      '/things-to-do'
+    );
     fireEvent.click(screen.getByRole('button', { name: /event guide/i }));
-    expect(screen.getByRole('menuitem', { name: 'Things to Do' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Accommodations' })).toHaveAttribute(
+      'href',
+      '/#accommodations'
+    );
     expect(screen.queryByRole('menuitem', { name: 'Travel & Things to Do' })).not.toBeInTheDocument();
 
     unmount();
@@ -321,8 +345,8 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
       />
     );
 
+    expect(screen.queryByRole('link', { name: 'Travel & Stay' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /event guide/i }));
-    expect(screen.queryByRole('menuitem', { name: 'Things to Do' })).not.toBeInTheDocument();
     const travelItems = screen.getAllByRole('menuitem', { name: /travel/i });
     expect(travelItems).toHaveLength(1);
     expect(travelItems[0]).toHaveAttribute('href', '/#travel');

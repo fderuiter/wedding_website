@@ -8,6 +8,7 @@ import {
   useMemo,
   useSyncExternalStore,
 } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, usePathname } from 'next/navigation';
 import { QueryClient, QueryClientProvider, MutationCache } from '@tanstack/react-query';
 import Navbar from './Navbar';
@@ -29,11 +30,7 @@ import { useTheme } from '@/components/ThemeProvider';
 import type { ThemePreset } from '@/lib/theme/presets';
 import { MotionConfig, MotionGlobalConfig } from 'framer-motion';
 import type { ContentNodeDTO } from '@/features/content';
-import {
-  ensureStaticDemoRuntime,
-  useStaticDemoPageOverrides,
-  StaticDemoMount,
-} from '@/lib/staticDemo/runtime';
+import type { StaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import {
   invalidateOnboardingMilestones,
   invalidateSampleDataCaches,
@@ -54,8 +51,40 @@ if (
 import type { PublicAppConfig } from '@/lib/config';
 import { withBasePath } from '@/lib/basePath';
 import { DemoProvider, useOptionalDemo } from '@/components/demo/DemoContext';
-import { DemoSetupSlot } from '@/components/demo/DemoSetupSlot';
-import { DemoToolbar } from '@/components/demo/DemoToolbar';
+
+const DynamicDemoSetupSlot = dynamic(
+  () => import('@/components/demo/DemoSetupSlot').then((mod) => mod.DemoSetupSlot),
+  { ssr: false }
+);
+
+const DynamicDemoToolbar = dynamic(
+  () => import('@/components/demo/DemoToolbar').then((mod) => mod.DemoToolbar),
+  { ssr: false }
+);
+
+const DynamicStaticDemoMount = dynamic(
+  () => import('@/lib/staticDemo/runtime').then((mod) => mod.StaticDemoMount),
+  { ssr: false }
+);
+
+const DynamicStaticDemoOverridesBridge = dynamic(
+  () =>
+    import('@/lib/staticDemo/runtime').then((mod) => {
+      function StaticDemoOverridesBridge({
+        onChange,
+      }: {
+        onChange: (overrides: StaticDemoPageOverrides | null) => void;
+      }) {
+        const overrides = mod.useStaticDemoPageOverrides();
+        useEffect(() => {
+          onChange(overrides);
+        }, [onChange, overrides]);
+        return null;
+      }
+      return StaticDemoOverridesBridge;
+    }),
+  { ssr: false }
+);
 
 /**
  * @interface RootLayoutClientProps
@@ -96,12 +125,14 @@ function RootLayoutInner({
   children,
   config: baseConfig,
   faqs: baseFaqs,
+  isStaticExport = false,
   isPreview: isPreviewProp,
   queryClient,
-}: Omit<RootLayoutClientProps, 'isStaticExport'> & { queryClient: QueryClient }) {
+}: RootLayoutClientProps & { queryClient: QueryClient }) {
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);
-  const demoOverrides = useStaticDemoPageOverrides();
+  const [demoOverrides, setDemoOverrides] = useState<StaticDemoPageOverrides | null>(null);
+  const effectiveDemoOverrides = isStaticExport ? demoOverrides : null;
   const { setPreviewConfig } = useTheme();
   const isPreviewQuery = useSyncExternalStore(
     subscribeToPreviewLocation,
@@ -155,26 +186,26 @@ function RootLayoutInner({
   }, [isPreview]);
 
   useEffect(() => {
-    if (isDemoMode || isPreview || !demoOverrides || typeof setPreviewConfig !== 'function') return;
+    if (isDemoMode || isPreview || !effectiveDemoOverrides || typeof setPreviewConfig !== 'function') return;
     if (typeof window !== 'undefined' && window !== window.parent) return;
     setPreviewConfig({
-      themePreset: demoOverrides.config.themePreset as ThemePreset,
-      colorPrimary: demoOverrides.config.colorPrimary,
-      colorSecondary: demoOverrides.config.colorSecondary,
-      contactEmail: demoOverrides.config.contactEmail,
-      isMessagingActive: demoOverrides.config.isMessagingActive,
-      rsvpAccessMode: demoOverrides.config.rsvpAccessMode,
+      themePreset: effectiveDemoOverrides.config.themePreset as ThemePreset,
+      colorPrimary: effectiveDemoOverrides.config.colorPrimary,
+      colorSecondary: effectiveDemoOverrides.config.colorSecondary,
+      contactEmail: effectiveDemoOverrides.config.contactEmail,
+      isMessagingActive: effectiveDemoOverrides.config.isMessagingActive,
+      rsvpAccessMode: effectiveDemoOverrides.config.rsvpAccessMode,
     });
   }, [
     isDemoMode,
     isPreview,
-    demoOverrides,
-    demoOverrides?.config.themePreset,
-    demoOverrides?.config.colorPrimary,
-    demoOverrides?.config.colorSecondary,
-    demoOverrides?.config.contactEmail,
-    demoOverrides?.config.isMessagingActive,
-    demoOverrides?.config.rsvpAccessMode,
+    effectiveDemoOverrides,
+    effectiveDemoOverrides?.config.themePreset,
+    effectiveDemoOverrides?.config.colorPrimary,
+    effectiveDemoOverrides?.config.colorSecondary,
+    effectiveDemoOverrides?.config.contactEmail,
+    effectiveDemoOverrides?.config.isMessagingActive,
+    effectiveDemoOverrides?.config.rsvpAccessMode,
     setPreviewConfig,
   ]);
 
@@ -195,15 +226,15 @@ function RootLayoutInner({
 
   const isSetupPersona = isDemoMode
     ? demo?.persona === 'setup'
-    : Boolean(demoOverrides?.isSetupMode);
+    : Boolean(effectiveDemoOverrides?.isSetupMode);
   const isAdmin = isDemoMode
     ? demo?.persona === 'admin'
-    : demoOverrides
-      ? demoOverrides.isAdminAuthenticated
+    : effectiveDemoOverrides
+      ? effectiveDemoOverrides.isAdminAuthenticated
       : storageIsAdmin;
 
   const effectiveConfig = useMemo<PublicAppConfig>(() => {
-    const seededBase = demoOverrides?.config ?? baseConfig;
+    const seededBase = effectiveDemoOverrides?.config ?? baseConfig;
     const withPreview =
       isPreview && previewDraftConfig
         ? { ...seededBase, ...previewDraftConfig }
@@ -216,14 +247,14 @@ function RootLayoutInner({
       };
     }
     return withPreview;
-  }, [baseConfig, demo, demoOverrides, isDemoMode, isPreview, previewDraftConfig]);
+  }, [baseConfig, demo, effectiveDemoOverrides, isDemoMode, isPreview, previewDraftConfig]);
 
   const effectiveFaqs = useMemo<ContentNodeDTO[] | undefined>(() => {
     if (isDemoMode && demo) {
       return demo.activeDataset.faqs;
     }
-    return demoOverrides?.faqs ?? baseFaqs;
-  }, [baseFaqs, demo, demoOverrides, isDemoMode]);
+    return effectiveDemoOverrides?.faqs ?? baseFaqs;
+  }, [baseFaqs, demo, effectiveDemoOverrides, isDemoMode]);
 
   const normalizedPathname =
     pathname && pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
@@ -319,8 +350,9 @@ function RootLayoutInner({
     <RouteErrorContext.Provider value={routeErrorContextValue}>
       <GuestHelpProvider config={helpConfig} pathname={pathname}>
         <GlobalRadialGlow />
+        {isStaticExport && <DynamicStaticDemoOverridesBridge onChange={setDemoOverrides} />}
         {isSetupPersona ? (
-          <DemoSetupSlot
+          <DynamicDemoSetupSlot
             className={bottomToolbarClearance}
             resetCounter={demo?.resetCounter ?? 0}
             onDemoComplete={() => router.push('/admin/dashboard')}
@@ -389,7 +421,13 @@ function RootLayoutInner({
             )}
           </>
         )}
-        {!isPreview && (isDemoMode ? <DemoToolbar /> : <StaticDemoMount queryClient={queryClient} />)}
+        {!isPreview && (
+          isDemoMode
+            ? <DynamicDemoToolbar />
+            : isStaticExport
+              ? <DynamicStaticDemoMount queryClient={queryClient} />
+              : null
+        )}
       </GuestHelpProvider>
     </RouteErrorContext.Provider>
   );
@@ -410,9 +448,14 @@ export default function RootLayoutClient({
   isStaticExport = false,
   isPreview,
 }: RootLayoutClientProps) {
-  if (isStaticExport || process.env.NODE_ENV === 'test') {
-    ensureStaticDemoRuntime();
-  }
+  useEffect(() => {
+    if (!isStaticExport) {
+      return;
+    }
+    void import('@/lib/staticDemo/runtime').then((mod) => {
+      mod.ensureStaticDemoRuntime();
+    });
+  }, [isStaticExport]);
   const { addToast } = useToast();
 
   const [queryClient] = useState(() => {
@@ -453,7 +496,13 @@ export default function RootLayoutClient({
 
   const layoutTree = (
     <DemoProvider enabled={isStaticExport}>
-      <RootLayoutInner config={config} faqs={faqs} isPreview={isPreview} queryClient={queryClient}>
+      <RootLayoutInner
+        config={config}
+        faqs={faqs}
+        isStaticExport={isStaticExport}
+        isPreview={isPreview}
+        queryClient={queryClient}
+      >
         {children}
       </RootLayoutInner>
     </DemoProvider>

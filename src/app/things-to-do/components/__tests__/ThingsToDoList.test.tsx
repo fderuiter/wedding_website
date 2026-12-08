@@ -32,14 +32,23 @@ const attractions = [
   }
 ];
 
+const mapCalls: any[] = [];
+
 jest.mock('../ThingsToDoMap', () => {
-  const MockThingsToDoMap = () => <div data-testid="things-to-do-map" />;
+  const MockThingsToDoMap = (props: any) => {
+    mapCalls.push(props);
+    return <div data-testid="things-to-do-map" />;
+  };
   MockThingsToDoMap.displayName = 'MockThingsToDoMap';
   return MockThingsToDoMap;
 });
 
 describe('ThingsToDoList', () => {
   let originalParent: any;
+
+  beforeEach(() => {
+    mapCalls.length = 0;
+  });
 
   beforeAll(() => {
     originalParent = window.parent;
@@ -58,41 +67,103 @@ describe('ThingsToDoList', () => {
     });
   });
 
-  it('renders all attractions by default', async () => {
+  it('renders all attractions by default and omits hotel showcase when zero hotels exist', async () => {
     render(<ThingsToDoList attractions={attractions as any} />);
     await screen.findByTestId('things-to-do-map');
+    expect(screen.queryByTestId('hotel-blocks-showcase')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Local Attractions & Dining' })
+    ).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Filter attractions by category' })).toBeInTheDocument();
+    expect(screen.getByTestId('local-attractions-list')).toHaveClass('grid-cols-1');
+    expect(screen.getByTestId('local-attractions-list')).not.toHaveClass('lg:grid-cols-3');
     const attractionCards = screen.getAllByText(/Directions/);
     expect(attractionCards.length).toBe(attractions.length);
   });
 
-  it('filters attractions when a category is toggled', async () => {
-    render(<ThingsToDoList attractions={attractions as any} />);
+  it('partitions hotel blocks into a full-width 2-column showcase above local attractions while keeping all pins on the map', async () => {
+    const mixedAttractions = [
+      ...attractions,
+      {
+        id: 'hotel-1',
+        name: 'The Grand Hotel & Spa',
+        description: 'Official wedding hotel block',
+        category: 'hotel',
+        promoCode: 'WEDDING26',
+        roomRate: '$189/night',
+        cutoffDate: 'May 15, 2026',
+        bookingUrl: 'https://hotel.example.com/book',
+        shuttleInfo: 'Complimentary shuttle',
+        website: 'https://hotel.example.com',
+        directions: 'https://maps.google.com',
+        latitude: 45.05,
+        longitude: -90.05,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+    ];
+
+    render(<ThingsToDoList attractions={mixedAttractions as any} />);
+    await screen.findByTestId('things-to-do-map');
+
+    const hotelShowcase = screen.getByTestId('hotel-blocks-showcase');
+    expect(hotelShowcase).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'Accommodations & Hotel Blocks' })
+    ).toBeInTheDocument();
+    expect(hotelShowcase).toHaveTextContent('The Grand Hotel & Spa');
+    expect(hotelShowcase).toHaveTextContent('Hotel');
+
+    // Hotel card is rendered in the showcase, not duplicated in local attractions list
+    const localList = screen.getByTestId('local-attractions-list');
+    expect(localList).not.toHaveTextContent('The Grand Hotel & Spa');
+    expect(localList).toHaveTextContent('Test Food Place');
+    expect(localList).toHaveTextContent('Test Park');
+
+    // Map receives both hotel and local attraction pins
+    const lastMapCall = mapCalls[mapCalls.length - 1];
+    expect(lastMapCall.attractions.map((a: any) => a.id)).toEqual(['hotel-1', '1', '2']);
+  });
+
+  it('filters attractions when a title-cased category is toggled and merges case variants', async () => {
+    const mixedCaseAttractions = [
+      ...attractions,
+      {
+        ...attractions[0],
+        id: 'food-upper',
+        name: 'Upper Food Spot',
+        category: 'Food',
+      },
+    ];
+
+    render(<ThingsToDoList attractions={mixedCaseAttractions as any} />);
     await screen.findByTestId('things-to-do-map');
 
     const filterStatus = screen.getByTestId('things-to-do-filter-status');
     expect(filterStatus).toHaveAttribute('role', 'status');
     expect(filterStatus).toHaveAttribute('aria-live', 'polite');
-    expect(filterStatus).toHaveTextContent('Showing all 2 attractions.');
+    expect(filterStatus).toHaveTextContent('Showing all 3 attractions.');
 
-    const foodCheckbox = screen.getByLabelText('food');
+    const foodCheckbox = screen.getByLabelText('Food');
+    expect(screen.getAllByLabelText('Food')).toHaveLength(1);
     fireEvent.click(foodCheckbox);
 
-    const foodAttractions = attractions.filter(a => a.category === 'food');
     const attractionCards = screen.getAllByText(/Directions/);
-    expect(attractionCards.length).toBe(foodAttractions.length);
-    expect(filterStatus).toHaveTextContent('Showing 1 attraction for food.');
+    expect(attractionCards.length).toBe(2);
+    expect(filterStatus).toHaveTextContent('Showing 2 attractions for Food.');
   });
 
   it('shows all attractions when no categories are selected', async () => {
     render(<ThingsToDoList attractions={attractions as any} />);
     await screen.findByTestId('things-to-do-map');
 
-    // First filter to food
-    const foodCheckbox = screen.getByLabelText('food');
+    // First filter to Food
+    const foodCheckbox = screen.getByLabelText('Food');
     fireEvent.click(foodCheckbox);
 
-    // Then uncheck food
+    // Then uncheck Food
     fireEvent.click(foodCheckbox);
 
     const attractionCards = screen.getAllByText(/Directions/);
@@ -116,8 +187,8 @@ describe('ThingsToDoList', () => {
     render(<ThingsToDoList attractions={attractions as any} />);
     await screen.findByTestId('things-to-do-map');
 
-    // Filter to food category
-    const foodCheckbox = screen.getByLabelText('food');
+    // Filter to Food category
+    const foodCheckbox = screen.getByLabelText('Food');
     fireEvent.click(foodCheckbox);
 
     // Verify food attraction is displayed
@@ -151,7 +222,7 @@ describe('ThingsToDoList', () => {
       );
     });
 
-    // EmptyState should now be visible since selected category 'food' has no matches
+    // EmptyState should now be visible since selected category 'Food' has no matches
     expect(screen.getByText('No items found')).toBeInTheDocument();
     expect(screen.getByText('No attractions match the selected categories.')).toBeInTheDocument();
 
@@ -164,6 +235,48 @@ describe('ThingsToDoList', () => {
     // EmptyState should disappear and attractions should reappear
     expect(screen.queryByText('No items found')).not.toBeInTheDocument();
     expect(screen.getByText('Test Museum')).toBeInTheDocument();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('threads venue timezone into hotel showcase cards to evaluate expired room blocks', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'],
+      now: new Date('2026-10-16T07:00:00.000Z'),
+    });
+
+    const mixedAttractions = [
+      ...attractions,
+      {
+        id: 'hotel-expired',
+        name: 'Expired Block Inn',
+        description: 'Official wedding hotel block',
+        category: 'hotel',
+        cutoffDate: '2026-10-15',
+        bookingUrl: 'https://hotel.example.com/book',
+        website: 'https://hotel.example.com',
+        directions: 'https://maps.google.com',
+        latitude: 45.05,
+        longitude: -90.05,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+    ];
+
+    render(<ThingsToDoList attractions={mixedAttractions as any} timezone="America/Los_Angeles" />);
+    await screen.findByTestId('things-to-do-map');
+
+    const hotelShowcase = screen.getByTestId('hotel-blocks-showcase');
+    expect(hotelShowcase).toHaveTextContent('Room block expired on October 15, 2026');
+    expect(
+      screen.getByRole('link', {
+        name: 'Check Standard Rates (Block Expired) for Expired Block Inn (opens in a new tab)',
+      })
+    ).toBeInTheDocument();
   });
 
   it('ignores non-array DRAFT_UPDATE payloads without crashing and preserves existing attractions', async () => {

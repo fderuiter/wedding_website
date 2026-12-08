@@ -179,6 +179,15 @@ function GuestAddressPageInner() {
       Array.isArray(toastContext?.toasts) &&
       toastContext.toasts.some((toast) => toast.type === 'error' && toast.message === error)
   );
+  const effectivePortalTimezone = rsvpStatus?.timezone || theme.timezone || 'UTC';
+  const friendlyPortalTimezone = useMemo(
+    () => formatFriendlyTimezone(effectivePortalTimezone),
+    [effectivePortalTimezone]
+  );
+  const showAuthenticatedDeadlineBanner = Boolean(
+    rsvpStatus && rsvpStatus.rsvpOpen && rsvpStatus.rsvpFormattedDeadline
+  );
+  const showAuthenticatedClosedBanner = Boolean(rsvpStatus && !rsvpStatus.rsvpOpen);
 
   if (isLoading) {
     return (
@@ -607,8 +616,8 @@ function GuestAddressPageInner() {
           </div>
         </div>
 
-        {/* RSVP Deadline or Closed Status Banner */}
-        {rsvpStatus && rsvpStatus.rsvpOpen && rsvpStatus.rsvpFormattedDeadline && (
+        {/* RSVP Deadline, Closed Status, or Persistent Venue Timezone Banner */}
+        {showAuthenticatedDeadlineBanner && rsvpStatus && (
           <section
             aria-label="RSVP deadline notice"
             data-testid="guest-rsvp-deadline-banner"
@@ -633,7 +642,7 @@ function GuestAddressPageInner() {
           </section>
         )}
 
-        {rsvpStatus && !rsvpStatus.rsvpOpen && (
+        {showAuthenticatedClosedBanner && rsvpStatus && (
           <section
             aria-label="Online RSVPs closed"
             data-testid="guest-rsvp-closed-banner"
@@ -655,6 +664,22 @@ function GuestAddressPageInner() {
               <p className="text-xs sm:text-sm text-gray-600 dark:text-zinc-300">
                 Your saved responses remain visible below in read-only mode, and you can still
                 update your mailing address below.
+              </p>
+              <p
+                data-testid="guest-timezone-context"
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-gray-700 dark:text-zinc-200 pt-1"
+              >
+                <Icon
+                  name="Globe"
+                  className="h-4 w-4 shrink-0 text-[var(--color-primary-text)] dark:text-red-300"
+                />
+                <span>
+                  All times in{' '}
+                  <strong className="font-semibold text-gray-900 dark:text-zinc-100">
+                    {friendlyPortalTimezone}
+                  </strong>
+                  .
+                </span>
               </p>
             </div>
 
@@ -689,6 +714,25 @@ function GuestAddressPageInner() {
               />
             </div>
           </section>
+        )}
+
+        {!showAuthenticatedDeadlineBanner && !showAuthenticatedClosedBanner && (
+          <div
+            data-testid="guest-timezone-context"
+            className="rounded-2xl border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-5 py-3.5 shadow-xs flex items-center gap-2 text-sm text-gray-700 dark:text-zinc-200"
+          >
+            <Icon
+              name="Globe"
+              className="h-4 w-4 shrink-0 text-[var(--color-primary-text)] dark:text-red-300"
+            />
+            <span>
+              All times in{' '}
+              <strong className="font-semibold text-gray-900 dark:text-zinc-100">
+                {friendlyPortalTimezone}
+              </strong>
+              .
+            </span>
+          </div>
         )}
 
         {/* Primary Section: Unified Household Party & All Invited Events Workspace */}

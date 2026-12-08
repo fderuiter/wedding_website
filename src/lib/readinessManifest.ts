@@ -84,4 +84,9 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261202000000_add_sub_event_attire_rules',
   '20261207000000_add_contributor_unit_count',
   '20261208000000_add_rsvp_access_mode',
+  '20261208000000_add_wedding_party_member_photo_id_index',
+  '20261208000100_add_attraction_image_id_index',
+  '20261208000200_add_invitation_code_table_id_index',
+  '20261208000300_add_sub_event_access_invitation_code_id_index',
+  '20261208000400_add_sub_event_rsvp_invitation_code_id_index',
 ] as const;

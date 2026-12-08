@@ -230,6 +230,8 @@ export async function handleRsvpPublicRoutes(
       const inviteMembers = draft.householdMember
         .filter((m) => m.invitationCodeId === invite.id)
         .sort((a, b) => a.displayOrder - b.displayOrder);
+      let primaryEmailUpdated = false;
+      let primaryPhoneUpdated = false;
       if (partyMemberUpdates.length > 0) {
         for (const member of inviteMembers) {
           const incoming = partyMemberUpdates.find((pm) => pm.id === member.id);
@@ -241,10 +243,31 @@ export async function handleRsvpPublicRoutes(
             member.firstName = parts.firstName;
             member.lastName = parts.lastName;
           }
+          if (member.role !== 'CHILD' && incoming.email !== undefined) {
+            member.email =
+              typeof incoming.email === 'string' && incoming.email.trim()
+                ? incoming.email.trim()
+                : null;
+          }
+          if (member.role !== 'CHILD' && incoming.phone !== undefined) {
+            member.phone =
+              typeof incoming.phone === 'string' && incoming.phone.trim()
+                ? incoming.phone.trim()
+                : null;
+          }
           if (typeof incoming.dietaryNotes === 'string') {
             member.dietaryNotes = incoming.dietaryNotes.trim() || null;
           }
           member.updatedAt = nowIso;
+        }
+        const primaryMember =
+          inviteMembers.find((m) => m.role === 'PRIMARY') ?? inviteMembers[0] ?? null;
+        if (primaryMember && primaryMember.role !== 'CHILD') {
+          const primaryIncoming = partyMemberUpdates.find((pm) => pm.id === primaryMember.id);
+          if (primaryIncoming) {
+            primaryEmailUpdated = primaryIncoming.email !== undefined;
+            primaryPhoneUpdated = primaryIncoming.phone !== undefined;
+          }
         }
       }
       const validMemberIds = new Set(inviteMembers.map((m) => m.id));
@@ -461,6 +484,18 @@ export async function handleRsvpPublicRoutes(
         const namedCompanion = inviteMembers.find(
           (m) => m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName),
         );
+        const primaryMember =
+          inviteMembers.find((m) => m.role === 'PRIMARY') ?? inviteMembers[0] ?? null;
+        if (primaryEmailUpdated && primaryMember) {
+          invite.email = primaryMember.email ?? null;
+        }
+        if (primaryPhoneUpdated && primaryMember) {
+          if (primaryMember.phone) {
+            baseExtra.phone = primaryMember.phone;
+          } else {
+            delete baseExtra.phone;
+          }
+        }
         invite.plusOneFirstName = namedCompanion?.firstName ?? null;
         invite.plusOneLastName = namedCompanion?.lastName ?? null;
         invite.extraFields = {

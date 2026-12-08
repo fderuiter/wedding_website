@@ -1,6 +1,7 @@
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import ThingsToDoList from './components/ThingsToDoList';
+import { SafeLinkifiedText } from '@/components/ui/SafeLinkifiedText';
 import { attractionsRepository, type AttractionDTO } from '@/features/attractions';
 import { withPageQuery } from '@/lib/query-wrapper';
 import { getAppConfig } from '@/lib/config';
@@ -101,7 +102,7 @@ export default async function ThingsToDoPage() {
           </h2>
           {travelParagraphs.map((paragraph, index) => (
             <p key={index} className="type-body text-gray-700 dark:text-gray-300 whitespace-pre-line">
-              {paragraph}
+              <SafeLinkifiedText text={paragraph} />
             </p>
           ))}
         </section>
@@ -110,6 +111,7 @@ export default async function ThingsToDoPage() {
         attractions={attractions}
         defaultCenter={resolvedCenter}
         venue={venuePin}
+        timezone={config.timezone}
       />
     </div>
   );

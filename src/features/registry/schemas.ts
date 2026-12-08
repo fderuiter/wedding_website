@@ -5,6 +5,9 @@ import { createMediaAssociationSchema } from '@/features/media/schemas';
 import {
   createLaxUrlSchema,
   deriveAdminInputSchema,
+  optionalMemberPhoneField,
+  optionalNullableEmailField,
+  trimmedEmailPipe,
 } from '@/utils/validationPrimitives';
 import { parseOptionalDate } from '@/lib/backupPersistence';
 import {
@@ -39,14 +42,6 @@ import {
   sanitizeExternalRegistryHref,
 } from '@/utils/externalRegistryPresets';
 
-const trimmedEmailPipe = z
-  .string()
-  .trim()
-  .pipe(z.email('Invalid email address.'));
-const optionalNullableEmailField = trimmedEmailPipe
-  .optional()
-  .or(z.literal(''))
-  .nullable();
 const trimmedMaxString = (max: number, label: string) =>
   z.string().trim().max(max, `${label} must be under ${max} characters.`);
 const optionalNullableTrimmedField = (max: number, label: string) =>
@@ -996,24 +991,6 @@ export function translateContributorSnapshot(
 
 const HouseholdMemberRoleSchema = z.enum(HOUSEHOLD_MEMBER_ROLES);
 export type { HouseholdMemberRole };
-
-const optionalMemberPhoneField = z
-  .string()
-  .trim()
-  .max(30, 'Phone number must be under 30 characters.')
-  .refine(
-    (val) => {
-      if (!val) return true;
-      if (!/^\+?[\d\s().\/-]{7,30}$/.test(val)) return false;
-      const digits = val.replace(/\D/g, '');
-      return digits.length >= 7 && digits.length <= 15;
-    },
-    { message: 'Invalid phone number format.' },
-  )
-  .transform((val) => (val ? val.replace(/[^\d+]/g, '') : val))
-  .optional()
-  .or(z.literal(''))
-  .nullable();
 
 const HouseholdMemberSchema = z.object({
   id: z.string(),

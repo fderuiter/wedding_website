@@ -2,10 +2,10 @@ import {
   createGoogleCalendarLink,
   createYahooCalendarLink,
   createOutlookCalendarLink,
-  createIcsFile,
   buildVTimezoneBlock,
   formatScheduleEventToCalendarEvent,
 } from '../calendar';
+import { createIcsFile } from '../calendarIcs';
 import { CalendarEvent } from '@/utils/calendar';
 
 const event: CalendarEvent = {

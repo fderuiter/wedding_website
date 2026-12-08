@@ -39,6 +39,10 @@ import {
   type RsvpDraftPatchInput,
 } from '@/utils/rsvpPrompts';
 import {
+  validateOptionalContactEmail,
+  validateOptionalContactPhone,
+} from '@/utils/validationPrimitives';
+import {
   buildPartyMemberDrafts,
   cleanPlusOneNamesList,
   isPartyMemberDraftDirty,
@@ -48,6 +52,7 @@ import {
 } from './rsvp-workspace/helpers';
 import type {
   PartyDraftEditableField,
+  PartyMemberContactErrors,
   PartyMemberDraft,
   WorkspaceEventItem,
 } from './rsvp-workspace/types';
@@ -134,6 +139,9 @@ function HouseholdRsvpWorkspaceComponent({
 
   const [expandedMemberIds, setExpandedMemberIds] = useState<Record<string, boolean>>({});
   const [partyFieldErrors, setPartyFieldErrors] = useState<Record<string, string>>({});
+  const [partyContactErrors, setPartyContactErrors] = useState<
+    Record<string, PartyMemberContactErrors>
+  >({});
   const [isSavingRosterOnly, setIsSavingRosterOnly] = useState(false);
 
   const [legacyStandingDietary, setLegacyStandingDietary] = useState(() => {
@@ -323,6 +331,14 @@ function HouseholdRsvpWorkspaceComponent({
               override.fullName !== undefined
                 ? toCleanMemberFullName(override.fullName, member.role)
                 : member.fullName,
+            email:
+              member.role !== 'CHILD' && override.email !== undefined
+                ? override.email
+                : member.email,
+            phone:
+              member.role !== 'CHILD' && override.phone !== undefined
+                ? override.phone
+                : member.phone,
             dietaryNotes:
               override.dietaryNotes !== undefined ? override.dietaryNotes : member.dietaryNotes,
           };
@@ -679,6 +695,7 @@ function HouseholdRsvpWorkspaceComponent({
         ? partyDrafts.map((m) => ({
           id: m.id,
           fullName: m.fullName,
+          ...(m.role !== 'CHILD' ? { email: m.email, phone: m.phone } : {}),
           dietaryNotes: m.dietaryNotes,
         }))
         : undefined;
@@ -884,12 +901,28 @@ function HouseholdRsvpWorkspaceComponent({
   const updatePartyDraft = useCallback(
     (memberId: string, field: PartyDraftEditableField, value: string) => {
       clearBatchFeedback();
-      setPartyFieldErrors((prev) => {
-        if (!prev[memberId]) return prev;
-        const next = { ...prev };
-        delete next[memberId];
-        return next;
-      });
+      if (field === 'fullName') {
+        setPartyFieldErrors((prev) => {
+          if (!prev[memberId]) return prev;
+          const next = { ...prev };
+          delete next[memberId];
+          return next;
+        });
+      } else if (field === 'email' || field === 'phone') {
+        setPartyContactErrors((prev) => {
+          const existing = prev[memberId];
+          if (!existing || !existing[field]) return prev;
+          const updated: PartyMemberContactErrors = { ...existing };
+          delete updated[field];
+          const next = { ...prev };
+          if (updated.email || updated.phone) {
+            next[memberId] = updated;
+          } else {
+            delete next[memberId];
+          }
+          return next;
+        });
+      }
       const nextDrafts = partyDraftsRef.current.map((m) =>
         m.id === memberId ? { ...m, [field]: value } : m
       );
@@ -924,20 +957,46 @@ function HouseholdRsvpWorkspaceComponent({
   const handleSaveRosterOnly = useCallback(async () => {
     if (!onSaveRoster || isSavingRosterOnly || !isRelationalMode) return;
     const nextErrors: Record<string, string> = {};
+    const nextContactErrors: Record<string, PartyMemberContactErrors> = {};
+    const memberIdsToExpand: string[] = [];
     for (const member of partyDrafts) {
       const trimmed = member.fullName.trim();
       if (member.role !== 'PLUS_ONE' && !trimmed) {
         nextErrors[member.id] = 'Please enter a full name for this household member.';
+        memberIdsToExpand.push(member.id);
       } else if (trimmed && member.role === 'PLUS_ONE' && isPlaceholderPlusOneName(trimmed)) {
         nextErrors[member.id] =
           'Please enter a real full name instead of a placeholder like "Plus-One #1".';
       }
+      if (member.role !== 'CHILD') {
+        const emailError = validateOptionalContactEmail(member.email);
+        const phoneError = validateOptionalContactPhone(member.phone);
+        if (emailError || phoneError) {
+          nextContactErrors[member.id] = {
+            ...(emailError ? { email: emailError } : {}),
+            ...(phoneError ? { phone: phoneError } : {}),
+          };
+          memberIdsToExpand.push(member.id);
+        }
+      }
     }
-    if (Object.keys(nextErrors).length > 0) {
+    if (Object.keys(nextErrors).length > 0 || Object.keys(nextContactErrors).length > 0) {
       setPartyFieldErrors(nextErrors);
+      setPartyContactErrors(nextContactErrors);
+      if (memberIdsToExpand.length > 0) {
+        setExpandedMemberIds((prev) => {
+          const next = { ...prev };
+          for (const id of memberIdsToExpand) {
+            next[id] = true;
+          }
+          return next;
+        });
+      }
       setValidationAttemptSeq((s) => s + 1);
       return;
     }
+    setPartyFieldErrors({});
+    setPartyContactErrors({});
 
     const rosterPayload: GuestPartyRosterMemberInput[] = partyDrafts
       .filter((m) => m.role !== 'PLUS_ONE' || m.fullName.trim().length > 0)
@@ -1005,6 +1064,8 @@ function HouseholdRsvpWorkspaceComponent({
       if (!effectiveRsvpOpen || rsvpManager.isAnySubmitting) return;
 
       const nextPartyErrors: Record<string, string> = {};
+      const nextContactErrors: Record<string, PartyMemberContactErrors> = {};
+      const memberIdsToExpand: string[] = [];
       const externalIssues: string[] = [];
 
       if (isRelationalMode) {
@@ -1029,11 +1090,41 @@ function HouseholdRsvpWorkspaceComponent({
           } else if (!trimmedName) {
             nextPartyErrors[member.id] = 'Please enter a full name for this household member.';
             externalIssues.push('household member full name in Household Party');
+            memberIdsToExpand.push(member.id);
+          }
+
+          if (member.role !== 'CHILD') {
+            const emailError = validateOptionalContactEmail(member.email);
+            const phoneError = validateOptionalContactPhone(member.phone);
+            if (emailError || phoneError) {
+              nextContactErrors[member.id] = {
+                ...(emailError ? { email: emailError } : {}),
+                ...(phoneError ? { phone: phoneError } : {}),
+              };
+              memberIdsToExpand.push(member.id);
+              const memberLabel = trimmedName || 'household member';
+              if (emailError) {
+                externalIssues.push(`${memberLabel}'s email address in Household Party`);
+              }
+              if (phoneError) {
+                externalIssues.push(`${memberLabel}'s phone number in Household Party`);
+              }
+            }
           }
         }
       }
 
       setPartyFieldErrors(nextPartyErrors);
+      setPartyContactErrors(nextContactErrors);
+      if (memberIdsToExpand.length > 0) {
+        setExpandedMemberIds((prev) => {
+          const next = { ...prev };
+          for (const id of memberIdsToExpand) {
+            next[id] = true;
+          }
+          return next;
+        });
+      }
 
       const partyMembersForSubmit: SubEventRsvpPartyMemberUpdate[] | undefined = isRelationalMode
         ? partyDrafts
@@ -1049,6 +1140,12 @@ function HouseholdRsvpWorkspaceComponent({
           .map((m) => ({
             id: m.id,
             fullName: m.fullName.trim(),
+            ...(m.role !== 'CHILD'
+              ? {
+                email: m.email.trim() || null,
+                phone: m.phone.trim() || null,
+              }
+              : {}),
             dietaryNotes: m.dietaryNotes.trim() || null,
           }))
         : undefined;
@@ -1112,6 +1209,8 @@ function HouseholdRsvpWorkspaceComponent({
     if (!effectiveRsvpOpen || rsvpManager.isAnySubmitting) return;
 
     const nextPartyErrors: Record<string, string> = {};
+    const nextContactErrors: Record<string, PartyMemberContactErrors> = {};
+    const memberIdsToExpand: string[] = [];
     const externalIssues: string[] = [];
 
     if (isRelationalMode) {
@@ -1135,11 +1234,41 @@ function HouseholdRsvpWorkspaceComponent({
         } else if (!trimmedName) {
           nextPartyErrors[member.id] = 'Please enter a full name for this household member.';
           externalIssues.push('household member full name in Household Party');
+          memberIdsToExpand.push(member.id);
+        }
+
+        if (member.role !== 'CHILD') {
+          const emailError = validateOptionalContactEmail(member.email);
+          const phoneError = validateOptionalContactPhone(member.phone);
+          if (emailError || phoneError) {
+            nextContactErrors[member.id] = {
+              ...(emailError ? { email: emailError } : {}),
+              ...(phoneError ? { phone: phoneError } : {}),
+            };
+            memberIdsToExpand.push(member.id);
+            const memberLabel = trimmedName || 'household member';
+            if (emailError) {
+              externalIssues.push(`${memberLabel}'s email address in Household Party`);
+            }
+            if (phoneError) {
+              externalIssues.push(`${memberLabel}'s phone number in Household Party`);
+            }
+          }
         }
       }
     }
 
     setPartyFieldErrors(nextPartyErrors);
+    setPartyContactErrors(nextContactErrors);
+    if (memberIdsToExpand.length > 0) {
+      setExpandedMemberIds((prev) => {
+        const next = { ...prev };
+        for (const id of memberIdsToExpand) {
+          next[id] = true;
+        }
+        return next;
+      });
+    }
 
     const partyMembersForSubmit: SubEventRsvpPartyMemberUpdate[] | undefined = isRelationalMode
       ? partyDrafts
@@ -1153,6 +1282,12 @@ function HouseholdRsvpWorkspaceComponent({
         .map((m) => ({
           id: m.id,
           fullName: m.fullName.trim(),
+          ...(m.role !== 'CHILD'
+            ? {
+              email: m.email.trim() || null,
+              phone: m.phone.trim() || null,
+            }
+            : {}),
           dietaryNotes: m.dietaryNotes.trim() || null,
         }))
       : undefined;
@@ -1341,6 +1476,7 @@ function HouseholdRsvpWorkspaceComponent({
           partyDrafts={partyDrafts}
           expandedMemberIds={expandedMemberIds}
           partyFieldErrors={partyFieldErrors}
+          partyContactErrors={partyContactErrors}
           plusOneAttendingById={plusOneRailMeta.attendingById}
           plusOneEventErrorById={plusOneRailMeta.errorById}
           effectiveRsvpOpen={effectiveRsvpOpen}
