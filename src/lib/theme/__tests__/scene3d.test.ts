@@ -1,7 +1,6 @@
 import { ThemeTokensSchema } from '@/features/content';
 import {
   SCENE_3D_PRESETS,
-  SCENE_3D_TOKEN_BOUNDS,
   applyScene3DPresetTokens,
   clearScene3DTokens,
   is3DTokenKey,
@@ -54,8 +53,8 @@ describe('scene3d token bounds, presets, and validation', () => {
     expect(goodParse.success).toBe(true);
   });
 
-  it('covers all 27 --3d-* tokens in SCENE_3D_TOKEN_BOUNDS', () => {
-    expect(Object.keys(SCENE_3D_TOKEN_BOUNDS)).toHaveLength(27);
+  it('resolves all 27 bounded --3d-* tokens for the classic preset', () => {
+    expect(Object.keys(resolveEffective3DTokens('classic', undefined))).toHaveLength(27);
   });
 
   it('applies curated 3D preset tokens sparsely and matches active preset', () => {

@@ -14,7 +14,7 @@ function hasTableCaptionChild(children: React.ReactNode): boolean {
     if (!React.isValidElement(child)) {
       return false;
     }
-    if (child.type === 'caption' || child.type === TableCaption) {
+    if (child.type === 'caption') {
       return true;
     }
     if (child.type === React.Fragment) {
@@ -161,23 +161,6 @@ export function TableBody({
   );
 }
 
-export function TableFooter({
-  className,
-  ref,
-  ...props
-}: React.ComponentPropsWithRef<'tfoot'>) {
-  return (
-    <tfoot
-      ref={ref}
-      className={cn(
-        'border-t bg-gray-100/50 font-medium [&>tr]:last:border-b-0 dark:bg-gray-800/50',
-        className
-      )}
-      {...props}
-    />
-  );
-}
-
 export function TableRow({
   className,
   ref,
@@ -225,39 +208,6 @@ export function TableCell({
         'p-4 align-middle [&:has([role=checkbox])]:pr-0',
         className
       )}
-      {...props}
-    />
-  );
-}
-
-export function TableRowHeader({
-  className,
-  scope = 'row',
-  ref,
-  ...props
-}: React.ComponentPropsWithRef<'th'>) {
-  return (
-    <th
-      ref={ref}
-      scope={scope}
-      className={cn(
-        'p-4 text-left align-middle font-medium [&:has([role=checkbox])]:pr-0',
-        className
-      )}
-      {...props}
-    />
-  );
-}
-
-export function TableCaption({
-  className,
-  ref,
-  ...props
-}: React.ComponentPropsWithRef<'caption'>) {
-  return (
-    <caption
-      ref={ref}
-      className={cn('mt-4 text-sm text-gray-500 dark:text-gray-400', className)}
       {...props}
     />
   );

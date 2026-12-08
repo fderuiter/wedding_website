@@ -4,18 +4,15 @@ import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import {
   StatusBadge,
-  getStatusBadgeClassName,
-  type StatusBadgeTone,
-  type StatusBadgeVariant,
-  type StatusBadgeSize,
+  type StatusBadgeProps,
 } from '../StatusBadge';
 
 expect.extend(toHaveNoViolations);
 
 describe('StatusBadge', () => {
-  const tones: StatusBadgeTone[] = ['success', 'warning', 'danger', 'info', 'neutral'];
-  const variants: StatusBadgeVariant[] = ['subtle', 'solid'];
-  const sizes: StatusBadgeSize[] = ['xs', 'sm', 'md'];
+  const tones: NonNullable<StatusBadgeProps['tone']>[] = ['success', 'warning', 'danger', 'info', 'neutral'];
+  const variants: NonNullable<StatusBadgeProps['variant']>[] = ['subtle', 'solid'];
+  const sizes: NonNullable<StatusBadgeProps['size']>[] = ['xs', 'sm', 'md'];
 
   test('renders default neutral subtle badge with forced-colors outline', () => {
     render(<StatusBadge data-testid="default-badge">Pending</StatusBadge>);
@@ -76,7 +73,7 @@ describe('StatusBadge', () => {
       'px-3',
       'py-1'
     );
-    expect(getStatusBadgeClassName({ tone: 'danger', variant: 'solid' })).toContain(
+    expect(screen.getByTestId('badge-solid-danger-sm')).toHaveClass(
       'bg-[var(--btn-danger-bg,#b91c1c)]'
     );
 

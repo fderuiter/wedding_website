@@ -441,5 +441,4 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
   );
 };
 
-export { FaqAccordion };
 export default FaqAccordion;

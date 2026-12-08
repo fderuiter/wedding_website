@@ -2,8 +2,6 @@ import * as THREE from 'three';
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import type { ThemeExtrusion } from '@/components/ThemeProvider';
 
-export const MAX_ASSET_TRIANGLES = 6000;
-
 interface AssetPartSpec {
   id: 'left' | 'right' | 'center';
   geometry: THREE.BufferGeometry;
@@ -37,20 +35,6 @@ interface AssetPresetDefinition {
   breakable: boolean;
   geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
   build: (extrusion?: AssetBuildOptions) => BuiltAssetResult;
-}
-
-function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
-  const index = geometry.getIndex();
-  if (index) {
-    return Math.floor(index.count / 3);
-  }
-  const pos = geometry.getAttribute('position');
-  if (!pos) return 0;
-  return Math.floor(pos.count / 3);
-}
-
-export function countAssetTriangles(result: BuiltAssetResult): number {
-  return result.parts.reduce((total, part) => total + countGeometryTriangles(part.geometry), 0);
 }
 
 function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {

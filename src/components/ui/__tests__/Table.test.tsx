@@ -3,19 +3,16 @@ import {
   Table,
   TableHeader,
   TableBody,
-  TableFooter,
   TableRow,
   TableHead,
   TableCell,
-  TableRowHeader,
-  TableCaption,
 } from '../Table';
 
 describe('Table Component Accessibility & Functionality', () => {
   test('Table renders without crashing and includes region role and tabIndex', () => {
     render(
       <Table>
-        <TableCaption>Guest Seating Arrangement</TableCaption>
+        <caption>Guest Seating Arrangement</caption>
         <TableHeader>
           <TableRow>
             <TableHead>Table Number</TableHead>
@@ -28,11 +25,6 @@ describe('Table Component Accessibility & Functionality', () => {
             <TableCell>8</TableCell>
           </TableRow>
         </TableBody>
-        <TableFooter>
-          <TableRow>
-            <TableCell colSpan={2}>Total Tables: 1</TableCell>
-          </TableRow>
-        </TableFooter>
       </Table>
     );
 
@@ -42,7 +34,6 @@ describe('Table Component Accessibility & Functionality', () => {
     expect(screen.getByText('Guest Seating Arrangement')).toBeInTheDocument();
     expect(screen.getByText('Table Number')).toBeInTheDocument();
     expect(screen.getByText('Table 1')).toBeInTheDocument();
-    expect(screen.getByText('Total Tables: 1')).toBeInTheDocument();
   });
 
   test('supports custom containerAriaLabel and containerClassName', () => {
@@ -364,7 +355,7 @@ describe('Table Component Accessibility & Functionality', () => {
 
     rerender(
       <Table containerAriaLabel="Region Label">
-        <TableCaption>Caption Label</TableCaption>
+        <caption>Caption Label</caption>
         <TableBody>
           <TableRow>
             <TableCell>Row 1</TableCell>
@@ -390,29 +381,6 @@ describe('Table Component Accessibility & Functionality', () => {
 
     expect(screen.getByRole('region', { name: 'Region Label' })).toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Explicit Table Label' })).toBeInTheDocument();
-  });
-
-  test('TableRowHeader renders a semantic <th scope="row"> rowheader cell', () => {
-    render(
-      <Table containerAriaLabel="Household RSVP">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Attendee</TableHead>
-            <TableHead>Status</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow>
-            <TableRowHeader>Eleanor Vance</TableRowHeader>
-            <TableCell>Attending</TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    );
-
-    const rowHeader = screen.getByRole('rowheader', { name: 'Eleanor Vance' });
-    expect(rowHeader.tagName).toBe('TH');
-    expect(rowHeader).toHaveAttribute('scope', 'row');
   });
 });
 

@@ -1,8 +1,6 @@
 export {
   ASSET_REGISTRY,
   ASSET_PRESET_LIST,
-  MAX_ASSET_TRIANGLES,
-  countAssetTriangles,
   type BuiltAssetResult,
 } from './assets';
 export {

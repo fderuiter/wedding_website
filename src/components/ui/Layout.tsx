@@ -42,7 +42,7 @@ export function Card({
 }
 
 export type HeadingLevel = 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
-export type HeadingVariant = 'display' | 'h1' | 'h2' | 'h3' | 'none';
+type HeadingVariant = 'display' | 'h1' | 'h2' | 'h3' | 'none';
 
 const HEADING_VARIANT_CLASSES: Record<HeadingVariant, string> = {
   display: 'type-display',

@@ -8,14 +8,14 @@ import { z } from 'zod';
  * via `.strict()` object validation at every persistence boundary.
  */
 
-export const SCENE3D_ASSET_IDS = [
+const SCENE3D_ASSET_IDS = [
   'heart',
   'rings',
   'monogram',
   'floral-crest',
 ] as const;
 
-export const SCENE3D_ANIMATION_PRESETS = [
+const SCENE3D_ANIMATION_PRESETS = [
   'gentle-float',
   'pulse',
   'slow-spin',
@@ -23,7 +23,7 @@ export const SCENE3D_ANIMATION_PRESETS = [
   'static',
 ] as const;
 
-export const SCENE3D_LIGHTING_PRESETS = [
+const SCENE3D_LIGHTING_PRESETS = [
   'studio',
   'warm-sunset',
   'candlelight',
@@ -31,7 +31,7 @@ export const SCENE3D_LIGHTING_PRESETS = [
   'editorial-contrast',
 ] as const;
 
-export const SCENE3D_ENVIRONMENT_PRESETS = [
+const SCENE3D_ENVIRONMENT_PRESETS = [
   'warm-studio',
   'sunset-glow',
   'champagne-hall',

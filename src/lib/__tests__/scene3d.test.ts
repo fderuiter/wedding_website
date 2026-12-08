@@ -1,10 +1,6 @@
 import {
   DEFAULT_SCENE3D_CONFIG,
-  SCENE3D_ANIMATION_PRESETS,
-  SCENE3D_ASSET_IDS,
   SCENE3D_BOUNDS,
-  SCENE3D_ENVIRONMENT_PRESETS,
-  SCENE3D_LIGHTING_PRESETS,
   Scene3dConfigSchema,
   clampScene3dNumber,
   normalizeScene3dConfig,
@@ -19,10 +15,10 @@ describe('Scene3dConfigSchema', () => {
   it('accepts valid curated enums and bounded material, extrusion, lighting, and physics fields', () => {
     const valid = {
       schemaVersion: 1 as const,
-      asset: SCENE3D_ASSET_IDS[0],
-      animation: SCENE3D_ANIMATION_PRESETS[0],
-      lightingPreset: SCENE3D_LIGHTING_PRESETS[1],
-      environmentPreset: SCENE3D_ENVIRONMENT_PRESETS[0],
+      asset: 'heart' as const,
+      animation: 'gentle-float' as const,
+      lightingPreset: 'warm-sunset' as const,
+      environmentPreset: 'warm-studio' as const,
       material: {
         metalness: 0.85,
         roughness: 0.2,
