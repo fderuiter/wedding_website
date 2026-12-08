@@ -24,6 +24,7 @@ export const KNOWN_STATIC_API_PATHS = new Set<string>([
   '/api/admin/maintenance/import',
   '/api/admin/me',
   '/api/admin/onboarding-milestones',
+  '/api/admin/overview-summary',
   '/api/admin/photos/moderation',
   '/api/admin/photos/moderation/batch',
   '/api/admin/photos/qr',
