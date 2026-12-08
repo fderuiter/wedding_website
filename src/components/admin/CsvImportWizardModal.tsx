@@ -1492,30 +1492,15 @@ export function CsvImportWizardModal({
         window.sessionStorage.removeItem(RAW_ROWS_STORAGE_KEY);
         return;
       }
+      // Column mapping fields store CSV header names (not guest values); derive them from descriptors
+      const columnMappings = Object.fromEntries(
+        STEP_2_COLUMN_DESCRIPTORS.map(({ field }) => [field, s[field]])
+      ) as Pick<CsvImportDraftPayload, CsvColumnMappingField>;
       const persisted: CsvImportDraftPayload = {
         step: s.step,
         fileName: s.fileName,
         csvHeaders: s.csvHeaders,
-        guestNameCol: s.guestNameCol,
-        guestFirstNameCol: s.guestFirstNameCol,
-        guestLastNameCol: s.guestLastNameCol,
-        codeCol: s.codeCol,
-        emailCol: s.emailCol,
-        phoneCol: s.phoneCol,
-        addressLine1Col: s.addressLine1Col,
-        addressLine2Col: s.addressLine2Col,
-        cityCol: s.cityCol,
-        stateCol: s.stateCol,
-        zipCodeCol: s.zipCodeCol,
-        countryCol: s.countryCol,
-        dietaryNotesCol: s.dietaryNotesCol,
-        plusOneCol: s.plusOneCol,
-        plusOneNameCol: s.plusOneNameCol,
-        plusOneFirstNameCol: s.plusOneFirstNameCol,
-        plusOneLastNameCol: s.plusOneLastNameCol,
-        householdNameCol: s.householdNameCol,
-        partyGroupCol: s.partyGroupCol,
-        partyTagsCol: s.partyTagsCol,
+        ...columnMappings,
         selectedExtraCols: s.selectedExtraCols,
         groupByHousehold: s.groupByHousehold,
         collisionStrategy: s.collisionStrategy,
