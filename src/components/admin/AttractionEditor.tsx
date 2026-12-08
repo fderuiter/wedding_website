@@ -1,11 +1,15 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import type { AttractionDTO } from '@/features/attractions';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Label, Input, Textarea, Select, Checkbox } from '@/components/ui/forms';
-import { AddressLookupInput } from '@/components/admin/AddressLookupInput';
+import {
+  AddressLookupInput,
+  type CoordinateBadgeState,
+} from '@/components/admin/AddressLookupInput';
 import { cn } from '@/utils/cn';
+import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { withBasePath } from '@/lib/basePath';
 
 interface AttractionEditorFormProps {
@@ -54,9 +58,57 @@ export function AttractionEditorForm({
     values.latitude !== undefined && !Number.isNaN(values.latitude) ? values.latitude : 0;
   const resolvedLongitude =
     values.longitude !== undefined && !Number.isNaN(values.longitude) ? values.longitude : 0;
+  const hasStoredCoords = hasValidCoordinates(resolvedLatitude, resolvedLongitude);
+
+  const [pendingState, setPendingState] = useState<{
+    entityKey: string;
+    isPending: boolean;
+  }>({
+    entityKey: values.id ?? '__new__',
+    isPending: false,
+  });
+  const currentEntityKey = values.id ?? '__new__';
+  const isAddressPending =
+    pendingState.entityKey === currentEntityKey && pendingState.isPending;
+
+  const setAddressPending = (nextPending: boolean) => {
+    setPendingState({ entityKey: currentEntityKey, isPending: nextPending });
+  };
+
+  const trimmedDirections = (values.directions ?? '').trim();
+  const isDirectionsAddressText =
+    isNonPlaceholderVenueText(trimmedDirections) &&
+    !trimmedDirections.startsWith('http://') &&
+    !trimmedDirections.startsWith('https://') &&
+    !trimmedDirections.startsWith('//') &&
+    !trimmedDirections.startsWith('/');
+  const reverifyQuery = [
+    isNonPlaceholderVenueText(values.name) ? values.name!.trim() : '',
+    isDirectionsAddressText ? trimmedDirections : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const coordinateStatus: CoordinateBadgeState | undefined = isAddressPending
+    ? 'pending'
+    : hasStoredCoords
+      ? 'verified'
+      : reverifyQuery
+        ? 'unverified'
+        : undefined;
+
+  const handleAddressTextChange = (field: 'name' | 'directions', nextValue: string) => {
+    setAddressPending(true);
+    if (hasStoredCoords) {
+      onChange({ [field]: nextValue, latitude: 0, longitude: 0 });
+    } else {
+      onChange({ [field]: nextValue });
+    }
+  };
 
   const handleFormSubmit = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
+    setAddressPending(false);
     onSubmit(e);
   };
 
@@ -80,12 +132,14 @@ export function AttractionEditorForm({
               latitude: resolvedLatitude,
               longitude: resolvedLongitude,
             }}
+            coordinateStatus={coordinateStatus}
+            reverifyQuery={reverifyQuery}
             onSelect={(match) => {
               const nextPatch: Partial<AttractionDTO> = {
                 latitude: match.latitude,
                 longitude: match.longitude,
               };
-              if (!(values.name ?? '').trim() && match.name) {
+              if (match.name) {
                 nextPatch.name = match.name;
               }
               const formattedAddr =
@@ -96,9 +150,10 @@ export function AttractionEditorForm({
                 ]
                   .filter(Boolean)
                   .join(', ') || match.displayName;
-              if (!(values.directions ?? '').trim() && formattedAddr) {
+              if (formattedAddr) {
                 nextPatch.directions = formattedAddr;
               }
+              setAddressPending(false);
               onChange(nextPatch);
             }}
           />
@@ -109,7 +164,7 @@ export function AttractionEditorForm({
             {...inputIdProps('attractionName')}
             type="text"
             value={values.name ?? ''}
-            onChange={(e) => onChange({ name: e.target.value })}
+            onChange={(e) => handleAddressTextChange('name', e.target.value)}
             required={requireName}
           />
         </FormGroup>
@@ -183,7 +238,7 @@ export function AttractionEditorForm({
             {...inputIdProps('attractionDirections')}
             type="text"
             value={values.directions ?? ''}
-            onChange={(e) => onChange({ directions: e.target.value })}
+            onChange={(e) => handleAddressTextChange('directions', e.target.value)}
           />
         </FormGroup>
         <FormGroup className="md:col-span-2">
@@ -214,7 +269,10 @@ export function AttractionEditorForm({
                 type="number"
                 step="any"
                 value={resolvedLatitude}
-                onChange={(e) => onChange({ latitude: parseCoordinateInput(e.target.value) })}
+                onChange={(e) => {
+                  setAddressPending(false);
+                  onChange({ latitude: parseCoordinateInput(e.target.value) });
+                }}
               />
             </FormGroup>
             <FormGroup>
@@ -224,7 +282,10 @@ export function AttractionEditorForm({
                 type="number"
                 step="any"
                 value={resolvedLongitude}
-                onChange={(e) => onChange({ longitude: parseCoordinateInput(e.target.value) })}
+                onChange={(e) => {
+                  setAddressPending(false);
+                  onChange({ longitude: parseCoordinateInput(e.target.value) });
+                }}
               />
             </FormGroup>
           </div>

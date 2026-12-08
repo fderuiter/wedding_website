@@ -34,11 +34,45 @@ import { env } from '@/env';
 import { generateSampleData } from '@/lib/sampleData/generator';
 import {
   cleanOptionalSetupText,
+  hasCustomHeroSubtitle,
+  hasCustomHeroTitle,
+  hasCustomSeoDescription,
+  hasCustomSeoTitle,
+  hasCustomStoryText,
   resolveSetupCopyField,
   synthesizeSetupStarterCopy,
 } from '@/lib/setupCopy';
 import { geocodeBestMatch } from '@/lib/geocoding';
 import { hasValidCoordinates } from '@/utils/maps';
+
+function normalizeVenueField(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function hasSetupVenueAddressChanged(
+  existing: {
+    venueName?: string | null;
+    venueAddress?: string | null;
+    venueCity?: string | null;
+    venueState?: string | null;
+    venueZip?: string | null;
+  },
+  incoming: {
+    venueName?: string | null;
+    venueAddress?: string | null;
+    venueCity?: string | null;
+    venueState?: string | null;
+    venueZip?: string | null;
+  },
+): boolean {
+  return (
+    normalizeVenueField(existing.venueName) !== normalizeVenueField(incoming.venueName) ||
+    normalizeVenueField(existing.venueAddress) !== normalizeVenueField(incoming.venueAddress) ||
+    normalizeVenueField(existing.venueCity) !== normalizeVenueField(incoming.venueCity) ||
+    normalizeVenueField(existing.venueState) !== normalizeVenueField(incoming.venueState) ||
+    normalizeVenueField(existing.venueZip) !== normalizeVenueField(incoming.venueZip)
+  );
+}
 
 type SetupRequestPayload = z.infer<typeof AdminSetupSchema>;
 
@@ -95,6 +129,7 @@ export const GET = withApiMiddleware(async () => {
 export const POST = withApiMiddleware(async (req: NextRequest) => {
   const config = await getAppConfig();
   const initialized = isSiteInitialized(config);
+  const setupCompleted = isSetupCompleted(config);
   const isAdmin = await isAdminRequest(req);
 
   const rawBody: unknown = await parseJsonRequestBody(req, { allowEmpty: true });
@@ -279,6 +314,13 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     return response;
   }
 
+  if (initialized && setupCompleted) {
+    throw new ApiError(
+      403,
+      'Initial setup is already completed. Please update configuration in Site Settings.',
+    );
+  }
+
   const requestedSetupCompleted =
     typeof body.setupCompleted === 'boolean' ? body.setupCompleted : true;
   const resolvedPartner1 =
@@ -426,7 +468,16 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   }
 
   let resolvedSetupData = validData;
-  if (!hasValidCoordinates(validData.latitude, validData.longitude)) {
+  const incomingHasValidCoords = hasValidCoordinates(validData.latitude, validData.longitude);
+  const addressChangedOnResume = initialized && hasSetupVenueAddressChanged(config, validData);
+  const coordsExplicitlyChangedOnResume =
+    initialized &&
+    incomingHasValidCoords &&
+    (validData.latitude !== config.latitude || validData.longitude !== config.longitude);
+  const shouldGeocodeSetup =
+    !incomingHasValidCoords || (addressChangedOnResume && !coordsExplicitlyChangedOnResume);
+
+  if (shouldGeocodeSetup) {
     const match = await geocodeBestMatch([
       validData.venueName,
       validData.venueAddress,
@@ -440,18 +491,73 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
         latitude: match.latitude,
         longitude: match.longitude,
       };
+    } else {
+      resolvedSetupData = {
+        ...validData,
+        latitude: 0,
+        longitude: 0,
+      };
     }
   }
 
   const targetId = config.id || 'global';
-  const dbPayload = toAppConfigDbPayload(resolvedSetupData);
+  const fullDbPayload = toAppConfigDbPayload(resolvedSetupData);
+
+  const updatePayload: Prisma.AppConfigUpdateInput = initialized
+    ? {
+      partner1Name: fullDbPayload.partner1Name,
+      partner2Name: fullDbPayload.partner2Name,
+      brideName: fullDbPayload.brideName,
+      groomName: fullDbPayload.groomName,
+      weddingDate: fullDbPayload.weddingDate,
+      baseUrl: fullDbPayload.baseUrl,
+      ...(body.contactEmail !== undefined
+        ? { contactEmail: fullDbPayload.contactEmail }
+        : {}),
+      venueName: fullDbPayload.venueName,
+      venueAddress: fullDbPayload.venueAddress,
+      venueCity: fullDbPayload.venueCity,
+      venueState: fullDbPayload.venueState,
+      venueZip: fullDbPayload.venueZip,
+      latitude: fullDbPayload.latitude,
+      longitude: fullDbPayload.longitude,
+      timezone: fullDbPayload.timezone,
+      ...(!hasCustomHeroTitle(config) ? { heroTitle: starterCopy.heroTitle } : {}),
+      ...(!hasCustomHeroSubtitle(config) ? { heroSubtitle: starterCopy.heroSubtitle } : {}),
+      ...(!hasCustomStoryText(config) ? { storyText: starterCopy.storyText } : {}),
+      ...(!hasCustomSeoTitle(config) ? { seoTitle: starterCopy.seoTitle } : {}),
+      ...(!hasCustomSeoDescription(config) ? { seoDescription: starterCopy.seoDescription } : {}),
+      ...(body.venueDescription !== undefined && !config.venueDescription?.trim()
+        ? { venueDescription: fullDbPayload.venueDescription }
+        : {}),
+      ...(body.travelAdvice !== undefined && !config.travelAdvice?.trim()
+        ? { travelAdvice: fullDbPayload.travelAdvice }
+        : {}),
+      ...(body.themePreset !== undefined ? { themePreset: fullDbPayload.themePreset } : {}),
+      ...(body.colorPrimary !== undefined ? { colorPrimary: fullDbPayload.colorPrimary } : {}),
+      ...(body.colorSecondary !== undefined
+        ? { colorSecondary: fullDbPayload.colorSecondary }
+        : {}),
+      ...(body.themeTokens !== undefined ? { themeTokens: fullDbPayload.themeTokens } : {}),
+      ...(body.modules !== undefined ||
+        typeof body.showCountdown === 'boolean' ||
+        typeof body.showAddToCalendar === 'boolean'
+        ? {
+          modules: fullDbPayload.modules,
+          showCountdown: fullDbPayload.showCountdown,
+          showAddToCalendar: fullDbPayload.showAddToCalendar,
+        }
+        : {}),
+      setupCompleted: requestedSetupCompleted,
+    }
+    : fullDbPayload;
 
   const updatedConfig = await prisma.appConfig.upsert({
     where: { id: targetId },
-    update: dbPayload,
+    update: updatePayload,
     create: {
       id: targetId,
-      ...dbPayload,
+      ...fullDbPayload,
     },
   });
 

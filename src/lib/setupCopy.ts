@@ -274,22 +274,142 @@ export function hasNonPlaceholderVenueDetails(
   return Boolean(venue.venueName && venue.venueCity && venue.venueState);
 }
 
+const PLACEHOLDER_SEO_TITLE_VALUES = new Set([
+  'wedding celebration',
+  'wedding website',
+]);
+
+const PLACEHOLDER_SEO_DESCRIPTION_VALUES = new Set([
+  'welcome to our wedding website.',
+  'thank you for celebrating our wedding with us.',
+]);
+
+export interface StarterCopyConfigLike {
+  partner1Name?: string | null;
+  partner2Name?: string | null;
+  brideName?: string | null;
+  groomName?: string | null;
+  weddingDate?: Date | string | null;
+  timezone?: string | null;
+  venueName?: string | null;
+  venueCity?: string | null;
+  venueState?: string | null;
+  heroTitle?: string | null;
+  heroSubtitle?: string | null;
+  storyText?: string | null;
+  seoTitle?: string | null;
+  seoDescription?: string | null;
+}
+
+function buildStarterCopyVariants(config: StarterCopyConfigLike): SynthesizedSetupCopy[] {
+  const p1 = config.partner1Name || config.brideName || '';
+  const p2 = config.partner2Name || config.groomName || '';
+  const upcomingRef = new Date(0);
+  const pastRef = new Date('9999-01-01T00:00:00.000Z');
+  const variants: SynthesizedSetupCopy[] = [
+    synthesizeSetupStarterCopy({
+      partner1Name: p1,
+      partner2Name: p2,
+      weddingDate: config.weddingDate,
+      timezone: config.timezone,
+      venueName: config.venueName,
+      venueCity: config.venueCity,
+      venueState: config.venueState,
+      referenceDate: upcomingRef,
+    }),
+    synthesizeSetupStarterCopy({
+      partner1Name: p1,
+      partner2Name: p2,
+      weddingDate: config.weddingDate,
+      timezone: config.timezone,
+      referenceDate: upcomingRef,
+    }),
+    synthesizeSetupStarterCopy({
+      partner1Name: p1,
+      partner2Name: p2,
+      weddingDate: config.weddingDate,
+      timezone: 'UTC',
+      venueName: config.venueName,
+      venueCity: config.venueCity,
+      venueState: config.venueState,
+      referenceDate: upcomingRef,
+    }),
+    synthesizeSetupStarterCopy({
+      partner1Name: p1,
+      partner2Name: p2,
+      weddingDate: config.weddingDate,
+      timezone: 'UTC',
+      referenceDate: upcomingRef,
+    }),
+    synthesizeSetupStarterCopy({
+      partner1Name: p1,
+      partner2Name: p2,
+      weddingDate: config.weddingDate,
+      timezone: config.timezone,
+      venueName: config.venueName,
+      venueCity: config.venueCity,
+      venueState: config.venueState,
+      referenceDate: pastRef,
+    }),
+    synthesizeSetupStarterCopy({
+      partner1Name: p1,
+      partner2Name: p2,
+      weddingDate: config.weddingDate,
+      timezone: config.timezone,
+      referenceDate: pastRef,
+    }),
+  ];
+  return variants;
+}
+
+export function hasCustomHeroTitle(config: StarterCopyConfigLike | null | undefined): boolean {
+  if (!config || typeof config.heroTitle !== 'string') return false;
+  const trimmed = config.heroTitle.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (LEGACY_HERO_TITLE_PLACEHOLDERS.has(lower) || lower === 'celebrating our wedding') {
+    return false;
+  }
+  const variants = buildStarterCopyVariants(config);
+  return !variants.some((v) => v.heroTitle === trimmed);
+}
+
+export function hasCustomHeroSubtitle(config: StarterCopyConfigLike | null | undefined): boolean {
+  if (!config || typeof config.heroSubtitle !== 'string') return false;
+  const trimmed = config.heroSubtitle.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (LEGACY_HERO_SUBTITLE_PLACEHOLDERS.has(lower)) {
+    return false;
+  }
+  const variants = buildStarterCopyVariants(config);
+  return !variants.some((v) => v.heroSubtitle === trimmed);
+}
+
+export function hasCustomSeoTitle(config: StarterCopyConfigLike | null | undefined): boolean {
+  if (!config || typeof config.seoTitle !== 'string') return false;
+  const trimmed = config.seoTitle.trim();
+  if (!trimmed) return false;
+  if (PLACEHOLDER_SEO_TITLE_VALUES.has(trimmed.toLowerCase())) {
+    return false;
+  }
+  const variants = buildStarterCopyVariants(config);
+  return !variants.some((v) => v.seoTitle === trimmed);
+}
+
+export function hasCustomSeoDescription(config: StarterCopyConfigLike | null | undefined): boolean {
+  if (!config || typeof config.seoDescription !== 'string') return false;
+  const trimmed = config.seoDescription.trim();
+  if (!trimmed) return false;
+  if (PLACEHOLDER_SEO_DESCRIPTION_VALUES.has(trimmed.toLowerCase())) {
+    return false;
+  }
+  const variants = buildStarterCopyVariants(config);
+  return !variants.some((v) => v.seoDescription === trimmed);
+}
+
 export function hasCustomStoryText(
-  config:
-    | {
-      partner1Name?: string | null;
-      partner2Name?: string | null;
-      brideName?: string | null;
-      groomName?: string | null;
-      weddingDate?: Date | string | null;
-      timezone?: string | null;
-      venueName?: string | null;
-      venueCity?: string | null;
-      venueState?: string | null;
-      storyText?: string | null;
-    }
-    | null
-    | undefined
+  config: StarterCopyConfigLike | null | undefined
 ): boolean {
   if (!config || typeof config.storyText !== 'string') return false;
   const trimmed = config.storyText.trim();
@@ -301,37 +421,10 @@ export function hasCustomStoryText(
   }
 
   // Recognize auto-synthesized starter copy (with or without venue details) as starter text
-  const p1 = config.partner1Name || config.brideName || '';
-  const p2 = config.partner2Name || config.groomName || '';
-  const synthesizedCurrent = synthesizeSetupStarterCopy({
-    partner1Name: p1,
-    partner2Name: p2,
-    weddingDate: config.weddingDate,
-    timezone: config.timezone,
-    venueName: config.venueName,
-    venueCity: config.venueCity,
-    venueState: config.venueState,
-    referenceDate: new Date(0),
-  }).storyText;
-  const synthesizedBlankVenue = synthesizeSetupStarterCopy({
-    partner1Name: p1,
-    partner2Name: p2,
-    weddingDate: config.weddingDate,
-    timezone: config.timezone,
-    referenceDate: new Date(0),
-  }).storyText;
-  const synthesizedUtc = synthesizeSetupStarterCopy({
-    partner1Name: p1,
-    partner2Name: p2,
-    weddingDate: config.weddingDate,
-    timezone: 'UTC',
-    referenceDate: new Date(0),
-  }).storyText;
+  const variants = buildStarterCopyVariants(config);
 
   if (
-    trimmed === synthesizedCurrent ||
-    trimmed === synthesizedBlankVenue ||
-    trimmed === synthesizedUtc ||
+    variants.some((v) => v.storyText === trimmed) ||
     /^welcome to our wedding website!\s+.+\s+cannot wait to celebrate with family and friends[\s\S]*check back soon as we share our story, weekend schedule, and travel details\.$/i.test(
       trimmed
     ) ||
@@ -343,4 +436,91 @@ export function hasCustomStoryText(
   }
 
   return true;
+}
+
+type StarterCopyFieldKey =
+  | 'heroTitle'
+  | 'heroSubtitle'
+  | 'storyText'
+  | 'seoTitle'
+  | 'seoDescription';
+
+export interface SyncedStarterCopyResult {
+  heroTitle: string;
+  heroSubtitle: string;
+  storyText: string;
+  seoTitle: string;
+  seoDescription: string;
+  refreshedFields: StarterCopyFieldKey[];
+  synthesized: SynthesizedSetupCopy;
+}
+
+/**
+ * Refreshes unmodified starter copy fields when core identity, wedding date, timezone,
+ * or venue fields change, while preserving any custom copy or explicit edits in this save.
+ */
+export function syncUnmodifiedStarterCopy(
+  existingConfig: StarterCopyConfigLike | null | undefined,
+  incomingConfig: StarterCopyConfigLike,
+  referenceDate?: Date
+): SyncedStarterCopyResult {
+  const p1 = incomingConfig.partner1Name || incomingConfig.brideName || '';
+  const p2 = incomingConfig.partner2Name || incomingConfig.groomName || '';
+  const synthesized = synthesizeSetupStarterCopy({
+    partner1Name: p1,
+    partner2Name: p2,
+    weddingDate: incomingConfig.weddingDate,
+    timezone: incomingConfig.timezone,
+    venueName: incomingConfig.venueName,
+    venueCity: incomingConfig.venueCity,
+    venueState: incomingConfig.venueState,
+    ...(referenceDate ? { referenceDate } : {}),
+  });
+
+  const refreshedFields: StarterCopyFieldKey[] = [];
+
+  const resolveField = (
+    field: StarterCopyFieldKey,
+    isCustom: boolean
+  ): string => {
+    const existingRaw = existingConfig?.[field];
+    const incomingRaw = incomingConfig[field];
+    const existingTrimmed = typeof existingRaw === 'string' ? existingRaw.trim() : '';
+    const incomingTrimmed = typeof incomingRaw === 'string' ? incomingRaw.trim() : '';
+
+    // If the admin explicitly edited this field in the current save, always preserve their edit.
+    if (incomingRaw !== undefined && incomingTrimmed !== existingTrimmed) {
+      return typeof incomingRaw === 'string' ? incomingRaw : '';
+    }
+
+    // If the saved field was already customized, keep it untouched.
+    if (isCustom) {
+      return typeof incomingRaw === 'string' ? incomingRaw : existingTrimmed;
+    }
+
+    // Only auto-refresh when there was an existing starter/placeholder value (or blank/missing on existing).
+    const nextValue = synthesized[field];
+    if (existingTrimmed !== nextValue && (existingTrimmed !== '' || incomingRaw === undefined)) {
+      refreshedFields.push(field);
+      return nextValue;
+    }
+
+    return typeof incomingRaw === 'string' ? incomingRaw : nextValue;
+  };
+
+  const heroTitle = resolveField('heroTitle', hasCustomHeroTitle(existingConfig));
+  const heroSubtitle = resolveField('heroSubtitle', hasCustomHeroSubtitle(existingConfig));
+  const storyText = resolveField('storyText', hasCustomStoryText(existingConfig));
+  const seoTitle = resolveField('seoTitle', hasCustomSeoTitle(existingConfig));
+  const seoDescription = resolveField('seoDescription', hasCustomSeoDescription(existingConfig));
+
+  return {
+    heroTitle,
+    heroSubtitle,
+    storyText,
+    seoTitle,
+    seoDescription,
+    refreshedFields,
+    synthesized,
+  };
 }

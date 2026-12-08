@@ -44,6 +44,12 @@ jest.mock('@/lib/prisma', () => ({
       update: jest.fn(),
       findUnique: jest.fn(),
     },
+    householdMember: {
+      findMany: jest.fn(),
+      updateMany: jest.fn(),
+      upsert: jest.fn(),
+      create: jest.fn(),
+    },
     seatingTable: {
       upsert: jest.fn(),
       findUnique: jest.fn(),
@@ -385,6 +391,8 @@ describe('GET /api/admin/versions', () => {
         author: 'Admin',
         createdAt,
         data: {},
+        restorable: true,
+        summaryLabel: null,
       },
       {
         id: 'v-deleted',
@@ -393,6 +401,8 @@ describe('GET /api/admin/versions', () => {
         author: 'Admin',
         createdAt,
         data: { deleted: true },
+        restorable: true,
+        summaryLabel: 'Old FAQ',
       },
     ]);
   });
@@ -469,6 +479,8 @@ describe('GET /api/admin/versions', () => {
           author: 'Admin',
           createdAt: new Date('2026-06-18T14:00:00.000Z'),
           data: {},
+          restorable: true,
+          summaryLabel: null,
         },
         {
           id: 'v-sql-2',
@@ -477,6 +489,8 @@ describe('GET /api/admin/versions', () => {
           author: 'Admin',
           createdAt: new Date('2026-06-18T13:00:00.000Z'),
           data: { deleted: true },
+          restorable: true,
+          summaryLabel: null,
         },
       ]);
     } finally {
@@ -1762,5 +1776,291 @@ describe('POST /api/admin/versions/[id]/restore', () => {
     expect(mockPrisma.weddingPartyMember.upsert).not.toHaveBeenCalled();
     expect(mockPrisma.attraction.upsert).not.toHaveBeenCalled();
     expect(mockPrisma.registryItem.upsert).not.toHaveBeenCalled();
+  });
+
+  it('maps AppConfig feature deltas on GET /api/admin/versions?includeData=true and marks merge_duplicates non-restorable with PII-masked summaryLabel', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    const createdAt = new Date('2026-06-25T10:00:00.000Z');
+    (mockPrisma.snapshotVersion.count as jest.Mock).mockResolvedValue(3);
+    (mockPrisma.snapshotVersion.findMany as jest.Mock).mockResolvedValue([
+      {
+        id: 'v-feature-delta',
+        entityType: 'AppConfig',
+        entityId: 'global',
+        author: 'Admin',
+        createdAt,
+        data: {
+          previous: [{ id: 'registry', enabled: true }],
+          current: [{ id: 'registry', enabled: false }, { id: 'photos', enabled: true }],
+        },
+      },
+      {
+        id: 'v-merge-dup',
+        entityType: 'InvitationCode',
+        entityId: 'merge_duplicates',
+        author: 'Admin',
+        createdAt,
+        data: {},
+      },
+      {
+        id: 'v-pii-label',
+        entityType: 'BroadcastRecipient',
+        entityId: 'rec-1',
+        author: 'Admin',
+        createdAt,
+        data: {
+          guestName: 'Contact alice@example.com (555-123-4567)',
+        },
+      },
+    ]);
+
+    const req = new NextRequest(
+      'http://localhost/api/admin/versions?entityType=AppConfig&includeData=true',
+      { method: 'GET' }
+    );
+    const res = await getVersions(req, {});
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    expect(json.data.items[0].data).toEqual({
+      features: [{ id: 'registry', enabled: false }, { id: 'photos', enabled: true }],
+    });
+    expect(json.data.items[0].restorable).toBe(true);
+    expect(json.data.items[1].restorable).toBe(false);
+    expect(json.data.items[1].summaryLabel).toBe('Merge Duplicate Guests');
+    expect(json.data.items[2].summaryLabel).toBe('Contact a***e@example.com ([REDACTED])');
+  });
+
+  it('restores legacy ContentNode:Photo snapshots and writes normalized ContentNode rollback snapshot', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    (mockPrisma.snapshotVersion.findUnique as jest.Mock).mockResolvedValue({
+      id: 'v-photo-legacy',
+      entityType: 'ContentNode:Photo',
+      entityId: 'photo-node-1',
+      data: {
+        type: 'Photo',
+        order: 3,
+        isVisible: true,
+        data: { url: '/uploads/photo.jpg', title: 'First Dance' },
+      },
+    });
+    (mockPrisma.contentNode.upsert as jest.Mock).mockResolvedValue({
+      id: 'photo-node-1',
+      type: 'Photo',
+      order: 3,
+      isVisible: true,
+      data: { url: '/uploads/photo.jpg', title: 'First Dance' },
+    });
+
+    const res = await restoreVersion(
+      new NextRequest('http://localhost/api/admin/versions/v-photo-legacy/restore', {
+        method: 'POST',
+      }),
+      { params: Promise.resolve({ id: 'v-photo-legacy' }) }
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.contentNode.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'photo-node-1' },
+      })
+    );
+    expect(mockPrisma.snapshotVersion.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          entityType: 'ContentNode',
+          entityId: 'photo-node-1',
+        }),
+      })
+    );
+  });
+
+  it('rejects merge_duplicates batch summary restore with HTTP 400', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    (mockPrisma.snapshotVersion.findUnique as jest.Mock).mockResolvedValue({
+      id: 'v-merge-dup',
+      entityType: 'InvitationCode',
+      entityId: 'merge_duplicates',
+      data: { mergedCount: 2 },
+    });
+
+    const res = await restoreVersion(
+      new NextRequest('http://localhost/api/admin/versions/v-merge-dup/restore', {
+        method: 'POST',
+      }),
+      { params: Promise.resolve({ id: 'v-merge-dup' }) }
+    );
+
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.success).toBe(false);
+    expect(mockPrisma.invitationCode.upsert).not.toHaveBeenCalled();
+  });
+
+  it('preserves SubEvent.attireRules during SubEvent restore', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    (mockPrisma.snapshotVersion.findUnique as jest.Mock).mockResolvedValue({
+      id: 'v-subevent-attire',
+      entityType: 'SubEvent',
+      entityId: 'sub-1',
+      data: {
+        title: 'Welcome Dinner',
+        description: 'Evening reception',
+        attireRules: 'Garden-friendly footwear recommended',
+        isPrivate: false,
+      },
+    });
+    (mockPrisma.subEvent.upsert as jest.Mock).mockResolvedValue({
+      id: 'sub-1',
+      title: 'Welcome Dinner',
+      attireRules: 'Garden-friendly footwear recommended',
+    });
+
+    const res = await restoreVersion(
+      new NextRequest('http://localhost/api/admin/versions/v-subevent-attire/restore', {
+        method: 'POST',
+      }),
+      { params: Promise.resolve({ id: 'v-subevent-attire' }) }
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.subEvent.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({
+          attireRules: 'Garden-friendly footwear recommended',
+        }),
+        create: expect.objectContaining({
+          attireRules: 'Garden-friendly footwear recommended',
+        }),
+      })
+    );
+  });
+
+  it('restores seating batch deltas (assignBatch, clearTable, undo, repackSeats) and syncs HouseholdMember.seatNumber', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    (mockPrisma.seatingTable.findUnique as jest.Mock).mockResolvedValue({ id: 'table-1' });
+    (mockPrisma.invitationCode.update as jest.Mock).mockResolvedValue({
+      id: 'inv-seat-1',
+      tableId: 'table-1',
+      seatNumber: 4,
+    });
+    (mockPrisma.householdMember.findMany as jest.Mock).mockResolvedValue([
+      { id: 'hm-seat-1', seatNumber: 1 },
+      { id: 'hm-seat-2', seatNumber: 2 },
+    ]);
+    (mockPrisma.householdMember as unknown as { update?: jest.Mock }).update = jest
+      .fn()
+      .mockResolvedValue({ id: 'hm-seat-1' });
+
+    for (const action of ['assignBatch', 'clearTable', 'undo', 'repackSeats']) {
+      (mockPrisma.snapshotVersion.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: `v-seat-${action}`,
+        entityType: 'InvitationCode',
+        entityId: 'inv-seat-1',
+        data: {
+          action,
+          tableId: 'table-1',
+          seatNumber: 4,
+          plusOneSeatNumbers: [5],
+        },
+      });
+
+      const res = await restoreVersion(
+        new NextRequest(`http://localhost/api/admin/versions/v-seat-${action}/restore`, {
+          method: 'POST',
+        }),
+        { params: Promise.resolve({ id: `v-seat-${action}` }) }
+      );
+
+      expect(res.status).toBe(200);
+    }
+
+    const hmUpdate = (mockPrisma.householdMember as unknown as { update: jest.Mock }).update;
+    expect(hmUpdate).toHaveBeenCalledWith({
+      where: { id: 'hm-seat-1' },
+      data: { seatNumber: 4 },
+    });
+    expect(hmUpdate).toHaveBeenCalledWith({
+      where: { id: 'hm-seat-2' },
+      data: { seatNumber: 5 },
+    });
+  });
+
+  it('recreates cascade-deleted HouseholdMember rows and syncs seatNumber on InvitationCode restore', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    (mockPrisma.seatingTable.findUnique as jest.Mock).mockResolvedValue({ id: 'table-2' });
+    (mockPrisma.snapshotVersion.findUnique as jest.Mock).mockResolvedValue({
+      id: 'v-inv-deleted',
+      entityType: 'InvitationCode',
+      entityId: 'inv-restored-1',
+      data: {
+        deleted: true,
+        previous: {
+          id: 'inv-restored-1',
+          code: 'SMITH42',
+          guestName: 'Alice Smith',
+          householdName: 'Smith Family',
+          tableId: 'table-2',
+          seatNumber: 3,
+          plusOneSeatNumbers: [4],
+          members: [
+            {
+              id: 'hm-1',
+              fullName: 'Alice Smith',
+              role: 'PRIMARY',
+              displayOrder: 0,
+              seatNumber: 3,
+            },
+            {
+              id: 'hm-2',
+              fullName: 'Bob Smith',
+              role: 'PLUS_ONE',
+              displayOrder: 1,
+              seatNumber: 4,
+            },
+          ],
+        },
+      },
+    });
+    (mockPrisma.invitationCode.upsert as jest.Mock).mockResolvedValue({
+      id: 'inv-restored-1',
+      code: 'SMITH42',
+      tableId: 'table-2',
+      seatNumber: 3,
+    });
+    (mockPrisma.householdMember.findMany as jest.Mock).mockResolvedValue([]);
+    (mockPrisma.householdMember.upsert as jest.Mock).mockResolvedValue({ id: 'hm-1' });
+
+    const res = await restoreVersion(
+      new NextRequest('http://localhost/api/admin/versions/v-inv-deleted/restore', {
+        method: 'POST',
+      }),
+      { params: Promise.resolve({ id: 'v-inv-deleted' }) }
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.householdMember.upsert).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.householdMember.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'hm-1' },
+        create: expect.objectContaining({
+          id: 'hm-1',
+          invitationCodeId: 'inv-restored-1',
+          fullName: 'Alice Smith',
+          seatNumber: 3,
+        }),
+      })
+    );
+    expect(mockPrisma.householdMember.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'hm-2' },
+        create: expect.objectContaining({
+          id: 'hm-2',
+          invitationCodeId: 'inv-restored-1',
+          fullName: 'Bob Smith',
+          seatNumber: 4,
+        }),
+      })
+    );
   });
 });

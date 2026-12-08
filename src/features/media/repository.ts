@@ -226,7 +226,7 @@ async function syncLinkedPhotoNodesInTx(options: SyncLinkedPhotoNodesOptions): P
         data: nextNodeData,
       },
     });
-    await createAuditSnapshot('ContentNode:Photo', updatedNode.id, updatedNode, author, tx);
+    await createAuditSnapshot('ContentNode', updatedNode.id, updatedNode, author, tx);
   }
 
   return {
@@ -393,7 +393,7 @@ export class MediaRepository {
             data: buildGalleryPhotoData(media, undefined, { caption, uploaderName }),
           },
         });
-        await createAuditSnapshot('ContentNode:Photo', photoNode.id, photoNode, author, tx);
+        await createAuditSnapshot('ContentNode', photoNode.id, photoNode, author, tx);
       }
 
       return MediaSchema.parse({
@@ -456,7 +456,7 @@ export class MediaRepository {
               data: buildGalleryPhotoData(media, undefined, { caption, uploaderName }),
             },
           });
-          await createAuditSnapshot('ContentNode:Photo', createdNode.id, createdNode, author, tx);
+          await createAuditSnapshot('ContentNode', createdNode.id, createdNode, author, tx);
         } else if (linkedNodes.length > 0) {
           if (publishToGallery === undefined) {
             resolvedPublishState = linkedNodes.some((n: any) =>
@@ -539,7 +539,7 @@ export class MediaRepository {
           await tx.contentNode.delete({ where: { id: node.id } });
           deletedNodeIds.push(node.id);
           await createAuditSnapshot(
-            'ContentNode:Photo',
+            'ContentNode',
             node.id,
             { deleted: true, ...node },
             author,
@@ -647,7 +647,7 @@ export class MediaRepository {
 
         if (deletedLinkedNodes.length > 0) {
           await createBatchAuditSnapshots(
-            'ContentNode:Photo',
+            'ContentNode',
             deletedLinkedNodes.map((node) => ({ deleted: true, ...node })),
             author,
             tx

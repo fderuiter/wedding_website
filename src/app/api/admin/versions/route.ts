@@ -5,6 +5,9 @@ import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { toPublicAppConfig } from '@/lib/config';
 import { PublicAppConfigSchema } from '@/features/content';
 import {
+  extractSnapshotSummaryLabel,
+  isAppConfigFeatureDelta,
+  isSnapshotRestorable,
   maskSnapshotEmail,
   shouldIncludeSnapshotData,
   toSnapshotSummaryData,
@@ -23,14 +26,21 @@ function sanitizeSnapshotData(data: any, entityType?: string): any {
   let result = { ...data };
 
   if (entityType === 'AppConfig') {
-    const rawFeatures = result.features;
-    result = toPublicAppConfig(result);
-    if (rawFeatures !== undefined) {
-      const parsedFeatures = PublicAppConfigSchema.shape.features.safeParse(rawFeatures);
+    if (isAppConfigFeatureDelta(result)) {
+      const parsedFeatures = PublicAppConfigSchema.shape.features.safeParse(result.current);
       result = {
-        ...result,
-        features: parsedFeatures.success ? parsedFeatures.data : rawFeatures,
+        features: parsedFeatures.success ? parsedFeatures.data : result.current,
       };
+    } else {
+      const rawFeatures = result.features;
+      result = toPublicAppConfig(result);
+      if (rawFeatures !== undefined) {
+        const parsedFeatures = PublicAppConfigSchema.shape.features.safeParse(rawFeatures);
+        result = {
+          ...result,
+          features: parsedFeatures.success ? parsedFeatures.data : rawFeatures,
+        };
+      }
     }
   }
 
@@ -66,6 +76,7 @@ interface SnapshotSummarySqlRow {
   author: string;
   createdAt: Date | string;
   isDeleted: boolean;
+  rawSummaryLabel?: string | null;
 }
 
 async function queryVersionSummaries(
@@ -98,7 +109,33 @@ async function queryVersionSummaries(
           WHEN jsonb_typeof("data") = 'object' AND ("data" -> 'deleted') = 'true'::jsonb
           THEN true
           ELSE false
-        END AS "isDeleted"
+        END AS "isDeleted",
+        CASE
+          WHEN jsonb_typeof("data") = 'object' THEN COALESCE(
+            NULLIF(BTRIM("data" -> 'previous' ->> 'name'), ''),
+            NULLIF(BTRIM("data" ->> 'name'), ''),
+            NULLIF(BTRIM("data" -> 'previous' ->> 'title'), ''),
+            NULLIF(BTRIM("data" ->> 'title'), ''),
+            NULLIF(BTRIM("data" -> 'previous' -> 'data' ->> 'title'), ''),
+            NULLIF(BTRIM("data" -> 'data' ->> 'title'), ''),
+            NULLIF(BTRIM("data" -> 'previous' -> 'data' ->> 'question'), ''),
+            NULLIF(BTRIM("data" -> 'data' ->> 'question'), ''),
+            NULLIF(BTRIM("data" -> 'previous' -> 'data' ->> 'caption'), ''),
+            NULLIF(BTRIM("data" -> 'data' ->> 'caption'), ''),
+            NULLIF(BTRIM("data" -> 'previous' ->> 'guestName'), ''),
+            NULLIF(BTRIM("data" ->> 'guestName'), ''),
+            NULLIF(BTRIM("data" -> 'previous' ->> 'householdName'), ''),
+            NULLIF(BTRIM("data" ->> 'householdName'), ''),
+            NULLIF(BTRIM("data" -> 'previous' ->> 'code'), ''),
+            NULLIF(BTRIM("data" ->> 'code'), ''),
+            NULLIF(BTRIM("data" ->> 'venueName'), ''),
+            NULLIF(BTRIM("data" ->> 'heroTitle'), ''),
+            NULLIF(BTRIM("data" ->> 'subject'), ''),
+            NULLIF(BTRIM("data" ->> 'altText'), ''),
+            NULLIF(BTRIM("data" ->> 'action'), '')
+          )
+          ELSE NULL
+        END AS "rawSummaryLabel"
       FROM ${snapshotVersionTable}
       ${whereSql}
       ORDER BY "createdAt" DESC
@@ -113,6 +150,13 @@ async function queryVersionSummaries(
         author: row.author,
         createdAt:
           row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+        restorable: isSnapshotRestorable(row.entityType, row.entityId),
+        summaryLabel: extractSnapshotSummaryLabel(
+          row.entityType,
+          row.entityId,
+          null,
+          row.rawSummaryLabel
+        ),
         data: row.isDeleted === true ? { deleted: true } : {},
       }));
     }
@@ -131,6 +175,8 @@ async function queryVersionSummaries(
     entityId: v.entityId,
     author: v.author,
     createdAt: v.createdAt,
+    restorable: isSnapshotRestorable(v.entityType, v.entityId),
+    summaryLabel: extractSnapshotSummaryLabel(v.entityType, v.entityId, v.data),
     data: toSnapshotSummaryData(v.data),
   }));
 }
@@ -187,6 +233,8 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     total = count;
     items = versions.map((v) => ({
       ...v,
+      restorable: isSnapshotRestorable(v.entityType, v.entityId),
+      summaryLabel: extractSnapshotSummaryLabel(v.entityType, v.entityId, v.data),
       data: sanitizeSnapshotData(v.data, v.entityType),
     }));
   } else {
