@@ -1059,7 +1059,12 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(milestonesRes?.status).toBe(200);
     const milestonesJson = await milestonesRes!.json();
     const milestonesData = milestonesJson.data ?? milestonesJson;
-    expect(milestonesData.milestones).toHaveLength(6);
+    expect(milestonesData.milestones).toHaveLength(7);
+    expect(
+      milestonesData.milestones.some(
+        (m: { id: string }) => m.id === 'venue-details',
+      ),
+    ).toBe(true);
     expect(
       milestonesData.milestones.some(
         (m: { id: string }) => m.id === 'story-and-schedule',

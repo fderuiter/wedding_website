@@ -137,7 +137,7 @@ test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () =>
     await page.reload({ waitUntil: 'domcontentloaded' });
     expect(new URL(page.url()).pathname).toBe('/admin/setup');
     await expect(page.getByRole('heading', { name: 'Step 3: Sample Data Selection' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Skip to Admin Dashboard' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save and Finish Later' })).toBeVisible();
 
     if (captureScreenshots) {
       await page.screenshot({ path: '/tmp/setup-step3-resumed.png', fullPage: true });
@@ -155,7 +155,7 @@ test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () =>
 
     // Advance to Step 5 and verify Wedding Party & Attractions counts exclude sample data (0 custom items) while OnboardingChecklist renders
     await page.getByRole('button', { name: 'Skip for Now' }).click();
-    await expect(page.getByRole('heading', { name: 'Step 5: Complete Setup' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Step 5: Review & Finish Setup' })).toBeVisible();
 
     const partyBtn = page.getByRole('button', { name: /Manage Wedding Party/i });
     const attractionsBtn = page.getByRole('button', { name: /Manage Attractions/i });
@@ -166,7 +166,7 @@ test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () =>
     // Reload browser on Step 5 -> SetupWizard remains mounted on /admin/setup at Step 5
     await page.reload({ waitUntil: 'domcontentloaded' });
     expect(new URL(page.url()).pathname).toBe('/admin/setup');
-    await expect(page.getByRole('heading', { name: 'Step 5: Complete Setup' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Step 5: Review & Finish Setup' })).toBeVisible();
 
     if (captureScreenshots) {
       await page.screenshot({ path: '/tmp/setup-step5-badges.png', fullPage: true });
@@ -191,7 +191,7 @@ test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () =>
     }
 
     // Complete Step 5 -> sets setupCompleted: true, clears setup_wizard_draft, opens /admin/dashboard
-    await page.getByRole('button', { name: /Go to Admin Dashboard/i }).click();
+    await page.getByRole('button', { name: /Finish Setup & Go to Dashboard/i }).click();
     await page.waitForURL('**/admin/dashboard', { timeout: 15000 });
     expect(new URL(page.url()).pathname).toBe('/admin/dashboard');
 
@@ -204,10 +204,13 @@ test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () =>
     expect(completedStatus.setupCompleted).toBe(true);
     expect(completedStatus.requiresSetup).toBe(false);
 
-    // On /admin/dashboard, Wedding Details milestone remains Pending because venueName is blank
+    // On /admin/dashboard, Wedding Details is Complete and Venue Details is Pending because venueName is blank
     const weddingDetailsMilestone = page.getByTestId('milestone-item-wedding-details');
     await expect(weddingDetailsMilestone).toBeVisible({ timeout: 15000 });
-    await expect(weddingDetailsMilestone).toContainText('Pending');
+    await expect(weddingDetailsMilestone).toContainText('Complete');
+    const venueDetailsMilestone = page.getByTestId('milestone-item-venue-details');
+    await expect(venueDetailsMilestone).toBeVisible({ timeout: 15000 });
+    await expect(venueDetailsMilestone).toContainText('Pending');
 
     // Warm TanStack Query cache on /admin/dashboard/wedding-party via SPA navigation, then return to dashboard
     await page.goto('/admin/dashboard/wedding-party', { waitUntil: 'domcontentloaded' });

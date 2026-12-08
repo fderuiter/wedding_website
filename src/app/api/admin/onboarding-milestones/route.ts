@@ -122,8 +122,8 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   const weddingDetailsCompleted =
     Boolean(partner1 && partner2 && baseUrl) &&
     hasWeddingDate &&
-    isSiteInitialized(config) &&
-    hasNonPlaceholderVenueDetails(config);
+    isSiteInitialized(config);
+  const venueDetailsCompleted = hasNonPlaceholderVenueDetails(config);
   const storyAndScheduleCompleted = customStoryConfigured && hasPublicScheduleEvent;
 
   const guestListCompleted = guestCount > 0;
@@ -135,10 +135,20 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     {
       id: 'wedding-details',
       title: 'Wedding Details',
-      description: 'Verify partner names, wedding date, venue details, and your public website URL.',
+      description: weddingDetailsCompleted
+        ? 'Partner names, wedding date, and site URL are configured.'
+        : 'Verify partner names, wedding date, and your public website URL.',
       completed: weddingDetailsCompleted,
       href: '/admin/dashboard/settings',
       actionLabel: weddingDetailsCompleted ? 'Edit Wedding Details' : 'Configure Wedding Details',
+    },
+    {
+      id: 'venue-details',
+      title: 'Venue Details',
+      description: 'Add your ceremony venue name, city, and state when ready.',
+      completed: venueDetailsCompleted,
+      href: '/admin/dashboard/settings',
+      actionLabel: venueDetailsCompleted ? 'Edit Venue Details' : 'Add Venue Details',
     },
     {
       id: 'story-and-schedule',

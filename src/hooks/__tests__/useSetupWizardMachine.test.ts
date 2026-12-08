@@ -458,6 +458,34 @@ describe('useSetupWizardMachine Hook', () => {
     expect(result.current.state.colorSecondary).toBe('#065F46');
     expect(result.current.state.enabledFeatures).toEqual(DEFAULT_MODULE_CONFIG);
   });
+
+  it('persists and restores custom ceremonyTime in sessionStorage across reloads', async () => {
+    (authClient.checkAdminClient as jest.Mock).mockResolvedValue(true);
+
+    const { result, unmount } = renderHook(() => useSetupWizardMachine());
+    await waitFor(() => {
+      expect(result.current.state.isAuthenticated).toBe(true);
+    });
+
+    act(() => {
+      result.current.updateDraft({ ceremonyTime: '18:45' });
+    });
+
+    await waitFor(() => {
+      const storedRaw = window.sessionStorage.getItem(SETUP_WIZARD_STORAGE_KEY);
+      expect(storedRaw).not.toBeNull();
+      const parsed = JSON.parse(storedRaw as string);
+      expect(parsed.ceremonyTime).toBe('18:45');
+    });
+
+    unmount();
+
+    const { result: remounted } = renderHook(() => useSetupWizardMachine());
+    await waitFor(() => {
+      expect(remounted.current.state.isAuthenticated).toBe(true);
+    });
+    expect(remounted.current.state.ceremonyTime).toBe('18:45');
+  });
 });
 
 describe('Timezone detection helpers', () => {

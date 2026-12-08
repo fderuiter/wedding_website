@@ -262,7 +262,9 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
               variant="primary"
               size="sm"
               onClick={handleContribute}
-              aria-label={isPayableGroupGift ? `Contribute to ${item.name}` : `Claim ${item.name}`}
+              aria-label={
+                isPayableGroupGift ? `Contribute to ${item.name}` : `Claim Gift: ${item.name}`
+              }
             >
               {isPayableGroupGift ? 'Contribute' : 'Claim Gift'}
             </Button>

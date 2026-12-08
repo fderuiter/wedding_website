@@ -401,16 +401,17 @@ export async function handleSetupAndSettingsWorkflowRoutes(
     const hasWeddingDate =
       Boolean(config.weddingDate?.trim()) &&
       !Number.isNaN(new Date(config.weddingDate).getTime());
+    const isInitializedInDemo =
+      !snapshot.isSetupMode || Boolean(snapshot.setupStep2Saved);
     const weddingDetailsCompleted =
-      !snapshot.isSetupMode &&
-      config.setupCompleted !== false &&
+      isInitializedInDemo &&
       Boolean(
         config.partner1Name.trim() &&
           config.partner2Name.trim() &&
           config.baseUrl.trim(),
       ) &&
-      hasWeddingDate &&
-      hasNonPlaceholderVenueDetails(config);
+      hasWeddingDate;
+    const venueDetailsCompleted = hasNonPlaceholderVenueDetails(config);
     const customStoryConfigured = hasCustomStoryText(config);
     const hasPublicSubEvent = snapshot.subEvent.some((s) => !s.isPrivate);
     const hasPublicScheduleNode = snapshot.contentNode.some((node) => {
@@ -456,13 +457,24 @@ export async function handleSetupAndSettingsWorkflowRoutes(
       {
         id: 'wedding-details',
         title: 'Wedding Details',
-        description:
-          'Verify partner names, wedding date, venue details, and your public website URL.',
+        description: weddingDetailsCompleted
+          ? 'Partner names, wedding date, and site URL are configured.'
+          : 'Verify partner names, wedding date, and your public website URL.',
         completed: weddingDetailsCompleted,
         href: '/admin/dashboard/settings',
         actionLabel: weddingDetailsCompleted
           ? 'Edit Wedding Details'
           : 'Configure Wedding Details',
+      },
+      {
+        id: 'venue-details',
+        title: 'Venue Details',
+        description: 'Add your ceremony venue name, city, and state when ready.',
+        completed: venueDetailsCompleted,
+        href: '/admin/dashboard/settings',
+        actionLabel: venueDetailsCompleted
+          ? 'Edit Venue Details'
+          : 'Add Venue Details',
       },
       {
         id: 'story-and-schedule',

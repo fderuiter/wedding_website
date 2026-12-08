@@ -354,9 +354,9 @@ describe('DemoToolbar & DemoProvider', () => {
     expect(await screen.findByText(/Step 4: Guest List Import/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Skip for Now/i }));
 
-    // Step 5: Complete Setup
-    expect(await screen.findByText(/Step 5: Complete Setup/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Go to Admin Dashboard/i }));
+    // Step 5: Review & Finish Setup
+    expect(await screen.findByText(/Step 5: Review & Finish Setup/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Finish Setup & Go to Dashboard/i }));
 
     expect(screen.getByTestId('demo-persona-admin')).toHaveAttribute('aria-pressed', 'true');
     expect(mockPush).toHaveBeenCalledWith('/admin/dashboard');
