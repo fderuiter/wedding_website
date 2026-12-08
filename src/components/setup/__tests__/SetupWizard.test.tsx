@@ -115,6 +115,7 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     renderWithProviders(<SetupWizard />);
 
     const passwordInput = screen.getByPlaceholderText('Admin Password') as HTMLInputElement;
+    expect(passwordInput).toHaveAttribute('autocomplete', 'current-password');
     const selectSpy = jest.spyOn(passwordInput, 'select');
 
     fireEvent.change(passwordInput, { target: { value: 'wrongpassword' } });
@@ -1108,6 +1109,8 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     const partner2Input = screen.getByLabelText(/Partner 2/i);
     const siteUrlInput = screen.getByLabelText(/Site URL/i);
     const contactEmailInput = screen.getByLabelText(/Host Contact Email \(Optional\)/i);
+    expect(partner1Input).toHaveAttribute('autocomplete', 'name');
+    expect(contactEmailInput).toHaveAttribute('autocomplete', 'email');
 
     fireEvent.change(partner1Input, { target: { value: 'Partner 1' } });
     fireEvent.change(partner2Input, { target: { value: 'Partner 2' } });

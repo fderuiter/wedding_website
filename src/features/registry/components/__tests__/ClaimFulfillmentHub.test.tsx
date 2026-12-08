@@ -459,4 +459,62 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
       await within(modalHub).findByTestId('claim-shipping-address-card')
     ).toHaveTextContent('742 Evergreen Terrace');
   });
+
+  it('links household invitation code input to FormMessage via aria-describedby in both error and empty states', async () => {
+    server.use(
+      http.get('/api/registry/claim', () =>
+        HttpResponse.json(
+          { success: false, error: 'Reservation link expired.' },
+          { status: 404 }
+        )
+      ),
+      http.post('/api/registry/validate-code', () =>
+        HttpResponse.json(
+          { valid: false, error: 'Invitation code not found.' },
+          { status: 404 }
+        )
+      )
+    );
+
+    // 1. Error-state household lookup form
+    const { unmount } = render(
+      <GuestSessionProvider>
+        <ClaimFulfillmentHub mode="page" initialToken="expired-token" />
+      </GuestSessionProvider>
+    );
+
+    const errorStateInput = await screen.findByLabelText(/Household Invitation Code/i);
+    fireEvent.change(errorStateInput, { target: { value: 'BADCODE1' } });
+    fireEvent.click(screen.getByRole('button', { name: /Load My Reserved Gifts/i }));
+
+    const errorStateAlert = await screen.findByText('Invitation code not found.');
+    expect(errorStateAlert).toHaveAttribute('role', 'alert');
+    expect(errorStateAlert.id).toBeTruthy();
+    expect(errorStateInput).toHaveAttribute('aria-invalid', 'true');
+    expect(errorStateInput.getAttribute('aria-describedby')?.split(/\s+/)).toContain(
+      errorStateAlert.id
+    );
+
+    unmount();
+
+    // 2. Empty-state household lookup form
+    render(
+      <GuestSessionProvider>
+        <ClaimFulfillmentHub mode="page" />
+      </GuestSessionProvider>
+    );
+
+    fireEvent.click(await screen.findByTestId('claim-hub-household-lookup-toggle'));
+    const emptyStateInput = screen.getByLabelText(/Household Invitation Code/i);
+    fireEvent.change(emptyStateInput, { target: { value: 'BADCODE2' } });
+    fireEvent.click(screen.getByRole('button', { name: /Verify Code/i }));
+
+    const emptyStateAlert = await screen.findByText('Invitation code not found.');
+    expect(emptyStateAlert).toHaveAttribute('role', 'alert');
+    expect(emptyStateAlert.id).toBeTruthy();
+    expect(emptyStateInput).toHaveAttribute('aria-invalid', 'true');
+    expect(emptyStateInput.getAttribute('aria-describedby')?.split(/\s+/)).toContain(
+      emptyStateAlert.id
+    );
+  });
 });
