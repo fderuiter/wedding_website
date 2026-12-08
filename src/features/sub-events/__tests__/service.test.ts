@@ -541,7 +541,18 @@ describe('SubEventService', () => {
       });
       expect(mockPrisma.invitationCode.findUnique).toHaveBeenCalledWith({
         where: { code: 'SMITH2026', isSample: false },
-        select: { id: true, guestName: true, plusOneAllocations: true, partyTags: true },
+        select: {
+          id: true,
+          guestName: true,
+          plusOneAllocations: true,
+          partyTags: true,
+          used: true,
+          usedAt: true,
+          plusOneFirstName: true,
+          plusOneLastName: true,
+          dietaryNotes: true,
+          extraFields: true,
+        },
       });
     });
 
@@ -1461,7 +1472,7 @@ describe('SubEventService', () => {
         statusCode: 403,
         message: 'bad()Seating is finalized — text Alex!',
       });
-      expect(mockPrisma.subEvent.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
   });
 

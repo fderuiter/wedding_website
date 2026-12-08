@@ -338,5 +338,70 @@ describe('Guest Postal Address API (/api/guest/address)', () => {
       expect(body.error).toMatch(/allocated invitation slots/i);
       expect(mockPrisma.invitationCode.update).not.toHaveBeenCalled();
     });
+
+    test('validates all roster member names before writing any HouseholdMember or InvitationCode updates', async () => {
+      const mockMemberUpdate = jest.fn().mockResolvedValue({});
+      const mockMemberCreate = jest.fn().mockResolvedValue({});
+      (mockPrisma as unknown as Record<string, unknown>).householdMember = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'hm-primary',
+            invitationCodeId: 'code-1',
+            fullName: 'Alice Vance',
+            firstName: 'Alice',
+            lastName: 'Vance',
+            role: 'PRIMARY',
+            email: 'alice@example.com',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: 1,
+          },
+          {
+            id: 'hm-plus-1',
+            invitationCodeId: 'code-1',
+            fullName: 'Open Plus-One Slot',
+            firstName: null,
+            lastName: null,
+            role: 'PLUS_ONE',
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 1,
+            seatNumber: 2,
+          },
+        ]),
+        update: mockMemberUpdate,
+        create: mockMemberCreate,
+      };
+
+      mockGetGuestInviteSession.mockResolvedValue({ code: 'VALID100', guestName: 'Alice Vance' });
+      (mockPrisma.invitationCode.findUnique as jest.Mock).mockResolvedValue({
+        id: 'code-1',
+        code: 'VALID100',
+        guestName: 'Alice Vance',
+        plusOneAllocations: 1,
+        extraFields: {},
+      });
+
+      const req = new NextRequest('http://localhost/api/guest/address', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          members: [
+            { id: 'hm-primary', fullName: 'Alice Updated' },
+            { id: 'hm-plus-1', fullName: 'Plus-One #1' },
+          ],
+        }),
+      });
+
+      const res = await PUT(req);
+      expect(res.status).toBe(400);
+      expect(mockMemberUpdate).not.toHaveBeenCalled();
+      expect(mockMemberCreate).not.toHaveBeenCalled();
+      expect(mockPrisma.invitationCode.update).not.toHaveBeenCalled();
+    });
   });
 });

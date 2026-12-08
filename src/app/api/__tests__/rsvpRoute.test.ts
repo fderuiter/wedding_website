@@ -169,6 +169,7 @@ describe('POST /api/rsvp Route', () => {
   });
 
   it('returns 403 with closing message when RSVPs are manually closed or past grace window', async () => {
+    const { ApiError } = await import('@/utils/ApiError');
     const mockGetRsvpStatus = subEventService.getRsvpStatus as jest.MockedFunction<
       typeof subEventService.getRsvpStatus
     >;
@@ -176,16 +177,9 @@ describe('POST /api/rsvp Route', () => {
       code: 'VALIDCODE',
       guestName: 'Jane Smith',
     });
-    mockGetRsvpStatus.mockResolvedValue({
-      isOpen: false,
-      isManuallyLocked: true,
-      isPastDeadline: false,
-      isInGraceWindow: false,
-      deadlineDate: '2026-08-15',
-      formattedDeadline: 'August 15, 2026',
-      timezone: 'America/Chicago',
-      closedMessage: 'Online RSVPs are locked. Please email hosts@example.com.',
-    });
+    mockSubmitSubEventRsvps.mockRejectedValue(
+      new ApiError(403, 'Online RSVPs are locked. Please email hosts@example.com.')
+    );
 
     const req = new NextRequest('http://localhost:3000/api/rsvp', {
       method: 'POST',
@@ -204,7 +198,8 @@ describe('POST /api/rsvp Route', () => {
     expect(res.status).toBe(403);
     expect(json.success).toBe(false);
     expect(json.error).toBe('Online RSVPs are locked. Please email hosts@example.com.');
-    expect(mockSubmitSubEventRsvps).not.toHaveBeenCalled();
+    expect(mockGetRsvpStatus).not.toHaveBeenCalled();
+    expect(mockSubmitSubEventRsvps).toHaveBeenCalledTimes(1);
   });
 
   it('returns 400 when single or batch RSVP attempts to submit pending status', async () => {
@@ -214,16 +209,6 @@ describe('POST /api/rsvp Route', () => {
     mockGetGuestInviteSession.mockResolvedValue({
       code: 'VALIDCODE',
       guestName: 'Jane Smith',
-    });
-    mockGetRsvpStatus.mockResolvedValue({
-      isOpen: true,
-      isManuallyLocked: false,
-      isPastDeadline: false,
-      isInGraceWindow: false,
-      deadlineDate: '2026-08-15',
-      formattedDeadline: 'August 15, 2026',
-      timezone: 'America/Chicago',
-      closedMessage: 'Closed',
     });
 
     const singleRes = await POST(
@@ -260,6 +245,7 @@ describe('POST /api/rsvp Route', () => {
     expect(batchRes.status).toBe(400);
     expect(batchJson.success).toBe(false);
     expect(batchJson.error).toContain('Please select Attending or Declined before saving.');
+    expect(mockGetRsvpStatus).not.toHaveBeenCalled();
     expect(mockSubmitSubEventRsvps).not.toHaveBeenCalled();
   });
 });
