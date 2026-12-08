@@ -1,7 +1,77 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+interface DynamicModalRecord {
+  name: string;
+  loader: () => Promise<unknown>;
+  options?: { ssr?: boolean; loading?: () => React.ReactNode };
+  mountCount: number;
+}
+
+function getDynamicModalRegistry(): Map<string, DynamicModalRecord> {
+  const g = globalThis as typeof globalThis & {
+    __invitationCodesDynamicModals?: Map<string, DynamicModalRecord>;
+  };
+  if (!g.__invitationCodesDynamicModals) {
+    g.__invitationCodesDynamicModals = new Map<string, DynamicModalRecord>();
+  }
+  return g.__invitationCodesDynamicModals;
+}
+
+jest.mock('next/dynamic', () => {
+  const actualDynamic = jest.requireActual<{
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => React.ComponentType<Record<string, unknown>>;
+  }>('next/dynamic');
+
+  return {
+    __esModule: true,
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => {
+      const source = loader.toString();
+      const modalNames = [
+        'CsvImportWizardModal',
+        'BroadcastModal',
+        'InvitationQRPreviewModal',
+        'InvitationQRPrintLabelsModal',
+        'GuestEditorForm',
+        'GuestEditorModal',
+        'SubEventEditorModal',
+        'SubEventDeleteConfirmModal',
+      ];
+      const matchedName = modalNames.find((name) => source.includes(`.${name}`));
+      const DynamicComponent = actualDynamic.default(loader, options);
+
+      if (!matchedName) {
+        return DynamicComponent;
+      }
+
+      const registry = getDynamicModalRegistry();
+      const record: DynamicModalRecord = {
+        name: matchedName,
+        loader,
+        options,
+        mountCount: 0,
+      };
+      registry.set(matchedName, record);
+
+      return function TrackedDynamicModal(props: Record<string, unknown>) {
+        record.mountCount += 1;
+        return React.createElement(DynamicComponent, props);
+      };
+    },
+  };
+});
+
 import InvitationCodesDashboardPage from '../invitation-codes/page';
 import { getAttendanceStatus } from '@/features/registry';
 import { ToastProvider } from '@/components/ui/ToastProvider';
@@ -94,6 +164,9 @@ describe('InvitationCodesDashboardPage', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    for (const record of getDynamicModalRegistry().values()) {
+      record.mountCount = 0;
+    }
     (useAdminInvitationCodes as jest.Mock).mockReturnValue({
       data: mockCodes,
       isLoading: false,
@@ -491,7 +564,7 @@ describe('InvitationCodesDashboardPage', () => {
     expect(screen.getByRole('heading', { name: 'Generate Invitation Code' })).toBeInTheDocument();
 
     // Guest Name and Code inputs
-    const guestNameInput = screen.getByPlaceholderText('e.g. John Doe');
+    const guestNameInput = await screen.findByPlaceholderText('e.g. John Doe');
     const codeInput = screen.getByPlaceholderText('e.g. JOHN123');
 
     fireEvent.change(guestNameInput, { target: { value: 'David Miller' } });
@@ -523,7 +596,7 @@ describe('InvitationCodesDashboardPage', () => {
     expect(screen.getByRole('heading', { name: 'Generate Invitation Code' })).toBeInTheDocument();
 
     // Clean Cancel closes immediately without confirmation prompt
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
     expect(
       screen.queryByRole('heading', { name: 'Generate Invitation Code' })
     ).not.toBeInTheDocument();
@@ -613,11 +686,11 @@ describe('InvitationCodesDashboardPage', () => {
     });
   });
 
-  it('opens and closes CSV import wizard modal', () => {
+  it('opens and closes CSV import wizard modal', async () => {
     renderComponent();
 
     fireEvent.click(screen.getByRole('button', { name: 'Import CSV' }));
-    expect(screen.getByTestId('csv-modal')).toBeInTheDocument();
+    expect(await screen.findByTestId('csv-modal')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close CSV Modal' }));
     expect(screen.queryByTestId('csv-modal')).not.toBeInTheDocument();
@@ -877,7 +950,7 @@ describe('InvitationCodesDashboardPage', () => {
       mockAnchorClick.mockRestore();
     });
 
-    it('opens QR preview modal when View QR is clicked on a guest entry', () => {
+    it('opens QR preview modal when View QR is clicked on a guest entry', async () => {
       renderComponent();
 
       const viewQrButtons = screen.getAllByRole('button', { name: /View QR code for/i });
@@ -885,19 +958,19 @@ describe('InvitationCodesDashboardPage', () => {
 
       fireEvent.click(viewQrButtons[0]);
 
-      expect(screen.getByRole('dialog', { name: 'Guest Invitation QR Preview' })).toBeInTheDocument();
+      expect(await screen.findByRole('dialog', { name: 'Guest Invitation QR Preview' })).toBeInTheDocument();
       expect(screen.getByTestId('qr-modal-guest-name')).toHaveTextContent('Alice Smith');
       expect(screen.getByRole('button', { name: /Download PNG QR code image/i })).toBeInTheDocument();
     });
 
-    it('opens print labels modal from the global header and batch toolbar', () => {
+    it('opens print labels modal from the global header and batch toolbar', async () => {
       renderComponent();
 
       // From global header
       const globalPrintButton = screen.getByRole('button', { name: 'Print QR Labels' });
       fireEvent.click(globalPrintButton);
 
-      expect(screen.getByRole('dialog', { name: 'Printable Invitation QR Labels' })).toBeInTheDocument();
+      expect(await screen.findByRole('dialog', { name: 'Printable Invitation QR Labels' })).toBeInTheDocument();
       expect(screen.getByTestId('qr-print-sheet')).toBeInTheDocument();
 
       // Close modal
@@ -909,7 +982,7 @@ describe('InvitationCodesDashboardPage', () => {
       const batchPrintButton = within(batchToolbar).getByRole('button', { name: 'Print QR Labels' });
       fireEvent.click(batchPrintButton);
 
-      expect(screen.getByRole('dialog', { name: 'Printable Invitation QR Labels' })).toBeInTheDocument();
+      expect(await screen.findByRole('dialog', { name: 'Printable Invitation QR Labels' })).toBeInTheDocument();
       const labels = screen.getAllByTestId('qr-label-card');
       expect(labels.length).toBe(1);
       expect(within(labels[0]).getByText('Alice Smith')).toBeInTheDocument();
@@ -1095,7 +1168,7 @@ describe('InvitationCodesDashboardPage', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Edit guest Alice Smith' }));
 
-      const dialog = screen.getByRole('dialog', { name: 'Edit Guest Details' });
+      const dialog = await screen.findByRole('dialog', { name: 'Edit Guest Details' });
       expect(dialog).toBeInTheDocument();
 
       // Verify pre-filled values across profile, address, and canonical party roster
@@ -1597,7 +1670,7 @@ describe('InvitationCodesDashboardPage', () => {
       triggerBtn.focus();
       fireEvent.click(triggerBtn);
 
-      const dialog = screen.getByRole('dialog', { name: 'Create New Sub-Event' });
+      const dialog = await screen.findByRole('dialog', { name: 'Create New Sub-Event' });
       expect(dialog).toHaveAttribute('aria-modal', 'true');
 
       const titleInput = within(dialog).getByLabelText('Title *');
@@ -1936,7 +2009,7 @@ describe('InvitationCodesDashboardPage', () => {
 
       // Manual create form validates and saves phone inside extraFields.phone
       fireEvent.click(screen.getByRole('button', { name: 'Generate New Code' }));
-      fireEvent.change(screen.getByPlaceholderText('e.g. John Doe'), {
+      fireEvent.change(await screen.findByPlaceholderText('e.g. John Doe'), {
         target: { value: 'Manual SMS Guest' },
       });
       fireEvent.change(screen.getByPlaceholderText('e.g. +15551234567'), {
@@ -1989,7 +2062,7 @@ describe('InvitationCodesDashboardPage', () => {
       // Open Send Broadcast modal and verify all 7 filters + live audience counts
       fireEvent.click(screen.getByRole('button', { name: 'Send Broadcast' }));
 
-      const modal = screen.getByRole('dialog', { name: 'Compose Multi-Channel Broadcast' });
+      const modal = await screen.findByRole('dialog', { name: 'Compose Multi-Channel Broadcast' });
       const banner = within(modal).getByTestId('broadcast-audience-banner');
       expect(banner).toHaveTextContent('Search: "Hannah"');
       expect(banner).toHaveTextContent('Redemption: unused');
@@ -2982,7 +3055,7 @@ describe('InvitationCodesDashboardPage', () => {
   });
 
   describe('Full-catalog 122-household search, tag isolation, private sub-events, and QR label sample exclusion', () => {
-    it('searches across all 122 households (finding household 50), paginates locally, and passes all 122 codes to CSV duplicate checker', () => {
+    it('searches across all 122 households (finding household 50), paginates locally, and passes all 122 codes to CSV duplicate checker', async () => {
       const catalog122 = Array.from({ length: 122 }, (_, idx) => ({
         id: `hh-${idx + 1}`,
         guestName: `Household ${idx + 1}`,
@@ -3023,7 +3096,7 @@ describe('InvitationCodesDashboardPage', () => {
 
       // CSV Import receives all 122 existing codes for duplicate detection
       fireEvent.click(screen.getByRole('button', { name: /Import CSV/i }));
-      const csvModal = screen.getByTestId('csv-modal');
+      const csvModal = await screen.findByTestId('csv-modal');
       const passedCodes = JSON.parse(csvModal.getAttribute('data-existing-codes') || '[]');
       expect(passedCodes).toHaveLength(122);
       expect(passedCodes).toContain('CODE0050');
@@ -3384,6 +3457,212 @@ describe('InvitationCodesDashboardPage', () => {
       fireEvent.click(confirmBtn);
       await waitFor(() => {
         expect(mockMergeDuplicates).toHaveBeenCalledWith('inv-primary', ['addr-matched']);
+      });
+    });
+  });
+
+  describe('Deferred admin modal dynamic boundaries and preloading', () => {
+    const EXPECTED_DYNAMIC_MODALS = [
+      'CsvImportWizardModal',
+      'BroadcastModal',
+      'InvitationQRPreviewModal',
+      'InvitationQRPrintLabelsModal',
+      'GuestEditorForm',
+      'GuestEditorModal',
+      'SubEventEditorModal',
+      'SubEventDeleteConfirmModal',
+    ] as const;
+
+    it('registers all six modal modules behind next/dynamic with ssr: false and keeps static imports free of modal code and qrcode.react', () => {
+      const registry = getDynamicModalRegistry();
+      for (const modalName of EXPECTED_DYNAMIC_MODALS) {
+        const record = registry.get(modalName);
+        expect(record).toBeDefined();
+        expect(record?.options?.ssr).toBe(false);
+        expect(record?.options?.loading?.()).toBeNull();
+      }
+
+      const clientSource = fs.readFileSync(
+        path.join(
+          process.cwd(),
+          'src/app/admin/dashboard/invitation-codes/InvitationCodesClient.tsx'
+        ),
+        'utf8'
+      );
+
+      expect(clientSource).toContain("import dynamic from 'next/dynamic'");
+
+      const staticRuntimeImportSpecifiers = Array.from(
+        clientSource.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+        (match) => match[1]
+      );
+
+      const forbiddenSpecifiers = [
+        'CsvImportWizardModal',
+        'BroadcastModal',
+        'InvitationQRPreviewModal',
+        'InvitationQRPrintLabelsModal',
+        'GuestEditorModal',
+        'SubEventEditorModal',
+        'ThemedQRCode',
+        'qrcode.react',
+      ];
+      for (const specifier of staticRuntimeImportSpecifiers) {
+        for (const forbidden of forbiddenSpecifiers) {
+          expect(specifier).not.toContain(forbidden);
+        }
+      }
+
+      // Verify idempotent hover/focus preload helpers reset their guard flags in .catch()
+      const preloadHelpers = [
+        'preloadCsvImportWizardModal',
+        'preloadBroadcastModal',
+        'preloadInvitationQRPreviewModal',
+        'preloadInvitationQRPrintLabelsModal',
+        'preloadGuestEditorModal',
+        'preloadSubEventEditorModal',
+      ];
+      for (const helperName of preloadHelpers) {
+        expect(clientSource).toContain(`function ${helperName}()`);
+      }
+      expect((clientSource.match(/\.catch\(\(\) => \{\s*hasPrefetched\w+ = false;\s*\}\)/g) || []).length).toBe(6);
+    });
+
+    it('mounts zero deferred modals on initial render and keeps them unmounted during hover/focus preloading', () => {
+      renderComponent();
+
+      const registry = getDynamicModalRegistry();
+      for (const modalName of EXPECTED_DYNAMIC_MODALS) {
+        expect(registry.get(modalName)?.mountCount).toBe(0);
+      }
+
+      // Exercise hover and focus preloading on header buttons
+      const headerTriggers = [
+        screen.getByRole('button', { name: 'Manage Sub-Events' }),
+        screen.getByRole('button', { name: 'Import CSV' }),
+        screen.getByRole('button', { name: 'Print QR Labels' }),
+        screen.getByRole('button', { name: 'Send Broadcast' }),
+        screen.getByRole('button', { name: 'Generate New Code' }),
+      ];
+      for (const trigger of headerTriggers) {
+        fireEvent.pointerEnter(trigger);
+        fireEvent.mouseEnter(trigger);
+        fireEvent.focus(trigger);
+      }
+
+      // Exercise hover and focus preloading on row edit, QR, and invite triggers
+      const rowTriggers = [
+        screen.getByRole('button', { name: 'View QR code for Alice Smith' }),
+        screen.getByRole('button', { name: 'Edit guest Alice Smith' }),
+        screen.getByRole('button', { name: 'Send invite to Alice Smith' }),
+      ];
+      for (const trigger of rowTriggers) {
+        fireEvent.pointerEnter(trigger);
+        fireEvent.mouseEnter(trigger);
+        fireEvent.focus(trigger);
+      }
+
+      // Select a row and exercise hover/focus preloading on batch print & broadcast buttons
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' }));
+      const batchToolbar = screen.getByRole('region', { name: 'Batch actions toolbar' });
+      const batchPrintBtn = within(batchToolbar).getByRole('button', { name: 'Print QR Labels' });
+      const batchBroadcastBtn = within(batchToolbar).getByRole('button', { name: /Send Broadcast/i });
+      for (const trigger of [batchPrintBtn, batchBroadcastBtn]) {
+        fireEvent.pointerEnter(trigger);
+        fireEvent.mouseEnter(trigger);
+        fireEvent.focus(trigger);
+      }
+
+      // Hovering/focusing only prefetches chunks and must not mount any modal
+      for (const modalName of EXPECTED_DYNAMIC_MODALS) {
+        expect(registry.get(modalName)?.mountCount).toBe(0);
+      }
+    });
+
+    it('lazily mounts each deferred dialog only when opened and unmounts it on close', async () => {
+      renderComponent();
+
+      const registry = getDynamicModalRegistry();
+      for (const modalName of EXPECTED_DYNAMIC_MODALS) {
+        expect(registry.get(modalName)?.mountCount).toBe(0);
+      }
+
+      // 1. CsvImportWizardModal
+      fireEvent.click(screen.getByRole('button', { name: 'Import CSV' }));
+      expect(await screen.findByTestId('csv-modal')).toBeInTheDocument();
+      expect(registry.get('CsvImportWizardModal')?.mountCount).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Close CSV Modal' }));
+      expect(screen.queryByTestId('csv-modal')).not.toBeInTheDocument();
+
+      // 2. GuestEditorForm (inline create)
+      fireEvent.click(screen.getByRole('button', { name: 'Generate New Code' }));
+      expect(await screen.findByPlaceholderText('e.g. John Doe')).toBeInTheDocument();
+      expect(registry.get('GuestEditorForm')?.mountCount).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByPlaceholderText('e.g. John Doe')).not.toBeInTheDocument();
+      });
+
+      // 3. GuestEditorModal
+      fireEvent.click(screen.getByRole('button', { name: 'Edit guest Alice Smith' }));
+      const editDialog = await screen.findByRole('dialog', { name: 'Edit Guest Details' });
+      expect(editDialog).toBeInTheDocument();
+      expect(registry.get('GuestEditorModal')?.mountCount).toBeGreaterThan(0);
+      fireEvent.click(within(editDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Edit Guest Details' })).not.toBeInTheDocument();
+      });
+
+      // 4. SubEventEditorModal
+      fireEvent.click(screen.getByRole('button', { name: 'Manage Sub-Events' }));
+      const subEventDialog = await screen.findByRole('dialog', { name: 'Create New Sub-Event' });
+      expect(subEventDialog).toBeInTheDocument();
+      expect(registry.get('SubEventEditorModal')?.mountCount).toBeGreaterThan(0);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Create New Sub-Event' })).not.toBeInTheDocument();
+      });
+
+      // 5. BroadcastModal
+      fireEvent.click(screen.getByRole('button', { name: 'Send Broadcast' }));
+      const broadcastDialog = await screen.findByRole('dialog', {
+        name: 'Compose Multi-Channel Broadcast',
+      });
+      expect(broadcastDialog).toBeInTheDocument();
+      expect(registry.get('BroadcastModal')?.mountCount).toBeGreaterThan(0);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('dialog', { name: 'Compose Multi-Channel Broadcast' })
+        ).not.toBeInTheDocument();
+      });
+
+      // 6. InvitationQRPreviewModal
+      fireEvent.click(screen.getByRole('button', { name: 'View QR code for Alice Smith' }));
+      const qrPreviewDialog = await screen.findByRole('dialog', {
+        name: 'Guest Invitation QR Preview',
+      });
+      expect(qrPreviewDialog).toBeInTheDocument();
+      expect(registry.get('InvitationQRPreviewModal')?.mountCount).toBeGreaterThan(0);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('dialog', { name: 'Guest Invitation QR Preview' })
+        ).not.toBeInTheDocument();
+      });
+
+      // 7. InvitationQRPrintLabelsModal
+      fireEvent.click(screen.getByRole('button', { name: 'Print QR Labels' }));
+      const printDialog = await screen.findByRole('dialog', {
+        name: 'Printable Invitation QR Labels',
+      });
+      expect(printDialog).toBeInTheDocument();
+      expect(registry.get('InvitationQRPrintLabelsModal')?.mountCount).toBeGreaterThan(0);
+      fireEvent.click(within(printDialog).getByRole('button', { name: 'Done' }));
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('dialog', { name: 'Printable Invitation QR Labels' })
+        ).not.toBeInTheDocument();
       });
     });
   });

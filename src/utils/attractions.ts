@@ -12,23 +12,40 @@ const HOTEL_CATEGORY_KEYS = new Set([
 ]);
 
 /**
- * Classifies whether a visible attraction represents a hotel / accommodation
- * recommendation (either by category or by populated room-block metadata).
+ * Returns true if the given category string corresponds to a hotel or
+ * accommodation category (case-insensitively), regardless of visibility.
  */
-export function isHotelRecommendation(attraction: AttractionDTO): boolean {
-  if (attraction.isVisible === false) return false;
+export function isHotelCategory(category?: string | null): boolean {
+  const normalizedCategory = normalizeCategoryKey(category);
+  return HOTEL_CATEGORY_KEYS.has(normalizedCategory);
+}
 
-  const normalizedCategory = normalizeCategoryKey(attraction.category);
-  const isHotelCategory = HOTEL_CATEGORY_KEYS.has(normalizedCategory);
-  const hasRoomBlockDetails = Boolean(
+/**
+ * Returns true if an attraction has any populated room-block metadata
+ * (promo code, room rate, cutoff date, valid booking URL, or shuttle details),
+ * regardless of visibility.
+ */
+export function hasHotelBlockDetails(
+  attraction: Partial<
+    Pick<AttractionDTO, 'promoCode' | 'roomRate' | 'cutoffDate' | 'bookingUrl' | 'shuttleInfo'>
+  >
+): boolean {
+  return Boolean(
     attraction.promoCode?.trim() ||
     attraction.roomRate?.trim() ||
     attraction.cutoffDate?.trim() ||
     sanitizeUrl(attraction.bookingUrl) ||
     attraction.shuttleInfo?.trim()
   );
+}
 
-  return isHotelCategory || hasRoomBlockDetails;
+/**
+ * Classifies whether a visible attraction represents a hotel / accommodation
+ * recommendation (either by category or by populated room-block metadata).
+ */
+export function isHotelRecommendation(attraction: AttractionDTO): boolean {
+  if (attraction.isVisible === false) return false;
+  return isHotelCategory(attraction.category) || hasHotelBlockDetails(attraction);
 }
 
 /**

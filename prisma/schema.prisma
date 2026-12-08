@@ -189,6 +189,8 @@ model RegistryItem {
 
   @@index([imageId])
   @@index([category, price])
+  @@index([isMostWanted(sort: Desc), displayOrder, createdAt(sort: Desc)])
+  @@index([price])
   @@index([isSample])
 }
 
@@ -357,6 +359,7 @@ model SnapshotVersion {
   createdAt  DateTime @default(now())
 
   @@index([entityType, entityId, createdAt(sort: Desc)])
+  @@index([entityType, createdAt(sort: Desc)])
   @@index([createdAt])
 }
 
@@ -378,6 +381,8 @@ model SubEvent {
 
   accesses     SubEventAccess[]
   rsvps        SubEventRsvp[]
+
+  @@index([isPrivate, startTime])
 }
 
 model SubEventAccess {
@@ -445,6 +450,9 @@ model BroadcastMessage {
   updatedAt       DateTime             @updatedAt
 
   recipients      BroadcastRecipient[]
+
+  @@index([status, scheduledFor])
+  @@index([createdAt(sort: Desc)])
 }
 
 model BroadcastRecipient {

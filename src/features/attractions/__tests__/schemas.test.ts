@@ -149,5 +149,62 @@ describe('AttractionSchema', () => {
       };
       await expect(adminService['validate'](invalidData)).rejects.toThrow(/Validation Error/);
     });
+
+    it('permits unchanged unparseable legacy cutoffDate on update while rejecting modified invalid dates', async () => {
+      const mockTxUpdate = jest.fn(async (id: string, payload: Record<string, unknown>) => ({
+        id,
+        cutoffDate: 'TBD',
+        ...payload,
+      }));
+      const mockTxFindUnique = jest.fn(async () => ({
+        id: 'hotel-legacy',
+        name: 'Oceanview Palms Resort & Spa',
+        directions: '100 Ocean Blvd',
+        latitude: 44.97,
+        longitude: -93.289,
+        cutoffDate: 'TBD',
+      }));
+      const mockCreateSnapshot = jest
+        .spyOn(adminService as unknown as { createSnapshot: () => Promise<void> }, 'createSnapshot')
+        .mockResolvedValue(undefined);
+
+      jest.spyOn(adminService.repo, 'transaction').mockImplementation(async (fn: any) =>
+        fn({
+          client: {
+            snapshotVersion: {
+              create: jest.fn(),
+              findMany: jest.fn().mockResolvedValue([]),
+              deleteMany: jest.fn(),
+            },
+          },
+          findUnique: mockTxFindUnique,
+          update: mockTxUpdate,
+        })
+      );
+
+      await expect(
+        adminService.update('hotel-legacy', {
+          name: 'Oceanview Palms Resort & Spa',
+          imageId: 'img-1',
+          roomRate: '$240/night',
+          cutoffDate: 'TBD',
+        })
+      ).resolves.toMatchObject({ id: 'hotel-legacy', roomRate: '$240/night' });
+
+      expect(mockTxUpdate).toHaveBeenCalledWith(
+        'hotel-legacy',
+        expect.not.objectContaining({ cutoffDate: 'TBD' })
+      );
+
+      await expect(
+        adminService.update('hotel-legacy', {
+          name: 'Oceanview Palms Resort & Spa',
+          imageId: 'img-1',
+          cutoffDate: '2026-02-31',
+        })
+      ).rejects.toThrow(/Validation Error/);
+
+      mockCreateSnapshot.mockRestore();
+    });
   });
 });

@@ -148,6 +148,18 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
     expect(missingMigrationIssues).toEqual([
       expect.stringContaining(missingMigration),
     ]);
+
+    const unsortedMigrations = [
+      ...REQUIRED_MIGRATION_NAMES.slice(0, -2),
+      REQUIRED_MIGRATION_NAMES[REQUIRED_MIGRATION_NAMES.length - 1],
+      REQUIRED_MIGRATION_NAMES[REQUIRED_MIGRATION_NAMES.length - 2],
+    ];
+    expect(
+      verifyReadinessManifestParity({
+        cwd: process.cwd(),
+        requiredMigrations: unsortedMigrations,
+      }),
+    ).toEqual([expect.stringContaining('sorted lexicographically')]);
   });
 
   it('exits non-zero when prisma/migrations contains a directory omitted from readinessManifest', () => {

@@ -5,11 +5,15 @@ import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import {
   GUEST_INVITE_COOKIE,
+  PRIVATE_SESSION_HEADERS,
   enforceActiveGuestPageSession,
   getGuestInviteSession,
+  issueGuestInviteSession,
   signGuestInviteSessionToken,
   verifyGuestInviteSessionToken,
 } from '../guestInviteSession';
+import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';
+import { getHydratedGuestInvitation } from '@/lib/requestContext';
 import {
   GUEST_CALLBACK_URL_HEADER,
   GUEST_GATED_PAGE_HEADER,
@@ -23,6 +27,10 @@ import { base64urlEncode, hmacSha256 } from '@/utils/crypto';
 jest.mock('next/headers', () => ({
   cookies: jest.fn(),
   headers: jest.fn(),
+}));
+
+jest.mock('@/lib/guestPortalBootstrap', () => ({
+  buildGuestWorkspaceBootstrap: jest.fn(),
 }));
 
 jest.mock('next/navigation', () => ({
@@ -463,6 +471,179 @@ describe('guestInviteSession', () => {
       // Excluded /guest/login callback routes avoid redirect loops altogether
       expect(await runRevokedSessionRedirect('/guest/login')).toBeNull();
       expect(await runRevokedSessionRedirect('/guest/login?callbackUrl=%2Frsvp')).toBeNull();
+    });
+  });
+
+  describe('issueGuestInviteSession', () => {
+    const prismaWithBroadcast = prisma as unknown as {
+      broadcastRecipient?: { updateMany?: jest.Mock };
+    };
+    const originalBroadcastRecipient = prismaWithBroadcast.broadcastRecipient;
+    const mockBuildBootstrap = buildGuestWorkspaceBootstrap as jest.Mock;
+    let mockUpdateMany: jest.Mock;
+
+    beforeEach(() => {
+      mockUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      prismaWithBroadcast.broadcastRecipient = { updateMany: mockUpdateMany };
+      mockBuildBootstrap.mockReset();
+      mockBuildBootstrap.mockResolvedValue({
+        events: [],
+        householdProfile: null,
+        rsvpStatus: { isClosed: false, deadline: null, reason: null },
+        plusOneAllocations: {},
+        savedPlusOneNames: {},
+        rsvpDraft: null,
+        householdMembers: [],
+        moduleVisibility: {},
+      });
+    });
+
+    afterEach(() => {
+      prismaWithBroadcast.broadcastRecipient = originalBroadcastRecipient;
+    });
+
+    it('exports standard private session cache headers', () => {
+      expect(PRIVATE_SESSION_HEADERS).toEqual({
+        'Cache-Control': 'private, no-store',
+        Vary: 'Cookie',
+      });
+    });
+
+    it('marks SENT broadcast recipients as VIEWED and signs a fresh token when no cookie is present', async () => {
+      const req = new NextRequest('http://localhost/api/guest/login', { method: 'POST' });
+
+      const result = await issueGuestInviteSession(
+        { id: 'inv-100', code: 'FRESH2026', guestName: 'Jordan Lee' },
+        req
+      );
+
+      expect(mockUpdateMany).toHaveBeenCalledTimes(1);
+      expect(mockUpdateMany).toHaveBeenCalledWith({
+        where: { invitationCodeId: 'inv-100', status: 'SENT' },
+        data: { status: 'VIEWED' },
+      });
+      expect(result.bootstrap).toBeUndefined();
+      expect(mockBuildBootstrap).not.toHaveBeenCalled();
+
+      const verified = await verifyGuestInviteSessionToken(result.token);
+      expect(verified).not.toBeNull();
+      expect(verified?.code).toBe('FRESH2026');
+      expect(verified?.guestName).toBe('Jordan Lee');
+      expect(typeof verified?.iat).toBe('number');
+      expect(typeof verified?.exp).toBe('number');
+      expect((verified!.exp as number) - (verified!.iat as number)).toBe(7 * 24 * 60 * 60 * 1000);
+    });
+
+    it('skips broadcastRecipient update when invite.id is absent', async () => {
+      const req = new NextRequest('http://localhost/api/guest/login', { method: 'POST' });
+
+      const result = await issueGuestInviteSession(
+        { code: 'NOID2026', guestName: 'Morgan Reid' },
+        req
+      );
+
+      expect(mockUpdateMany).not.toHaveBeenCalled();
+      const verified = await verifyGuestInviteSessionToken(result.token);
+      expect(verified?.code).toBe('NOID2026');
+    });
+
+    it('reuses a matching verified guest_invite_session cookie instead of signing a new token', async () => {
+      const existingToken = await signGuestInviteSessionToken({
+        code: 'reuse2026',
+        guestName: 'Alex & Sam',
+        iat: Date.now() - 5000,
+        exp: Date.now() + 60_000,
+      });
+
+      const req = new NextRequest('http://localhost/api/registry/validate-code', {
+        method: 'POST',
+        headers: {
+          cookie: `${GUEST_INVITE_COOKIE}=${existingToken}`,
+        },
+      });
+
+      const result = await issueGuestInviteSession(
+        { id: 'inv-reuse', code: 'REUSE2026', guestName: 'Alex & Sam' },
+        req
+      );
+
+      expect(result.token).toBe(existingToken);
+      expect(mockUpdateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('signs a new token when the existing cookie belongs to a different household or is invalid', async () => {
+      const otherToken = await signGuestInviteSessionToken({
+        code: 'OTHER2026',
+        guestName: 'Other Household',
+      });
+
+      const mismatchReq = new NextRequest('http://localhost/api/guest/name-lookup', {
+        method: 'POST',
+        headers: {
+          cookie: `${GUEST_INVITE_COOKIE}=${otherToken}`,
+        },
+      });
+
+      const mismatchResult = await issueGuestInviteSession(
+        { id: 'inv-new', code: 'TARGET2026', guestName: 'Target Household' },
+        mismatchReq
+      );
+
+      expect(mismatchResult.token).not.toBe(otherToken);
+      const verified = await verifyGuestInviteSessionToken(mismatchResult.token);
+      expect(verified?.code).toBe('TARGET2026');
+      expect(verified?.guestName).toBe('Target Household');
+
+      const invalidReq = new NextRequest('http://localhost/api/guest/name-lookup', {
+        method: 'POST',
+        headers: {
+          cookie: `${GUEST_INVITE_COOKIE}=not-a-valid-token`,
+        },
+      });
+
+      const invalidResult = await issueGuestInviteSession(
+        { id: 'inv-new', code: 'TARGET2026', guestName: 'Target Household' },
+        invalidReq
+      );
+      expect(invalidResult.token).not.toBe('not-a-valid-token');
+    });
+
+    it('hydrates invitation context and builds workspace bootstrap when includeBootstrap is true', async () => {
+      const callOrder: string[] = [];
+      mockUpdateMany.mockImplementation(async () => {
+        callOrder.push('broadcastUpdate');
+        return { count: 1 };
+      });
+      mockBuildBootstrap.mockImplementation(async (code: string, req?: NextRequest) => {
+        callOrder.push('bootstrap');
+        const hydrated = getHydratedGuestInvitation(code, req);
+        expect(hydrated).not.toBeNull();
+        expect(hydrated?.code).toBe('BOOT2026');
+        expect(hydrated?.guestName).toBe('Bootstrap Guest');
+        return { guest: { code, guestName: 'Bootstrap Guest' } };
+      });
+
+      const req = new NextRequest('http://localhost/api/guest/name-lookup?bootstrap=1', {
+        method: 'POST',
+      });
+
+      const result = await issueGuestInviteSession(
+        {
+          id: 'inv-boot',
+          code: 'BOOT2026',
+          guestName: 'Bootstrap Guest',
+          email: 'boot@example.com',
+        },
+        req,
+        { includeBootstrap: true }
+      );
+
+      expect(callOrder).toEqual(['broadcastUpdate', 'bootstrap']);
+      expect(mockBuildBootstrap).toHaveBeenCalledWith('BOOT2026', req);
+      expect(result.bootstrap).toEqual({
+        guest: { code: 'BOOT2026', guestName: 'Bootstrap Guest' },
+      });
+      expect(result.token).toBeTruthy();
     });
   });
 });

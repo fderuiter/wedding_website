@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,16 +15,9 @@ import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
 import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
-import { CsvImportWizardModal } from '@/components/admin/CsvImportWizardModal';
-import { BroadcastModal } from '@/components/admin/BroadcastModal';
-import { InvitationQRPreviewModal, InvitationQRPreviewGuest } from '@/components/admin/InvitationQRPreviewModal';
-import { InvitationQRPrintLabelsModal, PrintableInvitationCode } from '@/components/admin/InvitationQRPrintLabelsModal';
-import { GuestEditorForm, GuestEditorModal } from '@/components/admin/GuestEditorModal';
-import {
-  SubEventEditorModal,
-  SubEventDeleteConfirmModal,
-  type EditableSubEvent,
-} from '@/components/admin/SubEventEditorModal';
+import type { InvitationQRPreviewGuest } from '@/components/admin/InvitationQRPreviewModal';
+import type { PrintableInvitationCode } from '@/components/admin/InvitationQRPrintLabelsModal';
+import type { EditableSubEvent } from '@/components/admin/SubEventEditorModal';
 import { AdminViewState } from '@/components/admin/AdminViewState';
 import {
   OPEN_PLUS_ONE_PLACEHOLDER,
@@ -57,6 +51,124 @@ import { downloadExportBlob } from '@/utils/exportDownload';
 
 const EMPTY_SUB_EVENT_IDS: string[] = [];
 const RSVP_SUMMARY_QUERY_KEY = ['admin-rsvp-summary'] as const;
+
+const CsvImportWizardModal = dynamic(
+  () =>
+    import('@/components/admin/CsvImportWizardModal').then(
+      (mod) => mod.CsvImportWizardModal
+    ),
+  { ssr: false, loading: () => null }
+);
+
+const BroadcastModal = dynamic(
+  () =>
+    import('@/components/admin/BroadcastModal').then(
+      (mod) => mod.BroadcastModal
+    ),
+  { ssr: false, loading: () => null }
+);
+
+const InvitationQRPreviewModal = dynamic(
+  () =>
+    import('@/components/admin/InvitationQRPreviewModal').then(
+      (mod) => mod.InvitationQRPreviewModal
+    ),
+  { ssr: false, loading: () => null }
+);
+
+const InvitationQRPrintLabelsModal = dynamic(
+  () =>
+    import('@/components/admin/InvitationQRPrintLabelsModal').then(
+      (mod) => mod.InvitationQRPrintLabelsModal
+    ),
+  { ssr: false, loading: () => null }
+);
+
+const GuestEditorForm = dynamic(
+  () =>
+    import('@/components/admin/GuestEditorModal').then(
+      (mod) => mod.GuestEditorForm
+    ),
+  { ssr: false, loading: () => null }
+);
+
+const GuestEditorModal = dynamic(
+  () =>
+    import('@/components/admin/GuestEditorModal').then(
+      (mod) => mod.GuestEditorModal
+    ),
+  { ssr: false, loading: () => null }
+);
+
+const SubEventEditorModal = dynamic(
+  () =>
+    import('@/components/admin/SubEventEditorModal').then(
+      (mod) => mod.SubEventEditorModal
+    ),
+  { ssr: false, loading: () => null }
+);
+
+const SubEventDeleteConfirmModal = dynamic(
+  () =>
+    import('@/components/admin/SubEventEditorModal').then(
+      (mod) => mod.SubEventDeleteConfirmModal
+    ),
+  { ssr: false, loading: () => null }
+);
+
+let hasPrefetchedCsvImportWizardModal = false;
+function preloadCsvImportWizardModal() {
+  if (hasPrefetchedCsvImportWizardModal) return;
+  hasPrefetchedCsvImportWizardModal = true;
+  void import('@/components/admin/CsvImportWizardModal').catch(() => {
+    hasPrefetchedCsvImportWizardModal = false;
+  });
+}
+
+let hasPrefetchedBroadcastModal = false;
+function preloadBroadcastModal() {
+  if (hasPrefetchedBroadcastModal) return;
+  hasPrefetchedBroadcastModal = true;
+  void import('@/components/admin/BroadcastModal').catch(() => {
+    hasPrefetchedBroadcastModal = false;
+  });
+}
+
+let hasPrefetchedInvitationQRPreviewModal = false;
+function preloadInvitationQRPreviewModal() {
+  if (hasPrefetchedInvitationQRPreviewModal) return;
+  hasPrefetchedInvitationQRPreviewModal = true;
+  void import('@/components/admin/InvitationQRPreviewModal').catch(() => {
+    hasPrefetchedInvitationQRPreviewModal = false;
+  });
+}
+
+let hasPrefetchedInvitationQRPrintLabelsModal = false;
+function preloadInvitationQRPrintLabelsModal() {
+  if (hasPrefetchedInvitationQRPrintLabelsModal) return;
+  hasPrefetchedInvitationQRPrintLabelsModal = true;
+  void import('@/components/admin/InvitationQRPrintLabelsModal').catch(() => {
+    hasPrefetchedInvitationQRPrintLabelsModal = false;
+  });
+}
+
+let hasPrefetchedGuestEditorModal = false;
+function preloadGuestEditorModal() {
+  if (hasPrefetchedGuestEditorModal) return;
+  hasPrefetchedGuestEditorModal = true;
+  void import('@/components/admin/GuestEditorModal').catch(() => {
+    hasPrefetchedGuestEditorModal = false;
+  });
+}
+
+let hasPrefetchedSubEventEditorModal = false;
+function preloadSubEventEditorModal() {
+  if (hasPrefetchedSubEventEditorModal) return;
+  hasPrefetchedSubEventEditorModal = true;
+  void import('@/components/admin/SubEventEditorModal').catch(() => {
+    hasPrefetchedSubEventEditorModal = false;
+  });
+}
 
 interface GuestEventRsvpPill {
   key: string;
@@ -245,6 +357,9 @@ const InvitationCodeRowInfo = React.memo<InvitationCodeRowInfoProps>(
             size="sm"
             variant="secondary"
             className="text-xs py-0.5 px-2 h-auto"
+            onPointerEnter={preloadInvitationQRPreviewModal}
+            onMouseEnter={preloadInvitationQRPreviewModal}
+            onFocus={preloadInvitationQRPreviewModal}
             onClick={() => onPreviewQr(item)}
             aria-label={`View QR code for ${item.guestName}`}
           >
@@ -468,6 +583,9 @@ const InvitationCodeRowActions = React.memo<InvitationCodeRowActionsProps>(
             variant="secondary"
             size="sm"
             aria-label={`Send invite to ${item.guestName}`}
+            onPointerEnter={preloadBroadcastModal}
+            onMouseEnter={preloadBroadcastModal}
+            onFocus={preloadBroadcastModal}
             onClick={() => onSendInvite(item)}
           >
             Send Invite
@@ -477,6 +595,9 @@ const InvitationCodeRowActions = React.memo<InvitationCodeRowActionsProps>(
           variant="secondary"
           size="sm"
           aria-label={`Edit guest ${item.guestName}`}
+          onPointerEnter={preloadGuestEditorModal}
+          onMouseEnter={preloadGuestEditorModal}
+          onFocus={preloadGuestEditorModal}
           onClick={() => onEdit(item)}
         >
           Edit
@@ -2124,29 +2245,53 @@ export default function InvitationCodesDashboardPage() {
           <div className="flex gap-4 flex-wrap">
             <Button variant="ghost" onClick={() => router.push('/admin/dashboard')}>Back to Dashboard</Button>
             <Button variant="secondary" onClick={handleCopyShareableLink}>Copy Address Link</Button>
-            <Button variant="secondary" onClick={() => {
-              setEditingSubEvent(null);
-              setIsSubEventModalOpen(true);
-            }}>Manage Sub-Events</Button>
-            <Button variant="secondary" onClick={() => setIsImporting(true)}>Import CSV</Button>
+            <Button
+              variant="secondary"
+              onPointerEnter={preloadSubEventEditorModal}
+              onMouseEnter={preloadSubEventEditorModal}
+              onFocus={preloadSubEventEditorModal}
+              onClick={() => {
+                setEditingSubEvent(null);
+                setIsSubEventModalOpen(true);
+              }}
+            >Manage Sub-Events</Button>
+            <Button
+              variant="secondary"
+              onPointerEnter={preloadCsvImportWizardModal}
+              onMouseEnter={preloadCsvImportWizardModal}
+              onFocus={preloadCsvImportWizardModal}
+              onClick={() => setIsImporting(true)}
+            >Import CSV</Button>
             <Button variant="secondary" onClick={handleExportCsv}>Export CSV</Button>
-            <Button variant="secondary" onClick={handlePrintGlobalLabels}>Print QR Labels</Button>
-            <Button variant="secondary" onClick={() => {
-              const nextFilters: Record<string, any> = {};
-              if (searchQuery.trim()) nextFilters.searchQuery = searchQuery.trim();
-              if (statusFilter !== 'all') nextFilters.status = statusFilter;
-              if (addressFilter !== 'all') nextFilters.addressStatus = addressFilter;
-              if (attendanceFilter !== 'all') nextFilters.attendanceStatus = attendanceFilter;
-              if (dietaryFilter !== 'all') nextFilters.dietaryCategory = dietaryFilter;
-              if (partyGroupFilter !== 'all') nextFilters.partyGroup = partyGroupFilter;
-              if (selectedTagFilter) nextFilters.partyTags = [selectedTagFilter];
+            <Button
+              variant="secondary"
+              onPointerEnter={preloadInvitationQRPrintLabelsModal}
+              onMouseEnter={preloadInvitationQRPrintLabelsModal}
+              onFocus={preloadInvitationQRPrintLabelsModal}
+              onClick={handlePrintGlobalLabels}
+            >Print QR Labels</Button>
+            <Button
+              variant="secondary"
+              onPointerEnter={preloadBroadcastModal}
+              onMouseEnter={preloadBroadcastModal}
+              onFocus={preloadBroadcastModal}
+              onClick={() => {
+                const nextFilters: Record<string, any> = {};
+                if (searchQuery.trim()) nextFilters.searchQuery = searchQuery.trim();
+                if (statusFilter !== 'all') nextFilters.status = statusFilter;
+                if (addressFilter !== 'all') nextFilters.addressStatus = addressFilter;
+                if (attendanceFilter !== 'all') nextFilters.attendanceStatus = attendanceFilter;
+                if (dietaryFilter !== 'all') nextFilters.dietaryCategory = dietaryFilter;
+                if (partyGroupFilter !== 'all') nextFilters.partyGroup = partyGroupFilter;
+                if (selectedTagFilter) nextFilters.partyTags = [selectedTagFilter];
 
-              setBroadcastModalFilters(
-                Object.keys(nextFilters).length > 0 ? nextFilters : undefined
-              );
-              setBroadcastInitialTemplateId(undefined);
-              setIsBroadcastModalOpen(true);
-            }}>Send Broadcast</Button>
+                setBroadcastModalFilters(
+                  Object.keys(nextFilters).length > 0 ? nextFilters : undefined
+                );
+                setBroadcastInitialTemplateId(undefined);
+                setIsBroadcastModalOpen(true);
+              }}
+            >Send Broadcast</Button>
             <Link
               href="/admin/dashboard/history?tab=broadcasts"
               prefetch={false}
@@ -2155,16 +2300,23 @@ export default function InvitationCodesDashboardPage() {
             >
               Broadcast Delivery Logs
             </Link>
-            <Button onClick={handleOpenCreateForm}>Generate New Code</Button>
+            <Button
+              onPointerEnter={preloadGuestEditorModal}
+              onMouseEnter={preloadGuestEditorModal}
+              onFocus={preloadGuestEditorModal}
+              onClick={handleOpenCreateForm}
+            >Generate New Code</Button>
           </div>
         </div>
 
-        <CsvImportWizardModal
-          isOpen={isImporting}
-          onClose={() => setIsImporting(false)}
-          onImportComplete={() => fetchAll()}
-          existingCodes={existingCodes}
-        />
+        {isImporting && (
+          <CsvImportWizardModal
+            isOpen={isImporting}
+            onClose={() => setIsImporting(false)}
+            onImportComplete={() => fetchAll()}
+            existingCodes={existingCodes}
+          />
+        )}
 
         {isCreating && (
           <div className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow border border-primary mb-8 max-w-2xl">
@@ -2725,11 +2877,18 @@ export default function InvitationCodesDashboardPage() {
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="secondary" onClick={() => {
-                setBroadcastModalFilters({ selectedIds });
-                setBroadcastInitialTemplateId(undefined);
-                setIsBroadcastModalOpen(true);
-              }}>
+              <Button
+                size="sm"
+                variant="secondary"
+                onPointerEnter={preloadBroadcastModal}
+                onMouseEnter={preloadBroadcastModal}
+                onFocus={preloadBroadcastModal}
+                onClick={() => {
+                  setBroadcastModalFilters({ selectedIds });
+                  setBroadcastInitialTemplateId(undefined);
+                  setIsBroadcastModalOpen(true);
+                }}
+              >
                 Send Broadcast ({selectedIds.length})
               </Button>
               <Button size="sm" variant="secondary" onClick={() => setBulkHouseholdModalOpen(true)}>
@@ -2771,7 +2930,14 @@ export default function InvitationCodesDashboardPage() {
               <Button size="sm" variant="secondary" onClick={handleBatchMarkUnused}>
                 Mark as Unused
               </Button>
-              <Button size="sm" variant="secondary" onClick={handlePrintSelectedLabels}>
+              <Button
+                size="sm"
+                variant="secondary"
+                onPointerEnter={preloadInvitationQRPrintLabelsModal}
+                onMouseEnter={preloadInvitationQRPrintLabelsModal}
+                onFocus={preloadInvitationQRPrintLabelsModal}
+                onClick={handlePrintSelectedLabels}
+              >
                 Print QR Labels
               </Button>
               <Button size="sm" variant="secondary" onClick={handleExportSelectedCsv}>
@@ -3833,66 +3999,78 @@ export default function InvitationCodesDashboardPage() {
           </div>
         </Dialog>
 
-        <GuestEditorModal
-          isOpen={Boolean(editingGuest)}
-          onClose={() => setEditingGuest(null)}
-          guest={editingGuest}
-          onSave={handleSaveGuest}
-          onRsvpUpdated={() => {
-            void fetchAll?.();
-            void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
-          }}
-        />
+        {Boolean(editingGuest) && (
+          <GuestEditorModal
+            isOpen={Boolean(editingGuest)}
+            onClose={() => setEditingGuest(null)}
+            guest={editingGuest}
+            onSave={handleSaveGuest}
+            onRsvpUpdated={() => {
+              void fetchAll?.();
+              void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+            }}
+          />
+        )}
 
-        <SubEventEditorModal
-          isOpen={isSubEventModalOpen}
-          onClose={() => {
-            setIsSubEventModalOpen(false);
-            setEditingSubEvent(null);
-          }}
-          editingEvent={editingSubEvent}
-          onSave={handleSaveSubEvent}
-          existingSubEvents={subEvents}
-          onSelectEdit={(evt) => setEditingSubEvent(evt)}
-          onRequestDelete={(evt) => setDeletingSubEvent(evt)}
-        />
+        {isSubEventModalOpen && (
+          <SubEventEditorModal
+            isOpen={isSubEventModalOpen}
+            onClose={() => {
+              setIsSubEventModalOpen(false);
+              setEditingSubEvent(null);
+            }}
+            editingEvent={editingSubEvent}
+            onSave={handleSaveSubEvent}
+            existingSubEvents={subEvents}
+            onSelectEdit={(evt) => setEditingSubEvent(evt)}
+            onRequestDelete={(evt) => setDeletingSubEvent(evt)}
+          />
+        )}
 
-        <SubEventDeleteConfirmModal
-          subEvent={deletingSubEvent}
-          onClose={() => setDeletingSubEvent(null)}
-          onConfirm={handleConfirmDeleteSubEvent}
-        />
+        {Boolean(deletingSubEvent) && (
+          <SubEventDeleteConfirmModal
+            subEvent={deletingSubEvent}
+            onClose={() => setDeletingSubEvent(null)}
+            onConfirm={handleConfirmDeleteSubEvent}
+          />
+        )}
 
-        <BroadcastModal
-          isOpen={isBroadcastModalOpen}
-          onClose={() => {
-            setIsBroadcastModalOpen(false);
-            setBroadcastInitialTemplateId(undefined);
-          }}
-          initialTemplateId={broadcastInitialTemplateId}
-          targetFilters={broadcastModalFilters}
-          selectedCount={broadcastModalFilters?.selectedIds?.length}
-          guests={codes}
-          initialRecipientCount={
-            broadcastModalFilters?.selectedIds
-              ? broadcastModalFilters.selectedIds.length
-              : nonAddressCollectionFilteredCount
-          }
-          subEvents={subEvents}
-          onViewDeliveryLogs={() => router.push('/admin/dashboard/history?tab=broadcasts')}
-        />
+        {isBroadcastModalOpen && (
+          <BroadcastModal
+            isOpen={isBroadcastModalOpen}
+            onClose={() => {
+              setIsBroadcastModalOpen(false);
+              setBroadcastInitialTemplateId(undefined);
+            }}
+            initialTemplateId={broadcastInitialTemplateId}
+            targetFilters={broadcastModalFilters}
+            selectedCount={broadcastModalFilters?.selectedIds?.length}
+            guests={codes}
+            initialRecipientCount={
+              broadcastModalFilters?.selectedIds
+                ? broadcastModalFilters.selectedIds.length
+                : nonAddressCollectionFilteredCount
+            }
+            subEvents={subEvents}
+            onViewDeliveryLogs={() => router.push('/admin/dashboard/history?tab=broadcasts')}
+          />
+        )}
 
-        <InvitationQRPreviewModal
-          isOpen={Boolean(qrPreviewGuest)}
-          onClose={() => setQrPreviewGuest(null)}
-          guest={qrPreviewGuest}
-        />
+        {Boolean(qrPreviewGuest) && (
+          <InvitationQRPreviewModal
+            isOpen={Boolean(qrPreviewGuest)}
+            onClose={() => setQrPreviewGuest(null)}
+            guest={qrPreviewGuest}
+          />
+        )}
 
-        <InvitationQRPrintLabelsModal
-          isOpen={isPrintLabelsModalOpen}
-          onClose={() => setIsPrintLabelsModalOpen(false)}
-          codes={printLabelsList}
-        />
+        {isPrintLabelsModalOpen && (
+          <InvitationQRPrintLabelsModal
+            isOpen={isPrintLabelsModalOpen}
+            onClose={() => setIsPrintLabelsModalOpen(false)}
+            codes={printLabelsList}
+          />
+        )}
       </div>
     </AdminViewState>
   );

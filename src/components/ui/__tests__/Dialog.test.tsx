@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { Dialog } from '../Dialog';
+import { Dialog, useDialogRequestClose } from '../Dialog';
 import { ToastProvider, useToast } from '../ToastProvider';
 
 describe('Dialog', () => {
@@ -263,6 +263,54 @@ describe('Dialog', () => {
     expect(baseDialog.closest('[inert]')).toBeNull();
     expect(toastContainer).not.toHaveAttribute('inert');
     expect(header).toHaveAttribute('inert');
+  });
+
+  test('exposes useDialogRequestClose so child close buttons invoke the dirty confirmation guard and returns null outside Dialog', async () => {
+    const onClose = jest.fn();
+
+    function ChildCloseButton() {
+      const requestClose = useDialogRequestClose();
+      return (
+        <button type="button" onClick={requestClose ?? undefined}>
+          Custom Child Close
+        </button>
+      );
+    }
+
+    function StandaloneConsumer() {
+      const requestClose = useDialogRequestClose();
+      return <span data-testid="standalone-close">{requestClose === null ? 'null' : 'fn'}</span>;
+    }
+
+    render(
+      <ToastProvider>
+        <StandaloneConsumer />
+        <Dialog isOpen={true} onClose={onClose} isDirty={true} title="Guarded Child Dialog">
+          <ChildCloseButton />
+        </Dialog>
+      </ToastProvider>
+    );
+
+    expect(screen.getByTestId('standalone-close')).toHaveTextContent('null');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Custom Child Close' }));
+    const alertDialog = await screen.findByRole('alertdialog');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Cancel keeps dialog open
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Confirm closes dialog
+    fireEvent.click(screen.getByRole('button', { name: 'Custom Child Close' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

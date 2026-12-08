@@ -310,6 +310,16 @@ export function verifyReadinessManifestParity(options: {
       `Readiness manifest REQUIRED_MIGRATION_NAMES contains duplicate migration entry/entries: ${duplicateMigrations.join(', ')}`
     );
   }
+  if (
+    missingMigrations.length === 0 &&
+    extraMigrations.length === 0 &&
+    duplicateMigrations.length === 0 &&
+    manifestMigrations.some((migrationName, index) => migrationName !== expectedMigrations[index])
+  ) {
+    issues.push(
+      'Readiness manifest REQUIRED_MIGRATION_NAMES must be sorted lexicographically to match prisma/migrations.'
+    );
+  }
 
   const readyRouteAbsPath = path.join(cwd, 'src', 'app', 'api', 'ready', 'route.ts');
   if (fs.existsSync(readyRouteAbsPath)) {

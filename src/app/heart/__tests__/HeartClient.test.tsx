@@ -4,6 +4,7 @@ import path from 'path';
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import HeartScene from '../components/HeartScene';
+import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { Heart3D } from '../components/Heart3D';
 import HeartClient, { isWebGLAvailable, resolveInitialPerformanceTier } from '../HeartClient';
 import { HEART_FONT_URL, resolveHeartFontUrl } from '../constants';
@@ -13,12 +14,21 @@ type DynamicCaptureState = {
   options?: { ssr?: boolean; loading?: () => React.ReactNode };
   deferLoad: boolean;
   mountCount: number;
+  drawerLoader?: () => Promise<unknown>;
+  drawerOptions?: { ssr?: boolean; loading?: () => React.ReactNode };
+  drawerDeferLoad: boolean;
+  drawerMountCount: number;
 };
 
 function getMockDynamicState(): DynamicCaptureState {
   const g = globalThis as typeof globalThis & { __heartDynamicTestState?: DynamicCaptureState };
   if (!g.__heartDynamicTestState) {
-    g.__heartDynamicTestState = { deferLoad: false, mountCount: 0 };
+    g.__heartDynamicTestState = {
+      deferLoad: false,
+      mountCount: 0,
+      drawerDeferLoad: false,
+      drawerMountCount: 0,
+    };
   }
   return g.__heartDynamicTestState;
 }
@@ -31,6 +41,21 @@ jest.mock('next/dynamic', () => {
       options?: { ssr?: boolean; loading?: () => React.ReactNode },
     ) => {
       const state = getMockDynamicState();
+      const isDrawer = loader.toString().includes('SceneCustomizerDrawer');
+      if (isDrawer) {
+        state.drawerLoader = loader;
+        state.drawerOptions = options;
+        return function MockDynamicDrawer(
+          props: React.ComponentProps<typeof SceneCustomizerDrawer>,
+        ) {
+          const current = getMockDynamicState();
+          current.drawerMountCount += 1;
+          if (current.drawerDeferLoad) {
+            return <>{options?.loading ? options.loading() : null}</>;
+          }
+          return <SceneCustomizerDrawer {...props} />;
+        };
+      }
       state.loader = loader;
       state.options = options;
       return function MockDynamic(props: React.ComponentProps<typeof HeartScene>) {
@@ -333,6 +358,8 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     global.innerWidth = 1024;
     getMockDynamicState().mountCount = 0;
     getMockDynamicState().deferLoad = false;
+    getMockDynamicState().drawerMountCount = 0;
+    getMockDynamicState().drawerDeferLoad = false;
     pendingPhysicsPromise = null;
     physicsErrorToThrow = null;
     delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
@@ -908,31 +935,120 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(screen.queryByTestId('heart-loading-overlay')).not.toBeInTheDocument();
   });
 
-  it('keeps HeartClient.tsx free of static 3D imports and shares one hoisted @dimforge/rapier3d-compat 0.19.2 binary', () => {
+  it('lazy-loads SceneCustomizerDrawer with ssr: false and mounts it only after clicking Customize Scene', async () => {
+    const dynamicState = getMockDynamicState();
+    expect(dynamicState.drawerOptions?.ssr).toBe(false);
+    expect(dynamicState.drawerOptions?.loading?.()).toBeNull();
+    const loadedDrawer = await dynamicState.drawerLoader?.();
+    expect(loadedDrawer).toBe(SceneCustomizerDrawer);
+
+    render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+    expect(dynamicState.drawerMountCount).toBe(0);
+    expect(screen.queryByTestId('scene-customizer-drawer')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+
+    expect(dynamicState.drawerMountCount).toBe(1);
+    expect(screen.getByTestId('scene-customizer-drawer')).toBeInTheDocument();
+  });
+
+  it('keeps HeartClient.tsx and SceneCustomizerDrawer.tsx transitively free of static 3D imports and shares one hoisted @dimforge/rapier3d-compat 0.19.2 binary', () => {
     const rootDir = process.cwd();
-    const heartClientSource = fs.readFileSync(
-      path.join(rootDir, 'src/app/heart/HeartClient.tsx'),
-      'utf8',
-    );
+    const heartClientPath = path.join(rootDir, 'src/app/heart/HeartClient.tsx');
+    const drawerPath = path.join(rootDir, 'src/app/heart/components/SceneCustomizerDrawer.tsx');
+    const heartClientSource = fs.readFileSync(heartClientPath, 'utf8');
 
     expect(heartClientSource).toContain("import dynamic from 'next/dynamic'");
     expect(heartClientSource).toMatch(/ssr:\s*false/);
 
-    const staticRuntimeImportSpecifiers = Array.from(
-      heartClientSource.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
-      (match) => match[1],
-    );
+    const extractRuntimeSpecifiers = (source: string): string[] => {
+      const specifiers: string[] = [];
+      const importRegex = /^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm;
+      const exportRegex = /^\s*export\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm;
+      for (const regex of [importRegex, exportRegex]) {
+        for (const match of source.matchAll(regex)) {
+          specifiers.push(match[1]);
+        }
+      }
+      return specifiers;
+    };
 
-    for (const specifier of staticRuntimeImportSpecifiers) {
-      expect(specifier).not.toBe('three');
-      expect(specifier).not.toMatch(/^@react-three\//);
-      expect(specifier).not.toBe('@dimforge/rapier3d-compat');
-      expect(specifier).not.toContain('Heart3D');
-      expect(specifier).not.toContain('Sparkles');
-      expect(specifier).not.toContain('ScreenBounds');
-      expect(specifier).not.toContain('useHeartPhysics');
-      expect(specifier).not.toContain('useUnified3DInput');
+    const resolveLocalModule = (fromFile: string, specifier: string): string | null => {
+      let basePath: string;
+      if (specifier.startsWith('.')) {
+        basePath = path.resolve(path.dirname(fromFile), specifier);
+      } else if (specifier.startsWith('@/')) {
+        basePath = path.join(rootDir, 'src', specifier.slice(2));
+      } else {
+        return null;
+      }
+
+      const candidates = [
+        basePath,
+        `${basePath}.ts`,
+        `${basePath}.tsx`,
+        `${basePath}.js`,
+        `${basePath}.jsx`,
+        path.join(basePath, 'index.ts'),
+        path.join(basePath, 'index.tsx'),
+        path.join(basePath, 'index.js'),
+        path.join(basePath, 'index.jsx'),
+      ];
+
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      }
+      return null;
+    };
+
+    const directHeartClientSpecifiers = extractRuntimeSpecifiers(heartClientSource);
+    for (const specifier of directHeartClientSpecifiers) {
+      expect(specifier).not.toContain('SceneCustomizerDrawer');
       expect(specifier).not.toContain('HeartScene');
+      expect(specifier).not.toContain('useUnified3DInput');
+    }
+
+    const walkRuntimeImports = (entryFile: string): Array<{ file: string; specifier: string }> => {
+      const visited = new Set<string>();
+      const queue = [entryFile];
+      const edges: Array<{ file: string; specifier: string }> = [];
+
+      while (queue.length > 0) {
+        const currentFile = queue.shift()!;
+        if (visited.has(currentFile)) continue;
+        visited.add(currentFile);
+
+        const source = fs.readFileSync(currentFile, 'utf8');
+        const specifiers = extractRuntimeSpecifiers(source);
+        for (const specifier of specifiers) {
+          edges.push({ file: path.relative(rootDir, currentFile), specifier });
+          const resolved = resolveLocalModule(currentFile, specifier);
+          if (resolved && !visited.has(resolved)) {
+            queue.push(resolved);
+          }
+        }
+      }
+
+      return edges;
+    };
+
+    for (const entryFile of [heartClientPath, drawerPath]) {
+      const edges = walkRuntimeImports(entryFile);
+      for (const { specifier } of edges) {
+        expect(specifier).not.toBe('three');
+        expect(specifier).not.toMatch(/^@react-three\//);
+        expect(specifier).not.toBe('@dimforge/rapier3d-compat');
+        expect(specifier).not.toContain('Heart3D');
+        expect(specifier).not.toContain('Sparkles');
+        expect(specifier).not.toContain('ScreenBounds');
+        expect(specifier).not.toContain('useHeartPhysics');
+        expect(specifier).not.toContain('HeartScene');
+        expect(specifier).not.toMatch(/(?:^|\/)registry\/assets(?:\.ts)?$/);
+        expect(specifier).not.toMatch(/^\.\/assets(?:\.ts)?$/);
+      }
     }
 
     const packageJson = JSON.parse(

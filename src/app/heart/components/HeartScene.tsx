@@ -14,7 +14,7 @@ import { useUnified3DInput } from '@/hooks/useUnified3DInput';
 import type { Scene3DAnimationId, Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
 import { useHeartPhysics } from '../hooks/useHeartPhysics';
-import { ASSET_REGISTRY, BACKDROP_REGISTRY, LIGHTING_REGISTRY } from '../registry';
+import { ASSET_METADATA_REGISTRY, BACKDROP_REGISTRY, LIGHTING_REGISTRY } from '../registry';
 import { Heart3D, useHeart3DResources } from './Heart3D';
 import { ScreenBounds } from './ScreenBounds';
 import { Sparkles } from './Sparkles';
@@ -112,7 +112,7 @@ function PhysicsHeart({
   brideName?: string;
   groomName?: string;
 }) {
-  const isBreakable = ASSET_REGISTRY[assetPreset]?.breakable ?? true;
+  const isBreakable = ASSET_METADATA_REGISTRY[assetPreset]?.breakable ?? true;
   const sharedHeartResources = useHeart3DResources({
     primaryColor,
     secondaryColor,
