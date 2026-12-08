@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import * as THREE from 'three';
 import { Text } from '@react-three/drei';
 import { useTheme } from '../../../components/ThemeProvider';
+import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3d';
 import { resolveHeartFontUrl } from '../constants';
 
 export function Heart3D({
@@ -28,11 +29,37 @@ export function Heart3D({
   const fontUrl = resolveHeartFontUrl();
   const { themeOutline, metalness = 1, roughness = 0.2, envMapIntensity = 1.2, extrusion } = useTheme();
 
-  const depth = extrusion?.depth ?? 1.3;
+  const safeMetalness = clampScene3dNumber(metalness, SCENE3D_BOUNDS.material.metalness, 1);
+  const safeRoughness = clampScene3dNumber(roughness, SCENE3D_BOUNDS.material.roughness, 0.2);
+  const safeSilverRoughness = clampScene3dNumber(
+    safeRoughness + 0.05,
+    SCENE3D_BOUNDS.material.roughness,
+    0.25,
+  );
+  const safeEnvMapIntensity = clampScene3dNumber(
+    envMapIntensity,
+    SCENE3D_BOUNDS.material.envMapIntensity,
+    1.2,
+  );
+
+  const depth = clampScene3dNumber(extrusion?.depth, SCENE3D_BOUNDS.extrusion.depth, 1.3);
   const bevelEnabled = extrusion?.bevelEnabled ?? true;
-  const bevelSegments = extrusion?.bevelSegments ?? 4;
-  const bevelThickness = extrusion?.bevelThickness ?? 0.25;
-  const bevelSize = extrusion?.bevelSize ?? 0.18;
+  const bevelSegments = clampScene3dNumber(
+    extrusion?.bevelSegments,
+    SCENE3D_BOUNDS.extrusion.bevelSegments,
+    4,
+    { integer: true },
+  );
+  const bevelThickness = clampScene3dNumber(
+    extrusion?.bevelThickness,
+    SCENE3D_BOUNDS.extrusion.bevelThickness,
+    0.25,
+  );
+  const bevelSize = clampScene3dNumber(
+    extrusion?.bevelSize,
+    SCENE3D_BOUNDS.extrusion.bevelSize,
+    0.18,
+  );
 
   const geom = useMemo(() => {
     const s = new THREE.Shape();
@@ -57,26 +84,26 @@ export function Heart3D({
     () =>
       new THREE.MeshPhysicalMaterial({
         color: primaryColor,
-        metalness,
-        roughness,
-        envMapIntensity,
+        metalness: safeMetalness,
+        roughness: safeRoughness,
+        envMapIntensity: safeEnvMapIntensity,
         clippingPlanes: [planeLeft],
         clipShadows: true,
       }),
-    [planeLeft, primaryColor, metalness, roughness, envMapIntensity],
+    [planeLeft, primaryColor, safeMetalness, safeRoughness, safeEnvMapIntensity],
   );
 
   const silver = useMemo(
     () =>
       new THREE.MeshPhysicalMaterial({
         color: secondaryColor,
-        metalness,
-        roughness: roughness + 0.05,
-        envMapIntensity,
+        metalness: safeMetalness,
+        roughness: safeSilverRoughness,
+        envMapIntensity: safeEnvMapIntensity,
         clippingPlanes: [planeRight],
         clipShadows: true,
       }),
-    [planeRight, secondaryColor, metalness, roughness, envMapIntensity],
+    [planeRight, secondaryColor, safeMetalness, safeSilverRoughness, safeEnvMapIntensity],
   );
 
   return (

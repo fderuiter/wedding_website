@@ -912,6 +912,7 @@ export function buildArchetypeSeedSnapshot(
     colorSecondary: meta.colorSecondary,
     themePreset: meta.themePreset,
     themeTokens: {},
+    scene3dConfig: { schemaVersion: 1 },
     layoutContainerMaxWidth: '64rem',
     layoutGridGap: '1.5rem',
     layoutCardPadding: '2rem',

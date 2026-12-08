@@ -1025,5 +1025,102 @@ describe('Blocking Theme Script Execution', () => {
       expect(el.getAttribute('data-ambient-intensity')).toBe('1.5');
       expect(el.getAttribute('data-glow-filter')).toBe('drop-shadow(0 0 20px #ff0055)');
     });
+
+    it('clamps extreme and non-finite legacy --3d-* tokens to safe finite budgets', () => {
+      function Full3DProbe() {
+        const { metalness, roughness, envMapIntensity, extrusion, lighting, physics } = useTheme();
+        return (
+          <div
+            data-testid="clamped-3d-probe"
+            data-metalness={metalness}
+            data-roughness={roughness}
+            data-env-map={envMapIntensity}
+            data-depth={extrusion.depth}
+            data-bevel-segments={extrusion.bevelSegments}
+            data-ambient={lighting.ambientIntensity}
+            data-directional={lighting.directionalIntensity}
+            data-break-threshold={physics.breakForceThreshold}
+          />
+        );
+      }
+
+      const { getByTestId } = render(
+        <ThemeProvider
+          config={{
+            themePreset: 'classic',
+            themeTokens: {
+              '--3d-metalness': '999',
+              '--3d-roughness': '-5',
+              '--3d-env-map-intensity': 'Infinity',
+              '--3d-extrusion-depth': 'NaN',
+              '--3d-extrusion-bevel-segments': '5000',
+              '--3d-light-ambient-intensity': '-10',
+              '--3d-light-directional-intensity': '1e9',
+              '--3d-physics-break-force-threshold': '999999',
+            },
+          }}
+        >
+          <Full3DProbe />
+        </ThemeProvider>
+      );
+
+      const el = getByTestId('clamped-3d-probe');
+      expect(el.getAttribute('data-metalness')).toBe('1');
+      expect(el.getAttribute('data-roughness')).toBe('0');
+      expect(el.getAttribute('data-env-map')).toBe('1.2');
+      expect(el.getAttribute('data-depth')).toBe('1.3');
+      expect(el.getAttribute('data-bevel-segments')).toBe('8');
+      expect(el.getAttribute('data-ambient')).toBe('0');
+      expect(el.getAttribute('data-directional')).toBe('5');
+      expect(el.getAttribute('data-break-threshold')).toBe('1000');
+    });
+
+    it('prefers scene3dConfig over legacy --3d-* tokens while falling back for omitted fields', () => {
+      function PrecedenceProbe() {
+        const { metalness, roughness, extrusion, lighting, scene3dConfig } = useTheme();
+        return (
+          <div
+            data-testid="scene3d-precedence-probe"
+            data-asset={scene3dConfig.asset ?? ''}
+            data-metalness={metalness}
+            data-roughness={roughness}
+            data-bevel-segments={extrusion.bevelSegments}
+            data-depth={extrusion.depth}
+            data-ambient={lighting.ambientIntensity}
+          />
+        );
+      }
+
+      const { getByTestId } = render(
+        <ThemeProvider
+          config={{
+            themePreset: 'classic',
+            themeTokens: {
+              '--3d-metalness': '0.3',
+              '--3d-roughness': '0.4',
+              '--3d-extrusion-depth': '2.2',
+              '--3d-extrusion-bevel-segments': '2',
+            },
+            scene3dConfig: {
+              schemaVersion: 1,
+              asset: 'rings',
+              material: { metalness: 0.75 },
+              extrusion: { bevelSegments: 7 },
+              lighting: { ambientIntensity: 1.25 },
+            },
+          }}
+        >
+          <PrecedenceProbe />
+        </ThemeProvider>
+      );
+
+      const el = getByTestId('scene3d-precedence-probe');
+      expect(el.getAttribute('data-asset')).toBe('rings');
+      expect(el.getAttribute('data-metalness')).toBe('0.75');
+      expect(el.getAttribute('data-roughness')).toBe('0.4');
+      expect(el.getAttribute('data-bevel-segments')).toBe('7');
+      expect(el.getAttribute('data-depth')).toBe('2.2');
+      expect(el.getAttribute('data-ambient')).toBe('1.25');
+    });
   });
 });

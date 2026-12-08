@@ -9,6 +9,7 @@ import { CuboidCollider, Physics, type RapierRigidBody, RigidBody } from '@react
 import { ActiveCollisionTypes, RigidBodyType } from '@dimforge/rapier3d-compat';
 
 import { type ThemeLighting, useTheme } from '@/components/ThemeProvider';
+import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3d';
 import { useUnified3DInput } from '@/hooks/useUnified3DInput';
 import { resolveHeartFontUrl } from '../constants';
 import { useHeartPhysics } from '../hooks/useHeartPhysics';
@@ -565,8 +566,21 @@ export default function HeartScene({
     >
       {!isContextLost && (
         <>
-          <ambientLight intensity={lighting?.ambientIntensity ?? 0.8} />
-          <directionalLight position={[5, 8, 5]} intensity={lighting?.directionalIntensity ?? 1.6} />
+          <ambientLight
+            intensity={clampScene3dNumber(
+              lighting?.ambientIntensity,
+              SCENE3D_BOUNDS.lighting.ambientIntensity,
+              0.8,
+            )}
+          />
+          <directionalLight
+            position={[5, 8, 5]}
+            intensity={clampScene3dNumber(
+              lighting?.directionalIntensity,
+              SCENE3D_BOUNDS.lighting.directionalIntensity,
+              1.6,
+            )}
+          />
           <PerformanceTracker currentTier={performanceTier} onTierChange={onTierChange} />
           <Suspense fallback={null}>
             <Physics key={resetKey} gravity={[0, 0, 0]}>

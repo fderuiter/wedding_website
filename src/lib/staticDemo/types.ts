@@ -1,6 +1,7 @@
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
 import type { ExternalRegistryProvider } from '@/utils/externalRegistryPresets';
 import type { ModuleConfig } from '@/lib/modules';
+import type { Scene3dConfig } from '@/lib/scene3d';
 import type { CustomRsvpQuestionDTO, MealOptionDTO } from '@/utils/rsvpPrompts';
 
 interface DemoFeatureSection {
@@ -64,6 +65,7 @@ export interface DemoAppConfigRecord {
   colorSecondary: string;
   themePreset: string;
   themeTokens: Record<string, unknown>;
+  scene3dConfig?: Scene3dConfig;
   layoutContainerMaxWidth: string;
   layoutGridGap: string;
   layoutCardPadding: string;

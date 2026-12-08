@@ -1,4 +1,5 @@
 import { DEFAULT_MODULE_CONFIG } from '@/lib/modules';
+import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
 import type { AttractionDTO } from '@/features/attractions';
 import type { AppConfigDTO, ContentNodeDTO } from '@/features/content';
 import type { MediaDTO } from '@/features/media';
@@ -202,6 +203,7 @@ function createSeedDataForArchetype(archetypeId: ArchetypeId): ArchetypeSeedData
     colorSecondary: site.colorSecondary,
     themePreset: site.themePreset,
     themeTokens: {},
+    scene3dConfig: { ...DEFAULT_SCENE3D_CONFIG },
     layoutContainerMaxWidth: '64rem',
     layoutGridGap: '1.5rem',
     layoutCardPadding: '2rem',

@@ -25,6 +25,7 @@ import {
   parseOptionalDate,
   stripAppConfigSecrets,
 } from '@/lib/backupPersistence';
+import { Scene3dConfigSchema } from '@/lib/scene3d';
 import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
 
 const BATCH_SUMMARY_IDS = BATCH_SUMMARY_ENTITY_IDS;
@@ -479,6 +480,37 @@ function validateAppConfigSnapshotFields(
     }
   }
 
+  if (
+    snapshotData.scene3dConfig !== undefined &&
+    snapshotData.scene3dConfig !== null
+  ) {
+    let parsedScene3d: unknown = snapshotData.scene3dConfig;
+    if (typeof parsedScene3d === 'string') {
+      try {
+        parsedScene3d = JSON.parse(parsedScene3d);
+      } catch {
+        throw new ApiError(400, 'Invalid scene3dConfig in AppConfig snapshot');
+      }
+    }
+    if (
+      !parsedScene3d ||
+      typeof parsedScene3d !== 'object' ||
+      Array.isArray(parsedScene3d)
+    ) {
+      throw new ApiError(400, 'Invalid scene3dConfig in AppConfig snapshot');
+    }
+    const scene3dResult = Scene3dConfigSchema.safeParse(parsedScene3d);
+    if (!scene3dResult.success) {
+      const firstIssue = scene3dResult.error.issues[0];
+      const fieldPath = firstIssue?.path?.length ? firstIssue.path.join('.') : 'scene3dConfig';
+      const reason = firstIssue?.message || 'Invalid 3D scene configuration';
+      throw new ApiError(
+        400,
+        `Invalid scene3dConfig in AppConfig snapshot (${fieldPath}): ${reason}`,
+      );
+    }
+  }
+
   for (const layoutKey of APP_CONFIG_STRICT_LAYOUT_KEYS) {
     const rawLayout = snapshotData[layoutKey];
     if (rawLayout !== undefined && rawLayout !== null) {
@@ -574,6 +606,7 @@ export const POST = withApiMiddleware(
           ...translatedConfig.create,
           id: version.entityId,
           themeTokens: translatedConfig.create.themeTokens ?? {},
+          scene3dConfig: translatedConfig.create.scene3dConfig ?? {},
           createdAt: new Date(),
           updatedAt: new Date(),
         });
