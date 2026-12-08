@@ -5,12 +5,12 @@ import { subEventService } from '@/features/sub-events';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import {
-  createMultiEventIcsFile,
   formatScheduleEventToCalendarEvent,
   isScheduleEventAttending,
   isValidScheduleEventWindow,
   type CalendarEvent,
 } from '@/utils/calendar';
+import { createMultiEventIcsFile } from '@/utils/calendarIcs';
 import { joinEventLocations } from '@/utils/maps';
 import { ApiError } from '@/utils/ApiError';
 

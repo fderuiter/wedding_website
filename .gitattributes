@@ -3,6 +3,7 @@
 
 # Union-merge append-only single-line manifests and barrels across concurrent branches
 src/lib/readinessManifest.ts merge=union
+src/utils/rateLimitStaticPaths.ts merge=union
 src/features/admin/index.ts merge=union
 src/features/attractions/index.ts merge=union
 src/features/broadcast/index.ts merge=union

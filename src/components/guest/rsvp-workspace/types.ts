@@ -46,3 +46,9 @@ export interface PartyMemberDraft {
 }
 
 export type PartyDraftEditableField = 'fullName' | 'email' | 'phone' | 'dietaryNotes';
+
+export interface PartyMemberContactErrors {
+  email?: string;
+  phone?: string;
+}
+

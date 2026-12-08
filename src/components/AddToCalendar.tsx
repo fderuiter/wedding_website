@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useId } from 'react';
-import { createGoogleCalendarLink, createYahooCalendarLink, createOutlookCalendarLink, createIcsFile, type CalendarEvent } from '@/utils/calendar';
+import { createGoogleCalendarLink, createYahooCalendarLink, createOutlookCalendarLink, type CalendarEvent } from '@/utils/calendar';
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
@@ -93,17 +93,28 @@ export default function AddToCalendar({ event, className, downloadUrl, eventId }
             );
           });
       } else {
-        const icsFile = createIcsFile(event);
-        const blob = new Blob([icsFile], { type: 'text/calendar' });
-        const objectUrl = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = objectUrl;
-        link.download = `${event.name}.ics`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(objectUrl);
-        toast?.addToast('Calendar invite (.ics) downloaded.', 'success');
+        void import('@/utils/calendarIcs')
+          .then(({ createIcsFile }) => {
+            const icsFile = createIcsFile(event);
+            const blob = new Blob([icsFile], { type: 'text/calendar' });
+            const objectUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = objectUrl;
+            link.download = `${event.name}.ics`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(objectUrl);
+            toast?.addToast('Calendar invite (.ics) downloaded.', 'success');
+          })
+          .catch((err: unknown) => {
+            toast?.addToast(
+              err instanceof Error && err.message
+                ? err.message
+                : 'Failed to generate calendar invite.',
+              'error'
+            );
+          });
       }
     }
     setIsOpen(false);

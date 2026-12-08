@@ -1863,32 +1863,12 @@
                             },
                             "email": {
                               "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    ""
-                                  ]
-                                }
-                              ]
+                              "type": "string"
                             },
                             "phone": {
                               "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "maxLength": 30
-                                },
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    ""
-                                  ]
-                                }
-                              ]
+                              "type": "string",
+                              "maxLength": 30
                             },
                             "dietaryNotes": {
                               "anyOf": [
@@ -4852,32 +4832,12 @@
                             },
                             "email": {
                               "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    ""
-                                  ]
-                                }
-                              ]
+                              "type": "string"
                             },
                             "phone": {
                               "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string",
-                                  "maxLength": 30
-                                },
-                                {
-                                  "type": "string",
-                                  "enum": [
-                                    ""
-                                  ]
-                                }
-                              ]
+                              "type": "string",
+                              "maxLength": 30
                             },
                             "dietaryNotes": {
                               "anyOf": [
@@ -7232,17 +7192,7 @@
                   },
                   "email": {
                     "nullable": true,
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          ""
-                        ]
-                      }
-                    ]
+                    "type": "string"
                   },
                   "amount": {
                     "type": "number",
@@ -8482,32 +8432,12 @@
                                   },
                                   "email": {
                                     "nullable": true,
-                                    "anyOf": [
-                                      {
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "string",
-                                        "enum": [
-                                          ""
-                                        ]
-                                      }
-                                    ]
+                                    "type": "string"
                                   },
                                   "phone": {
                                     "nullable": true,
-                                    "anyOf": [
-                                      {
-                                        "type": "string",
-                                        "maxLength": 30
-                                      },
-                                      {
-                                        "type": "string",
-                                        "enum": [
-                                          ""
-                                        ]
-                                      }
-                                    ]
+                                    "type": "string",
+                                    "maxLength": 30
                                   },
                                   "dietaryNotes": {
                                     "anyOf": [
@@ -9603,32 +9533,12 @@
                               },
                               "email": {
                                 "nullable": true,
-                                "anyOf": [
-                                  {
-                                    "type": "string"
-                                  },
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      ""
-                                    ]
-                                  }
-                                ]
+                                "type": "string"
                               },
                               "phone": {
                                 "nullable": true,
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "maxLength": 30
-                                  },
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      ""
-                                    ]
-                                  }
-                                ]
+                                "type": "string",
+                                "maxLength": 30
                               },
                               "dietaryNotes": {
                                 "anyOf": [
@@ -11273,32 +11183,12 @@
                               },
                               "email": {
                                 "nullable": true,
-                                "anyOf": [
-                                  {
-                                    "type": "string"
-                                  },
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      ""
-                                    ]
-                                  }
-                                ]
+                                "type": "string"
                               },
                               "phone": {
                                 "nullable": true,
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "maxLength": 30
-                                  },
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      ""
-                                    ]
-                                  }
-                                ]
+                                "type": "string",
+                                "maxLength": 30
                               },
                               "dietaryNotes": {
                                 "anyOf": [
@@ -21071,17 +20961,7 @@
                   },
                   "recipientEmail": {
                     "nullable": true,
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          ""
-                        ]
-                      }
-                    ]
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -21829,17 +21709,7 @@
                   },
                   "email": {
                     "nullable": true,
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          ""
-                        ]
-                      }
-                    ]
+                    "type": "string"
                   },
                   "amount": {
                     "type": "number",
@@ -22812,17 +22682,7 @@
                   },
                   "email": {
                     "nullable": true,
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          ""
-                        ]
-                      }
-                    ]
+                    "type": "string"
                   },
                   "phone": {
                     "nullable": true,
@@ -22938,32 +22798,12 @@
                       },
                       "email": {
                         "nullable": true,
-                        "anyOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "string",
-                            "enum": [
-                              ""
-                            ]
-                          }
-                        ]
+                        "type": "string"
                       },
                       "phone": {
                         "nullable": true,
-                        "anyOf": [
-                          {
-                            "type": "string",
-                            "maxLength": 30
-                          },
-                          {
-                            "type": "string",
-                            "enum": [
-                              ""
-                            ]
-                          }
-                        ]
+                        "type": "string",
+                        "maxLength": 30
                       },
                       "dietaryNotes": {
                         "nullable": true,
@@ -23297,32 +23137,12 @@
                         },
                         "email": {
                           "nullable": true,
-                          "anyOf": [
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "string",
-                              "enum": [
-                                ""
-                              ]
-                            }
-                          ]
+                          "type": "string"
                         },
                         "phone": {
                           "nullable": true,
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "maxLength": 30
-                            },
-                            {
-                              "type": "string",
-                              "enum": [
-                                ""
-                              ]
-                            }
-                          ]
+                          "type": "string",
+                          "maxLength": 30
                         },
                         "dietaryNotes": {
                           "anyOf": [
@@ -27139,17 +26959,7 @@
                   },
                   "email": {
                     "nullable": true,
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          ""
-                        ]
-                      }
-                    ]
+                    "type": "string"
                   },
                   "amount": {
                     "type": "number",
@@ -29708,17 +29518,7 @@
                   },
                   "email": {
                     "nullable": true,
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          ""
-                        ]
-                      }
-                    ]
+                    "type": "string"
                   },
                   "message": {
                     "nullable": true,
@@ -31502,6 +31302,14 @@
                           "type": "string",
                           "maxLength": 120
                         },
+                        "email": {
+                          "type": "string",
+                          "maxLength": 254
+                        },
+                        "phone": {
+                          "type": "string",
+                          "maxLength": 30
+                        },
                         "dietaryNotes": {
                           "type": "string",
                           "maxLength": 500
@@ -31886,6 +31694,15 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 120
+                            },
+                            "email": {
+                              "nullable": true,
+                              "type": "string"
+                            },
+                            "phone": {
+                              "nullable": true,
+                              "type": "string",
+                              "maxLength": 30
                             },
                             "dietaryNotes": {
                               "nullable": true,

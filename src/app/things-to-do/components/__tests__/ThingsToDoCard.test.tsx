@@ -37,11 +37,13 @@ describe('ThingsToDoCard', () => {
     const { rerender } = render(<ThingsToDoCard attraction={mockAttraction} />);
 
     expect(screen.getByRole('heading', { level: 2, name: 'Test Attraction' })).toBeInTheDocument();
+    expect(screen.getByTestId('attraction-category-badge')).toHaveTextContent('Museum');
     expect(screen.getByText('A great place to visit.')).toBeInTheDocument();
     expect(screen.getByAltText('Test Attraction')).toBeInTheDocument();
 
-    rerender(<ThingsToDoCard attraction={mockAttraction} headingLevel="h3" />);
+    rerender(<ThingsToDoCard attraction={mockAttraction} headingLevel="h3" layout="horizontal" />);
     expect(screen.getByRole('heading', { level: 3, name: 'Test Attraction' })).toBeInTheDocument();
+    expect(screen.getByRole('article')).toHaveClass('sm:flex-row');
   });
 
   it('has correct links for website and directions', () => {

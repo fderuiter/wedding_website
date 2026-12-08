@@ -1,12 +1,11 @@
 import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
 import {
-  createIcsFile,
-  createMultiEventIcsFile,
   formatScheduleEventToCalendarEvent,
   isScheduleEventAttending,
   isValidScheduleEventWindow,
   type CalendarEvent,
 } from '@/utils/calendar';
+import { createIcsFile, createMultiEventIcsFile } from '@/utils/calendarIcs';
 import { isFeatureEnabled } from '@/lib/modules';
 import {
   DEFAULT_RSVP_CLOSED_MESSAGE,
@@ -571,10 +570,19 @@ export async function handleDemoScheduleAndRsvpRoutes(
         if (!incoming) return m;
         const trimmed = typeof incoming.fullName === 'string' ? incoming.fullName.trim() : '';
         const parts = trimmed ? splitMemberFullName(trimmed) : null;
+        const isChild = m.role === 'CHILD';
+        const hasEmail = !isChild && incoming.email !== undefined;
+        const hasPhone = !isChild && incoming.phone !== undefined;
         return {
           ...m,
           ...(trimmed && parts
             ? { fullName: trimmed, firstName: parts.firstName, lastName: parts.lastName }
+            : {}),
+          ...(hasEmail
+            ? { email: typeof incoming.email === 'string' && incoming.email.trim() ? incoming.email.trim() : null }
+            : {}),
+          ...(hasPhone
+            ? { phone: typeof incoming.phone === 'string' && incoming.phone.trim() ? incoming.phone.trim() : null }
             : {}),
           ...(typeof incoming.dietaryNotes === 'string'
             ? { dietaryNotes: incoming.dietaryNotes.trim() || null }
@@ -760,11 +768,28 @@ export async function handleDemoScheduleAndRsvpRoutes(
       const namedCompanion = guestMembers.find(
         (m) => m.role !== 'PRIMARY' && !isPlaceholderPlusOneName(m.fullName),
       );
+      const primaryMember = guestMembers.find((m) => m.role === 'PRIMARY') ?? guestMembers[0] ?? null;
+      const primaryIncoming = primaryMember
+        ? partyMemberUpdates.find((pm) => pm.id === primaryMember.id)
+        : undefined;
+      const primaryEmailUpdated = Boolean(
+        primaryMember && primaryMember.role !== 'CHILD' && primaryIncoming?.email !== undefined,
+      );
+      const primaryPhoneUpdated = Boolean(
+        primaryMember && primaryMember.role !== 'CHILD' && primaryIncoming?.phone !== undefined,
+      );
 
       const nextGuests = current.guests.map((g) => {
         if (g.id !== guest.id) return g;
         const existingExtra =
           g.extraFields && typeof g.extraFields === 'object' ? { ...g.extraFields } : {};
+        if (primaryPhoneUpdated && primaryMember) {
+          if (primaryMember.phone) {
+            existingExtra.phone = primaryMember.phone;
+          } else {
+            delete existingExtra.phone;
+          }
+        }
         const prevDraft = extractRsvpDraft(existingExtra);
         if (prevDraft?.address) {
           existingExtra.rsvpDraft = {
@@ -776,6 +801,9 @@ export async function handleDemoScheduleAndRsvpRoutes(
         }
         return {
           ...g,
+          ...(primaryEmailUpdated && primaryMember
+            ? { email: primaryMember.email ?? null }
+            : {}),
           used: overallStatus !== 'pending',
           dietaryNotes: nextGuestDietary,
           members: guestMembers,

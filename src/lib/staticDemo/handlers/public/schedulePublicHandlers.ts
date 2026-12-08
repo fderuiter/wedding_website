@@ -2,7 +2,7 @@ import { isFeatureEnabled } from '@/lib/modules';
 import { isScheduleEventAttending } from '@/utils/calendar';
 import { extractRsvpDraft } from '@/utils/rsvpPrompts';
 import { getActiveAppConfig } from '../../dtoMappers';
-import { buildMultiSubEventIcs, buildSubEventIcs } from '../../exporters';
+import { buildMultiSubEventIcs, buildSubEventIcs } from '../../calendarExporters';
 import {
   binaryResponse,
   errorJson,

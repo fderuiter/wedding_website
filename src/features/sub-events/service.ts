@@ -1308,8 +1308,12 @@ export class SubEventService {
       fullName: string;
       firstName: string;
       lastName: string;
+      email?: string | null;
+      phone?: string | null;
       dietaryNotes: string | null;
     }> = [];
+    let primaryEmailUpdated = false;
+    let primaryPhoneUpdated = false;
 
     if (options?.partyMembers && options.partyMembers.length > 0 && householdMembers.length > 0) {
       const updateById = new Map(options.partyMembers.map((pm) => [pm.id, pm]));
@@ -1332,6 +1336,15 @@ export class SubEventService {
           nextFirstName = parts.firstName;
           nextLastName = parts.lastName;
         }
+        const isChildMember = member.role === 'CHILD';
+        const hasEmailUpdate = !isChildMember && incoming.email !== undefined;
+        const nextEmail: string | null = hasEmailUpdate
+          ? (incoming.email?.trim() ? incoming.email.trim() : null)
+          : (member.email ?? null);
+        const hasPhoneUpdate = !isChildMember && incoming.phone !== undefined;
+        const nextPhone: string | null = hasPhoneUpdate
+          ? (incoming.phone?.trim() ? incoming.phone.trim() : null)
+          : (member.phone ?? null);
         const nextDietary: string | null =
           incoming.dietaryNotes !== undefined
             ? (incoming.dietaryNotes?.trim() ? incoming.dietaryNotes.trim() : null)
@@ -1339,13 +1352,15 @@ export class SubEventService {
         if (
           !member.id.includes(':member:') &&
           !member.id.startsWith(`${invite.id}-member-`) &&
-          (trimmedName || incoming.dietaryNotes !== undefined)
+          (trimmedName || incoming.dietaryNotes !== undefined || hasEmailUpdate || hasPhoneUpdate)
         ) {
           pendingPartyMemberDbUpdates.push({
             id: member.id,
             fullName: nextFullName,
             firstName: nextFirstName || nextFullName,
             lastName: nextLastName || '',
+            ...(hasEmailUpdate ? { email: nextEmail } : {}),
+            ...(hasPhoneUpdate ? { phone: nextPhone } : {}),
             dietaryNotes: nextDietary,
           });
         }
@@ -1354,9 +1369,21 @@ export class SubEventService {
           fullName: nextFullName,
           firstName: nextFirstName,
           lastName: nextLastName,
+          email: nextEmail,
+          phone: nextPhone,
           dietaryNotes: nextDietary,
         };
       });
+
+      const resolvedPrimary =
+        householdMembers.find((m) => m.role === 'PRIMARY') ?? householdMembers[0] ?? null;
+      if (resolvedPrimary && resolvedPrimary.role !== 'CHILD') {
+        const primaryIncoming = updateById.get(resolvedPrimary.id);
+        if (primaryIncoming) {
+          primaryEmailUpdated = primaryIncoming.email !== undefined;
+          primaryPhoneUpdated = primaryIncoming.phone !== undefined;
+        }
+      }
     }
 
     const memberById = new Map<string, HouseholdMemberDTO>(
@@ -1779,6 +1806,8 @@ export class SubEventService {
           fullName: string;
           firstName: string | null;
           lastName: string | null;
+          email?: string | null;
+          phone?: string | null;
           dietaryNotes?: string | null;
         }
       >();
@@ -1792,6 +1821,8 @@ export class SubEventService {
             fullName: pmUpdate.fullName,
             firstName: pmUpdate.firstName,
             lastName: pmUpdate.lastName,
+            ...('email' in pmUpdate ? { email: pmUpdate.email } : {}),
+            ...('phone' in pmUpdate ? { phone: pmUpdate.phone } : {}),
             dietaryNotes: pmUpdate.dietaryNotes,
           });
         }
@@ -1802,6 +1833,8 @@ export class SubEventService {
             fullName: claimedName,
             firstName: split.firstName,
             lastName: split.lastName,
+            ...(prev && 'email' in prev ? { email: prev.email } : {}),
+            ...(prev && 'phone' in prev ? { phone: prev.phone } : {}),
             ...(prev && 'dietaryNotes' in prev ? { dietaryNotes: prev.dietaryNotes } : {}),
           });
         }
@@ -1833,6 +1866,8 @@ export class SubEventService {
                   "fullName" = v."fullName",
                   "firstName" = v."firstName",
                   "lastName" = v."lastName",
+                  "email" = CASE WHEN v."hasEmail" THEN v."email" ELSE hm."email" END,
+                  "phone" = CASE WHEN v."hasPhone" THEN v."phone" ELSE hm."phone" END,
                   "dietaryNotes" = CASE WHEN v."hasDietaryNotes" THEN v."dietaryNotes" ELSE hm."dietaryNotes" END,
                   "updatedAt" = NOW()
                 FROM (
@@ -1843,13 +1878,17 @@ export class SubEventService {
                         ${payload.fullName}::text,
                         ${payload.firstName}::text,
                         ${payload.lastName}::text,
+                        ${'email' in payload}::boolean,
+                        ${payload.email ?? null}::text,
+                        ${'phone' in payload}::boolean,
+                        ${payload.phone ?? null}::text,
                         ${'dietaryNotes' in payload}::boolean,
                         ${payload.dietaryNotes ?? null}::text
                       )`
                     ),
                     ', '
                   )}
-                ) AS v("id", "fullName", "firstName", "lastName", "hasDietaryNotes", "dietaryNotes")
+                ) AS v("id", "fullName", "firstName", "lastName", "hasEmail", "email", "hasPhone", "phone", "hasDietaryNotes", "dietaryNotes")
                 WHERE hm."id" = v."id"
                   AND hm."invitationCodeId" = ${invite.id}::text
               ),
@@ -2023,6 +2062,10 @@ export class SubEventService {
                 ${payload.fullName}::text,
                 ${payload.firstName}::text,
                 ${payload.lastName}::text,
+                ${'email' in payload}::boolean,
+                ${payload.email ?? null}::text,
+                ${'phone' in payload}::boolean,
+                ${payload.phone ?? null}::text,
                 ${'dietaryNotes' in payload}::boolean,
                 ${payload.dietaryNotes ?? null}::text
               )`
@@ -2033,10 +2076,12 @@ export class SubEventService {
                 "fullName" = v."fullName",
                 "firstName" = v."firstName",
                 "lastName" = v."lastName",
+                "email" = CASE WHEN v."hasEmail" THEN v."email" ELSE hm."email" END,
+                "phone" = CASE WHEN v."hasPhone" THEN v."phone" ELSE hm."phone" END,
                 "dietaryNotes" = CASE WHEN v."hasDietaryNotes" THEN v."dietaryNotes" ELSE hm."dietaryNotes" END,
                 "updatedAt" = NOW()
               FROM (VALUES ${Prisma.join(valueRows, ', ')}) AS v(
-                "id", "fullName", "firstName", "lastName", "hasDietaryNotes", "dietaryNotes"
+                "id", "fullName", "firstName", "lastName", "hasEmail", "email", "hasPhone", "phone", "hasDietaryNotes", "dietaryNotes"
               )
               WHERE hm."id" = v."id"
                 AND hm."invitationCodeId" = ${invite.id}::text
@@ -2541,6 +2586,16 @@ export class SubEventService {
           }
         }
 
+        const primaryMember =
+          householdMembers.find((m) => m.role === 'PRIMARY') ?? householdMembers[0] ?? null;
+        if (primaryPhoneUpdated && primaryMember) {
+          if (primaryMember.phone) {
+            cleanedExtra.phone = primaryMember.phone;
+          } else {
+            delete cleanedExtra.phone;
+          }
+        }
+
         const nextExtraFields = {
           ...cleanedExtra,
           attendanceStatus,
@@ -2560,6 +2615,9 @@ export class SubEventService {
             ...(options?.partyMembers && invite.guestName
               ? { guestName: invite.guestName }
               : {}),
+            ...(primaryEmailUpdated && primaryMember
+              ? { email: primaryMember.email ?? null }
+              : {}),
             used: nextUsed,
             usedAt: nextUsedAt,
             plusOneFirstName: nextFirstName,
@@ -2570,6 +2628,9 @@ export class SubEventService {
         });
 
         syncedHydrationPatch = {
+          ...(primaryEmailUpdated && primaryMember
+            ? { email: primaryMember.email ?? null }
+            : {}),
           used: nextUsed,
           usedAt: nextUsedAt,
           plusOneFirstName: nextFirstName,
