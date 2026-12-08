@@ -24,6 +24,8 @@ import path from 'path';
 import fs from 'fs';
 import { Readable } from 'node:stream';
 import { prisma } from '@/lib/prisma';
+import { Prisma } from '@prisma/client';
+import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
@@ -123,11 +125,441 @@ function isEligiblePhotoNodeData(data: Record<string, any> | null | undefined): 
 
 function isMediaEntityBound(media: Record<string, any> | null | undefined): boolean {
   if (!media || typeof media !== 'object') return false;
+  if (typeof media.isEntityBound === 'boolean') return media.isEntityBound;
   return (
     (Array.isArray(media.weddingPartyMembers) && media.weddingPartyMembers.length > 0) ||
     (Array.isArray(media.attractions) && media.attractions.length > 0) ||
     (Array.isArray(media.registryItems) && media.registryItems.length > 0)
   );
+}
+
+interface ExportSqlTables {
+  contentNode: Prisma.Sql;
+  media: Prisma.Sql;
+  weddingPartyMember: Prisma.Sql;
+  attraction: Prisma.Sql;
+  registryItem: Prisma.Sql;
+}
+
+interface RawExportCatalogRow {
+  sourcePriority: number;
+  id: string;
+  url: string;
+  data: Record<string, unknown> | null;
+  createdAt: Date | string | null;
+  altText: string | null;
+  linkedCreatedAt: Date | string | null;
+}
+
+interface RawCountRow {
+  count: number;
+}
+
+interface RawMediaExportRow {
+  id: string;
+  url: string;
+  altText: string | null;
+  isSample: boolean;
+  createdAt: Date | string;
+  isEntityBound: boolean;
+}
+
+interface RawContentNodeExportRow {
+  id: string;
+  type: string;
+  tags: string[];
+  data: Record<string, unknown> | null;
+  createdAt: Date | string;
+}
+
+function hasPrismaQueryRaw(): boolean {
+  return typeof (prisma as { $queryRaw?: unknown }).$queryRaw === 'function';
+}
+
+function getExportSqlTables(): ExportSqlTables {
+  return {
+    contentNode: Prisma.raw(qualifyPostgresTable('ContentNode')),
+    media: Prisma.raw(qualifyPostgresTable('Media')),
+    weddingPartyMember: Prisma.raw(qualifyPostgresTable('WeddingPartyMember')),
+    attraction: Prisma.raw(qualifyPostgresTable('Attraction')),
+    registryItem: Prisma.raw(qualifyPostgresTable('RegistryItem')),
+  };
+}
+
+function buildEligiblePhotoNodeDataSql(): Prisma.Sql {
+  return Prisma.sql`(
+    jsonb_typeof(cn."data") = 'object'
+    AND COALESCE(
+      NOT (
+        jsonb_typeof(cn."data"->'status') = 'string'
+        AND UPPER(cn."data"->>'status') IN ('PENDING', 'REJECTED')
+      ),
+      true
+    )
+    AND COALESCE(cn."data"->'isVisible' NOT IN ('false'::jsonb, '"false"'::jsonb), true)
+    AND COALESCE(cn."data"->'isSample' NOT IN ('true'::jsonb, '"true"'::jsonb), true)
+  )`;
+}
+
+function buildMediaNotEntityBoundSql(tables: ExportSqlTables): Prisma.Sql {
+  return Prisma.sql`(
+    NOT EXISTS (
+      SELECT 1 FROM ${tables.weddingPartyMember} AS wpm WHERE wpm."photoId" = m."id"
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ${tables.attraction} AS a WHERE a."imageId" = m."id"
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM ${tables.registryItem} AS ri WHERE ri."imageId" = m."id"
+    )
+  )`;
+}
+
+function buildNodeAllowedForMediaSql(tables: ExportSqlTables): Prisma.Sql {
+  const notEntityBoundSql = buildMediaNotEntityBoundSql(tables);
+  return Prisma.sql`(
+    m."id" IS NULL
+    OR (
+      m."isSample" IS DISTINCT FROM true
+      AND (
+        COALESCE(cn."data"->'publishToGallery' = 'true'::jsonb, false)
+        OR COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)
+        OR ${notEntityBoundSql}
+      )
+    )
+  )`;
+}
+
+function buildUnfilteredExportCteSql(tables: ExportSqlTables): Prisma.Sql {
+  const eligibleDataSql = buildEligiblePhotoNodeDataSql();
+  const allowedForMediaSql = buildNodeAllowedForMediaSql(tables);
+  const notEntityBoundSql = buildMediaNotEntityBoundSql(tables);
+
+  return Prisma.sql`
+    WITH
+      "photo_eval" AS (
+        SELECT
+          cn."id",
+          cn."data",
+          cn."createdAt",
+          CASE
+            WHEN jsonb_typeof(cn."data"->'url') = 'string'
+              THEN NULLIF(BTRIM(cn."data"->>'url'), '')
+            ELSE NULL
+          END AS "url",
+          CASE
+            WHEN jsonb_typeof(cn."data"->'mediaId') = 'string'
+              THEN NULLIF(BTRIM(cn."data"->>'mediaId'), '')
+            ELSE NULL
+          END AS "mediaId",
+          m."altText" AS "linkedAltText",
+          m."createdAt" AS "linkedCreatedAt",
+          (${eligibleDataSql} AND ${allowedForMediaSql}) AS "isEligible"
+        FROM ${tables.contentNode} AS cn
+        LEFT JOIN ${tables.media} AS m
+          ON m."id" = (
+            CASE
+              WHEN jsonb_typeof(cn."data"->'mediaId') = 'string'
+                THEN NULLIF(BTRIM(cn."data"->>'mediaId'), '')
+              ELSE NULL
+            END
+          )
+        WHERE cn."type" = ${'Photo'}
+      ),
+      "blocked_media_ids" AS (
+        SELECT m."id" AS "mediaId"
+        FROM ${tables.media} AS m
+        WHERE m."isSample" = true
+        UNION
+        SELECT pe."mediaId"
+        FROM "photo_eval" AS pe
+        WHERE NOT pe."isEligible"
+          AND pe."mediaId" IS NOT NULL
+      ),
+      "blocked_urls" AS (
+        SELECT NULLIF(BTRIM(m."url"), '') AS "url"
+        FROM ${tables.media} AS m
+        WHERE m."isSample" = true
+          AND NULLIF(BTRIM(m."url"), '') IS NOT NULL
+        UNION
+        SELECT pe."url"
+        FROM "photo_eval" AS pe
+        WHERE NOT pe."isEligible"
+          AND pe."url" IS NOT NULL
+      ),
+      "eligible_nodes" AS (
+        SELECT
+          1 AS "sourcePriority",
+          pe."id",
+          pe."url",
+          pe."data",
+          pe."createdAt",
+          pe."linkedAltText" AS "altText",
+          pe."linkedCreatedAt"
+        FROM "photo_eval" AS pe
+        WHERE pe."isEligible"
+          AND pe."url" IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM "blocked_urls" AS bu WHERE bu."url" = pe."url"
+          )
+      ),
+      "eligible_media" AS (
+        SELECT
+          2 AS "sourcePriority",
+          m."id",
+          NULLIF(BTRIM(m."url"), '') AS "url",
+          NULL::jsonb AS "data",
+          m."createdAt",
+          m."altText",
+          NULL::timestamp(3) AS "linkedCreatedAt"
+        FROM ${tables.media} AS m
+        WHERE m."isSample" = false
+          AND NULLIF(BTRIM(m."url"), '') IS NOT NULL
+          AND ${notEntityBoundSql}
+          AND NOT EXISTS (
+            SELECT 1 FROM "blocked_media_ids" AS bmi WHERE bmi."mediaId" = m."id"
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "blocked_urls" AS bu WHERE bu."url" = NULLIF(BTRIM(m."url"), '')
+          )
+      ),
+      "combined" AS (
+        SELECT * FROM "eligible_nodes"
+        UNION ALL
+        SELECT * FROM "eligible_media"
+      )
+  `;
+}
+
+function buildTagExportCteSql(tables: ExportSqlTables, tag: string): Prisma.Sql {
+  const eligibleDataSql = buildEligiblePhotoNodeDataSql();
+  const allowedForMediaSql = buildNodeAllowedForMediaSql(tables);
+  const notEntityBoundSql = buildMediaNotEntityBoundSql(tables);
+
+  const legacyFallbackUnion =
+    tag === 'guest-upload'
+      ? Prisma.sql`
+        UNION ALL
+        SELECT
+          2 AS "sourcePriority",
+          m."id",
+          NULLIF(BTRIM(m."url"), '') AS "url",
+          NULL::jsonb AS "data",
+          m."createdAt",
+          m."altText",
+          NULL::timestamp(3) AS "linkedCreatedAt"
+        FROM ${tables.media} AS m
+        WHERE NOT EXISTS (SELECT 1 FROM "tagged_nodes")
+          AND m."isSample" = false
+          AND NULLIF(BTRIM(m."url"), '') IS NOT NULL
+          AND POSITION('/uploads/photos' IN m."url") > 0
+          AND ${notEntityBoundSql}
+      `
+      : Prisma.empty;
+
+  return Prisma.sql`
+    WITH
+      "tagged_nodes" AS (
+        SELECT
+          cn."id",
+          cn."data",
+          cn."createdAt",
+          CASE
+            WHEN jsonb_typeof(cn."data"->'url') = 'string'
+              THEN NULLIF(BTRIM(cn."data"->>'url'), '')
+            ELSE NULL
+          END AS "url",
+          CASE
+            WHEN jsonb_typeof(cn."data"->'mediaId') = 'string'
+              THEN NULLIF(BTRIM(cn."data"->>'mediaId'), '')
+            ELSE NULL
+          END AS "mediaId",
+          m."altText" AS "linkedAltText",
+          m."createdAt" AS "linkedCreatedAt",
+          (${eligibleDataSql} AND ${allowedForMediaSql}) AS "isEligible"
+        FROM ${tables.contentNode} AS cn
+        LEFT JOIN ${tables.media} AS m
+          ON m."id" = (
+            CASE
+              WHEN jsonb_typeof(cn."data"->'mediaId') = 'string'
+                THEN NULLIF(BTRIM(cn."data"->>'mediaId'), '')
+              ELSE NULL
+            END
+          )
+        WHERE cn."type" = ${'Photo'}
+          AND ${tag} = ANY(COALESCE(cn."tags", ARRAY[]::text[]))
+      ),
+      "blocked_urls" AS (
+        SELECT tn."url"
+        FROM "tagged_nodes" AS tn
+        WHERE NOT tn."isEligible"
+          AND tn."url" IS NOT NULL
+      ),
+      "eligible_nodes" AS (
+        SELECT
+          1 AS "sourcePriority",
+          tn."id",
+          tn."url",
+          tn."data",
+          tn."createdAt",
+          tn."linkedAltText" AS "altText",
+          tn."linkedCreatedAt"
+        FROM "tagged_nodes" AS tn
+        WHERE tn."isEligible"
+          AND tn."url" IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM "blocked_urls" AS bu WHERE bu."url" = tn."url"
+          )
+      ),
+      "combined" AS (
+        SELECT * FROM "eligible_nodes"
+        ${legacyFallbackUnion}
+      )
+  `;
+}
+
+function mapCatalogRowToExportItem(
+  row: RawExportCatalogRow,
+  isGuestUploadLegacyTag: boolean
+): ExportMediaItem | null {
+  if (row.sourcePriority === 1) {
+    return buildItemFromNode(
+      {
+        id: row.id,
+        data: row.data,
+        createdAt: row.createdAt,
+      },
+      {
+        altText: row.altText,
+        createdAt: row.linkedCreatedAt,
+      }
+    );
+  }
+
+  if (isGuestUploadLegacyTag) {
+    const url = trimOptionalString(row.url);
+    if (!url) return null;
+    const originalFilename = deriveOriginalFilenameFromUrl(url);
+    const createdAt = toIsoTimestamp(row.createdAt);
+    return {
+      id: row.id,
+      url,
+      altText: row.altText || 'Guest Photo',
+      ...(originalFilename ? { originalFilename } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    };
+  }
+
+  return buildItemFromMedia({
+    id: row.id,
+    url: row.url,
+    altText: row.altText,
+    createdAt: row.createdAt,
+  });
+}
+
+async function fetchMediaForExportByIds(ids: string[]): Promise<Record<string, any>[]> {
+  if (ids.length === 0) return [];
+  if (hasPrismaQueryRaw()) {
+    const tables = getExportSqlTables();
+    const rows = await prisma.$queryRaw<RawMediaExportRow[]>(Prisma.sql`
+      SELECT
+        m."id",
+        m."url",
+        m."altText",
+        m."isSample",
+        m."createdAt",
+        (
+          EXISTS (SELECT 1 FROM ${tables.weddingPartyMember} AS wpm WHERE wpm."photoId" = m."id")
+          OR EXISTS (SELECT 1 FROM ${tables.attraction} AS a WHERE a."imageId" = m."id")
+          OR EXISTS (SELECT 1 FROM ${tables.registryItem} AS ri WHERE ri."imageId" = m."id")
+        ) AS "isEntityBound"
+      FROM ${tables.media} AS m
+      WHERE m."id" = ANY(${ids}::text[])
+    `);
+    return Array.isArray(rows) ? rows : [];
+  }
+  const rows = await prisma.media.findMany({
+    where: { id: { in: ids } },
+    select: MEDIA_EXPORT_SELECT,
+  });
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function fetchMediaForExportByUrls(urls: string[]): Promise<Record<string, any>[]> {
+  if (urls.length === 0) return [];
+  if (hasPrismaQueryRaw()) {
+    const tables = getExportSqlTables();
+    const rows = await prisma.$queryRaw<RawMediaExportRow[]>(Prisma.sql`
+      SELECT
+        m."id",
+        m."url",
+        m."altText",
+        m."isSample",
+        m."createdAt",
+        (
+          EXISTS (SELECT 1 FROM ${tables.weddingPartyMember} AS wpm WHERE wpm."photoId" = m."id")
+          OR EXISTS (SELECT 1 FROM ${tables.attraction} AS a WHERE a."imageId" = m."id")
+          OR EXISTS (SELECT 1 FROM ${tables.registryItem} AS ri WHERE ri."imageId" = m."id")
+        ) AS "isEntityBound"
+      FROM ${tables.media} AS m
+      WHERE m."url" = ANY(${urls}::text[])
+    `);
+    return Array.isArray(rows) ? rows : [];
+  }
+  const rows = await prisma.media.findMany({
+    where: { url: { in: urls } },
+    select: MEDIA_EXPORT_SELECT,
+  });
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function fetchPhotoNodesByMediaIds(mediaIds: string[]): Promise<any[]> {
+  if (mediaIds.length === 0) return [];
+  if (hasPrismaQueryRaw()) {
+    const tables = getExportSqlTables();
+    const rows = await prisma.$queryRaw<RawContentNodeExportRow[]>(Prisma.sql`
+      SELECT "id", "type", "tags", "data", "createdAt"
+      FROM ${tables.contentNode}
+      WHERE "type" = ${'Photo'}
+        AND ("data"->>'mediaId') = ANY(${mediaIds}::text[])
+    `);
+    return Array.isArray(rows) ? rows : [];
+  }
+  const rows = await prisma.contentNode.findMany({
+    where: {
+      type: 'Photo',
+      OR: mediaIds.map((mediaId) => ({
+        data: { path: ['mediaId'], equals: mediaId },
+      })),
+    },
+    select: NODE_EXPORT_SELECT,
+  });
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function fetchPhotoNodesByUrls(urls: string[]): Promise<any[]> {
+  if (urls.length === 0) return [];
+  if (hasPrismaQueryRaw()) {
+    const tables = getExportSqlTables();
+    const rows = await prisma.$queryRaw<RawContentNodeExportRow[]>(Prisma.sql`
+      SELECT "id", "type", "tags", "data", "createdAt"
+      FROM ${tables.contentNode}
+      WHERE "type" = ${'Photo'}
+        AND ("data"->>'url') = ANY(${urls}::text[])
+    `);
+    return Array.isArray(rows) ? rows : [];
+  }
+  const rows = await prisma.contentNode.findMany({
+    where: {
+      type: 'Photo',
+      OR: urls.map((u) => ({
+        data: { path: ['url'], equals: u },
+      })),
+    },
+    select: NODE_EXPORT_SELECT,
+  });
+  return Array.isArray(rows) ? rows : [];
 }
 
 function isNodeAllowedForMedia(
@@ -242,10 +674,7 @@ export async function processExportRequest(
 
     const [rawMediaList, rawContentNodeList] = hasIds
       ? await Promise.all([
-        prisma.media.findMany({
-          where: { id: { in: requestedIds } },
-          select: MEDIA_EXPORT_SELECT,
-        }),
+        fetchMediaForExportByIds(requestedIds),
         prisma.contentNode.findMany({
           where: { id: { in: requestedIds } },
           select: NODE_EXPORT_SELECT,
@@ -295,16 +724,7 @@ export async function processExportRequest(
       .filter((id) => !linkedNodesByMediaId.has(id));
 
     if (mediaIdsNeedingNodeCheck.length > 0) {
-      const extraLinkedNodes =
-        (await prisma.contentNode.findMany({
-          where: {
-            type: 'Photo',
-            OR: mediaIdsNeedingNodeCheck.map((mediaId) => ({
-              data: { path: ['mediaId'], equals: mediaId },
-            })),
-          },
-          select: NODE_EXPORT_SELECT,
-        })) ?? [];
+      const extraLinkedNodes = await fetchPhotoNodesByMediaIds(mediaIdsNeedingNodeCheck);
 
       for (const n of extraLinkedNodes) {
         const mediaId = trimOptionalString((n.data as Record<string, any> | null)?.mediaId);
@@ -325,11 +745,7 @@ export async function processExportRequest(
       )
     );
     if (missingNodeMediaIds.length > 0) {
-      const linkedMediaRows =
-        (await prisma.media.findMany({
-          where: { id: { in: missingNodeMediaIds } },
-          select: MEDIA_EXPORT_SELECT,
-        })) ?? [];
+      const linkedMediaRows = await fetchMediaForExportByIds(missingNodeMediaIds);
       for (const lm of linkedMediaRows) {
         if (lm?.id) mediaById.set(String(lm.id), lm);
       }
@@ -380,19 +796,8 @@ export async function processExportRequest(
       );
       if (unresolvedUrls.length > 0) {
         const [rawUrlMedia, rawUrlNodes] = await Promise.all([
-          prisma.media.findMany({
-            where: { url: { in: unresolvedUrls } },
-            select: MEDIA_EXPORT_SELECT,
-          }),
-          prisma.contentNode.findMany({
-            where: {
-              type: 'Photo',
-              OR: unresolvedUrls.map((u) => ({
-                data: { path: ['url'], equals: u },
-              })),
-            },
-            select: NODE_EXPORT_SELECT,
-          }),
+          fetchMediaForExportByUrls(unresolvedUrls),
+          fetchPhotoNodesByUrls(unresolvedUrls),
         ]);
 
         const urlMediaList: Record<string, any>[] = Array.isArray(rawUrlMedia) ? rawUrlMedia : [];
@@ -410,11 +815,7 @@ export async function processExportRequest(
           )
         );
         if (extraUrlNodeMediaIds.length > 0) {
-          const extraMedia =
-            (await prisma.media.findMany({
-              where: { id: { in: extraUrlNodeMediaIds } },
-              select: MEDIA_EXPORT_SELECT,
-            })) ?? [];
+          const extraMedia = await fetchMediaForExportByIds(extraUrlNodeMediaIds);
           for (const em of extraMedia) {
             if (em?.id) mediaById.set(String(em.id), em);
           }
@@ -496,6 +897,32 @@ export async function processExportRequest(
 
   // Filter by tag if provided
   if (tag) {
+    if (hasPrismaQueryRaw()) {
+      const tables = getExportSqlTables();
+      const cteSql = buildTagExportCteSql(tables, tag);
+      const rows = await prisma.$queryRaw<RawExportCatalogRow[]>(Prisma.sql`
+        ${cteSql}
+        SELECT DISTINCT ON ("url")
+          "sourcePriority",
+          "id",
+          "url",
+          "data",
+          "createdAt",
+          "altText",
+          "linkedCreatedAt"
+        FROM "combined"
+        ORDER BY "url", "sourcePriority" ASC, "createdAt" ASC, "id" ASC
+      `);
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const built = mapCatalogRowToExportItem(row, tag === 'guest-upload');
+        if (built && !seenUrls.has(built.url)) {
+          seenUrls.add(built.url);
+          items.push(built);
+        }
+      }
+      return items;
+    }
+
     const rawNodes = await prisma.contentNode.findMany({
       where: {
         type: 'Photo',
@@ -597,6 +1024,32 @@ export async function processExportRequest(
   }
 
   // Otherwise export all approved, visible, non-sample, non-entity-bound photos from ContentNodes and Media
+  if (hasPrismaQueryRaw()) {
+    const tables = getExportSqlTables();
+    const cteSql = buildUnfilteredExportCteSql(tables);
+    const rows = await prisma.$queryRaw<RawExportCatalogRow[]>(Prisma.sql`
+      ${cteSql}
+      SELECT DISTINCT ON ("url")
+        "sourcePriority",
+        "id",
+        "url",
+        "data",
+        "createdAt",
+        "altText",
+        "linkedCreatedAt"
+      FROM "combined"
+      ORDER BY "url", "sourcePriority" ASC, "createdAt" ASC, "id" ASC
+    `);
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const built = mapCatalogRowToExportItem(row, false);
+      if (built && !seenUrls.has(built.url)) {
+        seenUrls.add(built.url);
+        items.push(built);
+      }
+    }
+    return items;
+  }
+
   const [rawNodes, rawMediaRecords] = await Promise.all([
     prisma.contentNode.findMany({
       where: { type: 'Photo' },
@@ -664,6 +1117,35 @@ export async function processExportRequest(
   }
 
   return items;
+}
+
+async function countExportRequestItems(
+  ids?: string[],
+  tag?: string,
+  category?: string,
+  urls?: string[]
+): Promise<number> {
+  const hasIds = Boolean(ids && ids.length > 0);
+  const hasUrls = Boolean(urls && urls.length > 0);
+
+  if (!hasPrismaQueryRaw() || hasIds || hasUrls) {
+    const items = await processExportRequest(ids, tag, category, urls);
+    return items.length;
+  }
+
+  const tables = getExportSqlTables();
+  const cteSql = tag
+    ? buildTagExportCteSql(tables, tag)
+    : buildUnfilteredExportCteSql(tables);
+
+  const rows = await prisma.$queryRaw<RawCountRow[]>(Prisma.sql`
+    ${cteSql}
+    SELECT COUNT(DISTINCT "url")::int AS "count"
+    FROM "combined"
+  `);
+
+  const count = Array.isArray(rows) && rows.length > 0 ? Number(rows[0]?.count ?? 0) : 0;
+  return Number.isFinite(count) ? count : 0;
 }
 
 const STORED_IMAGE_EXTENSIONS = new Set([
@@ -829,20 +1311,24 @@ async function handleExport(req: NextRequest) {
     if (preflightParam) preflight = isTruthyPreflight(preflightParam);
   }
 
+  const exportFilename = sanitizeExportFilename(rawFilename);
+
+  if (preflight) {
+    const count = await countExportRequestItems(ids, tag, category, urls);
+    if (count === 0) {
+      throw new ApiError(404, 'No media items found matching export criteria');
+    }
+    return NextResponse.json({
+      ready: true,
+      count,
+      filename: exportFilename,
+    });
+  }
+
   const items = await processExportRequest(ids, tag, category, urls);
 
   if (items.length === 0) {
     throw new ApiError(404, 'No media items found matching export criteria');
-  }
-
-  const exportFilename = sanitizeExportFilename(rawFilename);
-
-  if (preflight) {
-    return NextResponse.json({
-      ready: true,
-      count: items.length,
-      filename: exportFilename,
-    });
   }
 
   const archive = getArchiver('zip', { zlib: { level: 5 }, highWaterMark: 64 * 1024 });

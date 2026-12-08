@@ -773,4 +773,352 @@ describe('Media Repository & Rollback Database Integration', () => {
       await realPrisma.appConfig.deleteMany({ where: { id: 'global' } });
     }
   });
+
+  test('executes unfiltered export preflight and download in 2 SQL queries total while enforcing eligibility, entity-bound exclusions, and blocked URL shadowing', async () => {
+    const { NextRequest } = await import('next/server');
+    const { GET: exportGet, processExportRequest } = await import('@/app/api/media/export/route');
+    const { ADMIN_COOKIE, signAdminToken } = await import('@/core/auth/auth.server');
+    const { prisma: sharedPrisma } = await import('@/lib/prisma');
+
+    await realPrisma.appConfig.upsert({
+      where: { id: 'global' },
+      update: { modules: { gallery: true } },
+      create: { id: 'global', modules: { gallery: true } },
+    });
+
+    const adminToken = await signAdminToken({ isAdmin: true });
+    const makeAdminGet = (url: string) =>
+      new NextRequest(url, {
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${ADMIN_COOKIE}=${adminToken}`,
+        },
+      });
+
+    try {
+      // Empty catalog -> preflight returns 404
+      const emptyRes = await exportGet(
+        makeAdminGet('http://localhost:3000/api/media/export?preflight=1')
+      );
+      expect(emptyRes.status).toBe(404);
+
+      // 1. Eligible standalone Media (no Photo node)
+      const standaloneMedia = await realPrisma.media.create({
+        data: { url: '/uploads/photos/standalone.jpg', altText: 'Standalone', isSample: false },
+      });
+
+      // 2. Eligible Photo node linked to Media
+      const approvedMedia = await realPrisma.media.create({
+        data: { url: '/uploads/photos/approved.jpg', altText: 'Approved Alt', isSample: false },
+      });
+      await realPrisma.contentNode.create({
+        data: {
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: approvedMedia.url,
+            mediaId: approvedMedia.id,
+            caption: 'Approved Caption',
+            uploaderName: 'Aunt Clara',
+            status: 'APPROVED',
+            isVisible: true,
+          },
+        },
+      });
+
+      // 3. PENDING Photo node shadowing both its linked Media and another approved node sharing the same URL
+      const pendingMedia = await realPrisma.media.create({
+        data: { url: '/uploads/photos/shadowed-pending.jpg', altText: 'Pending', isSample: false },
+      });
+      await realPrisma.contentNode.create({
+        data: {
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: {
+            url: pendingMedia.url,
+            mediaId: pendingMedia.id,
+            status: 'PENDING',
+            isVisible: false,
+          },
+        },
+      });
+      await realPrisma.contentNode.create({
+        data: {
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: pendingMedia.url,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+        },
+      });
+
+      // 4. REJECTED, hidden, and sample Photo nodes
+      await realPrisma.contentNode.createMany({
+        data: [
+          {
+            type: 'Photo',
+            tags: ['gallery'],
+            data: { url: '/uploads/photos/rejected.jpg', status: 'REJECTED', isVisible: false },
+          },
+          {
+            type: 'Photo',
+            tags: ['gallery'],
+            data: { url: '/uploads/photos/hidden.jpg', status: 'APPROVED', isVisible: false },
+          },
+          {
+            type: 'Photo',
+            tags: ['gallery'],
+            data: { url: '/uploads/photos/sample-node.jpg', status: 'APPROVED', isVisible: true, isSample: true },
+          },
+        ],
+      });
+
+      // 5. Sample Media shadowing a Photo node with the same URL
+      const sampleMedia = await realPrisma.media.create({
+        data: { url: '/uploads/photos/sample-media.jpg', altText: 'Sample', isSample: true },
+      });
+      await realPrisma.contentNode.create({
+        data: {
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: sampleMedia.url, status: 'APPROVED', isVisible: true },
+        },
+      });
+
+      // 6. Entity-bound Media rows (WeddingPartyMember, Attraction, RegistryItem) excluded unless publishToGallery=true
+      const partyMedia = await realPrisma.media.create({
+        data: { url: '/uploads/party-member.jpg', altText: 'Party', isSample: false },
+      });
+      await realPrisma.weddingPartyMember.create({
+        data: { name: 'Alex', role: 'Officiant', bio: 'Friend', photoId: partyMedia.id },
+      });
+
+      const attractionMedia = await realPrisma.media.create({
+        data: { url: '/uploads/attraction.jpg', altText: 'Attraction', isSample: false },
+      });
+      await realPrisma.attraction.create({
+        data: {
+          name: 'Botanical Garden',
+          description: 'Scenic garden',
+          category: 'Parks',
+          website: 'https://example.com',
+          directions: 'North',
+          latitude: 0,
+          longitude: 0,
+          imageId: attractionMedia.id,
+        },
+      });
+
+      const registryExcludedMedia = await realPrisma.media.create({
+        data: { url: '/uploads/registry-excluded.jpg', altText: 'Kettle', isSample: false },
+      });
+      await realPrisma.registryItem.create({
+        data: {
+          name: 'Kettle',
+          description: 'Electric kettle',
+          category: 'Kitchen',
+          price: 50,
+          imageId: registryExcludedMedia.id,
+        },
+      });
+      await realPrisma.contentNode.create({
+        data: {
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: registryExcludedMedia.url,
+            mediaId: registryExcludedMedia.id,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+        },
+      });
+
+      const registryPublishedMedia = await realPrisma.media.create({
+        data: { url: '/uploads/registry-published.jpg', altText: 'Published Gift', isSample: false },
+      });
+      await realPrisma.registryItem.create({
+        data: {
+          name: 'Art Print',
+          description: 'Framed print',
+          category: 'Art',
+          price: 120,
+          imageId: registryPublishedMedia.id,
+        },
+      });
+      await realPrisma.contentNode.create({
+        data: {
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: registryPublishedMedia.url,
+            mediaId: registryPublishedMedia.id,
+            status: 'APPROVED',
+            isVisible: true,
+            publishToGallery: true,
+          },
+        },
+      });
+
+      const queryRawSpy = jest.spyOn(sharedPrisma, '$queryRaw');
+      const mediaFindManySpy = jest.spyOn(sharedPrisma.media, 'findMany');
+      const nodeFindManySpy = jest.spyOn(sharedPrisma.contentNode, 'findMany');
+
+      try {
+        // Preflight pass: 1 SQL query
+        const preflightRes = await exportGet(
+          makeAdminGet('http://localhost:3000/api/media/export?preflight=1&filename=all-photos.zip')
+        );
+        expect(preflightRes.status).toBe(200);
+        expect(await preflightRes.json()).toEqual({
+          success: true,
+          data: { ready: true, count: 3, filename: 'all-photos.zip' },
+        });
+        expect(queryRawSpy).toHaveBeenCalledTimes(1);
+        expect(mediaFindManySpy).not.toHaveBeenCalled();
+        expect(nodeFindManySpy).not.toHaveBeenCalled();
+
+        // Download pass: 1 SQL query (2 total across preflight + download)
+        const items = await processExportRequest();
+        expect(queryRawSpy).toHaveBeenCalledTimes(2);
+        expect(mediaFindManySpy).not.toHaveBeenCalled();
+        expect(nodeFindManySpy).not.toHaveBeenCalled();
+
+        expect(items.map((item) => item.url).sort()).toEqual(
+          [approvedMedia.url, registryPublishedMedia.url, standaloneMedia.url].sort()
+        );
+        const approvedItem = items.find((item) => item.url === approvedMedia.url);
+        expect(approvedItem?.caption).toBe('Approved Caption');
+        expect(approvedItem?.uploaderName).toBe('Aunt Clara');
+      } finally {
+        queryRawSpy.mockRestore();
+        mediaFindManySpy.mockRestore();
+        nodeFindManySpy.mockRestore();
+      }
+    } finally {
+      await realPrisma.appConfig.deleteMany({ where: { id: 'global' } });
+    }
+  });
+
+  test('preserves legacy tag=guest-upload fallback when zero tagged Photo nodes exist and suppresses it when a tagged node exists', async () => {
+    const { processExportRequest } = await import('@/app/api/media/export/route');
+
+    const orphanGuestMedia = await realPrisma.media.create({
+      data: { url: '/uploads/photos/orphan-guest.jpg', altText: '', isSample: false },
+    });
+    await realPrisma.media.create({
+      data: { url: '/uploads/other/not-guest.jpg', altText: 'Other', isSample: false },
+    });
+    await realPrisma.media.create({
+      data: { url: '/uploads/photos/sample-guest.jpg', altText: 'Sample', isSample: true },
+    });
+
+    // Zero Photo nodes with tag=guest-upload -> legacy fallback returns orphanGuestMedia
+    const fallbackItems = await processExportRequest(undefined, 'guest-upload');
+    expect(fallbackItems).toHaveLength(1);
+    expect(fallbackItems[0]).toMatchObject({
+      id: orphanGuestMedia.id,
+      url: orphanGuestMedia.url,
+      altText: 'Guest Photo',
+    });
+
+    // Once a Photo node carries tag=guest-upload (even PENDING), legacy fallback does not trigger
+    await realPrisma.contentNode.create({
+      data: {
+        type: 'Photo',
+        tags: ['gallery', 'guest-upload'],
+        data: {
+          url: '/uploads/photos/pending-guest-node.jpg',
+          status: 'PENDING',
+          isVisible: false,
+        },
+      },
+    });
+    const suppressedItems = await processExportRequest(undefined, 'guest-upload');
+    expect(suppressedItems).toHaveLength(0);
+  });
+
+  test('resolves 100-item MediaRepository.getAllMedia and selective export lookups via 2-parameter ANY($2::text[]) SQL queries', async () => {
+    const { processExportRequest } = await import('@/app/api/media/export/route');
+    const { prisma: sharedPrisma } = await import('@/lib/prisma');
+
+    const mediaInputs = Array.from({ length: 100 }, (_, i) => ({
+      url: `/uploads/photos/batch-100-${String(i + 1).padStart(3, '0')}.jpg`,
+      altText: `Batch Photo ${i + 1}`,
+      isDecorative: false,
+      isSample: false,
+    }));
+    await realPrisma.media.createMany({ data: mediaInputs });
+
+    const createdMedia = (await realPrisma.media.findMany({
+      orderBy: { url: 'asc' },
+    })) as Array<{ id: string; url: string }>;
+    expect(createdMedia).toHaveLength(100);
+
+    await realPrisma.contentNode.createMany({
+      data: createdMedia.map((media, idx) => ({
+        type: 'Photo',
+        tags: ['gallery', 'guest-upload'],
+        data: {
+          url: media.url,
+          mediaId: media.id,
+          title: `Title ${idx + 1}`,
+          caption: `Caption ${idx + 1}`,
+          uploaderName: `Guest ${idx + 1}`,
+          status: idx < 60 ? 'APPROVED' : 'PENDING',
+          isVisible: idx < 60,
+        },
+      })),
+    });
+
+    const realQueryRawSpy = jest.spyOn(realPrisma, '$queryRaw');
+    const realNodeFindManySpy = jest.spyOn(realPrisma.contentNode, 'findMany');
+    try {
+      const pageResult = await realRepository.getAllMedia({ page: 1, limit: 100 });
+      expect(pageResult.data).toHaveLength(100);
+      expect(realNodeFindManySpy).not.toHaveBeenCalled();
+      expect(realQueryRawSpy).toHaveBeenCalledTimes(1);
+
+      const firstSqlArg = realQueryRawSpy.mock.calls[0]?.[0] as { values?: unknown[] } | undefined;
+      expect(firstSqlArg?.values).toHaveLength(2);
+
+      const byId = new Map(pageResult.data.map((item) => [item.id, item]));
+      expect(byId.get(createdMedia[0].id)).toMatchObject({
+        publishToGallery: true,
+        moderationStatus: 'APPROVED',
+        caption: 'Caption 1',
+        uploaderName: 'Guest 1',
+      });
+      expect(byId.get(createdMedia[99].id)).toMatchObject({
+        publishToGallery: false,
+        moderationStatus: 'PENDING',
+        caption: 'Caption 100',
+        uploaderName: 'Guest 100',
+      });
+    } finally {
+      realQueryRawSpy.mockRestore();
+      realNodeFindManySpy.mockRestore();
+    }
+
+    const sharedQueryRawSpy = jest.spyOn(sharedPrisma, '$queryRaw');
+    const sharedMediaFindManySpy = jest.spyOn(sharedPrisma.media, 'findMany');
+    try {
+      const hundredIds = createdMedia.map((m) => m.id);
+      const selectedItems = await processExportRequest(hundredIds);
+      expect(selectedItems).toHaveLength(60);
+      expect(sharedMediaFindManySpy).not.toHaveBeenCalled();
+
+      const contentNodeLookupCall = sharedQueryRawSpy.mock.calls.find((call) => {
+        const sqlArg = call[0] as { strings?: string[]; values?: unknown[] } | undefined;
+        return Array.isArray(sqlArg?.strings) && sqlArg.strings.join('').includes('"data"->>\'mediaId\'');
+      });
+      expect(contentNodeLookupCall).toBeDefined();
+      expect((contentNodeLookupCall?.[0] as { values?: unknown[] }).values).toHaveLength(2);
+    } finally {
+      sharedQueryRawSpy.mockRestore();
+      sharedMediaFindManySpy.mockRestore();
+    }
+  });
 });

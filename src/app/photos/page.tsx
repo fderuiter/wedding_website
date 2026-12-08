@@ -137,6 +137,7 @@ export default async function PhotosPage(props?: PhotosPageProps) {
           mediaId?: string;
           caption?: string;
           uploaderName?: string;
+          displayOrder?: unknown;
         }
         | undefined;
       if (!data?.url) {
@@ -147,6 +148,20 @@ export default async function PhotosPage(props?: PhotosPageProps) {
       const uploaderName = data.uploaderName?.trim() || undefined;
       const explicitTitle = data.title?.trim() || undefined;
       const explicitAltText = data.altText?.trim() || undefined;
+      const createdAtDate = n.createdAt ? new Date(n.createdAt) : null;
+      const createdAt =
+        createdAtDate && !Number.isNaN(createdAtDate.getTime())
+          ? createdAtDate.toISOString()
+          : undefined;
+      const updatedAtDate = n.updatedAt ? new Date(n.updatedAt) : null;
+      const updatedAt =
+        updatedAtDate && !Number.isNaN(updatedAtDate.getTime())
+          ? updatedAtDate.toISOString()
+          : undefined;
+      const displayOrder =
+        typeof data.displayOrder === 'number' && Number.isFinite(data.displayOrder)
+          ? data.displayOrder
+          : undefined;
       return {
         id: n.id,
         ...(data.mediaId ? { mediaId: data.mediaId } : {}),
@@ -160,6 +175,9 @@ export default async function PhotosPage(props?: PhotosPageProps) {
         ...(uploaderName ? { uploaderName } : {}),
         isGuestUpload,
         category: isGuestUpload ? 'guest' : 'curated',
+        ...(createdAt ? { createdAt } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
+        ...(displayOrder !== undefined ? { displayOrder } : {}),
       };
     })
     .filter((item): item is PublicPhotoItem => item !== null);
