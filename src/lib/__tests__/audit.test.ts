@@ -6,6 +6,7 @@ import { reviveDates } from '@/app/api/admin/maintenance/import/route';
 import {
   createAuditSnapshot,
   createBatchAuditSnapshots,
+  generateMonotonicSnapshotMetadata,
   pruneSnapshotsBulk,
 } from '@/lib/audit';
 import { executeInTransaction } from '@/lib/transaction';
@@ -523,6 +524,31 @@ describe('High-Throughput Safe Backup Import & Audit Pruning Utilities', () => {
       } finally {
         dateNowSpy.mockRestore();
       }
+    });
+  });
+
+  describe('generateMonotonicSnapshotMetadata', () => {
+    it('exports a helper that generates strictly monotonic RFC 9562 UUIDv7 IDs and timestamps', () => {
+      const uuidV7Regex =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      const baseMs = 1_800_000_000_000;
+
+      const first = generateMonotonicSnapshotMetadata(baseMs);
+      const sameMs = generateMonotonicSnapshotMetadata(baseMs);
+      const backwardsClock = generateMonotonicSnapshotMetadata(baseMs - 500);
+
+      expect(first.id).toMatch(uuidV7Regex);
+      expect(sameMs.id).toMatch(uuidV7Regex);
+      expect(backwardsClock.id).toMatch(uuidV7Regex);
+
+      expect(first.createdAt).toBeInstanceOf(Date);
+      expect(sameMs.createdAt).toBeInstanceOf(Date);
+      expect(backwardsClock.createdAt).toBeInstanceOf(Date);
+
+      expect(sameMs.id > first.id).toBe(true);
+      expect(backwardsClock.id > sameMs.id).toBe(true);
+      expect(sameMs.createdAt.getTime()).toBeGreaterThanOrEqual(first.createdAt.getTime());
+      expect(backwardsClock.createdAt.getTime()).toBeGreaterThanOrEqual(sameMs.createdAt.getTime());
     });
   });
 });

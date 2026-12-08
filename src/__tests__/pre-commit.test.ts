@@ -153,7 +153,16 @@ if (args[0] === 'run' && args[1]) {
     }
   }
 
-  if (process.env.SLOW_CHECK_SCRIPT === scriptName) {
+  const slowScripts = (process.env.SLOW_CHECK_SCRIPTS || process.env.SLOW_CHECK_SCRIPT || '')
+    .split(',')
+    .filter(Boolean);
+  if (slowScripts.includes(scriptName)) {
+    if (process.env.WORKER_MARKER_FILE) {
+      fs.appendFileSync(
+        process.env.WORKER_MARKER_FILE,
+        JSON.stringify({ pid: process.pid, cwd: fs.realpathSync(cwd), script: scriptName }) + '\\n'
+      );
+    }
     const delayMs = Number(process.env.SLOW_CHECK_DELAY_MS || '4000');
     setTimeout(() => process.exit(0), delayMs);
     return;
@@ -1802,6 +1811,127 @@ for (const file of process.argv.slice(2)) {
       expect(executed).toContain('npm:lint');
       expect(executed).not.toContain('npm:check:doc-sync');
     });
+
+    it('terminates detached worker processes and removes ephemeral worktrees on SIGINT, SIGTERM, and SIGHUP', async () => {
+      const headSha = execSync('git rev-parse HEAD', { cwd: tempDir, encoding: 'utf-8' }).trim();
+      // Introduce an unstaged edit so pre-push creates an ephemeral detached worktree
+      fs.writeFileSync(path.join(tempDir, 'notes.txt'), 'unstaged change to trigger worktree\n');
+
+      const isProcessAlive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (err) {
+          return (err as NodeJS.ErrnoException).code !== 'ESRCH';
+        }
+      };
+
+      const waitForProcessExit = (pid: number, timeoutMs = 3000): Promise<boolean> =>
+        new Promise((resolve) => {
+          const deadline = Date.now() + timeoutMs;
+          const poll = () => {
+            if (!isProcessAlive(pid)) {
+              resolve(true);
+              return;
+            }
+            if (Date.now() > deadline) {
+              resolve(false);
+              return;
+            }
+            setTimeout(poll, 25);
+          };
+          poll();
+        });
+
+      for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+        const markerPath = path.join(tempDir, `.pre-push-workers-${sig}.jsonl`);
+        const spawnedPids: number[] = [];
+
+        const child = spawn(process.execPath, [PRE_PUSH_PATH], {
+          cwd: tempDir,
+          env: {
+            ...process.env,
+            PRE_PUSH_CONCURRENCY: '2',
+            SLOW_CHECK_SCRIPTS: 'type-check,lint',
+            SLOW_CHECK_DELAY_MS: '15000',
+            WORKER_MARKER_FILE: markerPath,
+            PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          },
+          stdio: ['pipe', 'ignore', 'ignore'],
+        });
+
+        child.stdin?.end(`refs/heads/main ${headSha} refs/heads/main ${ZERO_SHA}\n`);
+
+        try {
+          const workers = await new Promise<Array<{ pid: number; cwd: string; script: string }>>(
+            (resolve, reject) => {
+              const deadline = Date.now() + 5000;
+              const poll = () => {
+                if (fs.existsSync(markerPath)) {
+                  const lines = fs
+                    .readFileSync(markerPath, 'utf-8')
+                    .trim()
+                    .split(/\r?\n/)
+                    .filter(Boolean);
+                  if (lines.length >= 2) {
+                    resolve(
+                      lines.map(
+                        (line) => JSON.parse(line) as { pid: number; cwd: string; script: string }
+                      )
+                    );
+                    return;
+                  }
+                }
+                if (Date.now() > deadline) {
+                  reject(new Error(`Timed out waiting for pre-push workers before ${sig}`));
+                  return;
+                }
+                setTimeout(poll, 25);
+              };
+              poll();
+            }
+          );
+
+          for (const worker of workers) {
+            spawnedPids.push(worker.pid);
+            expect(isProcessAlive(worker.pid)).toBe(true);
+          }
+
+          const tempBaseDir = path.dirname(workers[0].cwd);
+          expect(fs.existsSync(tempBaseDir)).toBe(true);
+
+          child.kill(sig);
+          const code = await new Promise<number | null>((resolve) => {
+            child.on('close', (exitCode) => resolve(exitCode));
+          });
+          expect(code).not.toBe(0);
+
+          for (const pid of spawnedPids) {
+            const exited = await waitForProcessExit(pid);
+            expect(exited).toBe(true);
+          }
+
+          expect(fs.existsSync(tempBaseDir)).toBe(false);
+          const worktreeList = execSync('git worktree list', { cwd: tempDir, encoding: 'utf-8' })
+            .trim()
+            .split(/\r?\n/);
+          expect(worktreeList).toHaveLength(1);
+        } finally {
+          for (const pid of spawnedPids) {
+            if (isProcessAlive(pid)) {
+              try {
+                process.kill(pid, 'SIGKILL');
+              } catch {
+                // Ignore already-exited process
+              }
+            }
+          }
+          if (fs.existsSync(markerPath)) {
+            fs.unlinkSync(markerPath);
+          }
+        }
+      }
+    }, 30000);
   });
 
   describe('Hook installer and incremental TypeScript configuration', () => {

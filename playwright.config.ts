@@ -32,6 +32,7 @@ export default defineConfig({
   testMatch: '**/*.spec.ts',
   testIgnore: runsPagesShowcaseExplicitly ? [] : ['**/pages-showcase.spec.ts'],
   outputDir: 'test-results/playwright',
+  forbidOnly: !!process.env.CI,
   workers: 1,
   retries: process.env.CI ? 2 : 0,
   webServer: runWebServer ? {
