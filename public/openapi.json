@@ -32040,11 +32040,33 @@
                           "type": "boolean"
                         }
                       ]
+                    },
+                    "emailReceipt": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "failed",
+                            "sent",
+                            "skipped_no_email",
+                            "skipped_unconfigured"
+                          ]
+                        },
+                        "maskedEmail": {
+                          "type": "string",
+                          "nullable": true
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ]
                     }
                   },
                   "required": [
                     "success",
-                    "data"
+                    "data",
+                    "emailReceipt"
                   ]
                 }
               }
