@@ -106,6 +106,9 @@ describe('SubEventsMatrixPage', () => {
       expect(screen.getByText('Main Ceremony')).toBeInTheDocument();
     });
 
+    expect(screen.getByRole('table', { name: 'Sub-events access matrix' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
+
     const accessGetCalls = (global.fetch as jest.Mock).mock.calls.filter(
       ([url, opts]) =>
         typeof url === 'string' &&

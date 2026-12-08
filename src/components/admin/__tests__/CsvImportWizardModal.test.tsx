@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { CsvImportWizardModal } from '../CsvImportWizardModal';
 import { ToastProvider } from '@/components/ui/ToastProvider';
@@ -159,6 +159,7 @@ describe('CsvImportWizardModal Component', () => {
       expect(screen.getByText('3. Review & Validate')).toBeInTheDocument();
     });
 
+    expect(screen.getByRole('table', { name: 'CSV guest import preview' })).toBeInTheDocument();
     expect(screen.getByDisplayValue('Alice Smith')).toBeInTheDocument();
     expect(screen.getByDisplayValue('ALICE100')).toBeInTheDocument();
     expect(screen.getByDisplayValue('alice@example.com')).toBeInTheDocument();
@@ -2203,6 +2204,28 @@ describe('CsvImportWizardModal Component', () => {
       expect(screen.getByText('3. Review & Validate')).toBeInTheDocument();
     });
     expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
+  test('renders custom extra metadata column checkboxes inside a named group role container', async () => {
+    window.sessionStorage.clear();
+    renderModal(true);
+
+    const csvContent = 'Guest Name,Invitation Code,Table Preference\nAlice Smith,ALICE100,Window';
+    const file = new File([csvContent], 'guests-custom.csv', { type: 'text/csv' });
+    (file as unknown as { _content: string })._content = csvContent;
+
+    const input = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Guest Name Column \(Required\)/i)).toBeInTheDocument();
+    });
+
+    const metadataGroup = screen.getByRole('group', {
+      name: /Custom \/ Extra Metadata Columns to Include:/i,
+    });
+    expect(metadataGroup).toBeInTheDocument();
+    expect(within(metadataGroup).getByLabelText(/Table Preference/i)).toBeInTheDocument();
   });
 
   test('paginates Step 3 rows at 50 per page, supports Next/Previous navigation, preserves realIdx edits, clamps on deletion, resets on filter change, and passes axe', async () => {

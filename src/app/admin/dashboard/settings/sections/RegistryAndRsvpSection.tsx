@@ -319,6 +319,7 @@ interface RsvpAccessControlSectionProps {
   rsvpDeadlineDate: string;
   rsvpGracePeriodHours: number;
   rsvpClosedMessage: string;
+  rsvpAccessMode: string;
   timezone: string;
   onChange: SettingsFieldChangeHandler;
   onToggleRsvpOpen: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -331,6 +332,7 @@ export const RsvpAccessControlSection = React.memo(function RsvpAccessControlSec
   rsvpDeadlineDate,
   rsvpGracePeriodHours,
   rsvpClosedMessage,
+  rsvpAccessMode,
   timezone,
   onChange,
   onToggleRsvpOpen,
@@ -374,6 +376,30 @@ export const RsvpAccessControlSection = React.memo(function RsvpAccessControlSec
           className="h-5 w-5 rounded border-gray-300 text-rose-600 focus:ring-rose-500 cursor-pointer mt-1"
         />
       </div>
+
+      <FormGroup>
+        <Label htmlFor="rsvp-access-mode">RSVP Entry Policy</Label>
+        <Select
+          id="rsvp-access-mode"
+          name="rsvpAccessMode"
+          value={rsvpAccessMode}
+          onChange={onChange}
+        >
+          <option value="PASSCODE_AND_NAME">
+            Passcode + Name Lookup (Passcode visitors can find their household by full name or invite code)
+          </option>
+          <option value="CODE_ONLY">
+            Invitation Code Only (Requires personal household invitation code)
+          </option>
+          <option value="OPEN_NAME_LOOKUP">
+            Open Name Lookup (Allows full-name household lookup without shared event passcode)
+          </option>
+        </Select>
+        <FormMessage>
+          Controls whether invited households can unlock their RSVP workspace by full name on the
+          Guest Portal, or strictly with a personal invitation code.
+        </FormMessage>
+      </FormGroup>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <FormGroup>

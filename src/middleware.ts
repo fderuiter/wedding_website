@@ -204,6 +204,7 @@ export async function middleware(request: NextRequest) {
     normalizedPath === '/guest/collect' ||
     normalizedPath === '/guest/claim' ||
     normalizedPath === '/api/guest/login' ||
+    normalizedPath === '/api/guest/name-lookup' ||
     normalizedPath === '/api/guest/recover' ||
     normalizedPath === '/api/guest/session' ||
     normalizedPath === '/api/guest/address' ||

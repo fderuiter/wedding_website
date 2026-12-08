@@ -220,6 +220,14 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
 
     // Focus moves to the first invalid attendance radio inside Welcome Drinks
     const welcomeAlexRow = screen.getByTestId('rsvp-member-row-se-welcome-m-primary');
+    const welcomeAlexRadiogroup = within(welcomeAlexRow).getByRole('radiogroup', {
+      name: /Attendance for Alex Rivera at Welcome Drinks/i,
+    });
+    const welcomeAlexErrorId = welcomeAlexRadiogroup.getAttribute('aria-describedby');
+    expect(welcomeAlexErrorId).toBeTruthy();
+    expect(document.getElementById(welcomeAlexErrorId!)).toHaveTextContent(
+      /Please select Attending or Declined/i
+    );
     const firstAttendingRadio = within(welcomeAlexRow).getByRole('radio', { name: 'Attending' });
     await waitFor(() => {
       expect(document.activeElement).toBe(firstAttendingRadio);
@@ -1437,6 +1445,7 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       expect(screen.queryByTestId('rsvp-receipt-details')).not.toBeInTheDocument();
       fireEvent.click(screen.getByTestId('rsvp-receipt-toggle-button'));
       expect(screen.getByTestId('rsvp-receipt-details')).toBeInTheDocument();
+      expect(screen.getByRole('table', { name: 'RSVP confirmation summary' })).toBeInTheDocument();
 
       // Both submit buttons are now disabled with All RSVPs Saved
       expect(topSubmitBtn).toBeDisabled();
@@ -1687,11 +1696,71 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
 
     const reloadedPrimaryCard = screen.getByTestId('household-member-card-m-primary');
     fireEvent.click(within(reloadedPrimaryCard).getByRole('button', { name: /edit contact/i }));
-    expect(within(reloadedPrimaryCard).getByLabelText(/Email \(Optional\)/i)).toHaveValue(
-      'restored@example.com'
+    const reloadedFullNameInput = within(reloadedPrimaryCard).getByLabelText(/Full Name/i);
+    const reloadedEmailInput = within(reloadedPrimaryCard).getByLabelText(/Email \(Optional\)/i);
+    const reloadedPhoneInput = within(reloadedPrimaryCard).getByLabelText(/Phone \(Optional\)/i);
+    expect(reloadedFullNameInput).toHaveAttribute('autocomplete', 'name');
+    expect(reloadedEmailInput).toHaveAttribute('autocomplete', 'email');
+    expect(reloadedPhoneInput).toHaveAttribute('autocomplete', 'tel');
+    expect(reloadedEmailInput).toHaveValue('restored@example.com');
+    expect(reloadedPhoneInput).toHaveValue('+1 555-0188');
+  });
+
+  it('links legacy event attendance ToggleButtonGroup to its sibling FormMessage via aria-describedby on error', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'se-legacy-ceremony',
+            title: 'Ceremony',
+            description: 'Main ceremony',
+            date: '2026-10-15T16:00:00.000Z',
+            location: 'Garden Chapel',
+            address: null,
+            attireRules: null,
+            allowPlusOne: false,
+            rsvpEnabled: true,
+            rsvp: {
+              status: 'pending',
+              plusOneCount: 0,
+              plusOneNames: [],
+              dietaryRestrictions: '',
+              mealChoice: '',
+              notes: '',
+            },
+          },
+        ],
+        householdMembers: [],
+        plusOneAllocations: 0,
+        savedPlusOneNames: [],
+        rsvpOpen: true,
+        rsvpDeadlineDate: '2026-10-01',
+        rsvpFormattedDeadline: 'October 1, 2026',
+        rsvpClosedMessage: '',
+        showAddToCalendar: true,
+        timezone: 'UTC',
+      }),
+    });
+
+    render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="LEGACY26" guestName="Jordan Lee" />
+      </ToastProvider>
     );
-    expect(within(reloadedPrimaryCard).getByLabelText(/Phone \(Optional\)/i)).toHaveValue(
-      '+1 555-0188'
+
+    await screen.findByTestId('household-rsvp-workspace');
+    fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+    await screen.findByTestId('rsvp-workspace-error-banner');
+    const legacyRadiogroup = screen.getByRole('radiogroup', { name: /Ceremony/i });
+    expect(legacyRadiogroup).toHaveAttribute('aria-invalid', 'true');
+    const describedById = legacyRadiogroup.getAttribute('aria-describedby');
+    expect(describedById).toBeTruthy();
+    expect(document.getElementById(describedById!)).toHaveTextContent(
+      /Please select Attending or Declined before saving/i
     );
   });
 });

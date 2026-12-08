@@ -48,6 +48,7 @@ export const KNOWN_STATIC_API_PATHS = new Set<string>([
   '/api/guest/address/public',
   '/api/guest/login',
   '/api/guest/lookup',
+  '/api/guest/name-lookup',
   '/api/guest/photos/upload',
   '/api/guest/recover',
   '/api/guest/session',

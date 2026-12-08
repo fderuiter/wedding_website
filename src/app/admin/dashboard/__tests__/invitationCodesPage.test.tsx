@@ -1487,7 +1487,13 @@ describe('InvitationCodesDashboardPage', () => {
       }) as any;
 
       const { container } = renderComponent();
-      await screen.findByRole('checkbox', { name: 'Toggle access for Rehearsal Dinner on Alice Smith' });
+      const aliceRehearsalCheckbox = await screen.findByRole('checkbox', {
+        name: 'Toggle access for Rehearsal Dinner on Alice Smith',
+      });
+      const permissionsGroups = screen.getAllByRole('group', {
+        name: /Private Sub-Event Permissions:/i,
+      });
+      expect(permissionsGroups.some((group) => group.contains(aliceRehearsalCheckbox))).toBe(true);
 
       fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' }));
       const triggerBtn = screen.getByRole('button', { name: 'Sub-Event Access' });

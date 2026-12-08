@@ -189,6 +189,9 @@ export const BackupAppConfigSchema = z.object({
   rsvpDeadlineDate: RawUpdateAppConfigSchema.shape.rsvpDeadlineDate,
   rsvpGracePeriodHours: RawUpdateAppConfigSchema.shape.rsvpGracePeriodHours,
   rsvpClosedMessage: RawUpdateAppConfigSchema.shape.rsvpClosedMessage,
+  rsvpAccessMode: z
+    .enum(['CODE_ONLY', 'PASSCODE_AND_NAME', 'OPEN_NAME_LOOKUP'])
+    .optional(),
 
   // Non-secret delivery & broadcast configuration columns
   emailProvider: z.string().max(100).optional(),

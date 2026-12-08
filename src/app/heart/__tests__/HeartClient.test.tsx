@@ -1087,6 +1087,22 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(liveRegion).toHaveTextContent('Moved left');
   });
 
+  it('shifts the 2D directional pad left when Customize Scene drawer opens so it is not occluded', () => {
+    (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+    const controlsGroup = screen.getByRole('group', { name: 'Heart movement controls' });
+    expect(controlsGroup).toHaveClass('right-4');
+    expect(controlsGroup).not.toHaveClass('sm:right-[376px]');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+    expect(screen.getByTestId('scene-customizer-drawer')).toBeInTheDocument();
+    expect(controlsGroup).toHaveClass('sm:right-[376px]');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close customize scene drawer' }));
+    expect(controlsGroup).not.toHaveClass('sm:right-[376px]');
+  });
+
   it('resolves initial performance tier safely across desktop, mobile, coarse pointer, low memory, and low core counts', () => {
     const originalMatchMedia = window.matchMedia;
     const originalDeviceMemoryDesc = Object.getOwnPropertyDescriptor(navigator, 'deviceMemory');

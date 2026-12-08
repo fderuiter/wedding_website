@@ -357,8 +357,16 @@ const InvitationCodeRowInfo = React.memo<InvitationCodeRowInfoProps>(
         )}
 
         {/* Private Sub-Event Access Matrix Toggles */}
-        <div className="mt-3 pt-2 border-t border-gray-100 dark:border-gray-700/60" data-testid={`sub-event-access-${item.id}`}>
-          <span className="text-xs font-bold text-gray-700 dark:text-gray-300 block mb-1">
+        <div
+          role="group"
+          aria-labelledby={`sub-event-access-label-${item.id}`}
+          className="mt-3 pt-2 border-t border-gray-100 dark:border-gray-700/60"
+          data-testid={`sub-event-access-${item.id}`}
+        >
+          <span
+            id={`sub-event-access-label-${item.id}`}
+            className="text-xs font-bold text-gray-700 dark:text-gray-300 block mb-1"
+          >
             Private Sub-Event Permissions:
           </span>
           <div className="flex flex-wrap gap-2">

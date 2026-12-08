@@ -373,7 +373,7 @@ function HistoryTimelineContent({
         {activeTab === 'timeline' ? (
           <>
             <div className="overflow-x-auto rounded-xl shadow-lg bg-white dark:bg-gray-800 border border-primary dark:border-gray-700">
-              <Table>
+              <Table aria-label="Change history timeline">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Date</TableHead>
@@ -485,7 +485,7 @@ function HistoryTimelineContent({
         ) : (
         /* Broadcast History Tab */
           <div className="overflow-x-auto rounded-xl shadow-lg bg-white dark:bg-gray-800 border border-primary dark:border-gray-700">
-            <Table>
+            <Table aria-label="Broadcast message history">
               <TableHeader>
                 <TableRow>
                   <TableHead>Date Sent</TableHead>
