@@ -3,6 +3,8 @@ const SECTION_LABELS: Record<string, string> = {
   appConfig: 'Site Settings',
   ContentNode: 'Website Content',
   contentNode: 'Website Content',
+  'ContentNode:Photo': 'Photo Gallery',
+  'contentNode:Photo': 'Photo Gallery',
   WeddingPartyMember: 'Wedding Party',
   weddingPartyMember: 'Wedding Party',
   Attraction: 'Local Attractions',
