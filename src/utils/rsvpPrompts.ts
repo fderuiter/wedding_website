@@ -172,6 +172,8 @@ export const RsvpDraftEventItemSchema = z.object({
 export const RsvpDraftPartyMemberSchema = z.object({
   id: z.string().trim().min(1).max(100),
   fullName: z.string().max(120),
+  email: z.string().max(254).optional(),
+  phone: z.string().max(30).optional(),
   dietaryNotes: z.string().max(500).optional(),
 });
 
@@ -198,6 +200,8 @@ export interface RsvpDraftData {
   partyMembers?: Array<{
     id: string;
     fullName: string;
+    email?: string;
+    phone?: string;
     dietaryNotes?: string;
   }>;
   events?: Record<string, z.infer<typeof RsvpDraftEventItemSchema>>;

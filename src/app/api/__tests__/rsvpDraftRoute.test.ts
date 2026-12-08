@@ -386,6 +386,201 @@ describe('/api/rsvp/draft route, SubEventService draft sync, and backup draft st
       expect(invUpdateData.plusOneLastName).not.toBe('#1');
       expect(invUpdateData.extraFields?.rsvpDraft).toBeUndefined();
     });
+
+    it('preserves email and phone in rsvpDraft and persists non-child contacts atomically to HouseholdMember and InvitationCode', async () => {
+      const storedMembers = [
+        {
+          id: 'm-primary',
+          invitationCodeId: 'inv-contact-1',
+          fullName: 'Alex Rivera',
+          firstName: 'Alex',
+          lastName: 'Rivera',
+          role: 'PRIMARY',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 0,
+        },
+        {
+          id: 'm-partner',
+          invitationCodeId: 'inv-contact-1',
+          fullName: 'Jordan Rivera',
+          firstName: 'Jordan',
+          lastName: 'Rivera',
+          role: 'PARTNER',
+          email: 'jordan.old@example.com',
+          phone: '+15550100',
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 1,
+        },
+        {
+          id: 'm-child',
+          invitationCodeId: 'inv-contact-1',
+          fullName: 'Sam Rivera',
+          firstName: 'Sam',
+          lastName: 'Rivera',
+          role: 'CHILD',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 2,
+        },
+      ];
+
+      const mockPrisma: any = {
+        invitationCode: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'inv-contact-1',
+            code: 'CONTACT1',
+            guestName: 'Alex Rivera',
+            email: null,
+            plusOneAllocations: 0,
+            used: false,
+            extraFields: {},
+            members: storedMembers,
+          }),
+          update: jest.fn().mockImplementation(async ({ data }) => ({
+            id: 'inv-contact-1',
+            code: 'CONTACT1',
+            ...data,
+          })),
+        },
+        subEvent: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'se-ceremony',
+              title: 'Wedding Ceremony',
+              isPrivate: false,
+              mealOptions: [],
+              customQuestions: [],
+              accessList: [],
+            },
+          ]),
+        },
+        householdMember: {
+          findMany: jest.fn().mockResolvedValue(storedMembers),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        subEventRsvp: {
+          findMany: jest.fn().mockResolvedValue([]),
+          upsert: jest.fn().mockResolvedValue({
+            id: 'rsvp-contact-1',
+            subEventId: 'se-ceremony',
+            invitationCodeId: 'inv-contact-1',
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            mealSelections: [],
+            customAnswers: {},
+            plusOneNames: [],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }),
+        },
+        subEventMemberRsvp: {
+          findMany: jest.fn().mockResolvedValue([]),
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+        $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(mockPrisma)),
+      };
+
+      const service = new SubEventService(mockPrisma);
+
+      // 1. Draft save preserves email & phone (including partial in-progress input)
+      const draft = await service.saveRsvpDraftForGuest('CONTACT1', {
+        partyMembers: [
+          {
+            id: 'm-primary',
+            fullName: 'Alex Rivera',
+            email: 'alex.rivera@',
+            phone: '+1 555-0199',
+            dietaryNotes: 'Vegetarian',
+          },
+        ],
+      });
+      expect(draft?.partyMembers?.[0]).toEqual({
+        id: 'm-primary',
+        fullName: 'Alex Rivera',
+        email: 'alex.rivera@',
+        phone: '+1 555-0199',
+        dietaryNotes: 'Vegetarian',
+      });
+
+      // 2. Submit persists PRIMARY email/phone, ignores CHILD contact fields, and preserves PARTNER email/phone when omitted
+      mockPrisma.invitationCode.update.mockClear();
+      await service.submitSubEventRsvps(
+        'CONTACT1',
+        [
+          {
+            subEventId: 'se-ceremony',
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            memberRsvps: [
+              { householdMemberId: 'm-primary', status: 'attending' },
+              { householdMemberId: 'm-partner', status: 'attending' },
+              { householdMemberId: 'm-child', status: 'attending' },
+            ],
+          },
+        ],
+        undefined,
+        {
+          partyMembers: [
+            {
+              id: 'm-primary',
+              fullName: 'Alex Rivera',
+              email: 'alex.rivera@example.com',
+              phone: '+15550199',
+              dietaryNotes: 'Vegetarian',
+            },
+            {
+              id: 'm-partner',
+              fullName: 'Jordan Rivera',
+              dietaryNotes: 'Dairy-Free',
+            },
+            {
+              id: 'm-child',
+              fullName: 'Sam Rivera',
+              email: 'should-be-ignored@example.com',
+              phone: '+15550111',
+              dietaryNotes: 'Nut allergy',
+            },
+          ],
+        }
+      );
+
+      expect(mockPrisma.householdMember.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'm-primary' },
+          data: expect.objectContaining({
+            email: 'alex.rivera@example.com',
+            phone: '+15550199',
+            dietaryNotes: 'Vegetarian',
+          }),
+        })
+      );
+
+      const partnerUpdateCall = mockPrisma.householdMember.update.mock.calls.find(
+        (call: any[]) => call[0]?.where?.id === 'm-partner'
+      );
+      expect(partnerUpdateCall).toBeDefined();
+      expect('email' in partnerUpdateCall[0].data).toBe(false);
+      expect('phone' in partnerUpdateCall[0].data).toBe(false);
+
+      const childUpdateCall = mockPrisma.householdMember.update.mock.calls.find(
+        (call: any[]) => call[0]?.where?.id === 'm-child'
+      );
+      expect(childUpdateCall).toBeDefined();
+      expect('email' in childUpdateCall[0].data).toBe(false);
+      expect('phone' in childUpdateCall[0].data).toBe(false);
+
+      const invUpdateData = mockPrisma.invitationCode.update.mock.calls[0][0].data;
+      expect(invUpdateData.email).toBe('alex.rivera@example.com');
+      expect(invUpdateData.extraFields.phone).toBe('+15550199');
+    });
   });
 
   describe('PUT /api/guest/address placeholder plus-one guard', () => {

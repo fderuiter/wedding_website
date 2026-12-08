@@ -7,6 +7,7 @@ import {
   SubEventRsvpBatchSubmissionSchema,
   SubEventRsvpSubmissionItemSchema,
   type RsvpEmailReceipt,
+  type SubEventRsvpPartyMemberUpdate,
 } from '@/features/sub-events';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -21,9 +22,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   const body = await parseJsonRequestBody<Record<string, unknown>>(request);
 
   let submissions = [];
-  let partyMembers:
-    | Array<{ id: string; fullName: string; dietaryNotes?: string | null }>
-    | undefined;
+  let partyMembers: SubEventRsvpPartyMemberUpdate[] | undefined;
 
   if (body && Array.isArray(body.rsvps)) {
     const parseResult = SubEventRsvpBatchSubmissionSchema.safeParse(body);
