@@ -68,4 +68,35 @@ describe('PriceRangeFilter', () => {
     expect(maxSlider).toHaveAttribute('aria-valuetext', '$80.00');
     expect(handleChange).toHaveBeenNthCalledWith(4, [80, 80]);
   });
+
+  it('renders visible Min and Max labels and preset buttons that update price bounds', () => {
+    const handleChange = jest.fn();
+    render(<Wrapper min={0} max={500} initial={[0, 500]} onChange={handleChange} />);
+
+    expect(screen.getByText(/^Min /)).toBeInTheDocument();
+    expect(screen.getByText(/^Max /)).toBeInTheDocument();
+
+    const anyBtn = screen.getByRole('button', { name: 'Any' });
+    const under50Btn = screen.getByRole('button', { name: 'Under $50' });
+    const midBtn = screen.getByRole('button', { name: '$50-$150' });
+    const highBtn = screen.getByRole('button', { name: '$150+' });
+
+    expect(anyBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(under50Btn);
+    expect(handleChange).toHaveBeenLastCalledWith([0, 50]);
+    expect(under50Btn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(midBtn);
+    expect(handleChange).toHaveBeenLastCalledWith([50, 150]);
+    expect(midBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(highBtn);
+    expect(handleChange).toHaveBeenLastCalledWith([150, 500]);
+    expect(highBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(anyBtn);
+    expect(handleChange).toHaveBeenLastCalledWith([0, 500]);
+    expect(anyBtn).toHaveAttribute('aria-pressed', 'true');
+  });
 });

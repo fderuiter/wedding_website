@@ -88,6 +88,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     code,
     message,
     coverFee,
+    transferConfirmed,
     paymentIntentId,
     clientSecret,
     retailerOrderNumber,
@@ -286,6 +287,10 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       ? Math.min(100, Math.max(1, Math.trunc(config.maxPendingReservations)))
       : undefined;
 
+  const isDirectTransferConfirmed = Boolean(
+    isPayableGroupGift && !paymentIntentId && transferConfirmed
+  );
+
   const updatedItem = await registryService.contributeToItem(itemId, {
     name: effectiveName,
     email: effectiveEmail,
@@ -294,6 +299,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     code: effectiveCode,
     message: effectiveMessage,
     coverFee: effectiveCoverFee,
+    ...(isDirectTransferConfirmed ? { transferConfirmed: true } : {}),
     ...(retailerOrderNumber ? { retailerOrderNumber } : {}),
     ...(carrier ? { carrier } : {}),
     ...(trackingNumber ? { trackingNumber } : {}),
@@ -337,7 +343,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       },
       config,
       requestUrl: request.url,
-      isReservation: !stripePaymentIntentId,
+      isReservation: !stripePaymentIntentId && !isDirectTransferConfirmed,
       verifiedInvitationCode: effectiveCode,
       allowPasscodeReservationEmail: Boolean(!effectiveCode && isPasscodeGuest && !isAdmin),
     },
@@ -345,7 +351,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   );
 
   let claimActions: GuestClaimActions | undefined;
-  if (!isAdmin && !stripePaymentIntentId) {
+  if (!isAdmin && !stripePaymentIntentId && !isDirectTransferConfirmed) {
     const previousIds = new Set(
       (Array.isArray(targetItem?.contributors) ? targetItem.contributors : [])
         .map((c) => c?.id)

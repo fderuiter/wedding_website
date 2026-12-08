@@ -86,6 +86,13 @@ export interface BroadcastHistoryQueryOptions {
   skip?: number;
 }
 
+export interface BroadcastRetrySummary {
+  attemptedCount: number;
+  sentCount: number;
+  failedCount: number;
+  missingContactCount: number;
+}
+
 export interface BroadcastHistoryItem {
   id: string;
   channel: BroadcastChannel;
@@ -109,4 +116,9 @@ export interface BroadcastHistoryItem {
     error?: string | null;
     sentAt?: Date | string | null;
   }>;
+}
+
+export interface BroadcastRetryResult extends BroadcastHistoryItem {
+  retrySummary?: BroadcastRetrySummary;
+  baseUrlWarning?: string;
 }

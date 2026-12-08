@@ -12,10 +12,11 @@ jest.mock('next/navigation', () => ({
   }),
 }));
 
+const mockAddToast = jest.fn();
 jest.mock('@/components/ui/ToastProvider', () => ({
   useToast: () => ({
     confirm: jest.fn().mockResolvedValue(true),
-    addToast: jest.fn(),
+    addToast: mockAddToast,
   }),
 }));
 
@@ -451,14 +452,180 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
       expect(screen.getByText('Maya Lin')).toBeInTheDocument();
       expect(await axe(container)).toHaveNoViolations();
 
-      mockRetryBroadcast.mockResolvedValueOnce({ id: 'bc-lazy-1', status: 'SENT' });
-      fireEvent.click(screen.getByRole('button', { name: 'Retry Failed Dispatches' }));
+      mockRetryBroadcast.mockResolvedValueOnce({
+        id: 'bc-lazy-1',
+        status: 'SENT',
+        retrySummary: {
+          attemptedCount: 1,
+          sentCount: 1,
+          failedCount: 0,
+          missingContactCount: 0,
+        },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Retry Undelivered (1)' }));
 
       await waitFor(() => {
         expect(detailFetchCount).toBe(2);
         expect(screen.getByText('Full personalized message body after retry')).toBeInTheDocument();
       });
       expect(screen.queryByText('550 Mailbox unavailable')).not.toBeInTheDocument();
+      expect(mockAddToast).toHaveBeenCalledWith('Retry completed: 1 sent.', 'success');
+      expect(screen.getByTestId('retry-outcome-banner')).toHaveTextContent(
+        'Retry completed: 1 delivered, 0 failed.'
+      );
+    } finally {
+      mockUseAdminBroadcast.mockReset();
+      mockUseAdminBroadcast.mockImplementation(() => ({
+        history: defaultBroadcastHistory,
+        loadingHistory: false,
+        retryBroadcast: mockRetryBroadcast,
+        retrying: false,
+        cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+        cancelling: false,
+      }));
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('shows error toast and red inline banner when all retried recipients fail, info toast on mixed outcomes, SENDING recovery controls, and Edit Guest links', async () => {
+    window.history.pushState({}, '', '/admin/dashboard/history?tab=broadcasts');
+
+    const interruptedBroadcast: BroadcastHistoryItem = {
+      id: 'bc-interrupted',
+      channel: 'EMAIL',
+      subject: 'Venue Shuttle Schedule Update',
+      body: 'Shuttle departs at 4:15 PM',
+      sentCount: 1,
+      totalRecipients: 4,
+      failedCount: 2,
+      status: 'SENDING',
+      createdAt: '2026-12-07T15:00:00.000Z',
+      recipients: [
+        {
+          id: 'rec-sent',
+          guestName: 'Elena Vance',
+          destination: 'elena.vance@example.com',
+          status: 'SENT',
+          error: null,
+        },
+        {
+          id: 'rec-missing',
+          guestName: 'Marcus Chen',
+          destination: 'Missing Contact Info',
+          status: 'FAILED',
+          error: 'Missing email address',
+        },
+        {
+          id: 'rec-smtp',
+          guestName: 'Priya Patel',
+          destination: 'priya@invalid-domain.test',
+          status: 'FAILED',
+          error: 'SMTP 550 mailbox unavailable',
+        },
+        {
+          id: 'rec-pending',
+          guestName: 'David Brooks',
+          destination: 'david.brooks@example.com',
+          status: 'PENDING',
+          error: null,
+        },
+      ],
+    };
+
+    mockUseAdminBroadcast.mockImplementation(() => ({
+      history: [interruptedBroadcast],
+      loadingHistory: false,
+      retryBroadcast: mockRetryBroadcast,
+      retrying: false,
+      cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+      cancelling: false,
+    }));
+
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/admin/broadcast/bc-interrupted') {
+        return Promise.resolve(interruptedBroadcast);
+      }
+      return Promise.resolve([]);
+    });
+
+    try {
+      const { container } = render(<HistoryTimelinePage />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Venue Shuttle Schedule Update')).toBeInTheDocument();
+      });
+
+      // Interrupted SENDING broadcast shows bulk recovery button in table
+      expect(screen.getByRole('button', { name: 'Retry Undelivered' })).toBeInTheDocument();
+      expect(screen.getByText('(1 pending)')).toBeInTheDocument();
+
+      // Open details modal
+      fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+
+      // Modal shows Retry Undelivered (3) and Edit Guest links for FAILED rows only
+      expect(screen.getByRole('button', { name: 'Retry Undelivered (3)' })).toBeInTheDocument();
+
+      const marcusLink = screen.getByRole('link', { name: 'Edit Guest Marcus Chen' });
+      expect(marcusLink).toHaveAttribute(
+        'href',
+        '/admin/dashboard/invitation-codes?search=Marcus%20Chen'
+      );
+      const priyaLink = screen.getByRole('link', { name: 'Edit Guest Priya Patel' });
+      expect(priyaLink).toHaveAttribute(
+        'href',
+        '/admin/dashboard/invitation-codes?search=Priya%20Patel'
+      );
+      expect(screen.queryByRole('link', { name: 'Edit Guest Elena Vance' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Edit Guest David Brooks' })).not.toBeInTheDocument();
+
+      // 1. All-failed retry shows error toast (never success) and alert banner
+      mockRetryBroadcast.mockResolvedValueOnce({
+        ...interruptedBroadcast,
+        status: 'PARTIALLY_SENT',
+        retrySummary: {
+          attemptedCount: 3,
+          sentCount: 0,
+          failedCount: 3,
+          missingContactCount: 2,
+        },
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry Undelivered (3)' }));
+
+      await waitFor(() => {
+        expect(mockAddToast).toHaveBeenCalledWith('Retry failed: 0 sent, 3 failed.', 'error');
+      });
+      const errorBanner = screen.getByTestId('retry-outcome-banner');
+      expect(errorBanner).toHaveAttribute('role', 'alert');
+      expect(errorBanner).toHaveTextContent(
+        'Retry failed: 0 delivered, 3 failed (2 missing email addresses). Update guest contacts before retrying again.'
+      );
+
+      // 2. Mixed retry shows info toast and warning banner
+      mockAddToast.mockClear();
+      mockRetryBroadcast.mockResolvedValueOnce({
+        ...interruptedBroadcast,
+        status: 'PARTIALLY_SENT',
+        retrySummary: {
+          attemptedCount: 3,
+          sentCount: 1,
+          failedCount: 2,
+          missingContactCount: 1,
+        },
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry Undelivered (3)' }));
+
+      await waitFor(() => {
+        expect(mockAddToast).toHaveBeenCalledWith('Retry finished: 1 sent, 2 failed.', 'info');
+      });
+      const mixedBanner = screen.getByTestId('retry-outcome-banner');
+      expect(mixedBanner).toHaveAttribute('role', 'status');
+      expect(mixedBanner).toHaveTextContent(
+        'Retry completed: 1 delivered, 2 failed (1 missing email address). Update guest contacts before retrying again.'
+      );
+
+      expect(await axe(container)).toHaveNoViolations();
     } finally {
       mockUseAdminBroadcast.mockReset();
       mockUseAdminBroadcast.mockImplementation(() => ({

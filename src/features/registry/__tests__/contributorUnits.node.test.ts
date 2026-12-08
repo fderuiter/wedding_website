@@ -74,6 +74,9 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
       imageId: 'img-1',
       itemType: 'PHYSICAL',
       isGroupGift: false,
+      isMostWanted: false,
+      displayOrder: 0,
+      isSample: false,
       purchased: false,
       amountContributed: 100,
       contributors: [
@@ -88,6 +91,9 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
           coverFee: false,
           feeAmount: 0,
           date: new Date().toISOString(),
+          thankYouStatus: 'Unsent',
+          thankYouSentAt: null,
+          transactionTimestamp: null,
         },
       ],
     });
@@ -147,6 +153,9 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
         imageId: 'img-2',
         itemType: 'PHYSICAL',
         isGroupGift: false,
+        isMostWanted: false,
+        displayOrder: 0,
+        isSample: false,
         purchased: false,
         amountContributed: 100,
         contributors: [
@@ -161,6 +170,9 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
             coverFee: false,
             feeAmount: 0,
             date: new Date().toISOString(),
+            thankYouStatus: 'Unsent',
+            thankYouSentAt: null,
+            transactionTimestamp: null,
           },
         ],
       };

@@ -8,6 +8,7 @@ import type {
   SendTestBroadcastInput,
   TestConnectionInput,
   BroadcastHistoryItem,
+  BroadcastRetryResult,
   BroadcastTargetFilters,
 } from '@/features/broadcast';
 
@@ -103,7 +104,10 @@ export function useAdminBroadcast(options: UseAdminBroadcastOptions = {}) {
 
   const { mutateAsync: retryBroadcast, isPending: retrying } = useMutation({
     mutationFn: async (payload: { broadcastId: string; recipientIds?: string[] }) => {
-      return apiClient.post('/api/admin/broadcast/retry', payload);
+      return apiClient.post<BroadcastRetryResult>('/api/admin/broadcast/retry', payload);
+    },
+    meta: {
+      showSuccessToast: false,
     },
     onSuccess: () => {
       invalidateBroadcastQueries();

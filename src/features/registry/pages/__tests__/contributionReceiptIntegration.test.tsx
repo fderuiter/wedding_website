@@ -369,10 +369,10 @@ describe('RegistryPage end-to-end contribution receipt and cache sync integratio
 
     renderWithProviders(queryClient);
 
-    const contributeBtn = await screen.findByRole('button', {
-      name: /contribute to pour-over electric kettle/i,
+    const claimBtn = await screen.findByRole('button', {
+      name: /claim pour-over electric kettle/i,
     });
-    fireEvent.click(contributeBtn);
+    fireEvent.click(claimBtn);
 
     const dialog = await screen.findByRole('dialog', { name: 'Pour-Over Electric Kettle' });
     expect(within(dialog).queryByTestId('registry-shipping-address-card')).not.toBeInTheDocument();
@@ -442,10 +442,10 @@ describe('RegistryPage end-to-end contribution receipt and cache sync integratio
 
     renderWithProviders(queryClient);
 
-    const contributeBtn = await screen.findByRole('button', {
-      name: /contribute to pour-over electric kettle/i,
+    const claimBtn = await screen.findByRole('button', {
+      name: /claim pour-over electric kettle/i,
     });
-    fireEvent.click(contributeBtn);
+    fireEvent.click(claimBtn);
 
     const dialog = await screen.findByRole('dialog', { name: 'Pour-Over Electric Kettle' });
     const nameInput = within(dialog).getByLabelText(/Your Name/i);
@@ -498,10 +498,10 @@ describe('RegistryPage end-to-end contribution receipt and cache sync integratio
 
     renderWithProviders(queryClient);
 
-    const contributeBtn = await screen.findByRole('button', {
-      name: /contribute to pour-over electric kettle/i,
+    const claimBtn = await screen.findByRole('button', {
+      name: /claim pour-over electric kettle/i,
     });
-    fireEvent.click(contributeBtn);
+    fireEvent.click(claimBtn);
 
     const dialog = await screen.findByRole('dialog', { name: 'Pour-Over Electric Kettle' });
     fireEvent.change(within(dialog).getByLabelText(/Your Name/i), {
