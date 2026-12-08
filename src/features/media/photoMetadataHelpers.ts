@@ -26,12 +26,15 @@ export function buildGalleryPhotoData(
     undefined
   );
 
+  const existingTitle =
+    typeof withMetadata.title === 'string' && withMetadata.title.trim()
+      ? withMetadata.title.trim()
+      : undefined;
+
   return {
     ...withMetadata,
     url: media.url,
-    title:
-      effectiveLabel ??
-      (media.isDecorative ? undefined : fallbackGuestLabel ?? withMetadata.title),
+    title: media.isDecorative ? undefined : fallbackGuestLabel ?? existingTitle,
     altText: effectiveLabel ?? (media.isDecorative ? undefined : fallbackGuestLabel),
     status: 'APPROVED' as const,
     isVisible: true,

@@ -7,7 +7,7 @@ import { FormGroup, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { useToast } from '@/components/ui/ToastProvider';
 import { ThemedQRCode } from '@/components/ui/ThemedQRCode';
-import { withBasePath } from '@/lib/basePath';
+import { resolveDualOriginQrUrls } from '@/utils/qrOrigin';
 
 type PhotoPrintTemplateType = 'table_cards' | 'avery_5163' | 'avery_5160';
 
@@ -20,36 +20,6 @@ export interface PhotoUploadQRModalProps {
   tokenVersion: number;
   isRotating?: boolean;
   onRotateToken: () => Promise<void>;
-}
-
-function extractUrlOrigin(rawUrl: string | null | undefined): string {
-  if (!rawUrl || rawUrl.startsWith('/')) {
-    return '';
-  }
-  try {
-    return new URL(rawUrl).origin;
-  } catch {
-    return '';
-  }
-}
-
-function swapUrlOrigin(rawUrl: string, nextOrigin: string): string {
-  const cleanOrigin = nextOrigin.trim().replace(/\/+$/, '');
-  if (!cleanOrigin) {
-    return rawUrl;
-  }
-  if (!rawUrl) {
-    return `${cleanOrigin}${withBasePath('/photos?tab=guest')}`;
-  }
-  if (rawUrl.startsWith('/')) {
-    return `${cleanOrigin}${withBasePath(rawUrl)}`;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    return `${cleanOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    return rawUrl;
-  }
 }
 
 const DEFAULT_COPIES_BY_TEMPLATE: Record<PhotoPrintTemplateType, number> = {
@@ -89,47 +59,12 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
   } = useMemo(() => {
     const browserOrigin =
       typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
-    const rawConfigured = configuredUploadUrl || uploadUrl;
-
-    let normalizedConfigured: string;
-    if (!rawConfigured) {
-      const photosPath = withBasePath('/photos?tab=guest');
-      normalizedConfigured = browserOrigin ? `${browserOrigin}${photosPath}` : photosPath;
-    } else if (rawConfigured.startsWith('/')) {
-      const prefixed = withBasePath(rawConfigured);
-      normalizedConfigured = browserOrigin ? `${browserOrigin}${prefixed}` : prefixed;
-    } else {
-      normalizedConfigured = rawConfigured;
-    }
-
-    let normalizedActive: string;
-    if (activeUploadUrl) {
-      if (activeUploadUrl.startsWith('/')) {
-        const prefixed = withBasePath(activeUploadUrl);
-        normalizedActive = browserOrigin ? `${browserOrigin}${prefixed}` : prefixed;
-      } else {
-        normalizedActive = activeUploadUrl;
-      }
-    } else if (browserOrigin) {
-      normalizedActive = swapUrlOrigin(normalizedConfigured, browserOrigin);
-    } else {
-      normalizedActive = normalizedConfigured;
-    }
-
-    const cfgOrigin = extractUrlOrigin(normalizedConfigured);
-    const actOrigin = browserOrigin || extractUrlOrigin(normalizedActive);
-    const alignedActiveUrl =
-      browserOrigin && extractUrlOrigin(normalizedActive) !== browserOrigin
-        ? swapUrlOrigin(normalizedActive, browserOrigin)
-        : normalizedActive;
-
-    return {
-      resolvedConfiguredUrl: normalizedConfigured,
-      resolvedActiveUrl: alignedActiveUrl,
-      configuredOrigin: cfgOrigin,
-      activeOrigin: actOrigin,
-      hasOriginMismatch: Boolean(cfgOrigin && actOrigin && cfgOrigin !== actOrigin),
-    };
+    return resolveDualOriginQrUrls({
+      uploadUrl,
+      configuredUploadUrl,
+      activeUploadUrl,
+      browserOrigin,
+    });
   }, [activeUploadUrl, configuredUploadUrl, uploadUrl]);
 
   const resolvedUploadUrl =

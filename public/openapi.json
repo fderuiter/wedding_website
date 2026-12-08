@@ -777,6 +777,21 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
+                          },
                           "createdAt": {
                             "anyOf": [
                               {
@@ -962,6 +977,21 @@
                           "uploaderName": {
                             "type": "string",
                             "maxLength": 100
+                          },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
                           },
                           "createdAt": {
                             "anyOf": [
@@ -1163,6 +1193,21 @@
                           "uploaderName": {
                             "type": "string",
                             "maxLength": 100
+                          },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
                           },
                           "createdAt": {
                             "anyOf": [
@@ -3909,6 +3954,21 @@
                             "type": "string",
                             "maxLength": 100
                           },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
+                          },
                           "createdAt": {
                             "anyOf": [
                               {
@@ -4100,6 +4160,21 @@
                           "uploaderName": {
                             "type": "string",
                             "maxLength": 100
+                          },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
                           },
                           "createdAt": {
                             "anyOf": [
@@ -4350,6 +4425,21 @@
                           "uploaderName": {
                             "type": "string",
                             "maxLength": 100
+                          },
+                          "exportEligible": {
+                            "type": "boolean"
+                          },
+                          "exportBlockReason": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": [
+                              "sample",
+                              "pending",
+                              "rejected",
+                              "hidden",
+                              "entity_bound",
+                              "missing_url"
+                            ]
                           },
                           "createdAt": {
                             "anyOf": [
@@ -24794,6 +24884,22 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "exportEligible": {
+                          "type": "boolean",
+                          "nullable": true
+                        },
+                        "exportBlockReason": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "sample",
+                            "rejected",
+                            "hidden",
+                            "entity_bound",
+                            "missing_url"
+                          ],
+                          "nullable": true
+                        },
                         "createdAt": {
                           "nullable": true,
                           "anyOf": [
@@ -25528,6 +25634,22 @@
                         },
                         "uploaderName": {
                           "type": "string",
+                          "nullable": true
+                        },
+                        "exportEligible": {
+                          "type": "boolean",
+                          "nullable": true
+                        },
+                        "exportBlockReason": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "sample",
+                            "rejected",
+                            "hidden",
+                            "entity_bound",
+                            "missing_url"
+                          ],
                           "nullable": true
                         },
                         "createdAt": {
@@ -27566,6 +27688,21 @@
                         "type": "string",
                         "maxLength": 100
                       },
+                      "exportEligible": {
+                        "type": "boolean"
+                      },
+                      "exportBlockReason": {
+                        "nullable": true,
+                        "type": "string",
+                        "enum": [
+                          "sample",
+                          "pending",
+                          "rejected",
+                          "hidden",
+                          "entity_bound",
+                          "missing_url"
+                        ]
+                      },
                       "createdAt": {
                         "anyOf": [
                           {
@@ -28131,6 +28268,21 @@
                             "uploaderName": {
                               "type": "string",
                               "maxLength": 100
+                            },
+                            "exportEligible": {
+                              "type": "boolean"
+                            },
+                            "exportBlockReason": {
+                              "nullable": true,
+                              "type": "string",
+                              "enum": [
+                                "sample",
+                                "pending",
+                                "rejected",
+                                "hidden",
+                                "entity_bound",
+                                "missing_url"
+                              ]
                             },
                             "createdAt": {
                               "anyOf": [
@@ -28806,6 +28958,21 @@
                       "uploaderName": {
                         "type": "string",
                         "maxLength": 100
+                      },
+                      "exportEligible": {
+                        "type": "boolean"
+                      },
+                      "exportBlockReason": {
+                        "nullable": true,
+                        "type": "string",
+                        "enum": [
+                          "sample",
+                          "pending",
+                          "rejected",
+                          "hidden",
+                          "entity_bound",
+                          "missing_url"
+                        ]
                       },
                       "createdAt": {
                         "anyOf": [
@@ -31530,7 +31697,8 @@
                                     "type": "string",
                                     "enum": [
                                       "attending",
-                                      "declined"
+                                      "declined",
+                                      "pending"
                                     ]
                                   },
                                   "mealOptionId": {
@@ -31659,7 +31827,8 @@
                               "type": "string",
                               "enum": [
                                 "attending",
-                                "declined"
+                                "declined",
+                                "pending"
                               ]
                             },
                             "mealOptionId": {

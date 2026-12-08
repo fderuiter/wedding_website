@@ -10,6 +10,11 @@ interface SlideshowQrOverlayProps {
   qrOverlayBottomClass: string;
   qrOverlayMaxHeightClass: string;
   resolvedUploadUrl: string;
+  hasOriginMismatch?: boolean;
+  selectedOriginSource?: 'active' | 'configured';
+  activeOrigin?: string;
+  configuredOrigin?: string;
+  onSelectOriginSource?: (source: 'active' | 'configured') => void;
   onExpandChip: () => void;
   onDismiss: () => void;
   onRegionEnter: (region: ControlRegion, pointerType?: string) => void;
@@ -24,6 +29,11 @@ export const SlideshowQrOverlay = forwardRef<HTMLElement, SlideshowQrOverlayProp
       qrOverlayBottomClass,
       qrOverlayMaxHeightClass,
       resolvedUploadUrl,
+      hasOriginMismatch = false,
+      selectedOriginSource = 'active',
+      activeOrigin = '',
+      configuredOrigin = '',
+      onSelectOriginSource,
       onExpandChip,
       onDismiss,
       onRegionEnter,
@@ -151,6 +161,53 @@ export const SlideshowQrOverlay = forwardRef<HTMLElement, SlideshowQrOverlayProp
                 {resolvedUploadUrl}
               </span>
             </div>
+
+            {hasOriginMismatch && onSelectOriginSource && (
+              <div
+                role="region"
+                aria-label="QR host mismatch switcher"
+                data-testid="slideshow-qr-origin-mismatch"
+                className="mt-2.5 rounded-xl border border-amber-400/40 bg-amber-950/60 p-2.5 space-y-2 text-amber-100"
+              >
+                <p className="text-[11px] leading-snug text-amber-100/95">
+                  Host differs from configured domain. Switch QR link origin:
+                </p>
+                <div
+                  role="group"
+                  aria-label="QR link origin"
+                  className="grid grid-cols-2 gap-1.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={selectedOriginSource === 'active'}
+                    onClick={() => onSelectOriginSource('active')}
+                    data-testid="slideshow-qr-origin-active-btn"
+                    title={activeOrigin}
+                    className={`cursor-pointer min-h-8 px-2 py-1 rounded-lg text-[11px] font-semibold border truncate transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                      selectedOriginSource === 'active'
+                        ? 'bg-amber-400 text-stone-950 border-amber-300'
+                        : 'bg-stone-800/90 text-stone-100 border-white/15 hover:bg-stone-700'
+                    }`}
+                  >
+                    Current Host
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={selectedOriginSource === 'configured'}
+                    onClick={() => onSelectOriginSource('configured')}
+                    data-testid="slideshow-qr-origin-configured-btn"
+                    title={configuredOrigin}
+                    className={`cursor-pointer min-h-8 px-2 py-1 rounded-lg text-[11px] font-semibold border truncate transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                      selectedOriginSource === 'configured'
+                        ? 'bg-amber-400 text-stone-950 border-amber-300'
+                        : 'bg-stone-800/90 text-stone-100 border-white/15 hover:bg-stone-700'
+                    }`}
+                  >
+                    Configured URL
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </aside>
