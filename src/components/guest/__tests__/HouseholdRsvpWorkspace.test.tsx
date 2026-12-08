@@ -1330,4 +1330,137 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       })
     ).toBeInTheDocument();
   });
+
+  it('supports per-event All Attending / All Declined bulk toggles, inline receipt card with scroll/focus handoff, Print Receipt, and dirty-state submit buttons', async () => {
+    const scrollIntoViewMock = jest.fn();
+    const printMock = jest.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const origPrint = window.print;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+    Object.defineProperty(window, 'print', {
+      configurable: true,
+      writable: true,
+      value: printMock,
+    });
+
+    try {
+      mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/schedule')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+          };
+        }
+        if (url.includes('/api/rsvp') && !url.includes('/draft') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: body.rsvps.map((r: any, idx: number) => ({ id: `saved-${idx}`, ...r })),
+              emailReceipt: {
+                status: 'sent',
+                maskedEmail: 'a***x@example.com',
+              },
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      });
+
+      const { container } = render(
+        <ToastProvider>
+          <HouseholdRsvpWorkspace invitationCode="BULK26" guestName="Alex Rivera" />
+        </ToastProvider>
+      );
+
+      await screen.findByTestId('household-rsvp-workspace');
+
+      const topSubmitBtn = screen.getByTestId('rsvp-workspace-submit-all');
+      const bottomSubmitBtn = screen.getByTestId('rsvp-workspace-submit-all-bottom');
+      expect(topSubmitBtn).toBeEnabled();
+      expect(topSubmitBtn).toHaveTextContent('Submit All RSVPs');
+      expect(bottomSubmitBtn).toBeEnabled();
+      expect(bottomSubmitBtn).toHaveTextContent('Submit All RSVPs');
+
+      // Click All Attending on Welcome Drinks -> updates counter to 2 of 2 Attending in one click
+      fireEvent.click(screen.getByTestId('rsvp-all-attending-se-welcome'));
+      expect(screen.getByTestId('rsvp-attending-counter-se-welcome')).toHaveTextContent(
+        '2 of 2 Attending'
+      );
+
+      // Click All Attending on Reception Dinner, trigger validation error for missing meals, then click All Declined -> clears errors and counter to 0
+      fireEvent.click(screen.getByTestId('rsvp-all-attending-se-reception'));
+      expect(screen.getByTestId('rsvp-attending-counter-se-reception')).toHaveTextContent(
+        '2 of 2 Attending'
+      );
+      fireEvent.click(bottomSubmitBtn);
+      expect(await screen.findByTestId('rsvp-workspace-error-banner')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('rsvp-all-declined-se-reception'));
+      expect(screen.getByTestId('rsvp-attending-counter-se-reception')).toHaveTextContent(
+        '0 of 2 Attending'
+      );
+      expect(screen.queryByTestId('rsvp-workspace-error-banner')).not.toBeInTheDocument();
+
+      // Provide real name for attending plus-one on Welcome Drinks
+      const plusOneCard = screen.getByTestId('household-member-card-m-plusone');
+      fireEvent.change(within(plusOneCard).getByLabelText(/Full Name/i), {
+        target: { value: 'Jordan Taylor' },
+      });
+
+      // Submit via bottom button
+      fireEvent.click(bottomSubmitBtn);
+
+      // Inline confirmation receipt card renders with events, masked email, and Print Receipt button
+      const receiptCard = await screen.findByTestId('rsvp-workspace-success-banner');
+      expect(receiptCard).toHaveTextContent('RSVP Confirmation Receipt');
+      expect(receiptCard).toHaveTextContent('Confirmation email sent to a***x@example.com');
+      expect(screen.getByTestId('rsvp-receipt-row-se-welcome')).toHaveTextContent('2 of 2 Attending');
+      expect(screen.getByTestId('rsvp-receipt-row-se-reception')).toHaveTextContent('0 of 2 Attending');
+
+      // Scroll and focus handoff ran
+      await waitFor(() => {
+        expect(scrollIntoViewMock).toHaveBeenCalled();
+        expect(screen.getByTestId('rsvp-receipt-heading')).toHaveFocus();
+      });
+
+      // Print Receipt button triggers window.print
+      fireEvent.click(screen.getByTestId('rsvp-receipt-print-button'));
+      expect(printMock).toHaveBeenCalledTimes(1);
+
+      // Collapsible toggle hides and shows receipt details
+      fireEvent.click(screen.getByTestId('rsvp-receipt-toggle-button'));
+      expect(screen.queryByTestId('rsvp-receipt-details')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('rsvp-receipt-toggle-button'));
+      expect(screen.getByTestId('rsvp-receipt-details')).toBeInTheDocument();
+
+      // Both submit buttons are now disabled with All RSVPs Saved
+      expect(topSubmitBtn).toBeDisabled();
+      expect(topSubmitBtn).toHaveTextContent('All RSVPs Saved');
+      expect(bottomSubmitBtn).toBeDisabled();
+      expect(bottomSubmitBtn).toHaveTextContent('All RSVPs Saved');
+
+      // Editing any member attendance immediately re-enables both buttons with Submit All RSVPs
+      const receptionAlexRow = screen.getByTestId('rsvp-member-row-se-reception-m-primary');
+      fireEvent.click(within(receptionAlexRow).getByRole('radio', { name: 'Attending' }));
+      expect(topSubmitBtn).toBeEnabled();
+      expect(topSubmitBtn).toHaveTextContent('Submit All RSVPs');
+      expect(bottomSubmitBtn).toBeEnabled();
+      expect(bottomSubmitBtn).toHaveTextContent('Submit All RSVPs');
+
+      const axeResults = await axe(container);
+      expect(axeResults).toHaveNoViolations();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      Object.defineProperty(window, 'print', {
+        configurable: true,
+        writable: true,
+        value: origPrint,
+      });
+    }
+  });
 });

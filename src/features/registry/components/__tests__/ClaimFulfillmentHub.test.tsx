@@ -127,6 +127,7 @@ const mockMultiHoldResponse: ClaimHubResponse = {
 describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    window.localStorage.clear();
     window.sessionStorage.clear();
     mockedCheckAdminClient.mockResolvedValue(false);
   });

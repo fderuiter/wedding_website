@@ -24,6 +24,7 @@ interface MockRegistryState {
   spdxV23BySubject?: Record<string, unknown>;
   spdxLegacyBySubject?: Record<string, unknown>;
   dockerCalls: string[][];
+  dockerConfigPaths?: string[];
   ghCalls: string[][];
   skopeoCalls: string[][];
 }
@@ -176,10 +177,19 @@ function setupMockCliHarness(initialState: MockRegistryState): {
 
   const mockDocker = `#!/usr/bin/env node
 const fs = require('fs');
+const path = require('path');
 const stateFile = process.env.MOCK_STATE_FILE;
 const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const args = process.argv.slice(2);
 state.dockerCalls.push(args);
+if (args[0] === 'login' && process.env.DOCKER_CONFIG) {
+  state.dockerConfigPaths = state.dockerConfigPaths || [];
+  state.dockerConfigPaths.push(process.env.DOCKER_CONFIG);
+  fs.writeFileSync(
+    path.join(process.env.DOCKER_CONFIG, 'config.json'),
+    JSON.stringify({ auths: { 'ghcr.io': { auth: 'mock-credentials' } } })
+  );
+}
 fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
 
 if (args[0] === 'login') {
@@ -659,6 +669,112 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
         harness.cleanup();
       }
     });
+
+    it('removes temporary DOCKER_CONFIG directory after inspect-preflight succeeds, falls back, or fails', () => {
+      // 1. Normal promotion success (exit 0)
+      const successHarness = setupMockCliHarness(buildValidState());
+      const successRunnerTemp = path.join(successHarness.tmpDir, 'runner-temp');
+      fs.mkdirSync(successRunnerTemp, { recursive: true });
+      try {
+        execFileSync('bash', [PROMOTION_SCRIPT, 'inspect-preflight'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${successHarness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: successHarness.stateFile,
+            GITHUB_OUTPUT: successHarness.outputFile,
+            GITHUB_STEP_SUMMARY: successHarness.summaryFile,
+            RUNNER_TEMP: successRunnerTemp,
+            GH_TOKEN: 'ghs_test_token',
+            GITHUB_ACTOR_LOGIN: 'fderuiter',
+            EVENT_NAME: 'push',
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          },
+          encoding: 'utf8',
+        });
+
+        const dockerConfigPaths = successHarness.readState().dockerConfigPaths ?? [];
+        expect(dockerConfigPaths).toHaveLength(1);
+        expect(dockerConfigPaths[0]).toMatch(
+          new RegExp(`^${successRunnerTemp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/docker-config-`)
+        );
+        expect(fs.existsSync(dockerConfigPaths[0])).toBe(false);
+        expect(
+          fs.readdirSync(successRunnerTemp).filter((entry) => entry.startsWith('docker-config-'))
+        ).toHaveLength(0);
+      } finally {
+        successHarness.cleanup();
+      }
+
+      // 2. Fallback exit via fallback_to_build (exit 0)
+      const fallbackState = buildValidState();
+      fallbackState.tagDigest = undefined;
+      const fallbackHarness = setupMockCliHarness(fallbackState);
+      const fallbackRunnerTemp = path.join(fallbackHarness.tmpDir, 'runner-temp');
+      fs.mkdirSync(fallbackRunnerTemp, { recursive: true });
+      try {
+        execFileSync('bash', [PROMOTION_SCRIPT, 'inspect-preflight'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${fallbackHarness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: fallbackHarness.stateFile,
+            GITHUB_OUTPUT: fallbackHarness.outputFile,
+            RUNNER_TEMP: fallbackRunnerTemp,
+            GH_TOKEN: 'ghs_test_token',
+            GITHUB_ACTOR_LOGIN: 'fderuiter',
+            EVENT_NAME: 'push',
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          },
+          encoding: 'utf8',
+        });
+
+        const dockerConfigPaths = fallbackHarness.readState().dockerConfigPaths ?? [];
+        expect(dockerConfigPaths).toHaveLength(1);
+        expect(fs.existsSync(dockerConfigPaths[0])).toBe(false);
+        expect(
+          fs.readdirSync(fallbackRunnerTemp).filter((entry) => entry.startsWith('docker-config-'))
+        ).toHaveLength(0);
+      } finally {
+        fallbackHarness.cleanup();
+      }
+
+      // 3. Non-zero failure after docker login (missing GITHUB_OUTPUT)
+      const failHarness = setupMockCliHarness(buildValidState());
+      const failRunnerTemp = path.join(failHarness.tmpDir, 'runner-temp');
+      fs.mkdirSync(failRunnerTemp, { recursive: true });
+      try {
+        expect(() =>
+          execFileSync('bash', [PROMOTION_SCRIPT, 'inspect-preflight'], {
+            cwd: REPO_ROOT,
+            env: {
+              ...process.env,
+              PATH: `${failHarness.binDir}:${process.env.PATH ?? ''}`,
+              MOCK_STATE_FILE: failHarness.stateFile,
+              GITHUB_OUTPUT: '',
+              RUNNER_TEMP: failRunnerTemp,
+              GH_TOKEN: 'ghs_test_token',
+              GITHUB_ACTOR_LOGIN: 'fderuiter',
+              EVENT_NAME: 'push',
+              RESOLVED_SHA: TARGET_SHA,
+              GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            },
+            stdio: 'pipe',
+          })
+        ).toThrow();
+
+        const dockerConfigPaths = failHarness.readState().dockerConfigPaths ?? [];
+        expect(dockerConfigPaths).toHaveLength(1);
+        expect(fs.existsSync(dockerConfigPaths[0])).toBe(false);
+        expect(
+          fs.readdirSync(failRunnerTemp).filter((entry) => entry.startsWith('docker-config-'))
+        ).toHaveLength(0);
+      } finally {
+        failHarness.cleanup();
+      }
+    });
   });
 
   describe('scripts/ghcr-release-promotion.sh publish promotion subcommands', () => {
@@ -1011,6 +1127,83 @@ process.exit(0);
         ).toThrow();
       } finally {
         emptyHarness.cleanup();
+      }
+    });
+
+    it('removes temporary DOCKER_CONFIG directory after extract-release-sboms succeeds or fails', () => {
+      // 1. Normal extraction success (exit 0)
+      const successHarness = setupMockCliHarness(buildValidState());
+      const successRunnerTemp = path.join(successHarness.tmpDir, 'runner-temp');
+      const releaseSbomDir = path.join(successHarness.tmpDir, 'release-sboms');
+      fs.mkdirSync(successRunnerTemp, { recursive: true });
+      try {
+        execFileSync('bash', [PROMOTION_SCRIPT, 'extract-release-sboms'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${successHarness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: successHarness.stateFile,
+            GITHUB_OUTPUT: successHarness.outputFile,
+            RUNNER_TEMP: successRunnerTemp,
+            GH_TOKEN: 'ghs_test_token',
+            GITHUB_ACTOR_LOGIN: 'fderuiter',
+            TAG_NAME: 'v0.1.0',
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            REPO_OWNER: 'fderuiter',
+            SIGNER_WORKFLOW: 'fderuiter/wedding_website/.github/workflows/publish-artifact.yml',
+            RELEASE_SBOM_DIR: releaseSbomDir,
+          },
+          encoding: 'utf8',
+        });
+
+        const dockerConfigPaths = successHarness.readState().dockerConfigPaths ?? [];
+        expect(dockerConfigPaths).toHaveLength(1);
+        expect(dockerConfigPaths[0]).toMatch(
+          new RegExp(`^${successRunnerTemp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/docker-config-`)
+        );
+        expect(fs.existsSync(dockerConfigPaths[0])).toBe(false);
+        expect(
+          fs.readdirSync(successRunnerTemp).filter((entry) => entry.startsWith('docker-config-'))
+        ).toHaveLength(0);
+      } finally {
+        successHarness.cleanup();
+      }
+
+      // 2. Non-zero failure after docker login (missing tag digest)
+      const failState = buildValidState();
+      failState.tagDigest = undefined;
+      const failHarness = setupMockCliHarness(failState);
+      const failRunnerTemp = path.join(failHarness.tmpDir, 'runner-temp');
+      fs.mkdirSync(failRunnerTemp, { recursive: true });
+      try {
+        expect(() =>
+          execFileSync('bash', [PROMOTION_SCRIPT, 'extract-release-sboms'], {
+            cwd: REPO_ROOT,
+            env: {
+              ...process.env,
+              PATH: `${failHarness.binDir}:${process.env.PATH ?? ''}`,
+              MOCK_STATE_FILE: failHarness.stateFile,
+              RUNNER_TEMP: failRunnerTemp,
+              GH_TOKEN: 'ghs_test_token',
+              GITHUB_ACTOR_LOGIN: 'fderuiter',
+              TAG_NAME: 'v0.1.0',
+              RESOLVED_SHA: TARGET_SHA,
+              GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+              RELEASE_SBOM_DIR: path.join(failHarness.tmpDir, 'bad-sboms'),
+            },
+            stdio: 'pipe',
+          })
+        ).toThrow();
+
+        const dockerConfigPaths = failHarness.readState().dockerConfigPaths ?? [];
+        expect(dockerConfigPaths).toHaveLength(1);
+        expect(fs.existsSync(dockerConfigPaths[0])).toBe(false);
+        expect(
+          fs.readdirSync(failRunnerTemp).filter((entry) => entry.startsWith('docker-config-'))
+        ).toHaveLength(0);
+      } finally {
+        failHarness.cleanup();
       }
     });
   });
