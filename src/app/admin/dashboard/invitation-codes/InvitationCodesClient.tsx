@@ -610,7 +610,31 @@ export default function InvitationCodesDashboardPage() {
   >(undefined);
   const [isAddressMatchReviewOpen, setIsAddressMatchReviewOpen] = useState(false);
   const [isMergingAddressMatches, setIsMergingAddressMatches] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('search');
+      if (param && param.trim()) {
+        return param.trim();
+      }
+    }
+    return '';
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const param = new URLSearchParams(window.location.search).get('search');
+    const trimmed = param?.trim();
+    if (!trimmed) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setSearchQuery(trimmed);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [statusFilter, setStatusFilter] = useState<'all' | 'redeemed' | 'unused'>('all');
   const [addressFilter, setAddressFilter] = useState<'all' | 'complete' | 'missing'>('all');
   const [dietaryFilter, setDietaryFilter] = useState<string>('all');

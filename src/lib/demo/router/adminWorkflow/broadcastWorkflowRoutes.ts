@@ -285,37 +285,90 @@ export async function handleDemoBroadcastWorkflowRoutes(
   if (path === '/api/admin/broadcast/retry' && method === 'POST') {
     const body = await parseJsonBody(init, rawInput);
     const broadcastId = typeof body.broadcastId === 'string' ? body.broadcastId : '';
+    const recipientIds = Array.isArray(body.recipientIds)
+      ? body.recipientIds.filter((id): id is string => typeof id === 'string' && Boolean(id))
+      : [];
+    const hasExplicitRecipients = recipientIds.length > 0;
     const nowIso = new Date().toISOString();
-    let retriedCount = 0;
+    let attemptedCount = 0;
+    let sentCount = 0;
+    let failedCount = 0;
+    let missingContactCount = 0;
+    let updatedDto: ReturnType<typeof toBroadcastHistoryDto> | null = null;
 
     mutateActiveDataset((current) => ({
       ...current,
       broadcastMessages: current.broadcastMessages.map((msg) => {
         if (msg.id !== broadcastId) return msg;
         const nextRecipients = msg.recipients.map((r) => {
-          if (r.status === 'FAILED' || r.status === 'PENDING') {
-            retriedCount += 1;
-            return { ...r, status: 'SENT' as const, sentAt: nowIso, errorMessage: null };
+          const shouldRetry = hasExplicitRecipients
+            ? recipientIds.includes(r.id)
+            : r.status === 'FAILED' || r.status === 'PENDING';
+          if (!shouldRetry) return r;
+          attemptedCount += 1;
+          const guest = r.invitationCodeId
+            ? current.guests.find((g) => g.id === r.invitationCodeId)
+            : null;
+          const liveDest =
+            msg.channel === 'SMS'
+              ? guest?.extraFields && typeof (guest.extraFields as Record<string, unknown>).phone === 'string'
+                ? String((guest.extraFields as Record<string, unknown>).phone).trim()
+                : (r.recipientEmail && r.recipientEmail !== 'Missing Contact Info' ? r.recipientEmail : '')
+              : guest?.email?.trim() ||
+                (r.recipientEmail && r.recipientEmail !== 'Missing Contact Info' ? r.recipientEmail : '');
+
+          if (!liveDest) {
+            failedCount += 1;
+            missingContactCount += 1;
+            return {
+              ...r,
+              recipientEmail: 'Missing Contact Info',
+              status: 'FAILED' as const,
+              errorMessage: msg.channel === 'SMS' ? 'Missing phone number' : 'Missing email address',
+            };
           }
-          return r;
+          sentCount += 1;
+          return {
+            ...r,
+            recipientEmail: liveDest,
+            status: 'SENT' as const,
+            sentAt: nowIso,
+            errorMessage: null,
+          };
         });
-        return {
+        const totalSent = nextRecipients.filter((r) => r.status === 'SENT' || r.status === 'VIEWED').length;
+        const totalFailed = nextRecipients.filter((r) => r.status === 'FAILED').length;
+        const nextStatus: DemoBroadcastRecord['status'] =
+          totalFailed === 0 ? 'SENT' : totalSent > 0 ? 'PARTIAL' : 'FAILED';
+        const updatedRecord: DemoBroadcastRecord = {
           ...msg,
-          status: 'SENT',
-          failedCount: 0,
-          sentCount: nextRecipients.length,
+          status: nextStatus,
+          failedCount: totalFailed,
+          sentCount: totalSent,
           sentAt: msg.sentAt || nowIso,
           updatedAt: nowIso,
           recipients: nextRecipients,
         };
+        updatedDto = toBroadcastHistoryDto(updatedRecord);
+        return updatedRecord;
       }),
     }));
 
+    const retrySummary = {
+      attemptedCount,
+      sentCount,
+      failedCount,
+      missingContactCount,
+    };
+    const payload = {
+      ...(updatedDto ?? {}),
+      retriedCount: attemptedCount,
+      retrySummary,
+    };
     return jsonResponse({
       success: true,
-      retriedCount,
-      sentCount: retriedCount,
-      data: { retriedCount, sentCount: retriedCount },
+      ...payload,
+      data: payload,
     });
   }
 

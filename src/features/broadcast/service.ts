@@ -102,10 +102,13 @@ import {
   BroadcastTargetFilters,
   BroadcastHistoryItem,
   BroadcastHistoryQueryOptions,
+  BroadcastRetrySummary,
   DispatchResult,
   BroadcastChannel,
   BroadcastTemplateContext,
 } from './types';
+
+const MISSING_CONTACT_PLACEHOLDER = 'Missing Contact Info';
 
 type FinalBroadcastStatus = 'SENT' | 'PARTIALLY_SENT' | 'FAILED';
 
@@ -122,9 +125,53 @@ interface PreparedBroadcastRecipient {
 interface RecipientDispatchTarget {
   recipientId: string;
   destination: string;
+  previousDestination?: string;
   guestName: string;
   code?: string | null;
   householdName?: string | null;
+}
+
+function getMissingContactError(channel: BroadcastChannel): string {
+  return `Missing ${channel === 'EMAIL' ? 'email address' : 'phone number'}`;
+}
+
+function resolveRetryDestination(
+  recipient: {
+    invitationCodeId?: string | null;
+    destination?: string | null;
+    invitationCode?: {
+      code?: string | null;
+      householdName?: string | null;
+      email?: string | null;
+      extraFields?: unknown;
+      members?: unknown;
+    } | null;
+  },
+  channel: BroadcastChannel
+): { destination: string; hasValidContact: boolean } {
+  const invitationCode = recipient.invitationCode;
+  const hasLiveContactFields =
+    Boolean(invitationCode) &&
+    ('email' in invitationCode! ||
+      'extraFields' in invitationCode! ||
+      'members' in invitationCode!);
+
+  if (hasLiveContactFields) {
+    const liveContact =
+      channel === 'EMAIL'
+        ? getGuestEmail(invitationCode)
+        : getGuestPhone(invitationCode);
+    if (liveContact && liveContact !== MISSING_CONTACT_PLACEHOLDER) {
+      return { destination: liveContact, hasValidContact: true };
+    }
+    return { destination: MISSING_CONTACT_PLACEHOLDER, hasValidContact: false };
+  }
+
+  const stored = typeof recipient.destination === 'string' ? recipient.destination.trim() : '';
+  if (stored && stored !== MISSING_CONTACT_PLACEHOLDER) {
+    return { destination: stored, hasValidContact: true };
+  }
+  return { destination: MISSING_CONTACT_PLACEHOLDER, hasValidContact: false };
 }
 
 interface RecipientBatchOutcome {
@@ -566,17 +613,42 @@ export class BroadcastService {
 
     const successfulRecipientIds: string[] = [];
     const failedRecipientIdsByError = new Map<string, string[]>();
+    const destinationChangedSuccesses: Array<{ recipientId: string; destination: string }> = [];
+    const destinationChangedFailures: Array<{
+      recipientId: string;
+      destination: string;
+      error: string;
+    }> = [];
 
     for (const { target, result } of outcomes) {
+      const destinationChanged =
+        target.previousDestination !== undefined &&
+        target.destination !== target.previousDestination;
+
       if (result.success) {
-        successfulRecipientIds.push(target.recipientId);
+        if (destinationChanged) {
+          destinationChangedSuccesses.push({
+            recipientId: target.recipientId,
+            destination: target.destination,
+          });
+        } else {
+          successfulRecipientIds.push(target.recipientId);
+        }
       } else {
         const errorText = result.error || fallbackError;
-        const group = failedRecipientIdsByError.get(errorText);
-        if (group) {
-          group.push(target.recipientId);
+        if (destinationChanged) {
+          destinationChangedFailures.push({
+            recipientId: target.recipientId,
+            destination: target.destination,
+            error: errorText,
+          });
         } else {
-          failedRecipientIdsByError.set(errorText, [target.recipientId]);
+          const group = failedRecipientIdsByError.get(errorText);
+          if (group) {
+            group.push(target.recipientId);
+          } else {
+            failedRecipientIdsByError.set(errorText, [target.recipientId]);
+          }
         }
       }
     }
@@ -586,9 +658,36 @@ export class BroadcastService {
     };
     const canUpdateMany = typeof recipientDelegate?.updateMany === 'function';
     const writeOperations: Array<() => Promise<unknown>> = [];
+    const sentAt = new Date();
+
+    for (const item of destinationChangedSuccesses) {
+      writeOperations.push(() =>
+        prisma.broadcastRecipient.update({
+          where: { id: item.recipientId },
+          data: {
+            destination: item.destination,
+            status: 'SENT',
+            error: null,
+            sentAt,
+          },
+        })
+      );
+    }
+
+    for (const item of destinationChangedFailures) {
+      writeOperations.push(() =>
+        prisma.broadcastRecipient.update({
+          where: { id: item.recipientId },
+          data: {
+            destination: item.destination,
+            status: 'FAILED',
+            error: item.error,
+          },
+        })
+      );
+    }
 
     if (successfulRecipientIds.length > 0) {
-      const sentAt = new Date();
       if (canUpdateMany) {
         writeOperations.push(() =>
           prisma.broadcastRecipient.updateMany({
@@ -1397,7 +1496,8 @@ export class BroadcastService {
   }
 
   /**
-   * Retries dispatches for failed recipients in a broadcast.
+   * Retries dispatches for failed or pending undelivered recipients in a broadcast,
+   * refreshing live guest contact info before dispatch.
    */
   static async retryFailedRecipients(
     broadcastId: string,
@@ -1408,7 +1508,7 @@ export class BroadcastService {
     const hasExplicitRecipients = Boolean(recipientIds && recipientIds.length > 0);
     const recipientWhere: Prisma.BroadcastRecipientWhereInput = hasExplicitRecipients
       ? { id: { in: recipientIds } }
-      : { status: 'FAILED' };
+      : { status: { in: ['FAILED', 'PENDING'] } };
 
     const broadcast = await prisma.broadcastMessage.findUnique({
       where: { id: broadcastId },
@@ -1417,6 +1517,7 @@ export class BroadcastService {
           where: recipientWhere,
           select: {
             id: true,
+            invitationCodeId: true,
             destination: true,
             guestName: true,
             status: true,
@@ -1424,6 +1525,17 @@ export class BroadcastService {
               select: {
                 code: true,
                 householdName: true,
+                email: true,
+                extraFields: true,
+                members: {
+                  select: {
+                    role: true,
+                    email: true,
+                    phone: true,
+                    displayOrder: true,
+                  },
+                  orderBy: { displayOrder: 'asc' },
+                },
               },
             },
           },
@@ -1435,38 +1547,67 @@ export class BroadcastService {
       throw new Error('Broadcast message not found.');
     }
 
-    const failedRecipients = (broadcast.recipients ?? []).filter((r) => {
-      if (recipientIds && recipientIds.length > 0) {
-        return recipientIds.includes(r.id);
+    const retryableRecipients = (broadcast.recipients ?? []).filter((r) => {
+      if (hasExplicitRecipients) {
+        return recipientIds!.includes(r.id);
       }
-      return r.status === 'FAILED';
+      return r.status === 'FAILED' || r.status === 'PENDING';
     });
 
-    if (failedRecipients.length === 0) {
+    if (retryableRecipients.length === 0) {
       return broadcast;
     }
 
+    const channel = broadcast.channel as BroadcastChannel;
+    const missingContactError = getMissingContactError(channel);
     const { baseUrl, baseUrlWarning } = resolveBroadcastBaseUrl(
       (config as any)?.baseUrl,
       requestOrigin
     );
-    const targets: RecipientDispatchTarget[] = failedRecipients.map((recipient) => ({
-      recipientId: recipient.id,
-      destination: recipient.destination,
-      guestName: recipient.guestName,
-      code: recipient.invitationCode?.code,
-      householdName: recipient.invitationCode?.householdName,
-    }));
 
-    await this.runThrottledRecipientBatches({
-      targets,
-      channel: broadcast.channel as BroadcastChannel,
-      subject: broadcast.subject,
-      body: broadcast.body,
-      config,
-      baseUrl,
-      persistBatch: (outcomes) => this.persistRetryBatch(outcomes),
-    });
+    const targets: RecipientDispatchTarget[] = [];
+    const missingContactOutcomes: RecipientBatchOutcome[] = [];
+
+    for (const recipient of retryableRecipients) {
+      const resolved = resolveRetryDestination(recipient, channel);
+      const target: RecipientDispatchTarget = {
+        recipientId: recipient.id,
+        destination: resolved.destination,
+        previousDestination: recipient.destination,
+        guestName: recipient.guestName,
+        code: recipient.invitationCode?.code,
+        householdName: recipient.invitationCode?.householdName,
+      };
+
+      if (!resolved.hasValidContact) {
+        missingContactOutcomes.push({
+          target,
+          result: {
+            success: false,
+            error: missingContactError,
+          },
+        });
+      } else {
+        targets.push(target);
+      }
+    }
+
+    if (missingContactOutcomes.length > 0) {
+      await this.persistRetryBatch(missingContactOutcomes);
+    }
+
+    const dispatchCounts =
+      targets.length > 0
+        ? await this.runThrottledRecipientBatches({
+          targets,
+          channel,
+          subject: broadcast.subject,
+          body: broadcast.body,
+          config,
+          baseUrl,
+          persistBatch: (outcomes) => this.persistRetryBatch(outcomes),
+        })
+        : { sentCount: 0, failedCount: 0 };
 
     const [sentCount, failedCount] = await Promise.all([
       prisma.broadcastRecipient.count({
@@ -1488,8 +1629,17 @@ export class BroadcastService {
       },
     });
 
-    return baseUrlWarning && updatedBroadcast
-      ? { ...updatedBroadcast, baseUrlWarning }
-      : updatedBroadcast;
+    const retrySummary: BroadcastRetrySummary = {
+      attemptedCount: retryableRecipients.length,
+      sentCount: dispatchCounts.sentCount,
+      failedCount: missingContactOutcomes.length + dispatchCounts.failedCount,
+      missingContactCount: missingContactOutcomes.length,
+    };
+
+    return {
+      ...updatedBroadcast,
+      ...(baseUrlWarning ? { baseUrlWarning } : {}),
+      retrySummary,
+    };
   }
 }

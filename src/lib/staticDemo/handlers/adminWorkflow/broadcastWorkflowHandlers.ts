@@ -315,31 +315,75 @@ export async function handleBroadcastWorkflowRoutes(
     const body = await readJsonBody(request);
     const broadcastId =
       typeof body.broadcastId === 'string' ? body.broadcastId : '';
-    const retried = store.mutate((draft) => {
+    const recipientIds = Array.isArray(body.recipientIds)
+      ? body.recipientIds.filter((id): id is string => typeof id === 'string' && Boolean(id))
+      : [];
+    const hasExplicitRecipients = recipientIds.length > 0;
+    const outcome = store.mutate((draft) => {
       const nowIso = new Date().toISOString();
       const msg = draft.broadcastMessage.find((m) => m.id === broadcastId);
-      let count = 0;
+      let attemptedCount = 0;
+      let sentCount = 0;
+      let failedCount = 0;
+      let missingContactCount = 0;
       for (const r of draft.broadcastRecipient) {
-        if (r.broadcastId === broadcastId && r.status !== 'SENT') {
+        if (r.broadcastId !== broadcastId) continue;
+        const shouldRetry = hasExplicitRecipients
+          ? recipientIds.includes(r.id)
+          : r.status === 'FAILED' || r.status === 'PENDING';
+        if (!shouldRetry) continue;
+        attemptedCount += 1;
+        const guest = r.invitationCodeId
+          ? draft.invitationCode.find((g) => g.id === r.invitationCodeId)
+          : null;
+        const liveDest =
+          msg?.channel === 'SMS'
+            ? (guest?.extraFields && typeof guest.extraFields.phone === 'string' && guest.extraFields.phone.trim()) ||
+              (r.destination && r.destination !== 'Missing Contact Info' ? r.destination : '')
+            : (guest?.email?.trim()) ||
+              (r.destination && r.destination !== 'Missing Contact Info' ? r.destination : '');
+        if (!liveDest) {
+          r.destination = 'Missing Contact Info';
+          r.status = 'FAILED';
+          r.error = msg?.channel === 'SMS' ? 'Missing phone number' : 'Missing email address';
+          r.updatedAt = nowIso;
+          failedCount += 1;
+          missingContactCount += 1;
+        } else {
+          r.destination = liveDest;
           r.status = 'SENT';
           r.sentAt = nowIso;
           r.error = null;
-          count += 1;
+          r.updatedAt = nowIso;
+          sentCount += 1;
         }
       }
       if (msg) {
-        msg.status = 'SENT';
-        msg.failedCount = 0;
-        msg.sentCount = msg.totalRecipients;
-        msg.sentAt = nowIso;
+        const recipients = draft.broadcastRecipient.filter((r) => r.broadcastId === broadcastId);
+        const totalSent = recipients.filter((r) => r.status === 'SENT' || r.status === 'VIEWED').length;
+        const totalFailed = recipients.filter((r) => r.status === 'FAILED').length;
+        msg.status = totalFailed === 0 ? 'SENT' : totalSent > 0 ? 'PARTIALLY_SENT' : 'FAILED';
+        msg.failedCount = totalFailed;
+        msg.sentCount = totalSent;
+        msg.sentAt = msg.sentAt || nowIso;
         msg.updatedAt = nowIso;
       }
-      return count;
+      return {
+        msg: msg ? { ...msg } : null,
+        retrySummary: {
+          attemptedCount,
+          sentCount,
+          failedCount,
+          missingContactCount,
+        },
+      };
     });
     return wrapMiddlewareJson({
+      ...(outcome.msg ?? {}),
       success: true,
-      retriedCount: retried,
-      sentCount: retried,
+      retriedCount: outcome.retrySummary.attemptedCount,
+      sentCount: outcome.msg?.sentCount ?? outcome.retrySummary.sentCount,
+      retrySummary: outcome.retrySummary,
     });
   }
 

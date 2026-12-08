@@ -1352,9 +1352,10 @@ describe('BroadcastService', () => {
         where: { id: 'b-mixed' },
         include: {
           recipients: {
-            where: { status: 'FAILED' },
+            where: { status: { in: ['FAILED', 'PENDING'] } },
             select: {
               id: true,
+              invitationCodeId: true,
               destination: true,
               guestName: true,
               status: true,
@@ -1362,6 +1363,17 @@ describe('BroadcastService', () => {
                 select: {
                   code: true,
                   householdName: true,
+                  email: true,
+                  extraFields: true,
+                  members: {
+                    select: {
+                      role: true,
+                      email: true,
+                      phone: true,
+                      displayOrder: true,
+                    },
+                    orderBy: { displayOrder: 'asc' },
+                  },
                 },
               },
             },
@@ -1507,6 +1519,7 @@ describe('BroadcastService', () => {
             where: { id: { in: ['r-1'] } },
             select: {
               id: true,
+              invitationCodeId: true,
               destination: true,
               guestName: true,
               status: true,
@@ -1514,6 +1527,17 @@ describe('BroadcastService', () => {
                 select: {
                   code: true,
                   householdName: true,
+                  email: true,
+                  extraFields: true,
+                  members: {
+                    select: {
+                      role: true,
+                      email: true,
+                      phone: true,
+                      displayOrder: true,
+                    },
+                    orderBy: { displayOrder: 'asc' },
+                  },
                 },
               },
             },
@@ -1700,6 +1724,361 @@ describe('BroadcastService', () => {
           process.env.ALLOWED_HOSTS = originalAllowedHosts;
         }
       }
+    });
+
+    it('refreshes live guest email from InvitationCode and adult HouseholdMember, updates destination, and reports retrySummary', async () => {
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        weddingDate: new Date('2026-10-25'),
+        venueName: 'Grand Hall',
+        emailProvider: 'smtp',
+        broadcastBatchSize: 10,
+        broadcastBatchDelayMs: 0,
+      });
+
+      const recipients = [
+        {
+          id: 'r-updated-primary',
+          invitationCodeId: 'inv-1',
+          guestName: 'Elena Vance',
+          destination: 'Missing Contact Info',
+          status: 'FAILED',
+          invitationCode: {
+            code: 'ELENA26',
+            householdName: 'Vance Household',
+            email: 'elena.updated@example.com',
+            extraFields: null,
+            members: [],
+          },
+        },
+        {
+          id: 'r-updated-member',
+          invitationCodeId: 'inv-2',
+          guestName: 'Marcus Chen',
+          destination: 'stale@example.com',
+          status: 'FAILED',
+          invitationCode: {
+            code: 'MARCUS26',
+            householdName: 'Chen Household',
+            email: null,
+            extraFields: null,
+            members: [
+              { role: 'CHILD', email: 'kid@example.com', phone: null, displayOrder: 0 },
+              { role: 'ADULT', email: 'partner@example.com', phone: null, displayOrder: 1 },
+            ],
+          },
+        },
+      ];
+
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'b-live-email',
+        channel: 'EMAIL',
+        subject: 'Shuttle Update',
+        body: 'Hi {{guestName}}',
+        recipients,
+      });
+
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValueOnce({}).mockResolvedValueOnce({});
+      (prisma.broadcastRecipient.count as jest.Mock)
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(0);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-live-email',
+        status: 'SENT',
+        sentCount: 2,
+        failedCount: 0,
+      });
+
+      const res = await BroadcastService.retryFailedRecipients('b-live-email');
+
+      expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+      expect(sendEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ to: 'elena.updated@example.com' })
+      );
+      expect(sendEmailSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ to: 'partner@example.com' })
+      );
+      expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith({
+        where: { id: 'r-updated-primary' },
+        data: {
+          destination: 'elena.updated@example.com',
+          status: 'SENT',
+          error: null,
+          sentAt: expect.any(Date),
+        },
+      });
+      expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith({
+        where: { id: 'r-updated-member' },
+        data: {
+          destination: 'partner@example.com',
+          status: 'SENT',
+          error: null,
+          sentAt: expect.any(Date),
+        },
+      });
+      expect((res as any).retrySummary).toEqual({
+        attemptedCount: 2,
+        sentCount: 2,
+        failedCount: 0,
+        missingContactCount: 0,
+      });
+
+      sendEmailSpy.mockRestore();
+    });
+
+    it('refreshes live SMS phone from extraFields/members and updates destination in database', async () => {
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        weddingDate: new Date('2026-10-25'),
+        venueName: 'Grand Hall',
+        smsProvider: 'twilio',
+        broadcastBatchSize: 10,
+        broadcastBatchDelayMs: 0,
+      });
+
+      const recipients = [
+        {
+          id: 'r-sms-live',
+          invitationCodeId: 'inv-sms',
+          guestName: 'Alex Rivera',
+          destination: 'Missing Contact Info',
+          status: 'FAILED',
+          invitationCode: {
+            code: 'ALEX26',
+            householdName: 'Rivera Household',
+            email: null,
+            extraFields: { phone: '+15559876543' },
+            members: [],
+          },
+        },
+      ];
+
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'b-live-sms',
+        channel: 'SMS',
+        body: 'Shuttle update for {{guestName}}',
+        recipients,
+      });
+
+      const sendSmsSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendSms')
+        .mockResolvedValue({ success: true });
+
+      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValueOnce({});
+      (prisma.broadcastRecipient.count as jest.Mock)
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(0);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-live-sms',
+        status: 'SENT',
+        sentCount: 1,
+        failedCount: 0,
+      });
+
+      const res = await BroadcastService.retryFailedRecipients('b-live-sms');
+
+      expect(sendSmsSpy).toHaveBeenCalledWith({
+        to: '+15559876543',
+        body: 'Shuttle update for Alex Rivera',
+      });
+      expect(prisma.broadcastRecipient.update).toHaveBeenCalledWith({
+        where: { id: 'r-sms-live' },
+        data: {
+          destination: '+15559876543',
+          status: 'SENT',
+          error: null,
+          sentAt: expect.any(Date),
+        },
+      });
+      expect((res as any).retrySummary).toEqual({
+        attemptedCount: 1,
+        sentCount: 1,
+        failedCount: 0,
+        missingContactCount: 0,
+      });
+
+      sendSmsSpy.mockRestore();
+    });
+
+    it('skips provider dispatch for recipients still missing contact info or with Missing Contact Info placeholder', async () => {
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        weddingDate: new Date('2026-10-25'),
+        venueName: 'Grand Hall',
+        emailProvider: 'smtp',
+        broadcastBatchSize: 10,
+        broadcastBatchDelayMs: 0,
+      });
+
+      const recipients = [
+        {
+          id: 'r-missing-linked',
+          invitationCodeId: 'inv-missing',
+          guestName: 'No Email Guest',
+          destination: 'Missing Contact Info',
+          status: 'FAILED',
+          invitationCode: {
+            code: 'NOEMAIL',
+            householdName: 'Empty HH',
+            email: null,
+            extraFields: null,
+            members: [],
+          },
+        },
+        {
+          id: 'r-missing-unlinked',
+          invitationCodeId: null,
+          guestName: 'Orphan Placeholder',
+          destination: 'Missing Contact Info',
+          status: 'FAILED',
+          invitationCode: null,
+        },
+      ];
+
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'b-all-missing',
+        channel: 'EMAIL',
+        subject: 'Reminder',
+        body: 'Hello {{guestName}}',
+        recipients,
+      });
+
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValueOnce({ count: 2 });
+      (prisma.broadcastRecipient.count as jest.Mock)
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(2);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-all-missing',
+        status: 'FAILED',
+        sentCount: 0,
+        failedCount: 2,
+      });
+
+      const res = await BroadcastService.retryFailedRecipients('b-all-missing');
+
+      expect(sendEmailSpy).not.toHaveBeenCalled();
+      expect(prisma.broadcastRecipient.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['r-missing-linked', 'r-missing-unlinked'] } },
+        data: {
+          status: 'FAILED',
+          error: 'Missing email address',
+        },
+      });
+      expect((res as any).retrySummary).toEqual({
+        attemptedCount: 2,
+        sentCount: 0,
+        failedCount: 2,
+        missingContactCount: 2,
+      });
+
+      sendEmailSpy.mockRestore();
+    });
+
+    it('recovers interrupted SENDING broadcasts by retrying both PENDING and FAILED recipients with mixed outcomes', async () => {
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        weddingDate: new Date('2026-10-25'),
+        venueName: 'Grand Hall',
+        emailProvider: 'smtp',
+        broadcastBatchSize: 10,
+        broadcastBatchDelayMs: 0,
+      });
+
+      const recipients = [
+        {
+          id: 'r-pending-ok',
+          invitationCodeId: 'inv-p1',
+          guestName: 'David Brooks',
+          destination: 'david@example.com',
+          status: 'PENDING',
+          invitationCode: {
+            code: 'DAVID26',
+            householdName: 'Brooks',
+            email: 'david@example.com',
+            extraFields: null,
+            members: [],
+          },
+        },
+        {
+          id: 'r-failed-provider',
+          invitationCodeId: 'inv-f1',
+          guestName: 'Priya Patel',
+          destination: 'priya@invalid.test',
+          status: 'FAILED',
+          invitationCode: {
+            code: 'PRIYA26',
+            householdName: 'Patel',
+            email: 'priya@invalid.test',
+            extraFields: null,
+            members: [],
+          },
+        },
+        {
+          id: 'r-pending-missing',
+          invitationCodeId: 'inv-p2',
+          guestName: 'Marcus Chen',
+          destination: 'Missing Contact Info',
+          status: 'PENDING',
+          invitationCode: {
+            code: 'MARCUS26',
+            householdName: 'Chen',
+            email: null,
+            extraFields: null,
+            members: [],
+          },
+        },
+      ];
+
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'b-interrupted',
+        channel: 'EMAIL',
+        subject: 'Shuttle Schedule',
+        body: 'Hi {{guestName}}',
+        status: 'SENDING',
+        recipients,
+      });
+
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockImplementation(async (opts: { to?: string }) => {
+          if (opts.to === 'david@example.com') {
+            return { success: true };
+          }
+          return { success: false, error: 'SMTP 550 mailbox unavailable' };
+        });
+
+      (prisma.broadcastRecipient.updateMany as jest.Mock)
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 1 });
+      (prisma.broadcastRecipient.count as jest.Mock)
+        .mockResolvedValueOnce(1)
+        .mockResolvedValueOnce(2);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-interrupted',
+        status: 'PARTIALLY_SENT',
+        sentCount: 1,
+        failedCount: 2,
+      });
+
+      const res = await BroadcastService.retryFailedRecipients('b-interrupted');
+
+      expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+      expect(sendEmailSpy).toHaveBeenCalledWith(expect.objectContaining({ to: 'david@example.com' }));
+      expect(sendEmailSpy).toHaveBeenCalledWith(expect.objectContaining({ to: 'priya@invalid.test' }));
+      expect((res as any).status).toBe('PARTIALLY_SENT');
+      expect((res as any).retrySummary).toEqual({
+        attemptedCount: 3,
+        sentCount: 1,
+        failedCount: 2,
+        missingContactCount: 1,
+      });
+
+      sendEmailSpy.mockRestore();
     });
   });
 
@@ -2494,7 +2873,7 @@ describe('BroadcastService', () => {
           id: 'r1',
           status: 'PENDING',
         });
-        (prisma.broadcastRecipient.update as jest.Mock).mockRejectedValueOnce(
+        (prisma.broadcastRecipient.updateMany as jest.Mock).mockRejectedValueOnce(
           new Error('Database connection lost during persistDispatchBatch')
         );
 
