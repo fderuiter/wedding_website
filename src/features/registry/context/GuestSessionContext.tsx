@@ -7,6 +7,7 @@ import { notifyGuestSessionChanged, subscribeGuestSessionChanged } from '@/utils
 import { SessionRecoveryModal } from '../components/SessionRecoveryModal';
 
 type GuestSessionStatus = 'authenticated' | 'unauthenticated' | 'expired' | 'error';
+export type RecoveryModalMode = 'verify' | 'expired';
 
 interface GuestSessionState {
   invitationCode: string;
@@ -19,6 +20,7 @@ interface GuestSessionState {
   lastErrorCode: string | null;
   draftInvitationCode: string;
   isRecoveryModalOpen: boolean;
+  recoveryModalMode: RecoveryModalMode;
 }
 
 export interface GuestSessionContextType extends GuestSessionState {
@@ -30,9 +32,9 @@ export interface GuestSessionContextType extends GuestSessionState {
   }) => void;
   clearSession: () => Promise<void>;
   refreshSession: () => Promise<void>;
-  openRecoveryModal: () => void;
+  openRecoveryModal: (mode?: RecoveryModalMode) => void;
   closeRecoveryModal: () => void;
-  recoverSession: (code?: string) => Promise<boolean>;
+  recoverSession: (code?: string, modeOverride?: RecoveryModalMode) => Promise<boolean>;
 }
 
 const defaultContextValue: GuestSessionContextType = {
@@ -46,6 +48,7 @@ const defaultContextValue: GuestSessionContextType = {
   lastErrorCode: null,
   draftInvitationCode: '',
   isRecoveryModalOpen: false,
+  recoveryModalMode: 'expired',
   setSession: () => {},
   clearSession: async () => {},
   refreshSession: async () => {},
@@ -70,6 +73,7 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
     lastErrorCode: null,
     draftInvitationCode: '',
     isRecoveryModalOpen: false,
+    recoveryModalMode: 'expired',
   });
 
   const isInternalSessionEmitRef = useRef(false);
@@ -82,12 +86,20 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, []);
 
-  const openRecoveryModal = useCallback(() => {
-    setSessionState(prev => ({ ...prev, isRecoveryModalOpen: true }));
+  const openRecoveryModal = useCallback((mode: RecoveryModalMode = 'expired') => {
+    setSessionState(prev => ({
+      ...prev,
+      isRecoveryModalOpen: true,
+      recoveryModalMode: mode,
+    }));
   }, []);
 
   const closeRecoveryModal = useCallback(() => {
-    setSessionState(prev => ({ ...prev, isRecoveryModalOpen: false }));
+    setSessionState(prev => ({
+      ...prev,
+      isRecoveryModalOpen: false,
+      recoveryModalMode: 'expired',
+    }));
   }, []);
 
   const fetchAndApplySession = useCallback(
@@ -137,6 +149,7 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 lastErrorCode: 'SESSION_EXPIRED',
                 draftInvitationCode: draftCode,
                 isRecoveryModalOpen: true,
+                recoveryModalMode: 'expired',
               };
             } else {
               return {
@@ -176,6 +189,7 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
               lastErrorCode: errorCode,
               draftInvitationCode: draftCode,
               isRecoveryModalOpen: true,
+              recoveryModalMode: 'expired',
             };
           } else {
             return {
@@ -304,13 +318,14 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
         lastErrorCode: null,
         draftInvitationCode: '',
         isRecoveryModalOpen: false,
+        recoveryModalMode: 'expired',
       }));
       emitSessionChanged();
     }
   }, [emitSessionChanged]);
 
   const recoverSession = useCallback(
-    async (codeToVerify?: string): Promise<boolean> => {
+    async (codeToVerify?: string, modeOverride?: RecoveryModalMode): Promise<boolean> => {
       const targetCode = (
         codeToVerify ||
         sessionState.draftInvitationCode ||
@@ -323,6 +338,8 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setSessionState(prev => ({ ...prev, lastErrorCode: 'MISSING_CODE' }));
         return false;
       }
+
+      const activeModalMode = modeOverride ?? sessionState.recoveryModalMode;
 
       try {
         const data = await apiClient.post('/api/registry/validate-code', {
@@ -346,10 +363,16 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
             lastErrorCode: null,
             draftInvitationCode: verifiedCode,
             isRecoveryModalOpen: false,
+            recoveryModalMode: 'expired',
           }));
 
           if (toast) {
-            toast.addToast('Session restored successfully!', 'success');
+            toast.addToast(
+              activeModalMode === 'verify'
+                ? 'Invitation code verified!'
+                : 'Session restored successfully!',
+              'success'
+            );
           }
           emitSessionChanged();
 
@@ -372,7 +395,13 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
         return false;
       }
     },
-    [toast, sessionState.draftInvitationCode, sessionState.invitationCode, emitSessionChanged]
+    [
+      toast,
+      sessionState.draftInvitationCode,
+      sessionState.invitationCode,
+      sessionState.recoveryModalMode,
+      emitSessionChanged,
+    ]
   );
 
   return (

@@ -193,4 +193,110 @@ describe('AttractionAdminService auto-geocoding', () => {
       })
     );
   });
+
+  it('allows updating other fields when an unparseable legacy cutoffDate is unchanged', async () => {
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'attr-legacy',
+      name: 'Oceanview Palms Resort & Spa',
+      directions: '100 Ocean Blvd',
+      latitude: 44.97,
+      longitude: -93.289,
+      cutoffDate: 'TBD',
+    });
+
+    const service = new AttractionAdminService();
+    await service.update('attr-legacy', {
+      name: 'Oceanview Palms Resort & Spa',
+      description: 'Updated description',
+      category: 'Stay',
+      directions: '100 Ocean Blvd',
+      latitude: 44.97,
+      longitude: -93.289,
+      isVisible: true,
+      roomRate: '$240/night',
+      cutoffDate: 'TBD',
+    });
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    const [, updatePayload] = mockUpdate.mock.calls[0];
+    expect(updatePayload).toEqual(
+      expect.objectContaining({
+        description: 'Updated description',
+        roomRate: '$240/night',
+      })
+    );
+    expect(updatePayload).not.toHaveProperty('cutoffDate');
+  });
+
+  it('allows clearing or replacing an unparseable legacy cutoffDate with a valid date', async () => {
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'attr-legacy',
+      name: 'Oceanview Palms Resort & Spa',
+      directions: '100 Ocean Blvd',
+      latitude: 44.97,
+      longitude: -93.289,
+      cutoffDate: 'TBD',
+    });
+
+    const service = new AttractionAdminService();
+    await service.update('attr-legacy', {
+      name: 'Oceanview Palms Resort & Spa',
+      cutoffDate: '',
+    });
+
+    expect(mockUpdate).toHaveBeenCalledWith(
+      'attr-legacy',
+      expect.objectContaining({ cutoffDate: '' })
+    );
+
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'attr-legacy',
+      name: 'Oceanview Palms Resort & Spa',
+      directions: '100 Ocean Blvd',
+      latitude: 44.97,
+      longitude: -93.289,
+      cutoffDate: 'TBD',
+    });
+
+    await service.update('attr-legacy', {
+      name: 'Oceanview Palms Resort & Spa',
+      cutoffDate: '2026-10-15',
+    });
+
+    expect(mockUpdate).toHaveBeenLastCalledWith(
+      'attr-legacy',
+      expect.objectContaining({ cutoffDate: '2026-10-15' })
+    );
+  });
+
+  it('rejects modified unparseable strings or newly entered invalid cutoff dates during update', async () => {
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'attr-legacy',
+      name: 'Oceanview Palms Resort & Spa',
+      cutoffDate: 'TBD',
+    });
+
+    const service = new AttractionAdminService();
+    await expect(
+      service.update('attr-legacy', {
+        name: 'Oceanview Palms Resort & Spa',
+        cutoffDate: 'Still TBD',
+      })
+    ).rejects.toThrow(/Validation Error/);
+
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'attr-legacy',
+      name: 'Oceanview Palms Resort & Spa',
+      cutoffDate: 'TBD',
+    });
+
+    await expect(
+      service.update('attr-legacy', {
+        name: 'Oceanview Palms Resort & Spa',
+        cutoffDate: '2026-02-31',
+      })
+    ).rejects.toThrow(/Validation Error/);
+
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
 });

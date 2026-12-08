@@ -187,6 +187,8 @@ interface ThankYouNotesSetters {
   setError: React.Dispatch<React.SetStateAction<string | null>>;
 }
 
+const SEARCH_DEBOUNCE_MS = 250;
+
 const DEFAULT_THANK_YOU_METRICS: ThankYouMetrics = {
   total: 0,
   sent: 0,
@@ -196,7 +198,17 @@ const DEFAULT_THANK_YOU_METRICS: ThankYouMetrics = {
   completionPercentage: 0,
 };
 
-async function requestThankYouNotes(query: ThankYouNotesQuery): Promise<ThankYouNotesSnapshot> {
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+async function requestThankYouNotes(
+  query: ThankYouNotesQuery,
+  signal?: AbortSignal
+): Promise<ThankYouNotesSnapshot> {
   const params = new URLSearchParams();
   if (query.statusFilter !== 'All') {
     params.set('status', query.statusFilter);
@@ -210,7 +222,8 @@ async function requestThankYouNotes(query: ThankYouNotesQuery): Promise<ThankYou
   params.set('page', query.page.toString());
   params.set('pageSize', query.pageSize.toString());
 
-  const res = await fetch(withBasePath(`/api/admin/thank-you-notes?${params.toString()}`));
+  const url = withBasePath(`/api/admin/thank-you-notes?${params.toString()}`);
+  const res = signal ? await fetch(url, { signal }) : await fetch(url);
   if (!res.ok) {
     throw new Error('Failed to fetch thank-you notes.');
   }
@@ -261,6 +274,7 @@ export default function ThankYouNotesPage() {
   const [contributorStatusFilter, setContributorStatusFilter] =
     useState<ContributorLifecycleFilter>('CONFIRMED');
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 50;
   const [pagination, setPagination] = useState<ThankYouPagination>({
@@ -288,6 +302,9 @@ export default function ThankYouNotesPage() {
   const [householdSearchQuery, setHouseholdSearchQuery] = useState<string>('');
   const [householdResults, setHouseholdResults] = useState<InvitationHouseholdOption[]>([]);
   const [isSearchingHouseholds, setIsSearchingHouseholds] = useState<boolean>(false);
+  const householdSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const householdSearchAbortRef = useRef<AbortController | null>(null);
+  const householdSearchRequestIdRef = useRef<number>(0);
   const [selectedTemplate, setSelectedTemplate] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
@@ -335,27 +352,69 @@ export default function ThankYouNotesPage() {
   const [isMergingAllMatches, setIsMergingAllMatches] = useState(false);
   const registryLookupRequestedRef = useRef(false);
   const invitationCatalogLoadedRef = useRef(false);
+  const invitationCatalogPromiseRef = useRef<Promise<void> | null>(null);
+  const invitationCatalogAbortRef = useRef<AbortController | null>(null);
 
-  const loadInvitationCatalog = useCallback(async () => {
-    try {
-      const inviteRes = await fetch(
-        withBasePath('/api/admin/invitation-codes/catalog?limit=500')
-      );
-      if (inviteRes.ok) {
-        const inviteJson = await inviteRes.json();
-        const invitePayload = inviteJson?.data ?? inviteJson;
-        const rawInvites = Array.isArray(invitePayload)
-          ? invitePayload
-          : Array.isArray(invitePayload?.items)
-            ? invitePayload.items
-            : [];
-        setInvitationOptions((prev) =>
-          prev.length === 0 && rawInvites.length === 0 ? prev : rawInvites
-        );
+  const loadInvitationCatalog = useCallback(async (options?: { force?: boolean }) => {
+    const force = options?.force === true;
+    if (!force) {
+      if (invitationCatalogLoadedRef.current) {
+        return;
       }
-    } catch {
-      // Optional lookup in isolated environments
+      if (invitationCatalogPromiseRef.current) {
+        return invitationCatalogPromiseRef.current;
+      }
+    } else if (invitationCatalogAbortRef.current) {
+      invitationCatalogAbortRef.current.abort();
+      invitationCatalogAbortRef.current = null;
     }
+
+    const controller = new AbortController();
+    invitationCatalogAbortRef.current = controller;
+
+    let requestPromise: Promise<void> | null = null;
+    requestPromise = (async () => {
+      try {
+        const inviteRes = await fetch(
+          withBasePath('/api/admin/invitation-codes/catalog?limit=500'),
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (inviteRes.ok) {
+          const inviteJson = await inviteRes.json();
+          if (controller.signal.aborted) {
+            return;
+          }
+          const invitePayload = inviteJson?.data ?? inviteJson;
+          const rawInvites = Array.isArray(invitePayload)
+            ? invitePayload
+            : Array.isArray(invitePayload?.items)
+              ? invitePayload.items
+              : [];
+          invitationCatalogLoadedRef.current = true;
+          setInvitationOptions((prev) =>
+            prev.length === 0 && rawInvites.length === 0 ? prev : rawInvites
+          );
+        }
+      } catch (err: unknown) {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return;
+        }
+        // Optional lookup in isolated environments
+      } finally {
+        if (invitationCatalogAbortRef.current === controller) {
+          invitationCatalogAbortRef.current = null;
+        }
+        if (invitationCatalogPromiseRef.current === requestPromise) {
+          invitationCatalogPromiseRef.current = null;
+        }
+      }
+    })();
+
+    invitationCatalogPromiseRef.current = requestPromise;
+    return requestPromise;
   }, []);
 
   const ensureLookupOptionsLoaded = useCallback(async () => {
@@ -398,10 +457,7 @@ export default function ThankYouNotesPage() {
   };
 
   const handleSearchChange = (query: string) => {
-    setIsLoading(true);
-    setError(null);
     setSearchQuery(query);
-    setCurrentPage(1);
   };
 
   const handleContributorLifecycleChange = (nextFilter: ContributorLifecycleFilter) => {
@@ -499,6 +555,22 @@ export default function ThankYouNotesPage() {
     }
   };
 
+  useEffect(() => {
+    if (searchQuery === debouncedSearchQuery) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setIsLoading(true);
+      setError(null);
+      setDebouncedSearchQuery(searchQuery);
+      setCurrentPage(1);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [searchQuery, debouncedSearchQuery]);
+
   const fetchData = useCallback(async () => {
     setIsLoading(true);
     setError(null);
@@ -506,7 +578,7 @@ export default function ThankYouNotesPage() {
       const snapshot = await requestThankYouNotes({
         statusFilter,
         contributorStatusFilter,
-        searchQuery,
+        searchQuery: debouncedSearchQuery,
         page: currentPage,
         pageSize,
       });
@@ -516,47 +588,46 @@ export default function ThankYouNotesPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [statusFilter, contributorStatusFilter, searchQuery, currentPage, pageSize]);
+  }, [statusFilter, contributorStatusFilter, debouncedSearchQuery, currentPage, pageSize]);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
 
-    void requestThankYouNotes({
-      statusFilter,
-      contributorStatusFilter,
-      searchQuery,
-      page: currentPage,
-      pageSize,
-    })
+    void requestThankYouNotes(
+      {
+        statusFilter,
+        contributorStatusFilter,
+        searchQuery: debouncedSearchQuery,
+        page: currentPage,
+        pageSize,
+      },
+      controller.signal
+    )
       .then((snapshot) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         applyThankYouNotesSnapshot(snapshot, { setItems, setMetrics, setPagination, setError });
-        if (!invitationCatalogLoadedRef.current) {
-          invitationCatalogLoadedRef.current = true;
-          void loadInvitationCatalog();
-        }
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(formatThankYouNotesError(err));
+        if (controller.signal.aborted || isAbortError(err)) {
+          return;
         }
+        setError(formatThankYouNotesError(err));
       })
       .finally(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setIsLoading(false);
         }
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     statusFilter,
     contributorStatusFilter,
-    searchQuery,
+    debouncedSearchQuery,
     currentPage,
     pageSize,
-    loadInvitationCatalog,
   ]);
 
   // Bulk selection logic
@@ -613,7 +684,31 @@ export default function ThankYouNotesPage() {
     }
   };
 
+  const abortHouseholdSearch = useCallback(() => {
+    if (householdSearchTimerRef.current !== null) {
+      clearTimeout(householdSearchTimerRef.current);
+      householdSearchTimerRef.current = null;
+    }
+    if (householdSearchAbortRef.current) {
+      householdSearchAbortRef.current.abort();
+      householdSearchAbortRef.current = null;
+    }
+    householdSearchRequestIdRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      abortHouseholdSearch();
+      if (invitationCatalogAbortRef.current) {
+        invitationCatalogAbortRef.current.abort();
+        invitationCatalogAbortRef.current = null;
+      }
+    };
+  }, [abortHouseholdSearch]);
+
   const startEditing = (item: ThankYouContributorItem) => {
+    abortHouseholdSearch();
+    setIsSearchingHouseholds(false);
     void ensureLookupOptionsLoaded();
     setEditingId(item.id);
     setSelectedTemplate('');
@@ -641,6 +736,8 @@ export default function ThankYouNotesPage() {
   };
 
   const cancelEditing = () => {
+    abortHouseholdSearch();
+    setIsSearchingHouseholds(false);
     setEditingId(null);
     setSelectedTemplate('');
     setHouseholdSearchQuery('');
@@ -648,32 +745,68 @@ export default function ThankYouNotesPage() {
     setSyncAddressToGuest(false);
   };
 
-  const handleHouseholdSearch = async (query: string) => {
+  const handleHouseholdSearch = (query: string) => {
     setHouseholdSearchQuery(query);
+    abortHouseholdSearch();
+
     const trimmed = query.trim();
     if (!trimmed) {
       setHouseholdResults([]);
+      setIsSearchingHouseholds(false);
       return;
     }
 
+    const requestId = householdSearchRequestIdRef.current;
     setIsSearchingHouseholds(true);
-    try {
-      const params = new URLSearchParams({ search: trimmed, limit: '8' });
-      const res = await fetch(withBasePath(`/api/admin/invitation-codes/catalog?${params.toString()}`));
-      if (!res.ok) {
-        throw new Error('Failed to search guest households.');
+
+    householdSearchTimerRef.current = setTimeout(() => {
+      householdSearchTimerRef.current = null;
+      if (requestId !== householdSearchRequestIdRef.current) {
+        return;
       }
-      const json = await res.json();
-      const payload = json?.data ?? json;
-      setHouseholdResults(Array.isArray(payload?.items) ? payload.items : []);
-    } catch {
-      setHouseholdResults([]);
-    } finally {
-      setIsSearchingHouseholds(false);
-    }
+
+      const controller = new AbortController();
+      householdSearchAbortRef.current = controller;
+
+      const params = new URLSearchParams({ search: trimmed, limit: '8' });
+      void fetch(withBasePath(`/api/admin/invitation-codes/catalog?${params.toString()}`), {
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            throw new Error('Failed to search guest households.');
+          }
+          const json = await res.json();
+          if (controller.signal.aborted || requestId !== householdSearchRequestIdRef.current) {
+            return;
+          }
+          const payload = json?.data ?? json;
+          setHouseholdResults(Array.isArray(payload?.items) ? payload.items : []);
+        })
+        .catch((err: unknown) => {
+          if (
+            controller.signal.aborted ||
+            isAbortError(err) ||
+            requestId !== householdSearchRequestIdRef.current
+          ) {
+            return;
+          }
+          setHouseholdResults([]);
+        })
+        .finally(() => {
+          if (householdSearchAbortRef.current === controller) {
+            householdSearchAbortRef.current = null;
+          }
+          if (!controller.signal.aborted && requestId === householdSearchRequestIdRef.current) {
+            setIsSearchingHouseholds(false);
+          }
+        });
+    }, SEARCH_DEBOUNCE_MS);
   };
 
   const handleSelectHousehold = (household: InvitationHouseholdOption) => {
+    abortHouseholdSearch();
+    setIsSearchingHouseholds(false);
     setEditInvitationCodeId(household.id);
     setEditLinkedHouseholdLabel(
       `${household.guestName}${household.code ? ` (${household.code})` : ''}`
@@ -849,7 +982,7 @@ export default function ThankYouNotesPage() {
         `Merged submitted address into ${match.matchedHousehold.householdName || match.matchedHousehold.guestName}.`,
         'success'
       );
-      await Promise.all([loadInvitationCatalog(), fetchData()]);
+      await Promise.all([loadInvitationCatalog({ force: true }), fetchData()]);
       if (addressCollectionMatches.length <= 1) {
         setIsAddressMergeModalOpen(false);
       }
@@ -909,7 +1042,7 @@ export default function ThankYouNotesPage() {
         'success'
       );
       setIsAddressMergeModalOpen(false);
-      await Promise.all([loadInvitationCatalog(), fetchData()]);
+      await Promise.all([loadInvitationCatalog({ force: true }), fetchData()]);
     } catch (err: unknown) {
       addToast(
         err instanceof Error && err.message
@@ -1038,6 +1171,8 @@ export default function ThankYouNotesPage() {
       }
 
       addToast('Thank-you note record updated successfully.', 'success');
+      abortHouseholdSearch();
+      setIsSearchingHouseholds(false);
       setEditingId(null);
       setSelectedTemplate('');
       await fetchData();
@@ -1826,7 +1961,7 @@ export default function ThankYouNotesPage() {
                                 type="text"
                                 aria-label={`Search guest household for ${item.name}`}
                                 value={householdSearchQuery}
-                                onChange={(e) => void handleHouseholdSearch(e.target.value)}
+                                onChange={(e) => handleHouseholdSearch(e.target.value)}
                                 placeholder="Search guest name, code, or email..."
                                 className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                               />

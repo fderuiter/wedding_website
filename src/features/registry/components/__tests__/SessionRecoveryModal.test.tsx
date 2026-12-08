@@ -3,6 +3,7 @@ import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { SessionRecoveryModal } from '../SessionRecoveryModal';
 import { GuestSessionProvider } from '../../context/GuestSessionContext';
+import { ToastProvider } from '@/components/ui/ToastProvider';
 import { apiClient } from '@/lib/apiClient';
 
 expect.extend(toHaveNoViolations);
@@ -133,5 +134,39 @@ describe('SessionRecoveryModal', () => {
     expect(document.activeElement).toBe(input);
 
     expect(await axe(screen.getByRole('dialog'))).toHaveNoViolations();
+  });
+
+  it('renders Verify Invitation Code copy and emits verified toast in verify mode', async () => {
+    (apiClient.get as jest.Mock).mockResolvedValueOnce({ isVerified: false });
+    (apiClient.post as jest.Mock).mockResolvedValueOnce({
+      valid: true,
+      code: 'VERIFY99',
+      guestName: 'First Time Guest',
+    });
+
+    const handleSuccess = jest.fn();
+
+    render(
+      <ToastProvider>
+        <GuestSessionProvider>
+          <SessionRecoveryModal isOpen={true} mode="verify" onSuccess={handleSuccess} />
+        </GuestSessionProvider>
+      </ToastProvider>
+    );
+
+    expect(screen.getByRole('dialog', { name: 'Verify Invitation Code' })).toBeInTheDocument();
+    expect(
+      screen.getByText(/personal household code printed on your wedding invitation/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Session Expired')).not.toBeInTheDocument();
+
+    const input = screen.getByLabelText(/^Invitation Code/i);
+    fireEvent.change(input, { target: { value: 'VERIFY99' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Code' }));
+
+    await waitFor(() => {
+      expect(handleSuccess).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText('Invitation code verified!')).toBeInTheDocument();
   });
 });

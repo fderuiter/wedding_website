@@ -3,27 +3,14 @@ import { Prisma } from '@prisma/client';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import {
-  GUEST_INVITE_COOKIE,
+  PRIVATE_SESSION_HEADERS,
   getGuestInviteSession,
+  issueGuestInviteSession,
   setGuestInviteSessionCookie,
-  signGuestInviteSessionToken,
-  verifyGuestInviteSessionToken,
 } from '@/core/auth/guestInviteSession';
-import {
-  resolveTenantClaimsForSigning,
-  verifyNodeTenantClaims,
-} from '@/core/auth/tenantClaims.node';
-import { findVerifiedRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import { getAppConfig } from '@/lib/config';
-import {
-  buildGuestWorkspaceBootstrap,
-  isBootstrapFlagEnabled,
-} from '@/lib/guestPortalBootstrap';
+import { isBootstrapFlagEnabled } from '@/lib/guestPortalBootstrap';
 import { prisma } from '@/lib/prisma';
-import {
-  buildHydratedGuestInvitation,
-  setHydratedGuestInvitation,
-} from '@/lib/requestContext';
 import { ApiError } from '@/utils/ApiError';
 import { assertJsonContentType } from '@/utils/contentType';
 import {
@@ -34,11 +21,6 @@ import {
 } from '@/utils/guestSignInRecovery';
 import { GuestNameLookupSchema } from '@/utils/validation';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
-
-const PRIVATE_SESSION_HEADERS = {
-  'Cache-Control': 'private, no-store',
-  Vary: 'Cookie',
-} as const;
 
 const UNIFORM_NOT_FOUND_MESSAGE =
   'We could not find a matching household. Please check the spelling of your first and last name, or enter your personal invitation code.';
@@ -273,66 +255,9 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     );
   }
 
-  if (selectedInvite.id && typeof prisma.broadcastRecipient?.updateMany === 'function') {
-    await prisma.broadcastRecipient.updateMany({
-      where: {
-        invitationCodeId: selectedInvite.id,
-        status: 'SENT',
-      },
-      data: {
-        status: 'VIEWED',
-      },
-    });
-  }
-
-  let token: string | null = null;
-  if (
-    typeof findVerifiedRequestCookie === 'function' &&
-    typeof verifyGuestInviteSessionToken === 'function'
-  ) {
-    const verifiedExisting = await findVerifiedRequestCookie(
-      GUEST_INVITE_COOKIE,
-      request,
-      async (candidate) => {
-        const existingPayload = await verifyGuestInviteSessionToken(candidate);
-        if (
-          existingPayload &&
-          existingPayload.code.trim().toUpperCase() === selectedInvite.code.trim().toUpperCase() &&
-          existingPayload.guestName === selectedInvite.guestName &&
-          (await verifyNodeTenantClaims(existingPayload, request))
-        ) {
-          return existingPayload;
-        }
-        return null;
-      },
-      { suppressErrors: true }
-    );
-    if (verifiedExisting) {
-      token = verifiedExisting.token;
-    }
-  }
-
-  if (!token) {
-    const tenantClaims = await resolveTenantClaimsForSigning(request);
-    token = await signGuestInviteSessionToken({
-      code: selectedInvite.code,
-      guestName: selectedInvite.guestName,
-      ...tenantClaims,
-    });
-  }
-
-  let bootstrap;
-  if (includeBootstrap) {
-    setHydratedGuestInvitation(
-      buildHydratedGuestInvitation(
-        selectedInvite as unknown as Record<string, unknown>,
-        selectedInvite.code,
-        selectedInvite.guestName
-      ),
-      request
-    );
-    bootstrap = await buildGuestWorkspaceBootstrap(selectedInvite.code, request);
-  }
+  const { token, bootstrap } = await issueGuestInviteSession(selectedInvite, request, {
+    includeBootstrap,
+  });
 
   const response = NextResponse.json(
     {

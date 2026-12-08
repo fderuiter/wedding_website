@@ -1,7 +1,5 @@
 import {
-  maskContributor,
   maskRegistryItem,
-  sanitizeContributor,
   sanitizeRegistryItem,
   sanitizeRegistryItems,
 } from '../lib/masking';
@@ -197,7 +195,7 @@ describe('Registry Payload Masking and Sanitization', () => {
     }
   });
 
-  test('sanitizeContributor and maskContributor strip contributor postal address and email timestamp fields', () => {
+  test('sanitizeRegistryItem and maskRegistryItem strip contributor postal address and email timestamp fields', () => {
     const rawContributor = {
       id: 'c-pii-1',
       name: 'Taylor Donor',
@@ -218,7 +216,13 @@ describe('Registry Payload Masking and Sanitization', () => {
       date: '2026-08-04T12:00:00.000Z',
     };
 
-    const sanitized = sanitizeContributor(rawContributor);
+    const itemWithPii = {
+      id: 'item-pii',
+      name: 'Espresso Machine',
+      contributors: [rawContributor],
+    };
+
+    const sanitized = sanitizeRegistryItem(itemWithPii).contributors[0];
     expect(sanitized.name).toBe('Taylor Donor');
     expect(sanitized.amount).toBe(125);
     expect(sanitized.email).toBeUndefined();
@@ -232,7 +236,7 @@ describe('Registry Payload Masking and Sanitization', () => {
     expect(sanitized.invitationCode).toBeUndefined();
     expect(sanitized.invitationCodeId).toBe('inv-secret');
 
-    const masked = maskContributor(rawContributor);
+    const masked = maskRegistryItem(itemWithPii).contributors[0];
     expect(masked).toEqual({
       name: 'Anonymous',
       amount: 'Anonymous',

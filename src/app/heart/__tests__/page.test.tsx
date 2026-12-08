@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import HeartScene from '../components/HeartScene';
+import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import HeartClient from '../HeartClient';
 import { HEART_FONT_URL } from '../constants';
 import nextConfig from '../../../../next.config';
@@ -13,12 +14,20 @@ import { getAppConfig } from '@/lib/config';
 
 let dynamicMountCount = 0;
 
-// Mock next/dynamic to load HeartScene synchronously in test environment
+// Mock next/dynamic to load HeartScene and SceneCustomizerDrawer synchronously in test environment
 jest.mock('next/dynamic', () => {
   return {
     __esModule: true,
-    default: () => {
-      return function MockDynamic(props: React.ComponentProps<typeof HeartScene>) {
+    default: (loader: () => Promise<unknown>) => {
+      const isDrawer = loader.toString().includes('SceneCustomizerDrawer');
+      if (isDrawer) {
+        return function MockDynamicDrawer(
+          props: React.ComponentProps<typeof SceneCustomizerDrawer>,
+        ) {
+          return <SceneCustomizerDrawer {...props} />;
+        };
+      }
+      return function MockDynamicHeartScene(props: React.ComponentProps<typeof HeartScene>) {
         dynamicMountCount += 1;
         return <HeartScene {...props} />;
       };

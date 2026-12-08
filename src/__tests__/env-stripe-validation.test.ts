@@ -5,16 +5,14 @@ import path from 'node:path';
 import {
   getStripeCapability,
   getStripeInstance,
-  getStripePromise,
-  isValidStripePublishableKey,
   isValidStripeSecretKey,
 } from '@/lib/stripe';
 import { spawnSync } from 'node:child_process';
 import {
   CARD_PROCESSING_FEE_RATE,
   calculateContributionAmounts,
-  getStripePromise as getClientStripePromise,
-  isValidStripePublishableKey as isValidClientStripePublishableKey,
+  getStripePromise,
+  isValidStripePublishableKey,
 } from '@/lib/stripe.client';
 
 jest.mock('@stripe/stripe-js', () => ({
@@ -200,8 +198,8 @@ describe('Stripe Startup Environment Validation & Runtime Capability Detection',
       expect(clientStripeSource).not.toContain('isValidStripeSecretKey');
       expect(clientStripeSource).not.toContain('getStripeInstance');
 
-      expect(isValidClientStripePublishableKey).toBe(isValidStripePublishableKey);
-      expect(getClientStripePromise).toBe(getStripePromise);
+      expect(typeof isValidStripePublishableKey).toBe('function');
+      expect(typeof getStripePromise).toBe('function');
       expect(CARD_PROCESSING_FEE_RATE).toBe(0.025);
       expect(calculateContributionAmounts(100, true)).toEqual({
         baseAmount: 100,

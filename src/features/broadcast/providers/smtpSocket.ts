@@ -7,7 +7,7 @@ import type { ResolvedAddress } from '@/utils/ssrf';
  * Creates a custom Node socket `lookup` function pinned to a pre-validated IP address
  * and address family so `net.connect` and `tls.connect` never perform a second OS DNS lookup.
  */
-export function createPinnedSmtpLookup(address: string, family: number): net.LookupFunction {
+function createPinnedSmtpLookup(address: string, family: number): net.LookupFunction {
   return (_hostname, opts, cb) => {
     let callback = cb as (
       err: NodeJS.ErrnoException | null,

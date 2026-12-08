@@ -48,8 +48,7 @@ import { createElement } from 'react';
 import { render, screen } from '@testing-library/react';
 import { DatabaseBackupSchema, formatZodIssues, reviveDates } from '@/utils/backupValidation';
 import { isDemoRuntimeFlagActive } from '../runtimeFlag';
-import { buildRegistryEditItemHref as buildRegistryEditItemHrefDirect } from '@/lib/sampleData/registryEditHref';
-import { buildRegistryEditItemHref as buildRegistryEditItemHrefFromBuilder } from '@/lib/sampleData/builder';
+import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
 describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
   beforeEach(() => {
@@ -1381,11 +1380,9 @@ describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
     expect(isDemoRuntimeFlagActive()).toBe(true);
     expect(isDemoRuntimeActive()).toBe(true);
 
-    // Lightweight registryEditHref module matches builder re-export
-    expect(buildRegistryEditItemHrefDirect('item-42', true)).toBe(
-      buildRegistryEditItemHrefFromBuilder('item-42', true)
-    );
-    expect(buildRegistryEditItemHrefDirect('item-42', false)).toBe('/registry/edit-item/item-42');
+    // Lightweight registryEditHref module builds both fallback-query and direct edit URLs
+    expect(buildRegistryEditItemHref('item-42', true)).toBe('/registry/edit-item/fallback?id=item-42');
+    expect(buildRegistryEditItemHref('item-42', false)).toBe('/registry/edit-item/item-42');
 
     // Reading the active ('classic') dataset builds only 'classic'
     const classicDataset = getActiveArchetypeDataset();
@@ -2311,80 +2308,85 @@ describe('jsdom-env.cjs Node timer handles, pg.Pool allowExitOnIdle, and unref()
     }
   });
 
-  it('enforces PASSCODE_AND_NAME gating, matches accented/hyphenated names, and preserves hasPasscodeSession on DELETE /api/guest/session in demo router', async () => {
+  it('enforces private event access checks on single-event ICS routes in the demo runtime router', async () => {
     setDemoRuntimeActive(true);
-    resetDemoState();
     try {
-      setDemoPersona('guest');
-      setDemoGuestSession(null);
-      updateDemoConfigOverrides({ rsvpAccessMode: 'PASSCODE_AND_NAME' });
-      mutateActiveDataset((current) => ({
-        ...current,
-        guests: [
-          ...current.guests,
+      const dataset = getActiveArchetypeDataset();
+      const [authorizedGuest, unauthorizedGuest] = dataset.guests;
+      expect(authorizedGuest).toBeDefined();
+      expect(unauthorizedGuest).toBeDefined();
+
+      const privateEventId = 'demo-private-ics-event';
+      const privateEventTitle = 'Secret Rehearsal Cocktail Hour';
+
+      mutateActiveDataset((curr) => ({
+        ...curr,
+        subEvents: [
+          ...curr.subEvents,
           {
-            ...current.guests[0]!,
-            id: 'demo-accent-1',
-            code: 'GARCIA2026',
-            guestName: 'José García',
-            householdName: 'García Household',
-            email: 'jose@example.org',
+            id: privateEventId,
+            title: privateEventTitle,
+            description: 'Invite-only cocktail hour.',
+            startTime: new Date('2026-09-18T22:00:00.000Z'),
+            endTime: new Date('2026-09-18T23:30:00.000Z'),
+            locationName: 'Private Conservatory',
+            location: '100 Main St',
+            category: 'Rehearsal',
+            isPrivate: true,
+            isSample: true,
+            attireRules: 'Cocktail',
+            mealOptions: [],
+            customQuestions: [],
           },
+        ],
+        subEventAccess: [
+          ...curr.subEventAccess,
           {
-            ...current.guests[0]!,
-            id: 'demo-hyphen-1',
-            code: 'AMSMITH2026',
-            guestName: 'Anne-Marie Smith',
-            householdName: 'Smith Household',
-            email: 'anne-marie@example.org',
+            id: 'demo-private-ics-access',
+            subEventId: privateEventId,
+            invitationCodeId: authorizedGuest!.id,
+            createdAt: new Date().toISOString(),
           },
         ],
       }));
 
-      // Unauthenticated lookup returns 401 under PASSCODE_AND_NAME
-      const unauthRes = await dispatchDemoApiRequest('http://localhost/api/guest/name-lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName: 'Jose Garcia' }),
-      });
-      expect(unauthRes?.status).toBe(401);
+      // Unauthenticated visitor receives generic 404 without leaking event title
+      setDemoGuestSession(null);
+      const unauthRes = await dispatchDemoApiRequest(
+        `http://localhost/api/schedule/${privateEventId}/ics`,
+        { method: 'GET' }
+      );
+      expect(unauthRes?.status).toBe(404);
+      const unauthJson = await unauthRes!.json();
+      expect(unauthJson.error).toBe('Schedule event not found.');
+      expect(JSON.stringify(unauthJson)).not.toContain(privateEventTitle);
 
-      // Sign in with shared passcode
-      const loginRes = await dispatchDemoApiRequest('http://localhost/api/guest/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: 'WEDDING2026' }),
+      // Authenticated guest without access receives generic 404 without leaking event title
+      setDemoGuestSession({
+        invitationCode: unauthorizedGuest!.code,
+        guestName: unauthorizedGuest!.guestName,
       });
-      expect(loginRes?.status).toBe(200);
+      const forbiddenRes = await dispatchDemoApiRequest(
+        `http://localhost/api/schedule/${privateEventId}/ics`,
+        { method: 'GET' }
+      );
+      expect(forbiddenRes?.status).toBe(404);
+      const forbiddenJson = await forbiddenRes!.json();
+      expect(forbiddenJson.error).toBe('Schedule event not found.');
+      expect(JSON.stringify(forbiddenJson)).not.toContain(privateEventTitle);
 
-      // Accented name lookup succeeds
-      const accentRes = await dispatchDemoApiRequest('http://localhost/api/guest/name-lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName: 'Jose Garcia' }),
+      // Authenticated guest with access receives 200 text/calendar
+      setDemoGuestSession({
+        invitationCode: authorizedGuest!.code,
+        guestName: authorizedGuest!.guestName,
       });
-      expect(accentRes?.status).toBe(200);
-      const accentJson = await accentRes!.json();
-      expect(accentJson.code).toBe('GARCIA2026');
-
-      // DELETE /api/guest/session preserves hasPasscodeSession
-      const deleteRes = await dispatchDemoApiRequest('http://localhost/api/guest/session', {
-        method: 'DELETE',
-      });
-      expect(deleteRes?.status).toBe(200);
-      const deleteJson = await deleteRes!.json();
-      expect(deleteJson.status).toBe('passcode');
-      expect(deleteJson.hasPasscodeSession).toBe(true);
-
-      // Hyphenated name lookup succeeds under retained passcode session
-      const hyphenRes = await dispatchDemoApiRequest('http://localhost/api/guest/name-lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName: 'Anne Marie Smith' }),
-      });
-      expect(hyphenRes?.status).toBe(200);
-      const hyphenJson = await hyphenRes!.json();
-      expect(hyphenJson.code).toBe('AMSMITH2026');
+      const authRes = await dispatchDemoApiRequest(
+        `http://localhost/api/schedule/${privateEventId}/ics`,
+        { method: 'GET' }
+      );
+      expect(authRes?.status).toBe(200);
+      expect(authRes?.headers.get('Content-Type')).toContain('text/calendar');
+      expect(await authRes!.text()).toContain(privateEventTitle);
     } finally {
       setDemoRuntimeActive(false);
       resetDemoState();

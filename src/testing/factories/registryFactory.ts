@@ -2,10 +2,11 @@ import { z } from 'zod';
 import {
   ContributorSchema,
   type RegistryItem,
-  type CreateRegistryItemInput,
   type ExternalRegistry,
   type InvitationCodeDTO,
 } from '@/features/registry';
+// eslint-disable-next-line no-restricted-imports
+import type { CreateRegistryItemInput } from '@/features/registry/types';
 
 export type ContributorFixture = z.infer<typeof ContributorSchema>;
 

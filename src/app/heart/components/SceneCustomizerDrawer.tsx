@@ -10,7 +10,7 @@ import type {
 } from '@/lib/theme/scene3d';
 import {
   ANIMATION_PRESET_LIST,
-  ASSET_PRESET_LIST,
+  ASSET_METADATA_LIST,
   BACKDROP_PRESET_LIST,
   LIGHTING_PRESET_LIST,
 } from '../registry';
@@ -293,7 +293,7 @@ export function SceneCustomizerDrawer({
         {activeTab === 'asset' && (
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
-              {ASSET_PRESET_LIST.map((preset) => {
+              {ASSET_METADATA_LIST.map((preset) => {
                 const isSelected = activeScene.asset === preset.id;
                 return (
                   <button

@@ -103,7 +103,6 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
   return (
     <section
       ref={cardRef}
-      role="status"
       aria-labelledby={headingId}
       data-testid="rsvp-workspace-success-banner"
       className="rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/35 p-5 sm:p-6 shadow-sm"

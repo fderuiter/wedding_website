@@ -1,19 +1,21 @@
 import { getAppConfig, STATIC_MOCK_CONFIG, isSiteInitialized } from '../config';
 import { attractionsRepository } from '@/features/attractions';
 import { contentRepository, contentService } from '@/features/content';
-import { logisticsRepository } from '@/features/logistics';
+// eslint-disable-next-line no-restricted-imports
+import { logisticsRepository } from '@/features/logistics/repository';
 import { mediaRepository } from '@/features/media';
-import { registryRepository } from '@/features/registry';
+// eslint-disable-next-line no-restricted-imports
+import { registryRepository } from '@/features/registry/repository';
 import { subEventService } from '@/features/sub-events';
 import { weddingPartyRepository } from '@/features/wedding-party';
 import { ARCHETYPE_PRESETS } from '../sampleData/archetypes';
 import {
   REGISTRY_EDIT_FALLBACK_ID,
   buildArchetypeSeedData,
-  buildRegistryEditItemHref,
   findSeededRegistryItemById,
   getRegistryEditStaticParams,
 } from '../sampleData/builder';
+import { buildRegistryEditItemHref } from '../sampleData/registryEditHref';
 import { prisma } from '../prisma';
 
 jest.mock('../prisma', () => ({

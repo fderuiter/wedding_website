@@ -55,7 +55,7 @@ export interface SeatingHouseholdMemberCandidate {
   seatNumber?: number | null;
 }
 
-export interface SeatingSubEventMemberRsvpCandidate {
+interface SeatingSubEventMemberRsvpCandidate {
   id?: string;
   householdMemberId?: string;
   status?: string | null;

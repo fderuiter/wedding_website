@@ -536,12 +536,10 @@ describe('Custom PostgreSQL schema & TLS migration/runtime parity integration', 
           resetRateLimitsForTesting();
         }
 
-        // Prepare domain services from public barrels
-        const {
-          registryRepository,
-          ThankYouService,
-          InvitationCodeAdminService,
-        } = await import('@/features/registry');
+        // Prepare domain services from public barrels and defining modules
+        const { InvitationCodeAdminService } = await import('@/features/registry');
+        const { registryRepository } = await import('@/features/registry/repository');
+        const { ThankYouService } = await import('@/features/registry/thank-you.service');
         const { SubEventService } = await import('@/features/sub-events');
         const { SeatingTableAdminService } = await import('@/features/seating');
         const { pruneSnapshotsBulk } = await import('@/lib/audit');
@@ -793,7 +791,7 @@ describe('Custom PostgreSQL schema & TLS migration/runtime parity integration', 
         await pruneSnapshotsBulk([{ entityType: 'RegistryItem', entityId: groupFund.id }]);
 
         // Raw SQL #13-15: ContentRepository.approvePhotosBatch, ContentRepository.rejectPhotosBatch & MediaRepository.deleteMediaBatch
-        const { ContentRepository } = await import('@/features/content');
+        const { ContentRepository } = await import('@/features/content/repository');
         const { MediaRepository } = await import('@/features/media');
         const customContentRepo = new ContentRepository(prisma);
         const customMediaRepo = new MediaRepository(prisma);

@@ -1937,83 +1937,97 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(invalidJson.error).toContain('Invalid "since" parameter');
   });
 
-  it('enforces PASSCODE_AND_NAME gating, matches accented/hyphenated names, and retains passcode session on DELETE /api/guest/session', async () => {
+  it('aligns GET /api/schedule isGuest with authenticated sessions and enforces private access on single-event ICS routes', async () => {
     const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
-    store.mutate((draft) => {
-      draft.isAdminAuthenticated = false;
-      draft.guestSession = null;
-      if (draft.appConfig[0]) {
-        draft.appConfig[0].rsvpAccessMode = 'PASSCODE_AND_NAME';
-      }
-      const nowIso = new Date().toISOString();
-      draft.invitationCode.push(
-        {
-          ...draft.invitationCode[0]!,
-          id: 'inv-accent-demo',
-          code: 'GARCIA2026',
-          guestName: 'José García',
-          householdName: 'García Household',
-          email: 'jose@example.org',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        {
-          ...draft.invitationCode[0]!,
-          id: 'inv-hyphen-demo',
-          code: 'AMSMITH2026',
-          guestName: 'Anne-Marie Smith',
-          householdName: 'Smith Household',
-          email: 'anne-marie@example.org',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-      );
-    });
     const router = createStaticDemoRouter({ store, mode: 'browser' });
 
-    // Unauthenticated name lookup is rejected with 401 under PASSCODE_AND_NAME
-    const unauthRes = await router('http://localhost:3000/api/guest/name-lookup', {
+    const [authorizedInvite, unauthorizedInvite] = store.getSnapshot().invitationCode;
+    expect(authorizedInvite).toBeDefined();
+    expect(unauthorizedInvite).toBeDefined();
+
+    // Seed a private sub-event accessible only to authorizedInvite
+    const privateEventId = 'sub-private-vip-ics';
+    const privateEventTitle = 'Secret VIP Rehearsal Toast';
+    store.mutate((draft) => {
+      draft.subEvent.push({
+        id: privateEventId,
+        title: privateEventTitle,
+        description: 'Private toast for close family.',
+        startTime: '2026-09-18T22:00:00.000Z',
+        endTime: '2026-09-18T23:30:00.000Z',
+        locationName: 'Conservatory',
+        location: '100 Main St',
+        attireRules: 'Cocktail',
+        category: 'VIP',
+        isPrivate: true,
+        mealOptions: [],
+        customQuestions: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      draft.subEventAccess.push({
+        id: 'acc-private-vip-ics',
+        subEventId: privateEventId,
+        invitationCodeId: authorizedInvite!.id,
+        createdAt: new Date().toISOString(),
+      });
+    });
+
+    // Unauthenticated GET /api/schedule reports isGuest: false and invitationCode: null
+    const unauthScheduleRes = await router('http://localhost:3000/api/schedule', { method: 'GET' });
+    expect(unauthScheduleRes?.status).toBe(200);
+    const unauthScheduleJson = await unauthScheduleRes!.json();
+    expect(unauthScheduleJson.isGuest).toBe(false);
+    expect(unauthScheduleJson.invitationCode).toBeNull();
+
+    // Unauthenticated attending ICS returns 401
+    const unauthAttendingRes = await router(
+      'http://localhost:3000/api/schedule/ics?scope=attending',
+      { method: 'GET' },
+    );
+    expect(unauthAttendingRes?.status).toBe(401);
+
+    // Unauthenticated single-event ICS for private event returns generic 404 without leaking title
+    const unauthPrivateIcsRes = await router(
+      `http://localhost:3000/api/schedule/${privateEventId}/ics`,
+      { method: 'GET' },
+    );
+    expect(unauthPrivateIcsRes?.status).toBe(404);
+    const unauthPrivateBody = await unauthPrivateIcsRes!.json();
+    expect(unauthPrivateBody.error).toBe('Schedule event not found.');
+    expect(JSON.stringify(unauthPrivateBody)).not.toContain(privateEventTitle);
+
+    // Authenticated guest without access still receives generic 404
+    const unauthGuestLogin = await router('http://localhost:3000/api/guest/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fullName: 'Jose Garcia' }),
+      body: JSON.stringify({ code: unauthorizedInvite!.code }),
     });
-    expect(unauthRes?.status).toBe(401);
+    expect(unauthGuestLogin?.status).toBe(200);
 
-    // Sign in with shared passcode
-    const loginRes = await router('http://localhost:3000/api/guest/login', {
+    const forbiddenPrivateIcsRes = await router(
+      `http://localhost:3000/api/schedule/${privateEventId}/ics`,
+      { method: 'GET' },
+    );
+    expect(forbiddenPrivateIcsRes?.status).toBe(404);
+    const forbiddenPrivateBody = await forbiddenPrivateIcsRes!.json();
+    expect(forbiddenPrivateBody.error).toBe('Schedule event not found.');
+    expect(JSON.stringify(forbiddenPrivateBody)).not.toContain(privateEventTitle);
+
+    // Authenticated guest with access receives 200 text/calendar
+    const authGuestLogin = await router('http://localhost:3000/api/guest/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode: 'WEDDING2026' }),
+      body: JSON.stringify({ code: authorizedInvite!.code }),
     });
-    expect(loginRes?.status).toBe(200);
+    expect(authGuestLogin?.status).toBe(200);
 
-    // Accented name lookup succeeds
-    const accentRes = await router('http://localhost:3000/api/guest/name-lookup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fullName: 'Jose Garcia' }),
-    });
-    expect(accentRes?.status).toBe(200);
-    const accentJson = await accentRes!.json();
-    expect(accentJson.code).toBe('GARCIA2026');
-
-    // DELETE /api/guest/session downgrades back to passcode session instead of clearing to null
-    const deleteRes = await router('http://localhost:3000/api/guest/session', {
-      method: 'DELETE',
-    });
-    expect(deleteRes?.status).toBe(200);
-    const deleteJson = await deleteRes!.json();
-    expect(deleteJson.data.status).toBe('passcode');
-    expect(deleteJson.data.hasPasscodeSession).toBe(true);
-
-    // Subsequent hyphenated name lookup still succeeds under retained passcode session
-    const hyphenRes = await router('http://localhost:3000/api/guest/name-lookup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fullName: 'Anne Marie Smith' }),
-    });
-    expect(hyphenRes?.status).toBe(200);
-    const hyphenJson = await hyphenRes!.json();
-    expect(hyphenJson.code).toBe('AMSMITH2026');
+    const authPrivateIcsRes = await router(
+      `http://localhost:3000/api/schedule/${privateEventId}/ics`,
+      { method: 'GET' },
+    );
+    expect(authPrivateIcsRes?.status).toBe(200);
+    expect(authPrivateIcsRes?.headers.get('Content-Type')).toContain('text/calendar');
+    expect(await authPrivateIcsRes!.text()).toContain(privateEventTitle);
   });
 });

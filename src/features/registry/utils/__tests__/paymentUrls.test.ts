@@ -1,40 +1,39 @@
 import {
   getPaymentDescriptor,
   getPaymentUrl,
-  sanitizePaymentHandle,
 } from '../paymentUrls';
 
 describe('paymentUrls utility', () => {
-  describe('sanitizePaymentHandle', () => {
-    it('returns empty string for null, undefined, or empty handles', () => {
-      expect(sanitizePaymentHandle('Venmo', null)).toBe('');
-      expect(sanitizePaymentHandle('Venmo', undefined)).toBe('');
-      expect(sanitizePaymentHandle('Venmo', '   ')).toBe('');
+  describe('handle sanitization via getPaymentDescriptor', () => {
+    it('returns empty sanitizedHandle for null, undefined, or empty handles', () => {
+      expect(getPaymentDescriptor('Venmo', null).sanitizedHandle).toBe('');
+      expect(getPaymentDescriptor('Venmo', undefined).sanitizedHandle).toBe('');
+      expect(getPaymentDescriptor('Venmo', '   ').sanitizedHandle).toBe('');
     });
 
     it('sanitizes Venmo handles by removing leading @ and u/', () => {
-      expect(sanitizePaymentHandle('Venmo', '@happy-couple')).toBe('happy-couple');
-      expect(sanitizePaymentHandle('venmo', 'u/happy-couple')).toBe('happy-couple');
-      expect(sanitizePaymentHandle('Venmo', 'happy-couple')).toBe('happy-couple');
+      expect(getPaymentDescriptor('Venmo', '@happy-couple').sanitizedHandle).toBe('happy-couple');
+      expect(getPaymentDescriptor('venmo', 'u/happy-couple').sanitizedHandle).toBe('happy-couple');
+      expect(getPaymentDescriptor('Venmo', 'happy-couple').sanitizedHandle).toBe('happy-couple');
     });
 
     it('sanitizes Cash App handles by removing leading $ and @', () => {
-      expect(sanitizePaymentHandle('Cash App', '$happycouple')).toBe('happycouple');
-      expect(sanitizePaymentHandle('cashapp', '@happycouple')).toBe('happycouple');
-      expect(sanitizePaymentHandle('Cash App', 'happycouple')).toBe('happycouple');
+      expect(getPaymentDescriptor('Cash App', '$happycouple').sanitizedHandle).toBe('happycouple');
+      expect(getPaymentDescriptor('cashapp', '@happycouple').sanitizedHandle).toBe('happycouple');
+      expect(getPaymentDescriptor('Cash App', 'happycouple').sanitizedHandle).toBe('happycouple');
     });
 
     it('sanitizes PayPal handles by removing leading @ and paypal.me/', () => {
-      expect(sanitizePaymentHandle('PayPal', '@happycouple')).toBe('happycouple');
-      expect(sanitizePaymentHandle('paypal', 'paypal.me/happycouple')).toBe('happycouple');
-      expect(sanitizePaymentHandle('PayPal', 'happycouple')).toBe('happycouple');
+      expect(getPaymentDescriptor('PayPal', '@happycouple').sanitizedHandle).toBe('happycouple');
+      expect(getPaymentDescriptor('paypal', 'paypal.me/happycouple').sanitizedHandle).toBe('happycouple');
+      expect(getPaymentDescriptor('PayPal', 'happycouple').sanitizedHandle).toBe('happycouple');
     });
 
     it('preserves full URLs without modification', () => {
-      expect(sanitizePaymentHandle('Venmo', 'https://venmo.com/u/happy-couple')).toBe(
-        'https://venmo.com/u/happy-couple'
-      );
-      expect(sanitizePaymentHandle('Custom', 'https://example.com/pay')).toBe(
+      expect(
+        getPaymentDescriptor('Venmo', 'https://venmo.com/u/happy-couple').sanitizedHandle
+      ).toBe('https://venmo.com/u/happy-couple');
+      expect(getPaymentDescriptor('Custom', 'https://example.com/pay').sanitizedHandle).toBe(
         'https://example.com/pay'
       );
     });

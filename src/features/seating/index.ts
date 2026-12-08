@@ -25,7 +25,6 @@ export { SeatingTableAdminService } from './admin.service';
 export { SeatingTableInputSchema } from './schemas';
 export { SeatingTableUpdateInputSchema } from './schemas';
 export { summarizeAttendeeMeals } from './utils/seatingHelpers';
-export { syncGuestMemberSeatNumbers } from './utils/seatingHelpers';
 export { TableModal } from './components/TableModal';
 export { UnassignedGuestPanel } from './components/UnassignedGuestPanel';
 export { useSeatingState } from './hooks/useSeatingState';

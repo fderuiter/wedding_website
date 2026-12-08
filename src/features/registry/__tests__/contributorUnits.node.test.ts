@@ -6,6 +6,11 @@ import {
 } from '../repository';
 import { getItemUnitCounts, getItemRemainingAmount } from '../lib/registryStatusUtils';
 import {
+  isActiveContributorStatus,
+  isGroupGiftModeLocked,
+  normalizeContributorStatus,
+} from '@/lib/registry/capacityMath';
+import {
   dispatchContributionNotifications,
   dispatchConfirmedContributionAlert,
 } from '../notifications';
@@ -514,6 +519,160 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
           }),
         })
       );
+    });
+  });
+
+  describe('AC6: Cross-layer parity across client utilities, admin checks, and server ledger', () => {
+    it('classifies padded, unknown, null, and undefined statuses identically across client, admin, and server', async () => {
+      const mixedItem = {
+        id: 'item-parity-mixed',
+        name: 'Espresso Machine',
+        description: 'Italian espresso maker',
+        category: 'Kitchen',
+        imageId: 'img-espresso',
+        price: 50,
+        quantity: 4,
+        itemType: 'PHYSICAL' as const,
+        isGroupGift: true,
+        purchased: false,
+        amountContributed: 125,
+        contributors: [
+          {
+            id: 'c-cancelled',
+            name: 'Cancelled Guest',
+            amount: 50,
+            refundedAmount: 0,
+            unitCount: 1,
+            status: ' CANCELLED ',
+            date: new Date('2026-05-01T10:00:00Z'),
+          },
+          {
+            id: 'c-refunded',
+            name: 'Refunded Guest',
+            amount: 35,
+            refundedAmount: 0,
+            unitCount: null,
+            status: ' refunded ',
+            date: new Date('2026-05-02T10:00:00Z'),
+          },
+          {
+            id: 'c-reserved',
+            name: 'Reserved Guest',
+            amount: 100,
+            refundedAmount: 0,
+            unitCount: 2,
+            status: ' RESERVED ',
+            date: new Date('2026-05-03T10:00:00Z'),
+          },
+          {
+            id: 'c-unknown',
+            name: 'Unknown Status Guest',
+            amount: 15,
+            refundedAmount: 0,
+            unitCount: null,
+            status: 'LEGACY_STATUS',
+            date: new Date('2026-05-04T10:00:00Z'),
+          },
+          {
+            id: 'c-null',
+            name: 'Null Status Guest',
+            amount: 10,
+            refundedAmount: 0,
+            unitCount: null,
+            status: null,
+            date: new Date('2026-05-05T10:00:00Z'),
+          },
+        ],
+      };
+
+      // Status normalization parity
+      expect(normalizeContributorStatus(' CANCELLED ')).toBe('CANCELLED');
+      expect(isActiveContributorStatus(' CANCELLED ')).toBe(false);
+      expect(normalizeContributorStatus(' refunded ')).toBe('REFUNDED');
+      expect(isActiveContributorStatus(' refunded ')).toBe(false);
+      expect(normalizeContributorStatus(' RESERVED ')).toBe('RESERVED');
+      expect(isActiveContributorStatus(' RESERVED ')).toBe(true);
+      expect(normalizeContributorStatus('LEGACY_STATUS')).toBe('CONFIRMED');
+      expect(isActiveContributorStatus(null)).toBe(true);
+      expect(isActiveContributorStatus(undefined)).toBe(true);
+
+      // Client utilities: 2 persisted units + $25 fractional legacy -> 2 claimed, 2 remaining, $75 remaining
+      expect(getItemUnitCounts(mixedItem)).toEqual({
+        requestedUnits: 4,
+        claimedUnits: 2,
+        remainingUnits: 2,
+      });
+      expect(getItemRemainingAmount(mixedItem)).toBe(75);
+
+      // Admin fractional lock matches server assertGroupGiftMutationAllowed
+      expect(isGroupGiftModeLocked(mixedItem)).toBe(true);
+      expect(() =>
+        assertGroupGiftMutationAllowed(mixedItem, { isGroupGift: false })
+      ).toThrow(/Cannot disable group gifting/);
+
+      // Quantity floor matches client claimedUnits (= 2)
+      expect(() =>
+        assertGroupGiftMutationAllowed(mixedItem, { quantity: 1 })
+      ).toThrow(/Cannot lower quantity to 1 because 2 units are already claimed/);
+      expect(() =>
+        assertGroupGiftMutationAllowed(mixedItem, { quantity: 2 })
+      ).not.toThrow();
+
+      // Server ledger recomputation agrees on $125 active net and purchased=false
+      const tx = {
+        registryItem: {
+          findUnique: jest.fn().mockResolvedValue(mixedItem),
+          update: jest.fn().mockImplementation(async ({ data }) => ({
+            ...mixedItem,
+            ...data,
+          })),
+        },
+      };
+      const ledger = await recomputeRegistryItemLedger(tx, 'item-parity-mixed');
+      expect(ledger?.amountContributed).toBe(125);
+      expect(ledger?.purchased).toBe(false);
+    });
+
+    it('keeps admin lock unlocked and allows disabling group mode when fractional rows are padded CANCELLED/refunded', () => {
+      const unlockedItem = {
+        price: 50,
+        quantity: 3,
+        itemType: 'PHYSICAL' as const,
+        isGroupGift: true,
+        purchased: false,
+        amountContributed: 100,
+        contributors: [
+          {
+            amount: 25,
+            refundedAmount: 0,
+            unitCount: null,
+            status: ' CANCELLED ',
+          },
+          {
+            amount: 15,
+            refundedAmount: 0,
+            unitCount: null,
+            status: ' refunded ',
+          },
+          {
+            amount: 100,
+            refundedAmount: 0,
+            unitCount: 2,
+            status: ' RESERVED ',
+          },
+        ],
+      };
+
+      expect(getItemUnitCounts(unlockedItem)).toEqual({
+        requestedUnits: 3,
+        claimedUnits: 2,
+        remainingUnits: 1,
+      });
+      expect(getItemRemainingAmount(unlockedItem)).toBe(50);
+      expect(isGroupGiftModeLocked(unlockedItem)).toBe(false);
+      expect(() =>
+        assertGroupGiftMutationAllowed(unlockedItem, { isGroupGift: false })
+      ).not.toThrow();
     });
   });
 });

@@ -30,7 +30,7 @@ export async function handleSchedulePublicRoutes(
     return wrapMiddlewareJson({
       success: true,
       data: scheduleData.eventsWithRsvp,
-      isGuest: Boolean(snapshot.guestSession || activeInvite),
+      isGuest: Boolean(authenticatedInvite),
       invitationCode: authenticatedInvite?.code ?? null,
       guestName: activeInvite?.guestName ?? 'Alex & Jordan',
       householdName: activeInvite?.householdName ?? '',
@@ -101,9 +101,11 @@ export async function handleSchedulePublicRoutes(
     if (!calendarEnabled) {
       return errorJson(404, 'Calendar exports are disabled.');
     }
-    const subEvent = snapshot.subEvent.find((e) => e.id === eventId);
+    const authenticatedInvite = resolveAuthenticatedGuestInvitation(snapshot);
+    const scheduleData = buildStaticDemoScheduleForInvite(snapshot, authenticatedInvite);
+    const subEvent = scheduleData.eventsWithRsvp.find((e) => e.id === eventId);
     if (!subEvent) {
-      return errorJson(404, 'Schedule event not found');
+      return errorJson(404, 'Schedule event not found.');
     }
     const builtIcs = buildSubEventIcs(subEvent, config);
     if (!builtIcs) {

@@ -1,5 +1,6 @@
 import {
   readStoredSessionClaimHolds,
+  reconcileStoredSessionClaimHolds,
   recordStoredSessionClaimHold,
   removeStoredSessionClaimHoldByToken,
   removeStoredSessionClaimHoldsByTokens,
@@ -210,5 +211,85 @@ describe('claimHubStorage', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
     expect(allEventsListener).toHaveBeenCalledTimes(2);
     expect(crossTabOnlyListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles queried tokens per-token, pruning CONFIRMED, CANCELLED, and missing holds while keeping RESERVED and unqueried holds', () => {
+    const activeToken = makeCompactToken('contrib-active', 'confirm');
+    const rotatedActiveToken = makeCompactToken('contrib-active', 'confirm');
+    const confirmedToken = 'tok-confirmed-1';
+    const cancelledToken = 'tok-cancelled-1';
+    const missingToken = 'tok-missing-1';
+    const unqueriedToken = 'tok-unqueried-1';
+
+    recordStoredSessionClaimHold({
+      confirmToken: activeToken,
+      cancelToken: makeCompactToken('contrib-active', 'cancel'),
+      itemId: 'item-active',
+    });
+    recordStoredSessionClaimHold({
+      confirmToken: confirmedToken,
+      cancelToken: 'tok-confirmed-cancel',
+      itemId: 'item-confirmed',
+    });
+    recordStoredSessionClaimHold({
+      confirmToken: cancelledToken,
+      cancelToken: 'tok-cancelled-cancel',
+      itemId: 'item-cancelled',
+    });
+    recordStoredSessionClaimHold({
+      confirmToken: missingToken,
+      cancelToken: 'tok-missing-cancel',
+      itemId: 'item-missing',
+    });
+    recordStoredSessionClaimHold({
+      confirmToken: unqueriedToken,
+      cancelToken: 'tok-unqueried-cancel',
+      itemId: 'item-unqueried',
+    });
+
+    const listener = jest.fn();
+    const unsub = subscribeClaimHubStorage(listener);
+
+    reconcileStoredSessionClaimHolds(
+      [activeToken, confirmedToken, cancelledToken, missingToken],
+      [
+        {
+          contributorId: 'contrib-active',
+          status: 'RESERVED',
+          confirmToken: rotatedActiveToken,
+          cancelToken: makeCompactToken('contrib-active', 'cancel'),
+        },
+        {
+          contributorId: 'contrib-confirmed',
+          status: 'CONFIRMED',
+          confirmToken: confirmedToken,
+          cancelToken: 'tok-confirmed-cancel',
+        },
+        {
+          contributorId: 'contrib-cancelled',
+          status: 'CANCELLED',
+          confirmToken: cancelledToken,
+          cancelToken: 'tok-cancelled-cancel',
+        },
+      ]
+    );
+
+    expect(readStoredSessionClaimHolds().map((h) => h.itemId)).toEqual([
+      'item-unqueried',
+      'item-active',
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Calling reconcile again with no changes does not notify again
+    reconcileStoredSessionClaimHolds([activeToken], [
+      {
+        contributorId: 'contrib-active',
+        status: 'RESERVED',
+        confirmToken: rotatedActiveToken,
+      },
+    ]);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsub();
   });
 });

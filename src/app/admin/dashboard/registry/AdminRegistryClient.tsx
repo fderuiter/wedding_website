@@ -40,6 +40,11 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
 import { formatCurrency, formatDate } from '@/utils/intl';
 import { isDemoRuntimeFlagActive } from '@/lib/demo/runtimeFlag';
+import {
+  isActiveContributorStatus,
+  isGroupGiftModeLocked,
+  normalizeContributorStatus,
+} from '@/lib/registry/capacityMath';
 import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
 type RegistryLayoutVariant = 'desktop' | 'mobile';
@@ -241,10 +246,7 @@ function hasActiveClaimsOrFunding(item: RegistryItem): boolean {
   if (item.purchased || (Number(item.amountContributed) || 0) > 0) {
     return true;
   }
-  return (item.contributors || []).some((c) => {
-    const st = (c.status || 'CONFIRMED').toUpperCase();
-    return st === 'RESERVED' || st === 'CONFIRMED';
-  });
+  return (item.contributors || []).some((c) => isActiveContributorStatus(c.status));
 }
 
 function getRowScopedPendingContributorId(
@@ -257,16 +259,6 @@ function getRowScopedPendingContributorId(
   return item.contributors.some((c) => c.id === pendingContributorId)
     ? pendingContributorId
     : null;
-}
-
-function normalizeContributorStatus(status?: string | null): ContributorStatus {
-  const normalized = (status || 'CONFIRMED').toUpperCase();
-  return normalized === 'RESERVED' ||
-    normalized === 'CONFIRMED' ||
-    normalized === 'CANCELLED' ||
-    normalized === 'REFUNDED'
-    ? (normalized as ContributorStatus)
-    : 'CONFIRMED';
 }
 
 const ContributionsList = memo(function ContributionsList({
@@ -293,8 +285,8 @@ const ContributionsList = memo(function ContributionsList({
     <ul className="text-xs space-y-2">
       {contributors.map((c, idx) => {
         const transactionRef = c.stripeChargeId || c.stripePaymentIntentId;
-        const normalizedStatus = (c.status || 'CONFIRMED').toUpperCase();
-        const isInactive = normalizedStatus === 'CANCELLED' || normalizedStatus === 'REFUNDED';
+        const normalizedStatus = normalizeContributorStatus(c.status);
+        const isInactive = !isActiveContributorStatus(normalizedStatus);
         const isRowBusy = Boolean(c.id && pendingContributorId === c.id);
 
         return (
@@ -406,17 +398,25 @@ const RegistryItemDragHandle = memo(function RegistryItemDragHandle({
   itemLabel: string;
   disabled?: boolean;
 }) {
+  if (disabled) {
+    return (
+      <button
+        type="button"
+        disabled
+        aria-label={`Reordering disabled for ${itemLabel}`}
+        className="text-gray-500 dark:text-gray-400 opacity-40 cursor-not-allowed rounded p-1"
+      >
+        <Icon name="DragHandle" className="h-5 w-5" />
+      </button>
+    );
+  }
+
   return (
     <div
-      {...(disabled ? {} : dragHandleProps)}
-      aria-label={disabled ? `Reordering disabled for ${itemLabel}` : `Reorder ${itemLabel}`}
-      aria-disabled={disabled ? 'true' : undefined}
-      tabIndex={disabled ? -1 : dragHandleProps?.tabIndex}
-      className={
-        disabled
-          ? 'text-gray-500 dark:text-gray-400 opacity-40 cursor-not-allowed rounded p-1'
-          : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded p-1 transition-colors'
-      }
+      {...dragHandleProps}
+      aria-label={`Reorder ${itemLabel}`}
+      tabIndex={dragHandleProps?.tabIndex}
+      className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded p-1 transition-colors"
     >
       <Icon name="DragHandle" className="h-5 w-5" />
     </div>
@@ -628,31 +628,7 @@ const RegistryItemFundingStatus = memo(function RegistryItemFundingStatus({
           ? 100
           : 0;
 
-  const unitPriceCents = Math.round((Number(item.price) || 0) * 100);
-  const legacyDollarContributedCents = Array.isArray(item.contributors) && item.contributors.length > 0
-    ? item.contributors.reduce((sum, contributor) => {
-      const status = String(contributor?.status || 'CONFIRMED').toUpperCase();
-      if (status !== 'RESERVED' && status !== 'CONFIRMED') return sum;
-      if (
-        typeof contributor?.unitCount === 'number' &&
-        Number.isInteger(contributor.unitCount) &&
-        contributor.unitCount > 0
-      ) {
-        return sum;
-      }
-      const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
-      const refundedCents = Math.max(
-        0,
-        Math.round((Number(contributor?.refundedAmount) || 0) * 100)
-      );
-      return sum + Math.max(0, grossCents - refundedCents);
-    }, 0)
-    : Math.round(contributed * 100);
-  const isGroupModeLocked =
-    !isFund &&
-    Boolean(item.isGroupGift) &&
-    legacyDollarContributedCents > 0 &&
-    (unitPriceCents <= 0 || legacyDollarContributedCents % unitPriceCents !== 0);
+  const isGroupModeLocked = isGroupGiftModeLocked(item);
 
   const summaryText = isFund
     ? `${item.purchased ? 'Funded' : 'Open'} · ${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)}`
@@ -1359,10 +1335,9 @@ export default function AdminRegistryPage() {
   const handleResetClaims = useCallback(
     async (item: RegistryItem) => {
       const itemLabel = item.name || item.id;
-      const activeContributors = (item.contributors || []).filter((c) => {
-        const st = (c.status || 'CONFIRMED').toUpperCase();
-        return st === 'RESERVED' || st === 'CONFIRMED';
-      });
+      const activeContributors = (item.contributors || []).filter((c) =>
+        isActiveContributorStatus(c.status)
+      );
       const hasVerifiedPayment = activeContributors.some((c) =>
         Boolean(c.stripePaymentIntentId || c.stripeChargeId)
       );
@@ -1464,12 +1439,15 @@ export default function AdminRegistryPage() {
   );
 
   const registrySummary = useMemo(() => {
+    const summaryItems = isDemoRuntimeFlagActive()
+      ? safeItems
+      : safeItems.filter((item) => !item.isSample);
     let totalFunded = 0;
     let pendingHoldsCount = 0;
     let claimedCount = 0;
     let mostWantedCount = 0;
 
-    for (const item of safeItems) {
+    for (const item of summaryItems) {
       totalFunded += Math.max(0, Number(item.amountContributed) || 0);
       if (item.purchased) claimedCount += 1;
       if (item.isMostWanted) mostWantedCount += 1;
@@ -1484,10 +1462,27 @@ export default function AdminRegistryPage() {
       totalFunded: Math.round(totalFunded * 100) / 100,
       pendingHoldsCount,
       claimedCount,
-      totalCount: safeItems.length,
+      totalCount: summaryItems.length,
       mostWantedCount,
     };
   }, [safeItems]);
+
+  const updateStatusFilter = useCallback((nextFilter: RegistryStatusFilter) => {
+    setStatusFilter(nextFilter);
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (nextFilter === 'all') {
+        url.searchParams.delete('filter');
+      } else {
+        url.searchParams.set('filter', nextFilter);
+      }
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    } catch {
+      // Ignore history/URL errors in restricted environments
+    }
+  }, []);
 
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
   const isFilteringActive = normalizedSearchQuery.length > 0 || statusFilter !== 'all';
@@ -1498,9 +1493,9 @@ export default function AdminRegistryPage() {
 
   const handleResetFilters = useCallback(() => {
     setSearchQuery('');
-    setStatusFilter('all');
+    updateStatusFilter('all');
     setAnnouncement('Cleared registry search and status filters.');
-  }, []);
+  }, [updateStatusFilter]);
 
   const hasFundWithoutHandle = useMemo(
     () => safeItems.some(isFundMissingPaymentHandle),
@@ -1810,11 +1805,11 @@ export default function AdminRegistryPage() {
               data-testid="registry-summary-total-funded"
               className="px-5 py-3.5 flex flex-col justify-center"
             >
-              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">
-                {formatCurrency(registrySummary.totalFunded)}
-              </span>
-              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 mt-0.5">
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
                 Total Funded
+              </span>{' '}
+              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight mt-0.5">
+                {formatCurrency(registrySummary.totalFunded)}
               </span>
             </div>
 
@@ -1822,8 +1817,9 @@ export default function AdminRegistryPage() {
               type="button"
               data-testid="registry-summary-pending-holds"
               aria-pressed={statusFilter === 'pending-holds'}
-              aria-label={`Filter by Pending Holds (${registrySummary.pendingHoldsCount})`}
-              onClick={() => setStatusFilter('pending-holds')}
+              onClick={() =>
+                updateStatusFilter(statusFilter === 'pending-holds' ? 'all' : 'pending-holds')
+              }
               className={`px-5 py-3.5 flex flex-col justify-center text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                 statusFilter === 'pending-holds'
                   ? 'bg-amber-50 dark:bg-amber-950/40 ring-2 ring-inset ring-amber-500/80 dark:ring-amber-400/70'
@@ -1833,7 +1829,16 @@ export default function AdminRegistryPage() {
               }`}
             >
               <span
-                className={`text-xl font-bold tracking-tight ${
+                className={`text-xs font-semibold ${
+                  registrySummary.pendingHoldsCount > 0 || statusFilter === 'pending-holds'
+                    ? 'text-amber-900 dark:text-amber-200'
+                    : 'text-gray-600 dark:text-gray-300'
+                }`}
+              >
+                Pending Holds
+              </span>{' '}
+              <span
+                className={`text-xl font-bold tracking-tight mt-0.5 ${
                   registrySummary.pendingHoldsCount > 0 || statusFilter === 'pending-holds'
                     ? 'text-amber-800 dark:text-amber-300'
                     : 'text-gray-900 dark:text-gray-100'
@@ -1841,26 +1846,17 @@ export default function AdminRegistryPage() {
               >
                 {registrySummary.pendingHoldsCount}
               </span>
-              <span
-                className={`text-xs font-semibold mt-0.5 ${
-                  registrySummary.pendingHoldsCount > 0 || statusFilter === 'pending-holds'
-                    ? 'text-amber-900 dark:text-amber-200'
-                    : 'text-gray-600 dark:text-gray-300'
-                }`}
-              >
-                Pending Holds
-              </span>
             </button>
 
             <div
               data-testid="registry-summary-claimed"
               className="px-5 py-3.5 flex flex-col justify-center"
             >
-              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">
-                {registrySummary.claimedCount} of {registrySummary.totalCount}
-              </span>
-              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 mt-0.5">
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
                 Claimed Gifts
+              </span>{' '}
+              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight mt-0.5">
+                {registrySummary.claimedCount} of {registrySummary.totalCount}
               </span>
             </div>
 
@@ -1868,11 +1864,11 @@ export default function AdminRegistryPage() {
               data-testid="registry-summary-most-wanted"
               className="px-5 py-3.5 flex flex-col justify-center"
             >
-              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">
-                {registrySummary.mostWantedCount}
-              </span>
-              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 mt-0.5">
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
                 Most Wanted
+              </span>{' '}
+              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight mt-0.5">
+                {registrySummary.mostWantedCount}
               </span>
             </div>
           </div>
@@ -1996,7 +1992,7 @@ export default function AdminRegistryPage() {
                     type="button"
                     data-testid={`registry-filter-${option.id}`}
                     aria-pressed={isActive}
-                    onClick={() => setStatusFilter(option.id)}
+                    onClick={() => updateStatusFilter(option.id)}
                     className={`px-3 py-1.5 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 ${
                       isActive
                         ? 'bg-primary text-white font-semibold shadow-sm'

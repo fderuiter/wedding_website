@@ -342,10 +342,27 @@ export function useRegistry() {
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
   }, []);
 
+  const canFilterGiftTypes = groupGiftingEnabled || isAdmin;
+  const effectiveGiftTypeFilter: GiftTypeFilter = canFilterGiftTypes ? giftTypeFilter : 'ALL';
+
+  useEffect(() => {
+    if (!canFilterGiftTypes && giftTypeFilter !== 'ALL') {
+      queueMicrotask(() => {
+        setGiftTypeFilterState('ALL');
+      });
+    }
+  }, [canFilterGiftTypes, giftTypeFilter]);
+
   const setGiftTypeFilter = useCallback((value: SetStateAction<GiftTypeFilter>) => {
-    setGiftTypeFilterState(value);
+    setGiftTypeFilterState((prev) => {
+      const next = typeof value === 'function' ? value(prev) : value;
+      if (!canFilterGiftTypes) {
+        return 'ALL';
+      }
+      return next;
+    });
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
-  }, []);
+  }, [canFilterGiftTypes]);
 
   const setShowGroupGiftsOnly = useCallback((value: SetStateAction<boolean>) => {
     setShowGroupGiftsOnlyState(value);
@@ -484,8 +501,8 @@ export function useRegistry() {
     const result = categoryFilteredItems.filter(item => {
       const isFundItem = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
       const matchesGiftType =
-        giftTypeFilter === 'ALL' ||
-        (giftTypeFilter === 'FUND' ? isFundItem : !isFundItem);
+        effectiveGiftTypeFilter === 'ALL' ||
+        (effectiveGiftTypeFilter === 'FUND' ? isFundItem : !isFundItem);
       const inPrice = item.price >= effectivePriceRange[0] && item.price <= effectivePriceRange[1];
       const isGroupGift = !groupGiftingEnabled || !showGroupGiftsOnly || item.isGroupGift;
       const isAvailable = !showAvailableOnly || !item.purchased;
@@ -514,7 +531,7 @@ export function useRegistry() {
       });
     }
     return result;
-  }, [categoryFilteredItems, giftTypeFilter, effectivePriceRange, groupGiftingEnabled, showGroupGiftsOnly, showAvailableOnly, searchQuery, sortOption]);
+  }, [categoryFilteredItems, effectiveGiftTypeFilter, effectivePriceRange, groupGiftingEnabled, showGroupGiftsOnly, showAvailableOnly, searchQuery, sortOption]);
 
   const visibleItems = useMemo(() => {
     return filteredItems.slice(0, visibleItemsCount);
@@ -904,7 +921,7 @@ export function useRegistry() {
     setCategoryFilter: handleSetCategoryFilter,
     priceRange: effectivePriceRange,
     setPriceRange: handleSetPriceRange,
-    giftTypeFilter,
+    giftTypeFilter: effectiveGiftTypeFilter,
     setGiftTypeFilter,
     showGroupGiftsOnly,
     setShowGroupGiftsOnly,

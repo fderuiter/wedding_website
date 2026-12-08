@@ -1,3 +1,4 @@
+import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
@@ -2640,6 +2641,218 @@ describe('RegistryItemCard Component', () => {
       expect(screen.queryByTestId('registry-shipping-address-card')).not.toBeInTheDocument();
       expect(screen.queryByTestId('registry-shipping-disclosure-notice')).not.toBeInTheDocument();
       expect(screen.queryByTestId('registry-shipping-signin-prompt')).not.toBeInTheDocument();
+    });
+
+    it('fetches standalone shipping capabilities and displays post-claim tracking fields for physical gifts without a vendorUrl', async () => {
+      const nonUrlPhysicalGift = createMockRegistryItem({
+        id: 'non-url-standalone-1',
+        name: 'Handcrafted Linen Napkins',
+        description: 'Set of 8 hand-dyed linen napkins',
+        price: 120,
+        itemType: 'PHYSICAL',
+        vendorUrl: null,
+        isGroupGift: false,
+        purchased: false,
+        amountContributed: 0,
+        contributors: [],
+      });
+
+      (apiClient.get as jest.Mock).mockImplementation((url: string) => {
+        if (url === '/api/registry/capabilities') {
+          return Promise.resolve({
+            groupGiftingEnabled: true,
+            cardCheckoutEnabled: false,
+            stripePublishableKey: null,
+            giftAccessTier: 'PASSCODE_GUESTS',
+            shippingDisclosureTier: 'PASSCODE_GUESTS',
+            maxPendingReservations: 5,
+            hasShippingAddress: true,
+            shippingAddress: {
+              recipientName: 'Alex & Taylor',
+              addressLine1: '500 Oak Ave',
+              city: 'Austin',
+              state: 'TX',
+              zip: '78701',
+              country: 'United States',
+            },
+          });
+        }
+        return Promise.resolve({ isVerified: false });
+      });
+
+      const confirmPostSpy = (apiClient.post as jest.Mock).mockResolvedValue({
+        action: 'confirm',
+        status: 'CONFIRMED',
+        changed: true,
+      });
+
+      const contributeWithClaim = jest.fn().mockResolvedValue({
+        claimActions: {
+          confirmToken: 'tok-non-url-confirm',
+          cancelToken: 'tok-non-url-cancel',
+          status: 'RESERVED',
+        },
+      });
+
+      const onClose = jest.fn();
+
+      function NonUrlDialogHarness() {
+        const [isDirty, setIsDirty] = React.useState(false);
+        return (
+          <Dialog isOpen={true} onClose={onClose} isDirty={isDirty}>
+            <RegistryItemCard
+              item={nonUrlPhysicalGift}
+              onClose={onClose}
+              onDirtyChange={setIsDirty}
+              onContribute={contributeWithClaim}
+              isAdmin={true}
+            />
+          </Dialog>
+        );
+      }
+
+      render(
+        <ToastProvider>
+          <GuestSessionProvider>
+            <NonUrlDialogHarness />
+          </GuestSessionProvider>
+        </ToastProvider>
+      );
+
+      // Standalone capabilities fetch runs for non-URL physical gift
+      await waitFor(() => {
+        expect(apiClient.get).toHaveBeenCalledWith('/api/registry/capabilities');
+      });
+      expect(await screen.findByTestId('registry-shipping-address-card')).toHaveTextContent(
+        '500 Oak Ave'
+      );
+
+      // Submit claim
+      fireEvent.change(screen.getByLabelText(/Your Name/i), {
+        target: { value: 'Sam Guest' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /Claim Gift/i }));
+
+      // Post-claim Order & Shipping Details (Optional) displays for non-URL physical gift
+      const trackingSection = await screen.findByTestId('external-order-tracking-fields');
+      expect(trackingSection).toHaveTextContent('Order & Shipping Details (Optional)');
+
+      // Typing a tracking number marks the modal dirty while RESERVED and guards X close
+      const trackingInput = within(trackingSection).getByLabelText(/Tracking Number/i);
+      fireEvent.change(trackingInput, { target: { value: '1Z999AA10123456784' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+      const alertDialog = await screen.findByRole('alertdialog');
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+
+      // Confirming gift submits tracking payload and clears dirty state
+      fireEvent.click(screen.getByTestId('post-claim-confirm-button'));
+      await waitFor(() => {
+        expect(confirmPostSpy).toHaveBeenCalledWith('/api/registry/claim', {
+          token: 'tok-non-url-confirm',
+          trackingNumber: '1Z999AA10123456784',
+        });
+      });
+
+      expect(await screen.findByText('Recorded Order & Shipping Details')).toBeInTheDocument();
+      expect(screen.getByText('Tracking #: 1Z999AA10123456784')).toBeInTheDocument();
+
+      // After confirmation, X closes cleanly without discard prompt
+      fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Guarded X Close with Dirty Form Inputs', () => {
+    it('prompts discard confirmation when clicking X after editing message, return addressLine2/country, or preset amount', async () => {
+      const groupGift = createMockRegistryItem({
+        id: 'dirty-guard-item',
+        name: 'Honeymoon Dinner',
+        description: 'Romantic dinner by the coast',
+        price: 200,
+        itemType: 'EXPERIENCE_FUND',
+        isGroupGift: true,
+        purchased: false,
+        amountContributed: 0,
+        contributors: [],
+        paymentHandleType: 'Venmo',
+        paymentHandle: '@couple',
+      });
+
+      const onClose = jest.fn();
+
+      function DirtyHarness({ item }: { item: RegistryItem }) {
+        const [isDirty, setIsDirty] = React.useState(false);
+        return (
+          <Dialog isOpen={true} onClose={onClose} isDirty={isDirty}>
+            <RegistryItemCard
+              item={item}
+              onClose={onClose}
+              onDirtyChange={setIsDirty}
+              onContribute={mockOnContribute}
+            />
+          </Dialog>
+        );
+      }
+
+      // 1. Personal message triggers dirty guard on X click
+      const { unmount } = render(
+        <ToastProvider>
+          <DirtyHarness item={mockSingleItem} />
+        </ToastProvider>
+      );
+
+      fireEvent.change(screen.getByLabelText(/Personal Message/i), {
+        target: { value: 'Congratulations!' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+      const msgAlert = await screen.findByRole('alertdialog');
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(within(msgAlert).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      unmount();
+
+      // 2. Return address Line 2 / Country triggers dirty guard on X click
+      const { unmount: unmountAddr } = render(
+        <ToastProvider>
+          <DirtyHarness item={mockSingleItem} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Return Address/i }));
+      fireEvent.change(screen.getByLabelText(/Address Line 2/i), {
+        target: { value: 'Apt 4B' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+      const addrAlert = await screen.findByRole('alertdialog');
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(within(addrAlert).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      unmountAddr();
+
+      // 3. Preset amount button triggers dirty guard on X click
+      render(
+        <ToastProvider>
+          <DirtyHarness item={groupGift} />
+        </ToastProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '$100' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+      const presetAlert = await screen.findByRole('alertdialog');
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(within(presetAlert).getByRole('button', { name: 'Confirm' }));
+      await waitFor(() => {
+        expect(onClose).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

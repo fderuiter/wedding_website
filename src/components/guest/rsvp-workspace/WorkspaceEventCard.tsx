@@ -534,6 +534,7 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
                 <button
                   type="button"
                   data-testid={`rsvp-all-attending-${event.id}`}
+                  aria-label={`All Attending for ${event.title}`}
                   aria-pressed={allAttending}
                   disabled={isControlDisabled}
                   onClick={() => onUpdateAllMembersRsvp?.(event.id, 'attending')}
@@ -548,6 +549,7 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
                 <button
                   type="button"
                   data-testid={`rsvp-all-declined-${event.id}`}
+                  aria-label={`All Declined for ${event.title}`}
                   aria-pressed={allDeclined}
                   disabled={isControlDisabled}
                   onClick={() => onUpdateAllMembersRsvp?.(event.id, 'declined')}
