@@ -72,6 +72,7 @@ export function useAdminMaintenance() {
 
   // Import state machine
   const [importStage, setImportStage] = useState<ImportStage>('idle');
+  const [failedStage, setFailedStage] = useState<ImportStage | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
   const exportData = useCallback(async () => {
@@ -87,6 +88,7 @@ export function useAdminMaintenance() {
 
   const resetImport = useCallback(() => {
     setImportStage('idle');
+    setFailedStage(null);
     setImportError(null);
   }, []);
 
@@ -191,9 +193,14 @@ export function useAdminMaintenance() {
 
   const importData = useCallback(async (file: File) => {
     setImportError(null);
+    setFailedStage(null);
+
+    let activeStage: ImportStage = 'reading_file';
+    let explicitErrorMessage: string | null = null;
 
     try {
       // Step 1: reading_file
+      activeStage = 'reading_file';
       setImportStage('reading_file');
       const text = await readTextFromFile(file);
       let rawJson: any;
@@ -202,12 +209,12 @@ export function useAdminMaintenance() {
         rawJson = JSON.parse(text);
       } catch (parseErr: any) {
         const msg = parseErr?.message || 'Selected file is not valid JSON.';
-        setImportStage('error');
-        setImportError(`JSON Parsing Error: ${msg}`);
+        explicitErrorMessage = `JSON Parsing Error: ${msg}`;
         throw new Error(msg);
       }
 
       // Step 2: validating_schema
+      activeStage = 'validating_schema';
       setImportStage('validating_schema');
       await new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -219,29 +226,31 @@ export function useAdminMaintenance() {
         const issueStr = pathDiagnostics
           .map((d) => `${formatBackupDiagnosticPath(d.path)}: ${d.message}`)
           .join(', ');
-        setImportStage('error');
-        setImportError(`Backup Verification Failed: ${issueStr}`);
-        throw new Error(`Backup Verification Failed: ${issueStr}`);
+        explicitErrorMessage = `Backup Verification Failed: ${issueStr}`;
+        throw new Error(explicitErrorMessage);
       }
 
       // Step 3: restoring_database (persist only validated, schema-stripped output)
+      activeStage = 'restoring_database';
       setImportStage('restoring_database');
       await apiClient.post('/api/admin/maintenance/import', result.data);
 
       // Step 4: refetching_state
+      activeStage = 'refetching_state';
       setImportStage('refetching_state');
       await queryClient.invalidateQueries();
 
       // Step 5: complete
       setImportStage('complete');
     } catch (err: any) {
+      setFailedStage(activeStage);
       setImportStage('error');
-      if (!importError) {
-        setImportError(err.message || 'An unexpected error occurred during import.');
-      }
+      setImportError(
+        explicitErrorMessage || err?.message || 'An unexpected error occurred during import.'
+      );
       throw err;
     }
-  }, [queryClient, importError]);
+  }, [queryClient]);
 
   return {
     // Pre-flight
@@ -253,6 +262,7 @@ export function useAdminMaintenance() {
 
     // Multi-stage import
     importStage,
+    failedStage,
     importing:
       importStage === 'reading_file' ||
       importStage === 'validating_schema' ||
