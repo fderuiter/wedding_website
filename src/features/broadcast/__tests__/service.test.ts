@@ -2311,4 +2311,208 @@ describe('BroadcastService', () => {
       }
     });
   });
+
+  describe('dispatch-scoped SMTP pool lifecycle', () => {
+    it('activates enableSmtpPool for EMAIL runs across sendBroadcast, processScheduledBroadcasts, and retryFailedRecipients and closes in finally', async () => {
+      const enablePoolSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'enableSmtpPool');
+      const closeSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'close');
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+      const sendSmsSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendSms')
+        .mockResolvedValue({ success: true });
+
+      try {
+        // 1. Immediate EMAIL sendBroadcast
+        (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
+          { id: 'g1', guestName: 'Alice', code: 'A1', email: 'alice@example.com' },
+          { id: 'g2', guestName: 'Bob', code: 'B2', email: 'bob@example.com' },
+        ]);
+        (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-pool-1',
+          status: 'SENDING',
+        });
+        (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValue({ status: 'PENDING' });
+        (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValue({ status: 'SENT' });
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-pool-1',
+          status: 'SENT',
+          sentCount: 2,
+          failedCount: 0,
+        });
+
+        await BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: 'Pooled Email Broadcast',
+          body: 'Hello {{guestName}}',
+        });
+
+        expect(enablePoolSpy).toHaveBeenCalledTimes(1);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+
+        // 2. Scheduled EMAIL processScheduledBroadcasts
+        enablePoolSpy.mockClear();
+        closeSpy.mockClear();
+        sendEmailSpy.mockClear();
+
+        (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([
+          {
+            id: 'bm-sched-pool',
+            channel: 'EMAIL',
+            subject: 'Scheduled Pooled Email',
+            body: 'Hello {{guestName}}',
+            status: 'SCHEDULED',
+            scheduledFor: new Date(Date.now() - 1000),
+            targetFilters: {},
+          },
+        ]);
+        (prisma.broadcastMessage as unknown as { updateMany: jest.Mock }).updateMany = jest
+          .fn()
+          .mockResolvedValueOnce({ count: 1 });
+        (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
+          { id: 'g1', guestName: 'Alice', code: 'A1', email: 'alice@example.com' },
+        ]);
+        (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-sched-pool',
+          channel: 'EMAIL',
+          status: 'SENDING',
+        });
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-sched-pool',
+          status: 'SENT',
+          sentCount: 1,
+          failedCount: 0,
+        });
+
+        await BroadcastService.processScheduledBroadcasts();
+
+        expect(enablePoolSpy).toHaveBeenCalledTimes(1);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+
+        // 3. Failed EMAIL retryFailedRecipients
+        enablePoolSpy.mockClear();
+        closeSpy.mockClear();
+        sendEmailSpy.mockClear();
+
+        (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-retry-pool',
+          channel: 'EMAIL',
+          subject: 'Retry Pooled Email',
+          body: 'Retry {{guestName}}',
+          recipients: [
+            { id: 'r1', guestName: 'Alice', destination: 'alice@example.com', status: 'FAILED' },
+          ],
+        });
+        (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+        (prisma.broadcastRecipient.count as jest.Mock)
+          .mockResolvedValueOnce(1)
+          .mockResolvedValueOnce(0);
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-retry-pool',
+          status: 'SENT',
+          sentCount: 1,
+          failedCount: 0,
+        });
+
+        await BroadcastService.retryFailedRecipients('bm-retry-pool');
+
+        expect(enablePoolSpy).toHaveBeenCalledTimes(1);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+
+        // 4. SMS broadcast does not activate SMTP pool while still calling close() cleanly
+        enablePoolSpy.mockClear();
+        closeSpy.mockClear();
+
+        (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
+          {
+            id: 'g-sms',
+            guestName: 'Phone Guest',
+            code: 'P1',
+            extraFields: { phone: '+15551234567' },
+          },
+        ]);
+        (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-sms-pool-check',
+          status: 'SENDING',
+        });
+        (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-sms-pool-check',
+          status: 'SENT',
+          sentCount: 1,
+          failedCount: 0,
+        });
+
+        await BroadcastService.sendBroadcast({
+          channel: 'SMS',
+          body: 'SMS check',
+        });
+
+        expect(enablePoolSpy).not.toHaveBeenCalled();
+        expect(sendSmsSpy).toHaveBeenCalledTimes(1);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+
+        // 5. Single-message sendTestBroadcast does not activate SMTP pool
+        enablePoolSpy.mockClear();
+        sendEmailSpy.mockClear();
+        await BroadcastService.sendTestBroadcast({
+          channel: 'EMAIL',
+          subject: 'Single Test',
+          body: 'Hello test',
+          destination: 'host@example.com',
+        });
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        expect(enablePoolSpy).not.toHaveBeenCalled();
+      } finally {
+        enablePoolSpy.mockRestore();
+        closeSpy.mockRestore();
+        sendEmailSpy.mockRestore();
+        sendSmsSpy.mockRestore();
+        delete (prisma.broadcastMessage as unknown as { updateMany?: jest.Mock }).updateMany;
+      }
+    });
+
+    it('awaits provider.close() in finally even when batch persistence throws mid-broadcast', async () => {
+      const enablePoolSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'enableSmtpPool');
+      const closeSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'close');
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      try {
+        (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
+          { id: 'g1', guestName: 'Alice', code: 'A1', email: 'alice@example.com' },
+        ]);
+        (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+          id: 'bm-abort-pool',
+          status: 'SENDING',
+        });
+        (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValueOnce({
+          id: 'r1',
+          status: 'PENDING',
+        });
+        (prisma.broadcastRecipient.update as jest.Mock).mockRejectedValueOnce(
+          new Error('Database connection lost during persistDispatchBatch')
+        );
+
+        await expect(
+          BroadcastService.sendBroadcast({
+            channel: 'EMAIL',
+            subject: 'Abort Cleanup Check',
+            body: 'Hello {{guestName}}',
+          })
+        ).rejects.toThrow('Database connection lost during persistDispatchBatch');
+
+        expect(enablePoolSpy).toHaveBeenCalledTimes(1);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        enablePoolSpy.mockRestore();
+        closeSpy.mockRestore();
+        sendEmailSpy.mockRestore();
+      }
+    });
+  });
 });

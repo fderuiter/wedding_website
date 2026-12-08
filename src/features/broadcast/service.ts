@@ -683,53 +683,61 @@ export class BroadcastService {
     let sentCount = 0;
     let failedCount = 0;
 
-    for (let i = 0; i < targets.length; i += batchSize) {
-      const batch = targets.slice(i, i + batchSize);
+    try {
+      if (channel === 'EMAIL') {
+        provider.enableSmtpPool();
+      }
 
-      const outcomes: RecipientBatchOutcome[] = await Promise.all(
-        batch.map(async (target) => {
-          const rendered = this.renderMessageContent({
-            guest: target,
-            config,
-            baseUrl,
-            channel,
-            body,
-            subject,
-          });
-          const result = await this.dispatchChannelMessage(
-            provider,
-            channel,
-            target.destination,
-            rendered.body,
-            rendered.subject
-          );
-          return { target, result };
-        })
-      );
+      for (let i = 0; i < targets.length; i += batchSize) {
+        const batch = targets.slice(i, i + batchSize);
 
-      for (const { result } of outcomes) {
-        if (result.success) {
-          sentCount++;
-        } else {
-          failedCount++;
+        const outcomes: RecipientBatchOutcome[] = await Promise.all(
+          batch.map(async (target) => {
+            const rendered = this.renderMessageContent({
+              guest: target,
+              config,
+              baseUrl,
+              channel,
+              body,
+              subject,
+            });
+            const result = await this.dispatchChannelMessage(
+              provider,
+              channel,
+              target.destination,
+              rendered.body,
+              rendered.subject
+            );
+            return { target, result };
+          })
+        );
+
+        for (const { result } of outcomes) {
+          if (result.success) {
+            sentCount++;
+          } else {
+            failedCount++;
+          }
+        }
+
+        await persistBatch(outcomes);
+
+        if (i + batchSize < targets.length && batchDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
         }
       }
 
-      await persistBatch(outcomes);
-
-      if (i + batchSize < targets.length && batchDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
-      }
+      return { sentCount, failedCount };
+    } finally {
+      await provider.close();
     }
-
-    return { sentCount, failedCount };
   }
   /**
    * Resolves target invitation code records based on filter criteria.
    */
   static async resolveTargetGuests(filters?: BroadcastTargetFilters) {
-    const excludeSampleGuests =
-      process.env.STATIC_EXPORT !== 'true' && process.env.STATIC_EXPORT !== '1';
+    const rawStaticExport = process.env.STATIC_EXPORT;
+    const excludeSampleGuests = rawStaticExport !== 'true' && rawStaticExport !== '1';
     const hasHouseholdMembers =
       typeof (prisma as unknown as { householdMember?: { findMany?: unknown } }).householdMember
         ?.findMany === 'function';
@@ -745,6 +753,30 @@ export class BroadcastService {
         return allRecords;
       }
       return filterTargetGuestsInMemory(allRecords, undefined, { excludeSampleGuests });
+    }
+
+    const hasDbPushdownFilter = Boolean(
+      filters.selectedIds?.length ||
+        filters.partyTags?.length ||
+        (filters.householdName && filters.householdName.trim()) ||
+        filters.status === 'redeemed' ||
+        filters.status === 'unused' ||
+        (filters.partyGroup && filters.partyGroup !== 'all') ||
+        filters.subEventId
+    );
+
+    if (!hasDbPushdownFilter) {
+      const records = membersInclude
+        ? await prisma.invitationCode.findMany({ where: {}, include: membersInclude })
+        : await prisma.invitationCode.findMany({ where: {} });
+      if (!Array.isArray(records)) {
+        return records;
+      }
+      return filterTargetGuestsInMemory(records, filters, {
+        applyDbPredicates: false,
+        isPublicSubEvent: false,
+        excludeSampleGuests,
+      });
     }
 
     const where: any = {};

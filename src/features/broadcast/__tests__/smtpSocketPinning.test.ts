@@ -241,6 +241,8 @@ async function startPinningSmtpServer(options: { implicitTls: boolean }): Promis
             });
             attachDialogue(tlsSock, true);
           });
+        } else if (upper === 'RSET') {
+          sock.write('250 2.0.0 Reset state\r\n');
         } else if (upper.startsWith('MAIL FROM:')) {
           sock.write('250 2.1.0 OK\r\n');
         } else if (upper.startsWith('RCPT TO:')) {
@@ -463,6 +465,53 @@ describe('SMTP socket IP pinning & binary CIDR SSRF guards', () => {
         expect(tlsOpts.servername).toBe('smtp.public-mail.example');
         expect(tlsOpts.rejectUnauthorized).toBe(true);
         expect(server.observedSni).toEqual(['smtp.public-mail.example']);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('resolves DNS once and pins every pooled connection to the validated IP across 20 concurrent emails', async () => {
+      const server = await startPinningSmtpServer({ implicitTls: false });
+      try {
+        mockValidateAndResolveHost.mockResolvedValue({ address: '127.0.0.1', family: 4 });
+        mockIsAllowedSmtpPort.mockImplementation(
+          (port: number) => actualValidation.isAllowedSmtpPort(port) || port === server.port
+        );
+
+        const provider = new MultiChannelMessagingProvider({
+          emailProvider: 'smtp',
+          smtpHost: 'smtp.public-mail.example',
+          smtpPort: server.port,
+          smtpSecure: false,
+          emailFromAddress: 'couple@wedding.test',
+        });
+        provider.enableSmtpPool();
+
+        try {
+          const results = await Promise.all(
+            Array.from({ length: 20 }, (_, idx) =>
+              provider.sendEmail({
+                to: `guest${idx}@example.com`,
+                subject: `Pinned Pool ${idx}`,
+                body: 'Pinned lookup reuse',
+              })
+            )
+          );
+          expect(results.every((r) => r.success)).toBe(true);
+        } finally {
+          await provider.close();
+        }
+
+        expect(mockValidateAndResolveHost).toHaveBeenCalledTimes(1);
+        const netConnectCalls = (net.connect as unknown as jest.Mock).mock.calls;
+        expect(netConnectCalls.length).toBeGreaterThanOrEqual(1);
+        expect(netConnectCalls.length).toBeLessThanOrEqual(5);
+        for (const [netOpts] of netConnectCalls as Array<[net.TcpSocketConnectOpts]>) {
+          expect(netOpts.host).toBe('127.0.0.1');
+          expect(netOpts.port).toBe(server.port);
+          expect(netOpts.family).toBe(4);
+          expect(typeof netOpts.lookup).toBe('function');
+        }
       } finally {
         await server.close();
       }

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
-import { validateAndResolveHost } from '@/utils/ssrf';
+import { type ResolvedAddress, validateAndResolveHost } from '@/utils/ssrf';
 import { isAllowedSmtpPort } from '@/utils/validationPrimitives';
 import { buildPinnedSmtpNetOptions, buildPinnedSmtpTlsOptions } from './smtpSocket';
 import {
@@ -14,6 +14,8 @@ import { DispatchResult, TestConnectionInput } from '../types';
 
 const DEFAULT_SMTP_TIMEOUT_MS = 5_000;
 const DEFAULT_PROVIDER_HTTP_TIMEOUT_MS = 5_000;
+const DEFAULT_SMTP_POOL_MAX_CONNECTIONS = 5;
+const DEFAULT_SMTP_QUIT_TIMEOUT_MS = 1_000;
 const HTML_ENTITY_OR_SPECIAL_REGEX = /&(?:amp|lt|gt|quot|#39|#x27);|[&<>"']/g;
 
 const HTML_CHAR_MAP: Record<string, string> = {
@@ -397,6 +399,40 @@ class SmtpSocketSession {
     });
   }
 
+  isClosed(): boolean {
+    return (
+      this.terminalError !== null ||
+      this.socket.destroyed ||
+      this.socket.writableEnded ||
+      !this.socket.writable
+    );
+  }
+
+  async closeAndDestroy(gracePeriodMs = 50): Promise<void> {
+    const targetSocket = this.rawSocket || this.socket;
+    if (!targetSocket.destroyed) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            targetSocket.removeListener('close', finish);
+            resolve();
+          }
+        };
+        const timer = setTimeout(finish, gracePeriodMs);
+        targetSocket.once('close', finish);
+        try {
+          this.socket.end();
+        } catch {
+          finish();
+        }
+      });
+    }
+    this.destroy();
+  }
+
   destroy(): void {
     if (this.detachFn) {
       this.detachFn();
@@ -445,13 +481,14 @@ function parseEhloCapabilities(lines: string[]): {
 
 async function openSmtpSession(params: {
   host: string;
+  resolved?: ResolvedAddress;
   port: number;
   secure: boolean;
   rejectUnauthorized: boolean;
   timeoutMs: number;
 }): Promise<SmtpSocketSession> {
   const { host, port, secure, rejectUnauthorized, timeoutMs } = params;
-  const resolved = await validateAndResolveHost(host);
+  const resolved = params.resolved ?? (await validateAndResolveHost(host));
   const servername = resolveSniServername(host);
 
   if (secure) {
@@ -601,6 +638,610 @@ async function authenticateSmtpSession(
   throw new Error(`SMTP authentication failed (${authResp.code})`);
 }
 
+interface SmtpConnectionConfig {
+  cleanHost: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  ehloHost: string;
+  rejectUnauthorized: boolean;
+}
+
+interface SmtpDeliveryMessage {
+  from: string;
+  to: string;
+  subject: string;
+  textBody: string;
+  htmlBody: string;
+}
+
+interface PooledSmtpSessionEntry {
+  key: string;
+  session: SmtpSocketSession;
+  reused: boolean;
+}
+
+type EstablishSmtpSessionOutcome =
+  | { ok: true; session: SmtpSocketSession }
+  | { ok: false; result: DispatchResult };
+
+interface SmtpSessionDeliveryOutcome {
+  result: DispatchResult;
+  evict: boolean;
+  retryable: boolean;
+}
+
+function isRetryablePreDataTransportError(err: unknown, wasReused: boolean): boolean {
+  if (wasReused) {
+    return true;
+  }
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const code = 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+  if (
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ECONNABORTED' ||
+    code === 'ERR_STREAM_PREMATURE_CLOSE' ||
+    code === 'ERR_STREAM_WRITE_AFTER_END' ||
+    code === 'ERR_SOCKET_CLOSED'
+  ) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : '';
+  return /closed unexpectedly/i.test(msg);
+}
+
+async function quitAndDestroySmtpSession(
+  session: SmtpSocketSession,
+  quitTimeoutMs: number
+): Promise<void> {
+  try {
+    if (!session.isClosed()) {
+      const boundedTimeoutMs = Math.min(DEFAULT_SMTP_QUIT_TIMEOUT_MS, Math.max(50, quitTimeoutMs));
+      await session.writeCommand('QUIT\r\n', boundedTimeoutMs);
+      await session.readResponse(boundedTimeoutMs);
+      await session.closeAndDestroy();
+      return;
+    }
+  } catch {
+    // Ignore graceful QUIT close race once transaction or auth check succeeded
+  } finally {
+    session.destroy();
+  }
+}
+
+async function establishAuthenticatedSmtpSession(
+  config: SmtpConnectionConfig,
+  getRemainingTimeoutMs: () => number,
+  resolveHost?: (host: string) => Promise<ResolvedAddress>
+): Promise<EstablishSmtpSessionOutcome> {
+  let session: SmtpSocketSession | null = null;
+  try {
+    const resolved = resolveHost
+      ? await resolveHost(config.cleanHost)
+      : await validateAndResolveHost(config.cleanHost);
+
+    session = await openSmtpSession({
+      host: config.cleanHost,
+      resolved,
+      port: config.port,
+      secure: config.secure,
+      rejectUnauthorized: config.rejectUnauthorized,
+      timeoutMs: getRemainingTimeoutMs(),
+    });
+
+    const greeting = await session.readResponse(getRemainingTimeoutMs());
+    if (greeting.code !== 220) {
+      session.destroy();
+      return {
+        ok: false,
+        result: {
+          success: false,
+          error: `Unexpected SMTP greeting (${greeting.code})`,
+        },
+      };
+    }
+
+    await session.writeCommand(`EHLO ${config.ehloHost}\r\n`, getRemainingTimeoutMs());
+    let ehloResp = await session.readResponse(getRemainingTimeoutMs());
+    if (ehloResp.code === 500 || ehloResp.code === 502) {
+      await session.writeCommand(`HELO ${config.ehloHost}\r\n`, getRemainingTimeoutMs());
+      ehloResp = await session.readResponse(getRemainingTimeoutMs());
+    }
+    if (ehloResp.code !== 250) {
+      session.destroy();
+      return {
+        ok: false,
+        result: {
+          success: false,
+          error: `SMTP EHLO rejected (${ehloResp.code})`,
+        },
+      };
+    }
+
+    let capabilities = parseEhloCapabilities(ehloResp.lines);
+    let isTlsEncrypted = config.secure;
+
+    if (!config.secure) {
+      if (!capabilities.supportsStartTls) {
+        session.destroy();
+        return {
+          ok: false,
+          result: {
+            success: false,
+            error: `SMTP server on port ${config.port} does not advertise STARTTLS`,
+          },
+        };
+      }
+
+      await session.writeCommand('STARTTLS\r\n', getRemainingTimeoutMs());
+      const startTlsResp = await session.readResponse(getRemainingTimeoutMs());
+      if (startTlsResp.code !== 220) {
+        session.destroy();
+        return {
+          ok: false,
+          result: {
+            success: false,
+            error: `SMTP STARTTLS rejected (${startTlsResp.code})`,
+          },
+        };
+      }
+
+      await session.upgradeToTls(
+        config.cleanHost,
+        config.rejectUnauthorized,
+        getRemainingTimeoutMs()
+      );
+      isTlsEncrypted = true;
+
+      await session.writeCommand(`EHLO ${config.ehloHost}\r\n`, getRemainingTimeoutMs());
+      const postTlsEhlo = await session.readResponse(getRemainingTimeoutMs());
+      if (postTlsEhlo.code !== 250) {
+        session.destroy();
+        return {
+          ok: false,
+          result: {
+            success: false,
+            error: `SMTP EHLO after STARTTLS rejected (${postTlsEhlo.code})`,
+          },
+        };
+      }
+      capabilities = parseEhloCapabilities(postTlsEhlo.lines);
+    }
+
+    const cleanUser = config.user.trim();
+    const hasUser = cleanUser.length > 0;
+    const hasPass = config.pass.trim().length > 0;
+
+    if (hasUser || hasPass) {
+      if (!hasUser) {
+        session.destroy();
+        return { ok: false, result: { success: false, error: 'SMTP Username required' } };
+      }
+      if (!hasPass) {
+        session.destroy();
+        return { ok: false, result: { success: false, error: 'SMTP Password required' } };
+      }
+      if (!isTlsEncrypted) {
+        session.destroy();
+        return {
+          ok: false,
+          result: {
+            success: false,
+            error: 'SMTP TLS or STARTTLS is required before authentication',
+          },
+        };
+      }
+      await authenticateSmtpSession(
+        session,
+        cleanUser,
+        config.pass,
+        capabilities.authMechanisms,
+        getRemainingTimeoutMs
+      );
+    }
+
+    return { ok: true, session };
+  } catch (err: unknown) {
+    session?.destroy();
+    return {
+      ok: false,
+      result: {
+        success: false,
+        error: err instanceof Error && err.message ? err.message : 'SMTP connection failed',
+      },
+    };
+  }
+}
+
+async function deliverSmtpMessageOnSession(params: {
+  entry: PooledSmtpSessionEntry;
+  message: SmtpDeliveryMessage;
+  ehloHost: string;
+  getRemainingTimeoutMs: () => number;
+}): Promise<SmtpSessionDeliveryOutcome> {
+  const { entry, message, ehloHost, getRemainingTimeoutMs } = params;
+  const { session } = entry;
+  const wasReused = entry.reused;
+
+  let fromEnvelope: string;
+  let toEnvelope: string;
+  try {
+    fromEnvelope = extractSafeEnvelopeAddress(message.from);
+    toEnvelope = extractSafeEnvelopeAddress(message.to);
+  } catch (err: unknown) {
+    return {
+      result: {
+        success: false,
+        error: err instanceof Error && err.message ? err.message : 'Invalid SMTP envelope address',
+      },
+      evict: false,
+      retryable: false,
+    };
+  }
+
+  let dataTerminatorWritten = false;
+
+  try {
+    if (entry.reused) {
+      await session.writeCommand('RSET\r\n', getRemainingTimeoutMs());
+      const rsetResp = await session.readResponse(getRemainingTimeoutMs());
+      if (rsetResp.code !== 250) {
+        return {
+          result: {
+            success: false,
+            error: `SMTP RSET rejected (${rsetResp.code})`,
+          },
+          evict: true,
+          retryable: true,
+        };
+      }
+    }
+
+    entry.reused = true;
+
+    await session.writeCommand(`MAIL FROM:<${fromEnvelope}>\r\n`, getRemainingTimeoutMs());
+    const mailFromResp = await session.readResponse(getRemainingTimeoutMs());
+    if (mailFromResp.code !== 250) {
+      const isTransientClose = mailFromResp.code === 421;
+      return {
+        result: {
+          success: false,
+          error: `SMTP MAIL FROM rejected (${mailFromResp.code})`,
+        },
+        evict: isTransientClose,
+        retryable: isTransientClose,
+      };
+    }
+
+    await session.writeCommand(`RCPT TO:<${toEnvelope}>\r\n`, getRemainingTimeoutMs());
+    const rcptResp = await session.readResponse(getRemainingTimeoutMs());
+    if (rcptResp.code !== 250 && rcptResp.code !== 251) {
+      const isTransientClose = rcptResp.code === 421;
+      return {
+        result: {
+          success: false,
+          error: `SMTP RCPT TO rejected (${rcptResp.code})`,
+        },
+        evict: isTransientClose,
+        retryable: isTransientClose,
+      };
+    }
+
+    await session.writeCommand('DATA\r\n', getRemainingTimeoutMs());
+    const dataResp = await session.readResponse(getRemainingTimeoutMs());
+    if (dataResp.code !== 354) {
+      const isTransientClose = dataResp.code === 421;
+      return {
+        result: {
+          success: false,
+          error: `SMTP DATA rejected (${dataResp.code})`,
+        },
+        evict: isTransientClose,
+        retryable: isTransientClose,
+      };
+    }
+
+    const mimePayload = buildMultipartMimeMessage({
+      from: message.from,
+      to: message.to,
+      subject: message.subject,
+      textBody: message.textBody,
+      htmlBody: message.htmlBody,
+      ehloHost,
+    });
+
+    const payloadTimeoutMs = getRemainingTimeoutMs();
+    dataTerminatorWritten = true;
+    await session.writeCommand(`${mimePayload}\r\n.\r\n`, payloadTimeoutMs);
+    const queuedResp = await session.readResponse(getRemainingTimeoutMs());
+    if (queuedResp.code !== 250) {
+      return {
+        result: {
+          success: false,
+          error: `SMTP message rejected (${queuedResp.code})`,
+        },
+        evict: queuedResp.code === 421,
+        retryable: false,
+      };
+    }
+
+    return {
+      result: { success: true },
+      evict: false,
+      retryable: false,
+    };
+  } catch (err: unknown) {
+    return {
+      result: {
+        success: false,
+        error: err instanceof Error && err.message ? err.message : 'SMTP connection failed',
+      },
+      evict: true,
+      retryable: !dataTerminatorWritten && isRetryablePreDataTransportError(err, wasReused),
+    };
+  }
+}
+
+class SmtpConnectionPool {
+  private readonly maxConnections: number;
+  private inUseSlots = 0;
+  private readonly waitQueue: Array<{
+    resolve: () => void;
+    reject: (err: Error) => void;
+  }> = [];
+  private readonly idleSessions: PooledSmtpSessionEntry[] = [];
+  private readonly allSessions = new Set<PooledSmtpSessionEntry>();
+  private readonly resolvedHosts = new Map<string, Promise<ResolvedAddress>>();
+  private closed = false;
+  private closePromise: Promise<void> | null = null;
+
+  constructor(maxConnections = DEFAULT_SMTP_POOL_MAX_CONNECTIONS) {
+    this.maxConnections =
+      Number.isInteger(maxConnections) && maxConnections > 0
+        ? maxConnections
+        : DEFAULT_SMTP_POOL_MAX_CONNECTIONS;
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  private resolveHost(cleanHost: string): Promise<ResolvedAddress> {
+    const cacheKey = normalizeSmtpHost(cleanHost) || cleanHost;
+    let pending = this.resolvedHosts.get(cacheKey);
+    if (!pending) {
+      pending = validateAndResolveHost(cleanHost);
+      this.resolvedHosts.set(cacheKey, pending);
+    }
+    return pending;
+  }
+
+  private acquireSlot(): Promise<void> {
+    if (this.closed) {
+      return Promise.reject(new Error('SMTP connection pool is closed'));
+    }
+    if (this.inUseSlots < this.maxConnections) {
+      this.inUseSlots += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      this.waitQueue.push({ resolve, reject });
+    });
+  }
+
+  private releaseSlot(): void {
+    while (this.waitQueue.length > 0) {
+      const nextWaiter = this.waitQueue.shift()!;
+      if (this.closed) {
+        nextWaiter.reject(new Error('SMTP connection pool is closed'));
+        continue;
+      }
+      nextWaiter.resolve();
+      return;
+    }
+    this.inUseSlots = Math.max(0, this.inUseSlots - 1);
+  }
+
+  private evictSession(entry: PooledSmtpSessionEntry): void {
+    this.allSessions.delete(entry);
+    entry.session.destroy();
+  }
+
+  private checkoutIdleSession(connectionKey: string): PooledSmtpSessionEntry | null {
+    while (this.idleSessions.length > 0) {
+      const candidate = this.idleSessions.shift()!;
+      if (candidate.session.isClosed() || candidate.key !== connectionKey) {
+        this.evictSession(candidate);
+        continue;
+      }
+      return candidate;
+    }
+    return null;
+  }
+
+  async send(params: {
+    host: string;
+    port: number;
+    secure: boolean;
+    user: string;
+    pass: string;
+    ehloHost?: string;
+    rejectUnauthorized: boolean;
+    timeoutMs: number;
+    message: SmtpDeliveryMessage;
+  }): Promise<DispatchResult> {
+    try {
+      extractSafeEnvelopeAddress(params.message.from);
+      extractSafeEnvelopeAddress(params.message.to);
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error && err.message ? err.message : 'Invalid SMTP envelope address',
+      };
+    }
+
+    const cleanHost = sanitizeSmtpHeaderValue(params.host);
+    const ehloHost =
+      sanitizeSmtpHeaderValue(params.ehloHost || 'wedding.local').replace(/[^a-zA-Z0-9.-]/g, '') ||
+      'wedding.local';
+    const connectionConfig: SmtpConnectionConfig = {
+      cleanHost,
+      port: params.port,
+      secure: params.secure,
+      user: params.user,
+      pass: params.pass,
+      ehloHost,
+      rejectUnauthorized: params.rejectUnauthorized,
+    };
+    const connectionKey = `${normalizeSmtpHost(cleanHost)}:${params.port}:${params.secure ? 'tls' : 'starttls'}:${params.user.trim()}`;
+
+    try {
+      await this.acquireSlot();
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error && err.message ? err.message : 'SMTP connection pool is closed',
+      };
+    }
+
+    try {
+      const createTimeoutBudget = () => {
+        const deadlineMs = Date.now() + params.timeoutMs;
+        return (): number => {
+          const remaining = deadlineMs - Date.now();
+          if (remaining <= 0) {
+            throw new Error(`SMTP transaction timed out after ${params.timeoutMs}ms`);
+          }
+          return remaining;
+        };
+      };
+
+      let getRemainingTimeoutMs = createTimeoutBudget();
+      let entry = this.checkoutIdleSession(connectionKey);
+      if (!entry) {
+        if (this.closed) {
+          return { success: false, error: 'SMTP connection pool is closed' };
+        }
+        const established = await establishAuthenticatedSmtpSession(
+          connectionConfig,
+          getRemainingTimeoutMs,
+          (targetHost) => this.resolveHost(targetHost)
+        );
+        if (!established.ok) {
+          return established.result;
+        }
+        entry = {
+          key: connectionKey,
+          session: established.session,
+          reused: false,
+        };
+        this.allSessions.add(entry);
+        if (this.closed) {
+          this.evictSession(entry);
+          return { success: false, error: 'SMTP connection pool is closed' };
+        }
+      }
+
+      let outcome = await deliverSmtpMessageOnSession({
+        entry,
+        message: params.message,
+        ehloHost,
+        getRemainingTimeoutMs,
+      });
+
+      if (outcome.evict) {
+        this.evictSession(entry);
+        entry = null;
+      }
+
+      if (!outcome.result.success && outcome.retryable && !this.closed) {
+        getRemainingTimeoutMs = createTimeoutBudget();
+        const reconnected = await establishAuthenticatedSmtpSession(
+          connectionConfig,
+          getRemainingTimeoutMs,
+          (targetHost) => this.resolveHost(targetHost)
+        );
+        if (!reconnected.ok) {
+          return reconnected.result;
+        }
+        entry = {
+          key: connectionKey,
+          session: reconnected.session,
+          reused: false,
+        };
+        this.allSessions.add(entry);
+        if (this.closed) {
+          this.evictSession(entry);
+          return { success: false, error: 'SMTP connection pool is closed' };
+        }
+
+        outcome = await deliverSmtpMessageOnSession({
+          entry,
+          message: params.message,
+          ehloHost,
+          getRemainingTimeoutMs,
+        });
+
+        if (outcome.evict) {
+          this.evictSession(entry);
+          entry = null;
+        }
+      }
+
+      if (entry) {
+        if (this.closed || entry.session.isClosed()) {
+          this.evictSession(entry);
+        } else {
+          this.idleSessions.push(entry);
+        }
+      }
+
+      return outcome.result;
+    } finally {
+      this.releaseSlot();
+    }
+  }
+
+  async close(quitTimeoutMs = DEFAULT_SMTP_QUIT_TIMEOUT_MS): Promise<void> {
+    if (this.closePromise) {
+      return this.closePromise;
+    }
+    this.closed = true;
+
+    while (this.waitQueue.length > 0) {
+      const waiter = this.waitQueue.shift()!;
+      waiter.reject(new Error('SMTP connection pool is closed'));
+    }
+
+    const idleToQuit = this.idleSessions.splice(0, this.idleSessions.length);
+    const idleSet = new Set(idleToQuit);
+    const activeToDestroy: PooledSmtpSessionEntry[] = [];
+    for (const entry of this.allSessions) {
+      if (!idleSet.has(entry)) {
+        activeToDestroy.push(entry);
+      }
+    }
+    this.allSessions.clear();
+
+    this.closePromise = (async () => {
+      for (const activeEntry of activeToDestroy) {
+        activeEntry.session.destroy();
+      }
+      await Promise.allSettled(
+        idleToQuit.map((idleEntry) =>
+          quitAndDestroySmtpSession(idleEntry.session, quitTimeoutMs)
+        )
+      );
+    })();
+
+    return this.closePromise;
+  }
+}
+
 async function executeSmtpTransaction(params: {
   mode: 'test' | 'send';
   host: string;
@@ -611,13 +1252,7 @@ async function executeSmtpTransaction(params: {
   ehloHost?: string;
   rejectUnauthorized: boolean;
   timeoutMs: number;
-  message?: {
-    from: string;
-    to: string;
-    subject: string;
-    textBody: string;
-    htmlBody: string;
-  };
+  message?: SmtpDeliveryMessage;
 }): Promise<DispatchResult> {
   const {
     mode,
@@ -645,152 +1280,42 @@ async function executeSmtpTransaction(params: {
 
   let session: SmtpSocketSession | null = null;
   try {
-    session = await openSmtpSession({
-      host: cleanHost,
-      port,
-      secure,
-      rejectUnauthorized,
-      timeoutMs: getRemainingTimeoutMs(),
-    });
-
-    const greeting = await session.readResponse(getRemainingTimeoutMs());
-    if (greeting.code !== 220) {
-      return {
-        success: false,
-        error: `Unexpected SMTP greeting (${greeting.code})`,
-      };
-    }
-
-    await session.writeCommand(`EHLO ${ehloHost}\r\n`, getRemainingTimeoutMs());
-    let ehloResp = await session.readResponse(getRemainingTimeoutMs());
-    if (ehloResp.code === 500 || ehloResp.code === 502) {
-      await session.writeCommand(`HELO ${ehloHost}\r\n`, getRemainingTimeoutMs());
-      ehloResp = await session.readResponse(getRemainingTimeoutMs());
-    }
-    if (ehloResp.code !== 250) {
-      return {
-        success: false,
-        error: `SMTP EHLO rejected (${ehloResp.code})`,
-      };
-    }
-
-    let capabilities = parseEhloCapabilities(ehloResp.lines);
-    let isTlsEncrypted = secure;
-
-    if (!secure) {
-      if (!capabilities.supportsStartTls) {
-        return {
-          success: false,
-          error: `SMTP server on port ${port} does not advertise STARTTLS`,
-        };
-      }
-
-      await session.writeCommand('STARTTLS\r\n', getRemainingTimeoutMs());
-      const startTlsResp = await session.readResponse(getRemainingTimeoutMs());
-      if (startTlsResp.code !== 220) {
-        return {
-          success: false,
-          error: `SMTP STARTTLS rejected (${startTlsResp.code})`,
-        };
-      }
-
-      await session.upgradeToTls(cleanHost, rejectUnauthorized, getRemainingTimeoutMs());
-      isTlsEncrypted = true;
-
-      await session.writeCommand(`EHLO ${ehloHost}\r\n`, getRemainingTimeoutMs());
-      const postTlsEhlo = await session.readResponse(getRemainingTimeoutMs());
-      if (postTlsEhlo.code !== 250) {
-        return {
-          success: false,
-          error: `SMTP EHLO after STARTTLS rejected (${postTlsEhlo.code})`,
-        };
-      }
-      capabilities = parseEhloCapabilities(postTlsEhlo.lines);
-    }
-
-    const cleanUser = user.trim();
-    const hasUser = cleanUser.length > 0;
-    const hasPass = pass.trim().length > 0;
-
-    if (hasUser || hasPass) {
-      if (!hasUser) {
-        return { success: false, error: 'SMTP Username required' };
-      }
-      if (!hasPass) {
-        return { success: false, error: 'SMTP Password required' };
-      }
-      if (!isTlsEncrypted) {
-        return {
-          success: false,
-          error: 'SMTP TLS or STARTTLS is required before authentication',
-        };
-      }
-      await authenticateSmtpSession(
-        session,
-        cleanUser,
+    const established = await establishAuthenticatedSmtpSession(
+      {
+        cleanHost,
+        port,
+        secure,
+        user,
         pass,
-        capabilities.authMechanisms,
-        getRemainingTimeoutMs
-      );
+        ehloHost,
+        rejectUnauthorized,
+      },
+      getRemainingTimeoutMs
+    );
+    if (!established.ok) {
+      return established.result;
     }
+    session = established.session;
 
     if (mode === 'send' && message) {
-      const fromEnvelope = extractSafeEnvelopeAddress(message.from);
-      const toEnvelope = extractSafeEnvelopeAddress(message.to);
-
-      await session.writeCommand(`MAIL FROM:<${fromEnvelope}>\r\n`, getRemainingTimeoutMs());
-      const mailFromResp = await session.readResponse(getRemainingTimeoutMs());
-      if (mailFromResp.code !== 250) {
-        return {
-          success: false,
-          error: `SMTP MAIL FROM rejected (${mailFromResp.code})`,
-        };
-      }
-
-      await session.writeCommand(`RCPT TO:<${toEnvelope}>\r\n`, getRemainingTimeoutMs());
-      const rcptResp = await session.readResponse(getRemainingTimeoutMs());
-      if (rcptResp.code !== 250 && rcptResp.code !== 251) {
-        return {
-          success: false,
-          error: `SMTP RCPT TO rejected (${rcptResp.code})`,
-        };
-      }
-
-      await session.writeCommand('DATA\r\n', getRemainingTimeoutMs());
-      const dataResp = await session.readResponse(getRemainingTimeoutMs());
-      if (dataResp.code !== 354) {
-        return {
-          success: false,
-          error: `SMTP DATA rejected (${dataResp.code})`,
-        };
-      }
-
-      const mimePayload = buildMultipartMimeMessage({
-        from: message.from,
-        to: message.to,
-        subject: message.subject,
-        textBody: message.textBody,
-        htmlBody: message.htmlBody,
+      const delivery = await deliverSmtpMessageOnSession({
+        entry: {
+          key: '',
+          session,
+          reused: false,
+        },
+        message,
         ehloHost,
+        getRemainingTimeoutMs,
       });
-
-      await session.writeCommand(`${mimePayload}\r\n.\r\n`, getRemainingTimeoutMs());
-      const queuedResp = await session.readResponse(getRemainingTimeoutMs());
-      if (queuedResp.code !== 250) {
-        return {
-          success: false,
-          error: `SMTP message rejected (${queuedResp.code})`,
-        };
+      if (!delivery.result.success) {
+        return delivery.result;
       }
     }
 
-    try {
-      const quitTimeoutMs = Math.min(1_000, Math.max(50, deadlineMs - Date.now()));
-      await session.writeCommand('QUIT\r\n', quitTimeoutMs);
-      await session.readResponse(quitTimeoutMs);
-    } catch {
-      // Ignore graceful QUIT close race once transaction or auth check succeeded
-    }
+    const activeSession = session;
+    session = null;
+    await quitAndDestroySmtpSession(activeSession, deadlineMs - Date.now());
 
     return { success: true };
   } catch (err: unknown) {
@@ -855,13 +1380,36 @@ interface MessagingProvider {
   sendEmail(payload: EmailMessagePayload): Promise<DispatchResult>;
   sendSms(payload: SmsMessagePayload): Promise<DispatchResult>;
   testConnection(input: TestConnectionInput): Promise<DispatchResult>;
+  close?(): Promise<void>;
 }
 
 export class MultiChannelMessagingProvider implements MessagingProvider {
   private config: any;
+  private smtpPool: SmtpConnectionPool | null = null;
 
   constructor(appConfig: any) {
     this.config = appConfig || {};
+  }
+
+  /**
+   * Activates a bounded dispatch-scoped SMTP session pool (max 5 concurrent connections)
+   * with RSET session reuse and single-run DNS resolution caching.
+   */
+  enableSmtpPool(maxConnections = DEFAULT_SMTP_POOL_MAX_CONNECTIONS): void {
+    if (!this.smtpPool || this.smtpPool.isClosed()) {
+      this.smtpPool = new SmtpConnectionPool(maxConnections);
+    }
+  }
+
+  /**
+   * Gracefully closes and destroys all pooled SMTP sessions.
+   */
+  async close(): Promise<void> {
+    const pool = this.smtpPool;
+    this.smtpPool = null;
+    if (pool) {
+      await pool.close();
+    }
   }
 
   async sendEmail(payload: EmailMessagePayload): Promise<DispatchResult> {
@@ -1072,6 +1620,26 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
     const rejectUnauthorized = true;
 
     const { htmlBody, textBody } = resolveEmailBodies(payload, this.config);
+    const message: SmtpDeliveryMessage = {
+      from: payload.from || this.config.smtpFrom || this.config.contactEmail || 'noreply@wedding.com',
+      to: payload.to,
+      subject: payload.subject,
+      textBody,
+      htmlBody,
+    };
+
+    if (this.smtpPool && !this.smtpPool.isClosed()) {
+      return this.smtpPool.send({
+        host,
+        port,
+        secure,
+        user,
+        pass,
+        rejectUnauthorized,
+        timeoutMs,
+        message,
+      });
+    }
 
     return executeSmtpTransaction({
       mode: 'send',
@@ -1082,13 +1650,7 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
       pass,
       rejectUnauthorized,
       timeoutMs,
-      message: {
-        from: payload.from || this.config.smtpFrom || this.config.contactEmail || 'noreply@wedding.com',
-        to: payload.to,
-        subject: payload.subject,
-        textBody,
-        htmlBody,
-      },
+      message,
     });
   }
 
