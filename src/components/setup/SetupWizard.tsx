@@ -358,6 +358,7 @@ function SetupWizardContent({
     themePreset,
     colorPrimary,
     colorSecondary,
+    themeTokens = {},
     enabledFeatures,
     sampleArchetype,
     selectedModules,
@@ -588,15 +589,17 @@ function SetupWizardContent({
         themePreset,
         colorPrimary,
         colorSecondary,
+        themeTokens,
       });
     }
-  }, [step, themePreset, colorPrimary, colorSecondary, setPreviewConfig]);
+  }, [step, themePreset, colorPrimary, colorSecondary, themeTokens, setPreviewConfig]);
 
   const handleThemeChange = (
     fields: Partial<{
       themePreset: ThemePreset | string;
       colorPrimary: string;
       colorSecondary: string;
+      themeTokens: Record<string, string>;
     }>
   ) => {
     const patch: Partial<SetupWizardPersistedState> = {};
@@ -608,6 +611,9 @@ function SetupWizardContent({
     }
     if (fields.colorSecondary !== undefined) {
       patch.colorSecondary = fields.colorSecondary;
+    }
+    if (fields.themeTokens !== undefined) {
+      patch.themeTokens = fields.themeTokens;
     }
     if (Object.keys(patch).length > 0) {
       updateDraft(patch);
@@ -776,6 +782,7 @@ function SetupWizardContent({
         themePreset,
         colorPrimary,
         colorSecondary,
+        themeTokens,
         modules: resolvedModules,
         showCountdown: resolvedModules.countdown,
         showAddToCalendar: resolvedModules.addToCalendar,
@@ -815,6 +822,7 @@ function SetupWizardContent({
           themePreset,
           colorPrimary,
           colorSecondary,
+          ...(Object.keys(themeTokens).length > 0 ? { themeTokens } : {}),
           modules: resolvedModules,
           showCountdown: resolvedModules.countdown,
           showAddToCalendar: resolvedModules.addToCalendar,
@@ -1451,6 +1459,7 @@ function SetupWizardContent({
                     themePreset,
                     colorPrimary,
                     colorSecondary,
+                    themeTokens,
                   }}
                   errors={
                     error && step === 2 && step2ErrorField === 'colorPrimary'

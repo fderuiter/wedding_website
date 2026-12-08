@@ -1943,4 +1943,55 @@ describe('PhotoGalleryClient', () => {
       }
     });
   });
+
+  it('renders 24x24px label-wrapped admin checkboxes in curated and guest grids that toggle selection without opening the lightbox', async () => {
+    const { container } = render(
+      <PhotoGalleryClient
+        isAdmin={true}
+        initialPhotos={[
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            url: '/uploads/curated-1.jpg',
+            title: 'Ceremony Vows',
+            category: 'curated',
+          },
+          {
+            id: '22222222-2222-4222-8222-222222222222',
+            url: '/uploads/guest-1.jpg',
+            title: 'Reception Toast',
+            isGuestUpload: true,
+            category: 'guest',
+          },
+        ]}
+      />
+    );
+
+    const curatedCheckbox = screen.getByTestId('photo-checkbox-0');
+    expect(curatedCheckbox).toHaveClass('w-6', 'h-6');
+    expect(curatedCheckbox).toHaveAttribute('aria-label', 'Select Ceremony Vows');
+
+    const curatedLabel = curatedCheckbox.closest('label');
+    expect(curatedLabel).not.toBeNull();
+    expect(curatedLabel).toHaveClass('p-1', 'min-w-8', 'min-h-8');
+
+    fireEvent.click(curatedLabel!);
+    expect(curatedCheckbox).toBeChecked();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Guest/i }));
+
+    const guestCheckbox = screen.getByTestId('photo-checkbox-0');
+    expect(guestCheckbox).toHaveClass('w-6', 'h-6');
+    expect(guestCheckbox).toHaveAttribute('aria-label', 'Select Reception Toast');
+
+    const guestLabel = guestCheckbox.closest('label');
+    expect(guestLabel).not.toBeNull();
+    expect(guestLabel).toHaveClass('p-1', 'min-w-8', 'min-h-8');
+
+    fireEvent.click(guestLabel!);
+    expect(guestCheckbox).toBeChecked();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

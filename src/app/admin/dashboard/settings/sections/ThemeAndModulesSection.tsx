@@ -4,6 +4,7 @@ import React, { useId, useMemo } from 'react';
 import { FormGroup, Label, Input } from '@/components/ui/forms';
 import { Button } from '@/components/ui/Button';
 import { ThemeConfigurationPanel } from '@/components/admin/ThemeConfigurationPanel';
+import { Scene3DCustomizationPanel } from '@/components/admin/Scene3DCustomizationPanel';
 import { FEATURE_METADATA, FeatureId, resolveModuleConfig } from '@/lib/modules';
 import type { ThemePreset } from '@/lib/theme/presets';
 import { validateThemeOverrideRow, type ThemeOverrideRow } from './types';
@@ -24,6 +25,8 @@ interface ThemeCustomizationSectionProps {
   printBadgeBg?: string;
   themeOverrideRows: ThemeOverrideRow[];
   themeTokensError: string;
+  interactive3DEnabled?: boolean;
+  onPreview3DScene?: () => void;
   onThemeConfigChange: (updated: Record<string, unknown>) => void;
   onAddThemeOverride: () => void;
   onUpdateThemeOverride: (rowId: string, field: 'key' | 'value', val: string) => void;
@@ -46,6 +49,8 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
   printBadgeBg,
   themeOverrideRows,
   themeTokensError,
+  interactive3DEnabled = true,
+  onPreview3DScene,
   onThemeConfigChange,
   onAddThemeOverride,
   onUpdateThemeOverride,
@@ -88,6 +93,13 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
     <section className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-md space-y-4">
       <h2 className="text-xl font-semibold mb-4">Theme Customization</h2>
       <ThemeConfigurationPanel values={themeValues} onChange={onThemeConfigChange} />
+      <Scene3DCustomizationPanel
+        themePreset={themePreset}
+        themeTokens={themeTokens}
+        interactive3DEnabled={interactive3DEnabled}
+        onPreview3DScene={onPreview3DScene}
+        onChange={onThemeConfigChange}
+      />
       <div
         className="space-y-3 pt-4 border-t border-gray-200 dark:border-zinc-700"
         role="group"

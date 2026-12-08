@@ -8,6 +8,11 @@ import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
 import {
+  clearUploadAccessCache,
+  extractAssetUrlFromNodeData,
+  invalidateUploadAccessCacheForUrls,
+} from '@/lib/uploadAccessCache';
+import {
   buildApprovedPhotoNodeData,
   formatGuestPhotoFallbackLabel,
   normalizeRawRecordDates,
@@ -513,7 +518,7 @@ export class ContentRepository implements IContentRepository {
   }
 
   async createNode(data: { type: string; tags?: string[]; data: any }, author: string = 'System'): Promise<ContentNodeDTO> {
-    return executeInTransaction(this.client, async (tx) => {
+    const created = await executeInTransaction(this.client, async (tx) => {
       const node = await tx.contentNode.create({
         data: {
           type: data.type,
@@ -524,6 +529,15 @@ export class ContentRepository implements IContentRepository {
       await createAuditSnapshot('ContentNode', node.id, node, author, tx);
       return ContentNodeSchema.parse(node);
     });
+    if (created.type === 'Photo') {
+      const assetUrl = extractAssetUrlFromNodeData(created.data);
+      if (assetUrl) {
+        invalidateUploadAccessCacheForUrls([assetUrl]);
+      } else {
+        clearUploadAccessCache();
+      }
+    }
+    return created;
   }
 
   async getNodeById(id: string): Promise<ContentNodeDTO | null> {
@@ -542,27 +556,48 @@ export class ContentRepository implements IContentRepository {
   }
 
   async updateNode(id: string, data: { tags?: string[]; data?: any }, author: string = 'System'): Promise<ContentNodeDTO> {
-    return executeInTransaction(this.client, async (tx) => {
-      const updated = await tx.contentNode.update({
+    const updated = await executeInTransaction(this.client, async (tx) => {
+      const updatedNode = await tx.contentNode.update({
         where: { id },
         data: {
           ...(data.tags !== undefined ? { tags: data.tags } : {}),
           ...(data.data !== undefined ? { data: data.data } : {}),
         }
       });
-      await createAuditSnapshot('ContentNode', updated.id, updated, author, tx);
-      return ContentNodeSchema.parse(updated);
+      await createAuditSnapshot('ContentNode', updatedNode.id, updatedNode, author, tx);
+      return ContentNodeSchema.parse(updatedNode);
     });
+    if (updated.type === 'Photo') {
+      const urls = [
+        extractAssetUrlFromNodeData(updated.data),
+        extractAssetUrlFromNodeData(data.data),
+      ].filter((url): url is string => url !== null);
+      if (urls.length > 0) {
+        invalidateUploadAccessCacheForUrls(urls);
+      } else {
+        clearUploadAccessCache();
+      }
+    }
+    return updated;
   }
 
   async deleteNode(id: string, author: string = 'System'): Promise<void> {
-    return executeInTransaction(this.client, async (tx) => {
+    const deletedNode = await executeInTransaction(this.client, async (tx) => {
       const node = await tx.contentNode.findUnique({ where: { id } });
       if (node) {
         await tx.contentNode.delete({ where: { id } });
         await createAuditSnapshot('ContentNode', id, { deleted: true, previous: node }, author, tx);
       }
+      return node;
     });
+    if (deletedNode?.type === 'Photo') {
+      const assetUrl = extractAssetUrlFromNodeData(deletedNode.data);
+      if (assetUrl) {
+        invalidateUploadAccessCacheForUrls([assetUrl]);
+      } else {
+        clearUploadAccessCache();
+      }
+    }
   }
 
   async approvePhotosBatch(
@@ -584,7 +619,7 @@ export class ContentRepository implements IContentRepository {
     const editedIdSet = new Set(editedIds);
     const uneditedIds = uniqueIds.filter((id) => !editedIdSet.has(id));
 
-    return executeInTransaction(this.client, async (tx) => {
+    const approvedNodes = await executeInTransaction(this.client, async (tx) => {
       const updatedRawNodes: any[] = [];
 
       if (uneditedIds.length > 0) {
@@ -710,6 +745,14 @@ export class ContentRepository implements IContentRepository {
       await createBatchAuditSnapshots('ContentNode', updatedRawNodes, author, tx);
       return updatedRawNodes.map((node) => parseStoredPhotoNode(node));
     });
+
+    if (approvedNodes.length > 0) {
+      invalidateUploadAccessCacheForUrls(
+        approvedNodes.map((node) => extractAssetUrlFromNodeData(node.data))
+      );
+    }
+
+    return approvedNodes;
   }
 
   async rejectPhotosBatch(
@@ -731,7 +774,7 @@ export class ContentRepository implements IContentRepository {
         ? new MediaRepository(this.client)
         : mediaRepository;
 
-    const { deletedIds, urlsToUnlink } = await executeInTransaction(
+    const { deletedIds, urlsToUnlink, deletedNodeUrls } = await executeInTransaction(
       this.client,
       async (tx) => {
         let deletedRawNodes: any[] = [];
@@ -772,7 +815,11 @@ export class ContentRepository implements IContentRepository {
         }
 
         if (deletedRawNodes.length === 0) {
-          return { deletedIds: [] as string[], urlsToUnlink: [] as string[] };
+          return {
+            deletedIds: [] as string[],
+            urlsToUnlink: [] as string[],
+            deletedNodeUrls: [] as string[],
+          };
         }
 
         await createBatchAuditSnapshots(
@@ -867,12 +914,21 @@ export class ContentRepository implements IContentRepository {
           }
         }
 
+        const deletedNodeUrls = deletedRawNodes
+          .map((node) => extractAssetUrlFromNodeData(node.data))
+          .filter((url): url is string => url !== null);
+
         return {
           deletedIds: deletedRawNodes.map((node) => String(node.id)),
           urlsToUnlink: collectedUrls,
+          deletedNodeUrls,
         };
       }
     );
+
+    if (urlsToUnlink.length > 0 || deletedNodeUrls.length > 0) {
+      invalidateUploadAccessCacheForUrls([...urlsToUnlink, ...deletedNodeUrls]);
+    }
 
     if (urlsToUnlink.length > 0) {
       await unlinkManagedStorageUrls(urlsToUnlink, 'ContentRepository.rejectPhotosBatch');
