@@ -258,6 +258,7 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
       'Registry',
       'Photos',
       'Travel & Stay',
+      'Heart 3D',
     ]);
     expect(within(desktopNav).getByRole('link', { name: 'Travel & Stay' })).toHaveAttribute(
       'href',
@@ -291,6 +292,7 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
       'Registry',
       'Photos',
       'Travel & Stay',
+      'Heart 3D',
     ]);
 
     // Event Guide still provides homepage section links and remaining guide pages on subpages
@@ -863,5 +865,39 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     } finally {
       global.fetch = originalFetch;
     }
+  });
+
+  it('shows Heart 3D in desktop and mobile navigation when interactive3D is enabled and hides it when disabled', () => {
+    const { rerender } = render(
+      <Navbar
+        isAdmin={false}
+        handleLogout={jest.fn()}
+        headerRef={headerRef}
+        config={{ ...mockConfig, modules: { interactive3D: true } }}
+      />
+    );
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Global Navigation' });
+    const desktopHeartLink = within(desktopNav).getByRole('link', { name: 'Heart 3D' });
+    expect(desktopHeartLink).toHaveAttribute('href', '/heart');
+
+    fireEvent.click(screen.getByRole('button', { name: /open main menu/i }));
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile Navigation' });
+    expect(within(mobileNav).getByRole('link', { name: 'Heart 3D' })).toHaveAttribute(
+      'href',
+      '/heart'
+    );
+
+    rerender(
+      <Navbar
+        isAdmin={false}
+        handleLogout={jest.fn()}
+        headerRef={headerRef}
+        config={{ ...mockConfig, modules: { interactive3D: false } }}
+      />
+    );
+
+    expect(within(desktopNav).queryByRole('link', { name: 'Heart 3D' })).not.toBeInTheDocument();
+    expect(within(mobileNav).queryByRole('link', { name: 'Heart 3D' })).not.toBeInTheDocument();
   });
 });

@@ -70,7 +70,7 @@ interface HomeFeatureSection {
   visible?: boolean;
 }
 
-const PRIMARY_GUEST_PATHS = new Set(['/', '/guest', '/registry', '/photos', '/things-to-do']);
+const PRIMARY_GUEST_PATHS = new Set(['/', '/guest', '/registry', '/photos', '/things-to-do', '/heart']);
 
 function subscribeToHashChange(onStoreChange: () => void) {
   if (typeof window === 'undefined') {
@@ -526,13 +526,16 @@ function NavbarInner({
           }
           setIsGuideMenuOpen(false);
         }}
-        className={`px-2.5 lg:px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2 ${
+        className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2 ${
           active
             ? 'text-[var(--btn-primary-text,var(--color-primary-text,#ffffff))] bg-[var(--btn-primary-bg,var(--color-primary))]'
             : 'text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))]'
         }`}
       >
-        {link.label}
+        {link.href === '/heart' && (
+          <Icon name="Heart" className="h-3.5 w-3.5 shrink-0 fill-current" aria-hidden="true" />
+        )}
+        <span>{link.label}</span>
       </Link>
     );
   };
@@ -722,13 +725,16 @@ function NavbarInner({
               setIsMenuOpen(false);
             }}
             aria-current={getLinkAriaCurrent(link.href)}
-            className={`block px-3 py-2 rounded-md text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2 ${
+            className={`flex items-center gap-2 px-3 py-2 rounded-md text-base font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2 ${
               active
                 ? 'text-[var(--btn-primary-text,var(--color-primary-text,#ffffff))] bg-[var(--btn-primary-bg,var(--color-primary))]'
                 : 'text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))]'
             }`}
           >
-            {link.label}
+            {link.href === '/heart' && (
+              <Icon name="Heart" className="h-4 w-4 shrink-0 fill-current" aria-hidden="true" />
+            )}
+            <span>{link.label}</span>
           </Link>
         );
       })}
