@@ -448,6 +448,9 @@ const rawUpdateAppConfigBaseSchema = z.object({
   registryGiftAccessTier: z
     .enum(['PASSCODE_GUESTS', 'INVITED_HOUSEHOLDS'])
     .optional(),
+  rsvpAccessMode: z
+    .enum(['CODE_ONLY', 'PASSCODE_AND_NAME', 'OPEN_NAME_LOOKUP'])
+    .optional(),
   shippingDisclosureTier: z
     .enum(['PASSCODE_GUESTS', 'INVITED_HOUSEHOLDS', 'POST_CLAIM_ONLY'])
     .optional(),
@@ -604,6 +607,7 @@ export const CreateAppConfigProfileSchema = rawUpdateAppConfigBaseSchema
       defaultPaymentHandleType: data.defaultPaymentHandleType ?? '',
       defaultPaymentHandle: data.defaultPaymentHandle ?? '',
       registryGiftAccessTier: data.registryGiftAccessTier ?? 'PASSCODE_GUESTS',
+      rsvpAccessMode: data.rsvpAccessMode ?? 'PASSCODE_AND_NAME',
       shippingDisclosureTier: data.shippingDisclosureTier ?? 'PASSCODE_GUESTS',
       maxPendingReservations: data.maxPendingReservations ?? 5,
       autoApproveGuestPhotos: data.autoApproveGuestPhotos ?? false,
@@ -777,6 +781,9 @@ export function toAppConfigDbPayload(
     defaultPaymentHandle: data.defaultPaymentHandle,
     ...(data.registryGiftAccessTier !== undefined
       ? { registryGiftAccessTier: data.registryGiftAccessTier }
+      : {}),
+    ...(data.rsvpAccessMode !== undefined
+      ? { rsvpAccessMode: data.rsvpAccessMode }
       : {}),
     ...(data.shippingDisclosureTier !== undefined
       ? { shippingDisclosureTier: data.shippingDisclosureTier }
@@ -1441,6 +1448,10 @@ export const AppConfigSchema = z.object({
   rsvpDeadlineDate: z.string().refine((val) => val === '' || isValidRsvpDeadlineDate(val), { message: 'Invalid RSVP deadline date. Expected YYYY-MM-DD.' }).default('').describe('Optional global RSVP cutoff calendar date (YYYY-MM-DD) enforced at midnight in the venue timezone.'),
   rsvpGracePeriodHours: z.number().int().refine(isValidRsvpGracePeriodHours, { message: 'Invalid RSVP grace period hours.' }).default(0).describe('Admin-only silent grace window in hours (0, 12, 24, 48, 72, or 168) after the midnight RSVP cutoff; omitted from public DTOs.'),
   rsvpClosedMessage: z.string().default('').transform((val) => sanitizeRsvpClosedMessage(val)).describe('Sanitized custom message displayed to guests and returned by RSVP APIs once online RSVPs close.'),
+  rsvpAccessMode: z
+    .enum(['CODE_ONLY', 'PASSCODE_AND_NAME', 'OPEN_NAME_LOOKUP'])
+    .default('PASSCODE_AND_NAME')
+    .describe('Host-configurable RSVP entry policy controlling whether guests can unlock their household by full name (PASSCODE_AND_NAME, OPEN_NAME_LOOKUP) or strictly by invitation code (CODE_ONLY).'),
   emailProvider: z.string().default('smtp').describe('Active outbound email transport provider identifier (smtp, resend, or sendgrid).'),
   smtpHost: z.string().nullable().optional().default('').describe('Hostname of the outbound SMTP relay server for guest broadcasts.'),
   smtpPort: z.number().nullable().optional().default(587).describe('TCP port number used when connecting to the outbound SMTP server.'),
@@ -1576,6 +1587,9 @@ export const PublicAppConfigSchema = z
       .string()
       .default('')
       .transform((val) => sanitizeRsvpClosedMessage(val)),
+    rsvpAccessMode: z
+      .enum(['CODE_ONLY', 'PASSCODE_AND_NAME', 'OPEN_NAME_LOOKUP'])
+      .default('PASSCODE_AND_NAME'),
     modules: AppConfigSchema.shape.modules,
     features: AppConfigSchema.shape.features,
     createdAt: z.coerce.date(),
@@ -2186,6 +2200,17 @@ export function translateAppConfigSnapshot(
     } else {
       create[key] = '';
     }
+  }
+
+  const parsedRsvpAccessMode = AppConfigSchema.shape.rsvpAccessMode.safeParse(
+    snapshotData.rsvpAccessMode,
+  );
+  const resolvedRsvpAccessMode = parsedRsvpAccessMode.success
+    ? parsedRsvpAccessMode.data
+    : 'PASSCODE_AND_NAME';
+  create.rsvpAccessMode = resolvedRsvpAccessMode;
+  if (snapshotData.rsvpAccessMode !== undefined) {
+    update.rsvpAccessMode = resolvedRsvpAccessMode;
   }
 
   const parsedGiftAccessTier = AppConfigSchema.shape.registryGiftAccessTier.safeParse(

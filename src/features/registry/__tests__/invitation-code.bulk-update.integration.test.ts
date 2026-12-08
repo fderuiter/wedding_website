@@ -1074,4 +1074,450 @@ describe('InvitationCodeAdminService Bulk SQL Update Integration', () => {
       expect(createdNew!.plusOneAllocations).toBe(0);
     });
   });
+
+  describe('Set-Based Bulk Reconciliation & Scalar Projection SQL Budgets', () => {
+    const budgetPrisma = new PrismaClient({ adapter });
+
+    afterAll(async () => {
+      await budgetPrisma.$disconnect();
+    });
+
+    function createTxSqlCounterProxy(baseClient: any) {
+      const counts = {
+        totalTxSqlCalls: 0,
+        byOperation: {} as Record<string, number>,
+      };
+      const recordOp = (op: string) => {
+        counts.totalTxSqlCalls++;
+        counts.byOperation[op] = (counts.byOperation[op] ?? 0) + 1;
+      };
+
+      const wrapDelegate = (delegateName: string, delegate: any) =>
+        new Proxy(delegate, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver);
+            if (typeof value === 'function') {
+              return (...args: any[]) => {
+                recordOp(`${delegateName}.${String(prop)}`);
+                return value.apply(target, args);
+              };
+            }
+            return value;
+          },
+        });
+
+      const wrappedClient = new Proxy(baseClient, {
+        get(target, prop, receiver) {
+          if (prop === '$transaction') {
+            return (fn: any, options?: any) =>
+              target.$transaction((tx: any) => {
+                const wrappedTx = new Proxy(tx, {
+                  get(txTarget, txProp, txReceiver) {
+                    if (txProp === '$executeRaw' || txProp === '$queryRaw') {
+                      return (...args: any[]) => {
+                        recordOp(String(txProp));
+                        return txTarget[txProp](...args);
+                      };
+                    }
+                    const txVal = Reflect.get(txTarget, txProp, txReceiver);
+                    if (
+                      txVal &&
+                      typeof txVal === 'object' &&
+                      typeof txProp === 'string' &&
+                      !txProp.startsWith('$') &&
+                      !txProp.startsWith('_')
+                    ) {
+                      return wrapDelegate(txProp, txVal);
+                    }
+                    return txVal;
+                  },
+                });
+                return fn(wrappedTx);
+              }, options);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      return { wrappedClient, counts };
+    }
+
+    it('updates 50 two-member households via importBatch in 15 or fewer SQL statements inside the transaction', async () => {
+      // Seed 50 two-member households
+      const seedInvites = Array.from({ length: 50 }, (_, idx) => {
+        const n = String(idx + 1).padStart(2, '0');
+        return {
+          code: `BENCH${n}`,
+          guestName: `Primary Guest ${n}`,
+          email: `primary${n}@example.com`,
+          dietaryNotes: 'None',
+          plusOneAllocations: 1,
+          plusOneFirstName: `Partner${n}`,
+          plusOneLastName: 'Original',
+        };
+      });
+      await realPrisma.invitationCode.createMany({ data: seedInvites });
+      const createdInvites = await realPrisma.invitationCode.findMany({
+        orderBy: { code: 'asc' },
+      });
+      expect(createdInvites).toHaveLength(50);
+
+      const seedMembers = createdInvites.flatMap((inv: any, idx: number) => {
+        const n = String(idx + 1).padStart(2, '0');
+        return [
+          {
+            invitationCodeId: inv.id,
+            fullName: `Primary Guest ${n}`,
+            firstName: 'Primary',
+            lastName: `Guest ${n}`,
+            role: 'PRIMARY',
+            email: `primary${n}@example.com`,
+            dietaryNotes: 'None',
+            tags: [],
+            displayOrder: 0,
+          },
+          {
+            invitationCodeId: inv.id,
+            fullName: `Partner${n} Original`,
+            firstName: `Partner${n}`,
+            lastName: 'Original',
+            role: 'PARTNER',
+            email: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 1,
+          },
+        ];
+      });
+      await realPrisma.householdMember.createMany({ data: seedMembers });
+
+      const { wrappedClient, counts } = createTxSqlCounterProxy(budgetPrisma);
+      service.repo.client = wrappedClient;
+
+      const batchUpdates = createdInvites.map((inv: any, idx: number) => {
+        const n = String(idx + 1).padStart(2, '0');
+        return {
+          code: inv.code,
+          guestName: `Refreshed Primary ${n}`,
+          email: `refreshed${n}@example.com`,
+          plusOneAllocations: 1,
+          plusOneFirstName: `RefreshedPartner${n}`,
+          plusOneLastName: 'Updated',
+        };
+      });
+
+      const result = await service.importBatch(batchUpdates, 'update', 'BenchAdmin');
+      expect(result).toEqual({
+        success: true,
+        count: 50,
+        imported: 0,
+        skipped: 0,
+        updated: 50,
+      });
+
+      // Acceptance criterion: <= 15 total SQL calls inside the transaction (down from 454)
+      expect(counts.totalTxSqlCalls).toBeLessThanOrEqual(15);
+      expect(counts.byOperation['householdMember.update'] ?? 0).toBe(0);
+      expect(counts.byOperation['invitationCode.update'] ?? 0).toBe(0);
+      expect(counts.byOperation['invitationCode.findUnique'] ?? 0).toBe(0);
+
+      // Verify DB parity for updated households and members
+      const refreshedInvites = await realPrisma.invitationCode.findMany({
+        orderBy: { code: 'asc' },
+        include: { members: { orderBy: { displayOrder: 'asc' } } },
+      });
+      expect(refreshedInvites).toHaveLength(50);
+      expect(refreshedInvites[0].guestName).toBe('Refreshed Primary 01');
+      expect(refreshedInvites[0].email).toBe('refreshed01@example.com');
+      expect(refreshedInvites[0].plusOneFirstName).toBe('RefreshedPartner01');
+      expect(refreshedInvites[0].plusOneLastName).toBe('Updated');
+      expect(refreshedInvites[0].members).toHaveLength(2);
+      expect(refreshedInvites[0].members[0].fullName).toBe('Refreshed Primary 01');
+      expect(refreshedInvites[0].members[0].email).toBe('refreshed01@example.com');
+      expect(refreshedInvites[0].members[1].fullName).toBe('RefreshedPartner01 Updated');
+      expect(refreshedInvites[49].guestName).toBe('Refreshed Primary 50');
+      expect(refreshedInvites[49].members[1].fullName).toBe('RefreshedPartner50 Updated');
+    });
+
+    it('updates 20 households in updateBatch using set-based SQL and returns hydrated members', async () => {
+      const seedInvites = Array.from({ length: 20 }, (_, idx) => {
+        const n = String(idx + 1).padStart(2, '0');
+        return {
+          code: `UPDBATCH${n}`,
+          guestName: `Batch Edit Guest ${n}`,
+          email: `batch${n}@example.com`,
+          plusOneAllocations: 1,
+          plusOneFirstName: `Comp${n}`,
+          plusOneLastName: 'Smith',
+        };
+      });
+      await realPrisma.invitationCode.createMany({ data: seedInvites });
+      const createdInvites = await realPrisma.invitationCode.findMany({
+        orderBy: { code: 'asc' },
+      });
+      const seedMembers = createdInvites.flatMap((inv: any, idx: number) => {
+        const n = String(idx + 1).padStart(2, '0');
+        return [
+          {
+            invitationCodeId: inv.id,
+            fullName: `Batch Edit Guest ${n}`,
+            firstName: 'Batch Edit',
+            lastName: `Guest ${n}`,
+            role: 'PRIMARY',
+            email: `batch${n}@example.com`,
+            tags: [],
+            displayOrder: 0,
+          },
+          {
+            invitationCodeId: inv.id,
+            fullName: `Comp${n} Smith`,
+            firstName: `Comp${n}`,
+            lastName: 'Smith',
+            role: 'PARTNER',
+            tags: [],
+            displayOrder: 1,
+          },
+        ];
+      });
+      await realPrisma.householdMember.createMany({ data: seedMembers });
+
+      const { wrappedClient, counts } = createTxSqlCounterProxy(budgetPrisma);
+      service.repo.client = wrappedClient;
+
+      const ids = createdInvites.map((inv: any) => inv.id);
+      const updated = await service.updateBatch(ids, { plusOneAllocations: 2 }, 'BatchAdmin');
+
+      expect(updated).toHaveLength(20);
+      expect(counts.byOperation['householdMember.update'] ?? 0).toBe(0);
+      expect(counts.byOperation['invitationCode.update'] ?? 0).toBe(0);
+      expect(counts.totalTxSqlCalls).toBeLessThanOrEqual(15);
+
+      for (const rec of updated) {
+        expect(rec.plusOneAllocations).toBe(2);
+        expect(rec.members).toHaveLength(3);
+      }
+
+      const snapshots = await realPrisma.snapshotVersion.findMany({
+        where: { entityType: 'InvitationCode' },
+      });
+      expect(snapshots).toHaveLength(20);
+    });
+
+    it('batches member, RSVP, and scheduled broadcast writes in mergeDuplicates without per-row loops', async () => {
+      const table = await realPrisma.seatingTable.create({
+        data: { name: 'Merge Table', capacity: 8 },
+      });
+      const subEvent1 = await realPrisma.subEvent.create({
+        data: { title: 'Ceremony', isPrivate: false },
+      });
+      const subEvent2 = await realPrisma.subEvent.create({
+        data: { title: 'Reception', isPrivate: false },
+      });
+
+      const primary = await realPrisma.invitationCode.create({
+        data: {
+          code: 'MERGEPRI',
+          guestName: 'Alex Mercer',
+          email: 'alex@example.com',
+          plusOneAllocations: 1,
+          plusOneFirstName: 'Jordan',
+          plusOneLastName: 'Mercer',
+          tableId: table.id,
+          seatNumber: 1,
+          plusOneSeatNumbers: [2],
+        },
+      });
+      const sec1 = await realPrisma.invitationCode.create({
+        data: {
+          code: 'MERGESEC1',
+          guestName: 'Alex Mercer',
+          email: 'alex.alt@example.com',
+          plusOneAllocations: 1,
+          plusOneFirstName: 'Sam',
+          plusOneLastName: 'Mercer',
+          tableId: table.id,
+          seatNumber: 1,
+          plusOneSeatNumbers: [3],
+        },
+      });
+      const sec2 = await realPrisma.invitationCode.create({
+        data: {
+          code: 'MERGESEC2',
+          guestName: 'Taylor Mercer',
+          email: 'taylor@example.com',
+          plusOneAllocations: 0,
+        },
+      });
+
+      const priM1 = await realPrisma.householdMember.create({
+        data: {
+          invitationCodeId: primary.id,
+          fullName: 'Alex Mercer',
+          firstName: 'Alex',
+          lastName: 'Mercer',
+          role: 'PRIMARY',
+          email: 'alex@example.com',
+          displayOrder: 0,
+          seatNumber: 1,
+        },
+      });
+      const priM2 = await realPrisma.householdMember.create({
+        data: {
+          invitationCodeId: primary.id,
+          fullName: 'Jordan Mercer',
+          firstName: 'Jordan',
+          lastName: 'Mercer',
+          role: 'PARTNER',
+          displayOrder: 1,
+          seatNumber: 2,
+        },
+      });
+      const sec1M1 = await realPrisma.householdMember.create({
+        data: {
+          invitationCodeId: sec1.id,
+          fullName: 'Alex Mercer',
+          firstName: 'Alex',
+          lastName: 'Mercer',
+          role: 'PRIMARY',
+          dietaryNotes: 'Gluten-Free',
+          displayOrder: 0,
+          seatNumber: 1,
+        },
+      });
+      const sec1M2 = await realPrisma.householdMember.create({
+        data: {
+          invitationCodeId: sec1.id,
+          fullName: 'Sam Mercer',
+          firstName: 'Sam',
+          lastName: 'Mercer',
+          role: 'CHILD',
+          displayOrder: 1,
+          seatNumber: 3,
+        },
+      });
+      // Leave sec2 without HouseholdMember rows to exercise batched legacy materialization!
+
+      const priRsvp1 = await realPrisma.subEventRsvp.create({
+        data: {
+          subEventId: subEvent1.id,
+          invitationCodeId: primary.id,
+          status: 'attending',
+          plusOneCount: 1,
+        },
+      });
+      const sec1Rsvp1 = await realPrisma.subEventRsvp.create({
+        data: {
+          subEventId: subEvent1.id,
+          invitationCodeId: sec1.id,
+          status: 'attending',
+          plusOneCount: 1,
+        },
+      });
+      const sec1Rsvp2 = await realPrisma.subEventRsvp.create({
+        data: {
+          subEventId: subEvent2.id,
+          invitationCodeId: sec1.id,
+          status: 'attending',
+          plusOneCount: 1,
+        },
+      });
+
+      await realPrisma.subEventMemberRsvp.createMany({
+        data: [
+          {
+            subEventRsvpId: priRsvp1.id,
+            householdMemberId: priM1.id,
+            status: 'attending',
+            mealOptionId: 'salmon',
+          },
+          {
+            subEventRsvpId: priRsvp1.id,
+            householdMemberId: priM2.id,
+            status: 'attending',
+            mealOptionId: 'pasta',
+          },
+          {
+            subEventRsvpId: sec1Rsvp1.id,
+            householdMemberId: sec1M1.id,
+            status: 'attending',
+            dietaryNotes: 'No nuts',
+          },
+          {
+            subEventRsvpId: sec1Rsvp1.id,
+            householdMemberId: sec1M2.id,
+            status: 'attending',
+            mealOptionId: 'kids',
+          },
+          {
+            subEventRsvpId: sec1Rsvp2.id,
+            householdMemberId: sec1M2.id,
+            status: 'attending',
+            mealOptionId: 'kids',
+          },
+        ],
+      });
+
+      const bm1 = await realPrisma.broadcastMessage.create({
+        data: {
+          channel: 'EMAIL',
+          subject: 'Reminder 1',
+          body: 'See you soon!',
+          status: 'SCHEDULED',
+          targetFilters: { selectedIds: [sec1.id, sec2.id] },
+        },
+      });
+      const bm2 = await realPrisma.broadcastMessage.create({
+        data: {
+          channel: 'EMAIL',
+          subject: 'Reminder 2',
+          body: 'Shuttle info',
+          status: 'PENDING',
+          targetFilters: { selectedIds: [primary.id, sec2.id] },
+        },
+      });
+
+      const { wrappedClient, counts } = createTxSqlCounterProxy(budgetPrisma);
+      service.repo.client = wrappedClient;
+
+      const mergedResult = await service.mergeDuplicates(primary.id, [sec1.id, sec2.id], 'MergeAdmin');
+      expect(mergedResult.success).toBe(true);
+      expect(mergedResult.mergedCount).toBe(2);
+
+      // No sequential per-row update loops
+      expect(counts.byOperation['householdMember.update'] ?? 0).toBe(0);
+      expect(counts.byOperation['householdMember.create'] ?? 0).toBe(0);
+      expect(counts.byOperation['subEventMemberRsvp.update'] ?? 0).toBe(0);
+      expect(counts.byOperation['subEventRsvp.update'] ?? 0).toBe(0);
+      expect(counts.byOperation['broadcastMessage.update'] ?? 0).toBe(0);
+
+      // Verify resulting DB state
+      const reloadedPrimary = await realPrisma.invitationCode.findUniqueOrThrow({
+        where: { id: primary.id },
+        include: {
+          members: { orderBy: { displayOrder: 'asc' } },
+          subEventRsvps: {
+            include: { memberRsvps: true },
+            orderBy: { subEventId: 'asc' },
+          },
+        },
+      });
+      // Alex (paired), Jordan, Sam (transferred), Taylor (materialized & transferred)
+      expect(reloadedPrimary.members.map((m: any) => m.fullName)).toEqual([
+        'Alex Mercer',
+        'Jordan Mercer',
+        'Sam Mercer',
+        'Taylor Mercer',
+      ]);
+      expect(reloadedPrimary.members[0].dietaryNotes).toBe('Gluten-Free');
+      expect(reloadedPrimary.plusOneAllocations).toBe(3);
+      expect(reloadedPrimary.subEventRsvps).toHaveLength(2);
+
+      const updatedBroadcasts = await realPrisma.broadcastMessage.findMany({
+        where: { id: { in: [bm1.id, bm2.id] } },
+        orderBy: { subject: 'asc' },
+      });
+      expect((updatedBroadcasts[0].targetFilters as any).selectedIds).toEqual([primary.id]);
+      expect((updatedBroadcasts[1].targetFilters as any).selectedIds).toEqual([primary.id]);
+    });
+  });
 });

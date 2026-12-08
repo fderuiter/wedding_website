@@ -65,6 +65,7 @@ model AppConfig {
   rsvpDeadlineDate     String   @default("")
   rsvpGracePeriodHours Int      @default(0)
   rsvpClosedMessage    String   @default("")
+  rsvpAccessMode       String   @default("PASSCODE_AND_NAME")
   emailProvider    String   @default("smtp")
   smtpHost         String?  @default("")
   smtpPort         Int?     @default(587)

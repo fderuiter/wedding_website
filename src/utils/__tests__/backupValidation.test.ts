@@ -514,7 +514,7 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         ...APP_CONFIG_SECRET_KEYS,
       ].sort();
 
-      expect(APP_CONFIG_BACKUP_KEYS).toHaveLength(86);
+      expect(APP_CONFIG_BACKUP_KEYS).toHaveLength(87);
       expect(APP_CONFIG_SECRET_KEYS).toHaveLength(4);
       expect(combinedKeys).toEqual(prismaNames);
 
@@ -524,7 +524,7 @@ describe('DatabaseBackupSchema Validation Tests', () => {
       expect(overlap).toEqual([]);
     });
 
-    test('sanitizeAppConfigForBackup retains all 86 non-secret columns and strips secrets and virtual DTO keys', () => {
+    test('sanitizeAppConfigForBackup retains all 87 non-secret columns and strips secrets and virtual DTO keys', () => {
       const fullParsedDto = AppConfigSchema.parse({
         id: 'global',
         subdomain: 'couple',
@@ -695,6 +695,8 @@ describe('DatabaseBackupSchema Validation Tests', () => {
           col === 'maxPendingReservations'
         ) {
           populatedSnapshot[col] = 24;
+        } else if (col === 'rsvpAccessMode') {
+          populatedSnapshot[col] = 'PASSCODE_AND_NAME';
         } else if (col === 'registryGiftAccessTier') {
           populatedSnapshot[col] = 'PASSCODE_GUESTS';
         } else if (col === 'shippingDisclosureTier') {

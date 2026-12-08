@@ -82,6 +82,7 @@ export interface DemoAppConfigRecord {
   rsvpDeadlineDate: string;
   rsvpGracePeriodHours: number;
   rsvpClosedMessage: string;
+  rsvpAccessMode: 'CODE_ONLY' | 'PASSCODE_AND_NAME' | 'OPEN_NAME_LOOKUP';
   emailProvider: string;
   smtpHost?: string | null;
   smtpPort?: number | null;

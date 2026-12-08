@@ -180,6 +180,7 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
                 <Input
                   id={`party-member-name-${member.id}`}
                   type="text"
+                  autoComplete="name"
                   sizeVariant="compact"
                   maxLength={120}
                   busy={isControlDisabled}
@@ -208,6 +209,7 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
                     <Input
                       id={`party-member-email-${member.id}`}
                       type="email"
+                      autoComplete="email"
                       sizeVariant="compact"
                       busy={isControlDisabled}
                       value={member.email}
@@ -236,6 +238,7 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
                     <Input
                       id={`party-member-phone-${member.id}`}
                       type="tel"
+                      autoComplete="tel"
                       sizeVariant="compact"
                       maxLength={30}
                       busy={isControlDisabled}

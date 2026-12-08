@@ -8,11 +8,13 @@ import * as THREE from 'three';
 import { CuboidCollider, Physics, type RapierRigidBody, RigidBody } from '@react-three/rapier';
 import { ActiveCollisionTypes, RigidBodyType } from '@dimforge/rapier3d-compat';
 
-import { type ThemeLighting, useTheme } from '@/components/ThemeProvider';
+import { type ThemeLighting, type ThemeScene3D, useTheme } from '@/components/ThemeProvider';
 import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3d';
 import { useUnified3DInput } from '@/hooks/useUnified3DInput';
+import type { Scene3DAnimationId, Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
 import { useHeartPhysics } from '../hooks/useHeartPhysics';
+import { ASSET_REGISTRY, BACKDROP_REGISTRY, LIGHTING_REGISTRY } from '../registry';
 import { Heart3D, useHeart3DResources } from './Heart3D';
 import { ScreenBounds } from './ScreenBounds';
 import { Sparkles } from './Sparkles';
@@ -66,6 +68,7 @@ interface HeartSceneProps {
   secondaryColor: string;
   accentColor: string;
   lighting?: ThemeLighting;
+  scene3d?: ThemeScene3D;
   partner1Name?: string;
   partner2Name?: string;
   brideName?: string;
@@ -87,6 +90,8 @@ function PhysicsHeart({
   primaryColor,
   secondaryColor,
   accentColor,
+  assetPreset = 'extruded-heart',
+  animationPreset = 'classic-spin',
   partner1Name,
   partner2Name,
   brideName,
@@ -100,14 +105,18 @@ function PhysicsHeart({
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;
+  assetPreset?: Scene3DAssetId;
+  animationPreset?: Scene3DAnimationId;
   partner1Name?: string;
   partner2Name?: string;
   brideName?: string;
   groomName?: string;
 }) {
+  const isBreakable = ASSET_REGISTRY[assetPreset]?.breakable ?? true;
   const sharedHeartResources = useHeart3DResources({
     primaryColor,
     secondaryColor,
+    assetPreset,
     performanceTier,
   });
   const p1 = partner1Name || brideName || '';
@@ -231,7 +240,7 @@ function PhysicsHeart({
         stepHeartByKeyboard(1, 0);
       },
       onAction: (e) => {
-        if (!heartRef.current) return;
+        if (!heartRef.current || !isBreakable) return;
         e.preventDefault();
         breakHeart();
       },
@@ -324,6 +333,8 @@ function PhysicsHeart({
     viewportWidth: viewport.width,
     viewportHeight: viewport.height,
     pulseSpeed,
+    animationPreset,
+    isBreakable,
     breakHeart,
     setShowEasterEgg,
   });
@@ -424,6 +435,7 @@ function PhysicsHeart({
             secondaryColor={secondaryColor}
             partner1Name={p1}
             partner2Name={p2}
+            assetPreset={assetPreset}
             performanceTier={performanceTier}
             sharedResources={sharedHeartResources ?? undefined}
           />
@@ -440,6 +452,7 @@ function PhysicsHeart({
             partner1Name={p1}
             partner2Name={p2}
             shardSide="left"
+            assetPreset={assetPreset}
             performanceTier={performanceTier}
             sharedResources={sharedHeartResources ?? undefined}
           />
@@ -469,6 +482,7 @@ function PhysicsHeart({
             partner1Name={p1}
             partner2Name={p2}
             shardSide="right"
+            assetPreset={assetPreset}
             performanceTier={performanceTier}
             sharedResources={sharedHeartResources ?? undefined}
           />
@@ -574,11 +588,18 @@ export default function HeartScene({
   secondaryColor,
   accentColor,
   lighting,
+  scene3d,
   partner1Name,
   partner2Name,
   brideName,
   groomName,
 }: HeartSceneProps) {
+  const { scene3d: themeScene3d } = useTheme();
+  const activeScene = scene3d ?? themeScene3d;
+  const lightingPreset =
+    LIGHTING_REGISTRY[activeScene.lighting] ?? LIGHTING_REGISTRY['candlelight-studio'];
+  const backdropPreset =
+    BACKDROP_REGISTRY[activeScene.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
   const onContextLostRef = useRef(onContextLost);
   const onContextRestoredRef = useRef(onContextRestored);
   const canvasCleanupRef = useRef<(() => void) | null>(null);
@@ -629,63 +650,50 @@ export default function HeartScene({
       {!isContextLost && (
         <>
           <ambientLight
-            intensity={clampScene3dNumber(
-              lighting?.ambientIntensity,
-              SCENE3D_BOUNDS.lighting.ambientIntensity,
-              0.8,
-            )}
+            color={lightingPreset.ambientColor}
+            intensity={
+              clampScene3dNumber(
+                lighting?.ambientIntensity,
+                SCENE3D_BOUNDS.lighting.ambientIntensity,
+                0.8,
+              ) * lightingPreset.ambientMultiplier
+            }
           />
           <directionalLight
-            position={[5, 8, 5]}
-            intensity={clampScene3dNumber(
-              lighting?.directionalIntensity,
-              SCENE3D_BOUNDS.lighting.directionalIntensity,
-              1.6,
-            )}
+            color={lightingPreset.directionalColor}
+            position={lightingPreset.directionalPosition}
+            intensity={
+              clampScene3dNumber(
+                lighting?.directionalIntensity,
+                SCENE3D_BOUNDS.lighting.directionalIntensity,
+                1.6,
+              ) * lightingPreset.directionalMultiplier
+            }
           />
           <PerformanceTracker currentTier={performanceTier} onTierChange={onTierChange} />
           <Suspense fallback={null}>
             <Physics key={resetKey} gravity={[0, 0, 0]}>
-              {performanceTier !== 'low' && (
-                <Sparkles count={TIER_SPARKLE_COUNT[performanceTier]} isPaused={isPaused} />
+              {performanceTier !== 'low' && backdropPreset.particleStyle !== 'none' && (
+                <Sparkles
+                  count={Math.min(backdropPreset.particleCount, TIER_SPARKLE_COUNT[performanceTier])}
+                  color={backdropPreset.particleColor}
+                  particleStyle={backdropPreset.particleStyle}
+                  size={backdropPreset.particleSize}
+                  isPaused={isPaused}
+                />
               )}
               {performanceTier !== 'low' && (
                 <Environment frames={1} resolution={TIER_ENVIRONMENT_RESOLUTION[performanceTier]}>
-                  <Lightformer
-                    form="ring"
-                    intensity={2.5}
-                    color="#ffd6a5"
-                    position={[0, 4, 8]}
-                    scale={6}
-                  />
-                  <Lightformer
-                    form="rect"
-                    intensity={2}
-                    color="#ff9e6d"
-                    position={[8, 3, 4]}
-                    scale={[10, 6, 1]}
-                  />
-                  <Lightformer
-                    form="rect"
-                    intensity={1.5}
-                    color="#ff758f"
-                    position={[-8, 2, 4]}
-                    scale={[10, 6, 1]}
-                  />
-                  <Lightformer
-                    form="rect"
-                    intensity={1.2}
-                    color="#fff1d0"
-                    position={[0, 8, -4]}
-                    scale={[12, 8, 1]}
-                  />
-                  <Lightformer
-                    form="circle"
-                    intensity={1}
-                    color="#c77dff"
-                    position={[0, -6, -6]}
-                    scale={10}
-                  />
+                  {lightingPreset.lightformers.map((lf, idx) => (
+                    <Lightformer
+                      key={`${lightingPreset.id}-${idx}`}
+                      form={lf.form}
+                      intensity={lf.intensity}
+                      color={lf.color}
+                      position={lf.position}
+                      scale={lf.scale}
+                    />
+                  ))}
                 </Environment>
               )}
               <PhysicsHeart
@@ -697,6 +705,8 @@ export default function HeartScene({
                 primaryColor={primaryColor}
                 secondaryColor={secondaryColor}
                 accentColor={accentColor}
+                assetPreset={activeScene.asset}
+                animationPreset={activeScene.animation}
                 partner1Name={partner1Name}
                 partner2Name={partner2Name}
                 brideName={brideName}
@@ -706,7 +716,12 @@ export default function HeartScene({
             </Physics>
             {performanceTier === 'high' && (
               <EffectComposer>
-                <Bloom mipmapBlur intensity={0.5} luminanceThreshold={0.35} luminanceSmoothing={0.9} />
+                <Bloom
+                  mipmapBlur
+                  intensity={lightingPreset.bloomIntensity}
+                  luminanceThreshold={lightingPreset.bloomLuminanceThreshold}
+                  luminanceSmoothing={0.9}
+                />
               </EffectComposer>
             )}
             <SceneReadyNotifier onReady={onReady} />

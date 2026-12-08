@@ -11910,6 +11910,14 @@
                               }
                             ]
                           },
+                          "rsvpAccessMode": {
+                            "type": "string",
+                            "enum": [
+                              "CODE_ONLY",
+                              "PASSCODE_AND_NAME",
+                              "OPEN_NAME_LOOKUP"
+                            ]
+                          },
                           "emailProvider": {
                             "type": "string",
                             "maxLength": 100
@@ -13851,6 +13859,14 @@
                                 null
                               ]
                             }
+                          ]
+                        },
+                        "rsvpAccessMode": {
+                          "type": "string",
+                          "enum": [
+                            "CODE_ONLY",
+                            "PASSCODE_AND_NAME",
+                            "OPEN_NAME_LOOKUP"
                           ]
                         },
                         "emailProvider": {
@@ -19068,6 +19084,14 @@
                       "INVITED_HOUSEHOLDS"
                     ]
                   },
+                  "rsvpAccessMode": {
+                    "type": "string",
+                    "enum": [
+                      "CODE_ONLY",
+                      "PASSCODE_AND_NAME",
+                      "OPEN_NAME_LOOKUP"
+                    ]
+                  },
                   "shippingDisclosureTier": {
                     "type": "string",
                     "enum": [
@@ -19882,6 +19906,14 @@
                     "enum": [
                       "PASSCODE_GUESTS",
                       "INVITED_HOUSEHOLDS"
+                    ]
+                  },
+                  "rsvpAccessMode": {
+                    "type": "string",
+                    "enum": [
+                      "CODE_ONLY",
+                      "PASSCODE_AND_NAME",
+                      "OPEN_NAME_LOOKUP"
                     ]
                   },
                   "shippingDisclosureTier": {
@@ -24300,6 +24332,186 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guest/name-lookup": {
+      "post": {
+        "tags": [
+          "Guest"
+        ],
+        "summary": "POST /api/guest/name-lookup",
+        "description": "Endpoint for /api/guest/name-lookup",
+        "parameters": [
+          {
+            "name": "bootstrap",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fullName": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "verifier": {
+                    "type": "string",
+                    "maxLength": 120
+                  }
+                },
+                "required": [
+                  "fullName"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "success": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "requiresVerifier": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "status",
+                        "requiresVerifier",
+                        "message"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "success": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "valid": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        },
+                        "guestName": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "success",
+                        "status",
+                        "valid",
+                        "guestName",
+                        "code"
+                      ],
+                      "additionalProperties": true
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
