@@ -543,4 +543,44 @@ describe('RegistryItemForm', () => {
       expect(onSubmit).not.toHaveBeenCalled();
     });
   });
+
+  it('links quantity input to quantity-floor-error FormMessage via aria-describedby', () => {
+    window.sessionStorage.clear();
+
+    render(
+      <RegistryItemForm
+        mode="edit"
+        initialValues={{
+          id: 'item-quantity-floor',
+          itemType: 'PHYSICAL',
+          name: 'Wine Glasses',
+          price: 50,
+          quantity: 4,
+          category: 'Kitchen',
+          isGroupGift: false,
+          amountContributed: 100,
+          contributors: [
+            createMockContributor({
+              id: 'c-floor-1',
+              name: 'Jordan Guest',
+              amount: 100,
+              unitCount: 2,
+              status: 'CONFIRMED',
+              date: '2026-06-01T00:00:00.000Z',
+            }),
+          ],
+        }}
+        onSubmit={jest.fn()}
+      />
+    );
+
+    const quantityInput = screen.getByLabelText(/Quantity/i);
+    fireEvent.change(quantityInput, { target: { value: '1' } });
+
+    const floorError = screen.getByTestId('quantity-floor-error');
+    expect(floorError).toHaveAttribute('role', 'alert');
+    expect(floorError.id).toBeTruthy();
+    expect(quantityInput).toHaveAttribute('aria-invalid', 'true');
+    expect(quantityInput.getAttribute('aria-describedby')?.split(/\s+/)).toContain(floorError.id);
+  });
 });

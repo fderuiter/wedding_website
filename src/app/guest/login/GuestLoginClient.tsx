@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
@@ -13,6 +13,7 @@ import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecov
 import { useGuestLoginMachine } from '@/hooks/useGuestLoginMachine';
 import { withBasePath } from '@/lib/basePath';
 import { getSafeGuestLoginMailtoUrl } from '@/utils/guestLoginContact';
+import { getSafeCallbackUrl } from '@/utils/safeCallbackUrl';
 
 const HOST_CONTACT_SECTION_ID = 'guest-login-host-contact';
 
@@ -33,7 +34,8 @@ const fadeUp: Variants = {
 };
 
 function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
-  const { contactEmail, isMessagingActive } = useTheme();
+  const { contactEmail, isMessagingActive, rsvpAccessMode } = useTheme();
+  const router = useRouter();
   const {
     passcode,
     showPasscode,
@@ -58,7 +60,22 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
   const mailtoUrl = scopedMailtoUrl ?? getSafeGuestLoginMailtoUrl(contactEmail);
   const helpTriggerRef = useRef<HTMLButtonElement>(null);
   const hostContactRef = useRef<HTMLElement>(null);
+  const fullNameInputRef = useRef<HTMLInputElement>(null);
+  const verifierInputRef = useRef<HTMLInputElement>(null);
   const [hasPhotoQrSession, setHasPhotoQrSession] = useState(false);
+  const [hasPasscodeSession, setHasPasscodeSession] = useState(false);
+  const [loginMode, setLoginMode] = useState<'code' | 'name'>('code');
+  const [fullName, setFullName] = useState('');
+  const [verifier, setVerifier] = useState('');
+  const [requiresVerifier, setRequiresVerifier] = useState(false);
+  const [verifierMessage, setVerifierMessage] = useState('');
+  const [nameError, setNameError] = useState('');
+  const [nameLoading, setNameLoading] = useState(false);
+
+  const canUseNameLookup =
+    rsvpAccessMode === 'OPEN_NAME_LOOKUP' ||
+    (rsvpAccessMode === 'PASSCODE_AND_NAME' && hasPasscodeSession);
+  const activeMode: 'code' | 'name' = canUseNameLookup ? loginMode : 'code';
 
   const focusHostContact = () => {
     hostContactRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
@@ -74,6 +91,9 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
         if (controller.signal.aborted) return;
         const payload = json?.data ?? json;
         setHasPhotoQrSession(payload?.status === 'photo_qr');
+        setHasPasscodeSession(
+          payload?.status === 'passcode' || Boolean(payload?.hasPasscodeSession)
+        );
       })
       .catch(() => {
         // Ignore transient or mocked-out session check errors on login form
@@ -84,10 +104,70 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
     };
   }, [codeParam]);
 
+  const handleNameLookupSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setNameError('');
+
+    const trimmedName = fullName.trim();
+    if (!trimmedName) {
+      setNameError('Please enter your full first and last name as shown on your invitation.');
+      fullNameInputRef.current?.focus();
+      return;
+    }
+
+    setNameLoading(true);
+    try {
+      const res = await fetch(withBasePath('/api/guest/name-lookup'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: trimmedName,
+          ...(requiresVerifier && verifier.trim() ? { verifier: verifier.trim() } : {}),
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      const payload = json?.data ?? json;
+
+      if (payload?.requiresVerifier || payload?.status === 'disambiguation_required') {
+        setRequiresVerifier(true);
+        setVerifierMessage(
+          payload.message ||
+            'Multiple households match that name. Please enter a partner name, email address, or postal code to confirm your household.'
+        );
+        setTimeout(() => verifierInputRef.current?.focus(), 0);
+        return;
+      }
+
+      if (res.ok && (json?.success || payload?.valid || payload?.status === 'authenticated')) {
+        const rawCallback = searchParams?.get('callbackUrl') ?? '/guest';
+        const targetUrl = getSafeCallbackUrl(rawCallback || '/guest');
+        router.refresh?.();
+        router.push(targetUrl);
+        return;
+      }
+
+      setNameError(
+        payload?.error ||
+          json?.error ||
+          'We could not find a matching household. Please check the spelling of your first and last name, or enter your personal invitation code.'
+      );
+      if (requiresVerifier) {
+        verifierInputRef.current?.focus();
+      } else {
+        fullNameInputRef.current?.focus();
+      }
+    } catch {
+      setNameError('Something went wrong while looking up your household. Please try again.');
+    } finally {
+      setNameLoading(false);
+    }
+  };
+
   return (
     <>
       <form
-        onSubmit={handleLogin}
+        onSubmit={activeMode === 'name' ? handleNameLookupSubmit : handleLogin}
+        noValidate={activeMode === 'name'}
         className="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl p-8 sm:p-10 flex flex-col gap-6 border border-gray-100 dark:border-gray-700 relative overflow-hidden"
       >
         <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-primary to-secondary" />
@@ -97,87 +177,263 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
             Guest Portal
           </h1>
           <p className="text-gray-600 dark:text-gray-300 text-sm">
-            Enter your event passcode or personal invitation code to view schedules, event details, and your RSVP.
+            {canUseNameLookup
+              ? 'Sign in with your event passcode, personal invitation code, or look up your household by full name.'
+              : 'Enter your event passcode or personal invitation code to view schedules, event details, and your RSVP.'}
           </p>
         </div>
 
-        <FormGroup
-          state={error ? 'error' : 'default'}
-          busy={loading}
-          className="flex flex-col gap-2 space-y-0"
-        >
-          {error && (
-            <FormMessage
-              id="login-error"
-              className="mt-0 mb-3 text-red-700 dark:text-red-200 text-sm font-medium bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800/50 p-3 rounded-xl text-center"
+        {canUseNameLookup && (
+          <div
+            role="tablist"
+            aria-label="Guest sign-in method"
+            className="grid grid-cols-2 rounded-xl bg-gray-100 dark:bg-gray-900/70 p-1"
+          >
+            <button
+              id="login-tab-code"
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'code'}
+              aria-controls="login-panel-code"
+              onClick={() => {
+                setLoginMode('code');
+                setNameError('');
+                setRequiresVerifier(false);
+                setVerifierMessage('');
+                setVerifier('');
+              }}
+              className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                activeMode === 'code'
+                  ? 'bg-white dark:bg-gray-800 font-semibold text-gray-900 dark:text-gray-100 shadow-sm'
+                  : 'font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100'
+              }`}
             >
-              {error}
-            </FormMessage>
-          )}
+              Passcode / Code
+            </button>
+            <button
+              id="login-tab-name"
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'name'}
+              aria-controls="login-panel-name"
+              onClick={() => {
+                setLoginMode('name');
+                setNameError('');
+              }}
+              className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                activeMode === 'name'
+                  ? 'bg-white dark:bg-gray-800 font-semibold text-gray-900 dark:text-gray-100 shadow-sm'
+                  : 'font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100'
+              }`}
+            >
+              Find by Name
+            </button>
+          </div>
+        )}
 
-          <Label htmlFor="passcode" className="ml-1 dark:text-gray-200">
-            Passcode or Invitation Code
-          </Label>
-          <div className="relative group">
-            <Input
-              ref={passcodeInputRef}
-              type={showPasscode ? 'text' : 'password'}
-              id="passcode"
-              name="passcode"
-              value={passcode}
-              onChange={(e) => setPasscode(e.target.value)}
+        {activeMode === 'name' && canUseNameLookup ? (
+          <div
+            id="login-panel-name"
+            role="tabpanel"
+            aria-labelledby="login-tab-name"
+            className="flex flex-col gap-4"
+          >
+            {requiresVerifier && verifierMessage && (
+              <div
+                role="status"
+                data-testid="guest-login-disambiguation"
+                className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 p-3 text-sm text-amber-950 dark:text-amber-100"
+              >
+                {verifierMessage}
+              </div>
+            )}
+
+            <FormGroup
+              state={nameError && !requiresVerifier ? 'error' : 'default'}
+              busy={nameLoading}
+              className="flex flex-col gap-2 space-y-0"
+            >
+              <Label htmlFor="guest-login-full-name" className="ml-1 dark:text-gray-200">
+                Full Name on Invitation
+              </Label>
+              <Input
+                ref={fullNameInputRef}
+                id="guest-login-full-name"
+                name="fullName"
+                type="text"
+                autoComplete="name"
+                value={fullName}
+                onChange={(e) => {
+                  setFullName(e.target.value);
+                  setNameError('');
+                  if (requiresVerifier) {
+                    setRequiresVerifier(false);
+                    setVerifierMessage('');
+                    setVerifier('');
+                  }
+                }}
+                busy={nameLoading}
+                required
+                placeholder="e.g. Eleanor Vance"
+                style={{ borderRadius: '1rem' }}
+                className="h-auto p-4 rounded-2xl bg-gray-50/50 dark:bg-gray-700/50 text-lg text-gray-800 dark:text-gray-100 transition-all hover:bg-gray-100 dark:hover:bg-gray-700"
+              />
+              {nameError && !requiresVerifier && (
+                <FormMessage
+                  id="guest-login-name-error"
+                  className="mt-1 text-red-700 dark:text-red-200 text-sm font-medium bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800/50 p-3 rounded-xl text-center"
+                >
+                  {nameError}
+                </FormMessage>
+              )}
+            </FormGroup>
+
+            {requiresVerifier && (
+              <FormGroup
+                state={nameError ? 'error' : 'default'}
+                busy={nameLoading}
+                className="flex flex-col gap-2 space-y-0"
+              >
+                <Label htmlFor="guest-login-verifier" className="ml-1 dark:text-gray-200">
+                  Partner Name, Email, or Postal Code
+                </Label>
+                <Input
+                  ref={verifierInputRef}
+                  id="guest-login-verifier"
+                  name="verifier"
+                  type="text"
+                  value={verifier}
+                  onChange={(e) => {
+                    setVerifier(e.target.value);
+                    setNameError('');
+                  }}
+                  busy={nameLoading}
+                  required
+                  placeholder="e.g. partner name, email, or ZIP/postal code"
+                  style={{ borderRadius: '1rem' }}
+                  className="h-auto p-4 rounded-2xl bg-gray-50/50 dark:bg-gray-700/50 text-base text-gray-800 dark:text-gray-100 transition-all hover:bg-gray-100 dark:hover:bg-gray-700"
+                />
+                {nameError && (
+                  <FormMessage
+                    id="guest-login-verifier-error"
+                    className="mt-1 text-red-700 dark:text-red-200 text-sm font-medium bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800/50 p-3 rounded-xl text-center"
+                  >
+                    {nameError}
+                  </FormMessage>
+                )}
+              </FormGroup>
+            )}
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              aria-busy={nameLoading}
+              style={{ borderRadius: '1rem', fontWeight: 700 }}
+              className="w-full h-auto bg-primary bg-gradient-to-r from-primary to-secondary text-white px-6 py-4 rounded-2xl font-bold text-lg shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all active:scale-[0.98]"
+            >
+              {nameLoading ? (
+                <>
+                  <Icon name="Loader2" className="animate-spin mr-2 h-5 w-5 shrink-0" aria-hidden="true" />
+                  <span>Finding Household...</span>
+                </>
+              ) : (
+                <span>{requiresVerifier ? 'Confirm My Household' : 'Find My Household'}</span>
+              )}
+            </Button>
+          </div>
+        ) : (
+          <div
+            id="login-panel-code"
+            role={canUseNameLookup ? 'tabpanel' : undefined}
+            aria-labelledby={canUseNameLookup ? 'login-tab-code' : undefined}
+            className="flex flex-col gap-6"
+          >
+            <FormGroup
+              state={error ? 'error' : 'default'}
               busy={loading}
-              required
-              autoComplete="current-password"
-              placeholder="Enter passcode or invitation code"
-              style={{ borderRadius: '1rem' }}
-              className="h-auto p-4 rounded-2xl bg-gray-50/50 dark:bg-gray-700/50 text-lg text-gray-800 dark:text-gray-100 pr-12 transition-all hover:bg-gray-100 dark:hover:bg-gray-700"
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setShowPasscode(!showPasscode)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 h-8 w-8 p-1 rounded-full text-gray-500 hover:text-primary dark:text-gray-300 dark:hover:text-primary"
-              aria-label={showPasscode ? 'Hide code' : 'Show code'}
+              className="flex flex-col gap-2 space-y-0"
             >
-              {showPasscode ? <Icon name="EyeOff" size={22} /> : <Icon name="Eye" size={22} />}
-            </Button>
-          </div>
-          <div className="flex justify-end pt-1">
-            <Button
-              ref={helpTriggerRef}
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setShowHelp(true)}
-              aria-expanded={showHelp}
-              aria-controls={showHelp ? 'guest-help-drawer' : undefined}
-              className="h-auto text-xs sm:text-sm font-medium text-primary hover:underline hover:bg-transparent dark:text-primary-light rounded-lg px-1 py-0.5"
-            >
-              Need help finding your code?
-            </Button>
-          </div>
-        </FormGroup>
+              {error && (
+                <FormMessage
+                  id="login-error"
+                  className="mt-0 mb-3 text-red-700 dark:text-red-200 text-sm font-medium bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800/50 p-3 rounded-xl text-center"
+                >
+                  {error}
+                </FormMessage>
+              )}
 
-        <Button
-          type="submit"
-          variant="primary"
-          size="lg"
-          aria-disabled={isLoginDisabled}
-          aria-busy={loading}
-          style={{ borderRadius: '1rem', fontWeight: 700 }}
-          className="w-full h-auto bg-primary bg-gradient-to-r from-primary to-secondary text-white px-6 py-4 rounded-2xl font-bold text-lg shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all active:scale-[0.98]"
-        >
-          {loading ? (
-            <>
-              <Icon name="Loader2" className="animate-spin mr-2 h-5 w-5 shrink-0" aria-hidden="true" />
-              <span>Signing in...</span>
-            </>
-          ) : (
-            <span>Access Portal</span>
-          )}
-        </Button>
+              <Label htmlFor="passcode" className="ml-1 dark:text-gray-200">
+                Passcode or Invitation Code
+              </Label>
+              <div className="relative group">
+                <Input
+                  ref={passcodeInputRef}
+                  type={showPasscode ? 'text' : 'password'}
+                  id="passcode"
+                  name="passcode"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  busy={loading}
+                  required
+                  autoComplete="current-password"
+                  placeholder="Enter passcode or invitation code"
+                  style={{ borderRadius: '1rem' }}
+                  className="h-auto p-4 rounded-2xl bg-gray-50/50 dark:bg-gray-700/50 text-lg text-gray-800 dark:text-gray-100 pr-12 transition-all hover:bg-gray-100 dark:hover:bg-gray-700"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowPasscode(!showPasscode)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 h-8 w-8 p-1 rounded-full text-gray-500 hover:text-primary dark:text-gray-300 dark:hover:text-primary"
+                  aria-label={showPasscode ? 'Hide code' : 'Show code'}
+                >
+                  {showPasscode ? <Icon name="EyeOff" size={22} /> : <Icon name="Eye" size={22} />}
+                </Button>
+              </div>
+              <div className="flex justify-end pt-1">
+                <Button
+                  ref={helpTriggerRef}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowHelp(true)}
+                  aria-expanded={showHelp}
+                  aria-controls={showHelp ? 'guest-help-drawer' : undefined}
+                  className="h-auto text-xs sm:text-sm font-medium text-primary hover:underline hover:bg-transparent dark:text-primary-light rounded-lg px-1 py-0.5"
+                >
+                  Need help finding your code?
+                </Button>
+              </div>
+              {rsvpAccessMode === 'PASSCODE_AND_NAME' && !hasPasscodeSession && (
+                <p className="text-xs text-gray-500 dark:text-gray-400 text-center">
+                  Misplaced your personal code? Sign in with the shared event passcode to look up
+                  your household by name on the Guest Portal.
+                </p>
+              )}
+            </FormGroup>
+
+            <Button
+              type="submit"
+              variant="primary"
+              size="lg"
+              aria-disabled={isLoginDisabled}
+              aria-busy={loading}
+              style={{ borderRadius: '1rem', fontWeight: 700 }}
+              className="w-full h-auto bg-primary bg-gradient-to-r from-primary to-secondary text-white px-6 py-4 rounded-2xl font-bold text-lg shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all active:scale-[0.98]"
+            >
+              {loading ? (
+                <>
+                  <Icon name="Loader2" className="animate-spin mr-2 h-5 w-5 shrink-0" aria-hidden="true" />
+                  <span>Signing in...</span>
+                </>
+              ) : (
+                <span>Access Portal</span>
+              )}
+            </Button>
+          </div>
+        )}
 
         {hasPhotoQrSession && (
           <div className="pt-2 border-t border-gray-100 dark:border-gray-700 text-center">

@@ -31,6 +31,10 @@ type FormItemContextValue = {
 
 const FormItemContext = createContext<FormItemContextValue | null>(null);
 
+export function useOptionalFormItemContext(): FormItemContextValue | null {
+  return useContext(FormItemContext);
+}
+
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? React.useLayoutEffect : React.useEffect;
 
@@ -51,7 +55,7 @@ const READONLY_CAPABLE_INPUT_TYPES = new Set([
 
 const NAVIGATION_PASSTHROUGH_KEYS = new Set(['Tab', 'Escape']);
 
-function mergeAriaDescribedBy(
+export function mergeAriaDescribedBy(
   contextIds: string[] | undefined,
   propDescribedBy: string | undefined
 ): string | undefined {

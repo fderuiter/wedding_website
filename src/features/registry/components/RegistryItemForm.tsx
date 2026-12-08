@@ -624,13 +624,12 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
             aria-required="true"
           />
           {quantityBelowClaimedError && (
-            <div
-              role="alert"
+            <FormMessage
               data-testid="quantity-floor-error"
-              className="mt-1.5 text-xs text-red-700 dark:text-red-300 font-medium"
+              className="mt-1.5 text-red-700 dark:text-red-300"
             >
               {quantityBelowClaimedError}
-            </div>
+            </FormMessage>
           )}
         </FormGroup>
       )}

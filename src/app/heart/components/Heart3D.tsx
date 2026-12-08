@@ -2,11 +2,13 @@ import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { Text } from '@react-three/drei';
 import { useTheme } from '../../../components/ThemeProvider';
+import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
+import { ASSET_REGISTRY, type BuiltAssetResult } from '../registry';
 import type { PerformanceTier } from './HeartScene';
 
 export interface Heart3DResources {
-  geom: THREE.ExtrudeGeometry;
+  builtAsset: BuiltAssetResult;
   gold: THREE.MeshPhysicalMaterial;
   silver: THREE.MeshPhysicalMaterial;
 }
@@ -30,11 +32,13 @@ function resolveTierBevelSegments(baseBevelSegments: number, performanceTier: Pe
 export function useHeart3DResources({
   primaryColor,
   secondaryColor,
+  assetPreset = 'extruded-heart',
   performanceTier = 'high',
   enabled = true,
 }: {
   primaryColor: string;
   secondaryColor: string;
+  assetPreset?: Scene3DAssetId;
   performanceTier?: PerformanceTier;
   enabled?: boolean;
 }): Heart3DResources | null {
@@ -48,13 +52,10 @@ export function useHeart3DResources({
   const bevelThickness = extrusion?.bevelThickness ?? 0.25;
   const bevelSize = extrusion?.bevelSize ?? 0.18;
 
-  const geom = useMemo(() => {
+  const builtAsset = useMemo(() => {
     if (!enabled) return null;
-    const s = new THREE.Shape();
-    s.moveTo(0, -1.4);
-    s.bezierCurveTo(-1.6, -3.2, -4, -0.8, 0, 2.5);
-    s.bezierCurveTo(4, -0.8, 1.6, -3.2, 0, -1.4);
-    const g = new THREE.ExtrudeGeometry(s, {
+    const preset = ASSET_REGISTRY[assetPreset] ?? ASSET_REGISTRY['extruded-heart'];
+    return preset.build({
       depth,
       bevelEnabled,
       bevelSegments,
@@ -62,10 +63,9 @@ export function useHeart3DResources({
       bevelSize,
       curveSegments,
     });
-    g.center();
-    return g;
-  }, [enabled, depth, bevelEnabled, bevelSegments, bevelThickness, bevelSize, curveSegments]);
+  }, [enabled, assetPreset, depth, bevelEnabled, bevelSegments, bevelThickness, bevelSize, curveSegments]);
 
+  const usesClipping = Boolean(builtAsset?.parts.some((part) => part.clipSide !== undefined));
   const planeLeft = useMemo(() => new THREE.Plane(new THREE.Vector3(1, 0, 0), 0), []);
   const planeRight = useMemo(() => new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0), []);
 
@@ -76,10 +76,9 @@ export function useHeart3DResources({
       metalness,
       roughness,
       envMapIntensity,
-      clippingPlanes: [planeLeft],
-      clipShadows: true,
+      ...(usesClipping ? { clippingPlanes: [planeLeft], clipShadows: true } : {}),
     });
-  }, [enabled, planeLeft, primaryColor, metalness, roughness, envMapIntensity]);
+  }, [enabled, usesClipping, planeLeft, primaryColor, metalness, roughness, envMapIntensity]);
 
   const silver = useMemo(() => {
     if (!enabled) return null;
@@ -88,16 +87,20 @@ export function useHeart3DResources({
       metalness,
       roughness: roughness + 0.05,
       envMapIntensity,
-      clippingPlanes: [planeRight],
-      clipShadows: true,
+      ...(usesClipping ? { clippingPlanes: [planeRight], clipShadows: true } : {}),
     });
-  }, [enabled, planeRight, secondaryColor, metalness, roughness, envMapIntensity]);
+  }, [enabled, usesClipping, planeRight, secondaryColor, metalness, roughness, envMapIntensity]);
 
   useEffect(() => {
     return () => {
-      geom?.dispose?.();
+      if (!builtAsset) return;
+      for (const geom of builtAsset.disposables) {
+        if (typeof geom?.dispose === 'function') {
+          geom.dispose();
+        }
+      }
     };
-  }, [geom]);
+  }, [builtAsset]);
 
   useEffect(() => {
     return () => {
@@ -112,9 +115,9 @@ export function useHeart3DResources({
   }, [silver]);
 
   return useMemo(() => {
-    if (!geom || !gold || !silver) return null;
-    return { geom, gold, silver };
-  }, [geom, gold, silver]);
+    if (!builtAsset || !gold || !silver) return null;
+    return { builtAsset, gold, silver };
+  }, [builtAsset, gold, silver]);
 }
 
 export function Heart3D({
@@ -126,6 +129,7 @@ export function Heart3D({
   brideName,
   groomName,
   shardSide,
+  assetPreset = 'extruded-heart',
   performanceTier = 'high',
   sharedResources,
 }: {
@@ -137,6 +141,7 @@ export function Heart3D({
   brideName?: string;
   groomName?: string;
   shardSide?: 'left' | 'right';
+  assetPreset?: Scene3DAssetId;
   performanceTier?: PerformanceTier;
   sharedResources?: Heart3DResources;
 }) {
@@ -148,23 +153,45 @@ export function Heart3D({
   const ownedResources = useHeart3DResources({
     primaryColor,
     secondaryColor,
+    assetPreset,
     performanceTier,
     enabled: !sharedResources,
   });
 
   const resources = sharedResources ?? ownedResources;
   if (!resources) return null;
-  const { geom, gold, silver } = resources;
+  const { builtAsset, gold, silver } = resources;
+
+  const visibleParts = builtAsset.parts.filter((part) => {
+    if (!shardSide) return true;
+    return part.id === shardSide;
+  });
+
+  const [leftLabel, rightLabel] = builtAsset.labels;
 
   return (
-    <group scale={scale} rotation={[0, Math.PI, Math.PI]}>
-      {(!shardSide || shardSide === 'left') && <mesh geometry={geom} material={gold} />}
-      {(!shardSide || shardSide === 'right') && <mesh geometry={geom} material={silver} />}
+    <group scale={scale} rotation={builtAsset.groupRotation}>
+      {visibleParts.map((part, idx) => {
+        const material =
+          part.clipSide === 'left' || (!part.clipSide && part.materialSlot === 'primary')
+            ? gold
+            : silver;
+
+        return (
+          <mesh
+            key={`${assetPreset}-${part.id}-${idx}`}
+            geometry={part.geometry}
+            material={material}
+            position={part.position}
+            rotation={part.rotation}
+          />
+        );
+      })}
       {(!shardSide || shardSide === 'left') && (
         <Text
           font={fontUrl}
-          position={[-1, 0.1, 0.71]}
-          fontSize={0.35}
+          position={leftLabel.position}
+          fontSize={leftLabel.fontSize}
           anchorX="center"
           anchorY="middle"
           outlineWidth={0.015}
@@ -176,8 +203,8 @@ export function Heart3D({
       {(!shardSide || shardSide === 'right') && (
         <Text
           font={fontUrl}
-          position={[1, 0.1, 0.71]}
-          fontSize={0.35}
+          position={rightLabel.position}
+          fontSize={rightLabel.fontSize}
           anchorX="center"
           anchorY="middle"
           outlineWidth={0.015}

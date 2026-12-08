@@ -171,6 +171,10 @@ export interface ComponentTokens {
   '--3d-extrusion-bevel-segments': string;
   '--3d-light-ambient-intensity': string;
   '--3d-light-directional-intensity': string;
+  '--3d-scene-asset': string;
+  '--3d-scene-animation': string;
+  '--3d-scene-lighting': string;
+  '--3d-scene-backdrop': string;
   '--glow-filter': string;
   '--card-perspective': string;
   '--card-max-rotation': string;
@@ -470,6 +474,10 @@ export const THEME_PRESETS: Record<ThemePreset, ComponentTokens> = {
     '--3d-extrusion-bevel-segments': '4',
     '--3d-light-ambient-intensity': '0.8',
     '--3d-light-directional-intensity': '1.6',
+    '--3d-scene-asset': 'extruded-heart',
+    '--3d-scene-animation': 'classic-spin',
+    '--3d-scene-lighting': 'candlelight-studio',
+    '--3d-scene-backdrop': 'starlight-noir',
     '--glow-filter': 'drop-shadow(0 0 10px var(--color-accent, #D4AF37))',
     '--card-perspective': '1000px',
     '--card-max-rotation': '10deg',
@@ -769,6 +777,10 @@ export const THEME_PRESETS: Record<ThemePreset, ComponentTokens> = {
     '--3d-extrusion-bevel-segments': '5',
     '--3d-light-ambient-intensity': '0.9',
     '--3d-light-directional-intensity': '1.8',
+    '--3d-scene-asset': 'interlocked-rings',
+    '--3d-scene-animation': 'gentle-float',
+    '--3d-scene-lighting': 'minimal-gallery',
+    '--3d-scene-backdrop': 'champagne-mist',
     '--glow-filter': 'drop-shadow(0 0 12px var(--color-accent, #3B82F6))',
     '--card-perspective': '1200px',
     '--card-max-rotation': '12deg',
@@ -1068,6 +1080,10 @@ export const THEME_PRESETS: Record<ThemePreset, ComponentTokens> = {
     '--3d-extrusion-bevel-segments': '6',
     '--3d-light-ambient-intensity': '0.7',
     '--3d-light-directional-intensity': '1.4',
+    '--3d-scene-asset': 'floral-crest',
+    '--3d-scene-animation': 'heartbeat-pulse',
+    '--3d-scene-lighting': 'golden-hour-garden',
+    '--3d-scene-backdrop': 'blush-velvet',
     '--glow-filter': 'drop-shadow(0 0 14px var(--color-accent, #F472B6))',
     '--card-perspective': '900px',
     '--card-max-rotation': '8deg',
@@ -1368,6 +1384,10 @@ export const THEME_PRESETS: Record<ThemePreset, ComponentTokens> = {
     '--3d-extrusion-bevel-segments': '3',
     '--3d-light-ambient-intensity': '0.8',
     '--3d-light-directional-intensity': '1.2',
+    '--3d-scene-asset': 'monogram-medallion',
+    '--3d-scene-animation': 'still-monument',
+    '--3d-scene-lighting': 'minimal-gallery',
+    '--3d-scene-backdrop': 'starlight-noir',
     '--glow-filter': 'drop-shadow(0 0 6px var(--color-accent, #71717A))',
     '--card-perspective': '800px',
     '--card-max-rotation': '6deg',
@@ -1670,6 +1690,10 @@ export const THEME_PRESETS: Record<ThemePreset, ComponentTokens> = {
     '--3d-extrusion-bevel-segments': '4',
     '--3d-light-ambient-intensity': '1.0',
     '--3d-light-directional-intensity': '2.0',
+    '--3d-scene-asset': 'champagne-flutes',
+    '--3d-scene-animation': 'waltz-orbit',
+    '--3d-scene-lighting': 'moonlit-ballroom',
+    '--3d-scene-backdrop': 'midnight-petals',
     '--glow-filter': 'drop-shadow(0 0 10px var(--color-accent, #000000))',
     '--card-perspective': '1500px',
     '--card-max-rotation': '15deg',

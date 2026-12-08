@@ -639,6 +639,58 @@ describe('Guest Login Page with Unified Sign-In and Help Drawer', () => {
     );
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('shows Find by Name tab on /guest/login in OPEN_NAME_LOOKUP mode and redirects on unique match', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        status: 'authenticated',
+        valid: true,
+        guestName: 'Eleanor Vance',
+        code: 'VANCE26',
+      }),
+    });
+    globalWithFetch.fetch = fetchMock as unknown as typeof fetch;
+
+    const { container } = render(
+      <ThemeProvider config={{ rsvpAccessMode: 'OPEN_NAME_LOOKUP' }}>
+        <GuestLoginClient />
+      </ThemeProvider>
+    );
+
+    const findTab = screen.getByRole('tab', { name: /Find by Name/i });
+    fireEvent.click(findTab);
+    expect(findTab).toHaveAttribute('aria-selected', 'true');
+
+    const nameInput = screen.getByLabelText(/Full Name/i);
+    fireEvent.change(nameInput, { target: { value: 'Eleanor Vance' } });
+    fireEvent.click(screen.getByRole('button', { name: /Find My Household/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/guest/name-lookup',
+        expect.objectContaining({
+          method: 'POST',
+        })
+      );
+      expect(mockPush).toHaveBeenCalledWith('/guest');
+    });
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('hides Find by Name tab on /guest/login when rsvpAccessMode is CODE_ONLY', () => {
+    render(
+      <ThemeProvider config={{ rsvpAccessMode: 'CODE_ONLY' }}>
+        <GuestLoginClient />
+      </ThemeProvider>
+    );
+
+    expect(screen.queryByRole('tab', { name: /Find by Name/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/passcode or invitation code/i)).toBeInTheDocument();
+  });
 });
 
 describe('GuestLoginPage Server Component scoped contactEmail validation', () => {

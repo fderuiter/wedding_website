@@ -2,6 +2,8 @@ import { isBootstrapFlagEnabled } from '@/types/guestBootstrap';
 import {
   RECOVERY_CONFIRMATION_MESSAGE,
   claimRecoveryCooldown,
+  filterInvitationsByVerifier,
+  findMatchingInvitationsByName,
   findUnambiguousRecoverableInvitation,
   hasRecoveryHoneypotTripped,
   isEmailProviderActive,
@@ -9,6 +11,7 @@ import {
   isRecoveryIdentifierOnCooldown,
   isSmsProviderActive,
   markHouseholdRecoverySent,
+  parseGuestLookupFullName,
   parseRecoveryIdentifier,
 } from '@/utils/guestSignInRecovery';
 import { splitMemberFullName } from '@/utils/invitationValidation';
@@ -418,6 +421,98 @@ export async function handleGuestPortalPublicRoutes(
         guestName: found.guestName,
         code: found.code,
       },
+    });
+  }
+
+  if (pathname === '/api/guest/name-lookup' && method === 'POST') {
+    const snapshot = store.getSnapshot();
+    const config = getActiveAppConfig(snapshot);
+    const rsvpAccessMode = config.rsvpAccessMode ?? 'PASSCODE_AND_NAME';
+
+    if (rsvpAccessMode === 'CODE_ONLY') {
+      return errorJson(
+        403,
+        'Household name lookup is disabled for this event. Please enter your personal invitation code.',
+      );
+    }
+
+    const body = await readJsonBody(request);
+    const rawFullName = typeof body.fullName === 'string' ? body.fullName : '';
+    const parsedName = parseGuestLookupFullName(rawFullName);
+    if (!parsedName.ok) {
+      return errorJson(400, parsedName.error);
+    }
+
+    const eligibleInvitations = snapshot.invitationCode.filter(
+      (inv) => Boolean(inv.code.trim()) && !hasUnpromotedAddressCollectionTag(inv.partyTags),
+    );
+    const candidates = eligibleInvitations.map((inv) => ({
+      ...inv,
+      isSample: false,
+      members: getOrderedDemoHouseholdMembers(snapshot, inv),
+    }));
+
+    const matchedInvitations = findMatchingInvitationsByName(candidates, parsedName.data);
+    const notFoundMessage =
+      'We could not find a matching household. Please check the spelling of your first and last name, or enter your personal invitation code.';
+
+    if (matchedInvitations.length === 0) {
+      return errorJson(404, notFoundMessage);
+    }
+
+    let selectedCandidate = matchedInvitations.length === 1 ? matchedInvitations[0] : null;
+    if (matchedInvitations.length > 1) {
+      const rawVerifier = typeof body.verifier === 'string' ? body.verifier.trim() : '';
+      if (!rawVerifier) {
+        return wrapMiddlewareJson({
+          success: false,
+          status: 'disambiguation_required',
+          requiresVerifier: true,
+          message:
+            'Multiple households match that name. Please enter one additional detail—such as a partner or co-guest name, email address, or postal code—to confirm your household.',
+        });
+      }
+      const narrowed = filterInvitationsByVerifier(
+        matchedInvitations,
+        rawVerifier,
+        parsedName.data,
+      );
+      if (narrowed.length !== 1) {
+        return errorJson(404, notFoundMessage);
+      }
+      selectedCandidate = narrowed[0];
+    }
+
+    const selectedInvite = eligibleInvitations.find((inv) => inv.id === selectedCandidate?.id);
+    if (!selectedInvite) {
+      return errorJson(404, notFoundMessage);
+    }
+
+    store.mutate((draft) => {
+      const nowIso = new Date().toISOString();
+      draft.guestSession = {
+        code: selectedInvite.code,
+        guestName: selectedInvite.guestName,
+        sessionType: 'invite',
+      };
+      for (const rec of draft.broadcastRecipient) {
+        if (rec.invitationCodeId === selectedInvite.id && rec.status === 'SENT') {
+          rec.status = 'VIEWED';
+          rec.updatedAt = nowIso;
+        }
+      }
+    });
+
+    const includeBootstrap = isBootstrapFlagEnabled(searchParams.get('bootstrap'));
+    return wrapMiddlewareJson({
+      success: true,
+      status: 'authenticated',
+      valid: true,
+      guestName: selectedInvite.guestName,
+      code: selectedInvite.code,
+      ...(includeBootstrap
+        ? { bootstrap: buildStaticDemoGuestBootstrap(store.getSnapshot(), selectedInvite) }
+        : {}),
     });
   }
 
