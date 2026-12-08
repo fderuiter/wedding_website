@@ -95,6 +95,28 @@ describe('SeatingChartAdminPage Dialog integration', () => {
     });
   });
 
+  test('marks all 8 decorative seating toolbar SVGs with aria-hidden="true" and focusable="false"', () => {
+    render(<SeatingChartAdminPage />);
+
+    const toolbarControls = [
+      screen.getByRole('button', { name: 'Add Table' }),
+      screen.getByRole('button', { name: 'Undo' }),
+      screen.getByRole('link', { name: 'Export Visual PDF' }),
+      screen.getByRole('link', { name: 'Export CSV' }),
+      screen.getByRole('link', { name: 'Meal Counts CSV' }),
+      screen.getByRole('link', { name: 'Place Cards PDF' }),
+      screen.getByRole('link', { name: 'Escort Cards PDF' }),
+      screen.getByRole('button', { name: 'Print Floorplan' }),
+    ];
+
+    for (const control of toolbarControls) {
+      const svg = control.querySelector('svg');
+      expect(svg).toBeInTheDocument();
+      expect(svg).toHaveAttribute('aria-hidden', 'true');
+      expect(svg).toHaveAttribute('focusable', 'false');
+    }
+  });
+
   test('renders seat assignment modal using Dialog with role="dialog", aria-modal="true", and dynamic aria-labelledby', () => {
     render(<SeatingChartAdminPage />);
 

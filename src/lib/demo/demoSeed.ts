@@ -162,6 +162,7 @@ interface DemoSiteConfigSeed {
   rsvpDeadlineDate: string | null;
   rsvpGracePeriodHours: number;
   rsvpClosedMessage: string;
+  rsvpAccessMode: 'CODE_ONLY' | 'PASSCODE_AND_NAME' | 'OPEN_NAME_LOOKUP';
   showCountdown: boolean;
   modules?: Record<string, boolean> | null;
   showAddToCalendar: boolean;
@@ -1062,6 +1063,7 @@ export function buildArchetypeDataset(archetypeId: ArchetypeId): ArchetypeDatase
     rsvpDeadlineDate: null,
     rsvpGracePeriodHours: 24,
     rsvpClosedMessage: 'Online RSVPs have closed. Please reach out to us directly for changes.',
+    rsvpAccessMode: 'PASSCODE_AND_NAME',
     showCountdown: true,
     showAddToCalendar: true,
     shippingRecipientName: preset.siteConfig.shippingRecipientName,

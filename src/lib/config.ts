@@ -113,6 +113,7 @@ export const APP_DEFAULTS: LocalAppConfig = {
   rsvpDeadlineDate: '',
   rsvpGracePeriodHours: 0,
   rsvpClosedMessage: '',
+  rsvpAccessMode: 'PASSCODE_AND_NAME',
   emailProvider: 'smtp',
   smtpHost: '',
   smtpPort: 587,
@@ -905,6 +906,7 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
             rsvpDeadlineDate: '',
             rsvpGracePeriodHours: 0,
             rsvpClosedMessage: '',
+            rsvpAccessMode: 'PASSCODE_AND_NAME',
           },
         });
         dbConfig =

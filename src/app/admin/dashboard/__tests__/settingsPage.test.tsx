@@ -374,5 +374,9 @@ describe('SettingsPage View State', () => {
     expect(screen.getByLabelText(/Venue Name/i)).not.toBeRequired();
     expect(screen.getByLabelText(/^City$/i)).not.toBeRequired();
     expect(screen.getByLabelText(/^State$/i)).not.toBeRequired();
+
+    const modulesGroup = screen.getByRole('group', { name: /Feature & Module Management/i });
+    expect(modulesGroup).toBeInTheDocument();
+    expect(modulesGroup.querySelectorAll('input[type="checkbox"]').length).toBeGreaterThan(0);
   });
 });

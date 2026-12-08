@@ -99,6 +99,7 @@ export function buildArchetypeDataset(
       rsvpDeadlineDate: null,
       rsvpGracePeriodHours: 0,
       rsvpClosedMessage: '',
+      rsvpAccessMode: 'PASSCODE_AND_NAME',
       showCountdown: false,
       showAddToCalendar: false,
       shippingRecipientName: '',

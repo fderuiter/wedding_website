@@ -1657,7 +1657,7 @@ export default function ThankYouNotesPage() {
           </div>
         ) : (
           <div className="overflow-x-auto rounded-xl shadow bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
-            <Table>
+            <Table aria-label="Gift contributors and thank-you notes">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12 text-center">

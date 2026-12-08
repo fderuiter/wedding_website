@@ -9,7 +9,7 @@ import {
   getButtonClassName,
 } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
-import { FormGroup, Input, Label, Select } from '@/components/ui/forms';
+import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { apiClient, ApiError } from '@/lib/apiClient';
@@ -804,9 +804,9 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                 </Button>
               </div>
               {lookupCodeError && (
-                <p role="alert" className="mt-1.5 text-xs font-medium text-rose-800 dark:text-rose-300">
+                <FormMessage className="mt-1.5 text-rose-800 dark:text-rose-300">
                   {lookupCodeError}
-                </p>
+                </FormMessage>
               )}
             </FormGroup>
           </form>
@@ -908,9 +908,9 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                     </Button>
                   </div>
                   {lookupCodeError && (
-                    <p role="alert" className="mt-1.5 text-xs font-medium text-rose-800 dark:text-rose-300">
+                    <FormMessage className="mt-1.5 text-rose-800 dark:text-rose-300">
                       {lookupCodeError}
-                    </p>
+                    </FormMessage>
                   )}
                 </FormGroup>
               </form>

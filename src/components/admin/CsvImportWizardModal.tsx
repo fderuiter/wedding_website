@@ -1069,10 +1069,17 @@ export function CsvImportWizardModal({
             {/* Custom Extra Headers Section */}
             {availableCustomHeaders.length > 0 && (
               <div className="bg-gray-50 dark:bg-zinc-800/80 p-3 rounded-lg border border-gray-200 dark:border-zinc-700 space-y-2">
-                <h3 className="text-xs font-bold uppercase text-gray-600 dark:text-zinc-300">
+                <h3
+                  id="csv-import-custom-metadata-heading"
+                  className="text-xs font-bold uppercase text-gray-600 dark:text-zinc-300"
+                >
                   Custom / Extra Metadata Columns to Include:
                 </h3>
-                <div className="flex flex-wrap gap-3 text-xs">
+                <div
+                  role="group"
+                  aria-labelledby="csv-import-custom-metadata-heading"
+                  className="flex flex-wrap gap-3 text-xs"
+                >
                   {availableCustomHeaders.map((header) => (
                     <label key={header} className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
@@ -1283,7 +1290,7 @@ export function CsvImportWizardModal({
               data-testid="csv-preview-table-scroll-region"
               className="max-h-80 overflow-auto border border-gray-200 dark:border-zinc-700 rounded-lg"
             >
-              <table className="w-full text-left text-xs">
+              <table aria-label="CSV guest import preview" className="w-full text-left text-xs">
                 <thead
                   ref={previewTableHeadRef}
                   className="sticky top-0 bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-200 uppercase font-bold border-b border-gray-200 dark:border-zinc-700"

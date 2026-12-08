@@ -167,6 +167,15 @@ describe('UnassignedGuestPanel quick-assign modal component', () => {
       render(<UnassignedGuestPanel {...defaultProps} />);
       const autoAssignBtn = screen.getByRole('button', { name: /auto-assign all/i });
       expect(autoAssignBtn).toBeInTheDocument();
+
+      const optionsGroup = screen.getByRole('group', { name: /auto-assign options/i });
+      expect(optionsGroup).toBeInTheDocument();
+      expect(optionsGroup).toContainElement(
+        screen.getByLabelText(/Include pending RSVPs in auto-assign/i)
+      );
+      expect(optionsGroup).toContainElement(
+        screen.getByLabelText(/Keep households intact/i)
+      );
     });
 
     test('does not render "Auto-Assign All" button when unassigned guests list is empty', () => {

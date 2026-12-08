@@ -936,6 +936,7 @@ export function buildArchetypeSeedSnapshot(
     rsvpGracePeriodHours: 0,
     rsvpClosedMessage:
       'Online RSVPs are now closed. Please contact the hosts directly if your plans or dietary needs have changed.',
+    rsvpAccessMode: 'PASSCODE_AND_NAME',
     emailProvider: 'smtp',
     smtpHost: 'smtp.wedding-demo.org',
     smtpPort: 587,

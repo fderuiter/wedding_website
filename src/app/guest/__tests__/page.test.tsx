@@ -779,7 +779,8 @@ describe('GuestAddressPage (/guest)', () => {
     expect(screen.queryByTestId('rsvp-card-se-pub-1')).not.toBeInTheDocument();
     expect(calledUrls.some((u) => u.includes('/api/guest/address'))).toBe(false);
 
-    // Entering the shared site passcode shows amber guidance instead of error alert
+    // Switch to Enter Invite Code tab: entering the shared site passcode shows amber guidance instead of error alert
+    fireEvent.click(screen.getByRole('tab', { name: /Enter Invite Code/i }));
     const codeInput = screen.getByLabelText('Invitation Code');
     fireEvent.change(codeInput, { target: { value: 'WEDDING2026' } });
     fireEvent.click(screen.getByRole('button', { name: /Access Guest Portal/i }));
@@ -859,7 +860,8 @@ describe('GuestAddressPage (/guest)', () => {
     const switchBtn = await screen.findByTestId('guest-switch-household-button');
     fireEvent.click(switchBtn);
 
-    expect(await screen.findByLabelText('Invitation Code')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: /Find by Name/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Full Name/i)).toBeInTheDocument();
     expect(switchedOut).toBe(true);
   });
 
@@ -1109,6 +1111,216 @@ describe('GuestAddressPage (/guest)', () => {
     );
     expect(screen.getByRole('button', { name: /Try another email or guest name/i })).toHaveFocus();
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('defaults passcode visitors to Find by Name tab, unlocks household in place, and passes jest-axe', async () => {
+    globalFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { status: 'passcode', isVerified: false, hasPasscodeSession: true },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: false,
+            guestName: null,
+            rsvpOpen: true,
+            timezone: 'America/Los_Angeles',
+            data: [
+              {
+                id: 'se-pub-1',
+                title: 'Public Ceremony',
+                date: '2026-06-20T15:00:00.000Z',
+                location: 'Main Hall',
+                description: null,
+                rsvpRequired: false,
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes('/api/guest/name-lookup') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        if (parsed.fullName === 'Eleanor Vance') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              status: 'authenticated',
+              valid: true,
+              guestName: 'Eleanor Vance',
+              code: 'VANCE26',
+              bootstrap: {
+                guest: {
+                  guestName: 'Eleanor Vance',
+                  code: 'VANCE26',
+                  addressLine1: '100 Garden Way',
+                  city: 'Napa',
+                  state: 'CA',
+                  zipCode: '94558',
+                },
+                events: [],
+              },
+            }),
+          };
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+
+    const { container } = render(
+      <ThemeProvider config={{ rsvpAccessMode: 'PASSCODE_AND_NAME' }}>
+        <GuestAddressPage />
+      </ThemeProvider>
+    );
+
+    const findByNameTab = await screen.findByRole('tab', { name: /Find by Name/i });
+    expect(findByNameTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('guest-public-schedule-section')).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), {
+      target: { value: 'Eleanor Vance' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Find My Household/i }));
+
+    expect(await screen.findByText('Eleanor Vance')).toBeInTheDocument();
+    expect(screen.getByTestId('guest-switch-household-button')).toBeInTheDocument();
+  });
+
+  it('prompts for secondary verifier on ambiguous name match and unlocks household after verification', async () => {
+    globalFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { status: 'passcode', isVerified: false, hasPasscodeSession: true },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: false,
+            rsvpOpen: true,
+            timezone: 'America/Los_Angeles',
+            data: [],
+          }),
+        };
+      }
+      if (url.includes('/api/guest/name-lookup') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        if (!parsed.verifier) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: false,
+              status: 'disambiguation_required',
+              requiresVerifier: true,
+              message:
+                'Multiple households match that name. Please enter a partner name, email, or postal code.',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            status: 'authenticated',
+            valid: true,
+            guestName: 'John & Sarah Smith',
+            code: 'SMITH-NY',
+            bootstrap: {
+              guest: {
+                guestName: 'John & Sarah Smith',
+                code: 'SMITH-NY',
+                addressLine1: '10 Broadway',
+              },
+              events: [],
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+
+    const { container } = render(
+      <ThemeProvider config={{ rsvpAccessMode: 'PASSCODE_AND_NAME' }}>
+        <GuestAddressPage />
+      </ThemeProvider>
+    );
+
+    const nameInput = await screen.findByLabelText(/Full Name/i);
+    fireEvent.change(nameInput, { target: { value: 'John Smith' } });
+    fireEvent.click(screen.getByRole('button', { name: /Find My Household/i }));
+
+    expect(await screen.findByTestId('guest-name-lookup-disambiguation')).toBeInTheDocument();
+    const verifierInput = screen.getByLabelText(/Partner.*Postal Code/i);
+    expect(await axe(container)).toHaveNoViolations();
+
+    fireEvent.change(verifierInput, { target: { value: 'Sarah Smith' } });
+    fireEvent.click(screen.getByRole('button', { name: /Verify|Confirm/i }));
+
+    expect(await screen.findByText('John & Sarah Smith')).toBeInTheDocument();
+    expect(screen.getByTestId('guest-switch-household-button')).toBeInTheDocument();
+  });
+
+  it('hides Find by Name tab when rsvpAccessMode is CODE_ONLY', async () => {
+    globalFetch.mockImplementation(async (input: unknown) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { status: 'passcode', isVerified: false, hasPasscodeSession: true },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: false,
+            rsvpOpen: true,
+            timezone: 'America/Los_Angeles',
+            data: [],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+
+    render(
+      <ThemeProvider config={{ rsvpAccessMode: 'CODE_ONLY' }}>
+        <GuestAddressPage />
+      </ThemeProvider>
+    );
+
+    expect(await screen.findByLabelText('Invitation Code')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: /Find by Name/i })).not.toBeInTheDocument();
   });
 
   it('keeps venue timezone context visible in closed-RSVP, no-deadline authenticated, and passcode states without duplication', async () => {

@@ -112,6 +112,11 @@ describe('ThankYouNotesPage', () => {
       expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
       expect(screen.getByText('50%')).toBeInTheDocument();
     });
+
+    expect(
+      screen.getByRole('table', { name: 'Gift contributors and thank-you notes' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
   });
 
   it('allows filtering by status and searching', async () => {

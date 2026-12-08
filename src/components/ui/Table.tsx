@@ -9,6 +9,23 @@ export interface TableProps extends React.ComponentPropsWithRef<'table'> {
 
 const EXPLICIT_POSITION_CLASS_RE = /(?:^|\s)!?(?:static|fixed|absolute|relative|sticky)(?:\s|$)/;
 
+function hasTableCaptionChild(children: React.ReactNode): boolean {
+  return React.Children.toArray(children).some((child) => {
+    if (!React.isValidElement(child)) {
+      return false;
+    }
+    if (child.type === 'caption' || child.type === TableCaption) {
+      return true;
+    }
+    if (child.type === React.Fragment) {
+      return hasTableCaptionChild(
+        (child.props as { children?: React.ReactNode }).children
+      );
+    }
+    return false;
+  });
+}
+
 export function Table({
   className,
   containerClassName,
@@ -85,6 +102,16 @@ export function Table({
   const ariaLabelledBy =
     restContainerProps?.['aria-labelledby'] || props['aria-labelledby'];
 
+  const hasExplicitTableLabel =
+    Boolean(props['aria-label']) ||
+    Boolean(props['aria-labelledby']) ||
+    hasTableCaptionChild(props.children);
+
+  const tableAriaLabel =
+    !hasExplicitTableLabel && containerAriaLabel?.trim()
+      ? containerAriaLabel
+      : props['aria-label'];
+
   return (
     <div
       role="region"
@@ -104,6 +131,7 @@ export function Table({
         ref={ref}
         className={cn('w-full caption-bottom text-sm', className)}
         {...props}
+        aria-label={tableAriaLabel}
       />
     </div>
   );

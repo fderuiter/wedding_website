@@ -7,6 +7,7 @@ import {
   type ToggleButtonGroupProps,
   type ToggleButtonOption,
 } from '../ToggleButtonGroup';
+import { FormGroup, FormMessage } from '../forms';
 
 expect.extend(toHaveNoViolations);
 
@@ -272,5 +273,66 @@ describe('ToggleButtonGroup', () => {
     expect(pending).toHaveAttribute('tabIndex', '-1');
 
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('links aria-describedby to sibling FormMessage when inside FormGroup, merges custom aria-describedby, and works standalone', async () => {
+    const onChange = jest.fn();
+
+    const { container, rerender } = render(
+      <FormGroup state="error">
+        <ToggleButtonGroup
+          mode="radiogroup"
+          aria-label="Attendance status"
+          aria-invalid={true}
+          value={null}
+          onChange={onChange}
+          options={rsvpOptions}
+        />
+        <FormMessage>Please select an attendance status.</FormMessage>
+      </FormGroup>
+    );
+
+    const group = screen.getByRole('radiogroup', { name: 'Attendance status' });
+    const message = screen.getByText('Please select an attendance status.');
+    expect(message.id).toBeTruthy();
+    expect(group).toHaveAttribute('aria-describedby', message.id);
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Merges caller-supplied aria-describedby with FormMessage id
+    rerender(
+      <FormGroup state="error">
+        <p id="external-hint">Choose one option.</p>
+        <ToggleButtonGroup
+          mode="radiogroup"
+          aria-label="Attendance status"
+          aria-describedby="external-hint"
+          aria-invalid={true}
+          value={null}
+          onChange={onChange}
+          options={rsvpOptions}
+        />
+        <FormMessage>Please select an attendance status.</FormMessage>
+      </FormGroup>
+    );
+
+    const mergedGroup = screen.getByRole('radiogroup', { name: 'Attendance status' });
+    const mergedMessage = screen.getByText('Please select an attendance status.');
+    const mergedDescribedBy = mergedGroup.getAttribute('aria-describedby') ?? '';
+    expect(mergedDescribedBy.split(/\s+/)).toEqual(
+      expect.arrayContaining(['external-hint', mergedMessage.id])
+    );
+
+    // Renders standalone outside FormGroup without throwing
+    rerender(
+      <ToggleButtonGroup
+        mode="radiogroup"
+        aria-label="Standalone attendance"
+        value="attending"
+        onChange={onChange}
+        options={rsvpOptions}
+      />
+    );
+    const standalone = screen.getByRole('radiogroup', { name: 'Standalone attendance' });
+    expect(standalone).not.toHaveAttribute('aria-describedby');
   });
 });

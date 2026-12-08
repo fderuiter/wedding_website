@@ -65,6 +65,19 @@ export const ValidateInvitationCodeSchema = z.object({
     .max(MAX_PASSWORD_LENGTH, `Code must be at most ${MAX_PASSWORD_LENGTH} characters.`),
 });
 
+export const GuestNameLookupSchema = z.object({
+  fullName: z
+    .string({ message: 'Please enter your full first and last name.' })
+    .trim()
+    .min(1, 'Please enter your full first and last name.')
+    .max(120, 'Name must be at most 120 characters.'),
+  verifier: z
+    .string()
+    .trim()
+    .max(120, 'Verification detail must be at most 120 characters.')
+    .optional(),
+});
+
 /**
  * Schema for guest self-service invitation lookup.
  * Note: Lookup route requires exact case-insensitive matching; partial substring queries are rejected with 404.
