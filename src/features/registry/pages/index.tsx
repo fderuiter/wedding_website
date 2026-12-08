@@ -193,6 +193,7 @@ function RegistryPageContent() {
     redirectRecoveryError,
     setVisibleItemsCount,
     isAdmin,
+    groupGiftingEnabled = true,
     cardCheckoutEnabled,
     stripePublishableKey,
     defaultPaymentHandleType,
@@ -373,7 +374,7 @@ function RegistryPageContent() {
     (searchQuery && searchQuery.trim() !== '') ||
       hasCategorySelection ||
       hasPriceSelection ||
-      showGroupGiftsOnly ||
+      (groupGiftingEnabled && showGroupGiftsOnly) ||
       showAvailableOnly ||
       hasSortSelection
   );
@@ -762,15 +763,17 @@ function RegistryPageContent() {
               </FormGroup>
             </div>
             <div className="flex flex-wrap justify-center items-center gap-4 mt-4">
-              <FormGroup className="flex items-center space-y-0 space-x-2">
-                <Checkbox
-                  checked={showGroupGiftsOnly}
-                  onChange={(e) => setShowGroupGiftsOnly(e.target.checked)}
-                />
-                <Label className="font-normal cursor-pointer">
-                  Show only group gifts
-                </Label>
-              </FormGroup>
+              {groupGiftingEnabled && (
+                <FormGroup className="flex items-center space-y-0 space-x-2">
+                  <Checkbox
+                    checked={showGroupGiftsOnly}
+                    onChange={(e) => setShowGroupGiftsOnly(e.target.checked)}
+                  />
+                  <Label className="font-normal cursor-pointer">
+                    Show only group gifts
+                  </Label>
+                </FormGroup>
+              )}
               <FormGroup className="flex items-center space-y-0 space-x-2">
                 <Checkbox
                   checked={showAvailableOnly}
@@ -916,6 +919,7 @@ function RegistryPageContent() {
                   onClick={handleCardClick}
                   onPrefetch={preloadRegistryItemCard}
                   isAdmin={isAdmin}
+                  groupGiftingEnabled={groupGiftingEnabled}
                   cardCheckoutEnabled={cardCheckoutEnabled}
                   defaultPaymentHandleType={defaultPaymentHandleType}
                   defaultPaymentHandle={defaultPaymentHandle}
@@ -984,6 +988,7 @@ function RegistryPageContent() {
                 onClose={handleCloseModal}
                 onContribute={handleContribute}
                 onItemUpdated={syncItemInCache}
+                groupGiftingEnabled={groupGiftingEnabled}
                 cardCheckoutEnabled={cardCheckoutEnabled}
                 stripePublishableKey={stripePublishableKey}
                 defaultPaymentHandleType={defaultPaymentHandleType}

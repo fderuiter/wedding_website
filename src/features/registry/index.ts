@@ -79,6 +79,8 @@ export { matchDietaryCategory } from './utils/invitation';
 export type { AttendanceStatus } from './utils/invitation';
 export { getPaymentDescriptor } from './utils/paymentUrls';
 export { sanitizeRegistryItem } from './lib/masking';
+export { projectGuestRegistryItem } from './lib/groupGiftingProjection';
+export { projectGuestRegistryItems } from './lib/groupGiftingProjection';
 export { getItemRemainingAmount } from './lib/registryStatusUtils';
 export { getItemTotalTargetAmount } from './lib/registryStatusUtils';
 export { getItemUnitCounts } from './lib/registryStatusUtils';

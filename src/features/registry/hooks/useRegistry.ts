@@ -29,6 +29,7 @@ import {
 } from '@/utils/registryPagination';
 import { useRegistryCapabilities } from './useRegistryCapabilities';
 import { getItemTotalTargetAmount } from '../lib/registryStatusUtils';
+import { projectGuestRegistryItems } from '../lib/groupGiftingProjection';
 import { isDemoRuntimeFlagActive } from '@/lib/demo/runtimeFlag';
 import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
@@ -134,6 +135,7 @@ export function useRegistry() {
   const queryClient = useQueryClient();
   const { confirm } = useToast();
   const {
+    groupGiftingEnabled: detectedGroupGiftingEnabled,
     cardCheckoutEnabled: detectedCardCheckoutEnabled,
     stripePublishableKey,
     defaultPaymentHandleType: detectedDefaultPaymentHandleType,
@@ -145,6 +147,7 @@ export function useRegistry() {
     maxPendingReservations: detectedMaxPendingReservations,
     isCapabilitiesLoading,
   } = useRegistryCapabilities();
+  const groupGiftingEnabled = detectedGroupGiftingEnabled;
   const cardCheckoutEnabled = isCapabilitiesLoading ? undefined : detectedCardCheckoutEnabled;
   const defaultPaymentHandleType = isCapabilitiesLoading ? null : detectedDefaultPaymentHandleType;
   const defaultPaymentHandle = isCapabilitiesLoading ? null : detectedDefaultPaymentHandle;
@@ -260,6 +263,9 @@ export function useRegistry() {
 
   const items = useMemo<RegistryItem[]>(() => {
     if (isDemoMode && demoRegistryItems) {
+      if (!isAdmin && !groupGiftingEnabled) {
+        return projectGuestRegistryItems(demoRegistryItems, false);
+      }
       return demoRegistryItems;
     }
     let baseItems: RegistryItem[] = EMPTY_ITEMS;
@@ -281,12 +287,12 @@ export function useRegistry() {
       }
       return item;
     });
-  }, [demoRegistryItems, isDemoMode, queryResult, reconciledItems]);
+  }, [demoRegistryItems, groupGiftingEnabled, isAdmin, isDemoMode, queryResult, reconciledItems]);
 
   const effectiveSelectedItem = useMemo<RegistryItem | null>(() => {
     if (!selectedItem) return null;
     if (isDemoMode && demoRegistryItems) {
-      return demoRegistryItems.find((i) => i.id === selectedItem.id) ?? null;
+      return items.find((i) => i.id === selectedItem.id) ?? null;
     }
     const reconciled = reconciledItems[selectedItem.id];
     if (
@@ -296,7 +302,7 @@ export function useRegistry() {
       return reconciled;
     }
     return selectedItem;
-  }, [demoRegistryItems, isDemoMode, reconciledItems, selectedItem]);
+  }, [demoRegistryItems, isDemoMode, items, reconciledItems, selectedItem]);
 
   const redirectRecoveryError = useMemo<string | null>(() => {
     if (!redirectRecoveryState) return null;
@@ -460,7 +466,7 @@ export function useRegistry() {
     const trimmedQuery = searchQuery.trim().toLowerCase();
     const result = categoryFilteredItems.filter(item => {
       const inPrice = item.price >= effectivePriceRange[0] && item.price <= effectivePriceRange[1];
-      const isGroupGift = !showGroupGiftsOnly || item.isGroupGift;
+      const isGroupGift = !groupGiftingEnabled || !showGroupGiftsOnly || item.isGroupGift;
       const isAvailable = !showAvailableOnly || !item.purchased;
       const matchesSearch = !trimmedQuery || (
         (item.name?.toLowerCase().includes(trimmedQuery) ?? false) ||
@@ -487,7 +493,7 @@ export function useRegistry() {
       });
     }
     return result;
-  }, [categoryFilteredItems, effectivePriceRange, showGroupGiftsOnly, showAvailableOnly, searchQuery, sortOption]);
+  }, [categoryFilteredItems, effectivePriceRange, groupGiftingEnabled, showGroupGiftsOnly, showAvailableOnly, searchQuery, sortOption]);
 
   const visibleItems = useMemo(() => {
     return filteredItems.slice(0, visibleItemsCount);
@@ -851,6 +857,7 @@ export function useRegistry() {
     redirectRecoveryError,
     setVisibleItemsCount,
     isAdmin,
+    groupGiftingEnabled,
     cardCheckoutEnabled,
     stripePublishableKey,
     defaultPaymentHandleType,

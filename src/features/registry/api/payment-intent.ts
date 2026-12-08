@@ -7,6 +7,11 @@ import {
   verifyPaymentIntentOwnership,
 } from './stripeSettlementHelpers';
 import { hasAddressCollectionTag } from '../utils/invitation';
+import {
+  hasWholeUnitInventory,
+  isRegistryFundItem,
+  isWholeUnitContributionAmount,
+} from '../lib/groupGiftingProjection';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -107,7 +112,11 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   if (!isFeatureEnabled('groupGifting', config.modules)) {
-    if (targetItem.isGroupGift || amount < targetItem.price) {
+    if (
+      isRegistryFundItem(targetItem) ||
+      !isWholeUnitContributionAmount(targetItem.price, amount) ||
+      (targetItem.isGroupGift && !hasWholeUnitInventory(targetItem))
+    ) {
       throw new ApiError(400, 'Group gifting is currently disabled.');
     }
   }
