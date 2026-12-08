@@ -105,6 +105,9 @@ describe('SubEventsMatrixPage', () => {
       expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
       expect(screen.getByText('Main Ceremony')).toBeInTheDocument();
     });
+
+    expect(screen.getByRole('table', { name: 'Sub-events access matrix' })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
   });
 
   test('filters guests when search query is typed', async () => {

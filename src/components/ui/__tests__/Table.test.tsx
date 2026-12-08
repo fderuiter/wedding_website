@@ -348,6 +348,50 @@ describe('Table Component Accessibility & Functionality', () => {
     expect(region).not.toHaveClass('relative');
   });
 
+  test('propagates containerAriaLabel to inner table only when no explicit table label or caption exists', () => {
+    const { rerender } = render(
+      <Table containerAriaLabel="Sub-events access matrix">
+        <TableBody>
+          <TableRow>
+            <TableCell>Row 1</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    );
+
+    expect(screen.getByRole('region', { name: 'Sub-events access matrix' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Sub-events access matrix' })).toBeInTheDocument();
+
+    rerender(
+      <Table containerAriaLabel="Region Label">
+        <TableCaption>Caption Label</TableCaption>
+        <TableBody>
+          <TableRow>
+            <TableCell>Row 1</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    );
+
+    expect(screen.getByRole('region', { name: 'Region Label' })).toBeInTheDocument();
+    const captionedTable = screen.getByRole('table', { name: 'Caption Label' });
+    expect(captionedTable).toBeInTheDocument();
+    expect(captionedTable).not.toHaveAttribute('aria-label');
+
+    rerender(
+      <Table containerAriaLabel="Region Label" aria-label="Explicit Table Label">
+        <TableBody>
+          <TableRow>
+            <TableCell>Row 1</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    );
+
+    expect(screen.getByRole('region', { name: 'Region Label' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Explicit Table Label' })).toBeInTheDocument();
+  });
+
   test('TableRowHeader renders a semantic <th scope="row"> rowheader cell', () => {
     render(
       <Table containerAriaLabel="Household RSVP">

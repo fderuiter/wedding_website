@@ -1437,6 +1437,7 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       expect(screen.queryByTestId('rsvp-receipt-details')).not.toBeInTheDocument();
       fireEvent.click(screen.getByTestId('rsvp-receipt-toggle-button'));
       expect(screen.getByTestId('rsvp-receipt-details')).toBeInTheDocument();
+      expect(screen.getByRole('table', { name: 'RSVP confirmation summary' })).toBeInTheDocument();
 
       // Both submit buttons are now disabled with All RSVPs Saved
       expect(topSubmitBtn).toBeDisabled();

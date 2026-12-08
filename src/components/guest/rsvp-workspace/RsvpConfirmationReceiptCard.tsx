@@ -143,7 +143,7 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
 
       {!isCollapsed && receipt.events.length > 0 && (
         <div id={detailsId} data-testid="rsvp-receipt-details" className="mt-4 overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table aria-label="RSVP confirmation summary" className="w-full text-left border-collapse">
             <thead className="sr-only">
               <tr>
                 <th scope="col">Event</th>
