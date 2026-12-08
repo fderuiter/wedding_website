@@ -49,6 +49,7 @@ describe('Composite & Foreign Key Indexes Verification', () => {
       const indexNames = res.rows.map((r) => r.indexname);
 
       // Contributor indexes
+      expect(indexNames).toContain('Contributor_status_idx');
       expect(indexNames).toContain('Contributor_thankYouStatus_date_idx');
       expect(indexNames).toContain('Contributor_registryItemId_idx');
       expect(indexNames).toContain('Contributor_invitationCodeId_idx');
@@ -56,6 +57,7 @@ describe('Composite & Foreign Key Indexes Verification', () => {
       // RegistryItem indexes
       expect(indexNames).toContain('RegistryItem_imageId_idx');
       expect(indexNames).toContain('RegistryItem_category_price_idx');
+      expect(indexNames).toContain('RegistryItem_isSample_idx');
 
       // BroadcastRecipient indexes
       expect(indexNames).toContain('BroadcastRecipient_broadcastId_idx');
@@ -162,6 +164,37 @@ describe('Composite & Foreign Key Indexes Verification', () => {
       const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
       expect(planText).toContain('RegistryItem_category_price_idx');
       expect(planText).not.toMatch(/\bSort\b/i);
+    });
+
+    it('executes Contributor exact uppercase status filter via Contributor_status_idx', async () => {
+      const reservedExplain = await pool.query<{ 'QUERY PLAN': string }>(`
+        EXPLAIN SELECT count(*)
+        FROM "Contributor"
+        WHERE "status" = 'RESERVED';
+      `);
+      const reservedPlan = reservedExplain.rows.map((r) => r['QUERY PLAN']).join('\n');
+      expect(reservedPlan).toContain('Contributor_status_idx');
+
+      const confirmedExplain = await pool.query<{ 'QUERY PLAN': string }>(`
+        EXPLAIN SELECT "thankYouStatus", count(*)
+        FROM "Contributor"
+        WHERE "status" = 'CONFIRMED'
+        GROUP BY "thankYouStatus";
+      `);
+      const confirmedPlan = confirmedExplain.rows.map((r) => r['QUERY PLAN']).join('\n');
+      expect(confirmedPlan).toContain('Contributor_status_idx');
+    });
+
+    it('executes RegistryItem non-sample grouped overview query via RegistryItem_isSample_idx', async () => {
+      const explainRes = await pool.query<{ 'QUERY PLAN': string }>(`
+        EXPLAIN SELECT "purchased", "isMostWanted", count(*), sum("amountContributed")
+        FROM "RegistryItem"
+        WHERE "isSample" = false
+        GROUP BY "purchased", "isMostWanted";
+      `);
+
+      const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
+      expect(planText).toContain('RegistryItem_isSample_idx');
     });
 
     it('executes SnapshotVersion entity history lookup without Sort nodes', async () => {

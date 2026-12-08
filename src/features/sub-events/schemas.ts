@@ -433,6 +433,16 @@ export interface SubEventRsvpSummaryItem {
   questionBreakdowns: RsvpQuestionBreakdown[];
 }
 
+export interface OverviewRsvpSummary {
+  totalInvitations: number;
+  attendingHouseholds: number;
+  declinedHouseholds: number;
+  pendingHouseholds: number;
+  attendingHeadcount: number;
+  declinedHeadcount: number;
+  pendingHeadcount: number;
+}
+
 export interface RsvpSummaryResponse {
   global: {
     totalInvitations: number;

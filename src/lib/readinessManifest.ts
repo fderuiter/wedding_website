@@ -90,4 +90,6 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261208000200_add_invitation_code_table_id_index',
   '20261208000300_add_sub_event_access_invitation_code_id_index',
   '20261208000400_add_sub_event_rsvp_invitation_code_id_index',
+  '20261208000500_add_registry_item_is_sample_index',
+  '20261208000600_normalize_contributor_status_uppercase',
 ] as const;

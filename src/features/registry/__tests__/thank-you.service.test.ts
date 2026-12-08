@@ -50,7 +50,9 @@ describe('ThankYouService', () => {
       let results = [...rows];
       if (!where) return results;
 
-      if (where.status?.equals) {
+      if (typeof where.status === 'string') {
+        results = results.filter((c) => (c.status || 'CONFIRMED') === where.status);
+      } else if (where.status?.equals) {
         const eq = where.status.equals.toLowerCase();
         results = results.filter(
           (c) => (c.status || 'CONFIRMED').toLowerCase() === eq
@@ -316,7 +318,7 @@ describe('ThankYouService', () => {
       expect(mockPrisma.contributor.groupBy).toHaveBeenCalledWith({
         by: ['thankYouStatus'],
         where: {
-          status: { equals: 'CONFIRMED', mode: 'insensitive' },
+          status: 'CONFIRMED',
           NOT: {
             OR: [
               { registryItem: { isSample: true } },
