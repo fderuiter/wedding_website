@@ -49,7 +49,17 @@ describe('BroadcastService', () => {
 
       const res = await BroadcastService.resolveTargetGuests({ selectedIds: ['1'] });
       expect(prisma.invitationCode.findMany).toHaveBeenCalledWith({
-        where: { id: { in: ['1'] } },
+        where: { id: { in: ['1'] }, isSample: false },
+        select: expect.objectContaining({
+          id: true,
+          code: true,
+          guestName: true,
+          householdName: true,
+          email: true,
+          extraFields: true,
+          partyTags: true,
+          isSample: true,
+        }),
       });
       expect(res).toHaveLength(1);
     });
@@ -61,7 +71,18 @@ describe('BroadcastService', () => {
 
       await BroadcastService.resolveTargetGuests({ partyTags: ['VIP'] });
       expect(prisma.invitationCode.findMany).toHaveBeenCalledWith({
-        where: { partyTags: { hasSome: ['VIP'] } },
+        where: {
+          partyTags: { hasSome: ['VIP'] },
+          isSample: false,
+          NOT: { partyTags: { has: 'address-collection' } },
+        },
+        select: expect.objectContaining({
+          id: true,
+          code: true,
+          guestName: true,
+          partyTags: true,
+          isSample: true,
+        }),
       });
     });
 
@@ -122,7 +143,19 @@ describe('BroadcastService', () => {
       it('excludes declined and attending guests when filtering by pending status', async () => {
         const res = await BroadcastService.resolveTargetGuests({ attendanceStatus: 'pending' });
 
-        expect(prisma.invitationCode.findMany).toHaveBeenCalledWith({ where: {} });
+        expect(prisma.invitationCode.findMany).toHaveBeenCalledWith({
+          where: {
+            isSample: false,
+            NOT: { partyTags: { has: 'address-collection' } },
+          },
+          select: expect.objectContaining({
+            id: true,
+            used: true,
+            extraFields: true,
+            partyTags: true,
+            isSample: true,
+          }),
+        });
         const ids = res.map((g) => g.id);
         expect(ids).toEqual(['g7', 'g8']);
         expect(res.every((g) => ['Grace Pending Unused', 'Heidi Explicit Pending'].includes(g.guestName))).toBe(true);
@@ -171,7 +204,12 @@ describe('BroadcastService', () => {
         });
 
         expect(prisma.invitationCode.findMany).toHaveBeenCalledWith({
-          where: { id: { in: ['g4', 'g7'] } },
+          where: { id: { in: ['g4', 'g7'] }, isSample: false },
+          select: expect.objectContaining({
+            id: true,
+            used: true,
+            extraFields: true,
+          }),
         });
         expect(res).toHaveLength(1);
         expect(res[0].id).toBe('g7');
@@ -381,7 +419,17 @@ describe('BroadcastService', () => {
             partyTags: { hasSome: ['Bridal Party'] },
             used: false,
             partyGroup: 'Bride',
+            isSample: false,
+            NOT: { partyTags: { has: 'address-collection' } },
           },
+          select: expect.objectContaining({
+            id: true,
+            used: true,
+            partyGroup: true,
+            addressLine1: true,
+            dietaryNotes: true,
+            plusOneFirstName: true,
+          }),
         });
         expect(res.map((g) => g.id)).toEqual(['match-1']);
       });
@@ -2129,6 +2177,8 @@ describe('BroadcastService', () => {
 
       expect(prisma.invitationCode.findMany).toHaveBeenCalledWith({
         where: {
+          isSample: false,
+          NOT: { partyTags: { has: 'address-collection' } },
           AND: [
             { subEventAccesses: { some: { subEventId: 'rehearsal-private' } } },
             {
@@ -2143,6 +2193,11 @@ describe('BroadcastService', () => {
             },
           ],
         },
+        select: expect.objectContaining({
+          id: true,
+          code: true,
+          guestName: true,
+        }),
       });
       expect(privatePending.map((g) => g.id)).toEqual(['g-no-row', 'g-pending-row']);
 
@@ -2172,6 +2227,8 @@ describe('BroadcastService', () => {
 
       expect(prisma.invitationCode.findMany).toHaveBeenLastCalledWith({
         where: {
+          isSample: false,
+          NOT: { partyTags: { has: 'address-collection' } },
           AND: [
             {
               OR: [
@@ -2185,6 +2242,11 @@ describe('BroadcastService', () => {
             },
           ],
         },
+        select: expect.objectContaining({
+          id: true,
+          code: true,
+          guestName: true,
+        }),
       });
       expect(publicPending.map((g) => g.id)).toEqual(['pub-no-row']);
 
@@ -2753,11 +2815,6 @@ describe('BroadcastService', () => {
         (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
           { id: 'g1', guestName: 'Alice', code: 'A1', email: 'alice@example.com' },
         ]);
-        (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
-          id: 'bm-sched-pool',
-          channel: 'EMAIL',
-          status: 'SENDING',
-        });
         (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
           id: 'bm-sched-pool',
           status: 'SENT',
@@ -2767,6 +2824,7 @@ describe('BroadcastService', () => {
 
         await BroadcastService.processScheduledBroadcasts();
 
+        expect(prisma.broadcastMessage.findUnique).not.toHaveBeenCalled();
         expect(enablePoolSpy).toHaveBeenCalledTimes(1);
         expect(sendEmailSpy).toHaveBeenCalledTimes(1);
         expect(closeSpy).toHaveBeenCalledTimes(1);
@@ -2891,6 +2949,322 @@ describe('BroadcastService', () => {
         enablePoolSpy.mockRestore();
         closeSpy.mockRestore();
         sendEmailSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('SQL pushdown, minimal select projections, count-only preview, and bulk SQL retries', () => {
+    it('pushes isSample: false and minimal HouseholdMember select projection in resolveTargetGuests when householdMember delegate exists', async () => {
+      (prisma as unknown as { householdMember?: { findMany: jest.Mock } }).householdMember = {
+        findMany: jest.fn(),
+      };
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([
+        { id: 'g1', guestName: 'Alice', code: 'A1', email: 'alice@example.com', isSample: false, partyTags: [] },
+      ]);
+
+      try {
+        await BroadcastService.resolveTargetGuests({ partyGroup: 'Bride' });
+        const callArg = (prisma.invitationCode.findMany as jest.Mock).mock.calls[0][0];
+        expect(callArg.where).toEqual({
+          isSample: false,
+          partyGroup: 'Bride',
+          NOT: { partyTags: { has: 'address-collection' } },
+        });
+        expect(callArg).not.toHaveProperty('include');
+        expect(callArg.select).toEqual({
+          id: true,
+          code: true,
+          guestName: true,
+          householdName: true,
+          email: true,
+          extraFields: true,
+          partyTags: true,
+          isSample: true,
+          partyGroup: true,
+          members: {
+            orderBy: { displayOrder: 'asc' },
+            select: {
+              role: true,
+              email: true,
+              phone: true,
+              displayOrder: true,
+            },
+          },
+        });
+        // Unused filter columns should NOT be selected
+        expect(callArg.select.addressLine1).toBeUndefined();
+        expect(callArg.select.dietaryNotes).toBeUndefined();
+        expect(callArg.select.plusOneFirstName).toBeUndefined();
+      } finally {
+        delete (prisma as unknown as { householdMember?: unknown }).householdMember;
+      }
+    });
+
+    it('omits isSample: false from SQL where when STATIC_EXPORT=true', async () => {
+      const originalStaticExport = process.env.STATIC_EXPORT;
+      process.env.STATIC_EXPORT = 'true';
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([]);
+
+      try {
+        await BroadcastService.resolveTargetGuests({ partyTags: ['VIP'] });
+        const callArg = (prisma.invitationCode.findMany as jest.Mock).mock.calls[0][0];
+        expect(callArg.where).not.toHaveProperty('isSample');
+      } finally {
+        if (originalStaticExport === undefined) {
+          delete process.env.STATIC_EXPORT;
+        } else {
+          process.env.STATIC_EXPORT = originalStaticExport;
+        }
+      }
+    });
+
+    it('uses prisma.invitationCode.count and findFirst (at most 1 row) in renderPreview for SQL-expressible EMAIL filters without calling findMany', async () => {
+      const countMock = jest.fn().mockResolvedValueOnce(120).mockResolvedValueOnce(5);
+      const findFirstMock = jest.fn().mockResolvedValueOnce({
+        id: 'g-first',
+        guestName: 'First Guest',
+        code: 'FIRST26',
+        householdName: 'First Family',
+        email: 'first@example.com',
+      });
+      (prisma.invitationCode as unknown as { count?: jest.Mock }).count = countMock;
+      (prisma.invitationCode as unknown as { findFirst?: jest.Mock }).findFirst = findFirstMock;
+
+      try {
+        const preview = await BroadcastService.renderPreview({
+          channel: 'EMAIL',
+          subject: 'Hello {{guestName}}',
+          body: 'Welcome {{guestName}}!',
+          targetFilters: { status: 'unused', partyGroup: 'Bride' },
+        });
+
+        expect(countMock).toHaveBeenCalledTimes(2);
+        expect(countMock).toHaveBeenNthCalledWith(1, {
+          where: {
+            isSample: false,
+            used: false,
+            partyGroup: 'Bride',
+            NOT: { partyTags: { has: 'address-collection' } },
+          },
+        });
+        expect(findFirstMock).toHaveBeenCalledTimes(1);
+        expect(prisma.invitationCode.findMany).not.toHaveBeenCalled();
+        expect(preview.matchedCount).toBe(120);
+        expect(preview.recipientCount).toBe(120);
+        expect(preview.missingContactCount).toBe(5);
+        expect(preview.sampleGuestName).toBe('First Guest');
+        expect(preview.destination).toBe('first@example.com');
+      } finally {
+        delete (prisma.invitationCode as unknown as { count?: jest.Mock }).count;
+        delete (prisma.invitationCode as unknown as { findFirst?: jest.Mock }).findFirst;
+      }
+    });
+
+    it('short-circuits renderPreview with default sample guest when SQL count returns 0', async () => {
+      const countMock = jest.fn().mockResolvedValueOnce(0);
+      const findFirstMock = jest.fn();
+      (prisma.invitationCode as unknown as { count?: jest.Mock }).count = countMock;
+      (prisma.invitationCode as unknown as { findFirst?: jest.Mock }).findFirst = findFirstMock;
+
+      try {
+        const preview = await BroadcastService.renderPreview({
+          channel: 'EMAIL',
+          subject: 'Hi {{guestName}}',
+          body: 'Test body',
+          targetFilters: { partyGroup: 'NonExistent' },
+        });
+
+        expect(countMock).toHaveBeenCalledTimes(1);
+        expect(findFirstMock).not.toHaveBeenCalled();
+        expect(prisma.invitationCode.findMany).not.toHaveBeenCalled();
+        expect(preview.matchedCount).toBe(0);
+        expect(preview.missingContactCount).toBe(0);
+        expect(preview.sampleGuestName).toBe('Jane Doe');
+      } finally {
+        delete (prisma.invitationCode as unknown as { count?: jest.Mock }).count;
+        delete (prisma.invitationCode as unknown as { findFirst?: jest.Mock }).findFirst;
+      }
+    });
+
+    it('persists changed-destination retry successes and failures in at most 2 bulk $executeRaw SQL queries per batch', async () => {
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        weddingDate: new Date('2026-10-25'),
+        venueName: 'Grand Hall',
+        emailProvider: 'smtp',
+        broadcastBatchSize: 50,
+        broadcastBatchDelayMs: 0,
+      });
+
+      const recipients = [
+        {
+          id: 'r-ok-1',
+          invitationCodeId: 'inv-1',
+          guestName: 'Alice',
+          destination: 'Missing Contact Info',
+          status: 'FAILED',
+          invitationCode: { code: 'A1', householdName: 'A', email: 'alice.new@example.com', extraFields: null, members: [] },
+        },
+        {
+          id: 'r-ok-2',
+          invitationCodeId: 'inv-2',
+          guestName: 'Bob',
+          destination: 'old@example.com',
+          status: 'FAILED',
+          invitationCode: { code: 'B1', householdName: 'B', email: 'bob.new@example.com', extraFields: null, members: [] },
+        },
+        {
+          id: 'r-fail-1',
+          invitationCodeId: 'inv-3',
+          guestName: 'Cara',
+          destination: 'old-cara@example.com',
+          status: 'FAILED',
+          invitationCode: { code: 'C1', householdName: 'C', email: 'cara.bad@example.com', extraFields: null, members: [] },
+        },
+        {
+          id: 'r-fail-2',
+          invitationCodeId: 'inv-4',
+          guestName: 'Dan',
+          destination: 'old-dan@example.com',
+          status: 'FAILED',
+          invitationCode: { code: 'D1', householdName: 'D', email: 'dan.bad@example.com', extraFields: null, members: [] },
+        },
+      ];
+
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'b-bulk-raw-retry',
+        channel: 'EMAIL',
+        subject: 'Update',
+        body: 'Hi {{guestName}}',
+        recipients,
+      });
+
+      const executeRawMock = jest.fn().mockResolvedValue(2);
+      (prisma as unknown as { $executeRaw?: jest.Mock }).$executeRaw = executeRawMock;
+
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockImplementation(async (opts: { to?: string }) => {
+          if (opts.to?.includes('.bad@')) {
+            return { success: false, error: `550 bounced ${opts.to}` };
+          }
+          return { success: true };
+        });
+
+      (prisma.broadcastRecipient.count as jest.Mock)
+        .mockResolvedValueOnce(2)
+        .mockResolvedValueOnce(2);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-bulk-raw-retry',
+        status: 'PARTIALLY_SENT',
+        sentCount: 2,
+        failedCount: 2,
+      });
+
+      try {
+        const res = await BroadcastService.retryFailedRecipients('b-bulk-raw-retry');
+
+        expect(res.status).toBe('PARTIALLY_SENT');
+        expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
+        expect(executeRawMock).toHaveBeenCalledTimes(2);
+
+        const sqlQueries = executeRawMock.mock.calls.map(([query]) => ({
+          text: query.strings.join('?'),
+          values: query.values,
+        }));
+
+        const sentQuery = sqlQueries.find((q) => q.text.includes('"status" = \'SENT\''));
+        const failedQuery = sqlQueries.find((q) => q.text.includes('"status" = \'FAILED\''));
+
+        expect(sentQuery).toBeDefined();
+        expect(sentQuery!.text).toContain('UPDATE "BroadcastRecipient"');
+        expect(sentQuery!.text).toContain('FROM (VALUES');
+        expect(sentQuery!.values).toEqual(
+          expect.arrayContaining(['r-ok-1', 'alice.new@example.com', 'r-ok-2', 'bob.new@example.com'])
+        );
+
+        expect(failedQuery).toBeDefined();
+        expect(failedQuery!.text).toContain('UPDATE "BroadcastRecipient"');
+        expect(failedQuery!.text).toContain('FROM (VALUES');
+        expect(failedQuery!.values).toEqual(
+          expect.arrayContaining([
+            'r-fail-1',
+            'cara.bad@example.com',
+            '550 bounced cara.bad@example.com',
+            'r-fail-2',
+            'dan.bad@example.com',
+            '550 bounced dan.bad@example.com',
+          ])
+        );
+      } finally {
+        sendEmailSpy.mockRestore();
+        delete (prisma as unknown as { $executeRaw?: jest.Mock }).$executeRaw;
+      }
+    });
+
+    it('falls back to broadcastRecipient.update with higher bounded concurrency when $executeRaw is unavailable for changed-destination retries', async () => {
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        weddingDate: new Date('2026-10-25'),
+        venueName: 'Grand Hall',
+        emailProvider: 'smtp',
+        broadcastBatchSize: 50,
+        broadcastBatchDelayMs: 0,
+      });
+
+      const recipients = Array.from({ length: 10 }, (_, i) => ({
+        id: `r-fb-${i}`,
+        invitationCodeId: `inv-fb-${i}`,
+        guestName: `Guest ${i}`,
+        destination: 'Missing Contact Info',
+        status: 'FAILED',
+        invitationCode: {
+          code: `C${i}`,
+          householdName: `HH${i}`,
+          email: `new${i}@example.com`,
+          extraFields: null,
+          members: [],
+        },
+      }));
+
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'b-retry-fb',
+        channel: 'EMAIL',
+        subject: 'Fallback Retry',
+        body: 'Hi {{guestName}}',
+        recipients,
+      });
+
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      (prisma.broadcastRecipient.update as jest.Mock).mockImplementation(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return {};
+      });
+
+      (prisma.broadcastRecipient.count as jest.Mock)
+        .mockResolvedValueOnce(10)
+        .mockResolvedValueOnce(0);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-retry-fb',
+        status: 'SENT',
+        sentCount: 10,
+        failedCount: 0,
+      });
+
+      try {
+        await BroadcastService.retryFailedRecipients('b-retry-fb');
+        expect(prisma.broadcastRecipient.update).toHaveBeenCalledTimes(10);
+        expect(maxInFlight).toBeGreaterThan(2);
+        expect(maxInFlight).toBeLessThanOrEqual(8);
+      } finally {
+        sendEmailSpy.mockRestore();
+        (prisma.broadcastRecipient.update as jest.Mock).mockReset();
       }
     });
   });

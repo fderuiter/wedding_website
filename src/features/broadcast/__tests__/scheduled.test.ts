@@ -471,6 +471,126 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
         (prisma.broadcastRecipient.update as jest.Mock).mockReset();
       }
     });
+
+    it('dispatches multiple due broadcasts concurrently up to a configurable limit, isolates failures, and skips redundant findUnique', async () => {
+      const pastTime = new Date(Date.now() - 60000);
+      const dueBroadcasts = Array.from({ length: 5 }, (_, i) => ({
+        id: `msg-conc-${i}`,
+        channel: 'EMAIL',
+        subject: `Concurrent Broadcast ${i}`,
+        body: 'Hi {{guestName}}',
+        status: 'SCHEDULED',
+        scheduledFor: pastTime,
+        targetFilters: { partyGroup: `Group${i}` },
+      }));
+
+      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce(dueBroadcasts);
+      (prisma.broadcastMessage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      (prisma.invitationCode.findMany as jest.Mock).mockImplementation(async ({ where }: any) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        inFlight -= 1;
+
+        if (where?.partyGroup === 'Group2') {
+          throw new Error('Simulated DB error for broadcast 2');
+        }
+        return [
+          {
+            id: `guest-${where?.partyGroup}`,
+            guestName: `Guest ${where?.partyGroup}`,
+            code: 'CODE1',
+            email: `guest-${where?.partyGroup}@example.com`,
+          },
+        ];
+      });
+
+      (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValue({ status: 'PENDING' });
+      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValue({ status: 'SENT' });
+      (prisma.broadcastMessage.update as jest.Mock).mockImplementation(async ({ where }: any) => ({
+        id: where.id,
+        status: 'SENT',
+        sentCount: 1,
+        failedCount: 0,
+      }));
+
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        const processed = await BroadcastService.processScheduledBroadcasts(undefined, {
+          concurrency: 3,
+        });
+
+        // 4 of 5 succeed while broadcast 2 fails in isolation without aborting siblings
+        expect(processed).toHaveLength(4);
+        expect(processed.map((b) => b.id)).toEqual([
+          'msg-conc-0',
+          'msg-conc-1',
+          'msg-conc-3',
+          'msg-conc-4',
+        ]);
+        expect(maxInFlight).toBeGreaterThan(1);
+        expect(maxInFlight).toBeLessThanOrEqual(3);
+        // Must skip redundant broadcastMessage.findUnique lookup
+        expect(prisma.broadcastMessage.findUnique).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining('msg-conc-2'),
+          expect.any(Error)
+        );
+      } finally {
+        errorSpy.mockRestore();
+        (prisma.invitationCode.findMany as jest.Mock).mockReset();
+        (prisma.broadcastMessage.update as jest.Mock).mockReset();
+      }
+    });
+
+    it('uses prisma.invitationCode.count for future-scheduled sendBroadcast without hydrating guest rows', async () => {
+      const futureTime = new Date(Date.now() + 3600000).toISOString();
+      const countMock = jest.fn().mockResolvedValueOnce(42);
+      (prisma.invitationCode as unknown as { count?: jest.Mock }).count = countMock;
+
+      (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+        id: 'msg-sched-count',
+        channel: 'EMAIL',
+        subject: 'Future Count-Only',
+        body: 'Hi {{guestName}}',
+        status: 'SCHEDULED',
+        scheduledFor: new Date(futureTime),
+        totalRecipients: 42,
+      });
+
+      try {
+        const message = await BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: 'Future Count-Only',
+          body: 'Hi {{guestName}}',
+          targetFilters: { status: 'unused', partyGroup: 'Bride' },
+          scheduledFor: futureTime,
+        });
+
+        expect(countMock).toHaveBeenCalledWith({
+          where: {
+            isSample: false,
+            used: false,
+            partyGroup: 'Bride',
+            NOT: { partyTags: { has: 'address-collection' } },
+          },
+        });
+        expect(prisma.invitationCode.findMany).not.toHaveBeenCalled();
+        expect(message.totalRecipients).toBe(42);
+        expect(prisma.broadcastMessage.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            status: 'SCHEDULED',
+            totalRecipients: 42,
+          }),
+        });
+      } finally {
+        delete (prisma.invitationCode as unknown as { count?: jest.Mock }).count;
+      }
+    });
   });
 
   describe('BroadcastService.cancelScheduledBroadcast', () => {
