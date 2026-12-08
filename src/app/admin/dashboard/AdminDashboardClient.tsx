@@ -330,7 +330,6 @@ export default function AdminDashboardPage() {
               <Link
                 href="/admin/dashboard/invitation-codes"
                 data-testid="overview-kpi-rsvp"
-                aria-label={`RSVPs Attending: ${overviewSummary.rsvp.attendingHeadcount} guests across ${overviewSummary.rsvp.attendingHouseholds} of ${overviewSummary.rsvp.totalInvitations} households`}
                 className="group px-5 py-4 flex flex-col justify-center hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
               >
                 <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors">
@@ -350,7 +349,6 @@ export default function AdminDashboardPage() {
                   <Link
                     href="/admin/dashboard/registry"
                     data-testid="overview-kpi-gift-funding"
-                    aria-label={`Gift Funding: ${formatCurrency(overviewSummary.registry.totalFundedAmount)} funded, ${overviewSummary.registry.claimedItems} of ${overviewSummary.registry.totalItems} gifts claimed`}
                     className="group px-5 py-4 flex flex-col justify-center hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                   >
                     <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors">
@@ -368,7 +366,6 @@ export default function AdminDashboardPage() {
                   <Link
                     href="/admin/dashboard/registry?filter=pending-holds"
                     data-testid="overview-kpi-pending-holds"
-                    aria-label={`Pending Holds: ${overviewSummary.registry.pendingHoldsCount} reserved contributions awaiting confirmation`}
                     className={`group px-5 py-4 flex flex-col justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                       overviewSummary.registry.pendingHoldsCount > 0
                         ? 'bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-50 dark:hover:bg-amber-950/50'
@@ -403,7 +400,6 @@ export default function AdminDashboardPage() {
                   <Link
                     href="/admin/dashboard/thank-you-notes"
                     data-testid="overview-kpi-thank-you"
-                    aria-label={`Thank-You Notes: ${overviewSummary.thankYou.unsent} unsent, ${overviewSummary.thankYou.sent} of ${overviewSummary.thankYou.total} sent`}
                     className="group px-5 py-4 flex flex-col justify-center hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                   >
                     <span className="text-2xl font-bold text-gray-900 dark:text-gray-100 group-hover:text-primary transition-colors">

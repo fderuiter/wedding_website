@@ -204,7 +204,7 @@ describe('Partner Name Synchronization, Guided Overrides & Plain Admin Labels', 
             brideName: 'OldBride',
             groomName: 'OldGroom',
             multisiteEnabled: true,
-            themeTokens: { '--print-bg': '#ffffff' },
+            themeTokens: { '--print-bg': '#fafafa' },
           }),
         });
       }
@@ -218,7 +218,7 @@ describe('Partner Name Synchronization, Guided Overrides & Plain Admin Labels', 
           partner1Name: 'Jordan',
           partner2Name: 'Casey',
           multisiteEnabled: true,
-          themeTokens: { '--print-bg': '#ffffff' },
+          themeTokens: { '--print-bg': '#fafafa' },
         }),
       });
     });
@@ -255,7 +255,7 @@ describe('Partner Name Synchronization, Guided Overrides & Plain Admin Labels', 
       expect(savedBody.partner1Name).toBe('Rowan');
       expect(savedBody.brideName).toBe('Rowan');
       expect(savedBody.themeTokens['--btn-radius']).toBe('0.75rem');
-      expect(savedBody.themeTokens['--print-bg']).toBe('#ffffff');
+      expect(savedBody.themeTokens['--print-bg']).toBe('#fafafa');
     });
   });
 

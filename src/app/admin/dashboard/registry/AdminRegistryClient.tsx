@@ -1822,7 +1822,6 @@ export default function AdminRegistryPage() {
               type="button"
               data-testid="registry-summary-pending-holds"
               aria-pressed={statusFilter === 'pending-holds'}
-              aria-label={`Filter by Pending Holds (${registrySummary.pendingHoldsCount})`}
               onClick={() => setStatusFilter('pending-holds')}
               className={`px-5 py-3.5 flex flex-col justify-center text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
                 statusFilter === 'pending-holds'
@@ -1850,6 +1849,7 @@ export default function AdminRegistryPage() {
               >
                 Pending Holds
               </span>
+              <span className="sr-only"> — filter registry by pending holds</span>
             </button>
 
             <div

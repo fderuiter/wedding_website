@@ -620,14 +620,14 @@ describe('GuestPhotoDropzone', () => {
     expect(progressbar).toHaveAttribute('aria-valuemax', '100');
     expect(progressbar).toHaveAttribute('aria-valuenow');
 
-    // Failed upload exposes role="alert" and per-file Retry + Remove buttons with size="sm" (h-8 >= 24px)
+    // Failed upload exposes role="alert" and per-file Retry + Remove buttons with size="sm" (min-h-8 >= 24px)
     expect(screen.getByTestId('upload-error-message')).toHaveAttribute('role', 'alert');
     const retryBtn = screen.getByRole('button', { name: 'Retry upload for reception-dance.jpg' });
     const removeFailedBtn = screen.getByRole('button', { name: 'Remove reception-dance.jpg' });
     const removeActiveBtn = screen.getByRole('button', { name: 'Remove ceremony-vows.jpg' });
-    expect(retryBtn).toHaveClass('h-8');
-    expect(removeFailedBtn).toHaveClass('h-8');
-    expect(removeActiveBtn).toHaveClass('h-8');
+    expect(retryBtn).toHaveClass('min-h-8');
+    expect(removeFailedBtn).toHaveClass('min-h-8');
+    expect(removeActiveBtn).toHaveClass('min-h-8');
 
     expect(await axe(container)).toHaveNoViolations();
 
