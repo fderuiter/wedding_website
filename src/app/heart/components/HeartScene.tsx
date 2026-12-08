@@ -94,7 +94,8 @@ function PhysicsHeart({
   const brokenHeartLeftRef = useRef<RapierRigidBody>(null!);
   const brokenHeartRightRef = useRef<RapierRigidBody>(null!);
   const groupRef = useRef<THREE.Group>(null!);
-  const [pulseSpeed, setPulseSpeed] = useState(physics.pulseSpeedIdle);
+  const [isDraggingHeart, setIsDraggingHeart] = useState(false);
+  const pulseSpeed = isDraggingHeart ? physics.pulseSpeedDragging : physics.pulseSpeedIdle;
   const [showEasterEgg, setShowEasterEgg] = useState(false);
   const [isKeyboardControlled, setIsKeyboardControlled] = useState(false);
   const keyboardPositionRef = useRef<{ x: number; y: number; z: number } | null>(null);
@@ -209,7 +210,7 @@ function PhysicsHeart({
       setIsKeyboardControlled(false);
       keyboardPositionRef.current = null;
       if (!interacted) onInteract();
-      setPulseSpeed(physics.pulseSpeedDragging);
+      setIsDraggingHeart(true);
       if (heartRef.current) {
         heartRef.current.setBodyType(RigidBodyType.KinematicPositionBased, true);
       }
@@ -224,7 +225,7 @@ function PhysicsHeart({
       }
     },
     onDragEnd: ({ vx, vy }) => {
-      setPulseSpeed(physics.pulseSpeedIdle);
+      setIsDraggingHeart(false);
       if (heartRef.current) {
         heartRef.current.setBodyType(RigidBodyType.Dynamic, true);
         if (!reduceMotion && (Math.abs(vx) > 0.1 || Math.abs(vy) > 0.1)) {
