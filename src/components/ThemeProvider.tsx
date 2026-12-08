@@ -7,6 +7,11 @@ import {
   getPresetTokens,
   DEFAULT_THEME_PRESET,
 } from '@/lib/theme/presets';
+import {
+  DEFAULT_SCENE_3D,
+  resolveScene3DConfig,
+  type ThemeScene3D,
+} from '@/lib/theme/scene3d';
 import { PHYSICS_CONSTANTS } from '@/app/heart/constants';
 import { isFeatureEnabled } from '@/lib/modules';
 import {
@@ -51,6 +56,8 @@ export type ThemeLighting = {
   directionalIntensity: number;
 };
 
+export type { ThemeScene3D };
+
 type ThemeContextType = {
   timezone: string;
   contactEmail: string;
@@ -84,6 +91,7 @@ type ThemeContextType = {
   physics: ThemePhysics;
   extrusion: ThemeExtrusion;
   lighting: ThemeLighting;
+  scene3d: ThemeScene3D;
   glowFilter: string;
   hasThemeProvider?: boolean;
   setPreviewConfig?: (_preview: Partial<NonNullable<ThemeProviderProps['config']>> | null) => void;
@@ -145,6 +153,7 @@ const ThemeContext = createContext<ThemeContextType>({
     ambientIntensity: 0.8,
     directionalIntensity: 1.6,
   },
+  scene3d: DEFAULT_SCENE_3D,
   glowFilter: 'drop-shadow(0 0 10px var(--color-accent, #D4AF37))',
   hasThemeProvider: false,
   setPreviewConfig: () => {},
@@ -614,6 +623,11 @@ export function ThemeProvider({
     directionalIntensity: parseTokenNum(activePresetTokens['--3d-light-directional-intensity'], 1.6),
   }), [activePresetTokens]);
 
+  const scene3d = useMemo<ThemeScene3D>(() => {
+    const presetDefaults = resolveScene3DConfig(getPresetTokens(themePreset), DEFAULT_SCENE_3D);
+    return resolveScene3DConfig(activePresetTokens, presetDefaults);
+  }, [activePresetTokens, themePreset]);
+
   const glowFilter = useMemo<string>(() => {
     return sanitizeTokenValue(activePresetTokens['--glow-filter']) || 'drop-shadow(0 0 10px var(--color-accent, #D4AF37))';
   }, [activePresetTokens]);
@@ -639,6 +653,7 @@ export function ThemeProvider({
     physics,
     extrusion,
     lighting,
+    scene3d,
     glowFilter,
     themeMode,
     mode: themeMode,

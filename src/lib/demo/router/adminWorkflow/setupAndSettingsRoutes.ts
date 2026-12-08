@@ -645,6 +645,19 @@ export async function handleDemoSetupAndSettingsRoutes(
       ) {
         overrides.themePreset = body.themePreset as ThemePreset;
       }
+      if (
+        body.themeTokens &&
+        typeof body.themeTokens === 'object' &&
+        !Array.isArray(body.themeTokens)
+      ) {
+        const sanitizedTokens: Record<string, string> = {};
+        for (const [k, v] of Object.entries(body.themeTokens as Record<string, unknown>)) {
+          if (k.startsWith('--') && typeof v === 'string') {
+            sanitizedTokens[k] = v;
+          }
+        }
+        overrides.themeTokens = sanitizedTokens;
+      }
       if (Array.isArray(body.features)) {
         overrides.features = body.features as DemoFeatureItem[];
       }

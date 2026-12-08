@@ -5,6 +5,8 @@ import { ContactForcePayload } from '@react-three/rapier';
 import { RigidBodyType } from '@dimforge/rapier3d-compat';
 import { RapierRigidBody } from '@react-three/rapier';
 import { useTheme } from '../../../components/ThemeProvider';
+import type { Scene3DAnimationId } from '@/lib/theme/scene3d';
+import { ANIMATION_REGISTRY } from '../registry';
 
 const tempQuaternion = new THREE.Quaternion();
 const tempEuler = new THREE.Euler();
@@ -23,6 +25,8 @@ interface UseHeartPhysicsProps {
   viewportWidth: number
   viewportHeight: number
   pulseSpeed: number
+  animationPreset?: Scene3DAnimationId
+  isBreakable?: boolean
   breakHeart: () => void
   setShowEasterEgg: (show: boolean) => void
 }
@@ -40,6 +44,8 @@ export function useHeartPhysics({
   viewportWidth,
   viewportHeight,
   pulseSpeed,
+  animationPreset = 'classic-spin',
+  isBreakable = true,
   breakHeart,
   setShowEasterEgg
 }: UseHeartPhysicsProps) {
@@ -48,7 +54,7 @@ export function useHeartPhysics({
   const wasInSecretSpot = useRef(false);
 
   const handleContactForce = (payload: ContactForcePayload) => {
-    if (!isBroken && payload.totalForceMagnitude > physics.breakForceThreshold) {
+    if (isBreakable && !isBroken && payload.totalForceMagnitude > physics.breakForceThreshold) {
       breakHeart();
     }
   };
@@ -134,6 +140,18 @@ export function useHeartPhysics({
   }, [isBroken, reduceMotion, mainRbRef, leftRbRef, rightRbRef, physics]);
 
   useFrame((state) => {
+    const t = state.clock.getElapsedTime();
+    const animPreset = ANIMATION_REGISTRY[animationPreset] ?? ANIMATION_REGISTRY['classic-spin'];
+    const motion =
+      !reduceMotion && !isPaused
+        ? animPreset.computeFrame({
+          elapsedTime: t,
+          pulseSpeed,
+          pulseScaleMultiplier: physics.pulseScaleMultiplier,
+          idleRotationSpeed: physics.idleRotationSpeed,
+        })
+        : null;
+
     if (mainRbRef.current && !isBroken) {
       const position = mainRbRef.current.translation();
 
@@ -147,7 +165,10 @@ export function useHeartPhysics({
       }
 
       if (!interacted) {
-        if (!reduceMotion && !isPaused) {
+        if (
+          motion &&
+          (motion.deltaEulerX !== 0 || motion.deltaEulerY !== 0 || motion.deltaEulerZ !== 0)
+        ) {
           const rotation = mainRbRef.current.rotation();
           if (typeof tempQuaternion.set === 'function') {
             tempQuaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
@@ -160,7 +181,9 @@ export function useHeartPhysics({
           if (typeof tempEuler.setFromQuaternion === 'function') {
             tempEuler.setFromQuaternion(tempQuaternion);
           }
-          tempEuler.y += physics.idleRotationSpeed;
+          tempEuler.x += motion.deltaEulerX;
+          tempEuler.y += motion.deltaEulerY;
+          tempEuler.z += motion.deltaEulerZ;
           if (typeof tempQuaternion.setFromEuler === 'function') {
             tempQuaternion.setFromEuler(tempEuler);
           }
@@ -197,15 +220,15 @@ export function useHeartPhysics({
       }
     }
 
-    if (!reduceMotion && !isPaused) {
-      const t = state.clock.getElapsedTime();
-      const pulseScale = 1 + Math.sin(t * pulseSpeed) * physics.pulseScaleMultiplier;
+    if (motion) {
       if (groupRef.current) {
-        groupRef.current.scale.set(pulseScale, pulseScale, pulseScale);
+        groupRef.current.scale.set(motion.scale, motion.scale, motion.scale);
+        groupRef.current.position?.set?.(0, motion.offsetY, 0);
       }
     } else {
       if (groupRef.current) {
         groupRef.current.scale.set(1, 1, 1);
+        groupRef.current.position?.set?.(0, 0, 0);
       }
     }
   });

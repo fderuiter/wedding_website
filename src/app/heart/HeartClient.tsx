@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 
@@ -13,8 +13,19 @@ import {
 } from '@/components/heart/ThemedHeartArtwork';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
+import {
+  SCENE_3D_TOKEN_KEYS,
+  type Scene3DAnimationId,
+  type Scene3DAssetId,
+  type Scene3DBackdropId,
+  type Scene3DLightingId,
+  type ThemeScene3D,
+} from '@/lib/theme/scene3d';
 import type { ThemePreset } from '@/lib/theme/presets';
 import type { PerformanceTier } from './components/HeartScene';
+import { AssetFallbackSvg } from './components/AssetFallbackSvg';
+import { SceneCustomizerDrawer } from './components/SceneCustomizerDrawer';
+import { ASSET_REGISTRY, BACKDROP_REGISTRY } from './registry';
 
 const HeartScene = dynamic(() => import('./components/HeartScene'), {
   ssr: false,
@@ -131,6 +142,8 @@ function WebGLFallback({
   primaryColor,
   secondaryColor,
   accentColor,
+  assetPreset = 'extruded-heart',
+  backdropPreset = 'starlight-noir',
   themePreset,
   lighting,
   metalness,
@@ -146,6 +159,8 @@ function WebGLFallback({
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;
+  assetPreset?: Scene3DAssetId;
+  backdropPreset?: Scene3DBackdropId;
   themePreset?: ThemePreset | string;
   lighting?: Partial<ThemeLighting>;
   metalness?: number;
@@ -155,6 +170,7 @@ function WebGLFallback({
   statusNotice?: string;
 }) {
   const theme = useTheme();
+  const backdrop = BACKDROP_REGISTRY[backdropPreset] ?? BACKDROP_REGISTRY['starlight-noir'];
   const p1 = (partner1Name || brideName || '').trim();
   const p2 = (partner2Name || groomName || '').trim();
   const namesLabel = p1 && p2 ? `${p1} and ${p2}` : p1 || p2;
@@ -172,7 +188,6 @@ function WebGLFallback({
     roughness: roughness ?? theme.roughness,
     glowFilter: glowFilter ?? theme.glowFilter,
   });
-
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const dragStart = useRef({ x: 0, y: 0 });
@@ -244,6 +259,7 @@ function WebGLFallback({
   return (
     <div
       data-testid="webgl-fallback-scene"
+      data-backdrop-preset={backdrop.id}
       data-theme-preset={sceneStyle.preset}
       data-ambient-intensity={String(sceneStyle.ambientIntensity)}
       data-directional-intensity={String(sceneStyle.directionalIntensity)}
@@ -251,7 +267,9 @@ function WebGLFallback({
       data-roughness={String(sceneStyle.roughness)}
       className="flex items-center justify-center h-full w-full relative overflow-hidden text-white"
       style={{
-        background: sceneStyle.backdropBackground,
+        background:
+          backdrop.backgroundStyle.replace(/,\s*#[0-9a-fA-F]{6}$/, '') ||
+          sceneStyle.backdropBackground,
       }}
     >
       <ThemedHeartBackdrop sceneStyle={sceneStyle} isPaused={isPaused} variant="fullscreen" />
@@ -272,7 +290,24 @@ function WebGLFallback({
         onPointerUp={handlePointerUp}
         onKeyDown={handleKeyDown}
       >
-        <SculptedHeartSvg sceneStyle={sceneStyle} isPaused={isPaused} width={240} height={228} />
+        {assetPreset === 'extruded-heart' ? (
+          <SculptedHeartSvg sceneStyle={sceneStyle} isPaused={isPaused} width={240} height={228} />
+        ) : (
+          <AssetFallbackSvg
+            assetPreset={assetPreset}
+            primaryColor={primaryColor}
+            secondaryColor={secondaryColor}
+            width={240}
+            height={220}
+            className={isPaused ? 'animate-none' : 'animate-pulse motion-reduce:animate-none'}
+            style={{
+              filter:
+                glowFilter ||
+                theme.glowFilter ||
+                `drop-shadow(0 0 25px ${accentColor || 'rgba(244, 63, 94, 0.45)'}) drop-shadow(0 0 50px rgba(225, 29, 72, 0.25))`,
+            }}
+          />
+        )}
         {(p1 || p2) && (
           <div className="absolute inset-0 flex flex-col items-center justify-center pb-5 px-8 text-center pointer-events-none select-none text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
             {p1 && (
@@ -311,11 +346,13 @@ export default function HeartClient({
   partner2Name,
   brideName,
   groomName,
+  isAdmin: isAdminProp,
 }: {
   partner1Name?: string;
   partner2Name?: string;
   brideName?: string;
   groomName?: string;
+  isAdmin?: boolean;
 }) {
   const p1 = partner1Name || brideName || '';
   const p2 = partner2Name || groomName || '';
@@ -328,6 +365,8 @@ export default function HeartClient({
     metalness,
     roughness,
     glowFilter,
+    scene3d: themeScene3d,
+    setPreviewConfig,
   } = useTheme();
   const demo = useOptionalDemo();
   const hasExpandedDemoToolbar = Boolean(demo?.isDemoMode && !demo.isToolbarCollapsed);
@@ -345,6 +384,15 @@ export default function HeartClient({
   const [sceneReady, setSceneReady] = useState(false);
   const [isContextLost, setIsContextLost] = useState(false);
   const [hasSceneError, setHasSceneError] = useState(false);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [sceneOverrides, setSceneOverrides] = useState<Partial<ThemeScene3D>>({});
+  const [detectedAdmin, setDetectedAdmin] = useState(false);
+  const [isSavingScene, setIsSavingScene] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<{
+    type: 'idle' | 'success' | 'error';
+    message: string;
+  }>({ type: 'idle', message: '' });
+  const customizeButtonRef = useRef<HTMLButtonElement | null>(null);
   const webglSupported = useSyncExternalStore(
     subscribeToWebGLSupport,
     isWebGLAvailable,
@@ -353,6 +401,39 @@ export default function HeartClient({
   const [performanceTier, setPerformanceTier] = useState<PerformanceTier>(() =>
     resolveInitialPerformanceTier(),
   );
+
+  const isAdmin = isAdminProp ?? (Boolean(demo?.isDemoMode) || detectedAdmin);
+
+  const activeScene3d = useMemo<ThemeScene3D>(
+    () => ({
+      asset: sceneOverrides.asset ?? themeScene3d.asset,
+      animation: sceneOverrides.animation ?? themeScene3d.animation,
+      lighting: sceneOverrides.lighting ?? themeScene3d.lighting,
+      backdrop: sceneOverrides.backdrop ?? themeScene3d.backdrop,
+    }),
+    [sceneOverrides, themeScene3d],
+  );
+  const activeBackdrop =
+    BACKDROP_REGISTRY[activeScene3d.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
+  const activeAsset = ASSET_REGISTRY[activeScene3d.asset] ?? ASSET_REGISTRY['extruded-heart'];
+
+  useEffect(() => {
+    if (isAdminProp !== undefined || demo?.isDemoMode || typeof fetch !== 'function') {
+      return;
+    }
+    const controller = new AbortController();
+    fetch('/api/admin/me', { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data === 'object' && data.isAdmin === true) {
+          setDetectedAdmin(true);
+        }
+      })
+      .catch(() => {
+        // Ignore network/abort errors when probing optional admin session
+      });
+    return () => controller.abort();
+  }, [isAdminProp, demo?.isDemoMode]);
   const markSceneReady = useCallback(() => {
     setSceneReady(true);
   }, []);
@@ -373,6 +454,82 @@ export default function HeartClient({
   const handleSceneError = useCallback(() => {
     setHasSceneError(true);
   }, []);
+  const handleCloseDrawer = useCallback(() => {
+    setIsDrawerOpen(false);
+    requestAnimationFrame(() => {
+      customizeButtonRef.current?.focus();
+    });
+  }, []);
+  const handleSelectAsset = useCallback((asset: Scene3DAssetId) => {
+    setSceneOverrides((prev) => ({ ...prev, asset }));
+    setSaveStatus({ type: 'idle', message: '' });
+  }, []);
+  const handleSelectAnimation = useCallback((animation: Scene3DAnimationId) => {
+    setSceneOverrides((prev) => ({ ...prev, animation }));
+    setSaveStatus({ type: 'idle', message: '' });
+  }, []);
+  const handleSelectLighting = useCallback((lightingId: Scene3DLightingId) => {
+    setSceneOverrides((prev) => ({ ...prev, lighting: lightingId }));
+    setSaveStatus({ type: 'idle', message: '' });
+  }, []);
+  const handleSelectBackdrop = useCallback((backdrop: Scene3DBackdropId) => {
+    setSceneOverrides((prev) => ({ ...prev, backdrop }));
+    setSaveStatus({ type: 'idle', message: '' });
+  }, []);
+  const handleResetSceneDefaults = useCallback(() => {
+    setSceneOverrides({});
+    setSaveStatus({ type: 'success', message: 'Reset to theme defaults.' });
+  }, []);
+
+  const handleSaveForGuests = useCallback(async () => {
+    if (!isAdmin || isSavingScene || typeof fetch !== 'function') return;
+    setIsSavingScene(true);
+    setSaveStatus({ type: 'idle', message: '' });
+    try {
+      const settingsUrl = '/api/admin/settings';
+      const getRes = await fetch(settingsUrl);
+      if (!getRes.ok) {
+        throw new Error('Could not load current site settings.');
+      }
+      const getJson = await getRes.json();
+      const currentSettings =
+        getJson && typeof getJson === 'object' && 'data' in getJson && getJson.data
+          ? getJson.data
+          : getJson;
+      const existingTokens =
+        currentSettings?.themeTokens && typeof currentSettings.themeTokens === 'object'
+          ? (currentSettings.themeTokens as Record<string, string>)
+          : {};
+      const nextThemeTokens: Record<string, string> = {
+        ...existingTokens,
+        [SCENE_3D_TOKEN_KEYS.asset]: activeScene3d.asset,
+        [SCENE_3D_TOKEN_KEYS.animation]: activeScene3d.animation,
+        [SCENE_3D_TOKEN_KEYS.lighting]: activeScene3d.lighting,
+        [SCENE_3D_TOKEN_KEYS.backdrop]: activeScene3d.backdrop,
+      };
+      const putRes = await fetch(settingsUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...currentSettings,
+          themeTokens: nextThemeTokens,
+        }),
+      });
+      if (!putRes.ok) {
+        throw new Error('Failed to save 3D scene presets.');
+      }
+      setPreviewConfig?.({ themeTokens: nextThemeTokens });
+      setSceneOverrides({});
+      setSaveStatus({ type: 'success', message: 'Scene presets saved for guests.' });
+    } catch (error) {
+      setSaveStatus({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Unable to save scene presets.',
+      });
+    } finally {
+      setIsSavingScene(false);
+    }
+  }, [isAdmin, isSavingScene, activeScene3d, setPreviewConfig]);
 
   const handleReset = () => {
     const recoveringFromFailure = isContextLost || hasSceneError;
@@ -404,11 +561,17 @@ export default function HeartClient({
 
   return (
     <div
-      className="fixed inset-0 bg-black select-none"
+      className="fixed inset-0 select-none transition-colors duration-300"
+      style={{ background: activeBackdrop.backgroundStyle }}
+      data-backdrop-preset={activeScene3d.backdrop}
       data-testid={isFallbackActive ? 'webgl-fallback-container' : undefined}
     >
       <h1 className="sr-only">{pageHeading}</h1>
-      <div className="absolute top-0 right-0 z-[60] m-4 flex flex-wrap justify-end gap-2">
+      <div
+        className={`absolute top-0 z-[60] m-4 flex flex-wrap justify-end gap-2 transition-all duration-300 ${
+          isDrawerOpen ? 'right-0 sm:right-[376px]' : 'right-0'
+        }`}
+      >
         <Button
           type="button"
           variant="inverse"
@@ -434,6 +597,19 @@ export default function HeartClient({
         >
           Back Home
         </Link>
+        {!isDrawerOpen && (
+          <Button
+            ref={customizeButtonRef}
+            type="button"
+            variant="inverse"
+            size="sm"
+            aria-expanded={isDrawerOpen}
+            aria-controls="scene-customizer-drawer"
+            onClick={() => setIsDrawerOpen(true)}
+          >
+            Customize Scene
+          </Button>
+        )}
       </div>
       {!isFallbackActive && !sceneReady && (
         <div
@@ -451,6 +627,8 @@ export default function HeartClient({
           primaryColor={themePrimary}
           secondaryColor={themeSecondary}
           accentColor={themeAccent}
+          assetPreset={activeScene3d.asset}
+          backdropPreset={activeScene3d.backdrop}
           themePreset={themePreset}
           lighting={lighting}
           metalness={metalness}
@@ -484,11 +662,31 @@ export default function HeartClient({
             secondaryColor={themeSecondary}
             accentColor={themeAccent}
             lighting={lighting}
+            scene3d={activeScene3d}
             partner1Name={p1}
             partner2Name={p2}
           />
         </ErrorBoundary>
       )}
+      <SceneCustomizerDrawer
+        isOpen={isDrawerOpen}
+        onClose={handleCloseDrawer}
+        activeScene={activeScene3d}
+        primaryColor={themePrimary}
+        secondaryColor={themeSecondary}
+        onSelectAsset={handleSelectAsset}
+        onSelectAnimation={handleSelectAnimation}
+        onSelectLighting={handleSelectLighting}
+        onSelectBackdrop={handleSelectBackdrop}
+        onResetDefaults={handleResetSceneDefaults}
+        isAdmin={isAdmin}
+        isSaving={isSavingScene}
+        saveStatus={saveStatus}
+        onSaveForGuests={handleSaveForGuests}
+        bottomPaddingClass={
+          hasExpandedDemoToolbar ? 'pb-32' : hasCollapsedDemoToolbar ? 'pb-16' : 'pb-6'
+        }
+      />
       <div
         data-testid="heart-keyboard-hint"
         className={`pointer-events-none absolute ${hintBottomClass} left-1/2 z-20 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-white/15 bg-stone-900/90 px-4 py-1.5 text-center text-xs tracking-wide text-stone-100 shadow-lg backdrop-blur-md`}
@@ -497,7 +695,9 @@ export default function HeartClient({
           ? 'Switched to 2D heart after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D'
           : webglSupported === false
             ? 'Use arrow keys to move the heart'
-            : 'Use arrow keys to move the heart, Space or Enter to break it'}
+            : activeAsset.breakable
+              ? 'Use arrow keys to move the heart, Space or Enter to break it'
+              : 'Use arrow keys to move the centerpiece, or drag to explore'}
       </div>
     </div>
   );
