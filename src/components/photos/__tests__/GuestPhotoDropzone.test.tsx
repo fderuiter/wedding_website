@@ -982,4 +982,84 @@ describe('GuestPhotoDropzone', () => {
     });
     expect(window.localStorage.getItem('wedding_guest_pending_uploads_v1')).toBeNull();
   });
+
+  it('announces staged photo and batch counts via LiveStatusRegion without moving focus and emits queue summaries', async () => {
+    const summaries: Array<{
+      totalCount: number;
+      stagedCount: number;
+      uploadingCount: number;
+      completedCount: number;
+      errorCount: number;
+      uploaderName: string;
+    }> = [];
+    let resolveUpload: ((_value: unknown) => void) | undefined;
+    (global.fetch as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUpload = resolve;
+        })
+    );
+
+    render(
+      <GuestPhotoDropzone
+        onQueueSummaryChange={(summary) => {
+          summaries.push({
+            totalCount: summary.totalCount,
+            stagedCount: summary.stagedCount,
+            uploadingCount: summary.uploadingCount,
+            completedCount: summary.completedCount,
+            errorCount: summary.errorCount,
+            uploaderName: summary.uploaderName,
+          });
+        }}
+      />
+    );
+
+    const dropzoneButton = screen.getByTestId('guest-photo-dropzone');
+    dropzoneButton.focus();
+    expect(document.activeElement).toBe(dropzoneButton);
+
+    const fileInput = screen.getByTestId('guest-photo-file-input');
+    const files = Array.from({ length: 12 }, (_, idx) =>
+      new File([`bytes-${idx}`], `wedding-${idx + 1}.jpg`, { type: 'image/jpeg' })
+    );
+    fireEvent.change(fileInput, { target: { files } });
+
+    // Focus must remain on the control the user was interacting with (no focus theft)
+    expect(document.activeElement).toBe(dropzoneButton);
+
+    await waitFor(() => {
+      const liveRegion = screen.getByTestId('dropzone-live-status');
+      expect(liveRegion).toHaveAttribute('role', 'status');
+      expect(liveRegion).toHaveTextContent(/12 photos staged in 2 batches/i);
+    });
+
+    const uploaderInput = screen.getByTestId('guest-photo-uploader-name');
+    fireEvent.change(uploaderInput, { target: { value: 'Cousin Maya' } });
+
+    await waitFor(() => {
+      const latest = summaries[summaries.length - 1];
+      expect(latest).toMatchObject({
+        totalCount: 12,
+        stagedCount: 12,
+        uploadingCount: 0,
+        completedCount: 0,
+        errorCount: 0,
+        uploaderName: 'Cousin Maya',
+      });
+    });
+
+    // Confirm upload and verify uploading summary
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      const latest = summaries[summaries.length - 1];
+      expect(latest?.uploadingCount).toBeGreaterThan(0);
+    });
+
+    resolveUpload?.({
+      ok: true,
+      json: async () => ({ success: true, data: [] }),
+    });
+  });
 });

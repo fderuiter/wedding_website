@@ -344,23 +344,32 @@ describe('PhotoGalleryClient', () => {
       expect(screen.getByTestId('curated-photos-section')).toBeInTheDocument();
     });
 
-    it('switches tabs between curated photos and guest uploads without page reloads', async () => {
+    it('switches tabs between curated photos and guest uploads without unmounting the upload panel', async () => {
       render(<PhotoGalleryClient initialPhotos={sampleCuratedUrls} />);
 
-      // Initially on curated tab
-      expect(screen.getByTestId('curated-photos-grid')).toBeInTheDocument();
-      expect(screen.queryByTestId('guest-photos-section')).not.toBeInTheDocument();
+      const curatedPanel = document.getElementById('tabpanel-curated');
+      const guestPanel = document.getElementById('tabpanel-guest');
+
+      // Initially on curated tab; guest tabpanel stays mounted with HTML hidden
+      expect(screen.getByTestId('curated-photos-grid')).toBeVisible();
+      expect(curatedPanel).not.toHaveAttribute('hidden');
+      expect(guestPanel).toHaveAttribute('hidden');
+      expect(screen.getByTestId('guest-photos-section')).not.toBeVisible();
 
       // Click guest tab
       fireEvent.click(screen.getByTestId('tab-guest'));
-      expect(screen.queryByTestId('curated-photos-grid')).not.toBeInTheDocument();
-      expect(screen.getByTestId('guest-photos-section')).toBeInTheDocument();
+      expect(curatedPanel).toHaveAttribute('hidden');
+      expect(guestPanel).not.toHaveAttribute('hidden');
+      expect(screen.getByTestId('curated-photos-grid')).not.toBeVisible();
+      expect(screen.getByTestId('guest-photos-section')).toBeVisible();
       expect(screen.getByTestId('guest-photo-file-input')).toBeInTheDocument();
 
       // Click curated tab
       fireEvent.click(screen.getByTestId('tab-curated'));
-      expect(screen.getByTestId('curated-photos-grid')).toBeInTheDocument();
-      expect(screen.queryByTestId('guest-photos-section')).not.toBeInTheDocument();
+      expect(curatedPanel).not.toHaveAttribute('hidden');
+      expect(guestPanel).toHaveAttribute('hidden');
+      expect(screen.getByTestId('curated-photos-grid')).toBeVisible();
+      expect(screen.getByTestId('guest-photos-section')).not.toBeVisible();
     });
 
     it('counts only visible photos in the active view and selects only items in active tab', () => {
@@ -527,22 +536,28 @@ describe('PhotoGalleryClient', () => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
 
       // Close via Escape
-      fireEvent.keyDown(window, { key: 'Escape' });
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
       expect(thumbnail1).toHaveFocus();
 
       // Close via Close Button
       fireEvent.click(thumbnail1);
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       fireEvent.click(screen.getByTestId('lightbox-close-btn'));
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
       expect(thumbnail1).toHaveFocus();
 
       // Close via Backdrop
       fireEvent.click(thumbnail1);
       const dialog = screen.getByRole('dialog');
       fireEvent.click(dialog);
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
       expect(thumbnail1).toHaveFocus();
     });
 
@@ -563,7 +578,9 @@ describe('PhotoGalleryClient', () => {
 
       // Close modal
       fireEvent.click(screen.getByTestId('lightbox-close-btn'));
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
 
       // Originating photo (Second Photo) is now at index 1
       const shiftedThumbnail = screen.getByTestId('photo-thumbnail-1');
@@ -584,8 +601,10 @@ describe('PhotoGalleryClient', () => {
       thumbnail.remove();
 
       // Close dialog
-      fireEvent.keyDown(window, { key: 'Escape' });
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
 
       const galleryGrid = screen.getByTestId('guest-photos-grid');
       expect(galleryGrid).toHaveFocus();
@@ -605,11 +624,11 @@ describe('PhotoGalleryClient', () => {
       // Tabbing from last focusable element wraps to first
       nextBtn.focus();
       expect(nextBtn).toHaveFocus();
-      fireEvent.keyDown(window, { key: 'Tab' });
+      fireEvent.keyDown(document, { key: 'Tab' });
       expect(closeBtn).toHaveFocus();
 
       // Shift+Tab from first focusable element wraps to last
-      fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+      fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
       expect(nextBtn).toHaveFocus();
     });
 
@@ -673,20 +692,26 @@ describe('PhotoGalleryClient', () => {
       // 1. Escape key
       fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
       expect(screen.getByRole('dialog')).toBeInTheDocument();
-      fireEvent.keyDown(window, { key: 'Escape' });
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
 
       // 2. Close button
       fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
       expect(screen.getByRole('dialog')).toBeInTheDocument();
       fireEvent.click(screen.getByTestId('lightbox-close-btn'));
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
 
       // 3. Backdrop click
       fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
       const dialog = screen.getByRole('dialog');
       fireEvent.click(dialog);
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
     });
 
     it('disables navigation controls in a single photo gallery', async () => {
@@ -757,12 +782,12 @@ describe('PhotoGalleryClient', () => {
       fireEvent.click(screen.getByTestId('tab-guest'));
       expect(screen.getByTestId('guest-photos-grid')).toBeInTheDocument();
       expect(screen.getByText('Sparkler send-off!')).toBeInTheDocument();
-      expect(screen.getByTestId('guest-photo-uploader-0')).toHaveTextContent('Photo by Aunt Clara');
+      expect(screen.getByTestId('guest-photo-uploader-0')).toHaveTextContent('Shared by Aunt Clara');
 
       // Open lightbox and verify both caption and uploader attribution are shown
       fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
       expect(screen.getByTestId('lightbox-caption')).toHaveTextContent('Sparkler send-off!');
-      expect(screen.getByTestId('lightbox-uploader')).toHaveTextContent('Photo by Aunt Clara');
+      expect(screen.getByTestId('lightbox-uploader')).toHaveTextContent('Shared by Aunt Clara');
     });
 
     it('avoids duplicate attribution text when guest photo has uploaderName without a custom caption', () => {
@@ -1010,9 +1035,12 @@ describe('PhotoGalleryClient', () => {
 
     // Close lightbox and switch to Guest Uploads tab
     fireEvent.click(screen.getByTestId('lightbox-close-btn'));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
     fireEvent.click(screen.getByTestId('tab-guest'));
     const guestThumb = screen.getByTestId('photo-thumbnail-0');
-    expect(guestThumb).toHaveAttribute('aria-label', 'View Champagne Toast');
+    expect(guestThumb).toHaveAttribute('aria-label', 'View Champagne Toast, shared by Cousin Leo');
     expect(await axe(container)).toHaveNoViolations();
   });
 
@@ -1042,11 +1070,11 @@ describe('PhotoGalleryClient', () => {
     closeBtn.blur();
     expect(document.activeElement).toBe(document.body);
 
-    fireEvent.keyDown(window, { key: 'Tab' });
+    fireEvent.keyDown(document, { key: 'Tab' });
     expect(closeBtn).toHaveFocus();
 
     closeBtn.blur();
-    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
     expect(nextBtn).toHaveFocus();
   });
 
@@ -1147,7 +1175,7 @@ describe('PhotoGalleryClient', () => {
       await waitFor(() => {
         expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
           'aria-label',
-          'View Table 5 Toast'
+          'View Table 5 Toast, shared by Uncle Leo'
         );
         expect(screen.queryByTestId('upload-pending-notice')).not.toBeInTheDocument();
       });
@@ -1480,7 +1508,7 @@ describe('PhotoGalleryClient', () => {
         });
 
         // Close lightbox -> focus returns to Third Photo's updated thumbnail (index 1)
-        fireEvent.keyDown(window, { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape' });
         await waitFor(() => {
           expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
           expect(document.activeElement).toBe(screen.getByTestId('photo-thumbnail-1'));
@@ -1628,5 +1656,291 @@ describe('PhotoGalleryClient', () => {
       { name: 'urls', value: '/uploads/url-only-curated.jpg' },
       { name: 'filename', value: 'selected-photos.zip' },
     ]);
+  });
+
+  describe('Mounted Upload Tabpanel, Cross-Tab Banner, Attribution & Overlay Focus Handoff', () => {
+    it('keeps in-flight uploads, typed captions, and uploaderName alive across tab switches, renders the cross-tab banner with outer LiveStatusRegion, and restores focus via Return to Uploads', async () => {
+      let resolveUpload: ((_value: unknown) => void) | undefined;
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((input) => {
+        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (url.includes('/api/guest/photos/upload')) {
+          return new Promise((resolve) => {
+            resolveUpload = resolve;
+          }) as Promise<Response>;
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, photos: [], activeIds: [] }),
+        } as unknown as Response);
+      });
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="guest"
+            initialPhotos={[
+              {
+                id: 'curated-1',
+                url: '/uploads/curated-1.jpg',
+                title: 'First Dance',
+                altText: 'Bride and groom twirling beneath string lights',
+                category: 'curated',
+              },
+            ]}
+          />
+        );
+
+        const uploaderInput = screen.getByTestId('guest-photo-uploader-name') as HTMLInputElement;
+        fireEvent.change(uploaderInput, { target: { value: 'Uncle Leo' } });
+
+        const fileInput = screen.getByTestId('guest-photo-file-input');
+        const photo1 = new File(['bytes-1'], 'toast.jpg', { type: 'image/jpeg' });
+        const photo2 = new File(['bytes-2'], 'cake.jpg', { type: 'image/jpeg' });
+        fireEvent.change(fileInput, { target: { files: [photo1, photo2] } });
+
+        const caption1 = screen.getByLabelText('Caption for toast.jpg') as HTMLInputElement;
+        fireEvent.change(caption1, { target: { value: 'Champagne toast at table 5' } });
+
+        // Start upload (remains in-flight)
+        fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+        await waitFor(() => {
+          expect(fetchSpy).toHaveBeenCalledWith(
+            '/api/guest/photos/upload',
+            expect.objectContaining({ method: 'POST' })
+          );
+        });
+
+        // Switch to Curated Album while upload is in-flight
+        fireEvent.click(screen.getByTestId('tab-curated'));
+
+        // Guest tabpanel remains mounted in DOM with hidden attribute (not unmounted)
+        const guestPanel = document.getElementById('tabpanel-guest');
+        expect(guestPanel).toBeInTheDocument();
+        expect(guestPanel).toHaveAttribute('hidden');
+        expect(uploaderInput.value).toBe('Uncle Leo');
+
+        // Cross-tab status banner is visible above Curated Album with progress bar and Return to Uploads button
+        const banner = screen.getByTestId('cross-tab-upload-banner');
+        expect(banner).toBeVisible();
+        expect(screen.getByTestId('cross-tab-upload-progress')).toBeInTheDocument();
+        expect(banner).toHaveTextContent(/Uploading 2 of 2 photos in Guest Uploads/i);
+
+        // Outer LiveStatusRegion lives outside the hidden #tabpanel-guest so SR announces cross-tab progress
+        const outerLiveRegion = screen.getByTestId('gallery-upload-live-status');
+        expect(guestPanel?.contains(outerLiveRegion)).toBe(false);
+        expect(outerLiveRegion).toHaveAttribute('role', 'status');
+
+        // Complete the upload while still on Curated Album -> should NOT yank the user away from Curated Album
+        await act(async () => {
+          resolveUpload?.({
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: [
+                {
+                  id: 'media-toast-1',
+                  nodeId: 'node-toast-1',
+                  url: '/uploads/toast.jpg',
+                  caption: 'Champagne toast at table 5',
+                  uploaderName: 'Uncle Leo',
+                  status: 'APPROVED',
+                  isVisible: true,
+                },
+                {
+                  id: 'media-cake-2',
+                  nodeId: 'node-cake-2',
+                  url: '/uploads/cake.jpg',
+                  uploaderName: 'Uncle Leo',
+                  status: 'APPROVED',
+                  isVisible: true,
+                },
+              ],
+            }),
+          });
+        });
+
+        await waitFor(() => {
+          expect(outerLiveRegion).toHaveTextContent(/2 photos uploaded in Guest Uploads/i);
+        });
+        expect(screen.getByTestId('tab-curated')).toHaveAttribute('aria-selected', 'true');
+
+        // Clicking Return to Uploads switches back to Guest Uploads and moves focus inside #tabpanel-guest
+        fireEvent.click(screen.getByTestId('return-to-uploads-btn'));
+
+        await waitFor(() => {
+          expect(screen.getByTestId('tab-guest')).toHaveAttribute('aria-selected', 'true');
+          expect(guestPanel).not.toHaveAttribute('hidden');
+        });
+        expect(uploaderInput.value).toBe('Uncle Leo');
+        await waitFor(() => {
+          expect(guestPanel?.contains(document.activeElement)).toBe(true);
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('preserves distinct authored altText on curated and guest images while announcing uploaderName on cards, Save links, and lightbox counters', () => {
+      render(
+        <PhotoGalleryClient
+          defaultTab="curated"
+          initialPhotos={[
+            {
+              id: 'curated-alt-1',
+              url: '/uploads/curated-alt.jpg',
+              title: 'Golden Hour Portraits',
+              altText: 'Couple walking along a sunlit vineyard path at dusk',
+              category: 'curated',
+            },
+            {
+              id: 'guest-alt-1',
+              url: '/uploads/guest-alt.jpg',
+              title: 'Sparkler Exit',
+              caption: 'Sparkler Exit',
+              altText: 'Guests holding lit sparklers forming a glowing arch',
+              uploaderName: 'Aunt Clara',
+              isGuestUpload: true,
+              category: 'guest',
+            },
+          ]}
+        />
+      );
+
+      // Curated tab image keeps distinct authored altText
+      const curatedImg = screen.getByTestId('photo-thumbnail-0').querySelector('img');
+      expect(curatedImg).toHaveAttribute('alt', 'Couple walking along a sunlit vineyard path at dusk');
+
+      // Switch to Guest Uploads tab
+      fireEvent.click(screen.getByTestId('tab-guest'));
+
+      const guestThumb = screen.getByTestId('photo-thumbnail-0');
+      const guestImg = guestThumb.querySelector('img');
+      expect(guestImg).toHaveAttribute('alt', 'Guests holding lit sparklers forming a glowing arch');
+      expect(guestThumb).toHaveAttribute('aria-label', 'View Sparkler Exit, shared by Aunt Clara');
+      expect(screen.getByTestId('download-photo-card-0')).toHaveAttribute(
+        'aria-label',
+        'Save Sparkler Exit, shared by Aunt Clara'
+      );
+      expect(screen.getByText('Shared by Aunt Clara')).toBeInTheDocument();
+
+      // Open Overlay lightbox and verify distinct altText + uploaderName in counter and Save link
+      fireEvent.click(guestThumb);
+      const dialog = screen.getByRole('dialog');
+      expect(dialog.querySelector('img')).toHaveAttribute(
+        'alt',
+        'Guests holding lit sparklers forming a glowing arch'
+      );
+      expect(screen.getByTestId('lightbox-counter')).toHaveTextContent(
+        /1 \/ 1.*Sparkler Exit, shared by Aunt Clara/i
+      );
+      expect(screen.getByTestId('lightbox-download-btn')).toHaveAttribute(
+        'aria-label',
+        'Save Sparkler Exit, shared by Aunt Clara'
+      );
+    });
+
+    it('keeps Overlay lightbox anchored on the same photo URL when a 30s poll prepends photos, and closes with inert cleanup and focus handoff when the active slide is removed', async () => {
+      jest.useFakeTimers();
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        // Poll 1: prepend a newer approved guest photo
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'guest-new',
+                url: '/uploads/guest-new.jpg',
+                title: 'Bouquet Toss',
+                uploaderName: 'Sam',
+                isGuestUpload: true,
+                createdAt: '2026-06-20T22:05:00.000Z',
+                updatedAt: '2026-06-20T22:05:00.000Z',
+              },
+            ],
+            activeIds: ['guest-new', 'guest-1', 'guest-2'],
+          }),
+        } as unknown as Response)
+        // Poll 2: remove the currently open slide ('guest-1')
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [],
+            activeIds: ['guest-new', 'guest-2'],
+          }),
+        } as unknown as Response);
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="guest"
+            initialPhotos={[
+              {
+                id: 'guest-1',
+                url: '/uploads/guest-1.jpg',
+                title: 'Cake Cutting',
+                uploaderName: 'Maya',
+                isGuestUpload: true,
+                category: 'guest',
+                createdAt: '2026-06-20T22:00:00.000Z',
+                updatedAt: '2026-06-20T22:00:00.000Z',
+              },
+              {
+                id: 'guest-2',
+                url: '/uploads/guest-2.jpg',
+                title: 'Dance Floor',
+                uploaderName: 'Leo',
+                isGuestUpload: true,
+                category: 'guest',
+                createdAt: '2026-06-20T21:55:00.000Z',
+                updatedAt: '2026-06-20T21:55:00.000Z',
+              },
+            ]}
+          />
+        );
+
+        // Open lightbox on guest-1 (slide 1 / 2)
+        fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
+        expect(screen.getByRole('dialog').querySelector('img')).toHaveAttribute(
+          'src',
+          '/uploads/guest-1.jpg'
+        );
+
+        // Poll 1 (30s): guest-new prepended -> slide stays on guest-1 and counter updates to 2 / 3
+        await act(async () => {
+          jest.advanceTimersByTime(30_000);
+        });
+        await waitFor(() => {
+          expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('2 / 3');
+        });
+        expect(screen.getByRole('dialog').querySelector('img')).toHaveAttribute(
+          'src',
+          '/uploads/guest-1.jpg'
+        );
+
+        // Poll 2 (30s): guest-1 removed -> Overlay closes, inert removed, focus moves to connected gallery control
+        await act(async () => {
+          jest.advanceTimersByTime(30_000);
+        });
+        // Flush any framer-motion exit / focus handoff timers
+        await act(async () => {
+          jest.advanceTimersByTime(500);
+        });
+
+        await waitFor(() => {
+          expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        });
+        expect(document.querySelector('[inert]')).toBeNull();
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement?.isConnected).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+        jest.useRealTimers();
+      }
+    });
   });
 });
