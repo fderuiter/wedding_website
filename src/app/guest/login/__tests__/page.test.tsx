@@ -1,9 +1,11 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
-import GuestLoginPage from '../page';
+import GuestLoginClient from '../GuestLoginClient';
+import GuestLoginServerPage from '../page';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ThemeProvider } from '@/components/ThemeProvider';
+import { getAppConfig } from '@/lib/config';
 
 expect.extend(toHaveNoViolations);
 
@@ -11,6 +13,12 @@ jest.mock('next/navigation', () => ({
   useRouter: jest.fn(),
   useSearchParams: jest.fn(),
 }));
+
+jest.mock('@/lib/config', () => ({
+  getAppConfig: jest.fn(),
+}));
+
+const GuestLoginPage = GuestLoginClient;
 
 const globalWithFetch = global as unknown as { fetch?: typeof fetch };
 const originalFetch = globalWithFetch.fetch;
@@ -569,6 +577,11 @@ describe('Guest Login Page with Unified Sign-In and Help Drawer', () => {
     expect(
       screen.getByRole('heading', { level: 3, name: /email or text me my sign-in link/i })
     ).toBeInTheDocument();
+    expect(screen.getByTestId('guest-login-host-contact-card')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /contact host/i })).toHaveAttribute(
+      'href',
+      'mailto:hosts@ourwedding.com?subject=Guest%20Portal%20Sign-In%20Help'
+    );
     expect(await axe(container)).toHaveNoViolations();
 
     const recoveryInput = screen.getByLabelText('Email Address');
@@ -597,6 +610,9 @@ describe('Guest Login Page with Unified Sign-In and Help Drawer', () => {
     const confirmation = await screen.findByTestId('guest-recovery-confirmation');
     expect(confirmation).toHaveAttribute('role', 'status');
     expect(confirmation).toHaveTextContent(/personal one-click sign-in link/i);
+    expect(
+      screen.getByRole('link', { name: /contact the hosts below/i })
+    ).toHaveAttribute('href', '#guest-login-host-contact');
     const resetBtn = screen.getByRole('button', { name: /try another email or guest name/i });
     expect(document.activeElement).toBe(resetBtn);
     expect(document.activeElement).not.toBe(
@@ -604,5 +620,75 @@ describe('Guest Login Page with Unified Sign-In and Help Drawer', () => {
     );
     expect(mockPush).not.toHaveBeenCalled();
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('renders a working Contact Host email link from the scoped server prop even when ThemeProvider contactEmail is redacted', async () => {
+    const { container } = render(
+      <ThemeProvider config={{ isMessagingActive: true, contactEmail: '' }}>
+        <GuestLoginClient hostContactMailtoUrl="mailto:couple@ourwedding.org?subject=Guest%20Portal%20Sign-In%20Help" />
+      </ThemeProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /need help finding your code\?/i }));
+
+    expect(screen.getByTestId('guest-signin-link-recovery')).toBeInTheDocument();
+    const contactLink = screen.getByRole('link', { name: /contact host/i });
+    expect(contactLink).toHaveAttribute(
+      'href',
+      'mailto:couple@ourwedding.org?subject=Guest%20Portal%20Sign-In%20Help'
+    );
+    expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('GuestLoginPage Server Component scoped contactEmail validation', () => {
+  const mockPush = jest.fn();
+  const mockGetParam = jest.fn().mockReturnValue(null);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (useRouter as jest.Mock).mockReturnValue({ push: mockPush });
+    (useSearchParams as jest.Mock).mockReturnValue({ get: mockGetParam });
+  });
+
+  it('reads contactEmail on the server and passes a validated mailto URL prop to GuestLoginClient', async () => {
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      contactEmail: 'hosts@ourwedding.org',
+    });
+
+    const element = await GuestLoginServerPage();
+    render(
+      <ThemeProvider config={{ isMessagingActive: true, contactEmail: '' }}>
+        {element}
+      </ThemeProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /need help finding your code\?/i }));
+
+    const contactLink = screen.getByRole('link', { name: /contact host/i });
+    expect(contactLink).toHaveAttribute(
+      'href',
+      'mailto:hosts@ourwedding.org?subject=Guest%20Portal%20Sign-In%20Help'
+    );
+  });
+
+  it('rejects placeholder hosts@wedding.example and malformed contactEmail values on the server', async () => {
+    for (const badEmail of ['hosts@wedding.example', 'HOSTS@WEDDING.EXAMPLE', 'invalid-email', '']) {
+      (getAppConfig as jest.Mock).mockResolvedValue({
+        contactEmail: badEmail,
+      });
+
+      const element = await GuestLoginServerPage();
+      const { container, unmount } = render(
+        <ThemeProvider config={{ isMessagingActive: false, contactEmail: '' }}>
+          {element}
+        </ThemeProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /need help finding your code\?/i }));
+      expect(screen.queryByRole('link', { name: /contact host/i })).not.toBeInTheDocument();
+      expect(container.innerHTML).not.toContain('hosts@wedding.example');
+      unmount();
+    }
   });
 });
