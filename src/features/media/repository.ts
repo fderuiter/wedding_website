@@ -287,19 +287,37 @@ export class MediaRepository {
       string,
       { caption?: string; uploaderName?: string; moderationStatus?: ModerationStatus }
     >();
-    if (mediaList.length > 0 && typeof this.client.contentNode?.findMany === 'function') {
-      const linkedNodes = await this.client.contentNode.findMany({
-        where: {
-          type: 'Photo',
-          OR: mediaList.map((m: { id: string }) => ({
-            data: {
-              path: ['mediaId'],
-              equals: m.id,
-            },
-          })),
-        },
-        select: { data: true },
-      });
+    const hasQueryRaw = typeof this.client.$queryRaw === 'function';
+    const hasContentNodeFindMany = typeof this.client.contentNode?.findMany === 'function';
+    const hasContentNodeLookup = hasQueryRaw || hasContentNodeFindMany;
+
+    if (mediaList.length > 0 && hasContentNodeLookup) {
+      let linkedNodes: Array<{ data: unknown }> = [];
+      if (hasQueryRaw) {
+        const mediaIds = mediaList.map((m: { id: string }) => m.id);
+        const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+        const rawNodes = await this.client.$queryRaw(Prisma.sql`
+          SELECT "data"
+          FROM ${contentNodeTable}
+          WHERE "type" = ${'Photo'}
+            AND ("data"->>'mediaId') = ANY(${mediaIds}::text[])
+        `);
+        linkedNodes = Array.isArray(rawNodes) ? rawNodes : [];
+      } else if (hasContentNodeFindMany) {
+        const foundNodes = await this.client.contentNode.findMany({
+          where: {
+            type: 'Photo',
+            OR: mediaList.map((m: { id: string }) => ({
+              data: {
+                path: ['mediaId'],
+                equals: m.id,
+              },
+            })),
+          },
+          select: { data: true },
+        });
+        linkedNodes = Array.isArray(foundNodes) ? foundNodes : [];
+      }
 
       for (const node of linkedNodes) {
         const nodeData = node.data as Record<string, any> | null;
@@ -337,7 +355,6 @@ export class MediaRepository {
       }
     }
 
-    const hasContentNodeLookup = typeof this.client.contentNode?.findMany === 'function';
     const data = mediaList.map((m: any) => {
       const photoMeta = metadataByMediaId.get(m.id);
       return MediaSchema.parse({
