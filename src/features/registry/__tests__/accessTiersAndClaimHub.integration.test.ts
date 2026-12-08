@@ -1087,4 +1087,222 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
     );
     expect(missingItemRes.status).toBe(404);
   });
+
+  it('enforces multi-tenant isolation for contributor action tokens under MULTISITE_ENABLED=true across single-token GET, hub GET, and POST while preserving single-site mode', async () => {
+    const originalMultisite = process.env.MULTISITE_ENABLED;
+    const originalAllowedHosts = process.env.ALLOWED_HOSTS;
+    const sendEmailSpy = jest
+      .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+      .mockResolvedValue({ success: true });
+
+    try {
+      process.env.MULTISITE_ENABLED = 'true';
+      process.env.ALLOWED_HOSTS = 'localhost,127.0.0.1,*.localhost';
+
+      await prisma.appConfig.createMany({
+        data: [
+          {
+            id: 'site-tenant-a',
+            subdomain: 'tenant-a',
+            partner1Name: 'Alice',
+            partner2Name: 'Aaron',
+            registryGiftAccessTier: 'PASSCODE_GUESTS',
+            shippingDisclosureTier: 'POST_CLAIM_ONLY',
+            defaultPaymentHandleType: 'Venmo',
+            defaultPaymentHandle: '@tenant-a-venmo',
+            shippingRecipientName: 'Alice & Aaron',
+            shippingAddressLine1: '100 Tenant A Lane',
+            shippingCity: 'Austin',
+            shippingState: 'TX',
+            shippingZip: '78701',
+            shippingCountry: 'USA',
+            shippingDeliveryNotes: 'Leave on Tenant A porch',
+          },
+          {
+            id: 'site-tenant-b',
+            subdomain: 'tenant-b',
+            partner1Name: 'Bob',
+            partner2Name: 'Blair',
+            registryGiftAccessTier: 'PASSCODE_GUESTS',
+            shippingDisclosureTier: 'POST_CLAIM_ONLY',
+            defaultPaymentHandleType: 'Zelle',
+            defaultPaymentHandle: 'bob@tenant-b.test',
+            shippingRecipientName: 'Bob & Blair',
+            shippingAddressLine1: '200 Secret Tenant B Blvd',
+            shippingCity: 'Boston',
+            shippingState: 'MA',
+            shippingZip: '02101',
+            shippingCountry: 'USA',
+            shippingDeliveryNotes: 'Secret B gate code 9999',
+          },
+        ],
+      });
+
+      const media = await prisma.media.create({
+        data: { id: 'media-mt-claim', url: '/images/gift-mt.jpg' },
+      });
+      const item = await prisma.registryItem.create({
+        data: {
+          id: 'item-mt-claim',
+          name: 'Stand Mixer',
+          description: 'Artisan stand mixer',
+          price: 250,
+          quantity: 1,
+          category: 'Kitchen',
+          imageId: media.id,
+          itemType: 'PHYSICAL',
+          isSample: false,
+        },
+      });
+
+      const tenantAGuestToken = await signGuestToken({
+        guest: true,
+        siteId: 'site-tenant-a',
+        subdomain: 'tenant-a',
+      });
+
+      // 1. Mint confirmToken via POST /api/registry/contribute on tenant-a.localhost
+      const contributeRes = await contributePOST(
+        new NextRequest('http://tenant-a.localhost:3000/api/registry/contribute', {
+          method: 'POST',
+          headers: {
+            host: 'tenant-a.localhost:3000',
+            'content-type': 'application/json',
+            cookie: `guest_auth=${tenantAGuestToken}`,
+          },
+          body: JSON.stringify({
+            itemId: item.id,
+            name: 'Tenant A Guest',
+            email: 'guest-a@example.test',
+            amount: 250,
+            unitCount: 1,
+          }),
+        })
+      );
+      expect(contributeRes.status).toBe(200);
+      const contributeJson = await contributeRes.json();
+      const confirmToken = contributeJson.data.claimActions?.confirmToken as string;
+      expect(typeof confirmToken).toBe('string');
+
+      // 2. Single-token GET: tenant-a returns 200, tenant-b returns 401
+      const getARes = await claimGET(
+        new NextRequest(
+          `http://tenant-a.localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`,
+          { headers: { host: 'tenant-a.localhost:3000' } }
+        )
+      );
+      expect(getARes.status).toBe(200);
+      const getAJson = await getARes.json();
+      expect(getAJson.data.shippingAddress?.addressLine1).toBe('100 Tenant A Lane');
+      expect(getAJson.data.paymentHandle).toBe('@tenant-a-venmo');
+
+      const getBRes = await claimGET(
+        new NextRequest(
+          `http://tenant-b.localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`,
+          { headers: { host: 'tenant-b.localhost:3000' } }
+        )
+      );
+      expect(getBRes.status).toBe(401);
+      const getBText = JSON.stringify(await getBRes.json());
+      expect(getBText).not.toContain('200 Secret Tenant B Blvd');
+      expect(getBText).not.toContain('bob@tenant-b.test');
+      expect(getBText).not.toContain('Secret B gate code 9999');
+
+      // 3. Hub GET: tenant-a returns 200, tenant-b returns 401
+      const hubARes = await claimGET(
+        new NextRequest(
+          `http://tenant-a.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(confirmToken)}`,
+          { headers: { host: 'tenant-a.localhost:3000' } }
+        )
+      );
+      expect(hubARes.status).toBe(200);
+      const hubAJson = await hubARes.json();
+      expect(hubAJson.data.coupleNames).toBe('Alice & Aaron');
+      expect(hubAJson.data.holds).toHaveLength(1);
+
+      const hubBRes = await claimGET(
+        new NextRequest(
+          `http://tenant-b.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(confirmToken)}`,
+          { headers: { host: 'tenant-b.localhost:3000' } }
+        )
+      );
+      expect(hubBRes.status).toBe(401);
+      const hubBText = JSON.stringify(await hubBRes.json());
+      expect(hubBText).not.toContain('Bob & Blair');
+      expect(hubBText).not.toContain('200 Secret Tenant B Blvd');
+
+      // 4. POST mutation: tenant-b returns 401 and leaves status RESERVED; tenant-a returns 200 and CONFIRMS
+      const postBRes = await claimPOST(
+        new NextRequest('http://tenant-b.localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: {
+            host: 'tenant-b.localhost:3000',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ token: confirmToken }),
+        })
+      );
+      expect(postBRes.status).toBe(401);
+
+      const verifiedOnA = await verifyContributorActionToken(
+        confirmToken,
+        'confirm',
+        new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+          headers: { host: 'tenant-a.localhost:3000' },
+        })
+      );
+      expect(verifiedOnA).not.toBeNull();
+      const beforeConfirm = await prisma.contributor.findUniqueOrThrow({
+        where: { id: verifiedOnA!.contributorId },
+      });
+      expect(beforeConfirm.status).toBe('RESERVED');
+
+      const postARes = await claimPOST(
+        new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: {
+            host: 'tenant-a.localhost:3000',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ token: confirmToken }),
+        })
+      );
+      expect(postARes.status).toBe(200);
+      const afterConfirm = await prisma.contributor.findUniqueOrThrow({
+        where: { id: verifiedOnA!.contributorId },
+      });
+      expect(afterConfirm.status).toBe('CONFIRMED');
+
+      // 5. Single-site mode (MULTISITE_ENABLED=false) continues to work unchanged
+      process.env.MULTISITE_ENABLED = 'false';
+      await prisma.appConfig.create({
+        data: {
+          id: 'global',
+          partner1Name: 'Global',
+          partner2Name: 'Couple',
+          registryGiftAccessTier: 'PASSCODE_GUESTS',
+          shippingDisclosureTier: 'POST_CLAIM_ONLY',
+        },
+      });
+      const singleSiteRes = await claimGET(
+        new NextRequest(
+          `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`,
+          { headers: { host: 'localhost:3000' } }
+        )
+      );
+      expect(singleSiteRes.status).toBe(200);
+    } finally {
+      sendEmailSpy.mockRestore();
+      if (originalMultisite === undefined) {
+        delete process.env.MULTISITE_ENABLED;
+      } else {
+        process.env.MULTISITE_ENABLED = originalMultisite;
+      }
+      if (originalAllowedHosts === undefined) {
+        delete process.env.ALLOWED_HOSTS;
+      } else {
+        process.env.ALLOWED_HOSTS = originalAllowedHosts;
+      }
+    }
+  });
 });

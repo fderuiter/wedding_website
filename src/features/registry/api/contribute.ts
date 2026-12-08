@@ -374,10 +374,14 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
           signContributorActionToken({
             contributorId: matchedContributor.id,
             action: 'confirm',
+            req: request,
+            explicitConfig: config,
           }),
           signContributorActionToken({
             contributorId: matchedContributor.id,
             action: 'cancel',
+            req: request,
+            explicitConfig: config,
           }),
         ]);
         const resolvedItemType = targetItem?.itemType ?? updatedItem.itemType ?? 'PHYSICAL';

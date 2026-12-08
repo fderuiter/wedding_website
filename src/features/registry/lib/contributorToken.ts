@@ -1,9 +1,15 @@
+import type { NextRequest } from 'next/server';
 import { env } from '@/env';
+import type { TenantTokenClaims } from '@/core/auth/tenantClaims';
+import {
+  resolveTenantClaimsForSigning,
+  verifyNodeTenantClaims,
+} from '@/core/auth/tenantClaims.node';
 import { signCompactToken, verifyCompactToken } from '@/core/auth/tokenCookieHelpers';
 
 type ContributorActionScope = 'confirm' | 'cancel';
 
-interface ContributorActionTokenPayload {
+interface ContributorActionTokenPayload extends TenantTokenClaims {
   contributorId: string;
   action: ContributorActionScope;
   iat: number;
@@ -39,32 +45,40 @@ async function getContributorTokenSecret(): Promise<string> {
 }
 
 /**
- * Signs a contributor action token scoping contributorId, action ('confirm' | 'cancel'), and expiration.
+ * Signs a contributor action token scoping contributorId, action ('confirm' | 'cancel'),
+ * tenant claims (`siteId`, `subdomain`), and expiration.
  */
 export async function signContributorActionToken(input: {
   contributorId: string;
   action: ContributorActionScope;
   iat?: number;
   exp?: number;
+  req?: NextRequest;
+  explicitConfig?: { id?: string; subdomain?: string | null };
 }): Promise<string> {
   const iat = input.iat ?? Date.now();
   const exp = input.exp ?? iat + DEFAULT_CONTRIBUTOR_TOKEN_TTL_MS;
+  const secret = await getContributorTokenSecret();
+  const tenantClaims = await resolveTenantClaimsForSigning(input.req, input.explicitConfig);
   const payload: ContributorActionTokenPayload = {
     contributorId: input.contributorId,
     action: input.action,
     iat,
     exp,
+    siteId: tenantClaims.siteId,
+    subdomain: tenantClaims.subdomain,
   };
-  const secret = await getContributorTokenSecret();
   return signCompactToken(payload, secret);
 }
 
 /**
- * Verifies a compact HMAC-SHA256 contributor action token, checking signature, scope, and expiration.
+ * Verifies a compact HMAC-SHA256 contributor action token, checking signature, scope,
+ * expiration, and tenant claims when multisite mode is enabled.
  */
 export async function verifyContributorActionToken(
   token: string,
-  expectedAction?: ContributorActionScope
+  expectedAction?: ContributorActionScope,
+  req?: NextRequest
 ): Promise<ContributorActionTokenPayload | null> {
   if (!token || typeof token !== 'string') {
     return null;
@@ -88,6 +102,10 @@ export async function verifyContributorActionToken(
     }
 
     if (expectedAction && payload.action !== expectedAction) {
+      return null;
+    }
+
+    if (!(await verifyNodeTenantClaims(payload, req))) {
       return null;
     }
 

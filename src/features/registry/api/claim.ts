@@ -21,7 +21,8 @@ import {
 
 async function toClaimHubHold(
   record: ContributorWithItemRecord,
-  config: Awaited<ReturnType<typeof getAppConfig>>
+  config: Awaited<ReturnType<typeof getAppConfig>>,
+  request: NextRequest
 ): Promise<ClaimHubHold> {
   const item = record.item!;
   const contributor = record.contributor;
@@ -44,10 +45,14 @@ async function toClaimHubHold(
     signContributorActionToken({
       contributorId,
       action: 'confirm',
+      req: request,
+      explicitConfig: config,
     }),
     signContributorActionToken({
       contributorId,
       action: 'cancel',
+      req: request,
+      explicitConfig: config,
     }),
   ]);
 
@@ -122,9 +127,15 @@ export const GET = withApiMiddleware(
 
       const [inviteSession, primaryPayload, verifiedExtras] = await Promise.all([
         getGuestInviteSession(request),
-        primaryToken ? verifyContributorActionToken(primaryToken) : Promise.resolve(null),
+        primaryToken
+          ? verifyContributorActionToken(primaryToken, undefined, request)
+          : Promise.resolve(null),
         extraTokens.length > 0
-          ? Promise.all(extraTokens.map((candidate) => verifyContributorActionToken(candidate)))
+          ? Promise.all(
+            extraTokens.map((candidate) =>
+              verifyContributorActionToken(candidate, undefined, request)
+            )
+          )
           : Promise.resolve([]),
       ]);
 
@@ -163,7 +174,7 @@ export const GET = withApiMiddleware(
         throw new ApiError(404, 'Gift reservation not found.');
       }
 
-      const holds = await Promise.all(records.map((rec) => toClaimHubHold(rec, config)));
+      const holds = await Promise.all(records.map((rec) => toClaimHubHold(rec, config, request)));
 
       const { shippingCandidate, hasShippingAddress } = extractShippingAddressFromConfig(config);
       const hasPhysicalHold = holds.some(
@@ -199,7 +210,11 @@ export const GET = withApiMiddleware(
       return NextResponse.json(hubResponse);
     }
 
-    const tokenPayload = await verifyContributorActionToken(parsedQuery.data.token || '');
+    const tokenPayload = await verifyContributorActionToken(
+      parsedQuery.data.token || '',
+      undefined,
+      request
+    );
     if (!tokenPayload) {
       throw new ApiError(401, 'This gift link is invalid or has expired.');
     }
@@ -277,7 +292,7 @@ export const POST = withApiMiddleware(
       trackingNumber,
     } = parsedBody.data;
 
-    const tokenPayload = await verifyContributorActionToken(token);
+    const tokenPayload = await verifyContributorActionToken(token, undefined, request);
     if (!tokenPayload) {
       throw new ApiError(401, 'This gift link is invalid or has expired.');
     }
