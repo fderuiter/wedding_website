@@ -69,11 +69,21 @@ export async function handleGuestPortalPublicRoutes(
     if (method === 'DELETE') {
       const nextSession = store.mutate((draft) => {
         if (draft.guestSession?.sessionType === 'invite') {
-          draft.guestSession = null;
+          if (draft.guestSession.hasPasscodeSession) {
+            draft.guestSession = {
+              code: 'WEDDING2026',
+              guestName: 'Wedding Guest',
+              sessionType: 'guest',
+              hasPasscodeSession: true,
+            };
+          } else {
+            draft.guestSession = null;
+          }
         }
         return draft.guestSession;
       });
-      const hasPasscode = nextSession?.sessionType === 'guest';
+      const hasPasscode =
+        nextSession?.sessionType === 'guest' || Boolean(nextSession?.hasPasscodeSession);
       return wrapMiddlewareJson({
         status: hasPasscode ? 'passcode' : 'none',
         isVerified: false,
@@ -106,18 +116,26 @@ export async function handleGuestPortalPublicRoutes(
 
     if (session.sessionType === 'invite') {
       if (!matchedInvite || hasUnpromotedAddressCollectionTag(matchedInvite.partyTags)) {
+        const hadPasscode = Boolean(session.hasPasscodeSession);
         store.mutate((draft) => {
           if (draft.guestSession?.sessionType === 'invite') {
-            draft.guestSession = null;
+            draft.guestSession = draft.guestSession.hasPasscodeSession
+              ? {
+                code: 'WEDDING2026',
+                guestName: 'Wedding Guest',
+                sessionType: 'guest',
+                hasPasscodeSession: true,
+              }
+              : null;
           }
         });
         return wrapMiddlewareJson({
-          status: 'none',
+          status: hadPasscode ? 'passcode' : 'none',
           isVerified: false,
           invitationCode: null,
           code: null,
           guestName: null,
-          hasPasscodeSession: false,
+          hasPasscodeSession: hadPasscode,
         });
       }
       const includeBootstrap = isBootstrapFlagEnabled(searchParams.get('bootstrap'));
@@ -127,7 +145,7 @@ export async function handleGuestPortalPublicRoutes(
         invitationCode: matchedInvite.code,
         code: matchedInvite.code,
         guestName: matchedInvite.guestName,
-        hasPasscodeSession: false,
+        hasPasscodeSession: Boolean(session.hasPasscodeSession),
         ...(includeBootstrap
           ? { bootstrap: buildStaticDemoGuestBootstrap(snapshot, matchedInvite) }
           : {}),
@@ -167,10 +185,14 @@ export async function handleGuestPortalPublicRoutes(
       }
       store.mutate((draft) => {
         const nowIso = new Date().toISOString();
+        const hadPasscode =
+          draft.guestSession?.sessionType === 'guest' ||
+          Boolean(draft.guestSession?.hasPasscodeSession);
         draft.guestSession = {
           code: matchedInvite.code,
           guestName: matchedInvite.guestName,
           sessionType: 'invite',
+          ...(hadPasscode ? { hasPasscodeSession: true } : {}),
         };
         for (const rec of draft.broadcastRecipient) {
           if (rec.invitationCodeId === matchedInvite.id && rec.status === 'SENT') {
@@ -196,6 +218,7 @@ export async function handleGuestPortalPublicRoutes(
           code: passcode.toUpperCase(),
           guestName: 'Wedding Guest',
           sessionType: 'guest',
+          hasPasscodeSession: true,
         };
       });
       return wrapMiddlewareJson({
@@ -436,6 +459,21 @@ export async function handleGuestPortalPublicRoutes(
       );
     }
 
+    if (rsvpAccessMode === 'PASSCODE_AND_NAME') {
+      const hasPasscode =
+        snapshot.guestSession?.sessionType === 'guest' ||
+        Boolean(snapshot.guestSession?.hasPasscodeSession);
+      const isAdmin = snapshot.isAdminAuthenticated;
+      const existingInvite = snapshot.guestSession?.sessionType === 'invite';
+
+      if (!hasPasscode && !isAdmin && !existingInvite) {
+        return errorJson(
+          401,
+          'Please sign in with the shared event passcode first, or enter your personal invitation code.',
+        );
+      }
+    }
+
     const body = await readJsonBody(request);
     const rawFullName = typeof body.fullName === 'string' ? body.fullName : '';
     const parsedName = parseGuestLookupFullName(rawFullName);
@@ -490,10 +528,14 @@ export async function handleGuestPortalPublicRoutes(
 
     store.mutate((draft) => {
       const nowIso = new Date().toISOString();
+      const hadPasscode =
+        draft.guestSession?.sessionType === 'guest' ||
+        Boolean(draft.guestSession?.hasPasscodeSession);
       draft.guestSession = {
         code: selectedInvite.code,
         guestName: selectedInvite.guestName,
         sessionType: 'invite',
+        ...(hadPasscode ? { hasPasscodeSession: true } : {}),
       };
       for (const rec of draft.broadcastRecipient) {
         if (rec.invitationCodeId === selectedInvite.id && rec.status === 'SENT') {

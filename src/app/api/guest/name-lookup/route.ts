@@ -28,6 +28,69 @@ const UNIFORM_NOT_FOUND_MESSAGE =
 const DISAMBIGUATION_REQUIRED_MESSAGE =
   'Multiple households match that name. Please enter one additional detail—such as a partner or co-guest name, email address, or postal code—to confirm your household.';
 
+const FALLBACK_CANDIDATE_LIMIT = 500;
+
+const BASE_ELIGIBLE_WHERE: Prisma.InvitationCodeWhereInput = {
+  isSample: false,
+  NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+};
+
+async function findFallbackNameLookupCandidates() {
+  if (typeof prisma.$queryRaw === 'function') {
+    const accentedRows = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT ic.id
+      FROM "InvitationCode" ic
+      WHERE ic."isSample" = false
+        AND ic.code <> ''
+        AND NOT ('address-collection' = ANY(ic."partyTags"))
+        AND (
+          ic."guestName" ~ '[^[:ascii:]]'
+          OR ic."plusOneFirstName" ~ '[^[:ascii:]]'
+          OR ic."plusOneLastName" ~ '[^[:ascii:]]'
+          OR EXISTS (
+            SELECT 1
+            FROM "HouseholdMember" hm
+            WHERE hm."invitationCodeId" = ic.id
+              AND hm.role <> 'CHILD'
+              AND (
+                hm."fullName" ~ '[^[:ascii:]]'
+                OR hm."firstName" ~ '[^[:ascii:]]'
+                OR hm."lastName" ~ '[^[:ascii:]]'
+              )
+          )
+        )
+      LIMIT ${FALLBACK_CANDIDATE_LIMIT}
+    `;
+    if (Array.isArray(accentedRows)) {
+      if (accentedRows.length === 0) {
+        return [];
+      }
+      return prisma.invitationCode.findMany({
+        where: {
+          ...BASE_ELIGIBLE_WHERE,
+          id: { in: accentedRows.map((row) => row.id) },
+        },
+        include: {
+          members: {
+            orderBy: { displayOrder: 'asc' },
+          },
+        },
+        take: FALLBACK_CANDIDATE_LIMIT,
+      });
+    }
+  }
+
+  return prisma.invitationCode.findMany({
+    where: BASE_ELIGIBLE_WHERE,
+    include: {
+      members: {
+        orderBy: { displayOrder: 'asc' },
+      },
+    },
+    take: FALLBACK_CANDIDATE_LIMIT,
+  });
+}
+
 function buildCandidateWhere(
   parsed: ReturnType<typeof parseGuestLookupFullName> & { ok: true }
 ): Prisma.InvitationCodeWhereInput {
@@ -53,8 +116,7 @@ function buildCandidateWhere(
   }));
 
   return {
-    isSample: false,
-    NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+    ...BASE_ELIGIBLE_WHERE,
     OR: [
       { guestName: { equals: parsed.data.fullName, mode: 'insensitive' } },
       ...(groupPredicates.length > 0 ? [{ AND: groupPredicates }] : []),
@@ -130,7 +192,14 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     take: 50,
   });
 
-  const matchedInvitations = findMatchingInvitationsByName(candidates, parsedName.data);
+  let matchedInvitations = findMatchingInvitationsByName(candidates, parsedName.data);
+
+  if (matchedInvitations.length === 0) {
+    const fallbackCandidates = await findFallbackNameLookupCandidates();
+    if (Array.isArray(fallbackCandidates) && fallbackCandidates.length > 0) {
+      matchedInvitations = findMatchingInvitationsByName(fallbackCandidates, parsedName.data);
+    }
+  }
 
   if (matchedInvitations.length === 0) {
     return NextResponse.json(

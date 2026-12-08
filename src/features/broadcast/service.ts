@@ -6,6 +6,7 @@ import {
   claimRecoveryCooldown,
   clearClaimedRecoveryCooldown,
   extractSignificantRecoveryNameSearchGroups,
+  findMatchingInvitationsByName,
   findUnambiguousRecoverableInvitation,
   isEmailProviderActive,
   isHouseholdOnRecoveryCooldown,
@@ -611,39 +612,105 @@ export class BroadcastService {
       return { dispatched: false };
     }
 
+    const recoverySelect = {
+      id: true,
+      code: true,
+      guestName: true,
+      householdName: true,
+      email: true,
+      plusOneFirstName: true,
+      plusOneLastName: true,
+      partyTags: true,
+      extraFields: true,
+      isSample: true,
+      members: {
+        where: { role: { not: 'CHILD' } },
+        orderBy: { displayOrder: 'asc' as const },
+        select: {
+          fullName: true,
+          firstName: true,
+          lastName: true,
+          role: true,
+          email: true,
+          phone: true,
+          displayOrder: true,
+        },
+      },
+    };
+
     const candidates = await prisma.invitationCode.findMany({
       where: this.buildGuestRecoveryCandidateWhere(
         params.parsedIdentifier,
         extractSignificantRecoveryNameSearchGroups
       ),
-      select: {
-        id: true,
-        code: true,
-        guestName: true,
-        householdName: true,
-        email: true,
-        plusOneFirstName: true,
-        plusOneLastName: true,
-        partyTags: true,
-        extraFields: true,
-        isSample: true,
-        members: {
-          where: { role: { not: 'CHILD' } },
-          orderBy: { displayOrder: 'asc' },
-          select: {
-            fullName: true,
-            firstName: true,
-            lastName: true,
-            role: true,
-            email: true,
-            phone: true,
-            displayOrder: true,
-          },
-        },
-      },
+      select: recoverySelect,
     });
 
-    const matched = findUnambiguousRecoverableInvitation(candidates, params.parsedIdentifier);
+    let matched = findUnambiguousRecoverableInvitation(candidates, params.parsedIdentifier);
+    if (
+      !matched &&
+      params.parsedIdentifier.kind === 'name' &&
+      findMatchingInvitationsByName(candidates, params.parsedIdentifier).length === 0
+    ) {
+      const FALLBACK_RECOVERY_LIMIT = 500;
+      const baseEligibleWhere: Prisma.InvitationCodeWhereInput = {
+        isSample: false,
+        NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+      };
+      let fallbackCandidates: typeof candidates | undefined;
+      if (typeof prisma.$queryRaw === 'function') {
+        const accentedRows = await prisma.$queryRaw<Array<{ id: string }>>`
+          SELECT ic.id
+          FROM "InvitationCode" ic
+          WHERE ic."isSample" = false
+            AND ic.code <> ''
+            AND NOT ('address-collection' = ANY(ic."partyTags"))
+            AND (
+              ic."guestName" ~ '[^[:ascii:]]'
+              OR ic."plusOneFirstName" ~ '[^[:ascii:]]'
+              OR ic."plusOneLastName" ~ '[^[:ascii:]]'
+              OR EXISTS (
+                SELECT 1
+                FROM "HouseholdMember" hm
+                WHERE hm."invitationCodeId" = ic.id
+                  AND hm.role <> 'CHILD'
+                  AND (
+                    hm."fullName" ~ '[^[:ascii:]]'
+                    OR hm."firstName" ~ '[^[:ascii:]]'
+                    OR hm."lastName" ~ '[^[:ascii:]]'
+                  )
+              )
+            )
+          LIMIT ${FALLBACK_RECOVERY_LIMIT}
+        `;
+        if (Array.isArray(accentedRows)) {
+          fallbackCandidates =
+            accentedRows.length > 0
+              ? await prisma.invitationCode.findMany({
+                where: {
+                  ...baseEligibleWhere,
+                  id: { in: accentedRows.map((row) => row.id) },
+                },
+                select: recoverySelect,
+                take: FALLBACK_RECOVERY_LIMIT,
+              })
+              : [];
+        }
+      }
+      if (fallbackCandidates === undefined) {
+        fallbackCandidates = await prisma.invitationCode.findMany({
+          where: baseEligibleWhere,
+          select: recoverySelect,
+          take: FALLBACK_RECOVERY_LIMIT,
+        });
+      }
+      if (Array.isArray(fallbackCandidates) && fallbackCandidates.length > 0) {
+        matched = findUnambiguousRecoverableInvitation(
+          fallbackCandidates,
+          params.parsedIdentifier
+        );
+      }
+    }
     if (!matched) {
       return { dispatched: false };
     }

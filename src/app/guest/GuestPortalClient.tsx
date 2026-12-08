@@ -116,9 +116,18 @@ function GuestAddressPageInner() {
         return;
       }
 
+      const trimmedVerifier = verifierQuery.trim();
+      if (requiresVerifier && !trimmedVerifier) {
+        setNameLookupError(
+          'Please enter a partner name, email address, or postal code to confirm your household.'
+        );
+        verifierInputRef.current?.focus();
+        return;
+      }
+
       const result = await handleLookupByName(
         trimmedName,
-        requiresVerifier ? verifierQuery : undefined
+        requiresVerifier ? trimmedVerifier : undefined
       );
 
       if (result.ok) {

@@ -480,5 +480,160 @@ describe('POST /api/guest/name-lookup', () => {
       expect(lockedRes.status).toBe(429);
       expect(mockFindMany).not.toHaveBeenCalled();
     });
+
+    it('matches accented names via bounded fallback and hyphenated names regardless of hyphen spacing', async () => {
+      const cookie = await createPasscodeCookie();
+      const accentedHousehold = {
+        id: 'inv-accent-1',
+        code: 'GARCIA26',
+        guestName: 'José García',
+        email: 'jose@example.com',
+        zipCode: '94102',
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        isSample: false,
+        partyTags: [],
+        members: [],
+      };
+      const hyphenatedHousehold = {
+        id: 'inv-hyphen-1',
+        code: 'AMSMITH26',
+        guestName: 'Anne-Marie Smith',
+        email: 'anne-marie@example.com',
+        zipCode: '10001',
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        isSample: false,
+        partyTags: [],
+        members: [],
+      };
+
+      // Simulate PostgreSQL ILIKE returning zero rows for ASCII "Jose Garcia" against "José García"
+      mockFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([accentedHousehold]);
+
+      const accentReq = new NextRequest('http://localhost/api/guest/name-lookup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie,
+        },
+        body: JSON.stringify({ fullName: 'Jose Garcia' }),
+      });
+
+      const accentRes = await nameLookupRoute(accentReq);
+      expect(accentRes.status).toBe(200);
+      const accentJson = await accentRes.json();
+      expect(accentJson.success).toBe(true);
+      expect(accentJson.code).toBe('GARCIA26');
+      expect(mockFindMany).toHaveBeenCalledTimes(2);
+      expect(mockFindMany.mock.calls[1][0]).toEqual(
+        expect.objectContaining({
+          where: {
+            isSample: false,
+            NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+          },
+          take: 500,
+        })
+      );
+
+      // Hyphenated name matched without hyphen
+      mockFindMany.mockClear();
+      mockFindMany.mockResolvedValueOnce([hyphenatedHousehold]);
+
+      const hyphenReq = new NextRequest('http://localhost/api/guest/name-lookup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie,
+        },
+        body: JSON.stringify({ fullName: 'Anne Marie Smith' }),
+      });
+
+      const hyphenRes = await nameLookupRoute(hyphenReq);
+      expect(hyphenRes.status).toBe(200);
+      const hyphenJson = await hyphenRes.json();
+      expect(hyphenJson.success).toBe(true);
+      expect(hyphenJson.code).toBe('AMSMITH26');
+    });
+
+    it('does not burn AuthLockout quota on HTTP 400 validation errors or initial disambiguation_required responses', async () => {
+      const cookie = await createPasscodeCookie();
+      const duplicateHouseholds = [
+        {
+          id: 'inv-dup-a',
+          code: 'GARCIA-A',
+          guestName: 'José & Elena García',
+          email: 'jose.a@example.com',
+          zipCode: '10001',
+          plusOneFirstName: null,
+          plusOneLastName: null,
+          isSample: false,
+          partyTags: [],
+          members: [],
+        },
+        {
+          id: 'inv-dup-b',
+          code: 'GARCIA-B',
+          guestName: 'José & Sofía García',
+          email: 'jose.b@example.com',
+          zipCode: '94102',
+          plusOneFirstName: null,
+          plusOneLastName: null,
+          isSample: false,
+          partyTags: [],
+          members: [],
+        },
+      ];
+
+      // 6 HTTP 400 validation errors should not trigger lockout
+      for (let i = 0; i < 6; i += 1) {
+        const res = await nameLookupRoute(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              cookie,
+            },
+            body: JSON.stringify({ fullName: 'Jose' }),
+          })
+        );
+        expect(res.status).toBe(400);
+      }
+
+      // 6 initial disambiguation_required responses should not trigger lockout
+      mockFindMany.mockResolvedValue(duplicateHouseholds);
+      for (let i = 0; i < 6; i += 1) {
+        const res = await nameLookupRoute(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              cookie,
+            },
+            body: JSON.stringify({ fullName: 'Jose Garcia' }),
+          })
+        );
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.status).toBe('disambiguation_required');
+        expect(json.requiresVerifier).toBe(true);
+      }
+
+      // Submitting a valid verifier still succeeds (quota was not burned)
+      const confirmedRes = await nameLookupRoute(
+        new NextRequest('http://localhost/api/guest/name-lookup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie,
+          },
+          body: JSON.stringify({ fullName: 'Jose Garcia', verifier: 'Sofia Garcia' }),
+        })
+      );
+      expect(confirmedRes.status).toBe(200);
+      const confirmedJson = await confirmedRes.json();
+      expect(confirmedJson.success).toBe(true);
+      expect(confirmedJson.code).toBe('GARCIA-B');
+    });
   });
 });

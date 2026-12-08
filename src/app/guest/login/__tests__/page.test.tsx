@@ -691,6 +691,90 @@ describe('Guest Login Page with Unified Sign-In and Help Drawer', () => {
     expect(screen.queryByRole('tab', { name: /Find by Name/i })).not.toBeInTheDocument();
     expect(screen.getByLabelText(/passcode or invitation code/i)).toBeInTheDocument();
   });
+
+  it('validates non-empty verifier locally without sending an HTTP request and opens guest-help-drawer from login-panel-name', async () => {
+    const fetchMock = jest.fn().mockImplementation(async (input: unknown) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { status: 'passcode', hasPasscodeSession: true },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/name-lookup')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: false,
+            status: 'disambiguation_required',
+            requiresVerifier: true,
+            message:
+              'Multiple households match that name. Please enter one additional detail such as a partner name, email address, or postal code to confirm your household.',
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+    });
+    globalWithFetch.fetch = fetchMock as unknown as typeof fetch;
+
+    const { container } = render(
+      <ThemeProvider config={{ rsvpAccessMode: 'OPEN_NAME_LOOKUP' }}>
+        <GuestLoginClient />
+      </ThemeProvider>
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /Find by Name/i }));
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Jose Garcia' } });
+    fireEvent.click(screen.getByRole('button', { name: /Find My Household/i }));
+
+    expect(await screen.findByTestId('guest-login-disambiguation')).toBeInTheDocument();
+    const verifierInput = screen.getByLabelText(/Partner Name, Email, or Postal Code/i);
+
+    const lookupCallsBeforeBlankSubmit = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/api/guest/name-lookup')
+    ).length;
+    expect(lookupCallsBeforeBlankSubmit).toBe(1);
+
+    // Submit with blank verifier -> inline error, focus stays on verifier, zero HTTP requests
+    fireEvent.click(screen.getByRole('button', { name: /Confirm My Household/i }));
+
+    const errorMessage = await screen.findByText(
+      /Please enter a partner name, email address, or postal code to confirm your household/i
+    );
+    expect(errorMessage).toBeInTheDocument();
+    expect(verifierInput).toHaveAttribute(
+      'aria-describedby',
+      expect.stringContaining('guest-login-verifier-error')
+    );
+    expect(verifierInput).toHaveAttribute('aria-invalid', 'true');
+    expect(document.activeElement).toBe(verifierInput);
+
+    const lookupCallsAfterBlankSubmit = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/api/guest/name-lookup')
+    ).length;
+    expect(lookupCallsAfterBlankSubmit).toBe(1);
+
+    // Sign-In Help trigger inside login-panel-name opens guest-help-drawer and returns focus on close
+    const helpTrigger = screen.getByRole('button', { name: /Need help finding your code\?/i });
+    expect(helpTrigger).toBeInTheDocument();
+    helpTrigger.focus();
+    fireEvent.click(helpTrigger);
+
+    const helpDrawer = await screen.findByRole('dialog', { name: /Sign-In Help/i });
+    expect(helpDrawer).toHaveAttribute('id', 'guest-help-drawer');
+    expect(await axe(container)).toHaveNoViolations();
+
+    fireEvent.click(screen.getByRole('button', { name: /Close help drawer/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Sign-In Help/i })).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(helpTrigger);
+    });
+  });
 });
 
 describe('GuestLoginPage Server Component scoped contactEmail validation', () => {

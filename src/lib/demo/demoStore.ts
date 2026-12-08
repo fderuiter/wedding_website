@@ -55,6 +55,8 @@ export type DemoPersona = 'guest' | 'admin' | 'setup';
 export interface DemoGuestSession {
   invitationCode: string;
   guestName: string;
+  sessionType?: 'invite' | 'passcode';
+  hasPasscodeSession?: boolean;
 }
 
 interface DemoClaimTokenRecord {

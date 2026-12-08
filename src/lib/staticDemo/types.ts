@@ -403,6 +403,7 @@ interface DemoGuestSession {
   code: string;
   guestName: string;
   sessionType: 'invite' | 'guest';
+  hasPasscodeSession?: boolean;
 }
 
 export interface StaticDemoSnapshot {
