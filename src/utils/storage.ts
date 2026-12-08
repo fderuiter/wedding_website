@@ -84,7 +84,13 @@ export interface LocalUploadStreamResult {
   size: number;
   mimeType: string;
   updatedAt: Date;
+  etag?: string;
   stream?: ReadableStream<Uint8Array>;
+}
+
+function buildLocalEtag(size: number, updatedAt: Date): string {
+  const mtimeMs = Number.isFinite(updatedAt.getTime()) ? Math.trunc(updatedAt.getTime()) : 0;
+  return `W/"${size.toString(16)}-${mtimeMs.toString(16)}"`;
 }
 
 function getLocalUploadMimeType(filePath: string): string {
@@ -310,12 +316,14 @@ export class LocalStorageProvider implements StorageProvider {
       }
 
       const mimeType = getLocalUploadMimeType(resolved.realPath);
+      const etag = buildLocalEtag(stats.size, stats.mtime);
       if (options?.headOnly) {
         return {
           key,
           size: stats.size,
           mimeType,
           updatedAt: stats.mtime,
+          etag,
         };
       }
 
@@ -329,6 +337,7 @@ export class LocalStorageProvider implements StorageProvider {
         size: stats.size,
         mimeType,
         updatedAt: stats.mtime,
+        etag,
         stream: webStream,
       };
     } catch (err: unknown) {
@@ -651,6 +660,7 @@ class S3StorageProvider implements StorageProvider {
           size: headRes.ContentLength ?? 0,
           mimeType: getLocalUploadMimeType(key),
           updatedAt: headRes.LastModified ?? new Date(0),
+          ...(headRes.ETag ? { etag: headRes.ETag } : {}),
         };
       }
 
@@ -700,6 +710,7 @@ class S3StorageProvider implements StorageProvider {
         size: getRes.ContentLength ?? 0,
         mimeType: getLocalUploadMimeType(key),
         updatedAt: getRes.LastModified ?? new Date(0),
+        ...(getRes.ETag ? { etag: getRes.ETag } : {}),
         stream: webStream,
       };
     } catch (err: unknown) {

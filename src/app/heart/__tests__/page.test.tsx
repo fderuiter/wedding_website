@@ -50,13 +50,30 @@ const mockRightBodyApi = mockCreateRigidBodyApi();
 
 let canvasMountCount = 0;
 
+interface MockExtrudeGeometryRecord {
+  options: Record<string, unknown>;
+  dispose: jest.Mock;
+}
+
+interface MockMaterialRecord {
+  options: Record<string, unknown>;
+  dispose: jest.Mock;
+}
+
+const mockThreeTracking = {
+  extrudeGeometries: [] as MockExtrudeGeometryRecord[],
+  materials: [] as MockMaterialRecord[],
+};
+
 jest.mock('@react-three/fiber', () => ({
   Canvas: ({
     children,
     onCreated,
+    dpr,
   }: {
     children: React.ReactNode;
     onCreated?: (state: { gl: { domElement: HTMLCanvasElement } }) => void;
+    dpr?: number | [number, number];
   }) => {
     canvasMountCount += 1;
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
@@ -66,7 +83,7 @@ jest.mock('@react-three/fiber', () => ({
       }
     }, [onCreated]);
     return (
-      <div data-testid="canvas">
+      <div data-testid="canvas" data-dpr={dpr !== undefined ? JSON.stringify(dpr) : undefined}>
         <canvas ref={canvasRef} />
         {children}
       </div>
@@ -211,11 +228,20 @@ jest.mock('three', () => {
       bezierCurveTo() {}
     },
     ExtrudeGeometry: class {
+      dispose = jest.fn();
+      constructor(_shape: unknown, options: Record<string, unknown> = {}) {
+        mockThreeTracking.extrudeGeometries.push({ options, dispose: this.dispose });
+      }
       center() {}
     },
     Plane: class {},
     Vector3: class {},
-    MeshPhysicalMaterial: class {},
+    MeshPhysicalMaterial: class {
+      dispose = jest.fn();
+      constructor(options: Record<string, unknown> = {}) {
+        mockThreeTracking.materials.push({ options, dispose: this.dispose });
+      }
+    },
     Euler: class {
       setFromQuaternion() { return this; }
     },
@@ -232,6 +258,9 @@ describe('HeartPage', () => {
     jest.clearAllMocks();
     canvasMountCount = 0;
     dynamicMountCount = 0;
+    mockThreeTracking.extrudeGeometries.length = 0;
+    mockThreeTracking.materials.length = 0;
+    global.innerWidth = 1024;
     delete (window as any).__mockWebGLSupport;
     delete (window as any).__mockFps;
     mockMainBodyApi.__triggerContactForce = null;
@@ -259,10 +288,15 @@ describe('HeartPage', () => {
   });
 
   it('responds to window resize', () => {
-    render(<HeartPage />);
-    global.innerWidth = 500;
-    fireEvent(window, new Event('resize'));
-    expect(screen.getByText('Back Home')).toBeInTheDocument();
+    const prevWidth = global.innerWidth;
+    try {
+      render(<HeartPage />);
+      global.innerWidth = 500;
+      fireEvent(window, new Event('resize'));
+      expect(screen.getByText('Back Home')).toBeInTheDocument();
+    } finally {
+      global.innerWidth = prevWidth;
+    }
   });
 
   it('should call onInteract when the heart is dragged', () => {
@@ -482,6 +516,110 @@ describe('HeartPage', () => {
 
     delete (window as any).__mockFps;
     useFrameMock.mockReset();
+  });
+
+  it('starts and resets on medium tier for mobile viewports with scaled DPR, Sparkles, Environment, and geometry segments', () => {
+    let frameCallback: ((state: any, delta: number) => void) | null = null;
+    const useFrameMock = jest.requireMock('@react-three/fiber').useFrame;
+    useFrameMock.mockImplementation((cb: any) => {
+      if (cb && (cb.toString().includes('lowFpsAccumulator') || cb.toString().includes('fps'))) {
+        frameCallback = cb;
+      }
+    });
+
+    global.innerWidth = 390;
+
+    try {
+      render(<HeartPage />);
+
+      // Mobile viewport starts on medium tier: no EffectComposer, DPR [1, 1.5], 80 sparkles, 128 env resolution
+      expect(screen.queryByTestId('effect-composer')).not.toBeInTheDocument();
+      expect(screen.getByTestId('canvas')).toHaveAttribute('data-dpr', '[1,1.5]');
+      expect(screen.getByTestId('points').dataset.positionsLength).toBe(String(80 * 3));
+      expect(screen.getByTestId('environment')).toHaveAttribute('data-resolution', '128');
+
+      // Shared geometry across whole + left + right shards (only 1 geometry and 2 materials allocated)
+      expect(mockThreeTracking.extrudeGeometries).toHaveLength(1);
+      expect(mockThreeTracking.materials).toHaveLength(2);
+      expect(mockThreeTracking.extrudeGeometries[0].options).toMatchObject({
+        bevelSegments: 2,
+        curveSegments: 8,
+      });
+
+      const mockState = { clock: { getElapsedTime: () => 0 } };
+      act(() => {
+        (window as any).__mockFps = 20;
+        frameCallback?.(mockState, 0.5);
+        frameCallback?.(mockState, 0.5);
+        frameCallback?.(mockState, 0.5);
+      });
+
+      // Downgraded to low tier: DPR [1, 1], no Sparkles/Environment, low-tier geometry segments
+      expect(screen.getByTestId('canvas')).toHaveAttribute('data-dpr', '[1,1]');
+      expect(screen.queryByTestId('points')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('environment')).not.toBeInTheDocument();
+      expect(mockThreeTracking.extrudeGeometries[0].dispose).toHaveBeenCalledTimes(1);
+      expect(mockThreeTracking.extrudeGeometries[1].options).toMatchObject({
+        bevelSegments: 1,
+        curveSegments: 6,
+      });
+
+      // Clicking Reset on mobile restores medium tier rather than desktop high tier
+      fireEvent.click(screen.getByText('Reset'));
+      expect(screen.queryByTestId('effect-composer')).not.toBeInTheDocument();
+      expect(screen.getByTestId('canvas')).toHaveAttribute('data-dpr', '[1,1.5]');
+      expect(screen.getByTestId('points').dataset.positionsLength).toBe(String(80 * 3));
+      expect(screen.getByTestId('environment')).toHaveAttribute('data-resolution', '128');
+    } finally {
+      delete (window as any).__mockFps;
+      useFrameMock.mockReset();
+    }
+  });
+
+  it('clamps tab-switch delta spikes and downgrades in 1.5s even with intermittent 60 FPS frames', () => {
+    let frameCallback: ((state: any, delta: number) => void) | null = null;
+    const useFrameMock = jest.requireMock('@react-three/fiber').useFrame;
+    useFrameMock.mockImplementation((cb: any) => {
+      if (cb && (cb.toString().includes('lowFpsAccumulator') || cb.toString().includes('fps'))) {
+        frameCallback = cb;
+      }
+    });
+
+    try {
+      render(<HeartPage />);
+      expect(screen.getByTestId('canvas')).toHaveAttribute('data-dpr', '[1,2]');
+      expect(screen.getByTestId('effect-composer')).toBeInTheDocument();
+
+      const mockState = { clock: { getElapsedTime: () => 0 } };
+
+      // Single huge tab-switch delta (10s) is clamped to 0.5s and must NOT immediately downgrade
+      act(() => {
+        (window as any).__mockFps = 10;
+        frameCallback?.(mockState, 10.0);
+      });
+      expect(screen.getByTestId('effect-composer')).toBeInTheDocument();
+      expect(screen.getByTestId('canvas')).toHaveAttribute('data-dpr', '[1,2]');
+
+      // Accumulate another 0.5s (total 1.0s), then one good 60 FPS frame (decays slightly, does not reset to 0),
+      // then 0.6s more below 30 FPS (two 0.3s frames) -> crosses 1.5s threshold and downgrades to medium
+      act(() => {
+        (window as any).__mockFps = 20;
+        frameCallback?.(mockState, 0.5);
+        (window as any).__mockFps = 60;
+        frameCallback?.(mockState, 0.016);
+        (window as any).__mockFps = 20;
+        frameCallback?.(mockState, 0.3);
+        frameCallback?.(mockState, 0.3);
+      });
+
+      expect(screen.queryByTestId('effect-composer')).not.toBeInTheDocument();
+      expect(screen.getByTestId('canvas')).toHaveAttribute('data-dpr', '[1,1.5]');
+      expect(screen.getByTestId('points').dataset.positionsLength).toBe(String(80 * 3));
+      expect(screen.getByTestId('environment')).toHaveAttribute('data-resolution', '128');
+    } finally {
+      delete (window as any).__mockFps;
+      useFrameMock.mockReset();
+    }
   });
 
   describe('Focus Retention', () => {
