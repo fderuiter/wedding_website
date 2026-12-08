@@ -25,8 +25,7 @@ import {
 import type { ThemePreset } from '@/lib/theme/presets';
 import type { PerformanceTier } from './components/HeartScene';
 import { AssetFallbackSvg } from './components/AssetFallbackSvg';
-import { SceneCustomizerDrawer } from './components/SceneCustomizerDrawer';
-import { ASSET_REGISTRY, BACKDROP_REGISTRY } from './registry';
+import { ASSET_METADATA_REGISTRY, BACKDROP_REGISTRY } from './registry';
 
 const HEART_MOVE_STEP_PX = 20;
 
@@ -34,6 +33,14 @@ const HeartScene = dynamic(() => import('./components/HeartScene'), {
   ssr: false,
   loading: () => null,
 });
+
+const SceneCustomizerDrawer = dynamic(
+  () => import('./components/SceneCustomizerDrawer').then((mod) => mod.SceneCustomizerDrawer),
+  {
+    ssr: false,
+    loading: () => null,
+  },
+);
 
 type TestableWindow = Window & {
   __mockWebGLSupport?: boolean;
@@ -473,7 +480,8 @@ export default function HeartClient({
   );
   const activeBackdrop =
     BACKDROP_REGISTRY[activeScene3d.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
-  const activeAsset = ASSET_REGISTRY[activeScene3d.asset] ?? ASSET_REGISTRY['extruded-heart'];
+  const activeAsset =
+    ASSET_METADATA_REGISTRY[activeScene3d.asset] ?? ASSET_METADATA_REGISTRY['extruded-heart'];
 
   useEffect(() => {
     if (isAdminProp !== undefined || demo?.isDemoMode || typeof fetch !== 'function') {
@@ -728,25 +736,27 @@ export default function HeartClient({
           />
         </ErrorBoundary>
       )}
-      <SceneCustomizerDrawer
-        isOpen={isDrawerOpen}
-        onClose={handleCloseDrawer}
-        activeScene={activeScene3d}
-        primaryColor={themePrimary}
-        secondaryColor={themeSecondary}
-        onSelectAsset={handleSelectAsset}
-        onSelectAnimation={handleSelectAnimation}
-        onSelectLighting={handleSelectLighting}
-        onSelectBackdrop={handleSelectBackdrop}
-        onResetDefaults={handleResetSceneDefaults}
-        isAdmin={isAdmin}
-        isSaving={isSavingScene}
-        saveStatus={saveStatus}
-        onSaveForGuests={handleSaveForGuests}
-        bottomPaddingClass={
-          hasExpandedDemoToolbar ? 'pb-32' : hasCollapsedDemoToolbar ? 'pb-16' : 'pb-6'
-        }
-      />
+      {isDrawerOpen && (
+        <SceneCustomizerDrawer
+          isOpen={isDrawerOpen}
+          onClose={handleCloseDrawer}
+          activeScene={activeScene3d}
+          primaryColor={themePrimary}
+          secondaryColor={themeSecondary}
+          onSelectAsset={handleSelectAsset}
+          onSelectAnimation={handleSelectAnimation}
+          onSelectLighting={handleSelectLighting}
+          onSelectBackdrop={handleSelectBackdrop}
+          onResetDefaults={handleResetSceneDefaults}
+          isAdmin={isAdmin}
+          isSaving={isSavingScene}
+          saveStatus={saveStatus}
+          onSaveForGuests={handleSaveForGuests}
+          bottomPaddingClass={
+            hasExpandedDemoToolbar ? 'pb-32' : hasCollapsedDemoToolbar ? 'pb-16' : 'pb-6'
+          }
+        />
+      )}
       <div
         data-testid="heart-keyboard-hint"
         className={`pointer-events-none absolute ${hintBottomClass} left-1/2 z-20 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-white/15 bg-stone-900/90 px-4 py-1.5 text-center text-xs tracking-wide text-stone-100 shadow-lg backdrop-blur-md`}
