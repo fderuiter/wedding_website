@@ -1664,9 +1664,9 @@ describe('PhotoGalleryClient', () => {
       const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((input) => {
         const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
         if (url.includes('/api/guest/photos/upload')) {
-          return new Promise((resolve) => {
-            resolveUpload = resolve;
-          }) as Promise<Response>;
+          return new Promise<Response>((resolve) => {
+            resolveUpload = (value) => resolve(value as Response);
+          });
         }
         return Promise.resolve({
           ok: true,
