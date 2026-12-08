@@ -1003,33 +1003,36 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
       {/* Auto-Assign All Action Section */}
       {eligibleGuests.length > 0 && (
         <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
-          <label
-            htmlFor="auto-assign-include-pending"
-            className="flex items-center gap-2 min-h-[28px] mb-1 text-xs text-gray-700 dark:text-gray-200 cursor-pointer select-none"
-          >
-            <input
-              id="auto-assign-include-pending"
-              type="checkbox"
-              checked={includePending}
-              onChange={(e) => setIncludePending(e.target.checked)}
-              className="w-4 h-4 rounded border-gray-300 dark:border-gray-600 text-primary focus:ring-primary"
-            />
-            <span>Include pending RSVPs in auto-assign</span>
-          </label>
+          <fieldset className="border-0 p-0 m-0 min-w-0">
+            <legend className="sr-only">Auto-assign options</legend>
+            <label
+              htmlFor="auto-assign-include-pending"
+              className="flex items-center gap-2 min-h-[28px] mb-1 text-xs text-gray-700 dark:text-gray-200 cursor-pointer select-none"
+            >
+              <input
+                id="auto-assign-include-pending"
+                type="checkbox"
+                checked={includePending}
+                onChange={(e) => setIncludePending(e.target.checked)}
+                className="w-4 h-4 rounded border-gray-300 dark:border-gray-600 text-primary focus:ring-primary"
+              />
+              <span>Include pending RSVPs in auto-assign</span>
+            </label>
 
-          <label
-            htmlFor="auto-assign-keep-households-intact"
-            className="flex items-center gap-2 min-h-[28px] mb-2 text-xs text-gray-700 dark:text-gray-200 cursor-pointer select-none"
-          >
-            <input
-              id="auto-assign-keep-households-intact"
-              type="checkbox"
-              checked={keepHouseholdsIntact}
-              onChange={(e) => setKeepHouseholdsIntact(e.target.checked)}
-              className="w-4 h-4 rounded border-gray-300 dark:border-gray-600 text-primary focus:ring-primary"
-            />
-            <span>Keep households intact (skip if split required)</span>
-          </label>
+            <label
+              htmlFor="auto-assign-keep-households-intact"
+              className="flex items-center gap-2 min-h-[28px] mb-2 text-xs text-gray-700 dark:text-gray-200 cursor-pointer select-none"
+            >
+              <input
+                id="auto-assign-keep-households-intact"
+                type="checkbox"
+                checked={keepHouseholdsIntact}
+                onChange={(e) => setKeepHouseholdsIntact(e.target.checked)}
+                className="w-4 h-4 rounded border-gray-300 dark:border-gray-600 text-primary focus:ring-primary"
+              />
+              <span>Keep households intact (skip if split required)</span>
+            </label>
+          </fieldset>
 
           <Button
             type="button"

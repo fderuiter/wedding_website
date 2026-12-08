@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useId, useMemo } from 'react';
 import { FormGroup, Label, Input } from '@/components/ui/forms';
 import { Button } from '@/components/ui/Button';
 import { ThemeConfigurationPanel } from '@/components/admin/ThemeConfigurationPanel';
@@ -196,12 +196,13 @@ export const FeatureModulesSection = React.memo(function FeatureModulesSection({
   modules,
   onToggleFeature,
 }: FeatureModulesSectionProps) {
+  const headingId = useId();
   const currentModules = useMemo(() => resolveModuleConfig(modules), [modules]);
   const isRegistryDisabled = !currentModules.registry;
 
   return (
     <section className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-md space-y-4">
-      <h2 className="text-xl font-semibold mb-2">Feature &amp; Module Management</h2>
+      <h2 id={headingId} className="text-xl font-semibold mb-2">Feature &amp; Module Management</h2>
       <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
         Enable or disable optional site capabilities. Disabling a feature removes its navigation
         links, protects page routes, disables backend API endpoints, and handles dependencies
@@ -223,7 +224,7 @@ export const FeatureModulesSection = React.memo(function FeatureModulesSection({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div role="group" aria-labelledby={headingId} className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {FEATURE_ENTRIES.map(([featureId, meta]) => {
           const isChecked = currentModules[featureId];
           const isDependencyBlocked =

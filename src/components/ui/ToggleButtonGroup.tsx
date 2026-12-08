@@ -3,6 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { cn } from '@/utils/cn';
 import { Icon } from './Icon';
+import { mergeAriaDescribedBy, useOptionalFormItemContext } from './forms';
 
 export interface ToggleButtonOption<T extends string = string> {
   value: T;
@@ -88,12 +89,19 @@ export function ToggleButtonGroup<T extends string = string>(props: ToggleButton
     activateOnFocus,
     busy = false,
     'aria-busy': ariaBusyProp,
+    'aria-describedby': ariaDescribedByProp,
     'aria-disabled': ariaDisabledProp,
     'aria-label': ariaLabel,
     'aria-labelledby': ariaLabelledBy,
     ref,
     ...rest
   } = props;
+
+  const formItemContext = useOptionalFormItemContext();
+  const ariaDescribedBy = mergeAriaDescribedBy(
+    formItemContext?.describedByIds,
+    ariaDescribedByProp
+  );
 
   const isGroupBusy = Boolean(busy) || ariaBusyProp === true || ariaBusyProp === 'true';
   const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -214,6 +222,7 @@ export function ToggleButtonGroup<T extends string = string>(props: ToggleButton
       role={mode}
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
       aria-busy={busy ? true : ariaBusyProp}
       aria-disabled={busy ? true : ariaDisabledProp}
       className={cn(defaultContainerStyles, className)}

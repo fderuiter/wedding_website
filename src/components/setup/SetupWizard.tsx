@@ -1191,6 +1191,7 @@ function SetupWizardContent({
                   ref={passwordInputRef}
                   id="adminPassword"
                   type="password"
+                  autoComplete="current-password"
                   placeholder="Admin Password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -1277,6 +1278,7 @@ function SetupWizardContent({
                     ref={partner1InputRef}
                     id="partner1"
                     type="text"
+                    autoComplete="name"
                     value={partner1Name}
                     onChange={(e) => setPartner1Name(e.target.value)}
                     required
@@ -1382,6 +1384,7 @@ function SetupWizardContent({
                   ref={contactEmailInputRef}
                   id="contactEmail"
                   type="email"
+                  autoComplete="email"
                   value={contactEmail}
                   onChange={(e) => setContactEmail(e.target.value)}
                   placeholder="e.g. hosts@ourwedding.com"
