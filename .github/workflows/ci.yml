@@ -1156,6 +1156,15 @@ jobs:
         env:
           PAGES_BASE_PATH: ${{ needs.verify.outputs.portal_base_path }}
         run: npm run pages:verify
+      - name: Upload Pages Showcase Playwright Traces
+        if: failure()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-pages-traces
+          path: test-results/playwright/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Generate and verify unified Pages bundle checksums
         run: |
           bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist
