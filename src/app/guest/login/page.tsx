@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { createPageMetadata } from '@/app/metadata';
+import { getAppConfig } from '@/lib/config';
+import { getSafeGuestLoginMailtoUrl } from '@/utils/guestLoginContact';
 import GuestLoginClient from './GuestLoginClient';
 
 export const metadata: Metadata = createPageMetadata({
@@ -8,6 +10,9 @@ export const metadata: Metadata = createPageMetadata({
   noIndex: true,
 });
 
-export default function GuestLoginPage() {
-  return <GuestLoginClient />;
+export default async function GuestLoginPage() {
+  const config = await getAppConfig();
+  const hostContactMailtoUrl = getSafeGuestLoginMailtoUrl(config.contactEmail);
+
+  return <GuestLoginClient hostContactMailtoUrl={hostContactMailtoUrl} />;
 }

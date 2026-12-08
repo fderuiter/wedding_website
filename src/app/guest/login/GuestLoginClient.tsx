@@ -12,6 +12,13 @@ import { Overlay } from '@/components/ui/Overlay';
 import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
 import { useGuestLoginMachine } from '@/hooks/useGuestLoginMachine';
 import { withBasePath } from '@/lib/basePath';
+import { getSafeGuestLoginMailtoUrl } from '@/utils/guestLoginContact';
+
+const HOST_CONTACT_SECTION_ID = 'guest-login-host-contact';
+
+export interface GuestLoginClientProps {
+  hostContactMailtoUrl?: string | null;
+}
 
 const fadeUp: Variants = {
   hidden: { opacity: 0, y: 20 },
@@ -25,22 +32,7 @@ const fadeUp: Variants = {
   }
 };
 
-function getSafeMailtoUrl(email: string | null | undefined): string | null {
-  if (!email || typeof email !== 'string') {
-    return null;
-  }
-  const trimmed = email.trim();
-  if (!trimmed || trimmed.toLowerCase() === 'hosts@wedding.example') {
-    return null;
-  }
-  const isValidEmail = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(trimmed);
-  if (!isValidEmail) {
-    return null;
-  }
-  return `mailto:${trimmed}?subject=Guest%20Portal%20Sign-In%20Help`;
-}
-
-function GuestLoginForm() {
+function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
   const { contactEmail, isMessagingActive } = useTheme();
   const {
     passcode,
@@ -58,9 +50,20 @@ function GuestLoginForm() {
 
   const searchParams = useSearchParams();
   const codeParam = searchParams?.get('code')?.trim() ?? '';
-  const mailtoUrl = getSafeMailtoUrl(contactEmail);
+  const scopedMailtoUrl =
+    typeof hostContactMailtoUrl === 'string' &&
+    hostContactMailtoUrl.trim().toLowerCase().startsWith('mailto:')
+      ? hostContactMailtoUrl.trim()
+      : null;
+  const mailtoUrl = scopedMailtoUrl ?? getSafeGuestLoginMailtoUrl(contactEmail);
   const helpTriggerRef = useRef<HTMLButtonElement>(null);
+  const hostContactRef = useRef<HTMLElement>(null);
   const [hasPhotoQrSession, setHasPhotoQrSession] = useState(false);
+
+  const focusHostContact = () => {
+    hostContactRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    hostContactRef.current?.focus();
+  };
 
   useEffect(() => {
     if (codeParam || typeof fetch !== 'function') return;
@@ -199,7 +202,7 @@ function GuestLoginForm() {
         aria-modal="true"
         aria-labelledby="help-drawer-title"
         layoutClassName="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4"
-        className="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-md max-h-[calc(100vh-2rem)] overflow-y-auto border border-gray-100 dark:border-gray-700 space-y-5 text-gray-800 dark:text-gray-100 relative"
+        className="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto border border-gray-100 dark:border-gray-700 space-y-5 text-gray-800 dark:text-gray-100 relative"
       >
         <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-700 pb-3">
           <div className="flex items-center gap-2">
@@ -219,8 +222,8 @@ function GuestLoginForm() {
         </div>
 
         <div className="space-y-4">
-          <div className="space-y-3 text-sm text-gray-600 dark:text-gray-300">
-            <p className="font-medium text-gray-900 dark:text-gray-100">
+          <div className="space-y-2.5 text-sm text-gray-600 dark:text-gray-300">
+            <p className="font-semibold text-gray-900 dark:text-gray-100">
               Where to find your code:
             </p>
             <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm">
@@ -230,36 +233,62 @@ function GuestLoginForm() {
             </ul>
           </div>
 
-          {isMessagingActive ? (
-            <GuestSignInLinkRecovery headingLevel="h3" />
-          ) : (
-            <div className="bg-gray-50 dark:bg-gray-700/50 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 space-y-2">
-              <p className="text-xs sm:text-sm font-semibold text-gray-800 dark:text-gray-200">
-                Still can&apos;t find your code?
-              </p>
-              {mailtoUrl ? (
-                <>
-                  <p className="text-xs text-gray-600 dark:text-gray-300">
-                    Send a quick email to the hosts and they can share your code with you.
-                  </p>
-                  <a
-                    href={mailtoUrl}
-                    className="inline-flex items-center justify-center gap-2 w-full mt-2 px-4 py-2.5 bg-primary text-white text-sm font-semibold rounded-xl shadow-md hover:opacity-90 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          {isMessagingActive && (
+            <GuestSignInLinkRecovery
+              headingLevel="h3"
+              hostContactHref={`#${HOST_CONTACT_SECTION_ID}`}
+              onFocusHostContact={focusHostContact}
+            />
+          )}
+
+          <section
+            ref={hostContactRef}
+            id={HOST_CONTACT_SECTION_ID}
+            tabIndex={-1}
+            aria-labelledby="guest-login-host-contact-heading"
+            data-testid="guest-login-host-contact-card"
+            className="bg-gray-50 dark:bg-gray-700/50 p-4 sm:p-5 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            {mailtoUrl ? (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3
+                    id="guest-login-host-contact-heading"
+                    className="text-sm font-semibold text-gray-900 dark:text-gray-100"
                   >
-                    <Icon name="Mail" className="w-4 h-4" />
-                    <span>Contact Host</span>
-                  </a>
-                </>
-              ) : (
-                <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300">
+                    Still can&apos;t find your code?
+                  </h3>
+                  <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+                    {isMessagingActive
+                      ? 'Send a quick email to the hosts if you do not receive a sign-in link.'
+                      : 'Send a quick email to the hosts and they can share your code with you.'}
+                  </p>
+                </div>
+                <a
+                  href={mailtoUrl}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-gray-100 text-sm font-semibold rounded-xl shadow-sm transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                >
+                  <Icon name="Mail" className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Contact Host</span>
+                </a>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <h3
+                  id="guest-login-host-contact-heading"
+                  className="text-sm font-semibold text-gray-900 dark:text-gray-100"
+                >
+                  Still can&apos;t find your code?
+                </h3>
+                <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 leading-relaxed">
                   Please message the hosts directly by text or phone so they can share your code with you.
                 </p>
-              )}
-            </div>
-          )}
+              </div>
+            )}
+          </section>
         </div>
 
-        <div className="pt-1 flex justify-end">
+        <div className="pt-3 border-t border-gray-100 dark:border-gray-700 flex justify-end">
           <button
             type="button"
             onClick={() => setShowHelp(false)}
@@ -273,7 +302,7 @@ function GuestLoginForm() {
   );
 }
 
-export default function GuestLoginPage() {
+export default function GuestLoginPage({ hostContactMailtoUrl }: GuestLoginClientProps = {}) {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[var(--color-background)] px-4 py-12 text-[var(--color-foreground)]">
       <motion.div
@@ -288,7 +317,7 @@ export default function GuestLoginPage() {
             <Icon name="Loader2" className="animate-spin h-10 w-10 text-primary" />
           </div>
         }>
-          <GuestLoginForm />
+          <GuestLoginForm hostContactMailtoUrl={hostContactMailtoUrl} />
         </Suspense>
       </motion.div>
     </div>

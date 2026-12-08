@@ -98,4 +98,45 @@ describe('GuestSignInLinkRecovery focus handoff and lookup modes', () => {
       expect(screen.getByLabelText('Full Guest Name')).toHaveFocus();
     });
   });
+
+  it('renders a direct host contact link in the confirmation state when hostContactHref is provided and a fallback cue when omitted', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const onFocusHostContact = jest.fn();
+    const { container, unmount } = render(
+      <GuestSignInLinkRecovery
+        headingLevel="h3"
+        hostContactHref="#guest-login-host-contact"
+        onFocusHostContact={onFocusHostContact}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Email Address'), {
+      target: { value: 'eleanor@example.org' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send Sign-In Link/i }));
+
+    const contactLink = await screen.findByRole('link', { name: /Contact the hosts below/i });
+    expect(contactLink).toHaveAttribute('href', '#guest-login-host-contact');
+    fireEvent.click(contactLink);
+    expect(onFocusHostContact).toHaveBeenCalledTimes(1);
+    expect(await axe(container)).toHaveNoViolations();
+
+    unmount();
+
+    render(<GuestSignInLinkRecovery headingLevel="h3" />);
+    fireEvent.change(screen.getByLabelText('Email Address'), {
+      target: { value: 'eleanor@example.org' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send Sign-In Link/i }));
+
+    const confirmation = await screen.findByTestId('guest-recovery-confirmation');
+    expect(confirmation).toHaveTextContent(/Contact the hosts directly/i);
+    expect(screen.queryByRole('link', { name: /Contact the hosts below/i })).not.toBeInTheDocument();
+  });
 });

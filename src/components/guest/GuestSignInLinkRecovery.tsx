@@ -16,6 +16,8 @@ import {
 export interface GuestSignInLinkRecoveryProps {
   className?: string;
   headingLevel?: 'h2' | 'h3' | 'h4';
+  hostContactHref?: string | null;
+  onFocusHostContact?: () => void;
 }
 
 const LOOKUP_MODE_CONFIG: Record<
@@ -44,6 +46,8 @@ const LOOKUP_MODE_CONFIG: Record<
 export function GuestSignInLinkRecovery({
   className,
   headingLevel = 'h3',
+  hostContactHref,
+  onFocusHostContact,
 }: GuestSignInLinkRecoveryProps) {
   const uid = useId();
   const inputId = `guest-recovery-identifier-${uid}`;
@@ -172,15 +176,39 @@ export function GuestSignInLinkRecovery({
             />
             <p className="font-medium leading-relaxed">{confirmationMessage}</p>
           </div>
-          <div>
-            <button
-              ref={resetButtonRef}
-              type="button"
-              onClick={handleReset}
-              className="text-xs font-semibold underline underline-offset-2 text-emerald-900 dark:text-emerald-200 hover:opacity-80 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary,#B91C1C)]"
-            >
-              Try another email or guest name
-            </button>
+          <div className="space-y-2">
+            <div>
+              <button
+                ref={resetButtonRef}
+                type="button"
+                onClick={handleReset}
+                className="text-xs font-semibold underline underline-offset-2 text-emerald-900 dark:text-emerald-200 hover:opacity-80 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary,#B91C1C)]"
+              >
+                Try another email or guest name
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-emerald-900 dark:text-emerald-200">
+              Didn&apos;t receive a link?{' '}
+              {hostContactHref ? (
+                <a
+                  href={hostContactHref}
+                  onClick={
+                    onFocusHostContact
+                      ? (e) => {
+                        e.preventDefault();
+                        onFocusHostContact();
+                      }
+                      : undefined
+                  }
+                  className="font-semibold underline underline-offset-2 text-emerald-950 dark:text-emerald-100 hover:opacity-80 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary,#B91C1C)]"
+                >
+                  Contact the hosts below
+                </a>
+              ) : (
+                'Contact the hosts directly using the details on your invitation'
+              )}
+              .
+            </p>
           </div>
         </div>
       ) : (
