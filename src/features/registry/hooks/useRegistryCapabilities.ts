@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { apiClient } from '@/lib/apiClient';
 import { isValidStripePublishableKey, type StripeCapability } from '@/lib/stripe.client';
+import { isFeatureEnabled } from '@/lib/modules';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import { useGuestSession } from '../context/GuestSessionContext';
@@ -21,6 +22,7 @@ export function notifyCapabilitiesRefresh(): void {
 }
 
 interface RegistryCapabilitiesPayload extends StripeCapability {
+  groupGiftingEnabled?: boolean;
   giftAccessTier?: RegistryGiftAccessTier;
   shippingDisclosureTier?: ShippingDisclosureTier;
   maxPendingReservations?: number;
@@ -31,6 +33,7 @@ interface RegistryCapabilitiesPayload extends StripeCapability {
 }
 
 interface NormalizedCapabilities extends StripeCapability {
+  groupGiftingEnabled: boolean;
   giftAccessTier: RegistryGiftAccessTier;
   shippingDisclosureTier: ShippingDisclosureTier;
   maxPendingReservations: number;
@@ -47,6 +50,7 @@ function getClientEnvCapabilityFallback(): NormalizedCapabilities {
   return {
     cardCheckoutEnabled: valid,
     stripePublishableKey: valid && envKey ? envKey.trim() : null,
+    groupGiftingEnabled: true,
     giftAccessTier: 'PASSCODE_GUESTS',
     shippingDisclosureTier: 'PASSCODE_GUESTS',
     maxPendingReservations: 5,
@@ -121,6 +125,8 @@ export function useRegistryCapabilities(
           resolved = {
             cardCheckoutEnabled: res.cardCheckoutEnabled,
             stripePublishableKey: res.stripePublishableKey ?? null,
+            groupGiftingEnabled:
+              typeof res.groupGiftingEnabled === 'boolean' ? res.groupGiftingEnabled : true,
             giftAccessTier:
               res.giftAccessTier === 'INVITED_HOUSEHOLDS'
                 ? 'INVITED_HOUSEHOLDS'
@@ -153,6 +159,7 @@ export function useRegistryCapabilities(
         if (
           prev.cardCheckoutEnabled === resolved.cardCheckoutEnabled &&
           prev.stripePublishableKey === resolved.stripePublishableKey &&
+          prev.groupGiftingEnabled === resolved.groupGiftingEnabled &&
           prev.giftAccessTier === resolved.giftAccessTier &&
           prev.shippingDisclosureTier === resolved.shippingDisclosureTier &&
           prev.maxPendingReservations === resolved.maxPendingReservations &&
@@ -179,14 +186,24 @@ export function useRegistryCapabilities(
   }, [enabled, isDemoMode, isVerified, invitationCode, hasPasscodeSession, refreshTick]);
 
   if (enabled && isDemoMode && demo) {
+    const demoGroupGiftingEnabled = isFeatureEnabled(
+      'groupGifting',
+      demo.activeDataset.siteConfig.modules
+    );
+    const canRevealDemoHandle = demo.persona === 'admin' || demoGroupGiftingEnabled;
     return {
       cardCheckoutEnabled: true,
       stripePublishableKey: null,
+      groupGiftingEnabled: demoGroupGiftingEnabled,
       giftAccessTier: 'PASSCODE_GUESTS',
       shippingDisclosureTier: 'PASSCODE_GUESTS',
       maxPendingReservations: 5,
-      defaultPaymentHandleType: 'Venmo',
-      defaultPaymentHandle: '@alex-and-taylor',
+      defaultPaymentHandleType: canRevealDemoHandle
+        ? demo.activeDataset.siteConfig.defaultPaymentHandleType || 'Venmo'
+        : null,
+      defaultPaymentHandle: canRevealDemoHandle
+        ? demo.activeDataset.siteConfig.defaultPaymentHandle || '@alex-and-taylor'
+        : null,
       hasShippingAddress: Boolean(demo.shippingAddress),
       shippingAddress: demo.shippingAddress,
       isCapabilitiesLoading: false,
@@ -196,6 +213,7 @@ export function useRegistryCapabilities(
   return {
     cardCheckoutEnabled: state.cardCheckoutEnabled,
     stripePublishableKey: state.stripePublishableKey,
+    groupGiftingEnabled: state.groupGiftingEnabled,
     giftAccessTier: state.giftAccessTier,
     shippingDisclosureTier: state.shippingDisclosureTier,
     maxPendingReservations: state.maxPendingReservations,

@@ -1,5 +1,5 @@
 import { Profiler } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { FloorplanCanvas } from '../FloorplanCanvas';
@@ -1651,9 +1651,10 @@ describe('FloorplanCanvas component', () => {
       expect(liveRegion?.textContent).toMatch(/Placement mode exited for Gala Round 50/i);
     });
 
-    it('protects occupied seats from accidental single-click removal, confirms Enter/Space via alertdialog, and removes directly on Delete or double-click', async () => {
+    it('protects occupied seats from accidental single-click removal, opens seat management modal on click/Enter/Space, and removes directly on Delete or double-click', async () => {
       const onSelectTable = jest.fn();
       const onUnassignGuest = jest.fn();
+      const onOpenSeatAssignModal = jest.fn();
       const tableWithOccupiedSeat: SeatingTableDTO = {
         id: 'tbl-occ',
         name: 'Orchard 1',
@@ -1687,36 +1688,29 @@ describe('FloorplanCanvas component', () => {
           tables={[tableWithOccupiedSeat]}
           onSelectTable={onSelectTable}
           onUnassignGuest={onUnassignGuest}
+          onOpenSeatAssignModal={onOpenSeatAssignModal}
         />
       );
 
       const occupiedSeat = screen.getByRole('button', { name: 'Seat 1: River Song' });
 
-      // Single click selects table without unassigning guest
+      // Single click selects table and opens seat management modal without unassigning guest
       fireEvent.click(occupiedSeat);
       expect(onSelectTable).toHaveBeenCalledWith('tbl-occ');
+      expect(onOpenSeatAssignModal).toHaveBeenCalledWith('tbl-occ', 1);
       expect(onUnassignGuest).not.toHaveBeenCalled();
 
-      // Enter key opens accessible confirmation alertdialog before unassigning
+      // Enter key opens seat management modal without unassigning
+      onOpenSeatAssignModal.mockClear();
       fireEvent.keyDown(occupiedSeat, { key: 'Enter' });
-      const confirmDialog = await screen.findByRole('alertdialog');
-      expect(confirmDialog).toHaveTextContent(/Remove River Song from Orchard 1 \(Seat 1\)\?/i);
+      expect(onOpenSeatAssignModal).toHaveBeenCalledWith('tbl-occ', 1);
       expect(onUnassignGuest).not.toHaveBeenCalled();
 
-      // Cancel preserves seat assignment
-      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-      await waitFor(() => {
-        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-      });
-      expect(onUnassignGuest).not.toHaveBeenCalled();
-
-      // Space key opens confirmation alertdialog and Confirm unassigns
+      // Space key opens seat management modal without unassigning
+      onOpenSeatAssignModal.mockClear();
       fireEvent.keyDown(occupiedSeat, { key: ' ' });
-      await screen.findByRole('alertdialog');
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
-      await waitFor(() => {
-        expect(onUnassignGuest).toHaveBeenCalledWith('g-occ-1');
-      });
+      expect(onOpenSeatAssignModal).toHaveBeenCalledWith('tbl-occ', 1);
+      expect(onUnassignGuest).not.toHaveBeenCalled();
 
       // Delete key unassigns directly without confirmation prompt
       onUnassignGuest.mockClear();
@@ -2101,9 +2095,9 @@ describe('FloorplanCanvas component', () => {
         'button[data-table-id="tbl-move-dest"][data-seat-number="3"]'
       ) as HTMLButtonElement;
 
-      // Primary seat is draggable; companion +1 seat stays linked (not draggable)
+      // Primary and companion seats are both draggable (companion same-table drop uses attendee scope)
       expect(primarySeatBtn).toHaveAttribute('draggable', 'true');
-      expect(companionSeatBtn).toHaveAttribute('draggable', 'false');
+      expect(companionSeatBtn).toHaveAttribute('draggable', 'true');
       expect(primarySeatBtn.className).toContain('focus:outline-none');
       expect(primarySeatBtn.className).toContain('focus:ring-2');
       expect(primarySeatBtn.className).toContain('w-8');
@@ -2126,6 +2120,20 @@ describe('FloorplanCanvas component', () => {
 
       fireEvent.drop(sameTableOpenSeatBtn, { dataTransfer: mockDataTransfer });
       expect(onDropGuestOnTable).toHaveBeenCalledWith('g-party-2', 'tbl-move-source', 3);
+
+      // 1b. Dragging companion seat onto open chair on same table dispatches attendee-scoped move
+      onDropGuestOnTable.mockClear();
+      fireEvent.dragStart(companionSeatBtn, { dataTransfer: mockDataTransfer });
+      fireEvent.drop(sameTableOpenSeatBtn, { dataTransfer: mockDataTransfer });
+      expect(onDropGuestOnTable).toHaveBeenCalledWith(
+        'g-party-2',
+        'tbl-move-source',
+        3,
+        expect.objectContaining({
+          scope: 'attendee',
+          companionIndex: 0,
+        })
+      );
 
       // 2. Dropping a seated guest onto another guest's occupied seat is blocked (no swap)
       onDropGuestOnTable.mockClear();

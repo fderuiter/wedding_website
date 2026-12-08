@@ -166,8 +166,8 @@ export const SubEventUpdateInputSchema = deriveAdminInputSchema(SubEventBaseSche
 
 export const SubEventMemberRsvpItemSchema = z.object({
   householdMemberId: z.string().trim().min(1, 'Household member ID is required.'),
-  status: z.enum(['attending', 'declined'], {
-    message: 'Please select Attending or Declined for each household member.',
+  status: z.enum(['attending', 'declined', 'pending'], {
+    message: 'Please select Attending, Declined, or Pending for each household member.',
   }),
   mealOptionId: z.string().trim().max(100).nullable().optional(),
   dietaryNotes: z.string().trim().max(500).nullable().optional(),
@@ -208,6 +208,16 @@ export const SubEventRsvpSubmissionItemSchema = z
         code: 'custom',
         path: ['status'],
         message: 'Please select Attending or Declined before saving.',
+      });
+    } else if (
+      val.memberRsvps &&
+      val.memberRsvps.length > 0 &&
+      !val.memberRsvps.some((mr) => mr.status === 'attending' || mr.status === 'declined')
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['memberRsvps'],
+        message: 'Please select Attending or Declined for at least one household member before saving.',
       });
     }
   });

@@ -1,9 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Button } from '@/components/ui/Button';
+import { Icon } from '@/components/ui/Icon';
 import { validateRegistryItemRow, parseRegistryPrice } from '../utils/csv';
+import { useRegistryCapabilities } from '../hooks/useRegistryCapabilities';
 import { withBasePath } from '@/lib/basePath';
 
 export interface PreviewRegistryItem {
@@ -33,6 +36,7 @@ interface RegistryPreviewTableProps {
   onImport: () => void;
   isSubmitting: boolean;
   submitLabel?: string;
+  groupGiftingEnabled?: boolean;
 }
 
 export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
@@ -43,11 +47,37 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
   onImport,
   isSubmitting,
   submitLabel = 'Import Valid Items',
+  groupGiftingEnabled,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const validCount = items.filter((item) => item.isValid).length;
   const invalidCount = items.length - validCount;
+  const fundPreviewItems = items.filter(
+    (item) => item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND'
+  );
+  const physicalGroupPreviewItems = items.filter(
+    (item) =>
+      item.itemType !== 'CASH_FUND' &&
+      item.itemType !== 'EXPERIENCE_FUND' &&
+      Boolean(item.isGroupGift)
+  );
+  const hasGroupOrFundRows =
+    fundPreviewItems.length > 0 || physicalGroupPreviewItems.length > 0;
+  const {
+    groupGiftingEnabled: detectedGroupGiftingEnabled,
+    isCapabilitiesLoading,
+  } = useRegistryCapabilities({
+    enabled: groupGiftingEnabled === undefined && hasGroupOrFundRows,
+  });
+  const effectiveGroupGiftingEnabled =
+    groupGiftingEnabled !== undefined
+      ? groupGiftingEnabled
+      : isCapabilitiesLoading
+        ? true
+        : detectedGroupGiftingEnabled;
+  const showGroupGiftingDisabledWarning =
+    !effectiveGroupGiftingEnabled && hasGroupOrFundRows;
 
   const handleFieldChange = (
     id: string,
@@ -135,6 +165,54 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
           </Button>
         </div>
       </div>
+
+      {showGroupGiftingDisabledWarning && (
+        <div
+          role="alert"
+          data-testid="preview-table-group-gifting-disabled-warning"
+          className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-sm space-y-1"
+        >
+          <p className="font-semibold flex items-center gap-1.5">
+            <Icon name="AlertTriangle" className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>Group Gifting Is Currently Disabled</span>
+          </p>
+          <p className="text-xs leading-relaxed">
+            Imported items will preserve your settings, but while Group Gifting is off:{' '}
+            {fundPreviewItems.length > 0 && (
+              <>
+                {fundPreviewItems.length}{' '}
+                {fundPreviewItems.length === 1 ? 'fund will' : 'funds will'} be hidden from guests (
+                <span className="font-semibold">
+                  {fundPreviewItems.map((f) => f.name || 'Untitled').join(', ')}
+                </span>
+                )
+                {physicalGroupPreviewItems.length > 0 ? '; and ' : '.'}
+              </>
+            )}
+            {physicalGroupPreviewItems.length > 0 && (
+              <>
+                {physicalGroupPreviewItems.length}{' '}
+                {physicalGroupPreviewItems.length === 1
+                  ? 'physical group gift will'
+                  : 'physical group gifts will'}{' '}
+                appear to guests as standard single-buyer gifts (
+                <span className="font-semibold">
+                  {physicalGroupPreviewItems.map((g) => g.name || 'Untitled').join(', ')}
+                </span>
+                ).
+              </>
+            )}{' '}
+            Re-enable Group Gifting in{' '}
+            <Link
+              href="/admin/dashboard/settings"
+              className="font-semibold underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+            >
+              Site Settings
+            </Link>
+            .
+          </p>
+        </div>
+      )}
 
       {/* Table view */}
       <div className="overflow-x-auto rounded-lg border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900">
@@ -245,41 +323,48 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                           </label>
                         </div>
                         {item.isGroupGift && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                            <div>
-                              <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
-                                Payment Service
-                              </label>
-                              <select
-                                value={item.paymentHandleType || ''}
-                                onChange={(e) =>
-                                  handleFieldChange(item.id, 'paymentHandleType', e.target.value)
-                                }
-                                className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
-                                aria-label="Edit payment service"
-                              >
-                                <option value="">Default / None</option>
-                                <option value="Venmo">Venmo</option>
-                                <option value="PayPal">PayPal</option>
-                                <option value="Cash App">Cash App</option>
-                                <option value="Zelle">Zelle</option>
-                                <option value="Custom">Custom / Other</option>
-                              </select>
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
-                                Payment Handle
-                              </label>
-                              <input
-                                type="text"
-                                value={item.paymentHandle || ''}
-                                onChange={(e) =>
-                                  handleFieldChange(item.id, 'paymentHandle', e.target.value)
-                                }
-                                placeholder="@couple-handle"
-                                className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2.5 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
-                                aria-label="Edit payment handle"
-                              />
+                          <div className="space-y-1.5 pt-1">
+                            {!effectiveGroupGiftingEnabled && (
+                              <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                                Group Gifting is disabled in Site Settings; guests will see physical items as single-buyer gifts until re-enabled.
+                              </p>
+                            )}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
+                                  Payment Service
+                                </label>
+                                <select
+                                  value={item.paymentHandleType || ''}
+                                  onChange={(e) =>
+                                    handleFieldChange(item.id, 'paymentHandleType', e.target.value)
+                                  }
+                                  className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                  aria-label="Edit payment service"
+                                >
+                                  <option value="">Default / None</option>
+                                  <option value="Venmo">Venmo</option>
+                                  <option value="PayPal">PayPal</option>
+                                  <option value="Cash App">Cash App</option>
+                                  <option value="Zelle">Zelle</option>
+                                  <option value="Custom">Custom / Other</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
+                                  Payment Handle
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.paymentHandle || ''}
+                                  onChange={(e) =>
+                                    handleFieldChange(item.id, 'paymentHandle', e.target.value)
+                                  }
+                                  placeholder="@couple-handle"
+                                  className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2.5 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                  aria-label="Edit payment handle"
+                                />
+                              </div>
                             </div>
                           </div>
                         )}

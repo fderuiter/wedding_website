@@ -974,6 +974,114 @@ function HouseholdRsvpWorkspaceComponent({
     void handleSaveRosterOnly();
   }, [handleSaveRosterOnly]);
 
+  const handleSubmitSingle = useCallback(
+    async (subEventId: string) => {
+      if (!effectiveRsvpOpen || rsvpManager.isAnySubmitting) return;
+
+      const nextPartyErrors: Record<string, string> = {};
+      const externalIssues: string[] = [];
+
+      if (isRelationalMode) {
+        const targetState =
+          rsvpManager.eventsMap[subEventId] ?? rsvpManager.getRsvpState(subEventId);
+        for (const member of partyDrafts) {
+          const trimmedName = member.fullName.trim();
+          const mr = targetState.current.memberRsvps?.find(
+            (r) => r.householdMemberId === member.id
+          );
+          const isAttendingThisEvent = mr?.status === 'attending';
+
+          if (member.role === 'PLUS_ONE') {
+            if (trimmedName && isPlaceholderPlusOneName(trimmedName)) {
+              nextPartyErrors[member.id] =
+                'Please enter a real full name instead of a placeholder like "Plus-One #1".';
+              externalIssues.push("Plus-One companion's full name in Household Party");
+            } else if (isAttendingThisEvent && !trimmedName) {
+              nextPartyErrors[member.id] =
+                'Please enter the full name for your attending plus-one guest.';
+            }
+          } else if (!trimmedName) {
+            nextPartyErrors[member.id] = 'Please enter a full name for this household member.';
+            externalIssues.push('household member full name in Household Party');
+          }
+        }
+      }
+
+      setPartyFieldErrors(nextPartyErrors);
+
+      const partyMembersForSubmit: SubEventRsvpPartyMemberUpdate[] | undefined = isRelationalMode
+        ? partyDrafts
+          .filter((m) => {
+            if (m.role === 'PLUS_ONE' && !m.fullName.trim()) {
+              return Boolean(m.dietaryNotes.trim() !== m.baselineDietaryNotes.trim());
+            }
+            return (
+              isPartyMemberDraftDirty(m) || (m.role === 'PLUS_ONE' && Boolean(m.fullName.trim()))
+            );
+          })
+          .filter((m) => Boolean(m.fullName.trim()) && !isPlaceholderPlusOneName(m.fullName))
+          .map((m) => ({
+            id: m.id,
+            fullName: m.fullName.trim(),
+            dietaryNotes: m.dietaryNotes.trim() || null,
+          }))
+        : undefined;
+
+      const ok = await rsvpManager.submitSingle(subEventId, {
+        partyMembers: partyMembersForSubmit,
+        externalIssues,
+      });
+
+      if (!ok) {
+        setValidationAttemptSeq((s) => s + 1);
+        return;
+      }
+
+      const otherDirtyEventsRemain = Object.entries(rsvpManager.eventsMap).some(
+        ([id, st]) => id !== subEventId && st.isDirty
+      );
+      if (!otherDirtyEventsRemain) {
+        cancelPendingDraftTimers();
+        safeWriteSessionJson(storageKey, null);
+        lastServerSyncedJsonRef.current = '';
+        setDraftSyncStatus(null);
+        onDraftStatusChangeRef.current?.(null);
+      }
+
+      if (isRelationalMode) {
+        const resetDrafts = partyDraftsRef.current.map((m) => ({
+          ...m,
+          baselineFullName: m.fullName.trim(),
+          baselineEmail: m.email.trim(),
+          baselinePhone: m.phone.trim(),
+          baselineDietaryNotes: m.dietaryNotes,
+        }));
+        partyDraftsRef.current = resetDrafts;
+        setPartyDrafts(resetDrafts);
+      } else {
+        setLegacyBaselineStandingDietary(legacyStandingDietary);
+      }
+      onSubmitted?.();
+    },
+    [
+      cancelPendingDraftTimers,
+      effectiveRsvpOpen,
+      isRelationalMode,
+      legacyStandingDietary,
+      onSubmitted,
+      partyDrafts,
+      rsvpManager,
+      storageKey,
+    ]
+  );
+
+  const handleSubmitSingleClick = useCallback(
+    (subEventId: string) => {
+      void handleSubmitSingle(subEventId);
+    },
+    [handleSubmitSingle]
+  );
+
   const handleSubmitAll = useCallback(async () => {
     if (!effectiveRsvpOpen || rsvpManager.isAnySubmitting) return;
 
@@ -1252,7 +1360,7 @@ function HouseholdRsvpWorkspaceComponent({
                 data-testid="rsvp-workspace-submit-all"
                 className="self-start sm:self-center shrink-0"
               >
-                {rsvpManager.isAnySubmitting ? 'Submitting RSVPs...' : 'Submit All RSVPs'}
+                {rsvpManager.isAnySubmitting ? 'Saving RSVPs...' : 'Save Responded RSVPs'}
               </Button>
             )}
           </div>
@@ -1278,6 +1386,7 @@ function HouseholdRsvpWorkspaceComponent({
                 hasWorkspaceAlert={hasWorkspaceAlert}
                 onUpdateRsvp={rsvpManager.updateRsvp}
                 onUpdateMemberRsvp={rsvpManager.updateMemberRsvp}
+                onSubmitSingle={effectiveRsvpOpen ? handleSubmitSingleClick : undefined}
               />
             ))}
           </div>
@@ -1291,7 +1400,7 @@ function HouseholdRsvpWorkspaceComponent({
                 onClick={() => void handleSubmitAll()}
                 data-testid="rsvp-workspace-submit-all-bottom"
               >
-                {rsvpManager.isAnySubmitting ? 'Submitting RSVPs...' : 'Submit All RSVPs'}
+                {rsvpManager.isAnySubmitting ? 'Saving RSVPs...' : 'Save Responded RSVPs'}
               </Button>
             </div>
           )}

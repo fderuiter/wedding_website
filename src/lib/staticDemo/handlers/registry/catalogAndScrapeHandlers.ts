@@ -1,5 +1,10 @@
 import { sanitizeExternalRegistryHref } from '@/utils/externalRegistryPresets';
 import { findSeededRegistryItemById } from '@/lib/sampleData/builder';
+import { isFeatureEnabled } from '@/lib/modules';
+import {
+  projectGuestRegistryItem,
+  projectGuestRegistryItems,
+} from '@/lib/registry/groupGiftingProjection';
 import type {
   DemoExternalRegistryRecord,
   DemoRegistryItemRecord,
@@ -13,6 +18,7 @@ import {
   wrapMiddlewareJson,
 } from '../../responseHelpers';
 import {
+  getActiveAppConfig,
   pushAuditVersion,
   recalculateRegistryItemTotals,
   toRegistryItemDto,
@@ -40,13 +46,18 @@ export async function handleRegistryCatalogAndScrapeRoutes(
     const snapshot = store.getSnapshot();
     const includeHidden =
       searchParams.get('includeHidden') === 'true' && snapshot.isAdminAuthenticated;
+    const excludeSample = searchParams.get('includeSample') === 'false';
     const stores = [...(snapshot.externalRegistry ?? [])]
-      .filter((s) => includeHidden || s.isVisible)
+      .filter(
+        (s) =>
+          (includeHidden || s.isVisible) &&
+          (!excludeSample || !s.isSample),
+      )
       .sort(
         (a, b) =>
           a.displayOrder - b.displayOrder || a.createdAt.localeCompare(b.createdAt),
       )
-      .map((s) => ({ ...s }));
+      .map((s) => ({ ...s, isSample: Boolean(s.isSample) }));
     return wrapMiddlewareJson({ stores });
   }
 
@@ -160,7 +171,15 @@ export async function handleRegistryCatalogAndScrapeRoutes(
           maskPublic: !snapshot.isAdminAuthenticated,
         }),
       );
-    return wrapMiddlewareJson(items);
+    const groupGiftingEnabled = isFeatureEnabled(
+      'groupGifting',
+      getActiveAppConfig(snapshot).modules,
+    );
+    const responseItems =
+      !snapshot.isAdminAuthenticated && !groupGiftingEnabled
+        ? projectGuestRegistryItems(items, false)
+        : items;
+    return wrapMiddlewareJson(responseItems);
   }
 
   if (pathname === '/api/registry/items' && method === 'POST') {
@@ -326,21 +345,38 @@ export async function handleRegistryCatalogAndScrapeRoutes(
     const itemId = decodeURIComponent(itemMatch[1]);
     if (method === 'GET') {
       const snapshot = store.getSnapshot();
+      const groupGiftingEnabled = isFeatureEnabled(
+        'groupGifting',
+        getActiveAppConfig(snapshot).modules,
+      );
       const item = snapshot.registryItem.find((r) => r.id === itemId);
       if (!item) {
         const seededFallback = findSeededRegistryItemById(itemId, {
           includeContributors: snapshot.isAdminAuthenticated,
         });
         if (seededFallback) {
+          if (!snapshot.isAdminAuthenticated && !groupGiftingEnabled) {
+            const projected = projectGuestRegistryItem(seededFallback, false);
+            if (!projected) {
+              return errorJson(404, 'Registry item not found');
+            }
+            return wrapMiddlewareJson(projected);
+          }
           return wrapMiddlewareJson(seededFallback);
         }
         return errorJson(404, 'Registry item not found');
       }
-      return wrapMiddlewareJson(
-        toRegistryItemDto(snapshot, item, {
-          maskPublic: !snapshot.isAdminAuthenticated,
-        }),
-      );
+      const dto = toRegistryItemDto(snapshot, item, {
+        maskPublic: !snapshot.isAdminAuthenticated,
+      });
+      if (!snapshot.isAdminAuthenticated && !groupGiftingEnabled) {
+        const projected = projectGuestRegistryItem(dto, false);
+        if (!projected) {
+          return errorJson(404, 'Registry item not found');
+        }
+        return wrapMiddlewareJson(projected);
+      }
+      return wrapMiddlewareJson(dto);
     }
 
     if (method === 'PUT') {

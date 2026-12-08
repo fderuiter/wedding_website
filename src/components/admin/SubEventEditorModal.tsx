@@ -203,6 +203,20 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
   };
 
   const isEditMode = Boolean(editingEvent);
+  const savedQuestionIds = useMemo(
+    () => new Set((editingEvent?.customQuestions ?? []).map((q) => q.id)),
+    [editingEvent]
+  );
+  const savedMealIds = useMemo(
+    () => new Set((editingEvent?.mealOptions ?? []).map((m) => m.id)),
+    [editingEvent]
+  );
+  const [pendingRemoval, setPendingRemoval] = useState<
+    | { kind: 'question'; index: number; label: string }
+    | { kind: 'choice'; questionIndex: number; choiceIndex: number; label: string }
+    | { kind: 'meal'; index: number; label: string }
+    | null
+  >(null);
   const resolvedTimezone = timezone?.trim() || 'America/Chicago';
   const friendlyTimezone = formatFriendlyTimezone(resolvedTimezone);
   const timezoneBadgeLabel =
@@ -298,9 +312,22 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
     applyNextMealOptions(next);
   };
 
-  const handleRemoveMealOption = (index: number) => {
+  const performRemoveMealOption = (index: number) => {
     applyNextMealOptions(mealOptions.filter((_, idx) => idx !== index));
     if (validationError) setValidationError(null);
+  };
+
+  const handleRemoveMealOption = (index: number) => {
+    const target = mealOptions[index];
+    if (isEditMode && target && savedMealIds.has(target.id)) {
+      setPendingRemoval({
+        kind: 'meal',
+        index,
+        label: target.label.trim() || `Meal option #${index + 1}`,
+      });
+      return;
+    }
+    performRemoveMealOption(index);
   };
 
   const handleAddCustomQuestion = () => {
@@ -359,7 +386,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
     applyNextCustomQuestions(next);
   };
 
-  const handleRemoveCustomQuestion = (index: number) => {
+  const performRemoveCustomQuestion = (index: number) => {
     const removed = customQuestions[index];
     if (removed) {
       setChoiceOrigins((prev) => {
@@ -370,6 +397,19 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
     }
     applyNextCustomQuestions(customQuestions.filter((_, idx) => idx !== index));
     if (validationError) setValidationError(null);
+  };
+
+  const handleRemoveCustomQuestion = (index: number) => {
+    const target = customQuestions[index];
+    if (isEditMode && target && savedQuestionIds.has(target.id)) {
+      setPendingRemoval({
+        kind: 'question',
+        index,
+        label: target.prompt.trim() || `Custom question #${index + 1}`,
+      });
+      return;
+    }
+    performRemoveCustomQuestion(index);
   };
 
   const handleAddQuestionChoice = (questionIndex: number) => {
@@ -405,7 +445,7 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
     if (validationError) setValidationError(null);
   };
 
-  const handleRemoveQuestionChoice = (questionIndex: number, choiceIndex: number) => {
+  const performRemoveQuestionChoice = (questionIndex: number, choiceIndex: number) => {
     const targetQuestion = customQuestions[questionIndex];
     if (targetQuestion) {
       setChoiceOrigins((prev) => {
@@ -425,6 +465,33 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
       )
     );
     if (validationError) setValidationError(null);
+  };
+
+  const handleRemoveQuestionChoice = (questionIndex: number, choiceIndex: number) => {
+    const targetQuestion = customQuestions[questionIndex];
+    const originVal = targetQuestion ? (choiceOrigins[targetQuestion.id]?.[choiceIndex] ?? null) : null;
+    if (isEditMode && targetQuestion && savedQuestionIds.has(targetQuestion.id) && originVal) {
+      setPendingRemoval({
+        kind: 'choice',
+        questionIndex,
+        choiceIndex,
+        label: targetQuestion.options[choiceIndex]?.trim() || originVal,
+      });
+      return;
+    }
+    performRemoveQuestionChoice(questionIndex, choiceIndex);
+  };
+
+  const handleConfirmPendingRemoval = () => {
+    if (!pendingRemoval) return;
+    if (pendingRemoval.kind === 'question') {
+      performRemoveCustomQuestion(pendingRemoval.index);
+    } else if (pendingRemoval.kind === 'choice') {
+      performRemoveQuestionChoice(pendingRemoval.questionIndex, pendingRemoval.choiceIndex);
+    } else if (pendingRemoval.kind === 'meal') {
+      performRemoveMealOption(pendingRemoval.index);
+    }
+    setPendingRemoval(null);
   };
 
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
@@ -569,544 +636,587 @@ const SubEventEditorForm: React.FC<SubEventEditorFormProps> = ({
     }
   };
 
+  const pendingRemovalTitle =
+    pendingRemoval?.kind === 'question'
+      ? 'Remove Custom RSVP Question'
+      : pendingRemoval?.kind === 'choice'
+        ? 'Remove Choice Option'
+        : 'Remove Meal Option';
+
+  const pendingRemovalDescription =
+    pendingRemoval?.kind === 'question'
+      ? `Are you sure you want to remove "${pendingRemoval.label}"? Any existing guest responses and saved drafts for this question will be permanently pruned when you save this sub-event.`
+      : pendingRemoval?.kind === 'choice'
+        ? `Are you sure you want to remove choice "${pendingRemoval.label}"? Any existing guest responses and saved drafts referencing this option will be permanently pruned when you save this sub-event.`
+        : pendingRemoval?.kind === 'meal'
+          ? `Are you sure you want to remove meal option "${pendingRemoval.label}"? Any existing guest meal selections and saved drafts referencing this entrée will be permanently pruned when you save this sub-event.`
+          : '';
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      {activeAlertMessage && (
-        <div
-          id={scheduleErrorAlertId}
-          role="alert"
-          className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-950/40 dark:border-red-800 px-3.5 py-2.5 text-sm text-red-700 dark:text-red-300 font-medium"
-        >
-          {activeAlertMessage}
-        </div>
-      )}
-
-      <FormGroup>
-        <Label>Title *</Label>
-        <Input
-          type="text"
-          required
-          value={title}
-          onChange={(e) => {
-            const val = e.target.value;
-            setTitle(val);
-            updateSnapshotField('title', val);
-            if (validationError) setValidationError(null);
-          }}
-          placeholder="e.g. Rehearsal Dinner"
-        />
-      </FormGroup>
-
-      <div className="space-y-2" data-testid="sub-event-schedule-section">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+    <>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {activeAlertMessage && (
           <div
-            id={timezoneBadgeId}
-            data-testid="sub-event-timezone-badge"
-            className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+            id={scheduleErrorAlertId}
+            role="alert"
+            className="rounded-lg border border-red-300 bg-red-50 dark:bg-red-950/40 dark:border-red-800 px-3.5 py-2.5 text-sm text-red-700 dark:text-red-300 font-medium"
           >
-            <svg
-              aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-              />
-            </svg>
-            <span>{timezoneBadgeLabel}</span>
-          </div>
-        </div>
-        <p id={scheduleHelperId} className="text-xs italic text-gray-600 dark:text-zinc-300">
-          Leave Start Time blank to hide Add to Calendar until confirmed.
-        </p>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-          <FormGroup state={missingStartWithEnd ? 'error' : 'default'}>
-            <Label>Start Time (Optional)</Label>
-            <Input
-              type="datetime-local"
-              value={startTime}
-              aria-describedby={scheduleDescribedBy}
-              onChange={(e) => {
-                const val = e.target.value;
-                setStartTime(val);
-                updateSnapshotField('startTime', val);
-                if (validationError) setValidationError(null);
-              }}
-            />
-          </FormGroup>
-
-          <FormGroup state={scheduleInvalid ? 'error' : 'default'}>
-            <Label>End Time (Optional)</Label>
-            <Input
-              type="datetime-local"
-              value={endTime}
-              min={startTime || undefined}
-              aria-describedby={scheduleDescribedBy}
-              onChange={(e) => {
-                const val = e.target.value;
-                setEndTime(val);
-                updateSnapshotField('endTime', val);
-                if (validationError) setValidationError(null);
-              }}
-            />
-          </FormGroup>
-        </div>
-      </div>
-
-      <div className="space-y-3 pt-1" data-testid="sub-event-location-section">
-        <AddressLookupInput
-          label="Search Venue or Street Address"
-          placeholder="Search place name or street address..."
-          onSelect={handleAddressSelect}
-        />
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FormGroup>
-            <Label>Location Name</Label>
-            <Input
-              type="text"
-              value={locationName}
-              onChange={(e) => {
-                const val = e.target.value;
-                setLocationName(val);
-                updateSnapshotField('locationName', val);
-              }}
-              placeholder="e.g. The Grand Ballroom"
-            />
-          </FormGroup>
-
-          <FormGroup>
-            <Label>Street Address</Label>
-            <Input
-              type="text"
-              value={location}
-              onChange={(e) => {
-                const val = e.target.value;
-                setLocation(val);
-                updateSnapshotField('location', val);
-              }}
-              placeholder="e.g. 500 Lake Shore Dr, Chicago, IL"
-            />
-          </FormGroup>
-        </div>
-      </div>
-
-      <FormGroup>
-        <Label>Category</Label>
-        <Input
-          type="text"
-          value={category}
-          onChange={(e) => {
-            const val = e.target.value;
-            setCategory(val);
-            updateSnapshotField('category', val);
-          }}
-          placeholder="e.g. Dining"
-        />
-      </FormGroup>
-
-      <div className="space-y-2" data-testid="sub-event-attire-section">
-        <FormGroup>
-          <Label>Dress Code / Attire (Optional)</Label>
-          <Input
-            type="text"
-            maxLength={300}
-            value={attireRules}
-            onChange={(e) => {
-              const val = e.target.value;
-              setAttireRules(val);
-              updateSnapshotField('attireRules', val);
-              if (validationError) setValidationError(null);
-            }}
-            placeholder="e.g. Cocktail Attire"
-          />
-        </FormGroup>
-        <div
-          className="flex flex-wrap gap-1.5 pt-0.5"
-          role="group"
-          aria-label="Dress code suggestions"
-        >
-          {ATTIRE_SUGGESTION_CHIPS.map((chip) => {
-            const isSelected = attireRules.trim().toLowerCase() === chip.toLowerCase();
-            return (
-              <button
-                key={chip}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => handleSelectAttireChip(chip)}
-                className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                  isSelected
-                    ? 'border-rose-300 bg-rose-50 font-semibold text-rose-900 dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200'
-                    : 'border-gray-200 bg-gray-100 text-gray-700 hover:bg-gray-200 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
-                }`}
-              >
-                {isSelected && <span aria-hidden="true">✓&nbsp;</span>}
-                <span>{chip}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <FormGroup>
-        <Label>Description</Label>
-        <Textarea
-          rows={2}
-          value={description}
-          onChange={(e) => {
-            const val = e.target.value;
-            setDescription(val);
-            updateSnapshotField('description', val);
-          }}
-          placeholder="e.g. Invitation-only dinner for wedding party"
-        />
-      </FormGroup>
-
-      <FormGroup>
-        <div className="flex items-center gap-2 pt-1">
-          <Checkbox
-            checked={isPrivate}
-            onChange={(e) => {
-              const val = e.target.checked;
-              setIsPrivate(val);
-              updateSnapshotField('isPrivate', val);
-            }}
-          />
-          <Label className="font-medium cursor-pointer">
-            Private Sub-Event (requires explicit access assignment)
-          </Label>
-        </div>
-      </FormGroup>
-
-      {/* Entrée / Meal Options List Editor */}
-      <div
-        className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-gray-50/60 dark:bg-zinc-800/40 p-3.5 space-y-3"
-        data-testid="meal-options-editor"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
-              Entrée / Meal Options ({mealOptions.length})
-            </h3>
-            <p className="text-xs text-gray-500 dark:text-zinc-400">
-              Optional: configure plated dinner entrées and dietary tags for attending guests.
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={handleAddMealOption}
-            disabled={isSaving}
-          >
-            + Add Meal Option
-          </Button>
-        </div>
-
-        {mealOptions.length > 0 && (
-          <div className="space-y-3">
-            {mealOptions.map((option, index) => (
-              <div
-                key={option.id}
-                className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/70 p-3 space-y-2.5"
-                data-testid={`meal-option-row-${index}`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-zinc-300">
-                    Meal Option #{index + 1}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      aria-label={`Move meal option ${option.label || `#${index + 1}`} up`}
-                      disabled={index === 0 || isSaving}
-                      onClick={() => handleMoveMealOption(index, -1)}
-                    >
-                      ↑ Up
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      aria-label={`Move meal option ${option.label || `#${index + 1}`} down`}
-                      disabled={index === mealOptions.length - 1 || isSaving}
-                      onClick={() => handleMoveMealOption(index, 1)}
-                    >
-                      ↓ Down
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      aria-label={`Remove meal option ${option.label || `#${index + 1}`}`}
-                      disabled={isSaving}
-                      onClick={() => handleRemoveMealOption(index)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <FormGroup>
-                    <Label htmlFor={`meal-label-${option.id}`}>Entrée Name *</Label>
-                    <Input
-                      id={`meal-label-${option.id}`}
-                      type="text"
-                      value={option.label}
-                      onChange={(e) =>
-                        handleUpdateMealOption(index, { label: e.target.value })
-                      }
-                      placeholder="e.g. Herb-Crusted Salmon"
-                    />
-                  </FormGroup>
-
-                  <FormGroup>
-                    <Label htmlFor={`meal-desc-${option.id}`}>Description (Optional)</Label>
-                    <Input
-                      id={`meal-desc-${option.id}`}
-                      type="text"
-                      value={option.description || ''}
-                      onChange={(e) =>
-                        handleUpdateMealOption(index, { description: e.target.value })
-                      }
-                      placeholder="e.g. Wild rice & lemon butter"
-                    />
-                  </FormGroup>
-                </div>
-
-                <fieldset className="space-y-1.5">
-                  <legend className="text-xs font-semibold text-gray-700 dark:text-zinc-300">
-                    Dietary Tags
-                  </legend>
-                  <div className="flex flex-wrap gap-2">
-                    {DIETARY_TAG_OPTIONS.map((tag) => {
-                      const checked = option.dietaryTags.includes(tag);
-                      return (
-                        <label
-                          key={tag}
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
-                            checked
-                              ? 'border-red-600 bg-red-50 text-red-900 dark:border-red-500 dark:bg-red-950/50 dark:text-red-200'
-                              : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            className="h-3.5 w-3.5 rounded border-gray-300 text-red-700 focus:ring-red-600"
-                            checked={checked}
-                            onChange={() => handleToggleMealTag(index, tag)}
-                          />
-                          <span>{tag}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </fieldset>
-              </div>
-            ))}
+            {activeAlertMessage}
           </div>
         )}
-      </div>
 
-      {/* Custom RSVP Questions List Editor */}
-      <div
-        className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-gray-50/60 dark:bg-zinc-800/40 p-3.5 space-y-3"
-        data-testid="custom-questions-editor"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
-              Custom RSVP Questions ({customQuestions.length})
-            </h3>
-            <p className="text-xs text-gray-500 dark:text-zinc-400">
-              Optional: ask attending guests text or multiple-choice prompts (e.g. shuttle, song requests).
-            </p>
+        <FormGroup>
+          <Label>Title *</Label>
+          <Input
+            type="text"
+            required
+            value={title}
+            onChange={(e) => {
+              const val = e.target.value;
+              setTitle(val);
+              updateSnapshotField('title', val);
+              if (validationError) setValidationError(null);
+            }}
+            placeholder="e.g. Rehearsal Dinner"
+          />
+        </FormGroup>
+
+        <div className="space-y-2" data-testid="sub-event-schedule-section">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              id={timezoneBadgeId}
+              data-testid="sub-event-timezone-badge"
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              <svg
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                />
+              </svg>
+              <span>{timezoneBadgeLabel}</span>
+            </div>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={handleAddCustomQuestion}
-            disabled={isSaving}
-          >
-            + Add Question
-          </Button>
+          <p id={scheduleHelperId} className="text-xs italic text-gray-600 dark:text-zinc-300">
+            Leave Start Time blank to hide Add to Calendar until confirmed.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+            <FormGroup state={missingStartWithEnd ? 'error' : 'default'}>
+              <Label>Start Time (Optional)</Label>
+              <Input
+                type="datetime-local"
+                value={startTime}
+                aria-describedby={scheduleDescribedBy}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStartTime(val);
+                  updateSnapshotField('startTime', val);
+                  if (validationError) setValidationError(null);
+                }}
+              />
+            </FormGroup>
+
+            <FormGroup state={scheduleInvalid ? 'error' : 'default'}>
+              <Label>End Time (Optional)</Label>
+              <Input
+                type="datetime-local"
+                value={endTime}
+                min={startTime || undefined}
+                aria-describedby={scheduleDescribedBy}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEndTime(val);
+                  updateSnapshotField('endTime', val);
+                  if (validationError) setValidationError(null);
+                }}
+              />
+            </FormGroup>
+          </div>
         </div>
 
-        {customQuestions.length > 0 && (
-          <div className="space-y-3">
-            {customQuestions.map((question, index) => (
-              <div
-                key={question.id}
-                className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/70 p-3 space-y-2.5"
-                data-testid={`custom-question-row-${index}`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-zinc-300">
-                    Question #{index + 1}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      aria-label={`Move question ${question.prompt || `#${index + 1}`} up`}
-                      disabled={index === 0 || isSaving}
-                      onClick={() => handleMoveCustomQuestion(index, -1)}
-                    >
-                      ↑ Up
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      aria-label={`Move question ${question.prompt || `#${index + 1}`} down`}
-                      disabled={index === customQuestions.length - 1 || isSaving}
-                      onClick={() => handleMoveCustomQuestion(index, 1)}
-                    >
-                      ↓ Down
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      aria-label={`Remove question ${question.prompt || `#${index + 1}`}`}
-                      disabled={isSaving}
-                      onClick={() => handleRemoveCustomQuestion(index)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                </div>
+        <div className="space-y-3 pt-1" data-testid="sub-event-location-section">
+          <AddressLookupInput
+            label="Search Venue or Street Address"
+            placeholder="Search place name or street address..."
+            onSelect={handleAddressSelect}
+          />
 
-                <FormGroup>
-                  <Label htmlFor={`question-prompt-${question.id}`}>Question Prompt *</Label>
-                  <Input
-                    id={`question-prompt-${question.id}`}
-                    type="text"
-                    value={question.prompt}
-                    onChange={(e) =>
-                      handleUpdateCustomQuestion(index, { prompt: e.target.value })
-                    }
-                    placeholder="e.g. Will you use the hotel shuttle?"
-                  />
-                </FormGroup>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <FormGroup>
+              <Label>Location Name</Label>
+              <Input
+                type="text"
+                value={locationName}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLocationName(val);
+                  updateSnapshotField('locationName', val);
+                }}
+                placeholder="e.g. The Grand Ballroom"
+              />
+            </FormGroup>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                  <FormGroup>
-                    <Label htmlFor={`question-type-${question.id}`}>Response Type</Label>
-                    <Select
-                      id={`question-type-${question.id}`}
-                      value={question.type}
-                      onChange={(e) =>
-                        handleUpdateCustomQuestion(index, {
-                          type: e.target.value === 'choice' ? 'choice' : 'text',
-                        })
-                      }
-                    >
-                      <option value="text">Free-text answer</option>
-                      <option value="choice">Multiple choice</option>
-                    </Select>
-                  </FormGroup>
+            <FormGroup>
+              <Label>Street Address</Label>
+              <Input
+                type="text"
+                value={location}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setLocation(val);
+                  updateSnapshotField('location', val);
+                }}
+                placeholder="e.g. 500 Lake Shore Dr, Chicago, IL"
+              />
+            </FormGroup>
+          </div>
+        </div>
 
-                  <FormGroup>
-                    <div className="flex items-center gap-2 sm:pt-5">
-                      <Checkbox
-                        id={`question-required-${question.id}`}
-                        checked={question.required}
-                        onChange={(e) =>
-                          handleUpdateCustomQuestion(index, { required: e.target.checked })
-                        }
-                      />
-                      <Label
-                        htmlFor={`question-required-${question.id}`}
-                        className="font-medium cursor-pointer"
-                      >
-                        Required for attending guests
-                      </Label>
-                    </div>
-                  </FormGroup>
-                </div>
+        <FormGroup>
+          <Label>Category</Label>
+          <Input
+            type="text"
+            value={category}
+            onChange={(e) => {
+              const val = e.target.value;
+              setCategory(val);
+              updateSnapshotField('category', val);
+            }}
+            placeholder="e.g. Dining"
+          />
+        </FormGroup>
 
-                {question.type === 'choice' && (
-                  <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-gray-700 dark:text-zinc-300">
-                        Choice Options *
-                      </span>
+        <div className="space-y-2" data-testid="sub-event-attire-section">
+          <FormGroup>
+            <Label>Dress Code / Attire (Optional)</Label>
+            <Input
+              type="text"
+              maxLength={300}
+              value={attireRules}
+              onChange={(e) => {
+                const val = e.target.value;
+                setAttireRules(val);
+                updateSnapshotField('attireRules', val);
+                if (validationError) setValidationError(null);
+              }}
+              placeholder="e.g. Cocktail Attire"
+            />
+          </FormGroup>
+          <div
+            className="flex flex-wrap gap-1.5 pt-0.5"
+            role="group"
+            aria-label="Dress code suggestions"
+          >
+            {ATTIRE_SUGGESTION_CHIPS.map((chip) => {
+              const isSelected = attireRules.trim().toLowerCase() === chip.toLowerCase();
+              return (
+                <button
+                  key={chip}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => handleSelectAttireChip(chip)}
+                  className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                    isSelected
+                      ? 'border-rose-300 bg-rose-50 font-semibold text-rose-900 dark:border-rose-700 dark:bg-rose-950/50 dark:text-rose-200'
+                      : 'border-gray-200 bg-gray-100 text-gray-700 hover:bg-gray-200 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  {isSelected && <span aria-hidden="true">✓&nbsp;</span>}
+                  <span>{chip}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <FormGroup>
+          <Label>Description</Label>
+          <Textarea
+            rows={2}
+            value={description}
+            onChange={(e) => {
+              const val = e.target.value;
+              setDescription(val);
+              updateSnapshotField('description', val);
+            }}
+            placeholder="e.g. Invitation-only dinner for wedding party"
+          />
+        </FormGroup>
+
+        <FormGroup>
+          <div className="flex items-center gap-2 pt-1">
+            <Checkbox
+              checked={isPrivate}
+              onChange={(e) => {
+                const val = e.target.checked;
+                setIsPrivate(val);
+                updateSnapshotField('isPrivate', val);
+              }}
+            />
+            <Label className="font-medium cursor-pointer">
+              Private Sub-Event (requires explicit access assignment)
+            </Label>
+          </div>
+        </FormGroup>
+
+        {/* Entrée / Meal Options List Editor */}
+        <div
+          className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-gray-50/60 dark:bg-zinc-800/40 p-3.5 space-y-3"
+          data-testid="meal-options-editor"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
+                Entrée / Meal Options ({mealOptions.length})
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-zinc-400">
+                Optional: configure plated dinner entrées and dietary tags for attending guests.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleAddMealOption}
+              disabled={isSaving}
+            >
+              + Add Meal Option
+            </Button>
+          </div>
+
+          {mealOptions.length > 0 && (
+            <div className="space-y-3">
+              {mealOptions.map((option, index) => (
+                <div
+                  key={option.id}
+                  className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/70 p-3 space-y-2.5"
+                  data-testid={`meal-option-row-${index}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-zinc-300">
+                      Meal Option #{index + 1}
+                    </span>
+                    <div className="flex items-center gap-1">
                       <Button
                         type="button"
                         variant="secondary"
                         size="sm"
-                        onClick={() => handleAddQuestionChoice(index)}
-                        disabled={isSaving}
+                        aria-label={`Move meal option ${option.label || `#${index + 1}`} up`}
+                        disabled={index === 0 || isSaving}
+                        onClick={() => handleMoveMealOption(index, -1)}
                       >
-                        + Add Choice
+                        ↑ Up
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`Move meal option ${option.label || `#${index + 1}`} down`}
+                        disabled={index === mealOptions.length - 1 || isSaving}
+                        onClick={() => handleMoveMealOption(index, 1)}
+                      >
+                        ↓ Down
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        aria-label={`Remove meal option ${option.label || `#${index + 1}`}`}
+                        disabled={isSaving}
+                        onClick={() => handleRemoveMealOption(index)}
+                      >
+                        Remove
                       </Button>
                     </div>
-                    <div className="space-y-2">
-                      {question.options.map((choiceVal, cIdx) => (
-                        <div key={`${question.id}-opt-${cIdx}`} className="flex items-center gap-2">
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <FormGroup>
+                      <Label htmlFor={`meal-label-${option.id}`}>Entrée Name *</Label>
+                      <Input
+                        id={`meal-label-${option.id}`}
+                        type="text"
+                        value={option.label}
+                        onChange={(e) =>
+                          handleUpdateMealOption(index, { label: e.target.value })
+                        }
+                        placeholder="e.g. Herb-Crusted Salmon"
+                      />
+                    </FormGroup>
+
+                    <FormGroup>
+                      <Label htmlFor={`meal-desc-${option.id}`}>Description (Optional)</Label>
+                      <Input
+                        id={`meal-desc-${option.id}`}
+                        type="text"
+                        value={option.description || ''}
+                        onChange={(e) =>
+                          handleUpdateMealOption(index, { description: e.target.value })
+                        }
+                        placeholder="e.g. Wild rice & lemon butter"
+                      />
+                    </FormGroup>
+                  </div>
+
+                  <fieldset className="space-y-1.5">
+                    <legend className="text-xs font-semibold text-gray-700 dark:text-zinc-300">
+                      Dietary Tags
+                    </legend>
+                    <div className="flex flex-wrap gap-2">
+                      {DIETARY_TAG_OPTIONS.map((tag) => {
+                        const checked = option.dietaryTags.includes(tag);
+                        return (
                           <label
-                            htmlFor={`question-${question.id}-choice-${cIdx}`}
-                            className="sr-only"
+                            key={tag}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                              checked
+                                ? 'border-red-600 bg-red-50 text-red-900 dark:border-red-500 dark:bg-red-950/50 dark:text-red-200'
+                                : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
+                            }`}
                           >
-                            {`Question ${index + 1} choice ${cIdx + 1}`}
+                            <input
+                              type="checkbox"
+                              className="h-3.5 w-3.5 rounded border-gray-300 text-red-700 focus:ring-red-600"
+                              checked={checked}
+                              onChange={() => handleToggleMealTag(index, tag)}
+                            />
+                            <span>{tag}</span>
                           </label>
-                          <Input
-                            id={`question-${question.id}-choice-${cIdx}`}
-                            type="text"
-                            value={choiceVal}
-                            onChange={(e) =>
-                              handleUpdateQuestionChoice(index, cIdx, e.target.value)
-                            }
-                            placeholder={`Choice #${cIdx + 1} (e.g. Yes, round-trip)`}
-                          />
-                          <Button
-                            type="button"
-                            variant="danger"
-                            size="sm"
-                            aria-label={`Remove choice ${cIdx + 1} from question ${index + 1}`}
-                            disabled={question.options.length <= 1 || isSaving}
-                            onClick={() => handleRemoveQuestionChoice(index, cIdx)}
-                          >
-                            Remove
-                          </Button>
-                        </div>
-                      ))}
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Custom RSVP Questions List Editor */}
+        <div
+          className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-gray-50/60 dark:bg-zinc-800/40 p-3.5 space-y-3"
+          data-testid="custom-questions-editor"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-gray-900 dark:text-zinc-100">
+                Custom RSVP Questions ({customQuestions.length})
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-zinc-400">
+                Optional: ask attending guests text or multiple-choice prompts (e.g. shuttle, song requests).
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleAddCustomQuestion}
+              disabled={isSaving}
+            >
+              + Add Question
+            </Button>
+          </div>
+
+          {customQuestions.length > 0 && (
+            <div className="space-y-3">
+              {customQuestions.map((question, index) => (
+                <div
+                  key={question.id}
+                  className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-900/70 p-3 space-y-2.5"
+                  data-testid={`custom-question-row-${index}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-zinc-300">
+                      Question #{index + 1}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`Move question ${question.prompt || `#${index + 1}`} up`}
+                        disabled={index === 0 || isSaving}
+                        onClick={() => handleMoveCustomQuestion(index, -1)}
+                      >
+                        ↑ Up
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        aria-label={`Move question ${question.prompt || `#${index + 1}`} down`}
+                        disabled={index === customQuestions.length - 1 || isSaving}
+                        onClick={() => handleMoveCustomQuestion(index, 1)}
+                      >
+                        ↓ Down
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        aria-label={`Remove question ${question.prompt || `#${index + 1}`}`}
+                        disabled={isSaving}
+                        onClick={() => handleRemoveCustomQuestion(index)}
+                      >
+                        Remove
+                      </Button>
                     </div>
                   </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
 
-      {existingEventsSection}
+                  <FormGroup>
+                    <Label htmlFor={`question-prompt-${question.id}`}>Question Prompt *</Label>
+                    <Input
+                      id={`question-prompt-${question.id}`}
+                      type="text"
+                      value={question.prompt}
+                      onChange={(e) =>
+                        handleUpdateCustomQuestion(index, { prompt: e.target.value })
+                      }
+                      placeholder="e.g. Will you use the hotel shuttle?"
+                    />
+                  </FormGroup>
 
-      <div className="flex justify-end gap-2 pt-3 border-t border-gray-100 dark:border-zinc-800">
-        <Button type="button" variant="secondary" onClick={handleRequestClose} disabled={isSaving}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={isSaving}>
-          {isSaving
-            ? 'Saving...'
-            : isEditMode
-              ? 'Save Changes'
-              : 'Create Sub-Event'}
-        </Button>
-      </div>
-    </form>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <FormGroup>
+                      <Label htmlFor={`question-type-${question.id}`}>Response Type</Label>
+                      <Select
+                        id={`question-type-${question.id}`}
+                        value={question.type}
+                        onChange={(e) =>
+                          handleUpdateCustomQuestion(index, {
+                            type: e.target.value === 'choice' ? 'choice' : 'text',
+                          })
+                        }
+                      >
+                        <option value="text">Free-text answer</option>
+                        <option value="choice">Multiple choice</option>
+                      </Select>
+                    </FormGroup>
+
+                    <FormGroup>
+                      <div className="flex items-center gap-2 sm:pt-5">
+                        <Checkbox
+                          id={`question-required-${question.id}`}
+                          checked={question.required}
+                          onChange={(e) =>
+                            handleUpdateCustomQuestion(index, { required: e.target.checked })
+                          }
+                        />
+                        <Label
+                          htmlFor={`question-required-${question.id}`}
+                          className="font-medium cursor-pointer"
+                        >
+                          Required for attending guests
+                        </Label>
+                      </div>
+                    </FormGroup>
+                  </div>
+
+                  {question.type === 'choice' && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-gray-700 dark:text-zinc-300">
+                          Choice Options *
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => handleAddQuestionChoice(index)}
+                          disabled={isSaving}
+                        >
+                          + Add Choice
+                        </Button>
+                      </div>
+                      <div className="space-y-2">
+                        {question.options.map((choiceVal, cIdx) => (
+                          <div key={`${question.id}-opt-${cIdx}`} className="flex items-center gap-2">
+                            <label
+                              htmlFor={`question-${question.id}-choice-${cIdx}`}
+                              className="sr-only"
+                            >
+                              {`Question ${index + 1} choice ${cIdx + 1}`}
+                            </label>
+                            <Input
+                              id={`question-${question.id}-choice-${cIdx}`}
+                              type="text"
+                              value={choiceVal}
+                              onChange={(e) =>
+                                handleUpdateQuestionChoice(index, cIdx, e.target.value)
+                              }
+                              placeholder={`Choice #${cIdx + 1} (e.g. Yes, round-trip)`}
+                            />
+                            <Button
+                              type="button"
+                              variant="danger"
+                              size="sm"
+                              aria-label={`Remove choice ${cIdx + 1} from question ${index + 1}`}
+                              disabled={question.options.length <= 1 || isSaving}
+                              onClick={() => handleRemoveQuestionChoice(index, cIdx)}
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {existingEventsSection}
+
+        <div className="flex justify-end gap-2 pt-3 border-t border-gray-100 dark:border-zinc-800">
+          <Button type="button" variant="secondary" onClick={handleRequestClose} disabled={isSaving}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={isSaving}>
+            {isSaving
+              ? 'Saving...'
+              : isEditMode
+                ? 'Save Changes'
+                : 'Create Sub-Event'}
+          </Button>
+        </div>
+      </form>
+      <Dialog
+        isOpen={Boolean(pendingRemoval)}
+        onClose={() => setPendingRemoval(null)}
+        role="alertdialog"
+        title={pendingRemovalTitle}
+        description={pendingRemovalDescription}
+        className="max-w-md"
+      >
+        <div className="flex justify-end gap-3 pt-2">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => setPendingRemoval(null)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            onClick={handleConfirmPendingRemoval}
+          >
+            Remove
+          </Button>
+        </div>
+      </Dialog>
+    </>
   );
 };
 

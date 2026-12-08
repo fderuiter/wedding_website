@@ -1135,4 +1135,199 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     const draftCalls = mockFetch.mock.calls.filter(([u]) => String(u).includes('/api/rsvp/draft'));
     expect(draftCalls).toHaveLength(0);
   });
+
+  it('saves one event via Save Event RSVP with one member pending while another event stays pending, and Save Responded RSVPs skips untouched events', async () => {
+    const postedPayloads: any[] = [];
+    mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+        };
+      }
+      if (url.includes('/api/rsvp') && !url.includes('/draft') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        postedPayloads.push(body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: body.rsvps.map((r: any, idx: number) => ({ id: `saved-${idx}`, ...r })),
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="PARTIAL26" guestName="Alex Rivera" />
+      </ToastProvider>
+    );
+
+    await screen.findByTestId('household-rsvp-workspace');
+
+    // Event descriptions are visible on open cards
+    expect(screen.getByTestId('rsvp-event-description-se-welcome')).toHaveTextContent(
+      'Cocktails by the water.'
+    );
+    expect(screen.getByTestId('rsvp-event-description-se-reception')).toHaveTextContent(
+      'Plated dinner & dancing.'
+    );
+
+    // Undecided card disables Save Event RSVP until at least one member responds
+    const saveReceptionBtn = screen.getByTestId('rsvp-save-event-se-reception');
+    expect(saveReceptionBtn).toBeDisabled();
+
+    // Mark only Alex Rivera as Attending Reception Dinner with Salmon; leave Plus-One pending and Welcome Drinks untouched
+    const receptionAlexRow = screen.getByTestId('rsvp-member-row-se-reception-m-primary');
+    fireEvent.click(within(receptionAlexRow).getByRole('radio', { name: 'Attending' }));
+    fireEvent.change(
+      within(receptionAlexRow).getByLabelText(/Entrée selection for Alex Rivera at Reception Dinner/i),
+      { target: { value: 'meal-salmon' } }
+    );
+
+    expect(saveReceptionBtn).toBeEnabled();
+    fireEvent.click(saveReceptionBtn);
+
+    await waitFor(() => {
+      expect(postedPayloads).toHaveLength(1);
+    });
+
+    // Only Reception Dinner is submitted, with Alex attending + Salmon and Plus-One pending
+    expect(postedPayloads[0].rsvps).toHaveLength(1);
+    expect(postedPayloads[0].rsvps[0]).toMatchObject({
+      subEventId: 'se-reception',
+      status: 'attending',
+      memberRsvps: expect.arrayContaining([
+        expect.objectContaining({
+          householdMemberId: 'm-primary',
+          status: 'attending',
+          mealOptionId: 'meal-salmon',
+        }),
+        expect.objectContaining({
+          householdMemberId: 'm-plusone',
+          status: 'pending',
+        }),
+      ]),
+    });
+
+    // Save Responded RSVPs also submits only responded events without flagging untouched Welcome Drinks
+    fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+    await waitFor(() => {
+      expect(postedPayloads).toHaveLength(2);
+    });
+    expect(postedPayloads[1].rsvps).toHaveLength(1);
+    expect(postedPayloads[1].rsvps[0].subEventId).toBe('se-reception');
+    expect(screen.queryByTestId('rsvp-workspace-error-banner')).not.toBeInTheDocument();
+
+    const axeResults = await axe(container);
+    expect(axeResults).toHaveNoViolations();
+  });
+
+  it('renders event.description, locationDisplay, attireRules, customAnswers, and Household Attendance label on closed non-meal events, plus unavailable choice fallback on open events', async () => {
+    const scheduleWithClosedAndStaleChoice = {
+      ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+      rsvpOpen: false,
+      data: [
+        {
+          ...BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0],
+          customQuestions: [
+            {
+              id: 'q-shuttle',
+              prompt: 'Shuttle preference',
+              type: 'choice',
+              required: false,
+              options: ['5:30 PM Bus', 'Self-drive'],
+            },
+          ],
+          userRsvp: {
+            id: 'rsvp-welcome-1',
+            status: 'attending',
+            plusOneCount: 0,
+            plusOneNames: [],
+            mealSelections: [],
+            dietaryNotes: 'No peanuts',
+            customAnswers: { 'q-shuttle': '5:30 PM Bus' },
+            memberRsvps: [
+              {
+                householdMemberId: 'm-primary',
+                status: 'attending',
+                mealOptionId: null,
+                dietaryNotes: null,
+              },
+              {
+                householdMemberId: 'm-plusone',
+                status: 'declined',
+                mealOptionId: null,
+                dietaryNotes: null,
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => scheduleWithClosedAndStaleChoice,
+    });
+
+    const { container, unmount } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="CLOSED26" guestName="Alex Rivera" />
+      </ToastProvider>
+    );
+
+    const closedCard = await screen.findByTestId('rsvp-readonly-se-welcome');
+    expect(closedCard).toHaveTextContent('Cocktails by the water.');
+    expect(closedCard).toHaveTextContent('Harbor Patio — 100 Pier Way');
+    expect(closedCard).toHaveTextContent('Smart Casual');
+    expect(closedCard).toHaveTextContent('Household Attendance');
+    expect(closedCard).not.toHaveTextContent('Entrée Selections');
+    expect(closedCard).toHaveTextContent('Shuttle preference');
+    expect(closedCard).toHaveTextContent('5:30 PM Bus');
+
+    const closedAxe = await axe(container);
+    expect(closedAxe).toHaveNoViolations();
+    unmount();
+
+    // Now test open event with an unavailable choice option fallback
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ...scheduleWithClosedAndStaleChoice,
+        rsvpOpen: true,
+        data: [
+          {
+            ...scheduleWithClosedAndStaleChoice.data[0],
+            userRsvp: {
+              ...scheduleWithClosedAndStaleChoice.data[0].userRsvp,
+              customAnswers: { 'q-shuttle': 'Removed 4:00 PM Bus' },
+            },
+          },
+        ],
+      }),
+    });
+
+    render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="STALE26" guestName="Alex Rivera" />
+      </ToastProvider>
+    );
+
+    const openCard = await screen.findByTestId('rsvp-card-se-welcome');
+    const shuttleSelect = within(openCard).getByLabelText(/Shuttle preference/i) as HTMLSelectElement;
+    expect(shuttleSelect.value).toBe('Removed 4:00 PM Bus');
+    expect(
+      within(shuttleSelect).getByRole('option', {
+        name: /Removed 4:00 PM Bus \(Unavailable — previously selected\)/i,
+      })
+    ).toBeInTheDocument();
+  });
 });

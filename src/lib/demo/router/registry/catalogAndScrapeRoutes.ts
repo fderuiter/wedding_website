@@ -3,7 +3,15 @@ import {
   sanitizeExternalRegistryHref,
   type ExternalRegistryProvider,
 } from '@/utils/externalRegistryPresets';
-import type { ExternalRegistry, RegistryItem } from '@/features/registry';
+import {
+  type ExternalRegistry,
+  type RegistryItem,
+} from '@/features/registry';
+import {
+  projectGuestRegistryItem,
+  projectGuestRegistryItems,
+} from '@/lib/registry/groupGiftingProjection';
+import { isFeatureEnabled } from '@/lib/modules';
 import { DEMO_SHIPPING_ADDRESS } from '../../demoSeed';
 import {
   getActiveArchetypeDataset,
@@ -45,6 +53,11 @@ export async function handleDemoRegistryCatalogAndScrapeRoutes(
       typeof appCfg.maxPendingReservations === 'number' && appCfg.maxPendingReservations >= 1
         ? appCfg.maxPendingReservations
         : 5;
+    const groupGiftingEnabled = isFeatureEnabled('groupGifting', appCfg.modules);
+    const isAdmin =
+      demoState.persona === 'admin' ||
+      (demoState.persona === 'setup' && demoState.setupAuthenticated);
+    const canRevealPaymentHandle = isAdmin || groupGiftingEnabled;
     const canRevealShipping =
       demoState.persona === 'admin'
         ? true
@@ -56,12 +69,17 @@ export async function handleDemoRegistryCatalogAndScrapeRoutes(
     return jsonResponse({
       cardCheckoutEnabled: true,
       stripePublishableKey: null,
+      groupGiftingEnabled,
       hasShippingAddress: true,
       giftAccessTier,
       shippingDisclosureTier,
       maxPendingReservations,
-      defaultPaymentHandleType: appCfg.defaultPaymentHandleType || 'Venmo',
-      defaultPaymentHandle: appCfg.defaultPaymentHandle || '@alex-and-taylor',
+      ...(canRevealPaymentHandle
+        ? {
+          defaultPaymentHandleType: appCfg.defaultPaymentHandleType || 'Venmo',
+          defaultPaymentHandle: appCfg.defaultPaymentHandle || '@alex-and-taylor',
+        }
+        : {}),
       ...(canRevealShipping ? { shippingAddress: DEMO_SHIPPING_ADDRESS } : {}),
     });
   }
@@ -73,8 +91,17 @@ export async function handleDemoRegistryCatalogAndScrapeRoutes(
         url.searchParams.get('includeHidden') === 'true' &&
         (demoState.persona === 'admin' ||
           (demoState.persona === 'setup' && demoState.setupAuthenticated));
+      const excludeSample = url.searchParams.get('includeSample') === 'false';
       const stores = [...(getActiveArchetypeDataset().externalRegistries ?? [])]
-        .filter((s) => includeHidden || s.isVisible)
+        .filter(
+          (s) =>
+            (includeHidden || s.isVisible) &&
+            (!excludeSample || !s.isSample)
+        )
+        .map((s) => ({
+          ...s,
+          isSample: Boolean(s.isSample),
+        }))
         .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
       return jsonResponse({ stores });
     }
@@ -145,7 +172,15 @@ export async function handleDemoRegistryCatalogAndScrapeRoutes(
 
   if (path === '/api/registry/items') {
     if (method === 'GET') {
-      const items = getActiveArchetypeDataset().registryItems;
+      const dataset = getActiveArchetypeDataset();
+      const demoState = getDemoState();
+      const isAdmin =
+        demoState.persona === 'admin' ||
+        (demoState.persona === 'setup' && demoState.setupAuthenticated);
+      const groupGiftingEnabled = isFeatureEnabled('groupGifting', dataset.siteConfig.modules);
+      const items = isAdmin
+        ? dataset.registryItems
+        : projectGuestRegistryItems(dataset.registryItems, groupGiftingEnabled);
       const page = Math.max(1, Number(url.searchParams.get('page') || '1'));
       const limit = Math.max(1, Number(url.searchParams.get('limit') || '100'));
       return jsonResponse({
@@ -253,6 +288,21 @@ export async function handleDemoRegistryCatalogAndScrapeRoutes(
     if (method === 'GET') {
       if (!target) {
         return jsonResponse({ error: 'Item not found' }, 404);
+      }
+      if (!isAdminRoute) {
+        const dataset = getActiveArchetypeDataset();
+        const demoState = getDemoState();
+        const isAdmin =
+          demoState.persona === 'admin' ||
+          (demoState.persona === 'setup' && demoState.setupAuthenticated);
+        if (!isAdmin) {
+          const groupGiftingEnabled = isFeatureEnabled('groupGifting', dataset.siteConfig.modules);
+          const projected = projectGuestRegistryItem(target, groupGiftingEnabled);
+          if (!projected) {
+            return jsonResponse({ error: 'Item not found' }, 404);
+          }
+          return jsonResponse(projected);
+        }
       }
       return jsonResponse(isAdminRoute ? { success: true, data: target, ...target } : target);
     }

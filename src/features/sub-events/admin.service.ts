@@ -11,8 +11,12 @@ import {
   CustomRsvpQuestionsListSchema,
   normalizeMealOptions,
   normalizeCustomQuestions,
-  normalizeCustomAnswers,
+  normalizeMealSelections,
 } from './schemas';
+import {
+  pruneCustomAnswersForQuestions,
+  pruneRsvpDraftForSubEvent,
+} from '@/utils/rsvpPrompts';
 import { SubEventService } from './service';
 
 interface SubEventTxClient {
@@ -23,9 +27,20 @@ interface SubEventTxClient {
       id: string;
       invitationCodeId?: string;
       customAnswers?: unknown;
+      mealSelections?: unknown;
     }>>;
     update?: (args: Record<string, unknown>) => Promise<unknown>;
     deleteMany?: (args: Record<string, unknown>) => Promise<{ count: number }>;
+  };
+  subEventMemberRsvp?: {
+    updateMany?: (args: Record<string, unknown>) => Promise<{ count: number }>;
+  };
+  invitationCode?: {
+    findMany?: (args: Record<string, unknown>) => Promise<Array<{
+      id: string;
+      extraFields?: unknown;
+    }>>;
+    update?: (args: Record<string, unknown>) => Promise<unknown>;
   };
 }
 
@@ -311,14 +326,41 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
         typeof txClient?.$executeRaw === 'function' &&
         typeof txClient?.$queryRaw === 'function';
 
+      const validMealIdSet = new Set(nextMealOptions.map((m) => m.id));
+      const hasMealRemovals =
+        processedData.mealOptions !== undefined &&
+        previousMealOptions.some((m) => !validMealIdSet.has(m.id));
+      const nextQuestionById = new Map(nextQuestions.map((q) => [q.id, q]));
+      const hasPromptOrChoiceRemovals =
+        processedData.customQuestions !== undefined &&
+        (previousQuestions.some((prevQ) => {
+          const nextQ = nextQuestionById.get(prevQ.id);
+          if (!nextQ) return true;
+          if (nextQ.type === 'choice') {
+            if (prevQ.type !== 'choice') return true;
+            const qRenames = choiceRenameMap.get(prevQ.id);
+            return prevQ.options.some(
+              (opt) => !nextQ.options.includes(opt) && !qRenames?.has(opt)
+            );
+          }
+          return false;
+        }) ||
+          choiceRenameMap.size > 0);
+      const shouldPruneAnswers =
+        processedData.customQuestions !== undefined &&
+        (!areCustomQuestionsEqual(previousQuestions, nextQuestions) || choiceRenameMap.size > 0);
+
       if (
         shouldSyncProjections &&
         (hasRawMutationSupport || typeof txClient?.subEventRsvp?.findMany === 'function')
       ) {
         let affectedInviteIds: string[] = [];
+        const nowIso = new Date().toISOString();
 
-        if (hasRawMutationSupport && txClient?.$queryRaw) {
+        if (hasRawMutationSupport && txClient?.$queryRaw && txClient?.$executeRaw) {
           const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+          const subEventMemberRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventMemberRsvp'));
+          const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
           const renameQuestionIds: string[] = [];
           const renameOldChoices: string[] = [];
           const renameNewChoices: string[] = [];
@@ -331,8 +373,21 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
             }
           }
 
-          if (renameQuestionIds.length > 0) {
-            const nowIso = new Date().toISOString();
+          if (shouldPruneAnswers || renameQuestionIds.length > 0) {
+            const validQuestionIds = nextQuestions.map((q) => q.id);
+            const choiceTypeQuestionIds = nextQuestions
+              .filter((q) => q.type === 'choice')
+              .map((q) => q.id);
+            const validChoiceQIds: string[] = [];
+            const validChoiceVals: string[] = [];
+            for (const q of nextQuestions) {
+              if (q.type !== 'choice') continue;
+              for (const opt of q.options) {
+                validChoiceQIds.push(q.id);
+                validChoiceVals.push(opt);
+              }
+            }
+
             const rows = await txClient.$queryRaw<Array<{ invitationCodeId: string | null }>>(
               Prisma.sql`
                 WITH rename_rules AS (
@@ -343,19 +398,36 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
                     ${renameNewChoices}::text[]
                   ) AS r("questionId", "oldChoice", "newChoice")
                 ),
+                valid_choices AS (
+                  SELECT *
+                  FROM UNNEST(
+                    ${validChoiceQIds}::text[],
+                    ${validChoiceVals}::text[]
+                  ) AS vc("questionId", "choice")
+                ),
                 event_rsvps AS (
                   SELECT "id", "invitationCodeId", "customAnswers"
                   FROM ${subEventRsvpTable}
                   WHERE "subEventId" = ${id}
                 ),
-                recomputed AS (
+                evaluated AS (
                   SELECT
                     er."id",
-                    jsonb_object_agg(
-                      kv.trimmed_key,
-                      COALESCE(rr."newChoice", kv.trimmed_val)
-                    ) AS "nextAnswers",
-                    BOOL_OR(rr."newChoice" IS NOT NULL) AS "mutated"
+                    kv.trimmed_key,
+                    COALESCE(rr."newChoice", kv.trimmed_val) AS resolved_val,
+                    (rr."newChoice" IS NOT NULL) AS was_renamed,
+                    (
+                      kv.trimmed_key = ANY(${validQuestionIds}::text[])
+                      AND (
+                        NOT (kv.trimmed_key = ANY(${choiceTypeQuestionIds}::text[]))
+                        OR EXISTS (
+                          SELECT 1
+                          FROM valid_choices vc
+                          WHERE vc."questionId" = kv.trimmed_key
+                            AND vc."choice" = COALESCE(rr."newChoice", kv.trimmed_val)
+                        )
+                      )
+                    ) AS is_valid
                   FROM event_rsvps er
                   CROSS JOIN LATERAL (
                     SELECT
@@ -374,7 +446,17 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
                   LEFT JOIN rename_rules rr
                     ON rr."questionId" = kv.trimmed_key
                    AND rr."oldChoice" = kv.trimmed_val
-                  GROUP BY er."id"
+                ),
+                recomputed AS (
+                  SELECT
+                    ev."id",
+                    COALESCE(
+                      jsonb_object_agg(ev.trimmed_key, ev.resolved_val) FILTER (WHERE ev.is_valid),
+                      '{}'::jsonb
+                    ) AS "nextAnswers",
+                    BOOL_OR(ev.was_renamed OR NOT ev.is_valid) AS "mutated"
+                  FROM evaluated ev
+                  GROUP BY ev."id"
                 ),
                 applied AS (
                   UPDATE ${subEventRsvpTable} AS sr
@@ -409,32 +491,171 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
               .map((r) => r.invitationCodeId)
               .filter((val): val is string => typeof val === 'string' && Boolean(val));
           }
+
+          if (hasMealRemovals) {
+            const validMealIdsArray = nextMealOptions.map((m) => m.id);
+            if (validMealIdsArray.length === 0) {
+              await txClient.$executeRaw(Prisma.sql`
+                UPDATE ${subEventRsvpTable}
+                SET
+                  "mealSelections" = '[]'::jsonb,
+                  "updatedAt" = (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+                WHERE "subEventId" = ${id}
+                  AND jsonb_typeof("mealSelections") = 'array'
+                  AND jsonb_array_length("mealSelections") > 0
+              `);
+              await txClient.$executeRaw(Prisma.sql`
+                UPDATE ${subEventMemberRsvpTable}
+                SET
+                  "mealOptionId" = NULL,
+                  "updatedAt" = (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+                WHERE "subEventRsvpId" IN (
+                  SELECT "id" FROM ${subEventRsvpTable} WHERE "subEventId" = ${id}
+                )
+                  AND "mealOptionId" IS NOT NULL
+              `);
+            } else {
+              await txClient.$executeRaw(Prisma.sql`
+                WITH event_rsvps AS (
+                  SELECT "id", "mealSelections"
+                  FROM ${subEventRsvpTable}
+                  WHERE "subEventId" = ${id}
+                    AND jsonb_typeof("mealSelections") = 'array'
+                    AND jsonb_array_length("mealSelections") > 0
+                ),
+                recomputed_meals AS (
+                  SELECT
+                    er."id",
+                    COALESCE(
+                      jsonb_agg(elem.val ORDER BY elem.ord)
+                        FILTER (WHERE elem.val = ANY(${validMealIdsArray}::text[])),
+                      '[]'::jsonb
+                    ) AS "nextMeals",
+                    BOOL_OR(elem.val <> '' AND NOT (elem.val = ANY(${validMealIdsArray}::text[]))) AS "mutated"
+                  FROM event_rsvps er
+                  CROSS JOIN LATERAL jsonb_array_elements_text(er."mealSelections")
+                    WITH ORDINALITY AS elem(val, ord)
+                  GROUP BY er."id"
+                )
+                UPDATE ${subEventRsvpTable} AS sr
+                SET
+                  "mealSelections" = rm."nextMeals",
+                  "updatedAt" = (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+                FROM recomputed_meals rm
+                WHERE sr."id" = rm."id"
+                  AND rm."mutated" = TRUE
+              `);
+              await txClient.$executeRaw(Prisma.sql`
+                UPDATE ${subEventMemberRsvpTable}
+                SET
+                  "mealOptionId" = NULL,
+                  "updatedAt" = (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+                WHERE "subEventRsvpId" IN (
+                  SELECT "id" FROM ${subEventRsvpTable} WHERE "subEventId" = ${id}
+                )
+                  AND "mealOptionId" IS NOT NULL
+                  AND NOT ("mealOptionId" = ANY(${validMealIdsArray}::text[]))
+              `);
+            }
+          }
+
+          if (hasPromptOrChoiceRemovals || hasMealRemovals) {
+            const draftRows = await txClient.$queryRaw<
+              Array<{ id: string; extraFields: unknown }>
+            >(Prisma.sql`
+              SELECT "id", "extraFields"
+              FROM ${invitationCodeTable}
+              WHERE jsonb_typeof("extraFields") = 'object'
+                AND jsonb_typeof("extraFields"->'rsvpDraft'->'events') = 'object'
+                AND ("extraFields"->'rsvpDraft'->'events') ? ${id}
+            `);
+            if (Array.isArray(draftRows)) {
+              for (const row of draftRows) {
+                const prunedDraft = pruneRsvpDraftForSubEvent(
+                  row.extraFields,
+                  id,
+                  {
+                    validQuestions: nextQuestions,
+                    validMealOptions: nextMealOptions,
+                    choiceRenames: choiceRenameMap,
+                  },
+                  nowIso
+                );
+                if (prunedDraft.mutated) {
+                  await txClient.$executeRaw(Prisma.sql`
+                    UPDATE ${invitationCodeTable}
+                    SET
+                      "extraFields" = ${JSON.stringify(prunedDraft.nextExtraFields)}::jsonb,
+                      "updatedAt" = (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+                    WHERE "id" = ${row.id}
+                  `);
+                }
+              }
+            }
+          }
         } else if (typeof txClient?.subEventRsvp?.findMany === 'function') {
           const eventRsvps = await txClient.subEventRsvp.findMany({
             where: { subEventId: id },
           });
 
           if (Array.isArray(eventRsvps) && eventRsvps.length > 0) {
-            if (choiceRenameMap.size > 0 && typeof txClient.subEventRsvp.update === 'function') {
+            if (
+              (shouldPruneAnswers || hasMealRemovals || choiceRenameMap.size > 0) &&
+              typeof txClient.subEventRsvp.update === 'function'
+            ) {
               for (const rsvp of eventRsvps) {
-                const currentAnswers = normalizeCustomAnswers(rsvp.customAnswers);
-                let answersMutated = false;
-                const nextAnswers: Record<string, string> = { ...currentAnswers };
+                const updateData: Record<string, unknown> = {};
 
-                for (const [qId, qRenames] of choiceRenameMap.entries()) {
-                  const existingAnswer = nextAnswers[qId];
-                  if (existingAnswer && qRenames.has(existingAnswer)) {
-                    nextAnswers[qId] = qRenames.get(existingAnswer)!;
-                    answersMutated = true;
+                if (shouldPruneAnswers || choiceRenameMap.size > 0) {
+                  const pruned = pruneCustomAnswersForQuestions(
+                    rsvp.customAnswers,
+                    nextQuestions,
+                    choiceRenameMap
+                  );
+                  if (pruned.mutated) {
+                    updateData.customAnswers = pruned.nextAnswers;
                   }
                 }
 
-                if (answersMutated) {
+                if (hasMealRemovals) {
+                  const currentMeals = normalizeMealSelections(rsvp.mealSelections);
+                  const nextMeals =
+                    validMealIdSet.size === 0
+                      ? []
+                      : currentMeals.filter((mealId) => mealId && validMealIdSet.has(mealId));
+                  if (
+                    nextMeals.length !== currentMeals.length ||
+                    nextMeals.some((m, idx) => m !== currentMeals[idx])
+                  ) {
+                    updateData.mealSelections = nextMeals;
+                  }
+                }
+
+                if (Object.keys(updateData).length > 0) {
                   await txClient.subEventRsvp.update({
                     where: { id: rsvp.id },
-                    data: { customAnswers: nextAnswers },
+                    data: updateData,
                   });
                 }
+              }
+            }
+
+            if (
+              hasMealRemovals &&
+              typeof txClient.subEventMemberRsvp?.updateMany === 'function'
+            ) {
+              const rsvpIds = eventRsvps.map((r) => r.id).filter(Boolean);
+              if (rsvpIds.length > 0) {
+                await txClient.subEventMemberRsvp.updateMany({
+                  where: {
+                    subEventRsvpId: { in: rsvpIds },
+                    mealOptionId:
+                      validMealIdSet.size === 0
+                        ? { not: null }
+                        : { notIn: Array.from(validMealIdSet), not: null },
+                  },
+                  data: { mealOptionId: null },
+                });
               }
             }
 
@@ -445,6 +666,36 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
                   .filter((val): val is string => typeof val === 'string' && Boolean(val))
               )
             );
+          }
+
+          if (
+            (hasPromptOrChoiceRemovals || hasMealRemovals) &&
+            typeof txClient.invitationCode?.findMany === 'function' &&
+            typeof txClient.invitationCode?.update === 'function'
+          ) {
+            const invites = await txClient.invitationCode.findMany({
+              select: { id: true, extraFields: true },
+            });
+            if (Array.isArray(invites)) {
+              for (const inv of invites) {
+                const prunedDraft = pruneRsvpDraftForSubEvent(
+                  inv.extraFields,
+                  id,
+                  {
+                    validQuestions: nextQuestions,
+                    validMealOptions: nextMealOptions,
+                    choiceRenames: choiceRenameMap,
+                  },
+                  nowIso
+                );
+                if (prunedDraft.mutated) {
+                  await txClient.invitationCode.update({
+                    where: { id: inv.id },
+                    data: { extraFields: prunedDraft.nextExtraFields },
+                  });
+                }
+              }
+            }
           }
         }
 

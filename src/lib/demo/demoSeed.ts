@@ -163,6 +163,7 @@ interface DemoSiteConfigSeed {
   rsvpGracePeriodHours: number;
   rsvpClosedMessage: string;
   showCountdown: boolean;
+  modules?: Record<string, boolean> | null;
   showAddToCalendar: boolean;
   shippingRecipientName: string;
   shippingAddressLine1: string;

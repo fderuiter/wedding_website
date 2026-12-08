@@ -2059,7 +2059,374 @@ describe('InvitationCodesDashboardPage', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Merge 2 Guests' }));
 
       await waitFor(() => {
-        expect(mockMergeDuplicates).toHaveBeenCalledWith('code-2', ['code-1']);
+        expect(mockMergeDuplicates).toHaveBeenCalledWith(
+          'code-2',
+          ['code-1'],
+          expect.objectContaining({
+            memberResolutions: expect.arrayContaining([
+              expect.objectContaining({
+                action: 'keep',
+                role: 'PARTNER',
+              }),
+            ]),
+          })
+        );
+      });
+    });
+
+    it('supports drop controls, three-way pairing onto kept secondaries, per-event conflict selectors, source selectors, placeholder promotion preview, dirty Escape guard, and passes jest-axe', async () => {
+      const mockPreviewMerge = jest.fn().mockResolvedValue({
+        success: true,
+        dryRun: true,
+        primaryId: 'inv-davis',
+        secondaryIds: ['inv-rivera', 'inv-rivera-dup'],
+        resolvedTableId: null,
+        resolvedTableName: null,
+        resolvedTableCapacity: null,
+        availableTables: [],
+        members: [
+          {
+            id: 'pm-jessica',
+            invitationCodeId: 'inv-davis',
+            invitationCode: 'DAVIS2026',
+            isFromPrimary: true,
+            fullName: 'Jessica Davis',
+            firstName: 'Jessica',
+            lastName: 'Davis',
+            role: 'PRIMARY',
+            suggestedAction: 'keep',
+            suggestedTargetMemberId: null,
+            suggestedRole: 'PRIMARY',
+            email: 'jessica.davis@example.com',
+            phone: null,
+            dietaryNotes: null,
+            sourceTableId: null,
+            sourceTableName: null,
+            sourceSeatNumber: null,
+            resolvedSeatNumber: null,
+            seatRemapped: false,
+            crossTableCleared: false,
+            rsvps: [],
+          },
+          {
+            id: 'pm-open-slot',
+            invitationCodeId: 'inv-davis',
+            invitationCode: 'DAVIS2026',
+            isFromPrimary: true,
+            fullName: 'Open Plus-One Slot',
+            firstName: null,
+            lastName: null,
+            role: 'PLUS_ONE',
+            suggestedAction: 'keep',
+            suggestedTargetMemberId: null,
+            suggestedRole: 'PLUS_ONE',
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+            sourceTableId: null,
+            sourceTableName: null,
+            sourceSeatNumber: null,
+            resolvedSeatNumber: null,
+            seatRemapped: false,
+            crossTableCleared: false,
+            rsvps: [
+              {
+                subEventId: 'se-ceremony',
+                subEventTitle: 'Wedding Ceremony',
+                status: 'declined',
+                mealOptionId: null,
+                mealLabel: null,
+                dietaryNotes: null,
+                sourceMemberId: 'pm-open-slot',
+              },
+              {
+                subEventId: 'se-reception',
+                subEventTitle: 'Evening Reception',
+                status: 'attending',
+                mealOptionId: 'meal-salmon',
+                mealLabel: 'Roasted Salmon',
+                dietaryNotes: null,
+                sourceMemberId: 'pm-open-slot',
+              },
+            ],
+          },
+          {
+            id: 'sm-alex',
+            invitationCodeId: 'inv-rivera',
+            invitationCode: 'RIVERA2026',
+            isFromPrimary: false,
+            fullName: 'Alex Rivera',
+            firstName: 'Alex',
+            lastName: 'Rivera',
+            role: 'PRIMARY',
+            suggestedAction: 'pair',
+            suggestedTargetMemberId: 'pm-open-slot',
+            suggestedRole: 'PARTNER',
+            email: 'alex.rivera@example.com',
+            phone: null,
+            dietaryNotes: null,
+            sourceTableId: null,
+            sourceTableName: null,
+            sourceSeatNumber: null,
+            resolvedSeatNumber: null,
+            seatRemapped: false,
+            crossTableCleared: false,
+            rsvps: [
+              {
+                subEventId: 'se-ceremony',
+                subEventTitle: 'Wedding Ceremony',
+                status: 'attending',
+                mealOptionId: 'meal-chicken',
+                mealLabel: 'Herb Chicken',
+                dietaryNotes: null,
+                sourceMemberId: 'sm-alex',
+              },
+              {
+                subEventId: 'se-reception',
+                subEventTitle: 'Evening Reception',
+                status: 'attending',
+                mealOptionId: 'meal-risotto',
+                mealLabel: 'Wild Risotto',
+                dietaryNotes: null,
+                sourceMemberId: 'sm-alex',
+              },
+            ],
+          },
+          {
+            id: 'sm-sam',
+            invitationCodeId: 'inv-rivera',
+            invitationCode: 'RIVERA2026',
+            isFromPrimary: false,
+            fullName: 'Sam Rivera',
+            firstName: 'Sam',
+            lastName: 'Rivera',
+            role: 'CHILD',
+            suggestedAction: 'keep',
+            suggestedTargetMemberId: null,
+            suggestedRole: 'CHILD',
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+            sourceTableId: null,
+            sourceTableName: null,
+            sourceSeatNumber: null,
+            resolvedSeatNumber: null,
+            seatRemapped: false,
+            crossTableCleared: false,
+            rsvps: [],
+          },
+          {
+            id: 'sm-sam-dup',
+            invitationCodeId: 'inv-rivera-dup',
+            invitationCode: 'RIVERA-DUP',
+            isFromPrimary: false,
+            fullName: 'Sam Rivera',
+            firstName: 'Sam',
+            lastName: 'Rivera',
+            role: 'PRIMARY',
+            suggestedAction: 'pair',
+            suggestedTargetMemberId: 'sm-sam',
+            suggestedRole: 'CHILD',
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+            sourceTableId: null,
+            sourceTableName: null,
+            sourceSeatNumber: null,
+            resolvedSeatNumber: null,
+            seatRemapped: false,
+            crossTableCleared: false,
+            rsvps: [],
+          },
+        ],
+        rsvpConflicts: [
+          {
+            subEventId: 'se-ceremony',
+            subEventTitle: 'Wedding Ceremony',
+            primaryMemberId: 'pm-open-slot',
+            primaryMemberName: 'Open Plus-One Slot',
+            secondaryMemberId: 'sm-alex',
+            secondaryMemberName: 'Alex Rivera',
+            primaryStatus: 'declined',
+            secondaryStatus: 'attending',
+            primaryMealLabel: null,
+            secondaryMealLabel: 'Herb Chicken',
+            defaultWinnerMemberId: 'sm-alex',
+          },
+          {
+            subEventId: 'se-reception',
+            subEventTitle: 'Evening Reception',
+            primaryMemberId: 'pm-open-slot',
+            primaryMemberName: 'Open Plus-One Slot',
+            secondaryMemberId: 'sm-alex',
+            secondaryMemberName: 'Alex Rivera',
+            primaryStatus: 'attending',
+            secondaryStatus: 'attending',
+            primaryMealLabel: 'Roasted Salmon',
+            secondaryMealLabel: 'Wild Risotto',
+            defaultWinnerMemberId: 'pm-open-slot',
+          },
+        ],
+      });
+
+      mockMergeDuplicates.mockResolvedValueOnce({
+        success: true,
+        mergedCount: 2,
+        record: { id: 'inv-davis', guestName: 'Jessica Davis', code: 'DAVIS2026', used: true },
+      });
+
+      (useAdminInvitationCodes as jest.Mock).mockReturnValue({
+        data: [
+          {
+            id: 'inv-davis',
+            guestName: 'Jessica Davis',
+            code: 'DAVIS2026',
+            email: 'jessica.davis@example.com',
+            householdName: 'Davis Household',
+            addressLine1: '123 Oak St',
+            city: 'Toronto',
+            state: 'ON',
+            zipCode: 'M5V 1A1',
+            plusOneAllocations: 1,
+            used: true,
+          },
+          {
+            id: 'inv-rivera',
+            guestName: 'Alex Rivera',
+            code: 'RIVERA2026',
+            email: 'alex.rivera@example.com',
+            householdName: 'Rivera Household',
+            addressLine1: '456 Maple Ave',
+            addressLine2: 'Apt 4B',
+            city: 'Toronto',
+            state: 'ON',
+            zipCode: 'M5V 2T6',
+            country: 'Canada',
+            plusOneAllocations: 1,
+            used: true,
+          },
+          {
+            id: 'inv-rivera-dup',
+            guestName: 'Sam Rivera',
+            code: 'RIVERA-DUP',
+            email: null,
+            householdName: 'Rivera Household',
+            used: false,
+          },
+        ],
+        isLoading: false,
+        error: null,
+        create: mockCreate,
+        update: mockUpdate,
+        remove: mockRemove,
+        removeBatch: mockRemoveBatch,
+        updateBatch: mockUpdateBatch,
+        batchUpdateTags: mockBatchUpdateTags,
+        mergeDuplicates: mockMergeDuplicates,
+        previewMergeDuplicates: mockPreviewMerge,
+        fetchAll: mockFetchAll,
+      });
+
+      const { container } = renderComponent();
+
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: 'Select invitation code for Jessica Davis' })
+      );
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: 'Select invitation code for Alex Rivera' })
+      );
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: 'Select invitation code for Sam Rivera' })
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Merge Duplicates' }));
+
+      const dialog = await screen.findByRole('dialog', {
+        name: /Merge Duplicate Guests \(3 Selected\)/i,
+      });
+      const matrix = await within(dialog).findByTestId('merge-member-resolution-matrix');
+
+      // 1. Primary host has static badge; non-primary Open Plus-One Slot has Select with drop option
+      expect(within(matrix).getByText('Retained Primary Host')).toBeInTheDocument();
+      const openSlotSelect = (await within(matrix).findByLabelText(
+        /Action for Open Plus-One Slot on primary roster/i
+      )) as HTMLSelectElement;
+      expect(
+        Array.from(openSlotSelect.options).some((opt) => opt.value === 'drop')
+      ).toBe(true);
+
+      // 2. Three-way pairing: Sam Rivera (RIVERA-DUP) pairs onto kept earlier secondary Sam Rivera (RIVERA2026)
+      const samDupSelect = (await within(matrix).findByLabelText(
+        /Resolution for Sam Rivera \(RIVERA-DUP\)/i
+      )) as HTMLSelectElement;
+      expect(samDupSelect.value).toBe('pair:sm-sam');
+      expect(
+        Array.from(samDupSelect.options).some((opt) => opt.value === 'pair:sm-sam')
+      ).toBe(true);
+      expect(
+        Array.from(samDupSelect.options).some((opt) => opt.value === 'drop')
+      ).toBe(true);
+
+      // 3. Per-event conflict selects initialized to defaultWinnerMemberId (Ceremony -> sm-alex, Reception -> pm-open-slot)
+      const ceremonySelect = (await within(matrix).findByLabelText(
+        /Wedding Ceremony winning RSVP for Alex Rivera/i
+      )) as HTMLSelectElement;
+      const receptionSelect = (await within(matrix).findByLabelText(
+        /Evening Reception winning RSVP for Alex Rivera/i
+      )) as HTMLSelectElement;
+      expect(ceremonySelect.value).toBe('sm-alex');
+      expect(receptionSelect.value).toBe('pm-open-slot');
+
+      // 4. Placeholder promotion preview displays Alex Rivera (PARTNER) in combined preview card
+      const previewCard = within(dialog).getByTestId('merge-preview-card');
+      expect(previewCard).toHaveTextContent('Alex Rivera (PARTNER)');
+
+      // 5. Atomic address & contact source selectors update preview cleanly
+      const addressSelect = within(dialog).getByLabelText(/Mailing Address Block/i);
+      fireEvent.change(addressSelect, { target: { value: 'inv-rivera' } });
+      expect(previewCard).toHaveTextContent('456 Maple Ave, Apt 4B, Toronto, ON, M5V 2T6, Canada');
+
+      // 6. WCAG 2.2 SC 4.1.2 / G108: jest-axe passes with zero violations
+      expect(await axe(container)).toHaveNoViolations();
+
+      // 7. WCAG 2.2 SC 3.3.4 / G168: pressing Escape after editing triggers discard confirmation alertdialog
+      fireEvent.keyDown(document, { key: 'Escape' });
+      const discardAlert = await screen.findByRole('alertdialog');
+      expect(discardAlert).toHaveTextContent(/unsaved changes/i);
+      // Dismiss discard confirmation and keep merge dialog open
+      fireEvent.click(within(discardAlert).getByRole('button', { name: /Cancel/i }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(
+        screen.getByRole('dialog', { name: /Merge Duplicate Guests \(3 Selected\)/i })
+      ).toBeInTheDocument();
+
+      // 8. Submit sends exact per-event rsvpWinners (never '*') and addressSourceId
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Merge 3 Guests' }));
+      await waitFor(() => {
+        expect(mockMergeDuplicates).toHaveBeenCalledWith(
+          'inv-davis',
+          ['inv-rivera', 'inv-rivera-dup'],
+          expect.objectContaining({
+            addressSourceId: 'inv-rivera',
+            memberResolutions: expect.arrayContaining([
+              expect.objectContaining({
+                sourceMemberId: 'sm-alex',
+                action: 'pair',
+                targetMemberId: 'pm-open-slot',
+                rsvpWinners: {
+                  'se-ceremony': 'sm-alex',
+                  'se-reception': 'pm-open-slot',
+                },
+              }),
+              expect.objectContaining({
+                sourceMemberId: 'sm-sam-dup',
+                action: 'pair',
+                targetMemberId: 'sm-sam',
+              }),
+            ]),
+          })
+        );
       });
     });
 
