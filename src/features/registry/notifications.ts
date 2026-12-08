@@ -37,6 +37,7 @@ interface ContributorCandidate {
   name?: string;
   email?: string | null;
   amount?: number;
+  unitCount?: number | null;
   refundedAmount?: number;
   status?: string;
   coverFee?: boolean;
@@ -81,6 +82,7 @@ interface DispatchContributionNotificationsParams {
     name: string;
     email?: string | null;
     amount: number;
+    unitCount?: number | null;
     message?: string | null;
     coverFee?: boolean;
     stripePaymentIntentId?: string | null;
@@ -393,6 +395,7 @@ function buildGuestConfirmationEmail(options: {
   feeAmount: number;
   totalCharged: number;
   stripePaymentIntentId: string | null;
+  unitCount?: number | null;
   referenceId: string;
   formattedDate: string;
   registryUrl: string;
@@ -413,6 +416,7 @@ function buildGuestConfirmationEmail(options: {
     feeAmount,
     totalCharged,
     stripePaymentIntentId,
+    unitCount,
     referenceId,
     formattedDate,
     registryUrl,
@@ -442,6 +446,16 @@ function buildGuestConfirmationEmail(options: {
   const formattedBase = escapeHtmlEntities(formatCurrency(baseAmount));
   const formattedTotal = escapeHtmlEntities(formatCurrency(totalCharged));
   const formattedFee = escapeHtmlEntities(formatCurrency(feeAmount));
+  const normalizedUnitCount =
+    typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0
+      ? unitCount
+      : null;
+  const quantityRowHtml = normalizedUnitCount
+    ? `<tr>
+            <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;font-weight:600;">Quantity</td>
+            <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;">${normalizedUnitCount} ${normalizedUnitCount === 1 ? 'unit' : 'units'}</td>
+          </tr>`
+    : '';
 
   let feeCoverageText: string;
   if (stripePaymentIntentId && coverFee) {
@@ -527,6 +541,7 @@ function buildGuestConfirmationEmail(options: {
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;font-weight:600;">Item</td>
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;">${safeItemName}</td>
           </tr>
+          ${quantityRowHtml}
           <tr>
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;font-weight:600;">Gift Amount</td>
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;">${formattedBase}</td>
@@ -560,6 +575,7 @@ function buildCoupleAlertEmail(options: {
   contributorName: string;
   itemName: string;
   baseAmount: number;
+  unitCount?: number | null;
   coverFee: boolean;
   feeAmount: number;
   paymentTypeLabel: string;
@@ -576,6 +592,7 @@ function buildCoupleAlertEmail(options: {
     contributorName,
     itemName,
     baseAmount,
+    unitCount,
     coverFee,
     feeAmount,
     paymentTypeLabel,
@@ -640,6 +657,16 @@ function buildCoupleAlertEmail(options: {
     coverFee && feeAmount > 0
       ? `${escapeHtmlEntities(formatCurrency(baseAmount))} (+${escapeHtmlEntities(formatCurrency(feeAmount))} processing fee covered)`
       : escapeHtmlEntities(formatCurrency(baseAmount));
+  const normalizedUnitCount =
+    typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0
+      ? unitCount
+      : null;
+  const quantityRowHtml = normalizedUnitCount
+    ? `<tr>
+            <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;font-weight:600;">Quantity</td>
+            <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;">${normalizedUnitCount} ${normalizedUnitCount === 1 ? 'unit' : 'units'}</td>
+          </tr>`
+    : '';
 
   const body = `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:600px;margin:0 auto;color:#1f2937;line-height:1.5;">
@@ -663,6 +690,7 @@ function buildCoupleAlertEmail(options: {
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;font-weight:600;">Item</td>
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;">${safeItemName}</td>
           </tr>
+          ${quantityRowHtml}
           <tr>
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;font-weight:600;">Amount</td>
             <td style="padding:10px 14px;border-bottom:1px solid #e5e7eb;">${amountSummary}</td>
@@ -758,6 +786,11 @@ export async function dispatchContributionNotifications(
 
     const baseAmount =
       typeof savedContributor.amount === 'number' ? savedContributor.amount : contribution.amount;
+    const rawUnitCount = savedContributor.unitCount ?? contribution.unitCount ?? null;
+    const unitCount =
+      typeof rawUnitCount === 'number' && Number.isInteger(rawUnitCount) && rawUnitCount > 0
+        ? rawUnitCount
+        : null;
     const stripePaymentIntentId =
       savedContributor.stripePaymentIntentId ?? contribution.stripePaymentIntentId ?? null;
     const coverFee = Boolean(savedContributor.coverFee ?? contribution.coverFee);
@@ -890,6 +923,7 @@ export async function dispatchContributionNotifications(
                 feeAmount,
                 totalCharged,
                 stripePaymentIntentId,
+                unitCount,
                 isReserved,
                 confirmActionUrl,
                 cancelActionUrl,
@@ -963,6 +997,7 @@ export async function dispatchContributionNotifications(
                 contributorName,
                 itemName,
                 baseAmount,
+                unitCount,
                 coverFee,
                 feeAmount,
                 paymentTypeLabel,
@@ -1126,6 +1161,12 @@ export async function dispatchConfirmedContributionAlert(params: {
       contributorName,
       itemName,
       baseAmount,
+      unitCount:
+        typeof contributor.unitCount === 'number' &&
+        Number.isInteger(contributor.unitCount) &&
+        contributor.unitCount > 0
+          ? contributor.unitCount
+          : null,
       coverFee,
       feeAmount,
       paymentTypeLabel,
@@ -1247,6 +1288,15 @@ export async function dispatchPoliteReminderNotification(params: {
     const safeName = escapeHtmlEntities(contributorName);
     const safeItemName = escapeHtmlEntities(itemName);
     const safeAmount = escapeHtmlEntities(formatCurrency(baseAmount));
+    const reminderUnitCount =
+      typeof contributor.unitCount === 'number' &&
+      Number.isInteger(contributor.unitCount) &&
+      contributor.unitCount > 0
+        ? contributor.unitCount
+        : null;
+    const reminderQuantitySummary = reminderUnitCount
+      ? `${reminderUnitCount} ${reminderUnitCount === 1 ? 'unit' : 'units'} · ${safeAmount}`
+      : safeAmount;
     const safeConfirmUrl = escapeHtmlEntities(confirmActionUrl);
     const safeCancelUrl = escapeHtmlEntities(cancelActionUrl);
     const safeHandle = escapeHtmlEntities(paymentHandle);
@@ -1282,7 +1332,7 @@ export async function dispatchPoliteReminderNotification(params: {
       <div style="font-family: Georgia, serif; color: #1e293b; max-width: 560px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
         <h2 style="margin: 0 0 12px; font-size: 22px; color: #0f172a;">Checking in on your gift reservation</h2>
         <p style="margin: 0 0 16px; font-size: 15px; line-height: 1.6; color: #334155;">
-          Hi ${safeName}, thank you again for reserving <strong>${safeItemName}</strong> (${safeAmount}) on our wedding registry!
+          Hi ${safeName}, thank you again for reserving <strong>${safeItemName}</strong> (${reminderQuantitySummary}) on our wedding registry!
           We wanted to check in politely so we can keep our gift list accurate for other guests.
         </p>
         ${paymentReminderHtml}

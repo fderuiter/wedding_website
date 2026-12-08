@@ -82,4 +82,5 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261130000200_add_external_registries',
   '20261201000000_backfill_household_roster_parity',
   '20261202000000_add_sub_event_attire_rules',
+  '20261207000000_add_contributor_unit_count',
 ] as const;
