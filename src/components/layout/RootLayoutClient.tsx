@@ -338,10 +338,11 @@ function RootLayoutInner({
     };
   }, [effectiveConfig, effectiveFaqs]);
 
-  const bottomToolbarClearance = isDemoMode && !isPreview
-    ? demo?.isToolbarCollapsed
-      ? 'pb-16'
-      : 'pb-28'
+  const bottomToolbarClearance = !isPreview
+    ? 'pb-[calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px))]'
+    : '';
+  const footerBottomToolbarClearance = !isPreview
+    ? 'pb-[max(2.5rem,calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px)))]'
     : '';
 
   return (
@@ -411,7 +412,7 @@ function RootLayoutInner({
                   {children}
                 </MainLandmark>
                 {isHomePage && (
-                  <SiteFooter className={bottomToolbarClearance}>
+                  <SiteFooter className={footerBottomToolbarClearance}>
                     <HomeFooterContent config={effectiveConfig} />
                   </SiteFooter>
                 )}

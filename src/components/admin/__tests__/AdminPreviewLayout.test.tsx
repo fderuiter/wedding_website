@@ -460,4 +460,24 @@ describe('AdminPreviewLayout studio draft preservation & accessibility', () => {
       }
     }
   });
+
+  it('constrains the split-pane studio container height using --header-h and --sticky-bottom-extra instead of h-screen', () => {
+    render(
+      <ToastProvider>
+        <AdminPreviewLayout
+          previewUrl="/"
+          draftType="config"
+          draftData={{ heroTitle: 'Alex & Sam' }}
+        >
+          <MockStudioEditor />
+        </AdminPreviewLayout>
+      </ToastProvider>
+    );
+
+    const splitPane = screen.getByTestId('studio-split-pane');
+    expect(splitPane).not.toHaveClass('h-screen');
+    expect(splitPane.style.height).toBe(
+      'max(20rem, calc(100dvh - var(--header-h, 64px) - var(--sticky-bottom-extra, 0px)))'
+    );
+  });
 });

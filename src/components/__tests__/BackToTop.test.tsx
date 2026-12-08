@@ -133,4 +133,10 @@ describe('BackToTop', () => {
     removeEventListenerSpy.mockRestore();
     cancelAnimationFrameSpy.mockRestore();
   });
+
+  it('offsets bottom position dynamically using --sticky-bottom-extra', () => {
+    render(<BackToTop />);
+    const button = screen.getByRole('button', { hidden: true });
+    expect(button.style.bottom).toBe('calc(1.5rem + var(--sticky-bottom-extra, 0px))');
+  });
 });
