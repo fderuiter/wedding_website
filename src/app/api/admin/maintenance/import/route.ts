@@ -4,17 +4,24 @@ export { reviveDates };
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { prisma, withPostgresQueryTimeout } from '@/lib/prisma';
+import { env } from '@/env';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
-import { pruneSnapshotsBulk } from '@/lib/audit';
-import { logger } from '@/lib/logger';
 import {
+  generateMonotonicSnapshotMetadata,
+  pruneSnapshotsBulk,
+} from '@/lib/audit';
+import {
+  buildBackupTruncateSql,
+  buildTieredBackupInsertQueries,
   mergeAppConfigSecrets,
   parseOptionalDate,
   sanitizeAppConfigForBackup,
+  sanitizeInvitationCodeForBackup,
   sanitizeSnapshotForBackup,
+  type BackupRestoreRow,
 } from '@/lib/backupPersistence';
 import { resolveModuleConfig } from '@/lib/modules';
 import { deriveHouseholdMembersFromInvitation } from '@/features/registry';
@@ -330,169 +337,320 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     },
   );
 
-  await prisma.$transaction(async (tx) => {
-    const existingConfigs =
-      typeof tx.appConfig?.findMany === 'function' ? await tx.appConfig.findMany() : [];
-    const existingById = new Map(existingConfigs.map((cfg) => [cfg.id, cfg]));
-    const fallbackGlobal = existingById.get('global') ?? existingConfigs[0];
+  const IMPORT_TRANSACTION_TIMEOUT_MS = 30_000;
+  const IMPORT_TRANSACTION_MAX_WAIT_MS = 5_000;
 
-    const normalizedAppConfigs: Prisma.AppConfigCreateManyInput[] = (data.appConfig ?? []).map((cfg) => {
-      const {
-        themeTokens,
-        features,
-        modules,
-        smtpPass,
-        resendApiKey,
-        sendgridApiKey,
-        twilioAuthToken,
-        ...rest
-      } = cfg;
-      const existing = existingById.get(cfg.id) ?? (cfg.id === 'global' ? fallbackGlobal : undefined);
-      const mergedSecrets = mergeAppConfigSecrets(
-        { smtpPass, resendApiKey, sendgridApiKey, twilioAuthToken },
-        existing,
-      );
+  const toPrismaSql = (
+    segments: readonly string[],
+    params: readonly string[],
+  ): Prisma.Sql => {
+    const parts: Prisma.Sql[] = [Prisma.raw(segments[0])];
+    for (let i = 0; i < params.length; i++) {
+      parts.push(Prisma.sql`${params[i]}`, Prisma.raw(segments[i + 1]));
+    }
+    return Prisma.join(parts, '');
+  };
 
-      const resolvedImportModules =
-        modules !== undefined
-          ? resolveModuleConfig(modules)
-          : rest.showCountdown !== undefined || rest.showAddToCalendar !== undefined
-            ? resolveModuleConfig({
-              ...(rest.showCountdown !== undefined ? { countdown: rest.showCountdown } : {}),
-              ...(rest.showAddToCalendar !== undefined ? { addToCalendar: rest.showAddToCalendar } : {}),
-            })
-            : undefined;
+  let allSnapshotVersions: Prisma.SnapshotVersionCreateManyInput[] = [];
 
-      return {
-        ...rest,
-        ...(modules !== undefined
-          ? {
-            showCountdown: resolvedImportModules!.countdown,
-            showAddToCalendar: resolvedImportModules!.addToCalendar,
+  const runWithRestoreTimeout = <T>(fn: () => Promise<T>): Promise<T> =>
+    typeof withPostgresQueryTimeout === 'function'
+      ? withPostgresQueryTimeout(IMPORT_TRANSACTION_TIMEOUT_MS, fn)
+      : fn();
+
+  await runWithRestoreTimeout(() =>
+    prisma.$transaction(
+      async (tx) => {
+        const hasExecuteRaw =
+          typeof (tx as { $executeRaw?: unknown }).$executeRaw === 'function';
+
+        if (hasExecuteRaw) {
+          await tx.$executeRaw(Prisma.sql`SET LOCAL statement_timeout = '30000ms'`);
+        }
+
+        const existingConfigs =
+          typeof tx.appConfig?.findMany === 'function'
+            ? await tx.appConfig.findMany()
+            : [];
+        const existingById = new Map(existingConfigs.map((cfg) => [cfg.id, cfg]));
+        const fallbackGlobal = existingById.get('global') ?? existingConfigs[0];
+
+        const normalizedAppConfigs: Prisma.AppConfigCreateManyInput[] = (
+          data.appConfig ?? []
+        ).map((cfg) => {
+          const {
+            themeTokens,
+            features,
+            modules,
+            smtpPass,
+            resendApiKey,
+            sendgridApiKey,
+            twilioAuthToken,
+            ...rest
+          } = cfg;
+          const existing =
+            existingById.get(cfg.id) ??
+            (cfg.id === 'global' ? fallbackGlobal : undefined);
+          const mergedSecrets = mergeAppConfigSecrets(
+            { smtpPass, resendApiKey, sendgridApiKey, twilioAuthToken },
+            existing,
+          );
+
+          const resolvedImportModules =
+            modules !== undefined
+              ? resolveModuleConfig(modules)
+              : rest.showCountdown !== undefined ||
+                  rest.showAddToCalendar !== undefined
+                ? resolveModuleConfig({
+                  ...(rest.showCountdown !== undefined
+                    ? { countdown: rest.showCountdown }
+                    : {}),
+                  ...(rest.showAddToCalendar !== undefined
+                    ? { addToCalendar: rest.showAddToCalendar }
+                    : {}),
+                })
+                : undefined;
+
+          return {
+            ...rest,
+            ...(modules !== undefined
+              ? {
+                showCountdown: resolvedImportModules!.countdown,
+                showAddToCalendar: resolvedImportModules!.addToCalendar,
+              }
+              : {}),
+            ...(themeTokens !== undefined && themeTokens !== null
+              ? { themeTokens: serializeDatesForJson(themeTokens) }
+              : {}),
+            ...(features !== undefined
+              ? { features: serializeDatesForJson(features) }
+              : {}),
+            ...(resolvedImportModules !== undefined
+              ? { modules: serializeDatesForJson(resolvedImportModules) }
+              : {}),
+            ...mergedSecrets,
+          };
+        });
+
+        // Build deduplicated fallback Admin/BulkImport snapshots only for entities not covered by data.snapshotVersion
+        const coveredEntities = new Set<string>();
+        for (const snap of normalizedSnapshotVersions) {
+          coveredEntities.add(`${snap.entityType.toLowerCase()}:${snap.entityId}`);
+        }
+
+        const fallbackBulkSnapshots: Prisma.SnapshotVersionCreateManyInput[] = [];
+        const pushUncoveredSnapshots = (
+          entityType: string,
+          items: Array<{ id?: string } & Record<string, unknown>> | undefined,
+          sanitizeItem?: (item: Record<string, unknown>) => Record<string, unknown>,
+        ) => {
+          if (!items?.length) return;
+          for (const item of items) {
+            if (typeof item.id !== 'string' || item.id.length === 0) continue;
+            const key = `${entityType.toLowerCase()}:${item.id}`;
+            if (coveredEntities.has(key)) continue;
+            coveredEntities.add(key);
+
+            const sanitizedPayload = sanitizeItem ? sanitizeItem(item) : item;
+            const meta =
+              typeof generateMonotonicSnapshotMetadata === 'function'
+                ? generateMonotonicSnapshotMetadata()
+                : { id: generateSecureUUID(), createdAt: new Date() };
+            fallbackBulkSnapshots.push({
+              id: meta.id,
+              entityType,
+              entityId: item.id,
+              data: serializeDatesForJson(sanitizedPayload),
+              author: 'Admin/BulkImport',
+              createdAt: meta.createdAt,
+            });
           }
-          : {}),
-        ...(themeTokens !== undefined && themeTokens !== null
-          ? { themeTokens: serializeDatesForJson(themeTokens) }
-          : {}),
-        ...(features !== undefined ? { features: serializeDatesForJson(features) } : {}),
-        ...(resolvedImportModules !== undefined ? { modules: serializeDatesForJson(resolvedImportModules) } : {}),
-        ...mergedSecrets,
-      };
-    });
+        };
 
-    // Delete child tables before parent tables to satisfy foreign-key constraints
-    if (tx.broadcastRecipient?.deleteMany) await tx.broadcastRecipient.deleteMany();
-    if (tx.broadcastMessage?.deleteMany) await tx.broadcastMessage.deleteMany();
-    if (tx.subEventMemberRsvp?.deleteMany) await tx.subEventMemberRsvp.deleteMany();
-    if (tx.subEventRsvp?.deleteMany) await tx.subEventRsvp.deleteMany();
-    if (tx.subEventAccess?.deleteMany) await tx.subEventAccess.deleteMany();
-    if (tx.subEvent?.deleteMany) await tx.subEvent.deleteMany();
-    await tx.contributor.deleteMany();
-    await tx.registryItem.deleteMany();
-    if (tx.externalRegistry?.deleteMany) await tx.externalRegistry.deleteMany();
-    if (tx.householdMember?.deleteMany) await tx.householdMember.deleteMany();
-    if (tx.invitationCode?.deleteMany) await tx.invitationCode.deleteMany();
-    if (tx.seatingTable?.deleteMany) await tx.seatingTable.deleteMany();
-    await tx.attraction.deleteMany();
-    await tx.weddingPartyMember.deleteMany();
-    await tx.media.deleteMany();
-    await tx.contentNode.deleteMany();
-    await tx.appConfig.deleteMany();
+        pushUncoveredSnapshots(
+          'AppConfig',
+          normalizedAppConfigs as Array<{ id?: string } & Record<string, unknown>>,
+          sanitizeAppConfigForBackup,
+        );
+        pushUncoveredSnapshots(
+          'ContentNode',
+          normalizedContentNodes as Array<{ id?: string } & Record<string, unknown>>,
+        );
+        pushUncoveredSnapshots(
+          'WeddingPartyMember',
+          data.weddingPartyMember as Array<{ id?: string } & Record<string, unknown>> | undefined,
+        );
+        pushUncoveredSnapshots(
+          'Attraction',
+          normalizedAttractions as Array<{ id?: string } & Record<string, unknown>>,
+        );
+        pushUncoveredSnapshots(
+          'RegistryItem',
+          normalizedRegistryItems as Array<{ id?: string } & Record<string, unknown>>,
+        );
+        pushUncoveredSnapshots(
+          'ExternalRegistry',
+          normalizedExternalRegistries as Array<{ id?: string } & Record<string, unknown>>,
+        );
+        pushUncoveredSnapshots(
+          'SeatingTable',
+          normalizedSeatingTables as Array<{ id?: string } & Record<string, unknown>>,
+        );
+        pushUncoveredSnapshots(
+          'InvitationCode',
+          normalizedInvitationCodes as Array<{ id?: string } & Record<string, unknown>>,
+          sanitizeInvitationCodeForBackup,
+        );
+        pushUncoveredSnapshots(
+          'SubEvent',
+          normalizedSubEvents as Array<{ id?: string } & Record<string, unknown>>,
+        );
+        pushUncoveredSnapshots(
+          'BroadcastMessage',
+          normalizedBroadcastMessages as Array<{ id?: string } & Record<string, unknown>>,
+        );
 
-    // Insert parent tables before child tables to satisfy foreign-key constraints
-    if (normalizedAppConfigs.length) await tx.appConfig.createMany({ data: normalizedAppConfigs });
-    if (normalizedContentNodes.length) await tx.contentNode.createMany({ data: normalizedContentNodes });
-    if (data.media?.length) await tx.media.createMany({ data: data.media });
-    if (normalizedSeatingTables.length && tx.seatingTable?.createMany) {
-      await tx.seatingTable.createMany({ data: normalizedSeatingTables });
-    }
-    if (normalizedInvitationCodes.length && tx.invitationCode?.createMany) {
-      await tx.invitationCode.createMany({ data: normalizedInvitationCodes });
-    }
-    if (normalizedHouseholdMembers.length && tx.householdMember?.createMany) {
-      await tx.householdMember.createMany({ data: normalizedHouseholdMembers });
-    }
-    if (data.weddingPartyMember?.length) {
-      await tx.weddingPartyMember.createMany({ data: data.weddingPartyMember });
-    }
-    if (normalizedAttractions.length) await tx.attraction.createMany({ data: normalizedAttractions });
-    if (normalizedRegistryItems.length) await tx.registryItem.createMany({ data: normalizedRegistryItems });
-    if (normalizedExternalRegistries.length && tx.externalRegistry?.createMany) {
-      await tx.externalRegistry.createMany({ data: normalizedExternalRegistries });
-    }
-    if (normalizedContributors.length) await tx.contributor.createMany({ data: normalizedContributors });
-    if (normalizedSubEvents.length && tx.subEvent?.createMany) {
-      await tx.subEvent.createMany({ data: normalizedSubEvents });
-    }
-    if (normalizedSubEventAccess.length && tx.subEventAccess?.createMany) {
-      await tx.subEventAccess.createMany({ data: normalizedSubEventAccess });
-    }
-    if (normalizedSubEventRsvps.length && tx.subEventRsvp?.createMany) {
-      await tx.subEventRsvp.createMany({ data: normalizedSubEventRsvps });
-    }
-    if (normalizedSubEventMemberRsvps.length && tx.subEventMemberRsvp?.createMany) {
-      await tx.subEventMemberRsvp.createMany({ data: normalizedSubEventMemberRsvps });
-    }
-    if (normalizedBroadcastMessages.length && tx.broadcastMessage?.createMany) {
-      await tx.broadcastMessage.createMany({ data: normalizedBroadcastMessages });
-    }
-    if (normalizedBroadcastRecipients.length && tx.broadcastRecipient?.createMany) {
-      await tx.broadcastRecipient.createMany({ data: normalizedBroadcastRecipients });
-    }
-    if (normalizedSnapshotVersions.length && tx.snapshotVersion?.createMany) {
-      await tx.snapshotVersion.createMany({
-        data: normalizedSnapshotVersions,
-        skipDuplicates: true,
+        allSnapshotVersions = [
+          ...normalizedSnapshotVersions,
+          ...fallbackBulkSnapshots,
+        ];
+
+        if (hasExecuteRaw) {
+          await tx.$executeRaw(Prisma.raw(buildBackupTruncateSql()));
+
+          const insertPlans = buildTieredBackupInsertQueries({
+            appConfig: normalizedAppConfigs as BackupRestoreRow[],
+            contentNode: normalizedContentNodes as BackupRestoreRow[],
+            media: (data.media ?? []) as BackupRestoreRow[],
+            seatingTable: normalizedSeatingTables as BackupRestoreRow[],
+            externalRegistry: normalizedExternalRegistries as BackupRestoreRow[],
+            subEvent: normalizedSubEvents as BackupRestoreRow[],
+            broadcastMessage: normalizedBroadcastMessages as BackupRestoreRow[],
+            snapshotVersion: allSnapshotVersions as BackupRestoreRow[],
+            invitationCode: normalizedInvitationCodes as BackupRestoreRow[],
+            weddingPartyMember: (data.weddingPartyMember ?? []) as BackupRestoreRow[],
+            attraction: normalizedAttractions as BackupRestoreRow[],
+            registryItem: normalizedRegistryItems as BackupRestoreRow[],
+            householdMember: normalizedHouseholdMembers as BackupRestoreRow[],
+            contributor: normalizedContributors as BackupRestoreRow[],
+            subEventAccess: normalizedSubEventAccess as BackupRestoreRow[],
+            subEventRsvp: normalizedSubEventRsvps as BackupRestoreRow[],
+            broadcastRecipient: normalizedBroadcastRecipients as BackupRestoreRow[],
+            subEventMemberRsvp: normalizedSubEventMemberRsvps as BackupRestoreRow[],
+          });
+
+          for (const plan of insertPlans) {
+            await tx.$executeRaw(toPrismaSql(plan.segments, plan.params));
+          }
+          return;
+        }
+
+        // Delegate fallback when mocked transaction clients omit tx.$executeRaw
+        if (tx.broadcastRecipient?.deleteMany) await tx.broadcastRecipient.deleteMany();
+        if (tx.broadcastMessage?.deleteMany) await tx.broadcastMessage.deleteMany();
+        if (tx.subEventMemberRsvp?.deleteMany) await tx.subEventMemberRsvp.deleteMany();
+        if (tx.subEventRsvp?.deleteMany) await tx.subEventRsvp.deleteMany();
+        if (tx.subEventAccess?.deleteMany) await tx.subEventAccess.deleteMany();
+        if (tx.subEvent?.deleteMany) await tx.subEvent.deleteMany();
+        await tx.contributor.deleteMany();
+        await tx.registryItem.deleteMany();
+        if (tx.externalRegistry?.deleteMany) await tx.externalRegistry.deleteMany();
+        if (tx.householdMember?.deleteMany) await tx.householdMember.deleteMany();
+        if (tx.invitationCode?.deleteMany) await tx.invitationCode.deleteMany();
+        if (tx.seatingTable?.deleteMany) await tx.seatingTable.deleteMany();
+        await tx.attraction.deleteMany();
+        await tx.weddingPartyMember.deleteMany();
+        await tx.media.deleteMany();
+        await tx.contentNode.deleteMany();
+        await tx.appConfig.deleteMany();
+        if (tx.snapshotVersion?.deleteMany) await tx.snapshotVersion.deleteMany();
+
+        // Insert parent tables before child tables to satisfy foreign-key constraints
+        if (normalizedAppConfigs.length) await tx.appConfig.createMany({ data: normalizedAppConfigs });
+        if (normalizedContentNodes.length) await tx.contentNode.createMany({ data: normalizedContentNodes });
+        if (data.media?.length) await tx.media.createMany({ data: data.media });
+        if (normalizedSeatingTables.length && tx.seatingTable?.createMany) {
+          await tx.seatingTable.createMany({ data: normalizedSeatingTables });
+        }
+        if (normalizedInvitationCodes.length && tx.invitationCode?.createMany) {
+          await tx.invitationCode.createMany({ data: normalizedInvitationCodes });
+        }
+        if (normalizedHouseholdMembers.length && tx.householdMember?.createMany) {
+          await tx.householdMember.createMany({ data: normalizedHouseholdMembers });
+        }
+        if (data.weddingPartyMember?.length) {
+          await tx.weddingPartyMember.createMany({ data: data.weddingPartyMember });
+        }
+        if (normalizedAttractions.length) await tx.attraction.createMany({ data: normalizedAttractions });
+        if (normalizedRegistryItems.length) await tx.registryItem.createMany({ data: normalizedRegistryItems });
+        if (normalizedExternalRegistries.length && tx.externalRegistry?.createMany) {
+          await tx.externalRegistry.createMany({ data: normalizedExternalRegistries });
+        }
+        if (normalizedContributors.length) await tx.contributor.createMany({ data: normalizedContributors });
+        if (normalizedSubEvents.length && tx.subEvent?.createMany) {
+          await tx.subEvent.createMany({ data: normalizedSubEvents });
+        }
+        if (normalizedSubEventAccess.length && tx.subEventAccess?.createMany) {
+          await tx.subEventAccess.createMany({ data: normalizedSubEventAccess });
+        }
+        if (normalizedSubEventRsvps.length && tx.subEventRsvp?.createMany) {
+          await tx.subEventRsvp.createMany({ data: normalizedSubEventRsvps });
+        }
+        if (normalizedSubEventMemberRsvps.length && tx.subEventMemberRsvp?.createMany) {
+          await tx.subEventMemberRsvp.createMany({ data: normalizedSubEventMemberRsvps });
+        }
+        if (normalizedBroadcastMessages.length && tx.broadcastMessage?.createMany) {
+          await tx.broadcastMessage.createMany({ data: normalizedBroadcastMessages });
+        }
+        if (normalizedBroadcastRecipients.length && tx.broadcastRecipient?.createMany) {
+          await tx.broadcastRecipient.createMany({ data: normalizedBroadcastRecipients });
+        }
+        if (allSnapshotVersions.length && tx.snapshotVersion?.createMany) {
+          await tx.snapshotVersion.createMany({
+            data: allSnapshotVersions,
+            skipDuplicates: true,
+          });
+        }
+      },
+      {
+        timeout: IMPORT_TRANSACTION_TIMEOUT_MS,
+        maxWait: IMPORT_TRANSACTION_MAX_WAIT_MS,
+      },
+    ),
+  );
+
+  // Prune only entities whose restored snapshot count exceeds HISTORY_VERSION_LIMIT
+  const snapshotCountsByEntity = new Map<
+    string,
+    { entityType: string; entityId: string; count: number }
+  >();
+  for (const snap of allSnapshotVersions) {
+    const key = `${snap.entityType.toLowerCase()}:${snap.entityId}`;
+    const existing = snapshotCountsByEntity.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      snapshotCountsByEntity.set(key, {
+        entityType: snap.entityType,
+        entityId: snap.entityId,
+        count: 1,
       });
     }
-  });
+  }
 
-  // Track mass changes in background
-  void (async () => {
-    try {
-      const snapshotsToCreate: Prisma.SnapshotVersionCreateManyInput[] = [];
-      const entitiesToPrune: { entityType: string; entityId: string }[] = [];
-
-      const pushBulkSnapshots = (
-        entityType: string,
-        items: Array<{ id: string } & Record<string, unknown>> | undefined,
-        sanitizeItem?: (item: Record<string, unknown>) => Record<string, unknown>,
-      ) => {
-        if (!items?.length) return;
-        for (const item of items) {
-          const payload = sanitizeItem ? sanitizeItem(item) : item;
-          snapshotsToCreate.push({
-            entityType,
-            entityId: item.id,
-            data: payload as Prisma.InputJsonValue,
-            author: 'Admin/BulkImport',
-          });
-          entitiesToPrune.push({ entityType, entityId: item.id });
-        }
-      };
-
-      pushBulkSnapshots('AppConfig', data.appConfig, sanitizeAppConfigForBackup);
-      pushBulkSnapshots('ContentNode', data.contentNode);
-      pushBulkSnapshots('WeddingPartyMember', data.weddingPartyMember);
-      pushBulkSnapshots('Attraction', normalizedAttractions as Array<{ id: string } & Record<string, unknown>>);
-      pushBulkSnapshots('RegistryItem', normalizedRegistryItems as Array<{ id: string } & Record<string, unknown>>);
-      pushBulkSnapshots(
-        'ExternalRegistry',
-        normalizedExternalRegistries as Array<{ id: string } & Record<string, unknown>>,
-      );
-      pushBulkSnapshots('SeatingTable', normalizedSeatingTables as Array<{ id: string } & Record<string, unknown>>);
-      pushBulkSnapshots('InvitationCode', normalizedInvitationCodes as Array<{ id: string } & Record<string, unknown>>);
-      pushBulkSnapshots('SubEvent', data.subEvent);
-      pushBulkSnapshots('BroadcastMessage', normalizedBroadcastMessages as Array<{ id: string } & Record<string, unknown>>);
-
-      if (snapshotsToCreate.length > 0) {
-        await prisma.snapshotVersion.createMany({ data: snapshotsToCreate });
-        await pruneSnapshotsBulk(entitiesToPrune);
-      }
-    } catch (e) {
-      logger.error('Error during bulk import audit snapshot creation:', e);
+  const entitiesExceedingLimit: { entityType: string; entityId: string }[] = [];
+  for (const entry of snapshotCountsByEntity.values()) {
+    if (entry.count > env.HISTORY_VERSION_LIMIT) {
+      entitiesExceedingLimit.push({
+        entityType: entry.entityType,
+        entityId: entry.entityId,
+      });
     }
-  })();
+  }
+
+  if (entitiesExceedingLimit.length > 0) {
+    await pruneSnapshotsBulk(entitiesExceedingLimit);
+  }
 
   return NextResponse.json({ success: true });
 });

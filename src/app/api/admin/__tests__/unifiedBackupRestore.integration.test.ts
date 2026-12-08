@@ -6,7 +6,11 @@ jest.unmock('pg');
 jest.unmock('@/lib/prisma');
 
 import { NextRequest } from 'next/server';
-import { prisma } from '@/lib/prisma';
+import { getPgPool, prisma } from '@/lib/prisma';
+import {
+  buildBackupTruncateSql,
+  buildTieredBackupInsertQueries,
+} from '@/lib/backupPersistence';
 import { GET as exportBackup } from '../maintenance/export/route';
 import { POST as importBackup } from '../maintenance/import/route';
 import { POST as restoreVersion } from '../versions/[id]/restore/route';
@@ -783,7 +787,838 @@ describe('Unified 15-Model Backup, Restore & Rollback PostgreSQL Integration', (
     expect(importedConfig.twilioAccountSid).toBeNull();
     expect(importedConfig.twilioFromNumber).toBeNull();
     expect(importedConfig.smtpPass).toBe('preserved-smtp-secret');
+  });
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
+  it('restores a 300-household v2.0 backup (11,620 records) in <= 8 transactional SQL round-trips with HTTP 200 under simulated cloud latency', async () => {
+    const baseIso = '2026-09-19T16:00:00.000Z';
+
+    // Build a 300-household v2.0 archive totaling 11,620 records across all 18 domain models
+    const appConfig = [
+      {
+        id: 'global',
+        partner1Name: 'Alex',
+        partner2Name: 'Taylor',
+        baseUrl: 'https://wedding.example.com',
+        createdAt: baseIso,
+        updatedAt: baseIso,
+      },
+    ]; // 1
+    const media = Array.from({ length: 19 }, (_, i) => ({
+      id: `bench-media-${i}`,
+      url: `/images/bench-${i}.jpg`,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 19
+    const contentNode = Array.from({ length: 40 }, (_, i) => ({
+      id: `bench-cn-${i}`,
+      type: 'FAQ',
+      tags: ['FAQ'],
+      data: { question: `Q${i}`, answer: `A${i}` },
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 40
+    const seatingTable = Array.from({ length: 30 }, (_, i) => ({
+      id: `bench-table-${i}`,
+      name: `Table ${i + 1}`,
+      capacity: 10,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 30
+    const weddingPartyMember = Array.from({ length: 10 }, (_, i) => ({
+      id: `bench-wp-${i}`,
+      name: `Party Member ${i}`,
+      role: 'Attendant',
+      bio: 'Bio',
+      side: i % 2 === 0 ? 'BRIDE' : 'GROOM',
+      photoId: `bench-media-${i % 19}`,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 10
+    const attraction = Array.from({ length: 10 }, (_, i) => ({
+      id: `bench-attr-${i}`,
+      name: `Attraction ${i}`,
+      description: 'Desc',
+      imageId: `bench-media-${i % 19}`,
+      category: 'Hotel',
+      website: 'https://example.com',
+      directions: 'Directions',
+      latitude: 41.88,
+      longitude: -87.63,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 10
+    const registryItem = Array.from({ length: 40 }, (_, i) => ({
+      id: `bench-ri-${i}`,
+      name: `Gift ${i}`,
+      description: 'Gift desc',
+      category: 'Home',
+      price: 100,
+      imageId: `bench-media-${i % 19}`,
+      quantity: 2,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 40
+    const externalRegistry = Array.from({ length: 5 }, (_, i) => ({
+      id: `bench-er-${i}`,
+      name: `Store ${i}`,
+      provider: 'custom',
+      url: `https://store${i}.example.com`,
+      displayOrder: i,
+      isVisible: true,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 5
+    const subEvent = Array.from({ length: 3 }, (_, i) => ({
+      id: `bench-se-${i}`,
+      title: `Event ${i}`,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 3
+    const broadcastMessage = Array.from({ length: 2 }, (_, i) => ({
+      id: `bench-bm-${i}`,
+      channel: 'EMAIL',
+      subject: `Update ${i}`,
+      body: 'Body text',
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 2
+    const invitationCode = Array.from({ length: 300 }, (_, i) => ({
+      id: `bench-inv-${i}`,
+      code: `BENCH-${String(i).padStart(4, '0')}`,
+      guestName: `Household ${i}`,
+      email: `hh${i}@example.com`,
+      partyTags: ['guest'],
+      tableId: `bench-table-${i % 30}`,
+      seatNumber: (i % 10) + 1,
+      plusOneSeatNumbers: [],
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 300
+    const householdMember = Array.from({ length: 600 }, (_, i) => ({
+      id: `bench-hm-${i}`,
+      invitationCodeId: `bench-inv-${Math.floor(i / 2)}`,
+      fullName: `Member ${i}`,
+      role: i % 2 === 0 ? 'PRIMARY' : 'PARTNER',
+      displayOrder: i % 2,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 600
+    const contributor = Array.from({ length: 300 }, (_, i) => ({
+      id: `bench-contrib-${i}`,
+      name: `Contributor ${i}`,
+      amount: 50,
+      registryItemId: `bench-ri-${i % 40}`,
+      invitationCodeId: `bench-inv-${i}`,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 300
+    const subEventAccess = Array.from({ length: 900 }, (_, i) => ({
+      id: `bench-sea-${i}`,
+      subEventId: `bench-se-${i % 3}`,
+      invitationCodeId: `bench-inv-${Math.floor(i / 3)}`,
+      createdAt: baseIso,
+    })); // 900
+    const subEventRsvp = Array.from({ length: 900 }, (_, i) => ({
+      id: `bench-rsvp-${i}`,
+      subEventId: `bench-se-${i % 3}`,
+      invitationCodeId: `bench-inv-${Math.floor(i / 3)}`,
+      status: 'attending',
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 900
+    const broadcastRecipient = Array.from({ length: 600 }, (_, i) => ({
+      id: `bench-br-${i}`,
+      broadcastId: `bench-bm-${i % 2}`,
+      invitationCodeId: `bench-inv-${Math.floor(i / 2)}`,
+      guestName: `Guest ${i}`,
+      destination: `hh${Math.floor(i / 2)}@example.com`,
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    })); // 600
+    const subEventMemberRsvp = Array.from({ length: 1800 }, (_, i) => {
+      const rsvpIdx = Math.floor(i / 2);
+      const hhIdx = Math.floor(rsvpIdx / 3);
+      return {
+        id: `bench-mr-${i}`,
+        subEventRsvpId: `bench-rsvp-${rsvpIdx}`,
+        householdMemberId: `bench-hm-${hhIdx * 2 + (i % 2)}`,
+        status: 'attending',
+        createdAt: baseIso,
+        updatedAt: baseIso,
+      };
+    }); // 1800
+
+    // 460 snapshots covering all 460 snapshotted entities + 5,600 extra snapshots = 6,060 snapshots -> total 11,620 records
+    const snapshottedEntities: Array<{ entityType: string; entityId: string }> = [
+      { entityType: 'AppConfig', entityId: 'global' },
+      ...contentNode.map((x) => ({ entityType: 'ContentNode', entityId: x.id })),
+      ...weddingPartyMember.map((x) => ({ entityType: 'WeddingPartyMember', entityId: x.id })),
+      ...attraction.map((x) => ({ entityType: 'Attraction', entityId: x.id })),
+      ...registryItem.map((x) => ({ entityType: 'RegistryItem', entityId: x.id })),
+      ...externalRegistry.map((x) => ({ entityType: 'ExternalRegistry', entityId: x.id })),
+      ...seatingTable.map((x) => ({ entityType: 'SeatingTable', entityId: x.id })),
+      ...invitationCode.map((x) => ({ entityType: 'InvitationCode', entityId: x.id })),
+      ...subEvent.map((x) => ({ entityType: 'SubEvent', entityId: x.id })),
+      ...broadcastMessage.map((x) => ({ entityType: 'BroadcastMessage', entityId: x.id })),
+    ]; // 460 entities
+
+    const snapshotVersion = [
+      ...snapshottedEntities.map((ent, idx) => ({
+        id: `bench-snap-base-${idx}`,
+        entityType: ent.entityType,
+        entityId: ent.entityId,
+        data: { id: ent.entityId },
+        author: 'Admin',
+        createdAt: new Date(Date.UTC(2026, 8, 1, 0, 0, idx)).toISOString(),
+      })),
+      ...Array.from({ length: 5619 }, (_, idx) => {
+        const ent = snapshottedEntities[idx % 200];
+        return {
+          id: `bench-snap-hist-${idx}`,
+          entityType: ent.entityType,
+          entityId: ent.entityId,
+          data: { id: ent.entityId, rev: idx },
+          author: 'Admin',
+          createdAt: new Date(Date.UTC(2026, 7, 1, 0, 0, idx)).toISOString(),
+        };
+      }),
+    ]; // 6,079
+
+    const totalRecords =
+      appConfig.length +
+      media.length +
+      contentNode.length +
+      seatingTable.length +
+      weddingPartyMember.length +
+      attraction.length +
+      registryItem.length +
+      externalRegistry.length +
+      subEvent.length +
+      broadcastMessage.length +
+      invitationCode.length +
+      householdMember.length +
+      contributor.length +
+      subEventAccess.length +
+      subEventRsvp.length +
+      broadcastRecipient.length +
+      subEventMemberRsvp.length +
+      snapshotVersion.length;
+    expect(totalRecords).toBe(11_620);
+
+    // Instrument pg.Pool.connect to count transactional SQL round-trips and inject 20 ms cloud RTT
+    const pool = getPgPool()!;
+    const originalConnect = pool.connect.bind(pool);
+    let txStatementCount = 0;
+    const insertParamCounts: number[] = [];
+
+    (pool as unknown as { connect: typeof pool.connect }).connect = (async (
+      ...args: unknown[]
+    ) => {
+      const client = await (originalConnect as (..._a: unknown[]) => Promise<{
+        query: (..._q: unknown[]) => Promise<unknown>;
+      }>)(...args);
+      const origClientQuery = client.query.bind(client);
+      client.query = (async (...qArgs: unknown[]) => {
+        const first = qArgs[0];
+        const text =
+          typeof first === 'string'
+            ? first
+            : typeof (first as { text?: unknown })?.text === 'string'
+              ? ((first as { text: string }).text)
+              : '';
+        const values =
+          typeof first === 'object' && first !== null && Array.isArray((first as { values?: unknown[] }).values)
+            ? (first as { values: unknown[] }).values
+            : Array.isArray(qArgs[1])
+              ? (qArgs[1] as unknown[])
+              : [];
+
+        const trimmed = text.trim().toUpperCase();
+        if (
+          trimmed &&
+          !trimmed.startsWith('BEGIN') &&
+          !trimmed.startsWith('COMMIT') &&
+          !trimmed.startsWith('ROLLBACK')
+        ) {
+          txStatementCount += 1;
+          if (trimmed.includes('JSONB_TO_RECORDSET')) {
+            insertParamCounts.push(values.length);
+          }
+          // Simulate 20 ms cloud network round-trip latency per statement
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return origClientQuery(...qArgs);
+      }) as typeof client.query;
+      return client;
+    }) as typeof pool.connect;
+
+    try {
+      const res = await importBackup(
+        new NextRequest('http://localhost/api/admin/maintenance/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            version: '2.0',
+            schemaVersion: '2.0',
+            appConfig,
+            media,
+            contentNode,
+            seatingTable,
+            weddingPartyMember,
+            attraction,
+            registryItem,
+            externalRegistry,
+            subEvent,
+            broadcastMessage,
+            invitationCode,
+            householdMember,
+            contributor,
+            subEventAccess,
+            subEventRsvp,
+            broadcastRecipient,
+            subEventMemberRsvp,
+            snapshotVersion,
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+      // 1 SET LOCAL + 1 appConfig.findMany + 1 TRUNCATE + 4 tiered INSERTs = 7 (<= 8)
+      expect(txStatementCount).toBeLessThanOrEqual(8);
+      // 4 tiered queries covering all 18 non-empty tables with 1 JSONB param per table
+      expect(insertParamCounts).toEqual([8, 4, 5, 1]);
+    } finally {
+      (pool as unknown as { connect: typeof pool.connect }).connect = originalConnect;
+    }
+
+    expect(await prisma.invitationCode.count()).toBe(300);
+    expect(await prisma.householdMember.count()).toBe(600);
+    expect(await prisma.subEventMemberRsvp.count()).toBe(1800);
+    expect(await prisma.snapshotVersion.count()).toBe(6060);
+  });
+
+  it('imports a 460-snapshot v2.0 backup with zero duplicate snapshots, wipes pre-existing snapshots, and preserves AuthLockout and live secrets', async () => {
+    const baseIso = '2026-09-19T16:00:00.000Z';
+
+    // Pre-populate target DB with live secrets, a stale snapshot, and an AuthLockout row
+    await prisma.appConfig.create({
+      data: {
+        id: 'global',
+        partner1Name: 'Old',
+        partner2Name: 'Config',
+        smtpPass: 'keep-me-smtp',
+        twilioAuthToken: 'keep-me-twilio',
+      },
+    });
+    await prisma.snapshotVersion.create({
+      data: {
+        id: 'stale-preexisting-snap',
+        entityType: 'AppConfig',
+        entityId: 'global',
+        data: { stale: true },
+        author: 'Admin',
+      },
+    });
+    await prisma.authLockout.create({
+      data: {
+        keyHash: 'lockout-preserve-hash',
+        count: 5,
+        resetAt: new Date('2026-12-31T00:00:00.000Z'),
+      },
+    });
+
+    try {
+      const invitationCode = Array.from({ length: 459 }, (_, i) => ({
+        id: `dedup-inv-${i}`,
+        code: `DEDUP-${i}`,
+        guestName: `Guest ${i}`,
+        createdAt: baseIso,
+        updatedAt: baseIso,
+      }));
+      const snapshotVersion = [
+        {
+          id: 'dedup-snap-app',
+          entityType: 'AppConfig',
+          entityId: 'global',
+          data: { id: 'global', partner1Name: 'Restored' },
+          author: 'Admin',
+          createdAt: baseIso,
+        },
+        ...invitationCode.map((inv, idx) => ({
+          id: `dedup-snap-inv-${idx}`,
+          entityType: 'InvitationCode',
+          entityId: inv.id,
+          data: { id: inv.id, code: inv.code },
+          author: 'Admin',
+          createdAt: baseIso,
+        })),
+      ];
+      expect(snapshotVersion).toHaveLength(460);
+
+      const res = await importBackup(
+        new NextRequest('http://localhost/api/admin/maintenance/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            version: '2.0',
+            schemaVersion: '2.0',
+            appConfig: [
+              {
+                id: 'global',
+                partner1Name: 'Restored',
+                partner2Name: 'Couple',
+                createdAt: baseIso,
+                updatedAt: baseIso,
+              },
+            ],
+            registryItem: [],
+            invitationCode,
+            snapshotVersion,
+          }),
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      // Exactly 460 snapshots (no Admin/BulkImport duplicates, no stale pre-existing snapshot)
+      expect(await prisma.snapshotVersion.count()).toBe(460);
+      expect(
+        await prisma.snapshotVersion.findUnique({ where: { id: 'stale-preexisting-snap' } }),
+      ).toBeNull();
+      expect(
+        await prisma.snapshotVersion.count({ where: { author: 'Admin/BulkImport' } }),
+      ).toBe(0);
+
+      // AuthLockout row preserved untouched
+      const lockout = await prisma.authLockout.findUnique({
+        where: { keyHash: 'lockout-preserve-hash' },
+      });
+      expect(lockout?.count).toBe(5);
+
+      // Live AppConfig secrets preserved
+      const cfg = await prisma.appConfig.findUniqueOrThrow({ where: { id: 'global' } });
+      expect(cfg.smtpPass).toBe('keep-me-smtp');
+      expect(cfg.twilioAuthToken).toBe('keep-me-twilio');
+    } finally {
+      await prisma.authLockout.deleteMany({
+        where: { keyHash: 'lockout-preserve-hash' },
+      });
+    }
+  });
+
+  it('imports a 2,500-snapshot v2.0 backup with 10 entities at 50 versions without evicting any oldest revision and clears pre-existing snapshots', async () => {
+    const baseIso = '2026-09-19T16:00:00.000Z';
+
+    // Pre-existing snapshot in target DB that must be wiped
+    await prisma.snapshotVersion.create({
+      data: {
+        id: 'preexisting-target-snap',
+        entityType: 'ContentNode',
+        entityId: 'cn-0',
+        data: { stale: true },
+        author: 'Admin',
+      },
+    });
+
+    const contentNode = Array.from({ length: 10 }, (_, i) => ({
+      id: `cn-${i}`,
+      type: 'FAQ',
+      tags: ['FAQ'],
+      data: { question: `Q${i}`, answer: `A${i}` },
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    }));
+
+    // 10 entities × 50 versions = 500 snapshots + 2,000 additional snapshots across 40 other entities = 2,500 snapshots
+    const extraNodes = Array.from({ length: 40 }, (_, i) => ({
+      id: `cn-extra-${i}`,
+      type: 'FAQ',
+      tags: ['FAQ'],
+      data: { question: `EQ${i}`, answer: `EA${i}` },
+      createdAt: baseIso,
+      updatedAt: baseIso,
+    }));
+    const allNodes = [...contentNode, ...extraNodes];
+
+    const snapshotVersion: Array<{
+      id: string;
+      entityType: string;
+      entityId: string;
+      data: Record<string, unknown>;
+      author: string;
+      createdAt: string;
+    }> = [];
+
+    for (const node of allNodes) {
+      for (let v = 0; v < 50; v++) {
+        snapshotVersion.push({
+          id: `snap-${node.id}-v${String(v).padStart(2, '0')}`,
+          entityType: 'ContentNode',
+          entityId: node.id,
+          data: { id: node.id, version: v },
+          author: 'Admin',
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, v)).toISOString(),
+        });
+      }
+    }
+    expect(snapshotVersion).toHaveLength(2500);
+
+    // Also include 1 snapshot for AppConfig so total is exact if we check the 10 entities' oldest revisions
+    const res = await importBackup(
+      new NextRequest('http://localhost/api/admin/maintenance/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          version: '2.0',
+          schemaVersion: '2.0',
+          appConfig: [
+            {
+              id: 'global',
+              partner1Name: 'Alex',
+              partner2Name: 'Taylor',
+              createdAt: baseIso,
+              updatedAt: baseIso,
+            },
+          ],
+          contentNode: allNodes,
+          registryItem: [],
+          snapshotVersion,
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+
+    // Pre-existing snapshot is gone
+    expect(
+      await prisma.snapshotVersion.findUnique({ where: { id: 'preexisting-target-snap' } }),
+    ).toBeNull();
+
+    // All 10 oldest revisions (v00) are retained (zero evicted!)
+    const oldestIds = contentNode.map((n) => `snap-${n.id}-v00`);
+    const retainedOldest = await prisma.snapshotVersion.findMany({
+      where: { id: { in: oldestIds } },
+    });
+    expect(retainedOldest).toHaveLength(10);
+
+    // Each of the 10 entities has exactly 50 snapshots (no Admin/BulkImport duplicate)
+    for (const node of contentNode) {
+      expect(
+        await prisma.snapshotVersion.count({
+          where: { entityType: 'ContentNode', entityId: node.id },
+        }),
+      ).toBe(50);
+    }
+  });
+
+  it('imports a v1.0 backup without snapshotVersion by creating one sanitized Admin/BulkImport snapshot per imported record across the 10 snapshotted models', async () => {
+    const baseIso = '2026-09-19T16:00:00.000Z';
+
+    await prisma.appConfig.create({
+      data: {
+        id: 'global',
+        partner1Name: 'Live',
+        partner2Name: 'Secrets',
+        smtpPass: 'live-secret-smtp',
+        resendApiKey: 'live-secret-resend',
+      },
+    });
+
+    const v1Payload = {
+      version: '1.0',
+      schemaVersion: '1.0',
+      appConfig: [
+        {
+          id: 'global',
+          partner1Name: 'Legacy1',
+          partner2Name: 'Legacy2',
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      media: [{ id: 'v1-m1', url: '/images/v1.jpg', createdAt: baseIso, updatedAt: baseIso }],
+      contentNode: [
+        {
+          id: 'v1-cn1',
+          type: 'FAQ',
+          tags: ['FAQ'],
+          data: { question: 'Q', answer: 'A' },
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      weddingPartyMember: [
+        {
+          id: 'v1-wp1',
+          name: 'Sam',
+          role: 'Officiant',
+          bio: 'Bio',
+          photoId: 'v1-m1',
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      attraction: [
+        {
+          id: 'v1-att1',
+          name: 'Hotel',
+          description: 'Desc',
+          imageId: 'v1-m1',
+          category: 'Hotel',
+          website: 'https://hotel.example.com',
+          directions: 'North',
+          latitude: 41.88,
+          longitude: -87.63,
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      registryItem: [
+        {
+          id: 'v1-ri1',
+          name: 'Kettle',
+          description: 'Tea kettle',
+          category: 'Kitchen',
+          price: 80,
+          imageId: 'v1-m1',
+          quantity: 1,
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      externalRegistry: [
+        {
+          id: 'v1-er1',
+          name: 'Crate',
+          provider: 'custom',
+          url: 'https://crate.example.com',
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      seatingTable: [
+        {
+          id: 'v1-st1',
+          name: 'Table 1',
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      invitationCode: [
+        {
+          id: 'v1-inv1',
+          code: 'V1CODE',
+          guestName: 'Guest V1',
+          tableId: 'v1-st1',
+          extraFields: {
+            shuttle: true,
+            rsvpDraft: { step: 1, draftOnly: true },
+          },
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      subEvent: [
+        {
+          id: 'v1-se1',
+          title: 'Ceremony',
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+      broadcastMessage: [
+        {
+          id: 'v1-bm1',
+          channel: 'EMAIL',
+          body: 'Hello',
+          createdAt: baseIso,
+          updatedAt: baseIso,
+        },
+      ],
+    };
+
+    const res = await importBackup(
+      new NextRequest('http://localhost/api/admin/maintenance/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(v1Payload),
+      }),
+    );
+    expect(res.status).toBe(200);
+
+    // 10 snapshotted models × 1 record each = 10 Admin/BulkImport snapshots
+    const snapshots = await prisma.snapshotVersion.findMany();
+    expect(snapshots).toHaveLength(10);
+    expect(snapshots.every((s) => s.author === 'Admin/BulkImport')).toBe(true);
+
+    // AppConfig snapshot has zero secrets, while live AppConfig row preserved them
+    const appSnap = snapshots.find((s) => s.entityType === 'AppConfig');
+    expect((appSnap?.data as Record<string, unknown>).smtpPass).toBeUndefined();
+    expect((appSnap?.data as Record<string, unknown>).resendApiKey).toBeUndefined();
+    const liveCfg = await prisma.appConfig.findUniqueOrThrow({ where: { id: 'global' } });
+    expect(liveCfg.smtpPass).toBe('live-secret-smtp');
+    expect(liveCfg.resendApiKey).toBe('live-secret-resend');
+
+    // InvitationCode snapshot stripped rsvpDraft while keeping shuttle
+    const invSnap = snapshots.find((s) => s.entityType === 'InvitationCode');
+    const invSnapExtra = (invSnap?.data as { extraFields?: Record<string, unknown> })?.extraFields;
+    expect(invSnapExtra?.shuttle).toBe(true);
+    expect(invSnapExtra?.rsvpDraft).toBeUndefined();
+  });
+
+  it('rolls back atomically on foreign-key violation and leaves pre-existing rows intact', async () => {
+    const baseIso = '2026-09-19T16:00:00.000Z';
+    await prisma.appConfig.create({
+      data: {
+        id: 'global',
+        partner1Name: 'BeforeRollback',
+        partner2Name: 'Intact',
+      },
+    });
+    await prisma.snapshotVersion.create({
+      data: {
+        id: 'before-rollback-snap',
+        entityType: 'AppConfig',
+        entityId: 'global',
+        data: { partner1Name: 'BeforeRollback' },
+        author: 'Admin',
+      },
+    });
+
+    // RegistryItem references a non-existent Media ID -> Tier 2 FK violation triggers rollback
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const res = await importBackup(
+        new NextRequest('http://localhost/api/admin/maintenance/import', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            version: '2.0',
+            schemaVersion: '2.0',
+            appConfig: [
+              {
+                id: 'global',
+                partner1Name: 'ShouldRollback',
+                partner2Name: 'Nope',
+                createdAt: baseIso,
+                updatedAt: baseIso,
+              },
+            ],
+            media: [],
+            registryItem: [
+              {
+                id: 'bad-ri',
+                name: 'Broken Gift',
+                description: 'Missing media FK',
+                category: 'Kitchen',
+                price: 50,
+                imageId: 'missing-media-id',
+                quantity: 1,
+                createdAt: baseIso,
+                updatedAt: baseIso,
+              },
+            ],
+          }),
+        }),
+      );
+      expect(res.status).toBe(500);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+
+    // Pre-existing AppConfig and SnapshotVersion remain completely intact
+    const cfg = await prisma.appConfig.findUniqueOrThrow({ where: { id: 'global' } });
+    expect(cfg.partner1Name).toBe('BeforeRollback');
+    expect(
+      await prisma.snapshotVersion.findUnique({ where: { id: 'before-rollback-snap' } }),
+    ).not.toBeNull();
+  });
+
+  it('executes schema-qualified TRUNCATE and tiered jsonb_to_recordset inserts against a custom PostgreSQL schema', async () => {
+    const customSchema = 'backup_custom_schema';
+    const customUrl = `postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=${customSchema}&sslmode=disable`;
+    const baseIso = '2026-09-19T16:00:00.000Z';
+
+    await prisma.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${customSchema}" CASCADE`);
+    await prisma.$executeRawUnsafe(`CREATE SCHEMA "${customSchema}"`);
+    try {
+      // Clone all 18 table structures + enum into custom schema
+      await prisma.$executeRawUnsafe(
+        `CREATE TYPE "${customSchema}"."WeddingPartySide" AS ENUM ('BRIDE', 'GROOM', 'JOINT')`,
+      );
+      const tables = [
+        'AppConfig',
+        'ContentNode',
+        'Media',
+        'SeatingTable',
+        'ExternalRegistry',
+        'SubEvent',
+        'BroadcastMessage',
+        'SnapshotVersion',
+        'InvitationCode',
+        'Attraction',
+        'RegistryItem',
+        'HouseholdMember',
+        'Contributor',
+        'SubEventAccess',
+        'SubEventRsvp',
+        'BroadcastRecipient',
+        'SubEventMemberRsvp',
+      ];
+      for (const tbl of tables) {
+        await prisma.$executeRawUnsafe(
+          `CREATE TABLE "${customSchema}"."${tbl}" (LIKE "public"."${tbl}" INCLUDING ALL)`,
+        );
+      }
+      await prisma.$executeRawUnsafe(
+        `CREATE TABLE "${customSchema}"."WeddingPartyMember" (
+          "id" TEXT NOT NULL PRIMARY KEY,
+          "name" TEXT NOT NULL,
+          "role" TEXT NOT NULL,
+          "bio" TEXT NOT NULL,
+          "side" "${customSchema}"."WeddingPartySide",
+          "photoId" TEXT,
+          "link" TEXT,
+          "order" INTEGER NOT NULL DEFAULT 0,
+          "isSample" BOOLEAN NOT NULL DEFAULT false,
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL
+        )`,
+      );
+
+      const truncateSql = buildBackupTruncateSql(customUrl);
+      await prisma.$executeRawUnsafe(truncateSql);
+
+      const plans = buildTieredBackupInsertQueries(
+        {
+          media: [{ id: 'cs-m1', url: '/images/cs.jpg', createdAt: baseIso, updatedAt: baseIso }],
+          weddingPartyMember: [
+            {
+              id: 'cs-wp1',
+              name: 'Jordan',
+              role: 'Best Person',
+              bio: 'Bio',
+              side: 'JOINT',
+              photoId: 'cs-m1',
+              createdAt: baseIso,
+              updatedAt: baseIso,
+            },
+          ],
+        },
+        customUrl,
+      );
+      for (const plan of plans) {
+        let sql = plan.segments[0];
+        for (let i = 0; i < plan.params.length; i++) {
+          sql += `$${i + 1}${plan.segments[i + 1]}`;
+        }
+        await prisma.$executeRawUnsafe(sql, ...plan.params);
+      }
+
+      const rows = await prisma.$queryRawUnsafe<Array<{ id: string; side: string }>>(
+        `SELECT "id", "side"::text AS "side" FROM "${customSchema}"."WeddingPartyMember"`,
+      );
+      expect(rows).toEqual([{ id: 'cs-wp1', side: 'JOINT' }]);
+    } finally {
+      await prisma.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${customSchema}" CASCADE`);
+    }
   });
 });

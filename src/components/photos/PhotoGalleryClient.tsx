@@ -26,6 +26,9 @@ export interface PublicPhotoItem {
   uploaderName?: string;
   isGuestUpload?: boolean;
   category?: PhotoCategory;
+  createdAt?: string;
+  updatedAt?: string;
+  displayOrder?: number;
 }
 
 interface NormalizedPhotoItem extends PublicPhotoItem {
@@ -61,6 +64,10 @@ function normalizeInitialPhotos(items: (PublicPhotoItem | string)[]): Normalized
         caption ||
         (uploaderName ? `Photo by ${uploaderName}` : undefined) ||
         (isGuest ? 'Guest Photo' : `Wedding photo ${index + 1}`);
+      const displayOrder =
+        typeof item.displayOrder === 'number' && Number.isFinite(item.displayOrder)
+          ? item.displayOrder
+          : undefined;
       return {
         id: item.id,
         ...(item.mediaId ? { mediaId: item.mediaId } : {}),
@@ -70,9 +77,130 @@ function normalizeInitialPhotos(items: (PublicPhotoItem | string)[]): Normalized
         ...(uploaderName ? { uploaderName } : {}),
         isGuestUpload: isGuest,
         category: isGuest ? 'guest' : 'curated',
+        ...(item.createdAt ? { createdAt: item.createdAt } : {}),
+        ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+        ...(displayOrder !== undefined ? { displayOrder } : {}),
       };
     })
     .filter((p): p is NormalizedPhotoItem => p !== null);
+}
+
+function getMaxPhotoTimestamp(items: readonly (PublicPhotoItem | string)[]): string | null {
+  let maxMs = -Infinity;
+  let maxIso: string | null = null;
+  for (const item of items) {
+    if (typeof item === 'string') continue;
+    for (const candidate of [item.updatedAt, item.createdAt]) {
+      if (!candidate) continue;
+      const ms = new Date(candidate).getTime();
+      if (!Number.isNaN(ms) && ms > maxMs) {
+        maxMs = ms;
+        maxIso = candidate;
+      }
+    }
+  }
+  return maxIso;
+}
+
+function sortPhotosByDisplayOrder(items: NormalizedPhotoItem[]): NormalizedPhotoItem[] {
+  const hasDisplayOrder = items.some(
+    (item) => typeof item.displayOrder === 'number' && Number.isFinite(item.displayOrder)
+  );
+  if (!hasDisplayOrder) {
+    return items;
+  }
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const aOrder =
+        typeof a.item.displayOrder === 'number' && Number.isFinite(a.item.displayOrder)
+          ? a.item.displayOrder
+          : Number.POSITIVE_INFINITY;
+      const bOrder =
+        typeof b.item.displayOrder === 'number' && Number.isFinite(b.item.displayOrder)
+          ? b.item.displayOrder
+          : Number.POSITIVE_INFINITY;
+      if (aOrder !== bOrder) {
+        return aOrder - bOrder;
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => entry.item);
+}
+
+function getVisiblePhotosForTab(
+  items: readonly NormalizedPhotoItem[],
+  tab: PhotoCategory
+): NormalizedPhotoItem[] {
+  return tab === 'curated'
+    ? items.filter((p) => p.category === 'curated')
+    : items.filter((p) => p.category === 'guest' || p.isGuestUpload);
+}
+
+function reconcileGalleryPhotos(
+  prevPhotos: readonly NormalizedPhotoItem[],
+  incomingPhotos: NormalizedPhotoItem[],
+  activeIds: readonly string[] | null
+): { photos: NormalizedPhotoItem[]; hasUnknownActiveId: boolean } {
+  if (activeIds === null) {
+    return {
+      photos: sortPhotosByDisplayOrder(incomingPhotos),
+      hasUnknownActiveId: false,
+    };
+  }
+
+  const existingById = new Map<string, NormalizedPhotoItem>();
+  const existingWithoutId: NormalizedPhotoItem[] = [];
+  for (const item of prevPhotos) {
+    if (item.id) {
+      existingById.set(item.id, item);
+    } else {
+      existingWithoutId.push(item);
+    }
+  }
+
+  const incomingById = new Map<string, NormalizedPhotoItem>();
+  const incomingWithoutId: NormalizedPhotoItem[] = [];
+  for (const item of incomingPhotos) {
+    if (item.id) {
+      incomingById.set(item.id, item);
+    } else {
+      incomingWithoutId.push(item);
+    }
+  }
+
+  let hasUnknownActiveId = false;
+  const reconciled: NormalizedPhotoItem[] = [];
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+
+  for (const id of activeIds) {
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const incoming = incomingById.get(id);
+    const existing = existingById.get(id);
+    if (incoming) {
+      reconciled.push(incoming);
+      seenUrls.add(incoming.url);
+    } else if (existing) {
+      reconciled.push(existing);
+      seenUrls.add(existing.url);
+    } else {
+      hasUnknownActiveId = true;
+    }
+  }
+
+  for (const item of [...existingWithoutId, ...incomingWithoutId]) {
+    if (!seenUrls.has(item.url)) {
+      reconciled.push(item);
+      seenUrls.add(item.url);
+    }
+  }
+
+  return {
+    photos: sortPhotosByDisplayOrder(reconciled),
+    hasUnknownActiveId,
+  };
 }
 
 function mapDraftContentNodesToPhotos(draftNodes: unknown[]): NormalizedPhotoItem[] {
@@ -186,7 +314,8 @@ function arePhotoListsEquivalent(
       a.title !== b.title ||
       a.caption !== b.caption ||
       a.uploaderName !== b.uploaderName ||
-      a.category !== b.category
+      a.category !== b.category ||
+      a.displayOrder !== b.displayOrder
     ) {
       return false;
     }
@@ -215,8 +344,30 @@ export function PhotoGalleryClient({
       : initialIsAdmin;
   const [hasDraftOverride, setHasDraftOverride] = useState(false);
   const [localPhotos, setPhotos] = useState<NormalizedPhotoItem[]>(() =>
-    normalizeInitialPhotos(initialPhotos),
+    sortPhotosByDisplayOrder(normalizeInitialPhotos(initialPhotos)),
   );
+  const localPhotosRef = useRef<NormalizedPhotoItem[]>(localPhotos);
+
+  const initialLatestTimestamp = useMemo(
+    () => getMaxPhotoTimestamp(initialPhotos),
+    [initialPhotos]
+  );
+  const latestTimestampRef = useRef<string | null>(initialLatestTimestamp);
+
+  useEffect(() => {
+    localPhotosRef.current = localPhotos;
+  }, [localPhotos]);
+
+  useEffect(() => {
+    if (!initialLatestTimestamp) return;
+    const initialMs = new Date(initialLatestTimestamp).getTime();
+    const currentMs = latestTimestampRef.current
+      ? new Date(latestTimestampRef.current).getTime()
+      : -Infinity;
+    if (!Number.isNaN(initialMs) && initialMs > currentMs) {
+      latestTimestampRef.current = initialLatestTimestamp;
+    }
+  }, [initialLatestTimestamp]);
 
   const photos = useMemo<NormalizedPhotoItem[]>(() => {
     if (hasDraftOverride) {
@@ -252,51 +403,6 @@ export function PhotoGalleryClient({
     [photos]
   );
 
-  useEffect(() => {
-    if (isDemoMode || demoOverrides || hasDraftOverride) {
-      return;
-    }
-
-    let cancelled = false;
-
-    const pollLatestPhotos = async () => {
-      try {
-        const response = await fetch(withBasePath('/api/photos'), {
-          cache: 'no-store',
-          credentials: 'same-origin',
-        });
-        if (!response.ok || typeof response.json !== 'function') return;
-        const payload = await response.json();
-        if (cancelled) return;
-        const rawList: unknown[] | null = Array.isArray(payload?.photos)
-          ? payload.photos
-          : Array.isArray(payload?.data?.photos)
-            ? payload.data.photos
-            : Array.isArray(payload?.data)
-              ? payload.data
-              : null;
-        if (!rawList) return;
-        const polledNormalized = normalizeInitialPhotos(
-          rawList as (PublicPhotoItem | string)[]
-        );
-        setPhotos((prev) =>
-          arePhotoListsEquivalent(prev, polledNormalized) ? prev : polledNormalized
-        );
-      } catch {
-        // Keep displaying cached gallery photos across transient network errors
-      }
-    };
-
-    const intervalId = setInterval(() => {
-      void pollLatestPhotos();
-    }, GALLERY_POLL_INTERVAL_MS);
-
-    return () => {
-      cancelled = true;
-      clearInterval(intervalId);
-    };
-  }, [demoOverrides, hasDraftOverride, isDemoMode]);
-
   const [activeTab, setActiveTab] = useState<PhotoCategory>(() => {
     if (typeof window !== 'undefined' && window.location?.search) {
       const tabParam = new URLSearchParams(window.location.search).get('tab');
@@ -311,6 +417,8 @@ export function PhotoGalleryClient({
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number | null>(null);
   const [selectedUrls, setSelectedUrls] = useState<Set<string>>(new Set());
   const [isExporting, setIsExporting] = useState(false);
+  const activeTabRef = useRef<PhotoCategory>(activeTab);
+  const selectedPhotoIndexRef = useRef<number | null>(selectedPhotoIndex);
   const shouldFocusDropzoneRef = useRef(false);
   const isHydrated = useSyncExternalStore(
     emptySubscribe,
@@ -326,6 +434,203 @@ export function PhotoGalleryClient({
   const lightboxModalRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const guestDropzoneRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    selectedPhotoIndexRef.current = selectedPhotoIndex;
+  }, [selectedPhotoIndex]);
+
+  useEffect(() => {
+    if (isDemoMode || demoOverrides || hasDraftOverride) {
+      return;
+    }
+
+    let cancelled = false;
+    let isPolling = false;
+    let lastPollAt = Date.now();
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+
+    const advanceServerCursor = (items: readonly (PublicPhotoItem | string)[]) => {
+      const nextCursor = getMaxPhotoTimestamp(items);
+      if (!nextCursor) return;
+      const nextMs = new Date(nextCursor).getTime();
+      const currentMs = latestTimestampRef.current
+        ? new Date(latestTimestampRef.current).getTime()
+        : -Infinity;
+      if (!Number.isNaN(nextMs) && nextMs > currentMs) {
+        latestTimestampRef.current = nextCursor;
+      }
+    };
+
+    const fetchPhotosPayload = async (cursor: string | null) => {
+      const endpoint = cursor
+        ? `/api/photos?since=${encodeURIComponent(cursor)}&includeQr=false`
+        : '/api/photos?includeQr=false';
+      const response = await fetch(withBasePath(endpoint), {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (!response.ok || typeof response.json !== 'function') return null;
+      const payload = await response.json();
+      if (cancelled) return null;
+
+      const rawList: unknown[] | null = Array.isArray(payload?.photos)
+        ? payload.photos
+        : Array.isArray(payload?.data?.photos)
+          ? payload.data.photos
+          : Array.isArray(payload?.data)
+            ? payload.data
+            : null;
+      if (!rawList) return null;
+
+      const rawActiveIds = Array.isArray(payload?.activeIds)
+        ? payload.activeIds
+        : Array.isArray(payload?.data?.activeIds)
+          ? payload.data.activeIds
+          : null;
+      const activeIds: string[] | null = rawActiveIds
+        ? rawActiveIds.filter((id: unknown): id is string => typeof id === 'string')
+        : null;
+
+      return {
+        rawList: rawList as (PublicPhotoItem | string)[],
+        activeIds,
+      };
+    };
+
+    const applyReconciledPhotos = (nextPhotos: NormalizedPhotoItem[]) => {
+      const prevPhotos = localPhotosRef.current;
+      if (arePhotoListsEquivalent(prevPhotos, nextPhotos)) {
+        return;
+      }
+
+      const currentTab = activeTabRef.current;
+      const prevVisible = getVisiblePhotosForTab(prevPhotos, currentTab);
+      const nextVisible = getVisiblePhotosForTab(nextPhotos, currentTab);
+
+      const openIndex = selectedPhotoIndexRef.current;
+      if (openIndex !== null) {
+        const anchoredPhoto = prevVisible[openIndex];
+        if (anchoredPhoto) {
+          const nextOpenIndex = nextVisible.findIndex((p) =>
+            anchoredPhoto.id ? p.id === anchoredPhoto.id : p.url === anchoredPhoto.url
+          );
+          const resolvedOpenIndex = nextOpenIndex !== -1 ? nextOpenIndex : null;
+          selectedPhotoIndexRef.current = resolvedOpenIndex;
+          setSelectedPhotoIndex(resolvedOpenIndex);
+        }
+      }
+
+      if (triggerIndexRef.current !== null) {
+        const triggerPhoto = prevVisible[triggerIndexRef.current];
+        if (triggerPhoto) {
+          const nextTriggerIndex = nextVisible.findIndex((p) =>
+            triggerPhoto.id ? p.id === triggerPhoto.id : p.url === triggerPhoto.url
+          );
+          triggerIndexRef.current = nextTriggerIndex !== -1 ? nextTriggerIndex : null;
+        }
+      }
+
+      const nextUrlSet = new Set(nextPhotos.map((p) => p.url));
+      setSelectedUrls((prevSelected) => {
+        if (prevSelected.size === 0) return prevSelected;
+        let changed = false;
+        const nextSelected = new Set<string>();
+        for (const url of prevSelected) {
+          if (nextUrlSet.has(url)) {
+            nextSelected.add(url);
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? nextSelected : prevSelected;
+      });
+
+      localPhotosRef.current = nextPhotos;
+      setPhotos(nextPhotos);
+    };
+
+    const pollLatestPhotos = async () => {
+      if (cancelled || isPolling) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+
+      isPolling = true;
+      lastPollAt = Date.now();
+      try {
+        const cursor = latestTimestampRef.current;
+        const fetched = await fetchPhotosPayload(cursor);
+        if (!fetched || cancelled) return;
+
+        advanceServerCursor(fetched.rawList);
+        const normalizedIncoming = normalizeInitialPhotos(fetched.rawList);
+        const reconciled = reconcileGalleryPhotos(
+          localPhotosRef.current,
+          normalizedIncoming,
+          fetched.activeIds
+        );
+
+        if (cursor && reconciled.hasUnknownActiveId) {
+          const resynced = await fetchPhotosPayload(null);
+          if (resynced && !cancelled) {
+            advanceServerCursor(resynced.rawList);
+            const fullNormalized = sortPhotosByDisplayOrder(
+              normalizeInitialPhotos(resynced.rawList)
+            );
+            applyReconciledPhotos(fullNormalized);
+            return;
+          }
+        }
+
+        applyReconciledPhotos(reconciled.photos);
+      } catch {
+        // Keep displaying cached gallery photos across transient network errors
+      } finally {
+        isPolling = false;
+      }
+    };
+
+    const resetPollInterval = () => {
+      if (intervalId !== null) {
+        clearInterval(intervalId);
+      }
+      intervalId = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return;
+        }
+        void pollLatestPhotos();
+      }, GALLERY_POLL_INTERVAL_MS);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') {
+        return;
+      }
+      if (Date.now() - lastPollAt >= GALLERY_POLL_INTERVAL_MS) {
+        void pollLatestPhotos();
+        resetPollInterval();
+      }
+    };
+
+    resetPollInterval();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      cancelled = true;
+      if (intervalId !== null) {
+        clearInterval(intervalId);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [demoOverrides, hasDraftOverride, isDemoMode]);
 
   useEffect(() => {
     if (activeTab === 'guest' && shouldFocusDropzoneRef.current) {

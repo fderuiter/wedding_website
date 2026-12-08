@@ -1072,10 +1072,25 @@ describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
       const photosInitial = await (await window.fetch('/api/photos')).json();
       expect(Array.isArray(photosInitial.photos)).toBe(true);
       expect(photosInitial.photos.length).toBeGreaterThan(0);
+      expect(photosInitial.uploadUrl).toEqual(expect.any(String));
+      expect(photosInitial.tokenVersion).toEqual(expect.any(Number));
       const photosSince = await (
         await window.fetch('/api/photos?since=2026-02-01T00%3A00%3A00.000Z')
       ).json();
       expect(photosSince.photos).toEqual([]);
+      expect(Array.isArray(photosSince.activeIds)).toBe(true);
+      expect(photosSince.activeIds.length).toBe(photosInitial.photos.length);
+      const photosNoQr = await (
+        await window.fetch('/api/photos?since=2026-02-01T00%3A00%3A00.000Z&includeQr=false')
+      ).json();
+      expect(photosNoQr.photos).toEqual([]);
+      expect(photosNoQr.activeIds).toEqual(photosSince.activeIds);
+      expect(photosNoQr.uploadUrl).toBeUndefined();
+      expect(photosNoQr.activeUploadUrl).toBeUndefined();
+      expect(photosNoQr.configuredUploadUrl).toBeUndefined();
+      expect(photosNoQr.tokenVersion).toBeUndefined();
+      const photosInvalidSince = await window.fetch('/api/photos?since=not-a-date');
+      expect(photosInvalidSince.status).toBe(400);
       expect(Array.isArray((await (await window.fetch('/api/media')).json()).data)).toBe(true);
       const moderationPayload = await (
         await window.fetch('/api/admin/photos/moderation')

@@ -6,10 +6,38 @@ import { http, HttpResponse } from 'msw';
 import { server } from '@/mocks/server';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { checkAdminClient } from '@/core/auth/auth.client';
+import RegistryItemCard from '../../components/RegistryItemCard';
+import { ClaimFulfillmentHub } from '../../components/ClaimFulfillmentHub';
 import RegistryPage from '../index';
 import { RegistryItem, PaginatedRegistryItems } from '../../types';
 import { createMockMedia } from '@/testing/factories/mediaFactory';
 import { createMockRegistryItem } from '@/testing/factories/registryFactory';
+
+jest.mock('next/dynamic', () => {
+  const actualDynamic = jest.requireActual<{
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => React.ComponentType<Record<string, unknown>>;
+  }>('next/dynamic');
+
+  return {
+    __esModule: true,
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => {
+      const source = loader.toString();
+      if (source.includes('RegistryItemCard')) {
+        return RegistryItemCard;
+      }
+      if (source.includes('ClaimFulfillmentHub')) {
+        return ClaimFulfillmentHub;
+      }
+      return actualDynamic.default(loader, options);
+    },
+  };
+});
 
 const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({

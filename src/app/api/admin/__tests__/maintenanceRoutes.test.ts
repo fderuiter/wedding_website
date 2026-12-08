@@ -5,7 +5,7 @@ import { POST } from '../maintenance/import/route';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/core/auth/auth.server';
-import { createAuditSnapshot, pruneSnapshotsBulk } from '@/lib/audit';
+import { pruneSnapshotsBulk } from '@/lib/audit';
 import { DEFAULT_MODULE_CONFIG } from '@/lib/modules';
 
 jest.mock('next/server', () => {
@@ -220,9 +220,6 @@ jest.mock('@/lib/audit', () => ({
 const mockPrisma = prisma as any;
 const mockIsAdminRequest = isAdminRequest as jest.MockedFunction<
   typeof isAdminRequest
->;
-const mockCreateAuditSnapshot = createAuditSnapshot as jest.MockedFunction<
-  typeof createAuditSnapshot
 >;
 const mockPruneSnapshotsBulk = pruneSnapshotsBulk as jest.MockedFunction<
   typeof pruneSnapshotsBulk
@@ -665,7 +662,7 @@ describe('Maintenance API Routes Integration Tests', () => {
         ],
       };
 
-      // Mock database transaction client
+      // Mock database transaction client (omits $executeRaw to exercise delegate fallback)
       const mockTx = {
         contributor: { deleteMany: jest.fn(), createMany: jest.fn() },
         registryItem: { deleteMany: jest.fn(), createMany: jest.fn() },
@@ -674,6 +671,7 @@ describe('Maintenance API Routes Integration Tests', () => {
         media: { deleteMany: jest.fn(), createMany: jest.fn() },
         contentNode: { deleteMany: jest.fn(), createMany: jest.fn() },
         appConfig: { deleteMany: jest.fn(), createMany: jest.fn() },
+        snapshotVersion: { deleteMany: jest.fn(), createMany: jest.fn() },
       };
 
       mockPrisma.$transaction.mockImplementation(
@@ -797,24 +795,29 @@ describe('Maintenance API Routes Integration Tests', () => {
         ],
       });
 
-      // Wait a tick to let background microtasks/audit logs run
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Assert transaction options configure 30s timeout and 5s maxWait
+      expect(mockPrisma.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        { timeout: 30_000, maxWait: 5_000 },
+      );
 
-      // Assert background audit logs are created in bulk
-      expect(mockPrisma.snapshotVersion.createMany).toHaveBeenCalledWith({
+      // Assert pre-existing snapshots are cleared and uncovered entities get in-transaction Admin/BulkImport snapshots
+      expect(mockTx.snapshotVersion.deleteMany).toHaveBeenCalledTimes(1);
+      expect(mockTx.snapshotVersion.createMany).toHaveBeenCalledWith({
+        skipDuplicates: true,
         data: [
-          {
+          expect.objectContaining({
             entityType: 'AppConfig',
             entityId: 'global',
             data: {
               id: 'global',
               brideName: 'Alice',
-              createdAt: new Date('2026-06-20T00:00:00.000Z'),
-              updatedAt: new Date('2026-06-20T00:00:00.000Z'),
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
             },
             author: 'Admin/BulkImport',
-          },
-          {
+          }),
+          expect.objectContaining({
             entityType: 'ContentNode',
             entityId: 'cn1',
             data: {
@@ -825,12 +828,12 @@ describe('Maintenance API Routes Integration Tests', () => {
                 question: 'What is the dress code?',
                 answer: 'Semi-formal',
               },
-              createdAt: new Date('2026-06-20T00:00:00.000Z'),
-              updatedAt: new Date('2026-06-20T00:00:00.000Z'),
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
             },
             author: 'Admin/BulkImport',
-          },
-          {
+          }),
+          expect.objectContaining({
             entityType: 'WeddingPartyMember',
             entityId: 'wp1',
             data: {
@@ -839,12 +842,12 @@ describe('Maintenance API Routes Integration Tests', () => {
               role: 'Best Man',
               bio: 'Best Man Bio',
               photoId: 'photo-id',
-              createdAt: new Date('2026-06-20T00:00:00.000Z'),
-              updatedAt: new Date('2026-06-20T00:00:00.000Z'),
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
             },
             author: 'Admin/BulkImport',
-          },
-          {
+          }),
+          expect.objectContaining({
             entityType: 'Attraction',
             entityId: 'att1',
             data: {
@@ -856,12 +859,12 @@ describe('Maintenance API Routes Integration Tests', () => {
               directions: 'Ride instructions',
               latitude: 41.8781,
               longitude: -87.6298,
-              createdAt: new Date('2026-06-20T00:00:00.000Z'),
-              updatedAt: new Date('2026-06-20T00:00:00.000Z'),
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
             },
             author: 'Admin/BulkImport',
-          },
-          {
+          }),
+          expect.objectContaining({
             entityType: 'RegistryItem',
             entityId: 'ri1',
             data: {
@@ -872,22 +875,17 @@ describe('Maintenance API Routes Integration Tests', () => {
               price: 50,
               imageId: 'image-id',
               quantity: 2,
-              createdAt: new Date('2026-06-20T00:00:00.000Z'),
-              updatedAt: new Date('2026-06-20T00:00:00.000Z'),
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
             },
             author: 'Admin/BulkImport',
-          },
+          }),
         ],
       });
 
-      // Assert bulk pruning is triggered
-      expect(mockPruneSnapshotsBulk).toHaveBeenCalledWith([
-        { entityType: 'AppConfig', entityId: 'global' },
-        { entityType: 'ContentNode', entityId: 'cn1' },
-        { entityType: 'WeddingPartyMember', entityId: 'wp1' },
-        { entityType: 'Attraction', entityId: 'att1' },
-        { entityType: 'RegistryItem', entityId: 'ri1' },
-      ]);
+      // No post-commit snapshot inserts and no pruning when counts are within HISTORY_VERSION_LIMIT
+      expect(mockPrisma.snapshotVersion.createMany).not.toHaveBeenCalled();
+      expect(mockPruneSnapshotsBulk).not.toHaveBeenCalled();
     });
 
     test('re-throws transaction execution errors and handles rollbacks', async () => {
@@ -976,7 +974,7 @@ describe('Maintenance API Routes Integration Tests', () => {
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
     });
 
-    test('handles errors during bulk import audit snapshot creation', async () => {
+    test('rolls back transaction and returns 500 when in-transaction snapshot insertion fails', async () => {
       const validBackup = {
         appConfig: [
           {
@@ -1009,6 +1007,10 @@ describe('Maintenance API Routes Integration Tests', () => {
         media: { deleteMany: jest.fn(), createMany: jest.fn() },
         contentNode: { deleteMany: jest.fn(), createMany: jest.fn() },
         appConfig: { deleteMany: jest.fn(), createMany: jest.fn() },
+        snapshotVersion: {
+          deleteMany: jest.fn(),
+          createMany: jest.fn().mockRejectedValueOnce(new Error('Audit Failed')),
+        },
       };
 
       mockPrisma.$transaction.mockImplementation(
@@ -1017,10 +1019,6 @@ describe('Maintenance API Routes Integration Tests', () => {
         },
       );
 
-      mockCreateAuditSnapshot.mockRejectedValueOnce(new Error('Audit Failed'));
-      mockPrisma.snapshotVersion.createMany.mockRejectedValueOnce(
-        new Error('Audit Failed'),
-      );
       const consoleErrorSpy = jest
         .spyOn(console, 'error')
         .mockImplementation(() => {});
@@ -1035,13 +1033,11 @@ describe('Maintenance API Routes Integration Tests', () => {
       );
       const res = await POST(req);
 
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(500);
       const body = await res.json();
-      expect(body).toEqual({ success: true });
-
-      // Wait a tick to let background microtasks/audit logs run and throw/catch error
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(consoleErrorSpy).toHaveBeenCalled();
+      expect(body.success).toBe(false);
+      expect(body.error).toBe('Audit Failed');
+      expect(mockPruneSnapshotsBulk).not.toHaveBeenCalled();
       consoleErrorSpy.mockRestore();
     });
 
@@ -1525,6 +1521,200 @@ describe('Maintenance API Routes Integration Tests', () => {
 
       expect(res.status).toBe(400);
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    test('executes batched $executeRaw restore with SET LOCAL statement_timeout, custom schema qualification, deduplicated sanitized snapshots, and conditional pruning', async () => {
+      const originalDbUrl = process.env.DATABASE_URL;
+      process.env.DATABASE_URL =
+        'postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=tenant_ceremony&sslmode=disable';
+
+      try {
+        const coveredAppSnapshots = Array.from({ length: 51 }, (_, idx) => ({
+          id: `snap-app-${idx}`,
+          entityType: 'AppConfig',
+          entityId: 'global',
+          data: { id: 'global', partner1Name: `Alex v${idx}` },
+          author: 'Admin',
+          createdAt: new Date(Date.UTC(2026, 5, 1, 0, 0, idx)).toISOString(),
+        }));
+
+        const backupPayload = {
+          version: '2.0',
+          schemaVersion: '2.0',
+          appConfig: [
+            {
+              id: 'global',
+              partner1Name: 'Alex',
+              partner2Name: 'Taylor',
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+          media: [
+            {
+              id: 'm1',
+              url: '/images/hero.jpg',
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+          seatingTable: [
+            {
+              id: 't1',
+              name: 'Table 1',
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+          invitationCode: [
+            {
+              id: 'inv1',
+              code: 'CODE1',
+              guestName: 'Guest One',
+              tableId: 't1',
+              extraFields: {
+                shuttleNeeded: true,
+                rsvpDraft: { step: 2, partial: true },
+              },
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+          weddingPartyMember: [
+            {
+              id: 'wp1',
+              name: 'Morgan',
+              role: 'Best Person',
+              bio: 'Bio',
+              side: 'BRIDE',
+              photoId: 'm1',
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+          registryItem: [
+            {
+              id: 'ri1',
+              name: 'Plates',
+              description: 'Ceramic Plates',
+              category: 'Kitchen',
+              price: 50,
+              imageId: 'm1',
+              quantity: 2,
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+          subEvent: [
+            {
+              id: 'se1',
+              title: 'Dinner',
+              createdAt: '2026-06-20T00:00:00.000Z',
+              updatedAt: '2026-06-20T00:00:00.000Z',
+            },
+          ],
+          subEventRsvp: [
+            {
+              id: 'rsvp1',
+              subEventId: 'se1',
+              invitationCodeId: 'inv1',
+              status: 'attending',
+            },
+          ],
+          snapshotVersion: coveredAppSnapshots,
+        };
+
+        const executedSqlCalls: Array<{ sql: string; values: unknown[] }> = [];
+        const mockTx = {
+          $executeRaw: jest.fn(async (query: { sql?: string; strings?: string[]; values?: unknown[] }) => {
+            const sqlText =
+              typeof query?.sql === 'string'
+                ? query.sql
+                : Array.isArray(query?.strings)
+                  ? query.strings.join('?')
+                  : String(query);
+            executedSqlCalls.push({ sql: sqlText, values: query?.values ?? [] });
+            return 1;
+          }),
+          appConfig: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 'global', smtpPass: 'live-smtp-secret' },
+            ]),
+          },
+        };
+
+        mockPrisma.$transaction.mockImplementation(
+          async (callback: (tx: typeof mockTx) => unknown) => callback(mockTx),
+        );
+
+        const req = new NextRequest(
+          'http://localhost/api/admin/maintenance/import',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(backupPayload),
+          },
+        );
+        const res = await POST(req);
+        expect(res.status).toBe(200);
+
+        // Total transactional round-trips: 1 SET LOCAL + 1 appConfig.findMany + 1 TRUNCATE + 4 tier inserts = 7 (<= 8)
+        expect(mockTx.appConfig.findMany).toHaveBeenCalledTimes(1);
+        expect(executedSqlCalls).toHaveLength(6);
+
+        // 1. SET LOCAL statement_timeout
+        expect(executedSqlCalls[0].sql).toContain("SET LOCAL statement_timeout = '30000ms'");
+
+        // 2. Single schema-qualified TRUNCATE TABLE without CASCADE and without AuthLockout
+        expect(executedSqlCalls[1].sql).toContain('TRUNCATE TABLE ');
+        expect(executedSqlCalls[1].sql).toContain('"tenant_ceremony"."SnapshotVersion"');
+        expect(executedSqlCalls[1].sql).not.toMatch(/\bCASCADE\b/i);
+        expect(executedSqlCalls[1].sql).not.toContain('AuthLockout');
+
+        // 3. Tier 1 includes SnapshotVersion with 51 restored AppConfig snapshots + uncovered fallback snapshots (no duplicate AppConfig snapshot, no rsvpDraft)
+        const tier1Call = executedSqlCalls[2];
+        expect(tier1Call.sql).toContain('"tenant_ceremony"."SnapshotVersion"');
+        const snapshotParamJson = tier1Call.values[tier1Call.values.length - 1] as string;
+        const insertedSnapshots = JSON.parse(snapshotParamJson) as Array<{
+          entityType: string;
+          entityId: string;
+          author: string;
+          data: Record<string, unknown>;
+        }>;
+        // AppConfig was covered -> zero Admin/BulkImport snapshots for AppConfig
+        expect(
+          insertedSnapshots.filter(
+            (s) => s.entityType === 'AppConfig' && s.author === 'Admin/BulkImport',
+          ),
+        ).toHaveLength(0);
+        // Uncovered InvitationCode gets 1 sanitized Admin/BulkImport snapshot with rsvpDraft stripped
+        const invFallbackSnaps = insertedSnapshots.filter(
+          (s) => s.entityType === 'InvitationCode',
+        );
+        expect(invFallbackSnaps).toHaveLength(1);
+        expect(invFallbackSnaps[0].author).toBe('Admin/BulkImport');
+        expect(
+          (invFallbackSnaps[0].data.extraFields as Record<string, unknown>).rsvpDraft,
+        ).toBeUndefined();
+        expect(
+          (invFallbackSnaps[0].data.extraFields as Record<string, unknown>).shuttleNeeded,
+        ).toBe(true);
+
+        // 4. Tier 2 qualifies WeddingPartySide enum with custom schema
+        expect(executedSqlCalls[3].sql).toContain('"tenant_ceremony"."WeddingPartySide"');
+
+        // 5. pruneSnapshotsBulk is called ONLY for AppConfig (51 > 50), not for entities with 1 snapshot
+        expect(mockPruneSnapshotsBulk).toHaveBeenCalledTimes(1);
+        expect(mockPruneSnapshotsBulk).toHaveBeenCalledWith([
+          { entityType: 'AppConfig', entityId: 'global' },
+        ]);
+      } finally {
+        if (originalDbUrl === undefined) {
+          delete process.env.DATABASE_URL;
+        } else {
+          process.env.DATABASE_URL = originalDbUrl;
+        }
+      }
     });
   });
 });

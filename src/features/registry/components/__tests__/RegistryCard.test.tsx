@@ -454,5 +454,37 @@ describe('RegistryCard', () => {
     const results = await axe(container);
     expect(results).toHaveNoViolations();
   });
+
+  it('invokes onPrefetch on hover and focus for guest cards, but not in admin mode', () => {
+    const onPrefetch = jest.fn();
+    const { rerender } = render(
+      <RegistryCard item={mockItem} onClick={() => {}} onPrefetch={onPrefetch} />
+    );
+
+    const card = screen.getByTestId('registry-card');
+    fireEvent.mouseEnter(card);
+    expect(onPrefetch).toHaveBeenCalledTimes(1);
+
+    const contributeBtn = screen.getByRole('button', { name: `Contribute to ${mockItem.name}` });
+    fireEvent.focus(contributeBtn);
+    expect(onPrefetch).toHaveBeenCalledTimes(2);
+
+    onPrefetch.mockClear();
+    rerender(
+      <RegistryCard
+        item={mockItem}
+        onClick={() => {}}
+        onPrefetch={onPrefetch}
+        isAdmin={true}
+        onEdit={() => {}}
+        onDelete={() => {}}
+      />
+    );
+
+    const adminCard = screen.getByTestId('registry-card');
+    fireEvent.mouseEnter(adminCard);
+    fireEvent.focus(adminCard);
+    expect(onPrefetch).not.toHaveBeenCalled();
+  });
 });
 

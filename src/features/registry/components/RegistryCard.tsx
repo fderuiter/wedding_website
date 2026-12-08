@@ -24,6 +24,8 @@ interface RegistryCardProps {
   item: RegistryItem;
   /** Function to call when the card is clicked. */
   onClick: (item: RegistryItem) => void;
+  /** Optional callback to warm up modal code on hover or focus. */
+  onPrefetch?: () => void;
   /** Whether the user is an admin. */
   isAdmin?: boolean;
   /** Whether runtime Stripe card processing is configured. */
@@ -53,6 +55,7 @@ interface RegistryCardProps {
 const RegistryCard: React.FC<RegistryCardProps> = ({
   item,
   onClick,
+  onPrefetch,
   isAdmin,
   cardCheckoutEnabled,
   defaultPaymentHandleType,
@@ -290,6 +293,9 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
       as="article"
       {...commonProps}
       onClick={isClickable ? () => onClick(item) : undefined}
+      onPointerEnter={isClickable ? onPrefetch : undefined}
+      onMouseEnter={isClickable ? onPrefetch : undefined}
+      onFocus={isClickable ? onPrefetch : undefined}
     >
       {innerContent}
     </Interactive3DCard>

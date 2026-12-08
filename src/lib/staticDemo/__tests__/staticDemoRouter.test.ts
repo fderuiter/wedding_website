@@ -1891,4 +1891,42 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(scheduleJson.isGuest).toBe(true);
     expect(scheduleJson.invitationCode).toBe(firstInvite.code);
   });
+
+  it('supports since, activeIds, invalid-date 400, and includeQr=false parity on GET /api/photos', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    const initialRes = await router('http://localhost:3000/api/photos', { method: 'GET' });
+    expect(initialRes?.status).toBe(200);
+    const initialJson = await initialRes!.json();
+    expect(Array.isArray(initialJson.photos)).toBe(true);
+    expect(initialJson.photos.length).toBeGreaterThan(0);
+    expect(initialJson.activeIds).toBeUndefined();
+    expect(initialJson.uploadUrl).toEqual(expect.any(String));
+    expect(initialJson.tokenVersion).toEqual(expect.any(Number));
+
+    const futureSince = encodeURIComponent('2099-01-01T00:00:00.000Z');
+    const sinceRes = await router(
+      `http://localhost:3000/api/photos?since=${futureSince}&includeQr=false`,
+      { method: 'GET' }
+    );
+    expect(sinceRes?.status).toBe(200);
+    const sinceJson = await sinceRes!.json();
+    expect(sinceJson.photos).toEqual([]);
+    expect(sinceJson.activeIds).toEqual(
+      initialJson.photos.map((photo: { id: string }) => photo.id)
+    );
+    expect(sinceJson.uploadUrl).toBeUndefined();
+    expect(sinceJson.activeUploadUrl).toBeUndefined();
+    expect(sinceJson.configuredUploadUrl).toBeUndefined();
+    expect(sinceJson.tokenVersion).toBeUndefined();
+
+    const invalidRes = await router('http://localhost:3000/api/photos?since=not-a-date', {
+      method: 'GET',
+    });
+    expect(invalidRes?.status).toBe(400);
+    const invalidJson = await invalidRes!.json();
+    expect(invalidJson.success).toBe(false);
+    expect(invalidJson.error).toContain('Invalid "since" parameter');
+  });
 });
