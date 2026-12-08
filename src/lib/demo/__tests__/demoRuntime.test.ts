@@ -1187,6 +1187,13 @@ describe('demoSeed, demoStore, and demoApiHandler runtime', () => {
       expect(icsRes.headers.get('Content-Type')).toContain('text/calendar');
       expect(await icsRes.text()).toContain('BEGIN:VCALENDAR');
 
+      const multiIcsAllRes = await window.fetch('/api/schedule/ics?scope=all');
+      expect(multiIcsAllRes.status).toBe(200);
+      expect(multiIcsAllRes.headers.get('Content-Type')).toContain('text/calendar');
+      const multiIcsAllText = await multiIcsAllRes.text();
+      expect(multiIcsAllText).toContain('BEGIN:VCALENDAR');
+      expect((multiIcsAllText.match(/BEGIN:VEVENT/g) || []).length).toBeGreaterThanOrEqual(2);
+
       for (const format of ['csv', 'meals'] as const) {
         const seatCsvRes = await window.fetch(`/api/admin/seating/export?format=${format}`);
         expect(seatCsvRes.status).toBe(200);

@@ -11,9 +11,23 @@ import {
   isAppConfigFeatureDelta,
 } from '@/utils/versionSnapshots';
 
+export interface AdminPreviewRoute {
+  id: string;
+  label: string;
+  url: string;
+  disabled?: boolean;
+  disabledTitle?: string;
+  disabledReason?: string;
+  disabledActionLabel?: string;
+  onDisabledAction?: () => void;
+}
+
 interface AdminPreviewLayoutProps {
   children: React.ReactNode;
   previewUrl: string;
+  previewRoutes?: AdminPreviewRoute[];
+  activePreviewRoute?: string;
+  onPreviewRouteChange?: (url: string) => void;
   draftData: any; // The current form state
   draftType: 'config' | 'content' | 'wedding-party' | 'attractions';
   entityId?: string; // e.g. 'global' or content node id
@@ -148,6 +162,9 @@ function buildPreviewIframeSrc(previewUrl: string): string {
 export default function AdminPreviewLayout({ 
   children, 
   previewUrl, 
+  previewRoutes,
+  activePreviewRoute,
+  onPreviewRouteChange,
   draftData, 
   draftType,
   entityId,
@@ -157,8 +174,10 @@ export default function AdminPreviewLayout({
   const [viewState, setViewState] = useState<'Live' | 'Draft' | 'Historical'>('Live');
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
+  const [internalPreviewRoute, setInternalPreviewRoute] = useState<string>(previewUrl);
   const desktopBtnRef = useRef<HTMLButtonElement>(null);
   const mobileBtnRef = useRef<HTMLButtonElement>(null);
+  const routeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [versions, setVersions] = useState<StudioVersionRecord[]>([]);
   const [historyScope, setHistoryScope] = useState<'section' | 'entity'>(
     entityId ? 'entity' : 'section'
@@ -285,7 +304,43 @@ export default function AdminPreviewLayout({
     }
   };
 
-  const iframeSrc = buildPreviewIframeSrc(previewUrl);
+  const resolvedPreviewUrl =
+    activePreviewRoute ??
+    (previewRoutes && previewRoutes.length > 0 ? internalPreviewRoute : previewUrl);
+
+  const activeRouteConfig = previewRoutes?.find((route) => route.url === resolvedPreviewUrl);
+  const fallbackEnabledRoute = previewRoutes?.find((route) => !route.disabled);
+
+  const selectPreviewRoute = (nextUrl: string) => {
+    setInternalPreviewRoute(nextUrl);
+    onPreviewRouteChange?.(nextUrl);
+  };
+
+  const handleRouteKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    index: number
+  ) => {
+    if (!previewRoutes || previewRoutes.length === 0) return;
+    const count = previewRoutes.length;
+    let nextIndex = index;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIndex = (index + 1) % count;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIndex = (index - 1 + count) % count;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = count - 1;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    const nextRoute = previewRoutes[nextIndex];
+    selectPreviewRoute(nextRoute.url);
+    routeBtnRefs.current[nextIndex]?.focus();
+  };
+
+  const iframeSrc = buildPreviewIframeSrc(resolvedPreviewUrl);
 
   return (
     <div
@@ -515,47 +570,88 @@ export default function AdminPreviewLayout({
           mobilePane === 'preview' ? 'flex' : 'hidden'
         } md:flex flex-col w-full md:w-1/2 flex-1 min-w-0 min-h-0 md:h-full bg-gray-100 dark:bg-gray-950`}
       >
-        {/* Viewport Toggle & Status Toolbar */}
+        {/* Viewport Toggle, Route Switcher & Status Toolbar */}
         <div
           role="toolbar"
           aria-label="Preview controls"
           className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 shrink-0"
         >
-          <div
-            role="group"
-            aria-label="Preview viewport"
-            className="inline-flex items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-1 border border-gray-200 dark:border-gray-700"
-          >
-            <button
-              ref={desktopBtnRef}
-              type="button"
-              aria-pressed={viewport === 'desktop'}
-              onClick={() => setViewport('desktop')}
-              onKeyDown={(e) => handleViewportKeyDown(e, 'desktop')}
-              className={`inline-flex min-h-[30px] items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                viewport === 'desktop'
-                  ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
-                  : 'text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
-              }`}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {previewRoutes && previewRoutes.length > 1 && (
+              <div
+                role="group"
+                aria-label="Preview route"
+                className="inline-flex items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-1 border border-gray-200 dark:border-gray-700"
+              >
+                {previewRoutes.map((route, index) => {
+                  const isActive = resolvedPreviewUrl === route.url;
+                  return (
+                    <button
+                      key={route.id}
+                      ref={(el) => {
+                        routeBtnRefs.current[index] = el;
+                      }}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => selectPreviewRoute(route.url)}
+                      onKeyDown={(e) => handleRouteKeyDown(e, index)}
+                      className={`inline-flex min-h-[30px] items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                        isActive
+                          ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
+                          : 'text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                      } ${route.disabled ? 'opacity-80' : ''}`}
+                    >
+                      <span>{route.label}</span>
+                      {route.disabled && (
+                        <span
+                          className="inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-900/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200"
+                          aria-label="Currently disabled"
+                        >
+                          Off
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              role="group"
+              aria-label="Preview viewport"
+              className="inline-flex items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-1 border border-gray-200 dark:border-gray-700"
             >
-              <Icon name="Monitor" size={14} />
-              <span>Desktop</span>
-            </button>
-            <button
-              ref={mobileBtnRef}
-              type="button"
-              aria-pressed={viewport === 'mobile'}
-              onClick={() => setViewport('mobile')}
-              onKeyDown={(e) => handleViewportKeyDown(e, 'mobile')}
-              className={`inline-flex min-h-[30px] items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                viewport === 'mobile'
-                  ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
-                  : 'text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
-              }`}
-            >
-              <Icon name="Smartphone" size={14} />
-              <span>Mobile (375px)</span>
-            </button>
+              <button
+                ref={desktopBtnRef}
+                type="button"
+                aria-pressed={viewport === 'desktop'}
+                onClick={() => setViewport('desktop')}
+                onKeyDown={(e) => handleViewportKeyDown(e, 'desktop')}
+                className={`inline-flex min-h-[30px] items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  viewport === 'desktop'
+                    ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
+                    : 'text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                }`}
+              >
+                <Icon name="Monitor" size={14} />
+                <span>Desktop</span>
+              </button>
+              <button
+                ref={mobileBtnRef}
+                type="button"
+                aria-pressed={viewport === 'mobile'}
+                onClick={() => setViewport('mobile')}
+                onKeyDown={(e) => handleViewportKeyDown(e, 'mobile')}
+                className={`inline-flex min-h-[30px] items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  viewport === 'mobile'
+                    ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-sm'
+                    : 'text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                }`}
+              >
+                <Icon name="Smartphone" size={14} />
+                <span>Mobile (375px)</span>
+              </button>
+            </div>
           </div>
 
           <span
@@ -582,13 +678,57 @@ export default function AdminPreviewLayout({
                 : 'w-full h-full'
             }
           >
-            <iframe
-              ref={iframeRef}
-              src={iframeSrc}
-              onLoad={() => postDraftToIframe(draftData)}
-              className="w-full h-full border-none"
-              title="Live Preview"
-            />
+            {activeRouteConfig?.disabled ? (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="preview-route-disabled-notice"
+                className="flex h-full w-full items-center justify-center p-6 bg-gray-50 dark:bg-gray-950"
+              >
+                <div className="max-w-md rounded-xl border border-amber-200 dark:border-amber-800/70 bg-white dark:bg-gray-900 p-6 shadow-sm text-center space-y-4">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                    <Icon name="AlertTriangle" size={24} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                      {activeRouteConfig.disabledTitle || `${activeRouteConfig.label} Preview Unavailable`}
+                    </h3>
+                    <p className="text-sm text-gray-600 dark:text-gray-300">
+                      {activeRouteConfig.disabledReason ||
+                        'This page is currently disabled in your site modules. Re-enable it to preview this route.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    {activeRouteConfig.onDisabledAction && (
+                      <button
+                        type="button"
+                        onClick={activeRouteConfig.onDisabledAction}
+                        className="inline-flex min-h-[36px] items-center justify-center rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                      >
+                        {activeRouteConfig.disabledActionLabel || `Enable ${activeRouteConfig.label}`}
+                      </button>
+                    )}
+                    {fallbackEnabledRoute && (
+                      <button
+                        type="button"
+                        onClick={() => selectPreviewRoute(fallbackEnabledRoute.url)}
+                        className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 py-2 text-xs font-semibold text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                      >
+                        Switch to {fallbackEnabledRoute.label}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <iframe
+                ref={iframeRef}
+                src={iframeSrc}
+                onLoad={() => postDraftToIframe(draftData)}
+                className="w-full h-full border-none"
+                title="Live Preview"
+              />
+            )}
           </div>
         </div>
       </div>

@@ -277,6 +277,16 @@ export const GetAccessMatrixQuerySchema = z.object({
   partyTag: z.string().optional(),
   partyGroup: z.string().optional(),
   householdName: z.string().optional(),
+  includeAllAllowedIds: z
+    .preprocess((val) => {
+      if (typeof val === 'string') {
+        const normalized = val.trim().toLowerCase();
+        if (normalized === 'false' || normalized === '0') return false;
+        if (normalized === 'true' || normalized === '1') return true;
+      }
+      return val;
+    }, z.boolean())
+    .default(true),
 });
 
 export interface AccessMatrixGuestEventRsvp {
