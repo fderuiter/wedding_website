@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act, fireEvent } from '@testing-library/react';
 import { GuestSessionProvider, useGuestSession } from '../GuestSessionContext';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { apiClient } from '@/lib/apiClient';
@@ -305,5 +305,61 @@ describe('GuestSessionContext', () => {
     });
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('supports verify mode in openRecoveryModal with verification copy and verified toast', async () => {
+    (apiClient.get as jest.Mock).mockResolvedValueOnce({
+      isVerified: false,
+      invitationCode: null,
+      guestName: null,
+    });
+    (apiClient.post as jest.Mock).mockResolvedValueOnce({
+      valid: true,
+      code: 'FIRSTTIME1',
+      guestName: 'New Guest',
+    });
+
+    function VerifyTrigger() {
+      const { openRecoveryModal, recoveryModalMode } = useGuestSession();
+      return (
+        <div>
+          <span data-testid="modal-mode">{recoveryModalMode}</span>
+          <button type="button" onClick={() => openRecoveryModal('verify')}>
+            Open Verify Modal
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <ToastProvider>
+        <GuestSessionProvider>
+          <VerifyTrigger />
+        </GuestSessionProvider>
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('modal-mode')).toHaveTextContent('expired');
+    });
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Open Verify Modal' }).click();
+    });
+
+    expect(screen.getByTestId('modal-mode')).toHaveTextContent('verify');
+    expect(screen.getByRole('dialog', { name: 'Verify Invitation Code' })).toBeInTheDocument();
+
+    const input = screen.getByLabelText(/^Invitation Code/i);
+    await act(async () => {
+      input.focus();
+    });
+    fireEvent.change(input, { target: { value: 'FIRSTTIME1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Code' }));
+
+    expect(await screen.findByText('Invitation code verified!')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Verify Invitation Code' })).not.toBeInTheDocument();
+    });
   });
 });

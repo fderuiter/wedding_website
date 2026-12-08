@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
@@ -5,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/mocks/server';
 import { ToastProvider } from '@/components/ui/ToastProvider';
+import { Dialog } from '@/components/ui/Dialog';
 import { checkAdminClient } from '@/core/auth/auth.client';
 import { createMockMedia } from '@/testing/factories/mediaFactory';
 import { createMockRegistryItem } from '@/testing/factories/registryFactory';
@@ -12,7 +14,10 @@ import { ClaimFulfillmentHub } from '../ClaimFulfillmentHub';
 import RegistryItemCard from '../RegistryItemCard';
 import RegistryPage from '../../pages/index';
 import { GuestSessionProvider } from '../../context/GuestSessionContext';
-import { recordStoredSessionClaimHold } from '../../lib/claimHubStorage';
+import {
+  readStoredSessionClaimHolds,
+  recordStoredSessionClaimHold,
+} from '../../lib/claimHubStorage';
 import type { ClaimHubResponse } from '../../types';
 
 jest.mock('next/dynamic', () => {
@@ -527,5 +532,186 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
     expect(emptyStateInput.getAttribute('aria-describedby')?.split(/\s+/)).toContain(
       emptyStateAlert.id
     );
+  });
+
+  it('prunes finalized tokens per-token on hub fetch and decrements the My Reserved Gifts badge count', async () => {
+    recordStoredSessionClaimHold({
+      confirmToken: 'tok-active-1',
+      cancelToken: 'tok-active-cancel-1',
+      itemId: 'item-active',
+      itemName: 'Espresso Machine',
+      amount: 350,
+    });
+    recordStoredSessionClaimHold({
+      confirmToken: 'tok-finalized-2',
+      cancelToken: 'tok-finalized-cancel-2',
+      itemId: 'item-finalized',
+      itemName: 'Toaster Oven',
+      amount: 180,
+    });
+
+    const item = createMockRegistryItem({
+      id: 'item-active',
+      name: 'Espresso Machine',
+      price: 350,
+      image: createMockMedia({ id: 'm-badge', url: '/images/mixer.jpg', altText: 'Espresso Machine' }),
+    });
+
+    server.use(
+      http.get('/api/registry/items', () => HttpResponse.json([item])),
+      http.get('/api/registry/stores', () => HttpResponse.json({ stores: [] })),
+      http.get('/api/registry/capabilities', () =>
+        HttpResponse.json({
+          success: true,
+          data: {
+            cardCheckoutEnabled: false,
+            stripePublishableKey: null,
+            giftAccessTier: 'PASSCODE_GUESTS',
+            shippingDisclosureTier: 'POST_CLAIM_ONLY',
+            maxPendingReservations: 5,
+            hasShippingAddress: true,
+          },
+        })
+      ),
+      http.get('/api/registry/claim', () =>
+        HttpResponse.json({
+          holds: [
+            {
+              contributorId: 'contrib-active',
+              status: 'RESERVED',
+              amount: 350,
+              createdAt: new Date().toISOString(),
+              itemId: 'item-active',
+              itemName: 'Espresso Machine',
+              itemDescription: 'Barista machine',
+              itemImageUrl: null,
+              itemCategory: 'Kitchen',
+              itemType: 'PHYSICAL',
+              isGroupGift: false,
+              vendorUrl: null,
+              paymentHandle: null,
+              paymentHandleType: null,
+              retailerOrderNumber: null,
+              carrier: null,
+              trackingNumber: null,
+              confirmToken: 'tok-active-1',
+              cancelToken: 'tok-active-cancel-1',
+            },
+            {
+              contributorId: 'contrib-finalized',
+              status: 'CONFIRMED',
+              amount: 180,
+              createdAt: new Date().toISOString(),
+              itemId: 'item-finalized',
+              itemName: 'Toaster Oven',
+              itemDescription: 'Countertop oven',
+              itemImageUrl: null,
+              itemCategory: 'Kitchen',
+              itemType: 'PHYSICAL',
+              isGroupGift: false,
+              vendorUrl: null,
+              paymentHandle: null,
+              paymentHandleType: null,
+              retailerOrderNumber: null,
+              carrier: null,
+              trackingNumber: null,
+              confirmToken: 'tok-finalized-2',
+              cancelToken: 'tok-finalized-cancel-2',
+            },
+          ],
+          maxPendingReservations: 5,
+          coupleNames: 'Jordan & Casey',
+          shippingAddress: null,
+          selectedContributorId: 'contrib-active',
+          selectedAction: 'confirm',
+        })
+      )
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <GuestSessionProvider>
+            <RegistryPage />
+          </GuestSessionProvider>
+        </ToastProvider>
+      </QueryClientProvider>
+    );
+
+    const openHubBtn = await screen.findByTestId('open-claim-hub-button');
+    expect(within(openHubBtn).getByText('2')).toBeInTheDocument();
+
+    fireEvent.click(openHubBtn);
+    await screen.findByTestId('claim-fulfillment-hub');
+
+    await waitFor(() => {
+      expect(readStoredSessionClaimHolds().map((h) => h.confirmToken)).toEqual([
+        'tok-active-1',
+      ]);
+      expect(within(openHubBtn).getByText('1')).toBeInTheDocument();
+    });
+  });
+
+  it('guards modal X close button with discard confirmation when ClaimFulfillmentHub has unsaved tracking input', async () => {
+    server.use(
+      http.get('/api/registry/claim', () =>
+        HttpResponse.json({
+          ...mockMultiHoldResponse,
+          holds: [mockMultiHoldResponse.holds[0]],
+          selectedContributorId: mockMultiHoldResponse.holds[0].contributorId,
+        })
+      )
+    );
+
+    const onClose = jest.fn();
+
+    function HubDialogHarness() {
+      const [isDirty, setIsDirty] = useState(false);
+      return (
+        <Dialog isOpen={true} onClose={onClose} isDirty={isDirty} aria-labelledby="hub-dirty-title">
+          <ClaimFulfillmentHub
+            mode="modal"
+            initialToken={mockMultiHoldResponse.holds[0].confirmToken}
+            titleId="hub-dirty-title"
+            onClose={onClose}
+            onDirtyChange={setIsDirty}
+          />
+        </Dialog>
+      );
+    }
+
+    render(
+      <ToastProvider>
+        <GuestSessionProvider>
+          <HubDialogHarness />
+        </GuestSessionProvider>
+      </ToastProvider>
+    );
+
+    const orderInput = await screen.findByLabelText(/Retailer Order Number/i);
+    fireEvent.change(orderInput, { target: { value: 'ORD-999' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+    const alertDialog = await screen.findByRole('alertdialog');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Cancel keeps modal open
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Confirm closes modal
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });
