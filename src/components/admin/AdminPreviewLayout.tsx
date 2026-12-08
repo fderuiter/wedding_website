@@ -343,7 +343,14 @@ export default function AdminPreviewLayout({
   const iframeSrc = buildPreviewIframeSrc(resolvedPreviewUrl);
 
   return (
-    <div className="flex flex-col md:flex-row h-screen w-full bg-gray-100 dark:bg-gray-900 overflow-hidden">
+    <div
+      data-testid="studio-split-pane"
+      className="flex flex-col md:flex-row w-full bg-gray-100 dark:bg-gray-900 overflow-hidden"
+      style={{
+        height:
+          'max(20rem, calc(100dvh - var(--header-h, 64px) - var(--sticky-bottom-extra, 0px)))',
+      }}
+    >
       {/* Mobile Full-Width Workspace Switcher */}
       <div
         role="tablist"

@@ -62,7 +62,7 @@ export default function BackToTop() {
       aria-hidden={!visible}
       aria-label="Back to top"
       className={[
-        'fixed right-4 bottom-6 z-40',
+        'fixed right-4 z-40',
         'rounded-full px-4 py-3 text-sm font-medium',
         'bg-black text-white dark:bg-white dark:text-black',
         'shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-black dark:focus-visible:ring-white',
@@ -70,6 +70,7 @@ export default function BackToTop() {
         visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none',
         'transition-opacity',
       ].join(' ')}
+      style={{ bottom: 'calc(1.5rem + var(--sticky-bottom-extra, 0px))' }}
     >
       <Icon name="ArrowUp" className="w-4 h-4" />
       Back to top

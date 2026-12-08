@@ -5,6 +5,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
+import { StickyBar } from '@/components/ui/useStickyOffset';
 import { useToast } from '@/components/ui/ToastProvider';
 import { ThemedQRCode } from '@/components/ui/ThemedQRCode';
 import { resolveDualOriginQrUrls } from '@/utils/qrOrigin';
@@ -241,7 +242,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
       onClose={handleClose}
       title="Guest Photo Upload QR & Printable Cards"
       showCloseButton
-      className={`${activeMode === 'print' ? 'max-w-4xl' : 'max-w-lg'} w-full print:max-h-none print:overflow-visible printable-qr-modal-dialog`}
+      className={`${activeMode === 'print' ? 'max-w-4xl' : 'max-w-lg'} w-full max-h-[calc(100vh-2rem)] print:max-h-none print:overflow-visible printable-qr-modal-dialog`}
       style={{ maxWidth: activeMode === 'print' ? '56rem' : '32rem' }}
       contentClassName={
         activeMode === 'preview'
@@ -314,7 +315,11 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
             </div>
           </FormGroup>
 
-          <div className="-mx-6 px-6 py-3.5 border-t border-stone-200 dark:border-stone-700 bg-[var(--dialog-bg,var(--background,#ffffff))] dark:bg-zinc-900 space-y-2.5 [@media(min-height:520px)]:sticky [@media(min-height:520px)]:bottom-0 z-10">
+          <StickyBar
+            edge="bottom"
+            scope="scroll-region"
+            className="-mx-6 px-6 py-3.5 border-t border-stone-200 dark:border-stone-700 bg-[var(--dialog-bg,var(--background,#ffffff))] dark:bg-zinc-900 space-y-2.5 [@media(min-height:520px)]:sticky [@media(min-height:520px)]:bottom-0 z-10"
+          >
             <div className="grid grid-cols-1 min-[340px]:grid-cols-2 gap-2.5">
               <Button
                 type="button"
@@ -383,7 +388,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
                 Done
               </Button>
             </div>
-          </div>
+          </StickyBar>
         </div>
       ) : (
         <div className="printable-qr-labels-area space-y-5" data-testid="photo-qr-print-panel">
