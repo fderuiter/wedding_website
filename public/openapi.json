@@ -20316,6 +20316,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "includeAllAllowedIds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
