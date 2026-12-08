@@ -514,7 +514,7 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         ...APP_CONFIG_SECRET_KEYS,
       ].sort();
 
-      expect(APP_CONFIG_BACKUP_KEYS).toHaveLength(86);
+      expect(APP_CONFIG_BACKUP_KEYS).toHaveLength(87);
       expect(APP_CONFIG_SECRET_KEYS).toHaveLength(4);
       expect(combinedKeys).toEqual(prismaNames);
 
@@ -524,7 +524,7 @@ describe('DatabaseBackupSchema Validation Tests', () => {
       expect(overlap).toEqual([]);
     });
 
-    test('sanitizeAppConfigForBackup retains all 85 non-secret columns and strips secrets and virtual DTO keys', () => {
+    test('sanitizeAppConfigForBackup retains all 87 non-secret columns and strips secrets and virtual DTO keys', () => {
       const fullParsedDto = AppConfigSchema.parse({
         id: 'global',
         subdomain: 'couple',
@@ -821,6 +821,46 @@ describe('DatabaseBackupSchema Validation Tests', () => {
           BackupAppConfigSchema.safeParse({
             ...baseRecord,
             [layoutField]: '64rem; background: url(https://evil.example)',
+          }).success,
+        ).toBe(false);
+      }
+
+      expect(
+        BackupAppConfigSchema.safeParse({
+          ...baseRecord,
+          scene3dConfig: {
+            schemaVersion: 1,
+            asset: 'heart',
+            material: { metalness: 0.75, roughness: 0.25 },
+            extrusion: { bevelSegments: 6 },
+          },
+        }).success,
+      ).toBe(true);
+
+      expect(
+        BackupAppConfigSchema.safeParse({
+          ...baseRecord,
+          scene3dConfig: JSON.stringify({
+            schemaVersion: 1,
+            lightingPreset: 'candlelight',
+            lighting: { ambientIntensity: 1.1 },
+          }),
+        }).success,
+      ).toBe(true);
+
+      for (const badScene3d of [
+        { schemaVersion: 1, extrusion: { bevelSegments: 25 } },
+        { schemaVersion: 1, material: { metalness: 2.5 } },
+        { schemaVersion: 1, meshUrl: 'https://evil.example/heart.glb' },
+        { schemaVersion: 1, vertexShader: 'void main() {}' },
+        { schemaVersion: 1, sceneGraph: [{ type: 'Mesh' }] },
+        '{not-valid-json',
+        '[]',
+      ]) {
+        expect(
+          BackupAppConfigSchema.safeParse({
+            ...baseRecord,
+            scene3dConfig: badScene3d,
           }).success,
         ).toBe(false);
       }

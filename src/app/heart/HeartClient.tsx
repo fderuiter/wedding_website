@@ -13,6 +13,7 @@ import {
 } from '@/components/heart/ThemedHeartArtwork';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
+import { Icon } from '@/components/ui/Icon';
 import {
   SCENE_3D_TOKEN_KEYS,
   type Scene3DAnimationId,
@@ -26,6 +27,8 @@ import type { PerformanceTier } from './components/HeartScene';
 import { AssetFallbackSvg } from './components/AssetFallbackSvg';
 import { SceneCustomizerDrawer } from './components/SceneCustomizerDrawer';
 import { ASSET_REGISTRY, BACKDROP_REGISTRY } from './registry';
+
+const HEART_MOVE_STEP_PX = 20;
 
 const HeartScene = dynamic(() => import('./components/HeartScene'), {
   ssr: false,
@@ -151,6 +154,8 @@ function WebGLFallback({
   glowFilter,
   isPaused = false,
   statusNotice,
+  controlsBottomClass = 'bottom-16',
+  controlsRightClass = 'right-4',
 }: {
   partner1Name?: string;
   partner2Name?: string;
@@ -168,6 +173,8 @@ function WebGLFallback({
   glowFilter?: string;
   isPaused?: boolean;
   statusNotice?: string;
+  controlsBottomClass?: string;
+  controlsRightClass?: string;
 }) {
   const theme = useTheme();
   const backdrop = BACKDROP_REGISTRY[backdropPreset] ?? BACKDROP_REGISTRY['starlight-noir'];
@@ -235,26 +242,29 @@ function WebGLFallback({
     }
   };
 
+  const moveHeart = (dx: number, dy: number, directionLabel: string) => {
+    setPosition((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+    setAnnouncement(directionLabel);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    const step = 20;
     if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, y: prev.y - step }));
-      setAnnouncement('Moved up');
+      moveHeart(0, -HEART_MOVE_STEP_PX, 'Moved up');
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, y: prev.y + step }));
-      setAnnouncement('Moved down');
+      moveHeart(0, HEART_MOVE_STEP_PX, 'Moved down');
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, x: prev.x - step }));
-      setAnnouncement('Moved left');
+      moveHeart(-HEART_MOVE_STEP_PX, 0, 'Moved left');
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, x: prev.x + step }));
-      setAnnouncement('Moved right');
+      moveHeart(HEART_MOVE_STEP_PX, 0, 'Moved right');
     }
   };
+
+  const padButtonClassName =
+    'pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg border border-white/40 bg-stone-900/95 text-white shadow-lg transition-colors hover:bg-stone-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black';
 
   return (
     <div
@@ -281,7 +291,7 @@ function WebGLFallback({
         tabIndex={0}
         role="button"
         aria-label={heartAriaLabel}
-        className="relative z-10 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 select-none"
+        className="relative z-10 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 motion-reduce:transition-none select-none"
         style={{
           transform: `translate(${position.x}px, ${position.y}px)`,
         }}
@@ -325,6 +335,49 @@ function WebGLFallback({
             )}
           </div>
         )}
+      </div>
+      <div
+        role="group"
+        aria-label="Heart movement controls"
+        className={`pointer-events-none absolute ${controlsRightClass} ${controlsBottomClass} z-30 grid grid-cols-3 gap-1 transition-all duration-300 motion-reduce:transition-none`}
+      >
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart up"
+          className={padButtonClassName}
+          onClick={() => moveHeart(0, -HEART_MOVE_STEP_PX, 'Moved up')}
+        >
+          <Icon name="ArrowUp" size={18} />
+        </button>
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart left"
+          className={padButtonClassName}
+          onClick={() => moveHeart(-HEART_MOVE_STEP_PX, 0, 'Moved left')}
+        >
+          <Icon name="ArrowLeft" size={18} />
+        </button>
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart right"
+          className={padButtonClassName}
+          onClick={() => moveHeart(HEART_MOVE_STEP_PX, 0, 'Moved right')}
+        >
+          <Icon name="ArrowRight" size={18} />
+        </button>
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart down"
+          className={padButtonClassName}
+          onClick={() => moveHeart(0, HEART_MOVE_STEP_PX, 'Moved down')}
+        >
+          <Icon name="ArrowDown" size={18} />
+        </button>
+        <div aria-hidden="true" />
       </div>
     </div>
   );
@@ -376,6 +429,11 @@ export default function HeartClient({
     : hasCollapsedDemoToolbar
       ? 'bottom-16'
       : 'bottom-6';
+  const controlsBottomClass = hasExpandedDemoToolbar
+    ? 'bottom-32'
+    : hasCollapsedDemoToolbar
+      ? 'bottom-28'
+      : 'bottom-16';
   const [interacted, setInteracted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [scale, setScale] = useState(0.6);
@@ -635,6 +693,8 @@ export default function HeartClient({
           roughness={roughness}
           glowFilter={glowFilter}
           isPaused={isPaused}
+          controlsBottomClass={controlsBottomClass}
+          controlsRightClass={isDrawerOpen ? 'right-4 sm:right-[376px]' : 'right-4'}
           statusNotice={
             isRuntimeFallback ? 'Switched to 2D heart after 3D graphics reset.' : undefined
           }

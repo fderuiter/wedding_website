@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { Text } from '@react-three/drei';
 import { useTheme } from '../../../components/ThemeProvider';
+import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3d';
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
 import { ASSET_REGISTRY, type BuiltAssetResult } from '../registry';
@@ -44,13 +45,39 @@ export function useHeart3DResources({
 }): Heart3DResources | null {
   const { metalness = 1, roughness = 0.2, envMapIntensity = 1.2, extrusion } = useTheme();
 
-  const depth = extrusion?.depth ?? 1.3;
+  const safeMetalness = clampScene3dNumber(metalness, SCENE3D_BOUNDS.material.metalness, 1);
+  const safeRoughness = clampScene3dNumber(roughness, SCENE3D_BOUNDS.material.roughness, 0.2);
+  const safeSilverRoughness = clampScene3dNumber(
+    safeRoughness + 0.05,
+    SCENE3D_BOUNDS.material.roughness,
+    0.25,
+  );
+  const safeEnvMapIntensity = clampScene3dNumber(
+    envMapIntensity,
+    SCENE3D_BOUNDS.material.envMapIntensity,
+    1.2,
+  );
+
+  const depth = clampScene3dNumber(extrusion?.depth, SCENE3D_BOUNDS.extrusion.depth, 1.3);
   const bevelEnabled = extrusion?.bevelEnabled ?? true;
-  const baseBevelSegments = extrusion?.bevelSegments ?? 4;
+  const baseBevelSegments = clampScene3dNumber(
+    extrusion?.bevelSegments,
+    SCENE3D_BOUNDS.extrusion.bevelSegments,
+    4,
+    { integer: true },
+  );
   const bevelSegments = resolveTierBevelSegments(baseBevelSegments, performanceTier);
   const curveSegments = TIER_CURVE_SEGMENTS[performanceTier];
-  const bevelThickness = extrusion?.bevelThickness ?? 0.25;
-  const bevelSize = extrusion?.bevelSize ?? 0.18;
+  const bevelThickness = clampScene3dNumber(
+    extrusion?.bevelThickness,
+    SCENE3D_BOUNDS.extrusion.bevelThickness,
+    0.25,
+  );
+  const bevelSize = clampScene3dNumber(
+    extrusion?.bevelSize,
+    SCENE3D_BOUNDS.extrusion.bevelSize,
+    0.18,
+  );
 
   const builtAsset = useMemo(() => {
     if (!enabled) return null;
@@ -73,23 +100,23 @@ export function useHeart3DResources({
     if (!enabled) return null;
     return new THREE.MeshPhysicalMaterial({
       color: primaryColor,
-      metalness,
-      roughness,
-      envMapIntensity,
+      metalness: safeMetalness,
+      roughness: safeRoughness,
+      envMapIntensity: safeEnvMapIntensity,
       ...(usesClipping ? { clippingPlanes: [planeLeft], clipShadows: true } : {}),
     });
-  }, [enabled, usesClipping, planeLeft, primaryColor, metalness, roughness, envMapIntensity]);
+  }, [enabled, usesClipping, planeLeft, primaryColor, safeMetalness, safeRoughness, safeEnvMapIntensity]);
 
   const silver = useMemo(() => {
     if (!enabled) return null;
     return new THREE.MeshPhysicalMaterial({
       color: secondaryColor,
-      metalness,
-      roughness: roughness + 0.05,
-      envMapIntensity,
+      metalness: safeMetalness,
+      roughness: safeSilverRoughness,
+      envMapIntensity: safeEnvMapIntensity,
       ...(usesClipping ? { clippingPlanes: [planeRight], clipShadows: true } : {}),
     });
-  }, [enabled, usesClipping, planeRight, secondaryColor, metalness, roughness, envMapIntensity]);
+  }, [enabled, usesClipping, planeRight, secondaryColor, safeMetalness, safeSilverRoughness, safeEnvMapIntensity]);
 
   useEffect(() => {
     return () => {

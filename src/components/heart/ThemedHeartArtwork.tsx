@@ -2,6 +2,7 @@
 
 import { useId } from 'react';
 import type { ThemeLighting } from '@/components/ThemeProvider';
+import { clampScene3dNumber, SCENE3D_BOUNDS } from '@/lib/scene3d';
 import { DEFAULT_THEME_PRESET, type ThemePreset } from '@/lib/theme/presets';
 
 export interface Heart2DSceneTokens {
@@ -119,22 +120,18 @@ export function resolveHeart2DSceneStyle(tokens: Heart2DSceneTokens = {}): Resol
   const secondaryColor = tokens.secondaryColor?.trim() || '#B45309';
   const accentColor = tokens.accentColor?.trim() || palette.sparkleSecondary;
 
-  const ambientIntensity =
-    typeof tokens.lighting?.ambientIntensity === 'number' && !Number.isNaN(tokens.lighting.ambientIntensity)
-      ? clamp(tokens.lighting.ambientIntensity, 0.1, 2.5)
-      : 0.8;
-  const directionalIntensity =
-    typeof tokens.lighting?.directionalIntensity === 'number' && !Number.isNaN(tokens.lighting.directionalIntensity)
-      ? clamp(tokens.lighting.directionalIntensity, 0.1, 3.0)
-      : 1.6;
-  const metalness =
-    typeof tokens.metalness === 'number' && !Number.isNaN(tokens.metalness)
-      ? clamp(tokens.metalness, 0, 1)
-      : 1;
-  const roughness =
-    typeof tokens.roughness === 'number' && !Number.isNaN(tokens.roughness)
-      ? clamp(tokens.roughness, 0, 1)
-      : 0.2;
+  const ambientIntensity = clampScene3dNumber(
+    tokens.lighting?.ambientIntensity,
+    { min: 0.1, max: 2.5 },
+    0.8,
+  );
+  const directionalIntensity = clampScene3dNumber(
+    tokens.lighting?.directionalIntensity,
+    { min: 0.1, max: 3.0 },
+    1.6,
+  );
+  const metalness = clampScene3dNumber(tokens.metalness, SCENE3D_BOUNDS.material.metalness, 1);
+  const roughness = clampScene3dNumber(tokens.roughness, SCENE3D_BOUNDS.material.roughness, 0.2);
 
   const ambientGlowOpacity = Number(clamp(0.18 + ambientIntensity * 0.28, 0.2, 0.85).toFixed(2));
   const specularOpacity = Number(

@@ -1543,4 +1543,119 @@ describe('toAppConfigDbPayload mapper', () => {
       }),
     );
   });
+
+  it('persists validated scene3dConfig on PUT and includes it in the audit snapshot', async () => {
+    jest.clearAllMocks();
+    mockIsAdminRequest.mockResolvedValue(true);
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce(updatedConfig);
+    const customScene3d = {
+      schemaVersion: 1 as const,
+      asset: 'rings' as const,
+      lightingPreset: 'warm-sunset' as const,
+      material: { metalness: 0.7, roughness: 0.25, envMapIntensity: 1.4 },
+      extrusion: { depth: 1.5, bevelEnabled: true, bevelSegments: 6 },
+    };
+    (mockPrisma.appConfig.update as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      scene3dConfig: customScene3d,
+    });
+
+    const req = makeAuthReq({
+      ...validConfigData,
+      scene3dConfig: customScene3d,
+    });
+    const res = await PUT(req);
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.appConfig.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          scene3dConfig: customScene3d,
+        }),
+      }),
+    );
+    const snapshotCall = (mockPrisma.snapshotVersion.create as jest.Mock).mock.calls[0][0];
+    expect(snapshotCall.data.data.scene3dConfig).toEqual(customScene3d);
+  });
+
+  it('returns 400 on PUT when scene3dConfig violates budgets or includes unsafe keys', async () => {
+    jest.clearAllMocks();
+    mockIsAdminRequest.mockResolvedValue(true);
+    for (const badScene3d of [
+      { schemaVersion: 1, extrusion: { bevelSegments: 50 } },
+      { schemaVersion: 1, material: { metalness: 1.5 } },
+      { schemaVersion: 1, meshUrl: 'https://evil.example/custom.glb' },
+      { schemaVersion: 1, fragmentShader: 'void main(){}' },
+      { schemaVersion: 1, sceneGraph: [{ id: 'node-1' }] },
+    ]) {
+      const req = makeAuthReq({
+        ...validConfigData,
+        scene3dConfig: badScene3d,
+      });
+      const res = await PUT(req);
+      expect(res.status).toBe(400);
+    }
+    expect(mockPrisma.appConfig.update).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 on POST when scene3dConfig is invalid and persists valid scene3dConfig when multisite is enabled', async () => {
+    jest.clearAllMocks();
+    mockIsAdminRequest.mockResolvedValue(true);
+    const prevMultisite = process.env.MULTISITE_ENABLED;
+    process.env.MULTISITE_ENABLED = 'true';
+    try {
+      const badReq = new NextRequest('http://localhost/api/admin/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          partner1Name: 'Alice',
+          partner2Name: 'Bob',
+          scene3dConfig: {
+            schemaVersion: 1,
+            extrusion: { bevelSegments: 99 },
+          },
+        }),
+      });
+      const badRes = await POST(badReq);
+      expect(badRes.status).toBe(400);
+      expect(mockPrisma.appConfig.create).not.toHaveBeenCalled();
+
+      const validScene3d = {
+        schemaVersion: 1 as const,
+        asset: 'monogram' as const,
+        environmentPreset: 'champagne-hall' as const,
+        extrusion: { bevelSegments: 4, depth: 1.2 },
+      };
+      (mockPrisma.appConfig.create as jest.Mock).mockResolvedValueOnce({
+        ...updatedConfig,
+        id: 'profile-scene3d',
+        scene3dConfig: validScene3d,
+      });
+      const goodReq = new NextRequest('http://localhost/api/admin/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: 'profile-scene3d',
+          partner1Name: 'Alice',
+          partner2Name: 'Bob',
+          scene3dConfig: validScene3d,
+        }),
+      });
+      const goodRes = await POST(goodReq);
+      expect(goodRes.status).toBe(200);
+      expect(mockPrisma.appConfig.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            scene3dConfig: validScene3d,
+          }),
+        }),
+      );
+    } finally {
+      if (prevMultisite === undefined) {
+        delete process.env.MULTISITE_ENABLED;
+      } else {
+        process.env.MULTISITE_ENABLED = prevMultisite;
+      }
+    }
+  });
 });
