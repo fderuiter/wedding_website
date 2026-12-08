@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react'
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { Dialog } from '@/components/ui/Dialog';
 import { Input, Label, Textarea, FormGroup } from '@/components/ui/forms';
 import { Switch } from '@/components/ui/Switch';
@@ -1628,9 +1629,12 @@ export default function ThankYouNotesPage() {
 
         {/* Main Contributor Table & Editing View */}
         {isLoading ? (
-          <div className="py-12 text-center text-gray-500 dark:text-gray-400">
+          <LiveStatusRegion
+            visuallyHidden={false}
+            className="py-12 text-center text-gray-500 dark:text-gray-400"
+          >
             Loading contributor records...
-          </div>
+          </LiveStatusRegion>
         ) : error ? (
           <div
             role="alert"
@@ -1639,11 +1643,14 @@ export default function ThankYouNotesPage() {
             Error: {error}
           </div>
         ) : items.length === 0 ? (
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow p-8 text-center border border-gray-200 dark:border-gray-700">
+          <LiveStatusRegion
+            visuallyHidden={false}
+            className="bg-white dark:bg-gray-800 rounded-xl shadow p-8 text-center border border-gray-200 dark:border-gray-700"
+          >
             <p className="text-gray-500 dark:text-gray-400 font-medium">
               No contributor records found matching your current filter criteria.
             </p>
-          </div>
+          </LiveStatusRegion>
         ) : (
           <div className="overflow-x-auto rounded-xl shadow bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
             <Table aria-label="Gift contributors and thank-you notes">

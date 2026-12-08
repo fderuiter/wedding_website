@@ -9,6 +9,7 @@ import {
   getButtonClassName,
 } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
@@ -1053,6 +1054,9 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                 <pre className="whitespace-pre-wrap font-sans text-xs text-gray-700 dark:text-gray-300 leading-relaxed m-0">
                   {formattedShippingText}
                 </pre>
+                <LiveStatusRegion data-testid="shipping-address-copy-status">
+                  {copiedAddress ? 'Shipping address copied to clipboard.' : ''}
+                </LiveStatusRegion>
               </div>
             )}
           </div>

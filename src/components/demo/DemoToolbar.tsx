@@ -1,8 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { getPortalBaseUrl, resolveShowcasePath } from '@/lib/basePath';
 import { ARCHETYPE_PRESETS, type ArchetypeId } from '@/lib/sampleData/archetypes';
@@ -32,6 +33,15 @@ const SHOWCASE_LINK_CLASS =
 export function DemoToolbar() {
   const demo = useOptionalDemo();
   const [copiedCode, setCopiedCode] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!demo?.isDemoMode) {
     return null;
@@ -60,7 +70,13 @@ export function DemoToolbar() {
         await navigator.clipboard.writeText(sampleCode);
       }
       setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedCode(false);
+        copyTimerRef.current = null;
+      }, 2000);
     } catch {
       // Ignore clipboard failures
     }
@@ -76,6 +92,9 @@ export function DemoToolbar() {
       className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-300 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100 shadow-2xl backdrop-blur-md print:hidden"
     >
       <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2">
+        <LiveStatusRegion data-testid="demo-copy-code-status">
+          {copiedCode ? `Invite code ${sampleCode} copied to clipboard.` : ''}
+        </LiveStatusRegion>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950">

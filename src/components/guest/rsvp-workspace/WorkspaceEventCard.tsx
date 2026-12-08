@@ -2,6 +2,7 @@
 
 import { memo } from 'react';
 import { Button } from '@/components/ui/Button';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
 import type { MealOptionDTO } from '@/features/sub-events';
@@ -202,6 +203,7 @@ interface WorkspaceEventCardProps {
   resolvedMaxPlusOnes: number | undefined;
   isControlDisabled: boolean;
   hasWorkspaceAlert: boolean;
+  hasWorkspaceStatus?: boolean;
   onUpdateRsvp: (_subEventId: string, _updates: Partial<SubEventRsvpData>) => void;
   onUpdateMemberRsvp: (
     _subEventId: string,
@@ -228,6 +230,7 @@ function areWorkspaceEventCardPropsEqual(
     prev.resolvedMaxPlusOnes === next.resolvedMaxPlusOnes &&
     prev.isControlDisabled === next.isControlDisabled &&
     prev.hasWorkspaceAlert === next.hasWorkspaceAlert &&
+    prev.hasWorkspaceStatus === next.hasWorkspaceStatus &&
     prev.onUpdateRsvp === next.onUpdateRsvp &&
     prev.onUpdateMemberRsvp === next.onUpdateMemberRsvp &&
     prev.onUpdateAllMembersRsvp === next.onUpdateAllMembersRsvp &&
@@ -247,6 +250,7 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
   resolvedMaxPlusOnes,
   isControlDisabled,
   hasWorkspaceAlert,
+  hasWorkspaceStatus = false,
   onUpdateRsvp,
   onUpdateMemberRsvp,
   onUpdateAllMembersRsvp,
@@ -704,9 +708,19 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
           <div className="pt-3 border-t border-gray-100 dark:border-zinc-700 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs">
               {itemState.state === 'success' && itemState.message && (
-                <span className="font-medium text-emerald-700 dark:text-emerald-300">
-                  {itemState.message}
-                </span>
+                hasWorkspaceStatus ? (
+                  <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                    {itemState.message}
+                  </span>
+                ) : (
+                  <LiveStatusRegion
+                    as="span"
+                    visuallyHidden={false}
+                    className="font-medium text-emerald-700 dark:text-emerald-300"
+                  >
+                    {itemState.message}
+                  </LiveStatusRegion>
+                )
               )}
               {itemState.state === 'error' && itemState.error && !hasWorkspaceAlert && (
                 <span role="alert" className="font-medium text-rose-700 dark:text-rose-300">
@@ -955,9 +969,19 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
         <div className="pt-3 border-t border-gray-100 dark:border-zinc-700 flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs">
             {itemState.state === 'success' && itemState.message && (
-              <span className="font-medium text-emerald-700 dark:text-emerald-300">
-                {itemState.message}
-              </span>
+              hasWorkspaceStatus ? (
+                <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                  {itemState.message}
+                </span>
+              ) : (
+                <LiveStatusRegion
+                  as="span"
+                  visuallyHidden={false}
+                  className="font-medium text-emerald-700 dark:text-emerald-300"
+                >
+                  {itemState.message}
+                </LiveStatusRegion>
+              )
             )}
             {itemState.state === 'error' && itemState.error && !hasWorkspaceAlert && (
               <span role="alert" className="font-medium text-rose-700 dark:text-rose-300">

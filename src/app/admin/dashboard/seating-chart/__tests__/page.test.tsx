@@ -1,7 +1,10 @@
 import { ComponentProps, memo } from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import SeatingChartAdminPage from '../page';
+
+expect.extend(toHaveNoViolations);
 import { FloorplanCanvas, resolveSeatAssignments, useSeatingState } from '@/features/seating';
 import { matchDietaryCategory } from '@/features/registry';
 
@@ -1149,5 +1152,40 @@ describe('SeatingChartAdminPage Dialog integration', () => {
         )
       )
     ).toBe(true);
+  });
+
+  test('renders polite role="status" for loading banner and assertive role="alert" for error banner with zero axe violations', async () => {
+    (useSeatingState as jest.Mock).mockReturnValue({
+      tables: [],
+      allGuests: [],
+      unassignedGuests: [],
+      isLoading: true,
+      errorMsg: 'Failed to load floorplan data.',
+      assignGuestToTable: mockAssignGuestToTable,
+      unassignGuest: mockUnassignGuest,
+      applyAutoAssignResult: mockApplyAutoAssignResult,
+      saveTable: mockSaveTable,
+      deleteTable: mockDeleteTable,
+      updateTablePosition: mockUpdateTablePosition,
+      updateTableRotation: mockUpdateTableRotation,
+    });
+
+    const { container } = render(<SeatingChartAdminPage />);
+
+    const loadingStatus = screen
+      .getAllByRole('status')
+      .find((el) => /Loading floorplan tables and guest list\.\.\./i.test(el.textContent || ''));
+    expect(loadingStatus).toBeDefined();
+    expect(loadingStatus).toHaveAttribute('aria-live', 'polite');
+    expect(loadingStatus).toHaveAttribute('aria-atomic', 'true');
+    expect(loadingStatus).not.toHaveClass('sr-only');
+
+    const errorAlert = screen.getByRole('alert');
+    expect(errorAlert).toHaveTextContent('Failed to load floorplan data.');
+    expect(errorAlert).toHaveAttribute('aria-live', 'assertive');
+    expect(errorAlert).toHaveAttribute('aria-atomic', 'true');
+    expect(errorAlert).not.toHaveClass('sr-only');
+
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

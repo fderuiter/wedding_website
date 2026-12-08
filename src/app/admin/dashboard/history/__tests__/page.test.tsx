@@ -643,4 +643,45 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
       window.history.pushState({}, '', '/');
     }
   });
+
+  it('exposes inline polite role="status" inside the loading table cell when loading broadcast logs and passes jest-axe', async () => {
+    mockUseAdminBroadcast.mockImplementation(() => ({
+      history: [],
+      loadingHistory: true,
+      retryBroadcast: mockRetryBroadcast,
+      retrying: false,
+      cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+      cancelling: false,
+    }));
+
+    try {
+      const { container } = render(<HistoryTimelinePage />);
+
+      await waitFor(() => {
+        expect(screen.getByText('System & Activity History')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Broadcast Delivery Logs' }));
+
+      const loadingStatus = await screen.findByRole('status');
+      expect(loadingStatus.tagName).toBe('SPAN');
+      expect(loadingStatus).toHaveTextContent('Loading broadcast logs...');
+      expect(loadingStatus).toHaveAttribute('aria-live', 'polite');
+      expect(loadingStatus).toHaveAttribute('aria-atomic', 'true');
+      expect(loadingStatus).not.toHaveClass('sr-only');
+      expect(loadingStatus.closest('td')).toBeInTheDocument();
+      expect(loadingStatus.closest('table')).toBeInTheDocument();
+      expect(await axe(container)).toHaveNoViolations();
+    } finally {
+      mockUseAdminBroadcast.mockReset();
+      mockUseAdminBroadcast.mockImplementation(() => ({
+        history: defaultBroadcastHistory,
+        loadingHistory: false,
+        retryBroadcast: mockRetryBroadcast,
+        retrying: false,
+        cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+        cancelling: false,
+      }));
+    }
+  });
 });

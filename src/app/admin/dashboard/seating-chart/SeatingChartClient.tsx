@@ -1304,16 +1304,24 @@ function SeatingChartAdminContent() {
         </div>
 
         {isLoading && (
-          <div className="p-4 bg-blue-50 border border-blue-200 text-blue-800 text-xs rounded-xl flex items-center gap-2">
+          <LiveStatusRegion
+            visuallyHidden={false}
+            politeness="polite"
+            className="p-4 bg-blue-50 border border-blue-200 text-blue-800 text-xs rounded-xl flex items-center gap-2"
+          >
             <span className="w-2 h-2 rounded-full bg-blue-600 animate-ping"></span>
             Loading floorplan tables and guest list...
-          </div>
+          </LiveStatusRegion>
         )}
 
         {errorMsg && (
-          <div className="p-4 bg-red-50 border border-red-200 text-red-800 text-xs rounded-xl">
+          <LiveStatusRegion
+            visuallyHidden={false}
+            politeness="assertive"
+            className="p-4 bg-red-50 border border-red-200 text-red-800 text-xs rounded-xl"
+          >
             {errorMsg}
-          </div>
+          </LiveStatusRegion>
         )}
 
         {/* Main Grid Workspace */}

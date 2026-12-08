@@ -1392,6 +1392,7 @@ function HouseholdRsvpWorkspaceComponent({
 
   const isControlDisabled = rsvpManager.isAnySubmitting || isSavingRosterOnly;
   const hasWorkspaceAlert = Boolean(rsvpManager.batchError);
+  const hasWorkspaceStatus = Boolean(rsvpManager.liveMessage);
 
   if (isLoadingSchedule) {
     return (
@@ -1585,6 +1586,7 @@ function HouseholdRsvpWorkspaceComponent({
                 resolvedMaxPlusOnes={resolvedMaxPlusOnes}
                 isControlDisabled={isControlDisabled}
                 hasWorkspaceAlert={hasWorkspaceAlert}
+                hasWorkspaceStatus={hasWorkspaceStatus}
                 onUpdateRsvp={rsvpManager.updateRsvp}
                 onUpdateMemberRsvp={rsvpManager.updateMemberRsvp}
                 onUpdateAllMembersRsvp={rsvpManager.updateAllMembersRsvp}

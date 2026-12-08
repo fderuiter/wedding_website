@@ -879,4 +879,26 @@ describe('SubEventsMatrixPage', () => {
     expect(cellRsvp).toHaveTextContent('Need shuttle?: Yes');
     expect(cellRsvp).toHaveTextContent('Dietary: No peanuts');
   });
+
+  test('exposes polite role="status" live region while loading sub-event access matrix and passes jest-axe', async () => {
+    let resolveFetch: (_value: unknown) => void = () => {};
+    (global.fetch as jest.Mock).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const { container, unmount } = render(<SubEventsMatrixPage />);
+
+    const loadingStatus = screen.getByRole('status');
+    expect(loadingStatus).toHaveTextContent('Loading sub-event access matrix...');
+    expect(loadingStatus).toHaveAttribute('aria-live', 'polite');
+    expect(loadingStatus).toHaveAttribute('aria-atomic', 'true');
+    expect(loadingStatus).not.toHaveClass('sr-only');
+    expect(await axe(container)).toHaveNoViolations();
+
+    unmount();
+    resolveFetch({ ok: false });
+  });
 });

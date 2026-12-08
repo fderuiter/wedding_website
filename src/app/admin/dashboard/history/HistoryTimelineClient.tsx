@@ -13,6 +13,7 @@ import {
 import { AdminViewState } from '@/components/admin/AdminViewState';
 import { useToast } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table';
 import { formatDate } from '@/utils/intl';
@@ -499,7 +500,11 @@ function HistoryTimelineContent({
               <TableBody>
                 {loadingHistory && (
                   <TableRow>
-                    <TableCell colSpan={6} className="text-center text-muted-text py-4">Loading broadcast logs...</TableCell>
+                    <TableCell colSpan={6} className="text-center text-muted-text py-4">
+                      <LiveStatusRegion as="span" visuallyHidden={false}>
+                        Loading broadcast logs...
+                      </LiveStatusRegion>
+                    </TableCell>
                   </TableRow>
                 )}
                 {!loadingHistory && broadcastHistory.length === 0 && (
