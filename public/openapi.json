@@ -10178,6 +10178,18 @@
                         "action"
                       ]
                     }
+                  },
+                  "addressSourceId": {
+                    "description": "Optional InvitationCode ID whose complete mailing address block (addressLine1, addressLine2, city, state, zipCode, country) is copied atomically onto the merged household.",
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contactSourceId": {
+                    "description": "Optional InvitationCode ID whose primary contact email and phone are copied onto the merged household.",
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [

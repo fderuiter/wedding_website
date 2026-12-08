@@ -942,13 +942,30 @@ interface MergeableGuestProfile {
   seatNumber?: number | null;
 }
 
+export interface MergedInvitationPreviewOptions {
+  addressSourceId?: string | null;
+  contactSourceId?: string | null;
+}
+
+function hasAnyPostalField(rec: MergeableGuestProfile): boolean {
+  return Boolean(
+    normalizeNullableString(rec.addressLine1) ||
+      normalizeNullableString(rec.addressLine2) ||
+      normalizeNullableString(rec.city) ||
+      normalizeNullableString(rec.state) ||
+      normalizeNullableString(rec.zipCode) ||
+      normalizeNullableString(rec.country)
+  );
+}
+
 /**
  * Computes consolidated fields when merging one or more secondary InvitationCode
  * records into a primary InvitationCode record. Pure and safe for both UI preview and DB service.
  */
 export function computeMergedInvitationPreview(
   primary: MergeableGuestProfile,
-  secondaries: ReadonlyArray<MergeableGuestProfile>
+  secondaries: ReadonlyArray<MergeableGuestProfile>,
+  options?: MergedInvitationPreviewOptions
 ) {
   const all = [primary, ...secondaries];
 
@@ -982,6 +999,9 @@ export function computeMergedInvitationPreview(
     const ef = all[i].extraFields;
     if (ef && typeof ef === 'object' && !Array.isArray(ef)) {
       for (const [k, v] of Object.entries(ef)) {
+        if (i > 0 && k === 'rsvpDraft') {
+          continue;
+        }
         if (v !== null && v !== undefined && String(v).trim() !== '') {
           if (
             k === 'attendanceStatus' &&
@@ -1007,6 +1027,42 @@ export function computeMergedInvitationPreview(
   );
   if (mergedHouseholdNotes) {
     mergedExtra.householdNotes = mergedHouseholdNotes;
+  }
+
+  // Atomic postal block selection: copy all six postal fields strictly from one source record
+  const addressSource: MergeableGuestProfile | null =
+    options?.addressSourceId === null
+      ? null
+      : options?.addressSourceId
+        ? (all.find((rec) => rec.id === options.addressSourceId) ??
+          all.find(hasAnyPostalField) ??
+          null)
+        : (all.find(hasAnyPostalField) ?? null);
+
+  // Explicit contact source override for email (and phone if present on chosen source)
+  const contactSource: MergeableGuestProfile | null =
+    options?.contactSourceId === null
+      ? null
+      : options?.contactSourceId
+        ? (all.find((rec) => rec.id === options.contactSourceId) ?? null)
+        : null;
+
+  const resolvedEmail =
+    options?.contactSourceId === null
+      ? null
+      : contactSource
+        ? normalizeNullableString(contactSource.email)
+        : pickFirstString((r) => r.email);
+
+  if (contactSource) {
+    const contactEf = contactSource.extraFields;
+    const contactPhone =
+      contactEf && typeof contactEf === 'object' && !Array.isArray(contactEf) && typeof contactEf.phone === 'string'
+        ? contactEf.phone.trim()
+        : '';
+    if (contactPhone) {
+      mergedExtra.phone = contactPhone;
+    }
   }
 
   const used = all.some((rec) => Boolean(rec.used));
@@ -1044,13 +1100,13 @@ export function computeMergedInvitationPreview(
     id: primary.id,
     code: primary.code,
     guestName: primary.guestName.trim() || pickFirstString((r) => r.guestName) || primary.guestName,
-    email: pickFirstString((r) => r.email),
-    addressLine1: pickFirstString((r) => r.addressLine1),
-    addressLine2: pickFirstString((r) => r.addressLine2),
-    city: pickFirstString((r) => r.city),
-    state: pickFirstString((r) => r.state),
-    zipCode: pickFirstString((r) => r.zipCode),
-    country: pickFirstString((r) => r.country),
+    email: resolvedEmail,
+    addressLine1: normalizeNullableString(addressSource?.addressLine1),
+    addressLine2: normalizeNullableString(addressSource?.addressLine2),
+    city: normalizeNullableString(addressSource?.city),
+    state: normalizeNullableString(addressSource?.state),
+    zipCode: normalizeNullableString(addressSource?.zipCode),
+    country: normalizeNullableString(addressSource?.country),
     dietaryNotes: mergedDietary,
     plusOneAllocations: maxPlusOnes,
     plusOneFirstName: pickFirstString((r) => r.plusOneFirstName),

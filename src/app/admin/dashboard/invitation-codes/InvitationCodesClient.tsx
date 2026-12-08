@@ -602,6 +602,12 @@ export default function InvitationCodesDashboardPage() {
   const [targetTableIdOverride, setTargetTableIdOverride] = useState<
     string | null | undefined
   >(undefined);
+  const [addressSourceIdOverride, setAddressSourceIdOverride] = useState<
+    string | null | undefined
+  >(undefined);
+  const [contactSourceIdOverride, setContactSourceIdOverride] = useState<
+    string | null | undefined
+  >(undefined);
   const [isAddressMatchReviewOpen, setIsAddressMatchReviewOpen] = useState(false);
   const [isMergingAddressMatches, setIsMergingAddressMatches] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1389,12 +1395,31 @@ export default function InvitationCodesDashboardPage() {
     [selectedGuests, resolvedPrimaryMergeId]
   );
 
-  const closeMergeModal = () => {
+  const closeMergeModal = useCallback(() => {
     setIsMergeModalOpen(false);
     setMergeDryRunPreview(null);
     setCustomMemberResolutions({});
     setTargetTableIdOverride(undefined);
-  };
+    setAddressSourceIdOverride(undefined);
+    setContactSourceIdOverride(undefined);
+  }, []);
+
+  const isMergeModalDirty =
+    isMergeModalOpen &&
+    (Boolean(primaryMergeId && selectedGuests[0]?.id && primaryMergeId !== selectedGuests[0].id) ||
+      Object.keys(customMemberResolutions).length > 0 ||
+      targetTableIdOverride !== undefined ||
+      addressSourceIdOverride !== undefined ||
+      contactSourceIdOverride !== undefined);
+
+  const handleRequestCloseMergeModal = useDirtyConfirmClose(
+    isMergeModalDirty && !isMerging,
+    () => {
+      if (!isMerging) {
+        closeMergeModal();
+      }
+    }
+  );
 
   const customResolutionList = useMemo(
     () => Object.values(customMemberResolutions),
@@ -1504,58 +1529,233 @@ export default function InvitationCodesDashboardPage() {
       };
     });
 
+    const serverConflicts = previewMatchesSelection
+      ? (mergeDryRunPreview?.rsvpConflicts ?? [])
+      : [];
+
     const resolvedResolutions: MergeMemberResolutionInput[] = [];
-    for (const { members: secMembers } of secondaryEntries) {
+    const resolutionByMemberId = new Map<string, MergeMemberResolutionInput>();
+    const keptCandidates: Array<{
+      id: string;
+      fullName: string;
+      role: HouseholdMemberRole;
+      email?: string | null;
+      isFromPrimary: boolean;
+      invitationCode: string;
+    }> = [];
+
+    primaryMembers.forEach((pm, idx) => {
+      const isPrimaryHost = idx === 0 && pm.role === 'PRIMARY';
+      const custom = isPrimaryHost ? undefined : customMemberResolutions[pm.id];
+      const serverMember = previewMemberById.get(pm.id);
+      const effectiveAction: 'keep' | 'drop' = isPrimaryHost
+        ? 'keep'
+        : custom?.action === 'drop'
+          ? 'drop'
+          : !custom && serverMember?.suggestedAction === 'drop'
+            ? 'drop'
+            : 'keep';
+      const effectiveRole: HouseholdMemberRole = isPrimaryHost
+        ? 'PRIMARY'
+        : custom?.role && custom.role !== 'PRIMARY'
+          ? custom.role
+          : serverMember?.suggestedRole && serverMember.suggestedRole !== 'PRIMARY'
+            ? serverMember.suggestedRole
+            : pm.role === 'PRIMARY'
+              ? 'PARTNER'
+              : pm.role;
+
+      if (!isPrimaryHost && (custom || effectiveAction === 'drop')) {
+        const res: MergeMemberResolutionInput =
+          effectiveAction === 'drop'
+            ? { sourceMemberId: pm.id, action: 'drop' }
+            : { sourceMemberId: pm.id, action: 'keep', role: effectiveRole };
+        resolvedResolutions.push(res);
+        resolutionByMemberId.set(pm.id, res);
+      }
+
+      if (effectiveAction === 'keep') {
+        keptCandidates.push({
+          id: pm.id,
+          fullName: pm.fullName,
+          role: effectiveRole,
+          email: pm.email,
+          isFromPrimary: true,
+          invitationCode: localPrimary.code,
+        });
+      }
+    });
+
+    const pairTargetsByMemberId = new Map<
+      string,
+      Array<{
+        id: string;
+        fullName: string;
+        role: HouseholdMemberRole;
+        isFromPrimary: boolean;
+        invitationCode: string;
+      }>
+    >();
+
+    for (const { invitation: secInv, members: secMembers } of secondaryEntries) {
       for (const sm of secMembers) {
+        const availableTargets = [...keptCandidates];
+        pairTargetsByMemberId.set(sm.id, availableTargets);
+        const availableTargetIds = new Set(availableTargets.map((t) => t.id));
+        const defaultRole: HouseholdMemberRole =
+          sm.role === 'PRIMARY' ? 'PARTNER' : sm.role;
+
+        let resolved: MergeMemberResolutionInput;
         const custom = customMemberResolutions[sm.id];
         if (custom) {
-          resolvedResolutions.push(custom);
-          continue;
-        }
-        const serverMember = previewMemberById.get(sm.id);
-        if (serverMember) {
-          resolvedResolutions.push({
-            sourceMemberId: sm.id,
-            action: serverMember.suggestedAction,
-            ...(serverMember.suggestedAction === 'pair'
-              ? { targetMemberId: serverMember.suggestedTargetMemberId }
-              : { role: serverMember.suggestedRole }),
-          });
-          continue;
-        }
-        const normName = !isPlaceholderPlusOneName(sm.fullName)
-          ? sm.fullName.trim().toLowerCase()
-          : '';
-        const normEmail = (sm.email ?? '').trim().toLowerCase();
-        const matchingPrimary = primaryMembers.find((pm) => {
-          const pmName = !isPlaceholderPlusOneName(pm.fullName)
-            ? pm.fullName.trim().toLowerCase()
-            : '';
-          const pmEmail = (pm.email ?? '').trim().toLowerCase();
-          return (
-            (Boolean(normName) && normName === pmName) ||
-            (Boolean(normEmail) && normEmail === pmEmail)
-          );
-        });
-        if (matchingPrimary) {
-          resolvedResolutions.push({
-            sourceMemberId: sm.id,
-            action: 'pair',
-            targetMemberId: matchingPrimary.id,
-          });
+          resolved = { ...custom };
         } else {
-          resolvedResolutions.push({
+          const serverMember = previewMemberById.get(sm.id);
+          if (serverMember) {
+            if (serverMember.suggestedAction === 'drop') {
+              resolved = { sourceMemberId: sm.id, action: 'drop' };
+            } else if (serverMember.suggestedAction === 'pair') {
+              resolved = {
+                sourceMemberId: sm.id,
+                action: 'pair',
+                targetMemberId: serverMember.suggestedTargetMemberId,
+              };
+            } else {
+              resolved = {
+                sourceMemberId: sm.id,
+                action: 'keep',
+                role: serverMember.suggestedRole,
+              };
+            }
+          } else {
+            const normName = !isPlaceholderPlusOneName(sm.fullName)
+              ? sm.fullName.trim().toLowerCase()
+              : '';
+            const normEmail = (sm.email ?? '').trim().toLowerCase();
+            const matchingTarget = availableTargets.find((cand) => {
+              const candName = !isPlaceholderPlusOneName(cand.fullName)
+                ? cand.fullName.trim().toLowerCase()
+                : '';
+              const candEmail = (cand.email ?? '').trim().toLowerCase();
+              return (
+                (Boolean(normName) && normName === candName) ||
+                (Boolean(normEmail) && normEmail === candEmail)
+              );
+            });
+            if (matchingTarget) {
+              resolved = {
+                sourceMemberId: sm.id,
+                action: 'pair',
+                targetMemberId: matchingTarget.id,
+              };
+            } else {
+              resolved = {
+                sourceMemberId: sm.id,
+                action: 'keep',
+                role: defaultRole,
+              };
+            }
+          }
+        }
+
+        // WCAG 4.1.2 / G108: guarantee every pair target matches a kept rendered option
+        if (
+          resolved.action === 'pair' &&
+          (!resolved.targetMemberId || !availableTargetIds.has(resolved.targetMemberId))
+        ) {
+          resolved = {
             sourceMemberId: sm.id,
             action: 'keep',
-            role: sm.role === 'PRIMARY' ? 'PARTNER' : sm.role,
+            role: defaultRole,
+          };
+        }
+
+        // Initialize per-event conflict winners to defaultWinnerMemberId (WCAG G98)
+        if (resolved.action === 'pair' && resolved.targetMemberId) {
+          const matchingConflicts = serverConflicts.filter(
+            (c) =>
+              c.secondaryMemberId === sm.id &&
+              c.primaryMemberId === resolved.targetMemberId
+          );
+          if (matchingConflicts.length > 0) {
+            const mergedWinners: Record<string, string> = {
+              ...(resolved.rsvpWinners ?? {}),
+            };
+            delete mergedWinners['*'];
+            for (const conflict of matchingConflicts) {
+              if (!mergedWinners[conflict.subEventId]) {
+                mergedWinners[conflict.subEventId] = conflict.defaultWinnerMemberId;
+              }
+            }
+            resolved = {
+              ...resolved,
+              rsvpWinners: mergedWinners,
+            };
+          }
+        }
+
+        resolvedResolutions.push(resolved);
+        resolutionByMemberId.set(sm.id, resolved);
+
+        if (resolved.action === 'keep') {
+          keptCandidates.push({
+            id: sm.id,
+            fullName: sm.fullName,
+            role: resolved.role ?? defaultRole,
+            email: sm.email,
+            isFromPrimary: false,
+            invitationCode: secInv.code,
           });
         }
       }
     }
 
-    const resolutionByMemberId = new Map(
-      resolvedResolutions.map((r) => [r.sourceMemberId, r])
-    );
+    const pairedSourcesByTargetId = new Map<string, HouseholdMemberDTO[]>();
+    for (const { members: secMembers } of secondaryEntries) {
+      for (const sm of secMembers) {
+        const res = resolutionByMemberId.get(sm.id);
+        if (res?.action === 'pair' && res.targetMemberId) {
+          const list = pairedSourcesByTargetId.get(res.targetMemberId) ?? [];
+          list.push(sm);
+          pairedSourcesByTargetId.set(res.targetMemberId, list);
+        }
+      }
+    }
+
+    const resolvePromotedMember = (
+      member: HouseholdMemberDTO,
+      baseRole: HouseholdMemberRole
+    ): { fullName: string; role: HouseholdMemberRole; promotedFromName: string | null } => {
+      const pairedSources = pairedSourcesByTargetId.get(member.id) ?? [];
+      if (isPlaceholderPlusOneName(member.fullName)) {
+        const namedSource = pairedSources.find((ps) => !isPlaceholderPlusOneName(ps.fullName));
+        if (namedSource) {
+          const promotedRole: HouseholdMemberRole =
+            baseRole === 'PRIMARY'
+              ? 'PRIMARY'
+              : namedSource.role === 'PRIMARY'
+                ? 'PARTNER'
+                : namedSource.role !== 'PLUS_ONE'
+                  ? namedSource.role
+                  : baseRole;
+          return {
+            fullName: namedSource.fullName.trim(),
+            role: promotedRole,
+            promotedFromName: namedSource.fullName.trim(),
+          };
+        }
+        return {
+          fullName: OPEN_PLUS_ONE_PLACEHOLDER,
+          role: baseRole,
+          promotedFromName: null,
+        };
+      }
+      return {
+        fullName: member.fullName,
+        role: baseRole,
+        promotedFromName: null,
+      };
+    };
 
     const tableMap = new Map<string, { tableId: string; tableName: string; sourceGuestName: string }>();
     const serverTableNames = new Map<string, string>(
@@ -1599,31 +1799,73 @@ export default function InvitationCodesDashboardPage() {
       targetTableIdOverride !== undefined ? targetTableIdOverride : defaultTableId;
     const hasTableConflict = distinctGuestTables.size > 1;
 
+    const allOrderedRecords = [localPrimary, ...localSecondaries];
+    const formatPostalBlock = (rec: InvitationCodeDTO): string =>
+      [
+        rec.addressLine1,
+        rec.addressLine2,
+        rec.city,
+        [rec.state, rec.zipCode].filter(Boolean).join(' '),
+        rec.country,
+      ]
+        .map((part) => (typeof part === 'string' ? part.trim() : ''))
+        .filter(Boolean)
+        .join(', ');
+
+    const defaultAddressSourceId =
+      allOrderedRecords.find((rec) => Boolean(formatPostalBlock(rec)))?.id ??
+      localPrimary.id;
+    const selectedAddressSourceId =
+      addressSourceIdOverride !== undefined
+        ? addressSourceIdOverride
+        : defaultAddressSourceId;
+
+    const defaultContactSourceId =
+      allOrderedRecords.find((rec) => Boolean(rec.email?.trim()))?.id ??
+      localPrimary.id;
+    const selectedContactSourceId =
+      contactSourceIdOverride !== undefined
+        ? contactSourceIdOverride
+        : defaultContactSourceId;
+
     const resultingMembers: Array<{
       id: string;
       fullName: string;
       role: HouseholdMemberRole;
       note?: string;
-    }> = primaryMembers.map((pm) => {
-      const pairedCount = resolvedResolutions.filter(
-        (r) => r.action === 'pair' && r.targetMemberId === pm.id
-      ).length;
+    }> = [];
+
+    primaryMembers.forEach((pm, idx) => {
+      const pmRes = resolutionByMemberId.get(pm.id);
+      if (idx > 0 && pmRes?.action === 'drop') {
+        return;
+      }
+      const pairedSources = pairedSourcesByTargetId.get(pm.id) ?? [];
+      const baseRole: HouseholdMemberRole =
+        idx === 0 && pm.role === 'PRIMARY'
+          ? 'PRIMARY'
+          : (pmRes?.role ?? (pm.role === 'PRIMARY' ? 'PARTNER' : pm.role));
+      const promoted = resolvePromotedMember(pm, baseRole);
       const pmPreview = previewMemberById.get(pm.id);
       const seatNote =
         pmPreview?.resolvedSeatNumber != null
           ? `Chair #${pmPreview.resolvedSeatNumber}${pmPreview.seatRemapped ? ' (remapped)' : ''}`
           : undefined;
-      return {
+      resultingMembers.push({
         id: pm.id,
-        fullName: pm.fullName,
-        role: pm.role,
+        fullName: promoted.fullName,
+        role: promoted.role,
         note: [
-          pairedCount > 0 ? `Paired (${pairedCount} duplicate merged)` : null,
+          promoted.promotedFromName
+            ? `Promoted from paired guest (${promoted.promotedFromName})`
+            : pairedSources.length > 0
+              ? `Paired (${pairedSources.length} duplicate merged)`
+              : null,
           seatNote,
         ]
           .filter(Boolean)
           .join(' • ') || undefined,
-      };
+      });
     });
 
     for (const { members: secMembers } of secondaryEntries) {
@@ -1632,6 +1874,7 @@ export default function InvitationCodesDashboardPage() {
         if (!res || res.action === 'keep') {
           const keptRole: HouseholdMemberRole =
             res?.role ?? (sm.role === 'PRIMARY' ? 'PARTNER' : sm.role);
+          const promoted = resolvePromotedMember(sm, keptRole);
           const smPreview = previewMemberById.get(sm.id);
           const seatNote = smPreview?.crossTableCleared
             ? 'Cross-table seat cleared'
@@ -1640,10 +1883,8 @@ export default function InvitationCodesDashboardPage() {
               : 'Added from secondary record';
           resultingMembers.push({
             id: sm.id,
-            fullName: isPlaceholderPlusOneName(sm.fullName)
-              ? OPEN_PLUS_ONE_PLACEHOLDER
-              : sm.fullName,
-            role: keptRole,
+            fullName: promoted.fullName,
+            role: promoted.role,
             note: seatNote,
           });
         }
@@ -1654,16 +1895,25 @@ export default function InvitationCodesDashboardPage() {
       primary: localPrimary,
       primaryMembers,
       secondaryEntries,
+      allOrderedRecords,
+      previewMatchesSelection,
       previewMemberById,
-      rsvpConflicts: previewMatchesSelection ? (mergeDryRunPreview?.rsvpConflicts ?? []) : [],
+      pairTargetsByMemberId,
+      pairedSourcesByTargetId,
+      rsvpConflicts: serverConflicts,
       resolvedResolutions,
       resolutionByMemberId,
       candidateTables,
       selectedTableId,
       hasTableConflict,
+      selectedAddressSourceId,
+      selectedContactSourceId,
+      formatPostalBlock,
       resultingMembers,
     };
   }, [
+    addressSourceIdOverride,
+    contactSourceIdOverride,
     customMemberResolutions,
     mergeDryRunPreview,
     resolvedPrimaryMergeId,
@@ -1676,8 +1926,20 @@ export default function InvitationCodesDashboardPage() {
     const primary = selectedGuests.find((g) => g.id === resolvedPrimaryMergeId);
     if (!primary) return null;
     const secondaries = selectedGuests.filter((g) => g.id !== resolvedPrimaryMergeId);
-    return computeMergedInvitationPreview(primary, secondaries);
-  }, [selectedGuests, resolvedPrimaryMergeId]);
+    return computeMergedInvitationPreview(primary, secondaries, {
+      ...(addressSourceIdOverride !== undefined
+        ? { addressSourceId: addressSourceIdOverride }
+        : {}),
+      ...(contactSourceIdOverride !== undefined
+        ? { contactSourceId: contactSourceIdOverride }
+        : {}),
+    });
+  }, [
+    selectedGuests,
+    resolvedPrimaryMergeId,
+    addressSourceIdOverride,
+    contactSourceIdOverride,
+  ]);
 
   const handleConfirmMerge = async () => {
     if (!resolvedPrimaryMergeId || selectedGuests.length < 2) return;
@@ -1686,19 +1948,22 @@ export default function InvitationCodesDashboardPage() {
       .filter((id) => id !== resolvedPrimaryMergeId);
     if (secondaryIds.length === 0) return;
 
-    const hasCustomMergeOptions =
-      Object.keys(customMemberResolutions).length > 0 || targetTableIdOverride !== undefined;
+    const mergeOptions: MergeDuplicatesOptions = {
+      memberResolutions: mergeWorkspace?.resolvedResolutions ?? customResolutionList,
+      ...(targetTableIdOverride !== undefined
+        ? { targetTableId: targetTableIdOverride }
+        : {}),
+      ...(addressSourceIdOverride !== undefined
+        ? { addressSourceId: addressSourceIdOverride }
+        : {}),
+      ...(contactSourceIdOverride !== undefined
+        ? { contactSourceId: contactSourceIdOverride }
+        : {}),
+    };
 
     setIsMerging(true);
     try {
-      const result = hasCustomMergeOptions
-        ? await mergeDuplicates(resolvedPrimaryMergeId, secondaryIds, {
-          memberResolutions: mergeWorkspace?.resolvedResolutions ?? customResolutionList,
-          ...(targetTableIdOverride !== undefined
-            ? { targetTableId: targetTableIdOverride }
-            : {}),
-        })
-        : await mergeDuplicates(resolvedPrimaryMergeId, secondaryIds);
+      const result = await mergeDuplicates(resolvedPrimaryMergeId, secondaryIds, mergeOptions);
       const mergedName = result?.record?.guestName || mergePreview?.guestName || 'primary guest';
       addToast(
         `Merged ${secondaryIds.length + 1} guest records into ${mergedName}.`,
@@ -2670,6 +2935,7 @@ export default function InvitationCodesDashboardPage() {
 
         <Dialog
           isOpen={isMergeModalOpen}
+          isDirty={isMergeModalDirty && !isMerging}
           onClose={() => {
             if (!isMerging) {
               closeMergeModal();
@@ -2699,7 +2965,7 @@ export default function InvitationCodesDashboardPage() {
               <div
                 role="radiogroup"
                 aria-labelledby="merge-primary-guest-label"
-                className="space-y-2 max-h-48 overflow-y-auto"
+                className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-48 overflow-y-auto"
               >
                 {selectedGuests.map((guest) => {
                   const isPrimary = resolvedPrimaryMergeId === guest.id;
@@ -2722,6 +2988,8 @@ export default function InvitationCodesDashboardPage() {
                             setPrimaryMergeId(guest.id);
                             setCustomMemberResolutions({});
                             setTargetTableIdOverride(undefined);
+                            setAddressSourceIdOverride(undefined);
+                            setContactSourceIdOverride(undefined);
                           }}
                           className="h-4 w-4 text-primary focus:ring-primary border-gray-300"
                         />
@@ -2738,7 +3006,7 @@ export default function InvitationCodesDashboardPage() {
                         </div>
                       </div>
                       <span
-                        className={`text-xs font-semibold px-2 py-0.5 rounded ${
+                        className={`text-xs font-semibold px-2 py-0.5 rounded whitespace-nowrap ${
                           isPrimary
                             ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
                             : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300'
@@ -2767,14 +3035,34 @@ export default function InvitationCodesDashboardPage() {
                 </div>
 
                 <div className="space-y-2">
-                  {mergeWorkspace.primaryMembers.map((pm) => {
-                    const pmDisplay = isPlaceholderPlusOneName(pm.fullName)
-                      ? OPEN_PLUS_ONE_PLACEHOLDER
-                      : pm.fullName;
+                  {mergeWorkspace.primaryMembers.map((pm, idx) => {
+                    const isPrimaryHost = idx === 0 && pm.role === 'PRIMARY';
+                    const isOpenSlot = isPlaceholderPlusOneName(pm.fullName);
+                    const pmDisplay = isOpenSlot ? OPEN_PLUS_ONE_PLACEHOLDER : pm.fullName;
+                    const pmRes = mergeWorkspace.resolutionByMemberId.get(pm.id);
+                    const pairedSources = mergeWorkspace.pairedSourcesByTargetId.get(pm.id) ?? [];
+                    const promotedNamedSource = isOpenSlot
+                      ? pairedSources.find((ps) => !isPlaceholderPlusOneName(ps.fullName))
+                      : undefined;
+                    const pmRole: HouseholdMemberRole =
+                      pmRes?.role && pmRes.role !== 'PRIMARY'
+                        ? pmRes.role
+                        : pm.role === 'PRIMARY'
+                          ? 'PARTNER'
+                          : pm.role;
+                    const pmSelectValue =
+                      pmRes?.action === 'drop' ? 'drop' : `keep:${pmRole}`;
+                    const pmSelectId = `merge-primary-member-resolution-${pm.id}`;
+
                     return (
                       <div
                         key={`primary-anchor-${pm.id}`}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/50 dark:bg-emerald-950/20 px-3 py-2 text-xs"
+                        data-testid={`merge-primary-member-row-${pm.id}`}
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          pmRes?.action === 'drop'
+                            ? 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/40 opacity-75'
+                            : 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/50 dark:bg-emerald-950/20'
+                        }`}
                       >
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-gray-900 dark:text-white">
@@ -2789,9 +3077,64 @@ export default function InvitationCodesDashboardPage() {
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
-                          Retained on Primary Invitation
-                        </span>
+                        {isPrimaryHost ? (
+                          <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                            Retained Primary Host
+                          </span>
+                        ) : (
+                          <div className="w-full sm:w-72">
+                            <FormGroup className="mb-0">
+                              <Label htmlFor={pmSelectId} className="sr-only">
+                                {`Action for ${pmDisplay} on primary roster`}
+                              </Label>
+                              <Select
+                                id={pmSelectId}
+                                aria-label={`Action for ${pmDisplay} on primary roster`}
+                                value={pmSelectValue}
+                                onChange={(e) => {
+                                  const rawVal = e.target.value;
+                                  if (rawVal === 'drop') {
+                                    setCustomMemberResolutions((prev) => ({
+                                      ...prev,
+                                      [pm.id]: {
+                                        sourceMemberId: pm.id,
+                                        action: 'drop',
+                                      },
+                                    }));
+                                  } else {
+                                    const nextRole = rawVal.slice(
+                                      'keep:'.length
+                                    ) as HouseholdMemberRole;
+                                    setCustomMemberResolutions((prev) => ({
+                                      ...prev,
+                                      [pm.id]: {
+                                        sourceMemberId: pm.id,
+                                        action: 'keep',
+                                        role: nextRole,
+                                      },
+                                    }));
+                                  }
+                                }}
+                                className="h-auto py-1 text-xs"
+                              >
+                                <option value="keep:PLUS_ONE">
+                                  {promotedNamedSource
+                                    ? `Promote Paired Guest Name (${promotedNamedSource.fullName})`
+                                    : isOpenSlot
+                                      ? 'Keep Open Plus-One Slot'
+                                      : 'Keep as Plus-One'}
+                                </option>
+                                <option value="keep:PARTNER">
+                                  {promotedNamedSource
+                                    ? `Keep as Partner / Spouse (${promotedNamedSource.fullName})`
+                                    : 'Keep as Partner / Spouse'}
+                                </option>
+                                <option value="keep:CHILD">Keep as Child</option>
+                                <option value="drop">Drop Seat (Remove Slot)</option>
+                              </Select>
+                            </FormGroup>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2799,11 +3142,22 @@ export default function InvitationCodesDashboardPage() {
                   {mergeWorkspace.secondaryEntries.flatMap(({ invitation: secInv, members: secMembers }) =>
                     secMembers.map((sm) => {
                       const resolution = mergeWorkspace.resolutionByMemberId.get(sm.id);
-                      const targetId = resolution?.targetMemberId ?? mergeWorkspace.primaryMembers[0]?.id ?? '';
+                      const availablePairTargets =
+                        mergeWorkspace.pairTargetsByMemberId.get(sm.id) ?? [];
+                      const targetId =
+                        resolution?.action === 'pair' && resolution.targetMemberId
+                          ? resolution.targetMemberId
+                          : '';
+                      const defaultKeepRole: HouseholdMemberRole =
+                        sm.role === 'PRIMARY' ? 'PARTNER' : sm.role;
                       const selectValue =
-                        resolution?.action === 'pair' && targetId
-                          ? `pair:${targetId}`
-                          : `keep:${resolution?.role ?? (sm.role === 'PRIMARY' ? 'PARTNER' : sm.role)}`;
+                        resolution?.action === 'drop'
+                          ? 'drop'
+                          : resolution?.action === 'pair' &&
+                              targetId &&
+                              availablePairTargets.some((t) => t.id === targetId)
+                            ? `pair:${targetId}`
+                            : `keep:${resolution?.role ?? defaultKeepRole}`;
                       const smLabel = isPlaceholderPlusOneName(sm.fullName)
                         ? OPEN_PLUS_ONE_PLACEHOLDER
                         : sm.fullName;
@@ -2822,17 +3176,13 @@ export default function InvitationCodesDashboardPage() {
                       const memberServerConflicts = mergeWorkspace.rsvpConflicts.filter(
                         (c) => c.secondaryMemberId === sm.id && c.primaryMemberId === targetId
                       );
-                      const hasConflictingRsvps =
+                      const hasLegacyOfflineConflict =
+                        !mergeWorkspace.previewMatchesSelection &&
                         resolution?.action === 'pair' &&
-                        (memberServerConflicts.length > 0 ||
-                          (primaryAttStatus !== 'pending' && secondaryAttStatus !== 'pending') ||
+                        ((primaryAttStatus !== 'pending' && secondaryAttStatus !== 'pending') ||
                           (Boolean(primaryMealInfo) && Boolean(secondaryMealInfo)));
-                      const currentWinnerIsSecondary =
-                        resolution?.rsvpWinners?.['*'] === sm.id ||
-                        (memberServerConflicts.length > 0 &&
-                          resolution?.rsvpWinners?.[memberServerConflicts[0].subEventId] === sm.id);
                       const resolutionSelectId = `merge-member-resolution-${sm.id}`;
-                      const rsvpWinnerSelectId = `merge-member-rsvp-winner-${sm.id}`;
+                      const legacyRsvpWinnerSelectId = `merge-member-rsvp-winner-${sm.id}`;
 
                       return (
                         <div
@@ -2880,7 +3230,15 @@ export default function InvitationCodesDashboardPage() {
                                 value={selectValue}
                                 onChange={(e) => {
                                   const rawVal = e.target.value;
-                                  if (rawVal.startsWith('pair:')) {
+                                  if (rawVal === 'drop') {
+                                    setCustomMemberResolutions((prev) => ({
+                                      ...prev,
+                                      [sm.id]: {
+                                        sourceMemberId: sm.id,
+                                        action: 'drop',
+                                      },
+                                    }));
+                                  } else if (rawVal.startsWith('pair:')) {
                                     const nextTargetId = rawVal.slice('pair:'.length);
                                     setCustomMemberResolutions((prev) => ({
                                       ...prev,
@@ -2888,7 +3246,8 @@ export default function InvitationCodesDashboardPage() {
                                         sourceMemberId: sm.id,
                                         action: 'pair',
                                         targetMemberId: nextTargetId,
-                                        ...(resolution?.rsvpWinners
+                                        ...(resolution?.targetMemberId === nextTargetId &&
+                                        resolution?.rsvpWinners
                                           ? { rsvpWinners: resolution.rsvpWinners }
                                           : {}),
                                       },
@@ -2909,45 +3268,126 @@ export default function InvitationCodesDashboardPage() {
                                 }}
                                 className="h-auto py-1.5 text-xs"
                               >
-                                {mergeWorkspace.primaryMembers.map((pm) => {
-                                  const pmName = isPlaceholderPlusOneName(pm.fullName)
+                                {availablePairTargets.map((target) => {
+                                  const targetIsPlaceholder = isPlaceholderPlusOneName(
+                                    target.fullName
+                                  );
+                                  const targetName = targetIsPlaceholder
                                     ? OPEN_PLUS_ONE_PLACEHOLDER
-                                    : pm.fullName;
+                                    : target.fullName;
+                                  const optionLabel = targetIsPlaceholder
+                                    ? `Pair with ${targetName} (Promote Name)`
+                                    : target.isFromPrimary
+                                      ? `Pair with ${targetName} (Deduplicate Same Person)`
+                                      : `Pair with ${targetName} (${target.invitationCode})`;
                                   return (
-                                    <option key={pm.id} value={`pair:${pm.id}`}>
-                                      {`Pair with ${pmName} (Deduplicate Same Person)`}
+                                    <option key={target.id} value={`pair:${target.id}`}>
+                                      {optionLabel}
                                     </option>
                                   );
                                 })}
                                 <option value="keep:PARTNER">Keep as Partner / Spouse</option>
                                 <option value="keep:CHILD">Keep as Child</option>
                                 <option value="keep:PLUS_ONE">Keep as Plus-One</option>
+                                <option value="drop">Drop Seat (Do Not Include)</option>
                               </Select>
                             </FormGroup>
                           </div>
 
-                          {hasConflictingRsvps && (
+                          {resolution?.action === 'pair' && memberServerConflicts.length > 0 && (
+                            <div
+                              data-testid={`merge-rsvp-conflicts-${sm.id}`}
+                              className="pt-2.5 border-t border-gray-200 dark:border-gray-700 space-y-2"
+                            >
+                              <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                                Resolve conflicting responses per event:
+                              </p>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {memberServerConflicts.map((conflict) => {
+                                  const eventSelectId = `merge-rsvp-winner-${sm.id}-${conflict.subEventId}`;
+                                  const selectedWinnerId =
+                                    resolution.rsvpWinners?.[conflict.subEventId] ??
+                                    conflict.defaultWinnerMemberId;
+                                  const targetIsPrimary = mergeWorkspace.primaryMembers.some(
+                                    (pm) => pm.id === conflict.primaryMemberId
+                                  );
+                                  const primaryOptionPrefix = targetIsPrimary
+                                    ? 'Keep Primary'
+                                    : `Keep ${conflict.primaryMemberName}`;
+
+                                  return (
+                                    <FormGroup key={conflict.subEventId} className="mb-0">
+                                      <Label
+                                        htmlFor={eventSelectId}
+                                        className="text-[11px] font-semibold text-gray-700 dark:text-gray-200 mb-1"
+                                      >
+                                        {conflict.subEventTitle}
+                                      </Label>
+                                      <Select
+                                        id={eventSelectId}
+                                        aria-label={`${conflict.subEventTitle} winning RSVP for ${smLabel}`}
+                                        value={selectedWinnerId}
+                                        onChange={(e) => {
+                                          const nextWinnerId = e.target.value;
+                                          const existingWinners: Record<string, string> = {
+                                            ...(resolution.rsvpWinners ?? {}),
+                                          };
+                                          delete existingWinners['*'];
+                                          for (const c of memberServerConflicts) {
+                                            if (!existingWinners[c.subEventId]) {
+                                              existingWinners[c.subEventId] =
+                                                c.defaultWinnerMemberId;
+                                            }
+                                          }
+                                          existingWinners[conflict.subEventId] = nextWinnerId;
+                                          setCustomMemberResolutions((prev) => ({
+                                            ...prev,
+                                            [sm.id]: {
+                                              sourceMemberId: sm.id,
+                                              action: 'pair',
+                                              targetMemberId: targetId,
+                                              rsvpWinners: existingWinners,
+                                            },
+                                          }));
+                                        }}
+                                        className="h-auto py-1.5 text-xs"
+                                      >
+                                        <option value={conflict.primaryMemberId}>
+                                          {`${primaryOptionPrefix} (${conflict.primaryStatus}${conflict.primaryMealLabel ? ` · ${conflict.primaryMealLabel}` : ''})`}
+                                        </option>
+                                        <option value={conflict.secondaryMemberId}>
+                                          {`Keep Secondary (${conflict.secondaryStatus}${conflict.secondaryMealLabel ? ` · ${conflict.secondaryMealLabel}` : ''})`}
+                                        </option>
+                                      </Select>
+                                    </FormGroup>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {hasLegacyOfflineConflict && (
                             <div className="pt-2 border-t border-gray-200 dark:border-gray-700 grid grid-cols-1 md:grid-cols-2 gap-2 items-center">
                               <span className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
                                 Both invitations recorded RSVPs or meal choices — select winning response:
                               </span>
                               <FormGroup className="mb-0">
-                                <Label htmlFor={rsvpWinnerSelectId} className="sr-only">
+                                <Label htmlFor={legacyRsvpWinnerSelectId} className="sr-only">
                                   {`Winning RSVP and meal for ${smLabel}`}
                                 </Label>
                                 <Select
-                                  id={rsvpWinnerSelectId}
+                                  id={legacyRsvpWinnerSelectId}
                                   aria-label={`Winning RSVP and meal for ${smLabel}`}
-                                  value={currentWinnerIsSecondary ? 'secondary' : 'primary'}
+                                  value={
+                                    resolution?.rsvpWinners?.['*'] === sm.id
+                                      ? 'secondary'
+                                      : 'primary'
+                                  }
                                   onChange={(e) => {
                                     const pref = e.target.value as 'primary' | 'secondary';
-                                    const winnerMemberId = pref === 'secondary' ? sm.id : targetId;
-                                    const nextWinners: Record<string, string> = {
-                                      '*': winnerMemberId,
-                                    };
-                                    for (const c of memberServerConflicts) {
-                                      nextWinners[c.subEventId] = winnerMemberId;
-                                    }
+                                    const winnerMemberId =
+                                      pref === 'secondary' ? sm.id : targetId;
+                                    const nextWinners: Record<string, string> = {};
                                     for (const r of [
                                       ...(mergeWorkspace.primary.subEventRsvps ?? []),
                                       ...(secInv.subEventRsvps ?? []),
@@ -2955,6 +3395,9 @@ export default function InvitationCodesDashboardPage() {
                                       if (r.subEventId) {
                                         nextWinners[r.subEventId] = winnerMemberId;
                                       }
+                                    }
+                                    if (Object.keys(nextWinners).length === 0) {
+                                      nextWinners['*'] = winnerMemberId;
                                     }
                                     setCustomMemberResolutions((prev) => ({
                                       ...prev,
@@ -2986,6 +3429,61 @@ export default function InvitationCodesDashboardPage() {
               </div>
             )}
 
+            {mergeWorkspace && (
+              <div
+                data-testid="merge-source-selectors"
+                className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/80 p-4 space-y-2.5"
+              >
+                <div className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
+                  3. Mailing Address &amp; Contact Source
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <FormGroup className="mb-0">
+                    <Label htmlFor="merge-address-source-select" className="text-xs">
+                      Mailing Address Block
+                    </Label>
+                    <Select
+                      id="merge-address-source-select"
+                      value={mergeWorkspace.selectedAddressSourceId ?? ''}
+                      onChange={(e) => {
+                        setAddressSourceIdOverride(e.target.value || null);
+                      }}
+                      className="h-auto py-1.5 text-xs"
+                    >
+                      {mergeWorkspace.allOrderedRecords.map((rec) => {
+                        const formatted = mergeWorkspace.formatPostalBlock(rec);
+                        return (
+                          <option key={rec.id} value={rec.id}>
+                            {`${rec.guestName} (${formatted || 'No mailing address'})`}
+                          </option>
+                        );
+                      })}
+                    </Select>
+                  </FormGroup>
+
+                  <FormGroup className="mb-0">
+                    <Label htmlFor="merge-contact-source-select" className="text-xs">
+                      Primary Contact Email
+                    </Label>
+                    <Select
+                      id="merge-contact-source-select"
+                      value={mergeWorkspace.selectedContactSourceId ?? ''}
+                      onChange={(e) => {
+                        setContactSourceIdOverride(e.target.value || null);
+                      }}
+                      className="h-auto py-1.5 text-xs"
+                    >
+                      {mergeWorkspace.allOrderedRecords.map((rec) => (
+                        <option key={rec.id} value={rec.id}>
+                          {`${rec.guestName} (${rec.email?.trim() || 'No email'})`}
+                        </option>
+                      ))}
+                    </Select>
+                  </FormGroup>
+                </div>
+              </div>
+            )}
+
             {mergeWorkspace && mergeWorkspace.candidateTables.length > 0 && (
               <div
                 data-testid="merge-seating-preview"
@@ -2993,7 +3491,7 @@ export default function InvitationCodesDashboardPage() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
-                    3. Seating Table &amp; Chair Resolution
+                    4. Seating Table &amp; Chair Resolution
                   </span>
                   {mergeWorkspace.hasTableConflict && (
                     <span className="rounded bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
@@ -3039,8 +3537,8 @@ export default function InvitationCodesDashboardPage() {
               >
                 <div className="font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300">
                   {mergeWorkspace && mergeWorkspace.candidateTables.length > 0
-                    ? '4. Combined Profile & Roster Preview'
-                    : '3. Combined Profile & Roster Preview'}
+                    ? '5. Combined Profile & Roster Preview'
+                    : '4. Combined Profile & Roster Preview'}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-800 dark:text-gray-200">
                   <div>
@@ -3067,9 +3565,15 @@ export default function InvitationCodesDashboardPage() {
                   </div>
                   <div>
                     <span className="font-semibold">Companion / Plus-Ones:</span>{' '}
-                    {[mergePreview.plusOneFirstName, mergePreview.plusOneLastName]
-                      .filter(Boolean)
-                      .join(' ') || 'Unnamed'}{' '}
+                    {(mergeWorkspace
+                      ? mergeWorkspace.resultingMembers.find(
+                        (m, idx) => idx > 0 && !isPlaceholderPlusOneName(m.fullName)
+                      )?.fullName
+                      : null) ||
+                      [mergePreview.plusOneFirstName, mergePreview.plusOneLastName]
+                        .filter(Boolean)
+                        .join(' ') ||
+                      'Unnamed'}{' '}
                     ({mergeWorkspace
                       ? Math.max(0, mergeWorkspace.resultingMembers.length - 1)
                       : mergePreview.plusOneAllocations}{' '}
@@ -3140,7 +3644,7 @@ export default function InvitationCodesDashboardPage() {
                 type="button"
                 variant="secondary"
                 disabled={isMerging}
-                onClick={closeMergeModal}
+                onClick={handleRequestCloseMergeModal}
               >
                 Cancel
               </Button>

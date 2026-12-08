@@ -612,6 +612,84 @@ describe('invitationValidation shared helpers', () => {
       });
     });
 
+    it('copies postal blocks atomically without splicing addressLine2 or country across households, honors source overrides, and excludes secondary rsvpDraft', () => {
+      const primary = {
+        id: 'pri-addr',
+        code: 'DAVIS2026',
+        guestName: 'Jessica Davis',
+        email: 'jessica.davis@example.com',
+        addressLine1: '123 Oak St',
+        addressLine2: null,
+        city: 'Toronto',
+        state: 'ON',
+        zipCode: 'M5V 1A1',
+        country: null,
+        extraFields: {
+          phone: '416-555-0100',
+          rsvpDraft: { updatedAt: '2026-06-01T00:00:00.000Z', address: { city: 'Toronto' } },
+        },
+      };
+      const secondary = {
+        id: 'sec-addr',
+        code: 'RIVERA2026',
+        guestName: 'Alex Rivera',
+        email: 'alex.rivera@example.com',
+        addressLine1: '456 Maple Ave',
+        addressLine2: 'Apt 4B',
+        city: 'Toronto',
+        state: 'ON',
+        zipCode: 'M5V 2T6',
+        country: 'Canada',
+        extraFields: {
+          phone: '416-555-0200',
+          rsvpDraft: {
+            updatedAt: '2026-06-02T00:00:00.000Z',
+            partyMembers: [{ id: 'sec-m-1', fullName: 'Alex Rivera' }],
+          },
+        },
+      };
+
+      // Default picks primary's address block atomically — never splices secondary's Apt 4B or Canada
+      const defaultPreview = computeMergedInvitationPreview(primary, [secondary]);
+      expect(defaultPreview).toMatchObject({
+        email: 'jessica.davis@example.com',
+        addressLine1: '123 Oak St',
+        addressLine2: null,
+        city: 'Toronto',
+        state: 'ON',
+        zipCode: 'M5V 1A1',
+        country: null,
+      });
+      // Primary rsvpDraft kept, secondary rsvpDraft excluded
+      expect((defaultPreview.extraFields as Record<string, unknown>)?.rsvpDraft).toEqual({
+        updatedAt: '2026-06-01T00:00:00.000Z',
+        address: { city: 'Toronto' },
+      });
+
+      // When primary has no rsvpDraft, secondary's rsvpDraft is still excluded
+      const noPrimaryDraftPreview = computeMergedInvitationPreview(
+        { ...primary, extraFields: { phone: '416-555-0100' } },
+        [secondary]
+      );
+      expect((noPrimaryDraftPreview.extraFields as Record<string, unknown>)?.rsvpDraft).toBeUndefined();
+
+      // Explicit addressSourceId and contactSourceId overrides select complete secondary block
+      const overriddenPreview = computeMergedInvitationPreview(primary, [secondary], {
+        addressSourceId: 'sec-addr',
+        contactSourceId: 'sec-addr',
+      });
+      expect(overriddenPreview).toMatchObject({
+        email: 'alex.rivera@example.com',
+        addressLine1: '456 Maple Ave',
+        addressLine2: 'Apt 4B',
+        city: 'Toronto',
+        state: 'ON',
+        zipCode: 'M5V 2T6',
+        country: 'Canada',
+      });
+      expect((overriddenPreview.extraFields as Record<string, unknown>)?.phone).toBe('416-555-0200');
+    });
+
     it('disambiguates invited guests from public address-collection entries and preserves #1112 seating eligibility on merge', () => {
       const dbWithPublicSubmission = [
         {

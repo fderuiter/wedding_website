@@ -16,6 +16,7 @@ import {
   type RsvpCutoffConfigInput,
   type RsvpCutoffEvaluation,
 } from '@/utils/rsvpDeadline';
+import { pruneRsvpDraftForMembers } from '@/utils/rsvpPrompts';
 import { isPrivateContentNode } from '@/features/content';
 import {
   getAttendanceStatus,
@@ -4187,10 +4188,18 @@ export class SubEventService {
           : null;
 
     if (!Array.isArray(dbRsvps) || dbRsvps.length === 0) {
-      const cleanedExtra: Record<string, unknown> = { ...existingExtra };
+      const cleanedExtraBase: Record<string, unknown> = { ...existingExtra };
       for (const key of SYNCED_RSVP_EXTRA_KEYS) {
-        delete cleanedExtra[key];
+        delete cleanedExtraBase[key];
       }
+      const emptyBranchMembers: HouseholdMemberDTO[] | null =
+        Array.isArray(invite.members) && invite.members.length > 0 ? invite.members : null;
+      const cleanedExtra: Record<string, unknown> = emptyBranchMembers
+        ? (pruneRsvpDraftForMembers(
+          cleanedExtraBase,
+          new Set(emptyBranchMembers.map((m) => m.id))
+        ) ?? {})
+        : cleanedExtraBase;
 
       if (options.clearedAll || !options.overallAttendanceStatus) {
         const prismaData = {
@@ -4529,10 +4538,16 @@ export class SubEventService {
       })
       .join(' | ');
 
-    const cleanedExtra: Record<string, unknown> = { ...existingExtra };
+    const cleanedExtraBase: Record<string, unknown> = { ...existingExtra };
     for (const key of SYNCED_RSVP_EXTRA_KEYS) {
-      delete cleanedExtra[key];
+      delete cleanedExtraBase[key];
     }
+    const cleanedExtra: Record<string, unknown> = inviteMembers
+      ? (pruneRsvpDraftForMembers(
+        cleanedExtraBase,
+        new Set(inviteMembers.map((m) => m.id))
+      ) ?? {})
+      : cleanedExtraBase;
 
     const nextUsedAt = hasResponded ? (existingUsedAt ?? now) : null;
     const nextPlusOneAllocations = inviteMembers
