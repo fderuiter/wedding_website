@@ -8,7 +8,7 @@ describe('ApiClient pagination header metadata', () => {
     global.fetch = originalFetch;
   });
 
-  it('exposes X-Total-Count and pagination headers via getWithMeta and getResponsePaginationMeta while preserving plain array semantics on get()', async () => {
+  it('exposes X-Total-Count and pagination headers via getResponsePaginationMeta while preserving plain array semantics on get()', async () => {
     const mockHeaders = new Headers({
       'Content-Type': 'application/json',
       'X-Total-Count': '122',
@@ -56,13 +56,6 @@ describe('ApiClient pagination header metadata', () => {
       hasPrevPage: false,
       nextCursor: 'inv-122',
     });
-
-    const withMeta = await client.getWithMeta<Array<{ id: string; guestName: string }>>(
-      '/api/admin/invitation-codes?limit=1000'
-    );
-    expect(withMeta.data).toEqual(items);
-    expect(withMeta.meta.totalCount).toBe(122);
-    expect(withMeta.meta.limit).toBe(1000);
   });
 });
 

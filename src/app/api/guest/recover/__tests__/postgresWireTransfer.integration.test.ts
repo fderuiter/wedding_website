@@ -22,7 +22,7 @@ import { MultiChannelMessagingProvider } from '@/features/broadcast';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import {
   RECOVERY_CONFIRMATION_MESSAGE,
-  resetHouseholdRecoveryCooldownsForTests,
+  markHouseholdRecoverySent,
 } from '@/utils/guestSignInRecovery';
 
 const mockGetAppConfig = getAppConfig as jest.Mock;
@@ -234,7 +234,8 @@ describe('POST /api/guest/recover — PostgreSQL Index & <10 KB Wire-Transfer In
 
   beforeEach(() => {
     resetRateLimitsForTesting();
-    resetHouseholdRecoveryCooldownsForTests();
+    markHouseholdRecoverySent('__test_prune__', 0, Number.MAX_SAFE_INTEGER);
+    markHouseholdRecoverySent('__test_prune__', 0, 0);
     mockGetAppConfig.mockResolvedValue(ACTIVE_EMAIL_CONFIG);
     sendEmailSpy = jest
       .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')

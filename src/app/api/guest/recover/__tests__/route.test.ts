@@ -48,11 +48,16 @@ import {
 } from '@/core/auth/photoUploadToken';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import {
-  HOUSEHOLD_RECOVERY_COOLDOWN_MS,
   RECOVERY_CONFIRMATION_MESSAGE,
   markHouseholdRecoverySent,
-  resetHouseholdRecoveryCooldownsForTests,
 } from '@/utils/guestSignInRecovery';
+
+const TEST_HOUSEHOLD_RECOVERY_COOLDOWN_MS = 10 * 60 * 1000;
+
+function expireHouseholdRecoveryCooldowns(): void {
+  markHouseholdRecoverySent('__test_prune__', 0, Number.MAX_SAFE_INTEGER);
+  markHouseholdRecoverySent('__test_prune__', 0, 0);
+}
 
 const mockFindMany = prisma.invitationCode.findMany as jest.Mock;
 const mockFindUnique = prisma.invitationCode.findUnique as jest.Mock;
@@ -102,7 +107,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
   beforeEach(() => {
     jest.clearAllMocks();
     resetRateLimitsForTesting();
-    resetHouseholdRecoveryCooldownsForTests();
+    expireHouseholdRecoveryCooldowns();
     mockGetAppConfig.mockResolvedValue(ACTIVE_EMAIL_CONFIG);
     mockFindMany.mockResolvedValue([]);
 
@@ -331,7 +336,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
       });
 
       // Reset cooldown to test couple split first+shared-last name ("John Vance" from "John & Eleanor Vance")
-      resetHouseholdRecoveryCooldownsForTests();
+      expireHouseholdRecoveryCooldowns();
       sendEmailSpy.mockClear();
 
       const nameReq = new NextRequest('http://localhost:3000/api/guest/recover', {
@@ -534,12 +539,12 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
         expect(sendEmailSpy).toHaveBeenCalledTimes(1);
 
         // Within 10-minute cooldown window -> suppressed
-        dateSpy.mockReturnValue(baseNow + HOUSEHOLD_RECOVERY_COOLDOWN_MS - 1_000);
+        dateSpy.mockReturnValue(baseNow + TEST_HOUSEHOLD_RECOVERY_COOLDOWN_MS - 1_000);
         await recoverPost(makeReq('198.51.100.51'));
         expect(sendEmailSpy).toHaveBeenCalledTimes(1);
 
         // After 10-minute cooldown window -> dispatches again
-        dateSpy.mockReturnValue(baseNow + HOUSEHOLD_RECOVERY_COOLDOWN_MS + 1_000);
+        dateSpy.mockReturnValue(baseNow + TEST_HOUSEHOLD_RECOVERY_COOLDOWN_MS + 1_000);
         await recoverPost(makeReq('198.51.100.52'));
         expect(sendEmailSpy).toHaveBeenCalledTimes(2);
       } finally {
@@ -865,7 +870,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
         expect(dispatchedUntrustedBody).not.toContain('https://wedding.example.test');
 
         // Enable TRUST_PROXY=1 -> honors trusted X-Forwarded-Host and X-Forwarded-Proto
-        resetHouseholdRecoveryCooldownsForTests();
+        expireHouseholdRecoveryCooldowns();
         sendEmailSpy.mockClear();
         process.env.TRUST_PROXY = '1';
 
@@ -891,7 +896,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
         );
 
         // Unapproved fallback requestOrigin passed directly to BroadcastService falls back to http://localhost:3000
-        resetHouseholdRecoveryCooldownsForTests();
+        expireHouseholdRecoveryCooldowns();
         sendEmailSpy.mockClear();
 
         await BroadcastService.requestGuestSignInRecoveryLink({
@@ -1253,7 +1258,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
 
       // Direct household cooldown mark also suppresses outbound provider calls
       resetRateLimitsForTesting();
-      resetHouseholdRecoveryCooldownsForTests();
+      expireHouseholdRecoveryCooldowns();
       markHouseholdRecoverySent(vanceHousehold.id);
       const householdCooldownRes = await recoverPost(
         new NextRequest('http://localhost:3000/api/guest/recover', {

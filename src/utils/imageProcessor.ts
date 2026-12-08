@@ -27,9 +27,9 @@ const DEFAULT_MAX_WORKER_POOL_SIZE = Math.max(
   )
 );
 
-export const MAX_CONCURRENT_HEIC_WORKERS = 2;
+const MAX_CONCURRENT_HEIC_WORKERS = 2;
 
-export const WORKER_RESOURCE_LIMITS: Readonly<ResourceLimits> = Object.freeze({
+const WORKER_RESOURCE_LIMITS: Readonly<ResourceLimits> = Object.freeze({
   maxOldGenerationSizeMb: 256,
   maxYoungGenerationSizeMb: 64,
 });
@@ -64,19 +64,7 @@ interface PooledWorkerSlot {
   activeTask: ActiveWorkerTask | null;
 }
 
-export interface ImageWorkerPoolStats {
-  poolSize: number;
-  maxPoolSize: number;
-  readyWorkers: number;
-  busyWorkers: number;
-  activeHeicWorkers: number;
-  queuedTasks: number;
-  workerIds: number[];
-  heicLoadedWorkerIds: number[];
-}
-
-let workerPathOverride: string | null = null;
-let maxWorkerPoolSize = DEFAULT_MAX_WORKER_POOL_SIZE;
+const maxWorkerPoolSize = DEFAULT_MAX_WORKER_POOL_SIZE;
 let nextTaskId = 1;
 let nextWorkerId = 1;
 
@@ -207,12 +195,11 @@ function spawnPooledWorkerForTask(initialTask: QueuedWorkerTask): void {
   let worker: Worker;
   try {
     if (process.env.NODE_ENV === 'test') {
-      const testWorkerPath = workerPathOverride
-        ?? path.resolve(process.cwd(), 'src', 'utils', 'imageProcessorWorker.ts');
+      const testWorkerPath = path.resolve(process.cwd(), 'src', 'utils', 'imageProcessorWorker.ts');
       worker = new Worker(/* turbopackIgnore: true */ testWorkerPath, {
         workerData: { isImageProcessorPoolWorker: true },
         resourceLimits: { ...WORKER_RESOURCE_LIMITS },
-        execArgv: testWorkerPath.endsWith('.ts') ? ['--experimental-strip-types'] : undefined,
+        execArgv: ['--experimental-strip-types'],
       });
     } else {
       worker = new Worker(new URL('./imageProcessorWorker.ts', import.meta.url), {
@@ -355,53 +342,7 @@ function drainPendingTasks(): void {
   }
 }
 
-export function getImageWorkerPoolStats(): ImageWorkerPoolStats {
-  return {
-    poolSize: workerPool.length,
-    maxPoolSize: maxWorkerPoolSize,
-    readyWorkers: workerPool.filter((s) => !s.dead && s.ready).length,
-    busyWorkers: workerPool.filter((s) => !s.dead && s.activeTask !== null).length,
-    activeHeicWorkers: countActiveHeicWorkers(),
-    queuedTasks: pendingTaskQueue.length,
-    workerIds: workerPool.map((s) => s.workerId),
-    heicLoadedWorkerIds: workerPool.filter((s) => s.heicDecoderLoaded).map((s) => s.workerId),
-  };
-}
-
-export async function resetImageWorkerPool(options?: {
-  workerPathOverride?: string | null;
-  maxPoolSize?: number;
-}): Promise<void> {
-  const slotsToTerminate = workerPool.splice(0, workerPool.length);
-  for (const slot of slotsToTerminate) {
-    slot.dead = true;
-    if (slot.activeTask && !slot.activeTask.settled) {
-      slot.activeTask.settled = true;
-      clearActiveTaskTimer(slot.activeTask);
-      slot.activeTask.reject(
-        new ApiError(400, 'Image sanitization failed. The file may be corrupt or invalid.')
-      );
-    }
-    slot.activeTask = null;
-    slot.worker.unref();
-  }
-
-  while (pendingTaskQueue.length > 0) {
-    const task = pendingTaskQueue.shift()!;
-    task.reject(new ApiError(400, 'Image sanitization failed. The file may be corrupt or invalid.'));
-  }
-
-  if (options && 'workerPathOverride' in options) {
-    workerPathOverride = options.workerPathOverride ?? null;
-  } else {
-    workerPathOverride = null;
-  }
-  maxWorkerPoolSize = options?.maxPoolSize ?? DEFAULT_MAX_WORKER_POOL_SIZE;
-
-  await Promise.allSettled(slotsToTerminate.map((slot) => slot.worker.terminate()));
-}
-
-export function offloadSanitizeToWorker(
+function offloadSanitizeToWorker(
   buffer: Uint8Array,
   timeoutMs = 10000,
   options?: ProcessImageWorkerOptions

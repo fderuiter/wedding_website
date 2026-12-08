@@ -1387,10 +1387,11 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
   });
 
   it('simulates self-service sign-in link recovery locally in static demo mode with anti-enumeration, cooldowns, and one-click RSVP', async () => {
-    const { resetHouseholdRecoveryCooldownsForTests } = await import(
+    const { markHouseholdRecoverySent } = await import(
       '@/utils/guestSignInRecovery'
     );
-    resetHouseholdRecoveryCooldownsForTests();
+    markHouseholdRecoverySent('__test_prune__', 0, Number.MAX_SAFE_INTEGER);
+    markHouseholdRecoverySent('__test_prune__', 0, 0);
 
     const { getActiveAppConfig, toPublicConfigDto } = await import('../dtoMappers');
     const store = createDemoStore({ storage: null, initialArchetype: 'classic' });

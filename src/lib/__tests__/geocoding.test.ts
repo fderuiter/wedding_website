@@ -1,20 +1,24 @@
-import {
-  geocodeSearch,
-  geocodeBestMatch,
-  resetGeocodeStateForTesting,
-  type GeocodeCandidate,
-} from '../geocoding';
-import { safeFetch } from '@/utils/safeFetch';
+import type { GeocodeCandidate } from '../geocoding';
+import type { safeFetch as safeFetchType } from '@/utils/safeFetch';
 
 jest.mock('@/utils/safeFetch', () => ({
   safeFetch: jest.fn(),
 }));
 
-const mockSafeFetch = safeFetch as jest.MockedFunction<typeof safeFetch>;
+let geocodeSearch: typeof import('../geocoding').geocodeSearch;
+let geocodeBestMatch: typeof import('../geocoding').geocodeBestMatch;
+let mockSafeFetch: jest.MockedFunction<typeof safeFetchType>;
 
 describe('src/lib/geocoding', () => {
   beforeEach(() => {
-    resetGeocodeStateForTesting();
+    jest.resetModules();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const geocodingModule = require('../geocoding') as typeof import('../geocoding');
+    geocodeSearch = geocodingModule.geocodeSearch;
+    geocodeBestMatch = geocodingModule.geocodeBestMatch;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const safeFetchModule = require('@/utils/safeFetch') as { safeFetch: jest.MockedFunction<typeof safeFetchType> };
+    mockSafeFetch = safeFetchModule.safeFetch;
     mockSafeFetch.mockReset();
   });
 

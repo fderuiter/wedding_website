@@ -177,11 +177,7 @@ export function getContrastRatio(color1: RGB, color2: RGB): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-export const contrastCache = new Map<string, string>();
-
-export function clearContrastCache(): void {
-  contrastCache.clear();
-}
+const contrastCache = new Map<string, string>();
 
 export function optimizeContrast(baseHex: string, bgHex: string, minRatio: number = 4.5): string {
   if (!baseHex || typeof baseHex !== 'string') {
@@ -458,7 +454,7 @@ function buildShadeSelectors(shades: readonly string[]): string[] {
   return [...darkPrefixed, ...unprefixed];
 }
 
-export function generateDynamicStyles(
+function generateDynamicStyles(
   primaryColor: string,
   secondaryColor: string,
   themePreset?: string,

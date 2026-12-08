@@ -27,11 +27,6 @@ export interface ApiPaginationMeta {
   nextCursor?: string | null;
 }
 
-export interface ApiResponseWithMeta<T> {
-  data: T;
-  meta: ApiPaginationMeta;
-}
-
 const API_PAGINATION_META_SYMBOL = Symbol.for('wedding.apiClient.paginationMeta');
 
 function parseHeaderInt(value: string | null | undefined): number | undefined {
@@ -98,7 +93,7 @@ export function attachResponsePaginationMeta<T>(target: T, meta: ApiPaginationMe
         writable: true,
       });
     } catch {
-      // Frozen objects cannot receive symbols; callers can still use getWithMeta
+      // Frozen objects cannot receive symbol metadata properties
     }
   }
   return target;
@@ -123,7 +118,7 @@ export class ApiClient {
   private async handleResponseWithMeta<T>(
     res: Response,
     options?: { skipAuthRedirect?: boolean }
-  ): Promise<ApiResponseWithMeta<T>> {
+  ): Promise<{ data: T; meta: ApiPaginationMeta }> {
     let isJson = false;
     if (res.headers && typeof res.headers.get === 'function') {
       isJson = res.headers.get('content-type')?.includes('application/json') ?? false;
@@ -251,20 +246,10 @@ export class ApiClient {
     return fetchOptions;
   }
 
-  async requestWithMeta<T = any>(url: string, options: ApiRequestOptions = {}): Promise<ApiResponseWithMeta<T>> {
-    const fetchOptions = this.buildFetchOptions(options);
-    const res = await fetch(withBasePath(url), fetchOptions);
-    return this.handleResponseWithMeta<T>(res, { skipAuthRedirect: options.skipAuthRedirect });
-  }
-
   async request<T = any>(url: string, options: ApiRequestOptions = {}): Promise<T> {
     const fetchOptions = this.buildFetchOptions(options);
     const res = await fetch(withBasePath(url), fetchOptions);
     return this.handleResponse<T>(res, { skipAuthRedirect: options.skipAuthRedirect });
-  }
-
-  getWithMeta<T = any>(url: string, options?: ApiMethodOptions): Promise<ApiResponseWithMeta<T>> {
-    return this.requestWithMeta<T>(url, { ...options, method: 'GET' });
   }
 
   get<T = any>(url: string, options?: ApiMethodOptions): Promise<T> {

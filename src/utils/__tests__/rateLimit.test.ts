@@ -5,20 +5,15 @@ import {
   rateLimit,
   checkAuthLockout,
   recordAuthFailure,
-  recordFailedAuthAttempt,
-  createAuthLockoutInstance,
-  getClientIp,
-  sanitizeIpToken,
-  hashAuthLockoutKey,
-  normalizeApiPathname,
   resetRateLimitsForTesting,
   setAuthLockoutPoolForTesting,
   getRateLimitsCountForTesting,
   getRateLimitsForTesting,
   getAuthRateLimitsCountForTesting,
   getAuthRateLimitsForTesting,
-  MAX_RATE_LIMIT_KEYS,
 } from '../rateLimit';
+
+const EXPECTED_MAX_RATE_LIMIT_KEYS = 10000;
 import { signAdminToken, ADMIN_COOKIE } from '@/core/auth/auth.server';
 import { signGuestToken, verifyGuestToken, GUEST_COOKIE } from '@/core/auth/guest.server';
 import {
@@ -89,7 +84,7 @@ describe('rateLimit', () => {
           }),
         });
         expect(await checkAuthLockout(req)).toBeNull();
-        await recordFailedAuthAttempt(req);
+        await recordAuthFailure(req);
       }
 
       const spoofReq = new NextRequest('http://localhost/api/admin/login', {
@@ -154,17 +149,16 @@ describe('rateLimit', () => {
       });
       Object.defineProperty(req2, 'ip', { value: '192.0.2.99', configurable: true });
 
-      expect(getClientIp(req1)).toBe('127.0.0.1');
-      expect('ip' in req1).toBe(false);
-      expect(getClientIp(req2)).toBe('127.0.0.1');
       expect(await rateLimit(req1, 1, 60000)).toBeNull();
+      expect('ip' in req1).toBe(false);
       const blockedRes = await rateLimit(req2, 1, 60000);
+      expect('ip' in req2).toBe(false);
       expect(blockedRes).not.toBeNull();
       expect(blockedRes?.status).toBe(429);
       expect(getRateLimitsForTesting().has('/api/test:127.0.0.1')).toBe(true);
     });
 
-    test('logs a one-time structured warning in production when forwarded headers arrive with TRUST_PROXY=false', () => {
+    test('logs a one-time structured warning in production when forwarded headers arrive with TRUST_PROXY=false', async () => {
       setNodeEnv('production');
       const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
 
@@ -176,8 +170,9 @@ describe('rateLimit', () => {
           headers: { 'x-real-ip': '203.0.113.11' },
         });
 
-        expect(getClientIp(req1)).toBe('127.0.0.1');
-        expect(getClientIp(req2)).toBe('127.0.0.1');
+        expect(await rateLimit(req1, 5, 60000)).toBeNull();
+        expect(await rateLimit(req2, 5, 60000)).toBeNull();
+        expect(getRateLimitsForTesting().has('/api/test:127.0.0.1')).toBe(true);
         expect(warnSpy).toHaveBeenCalledTimes(1);
         expect(warnSpy).toHaveBeenCalledWith(
           expect.stringContaining('TRUST_PROXY is disabled'),
@@ -310,7 +305,7 @@ describe('rateLimit', () => {
           headers: createVerifiedSocketIpHeaders('127.0.0.2'),
         });
         expect(await checkAuthLockout(failedReq)).toBeNull();
-        await recordFailedAuthAttempt(failedReq);
+        await recordAuthFailure(failedReq);
       }
 
       const sixthReq = new NextRequest('http://localhost/api/guest/login', {
@@ -335,7 +330,7 @@ describe('rateLimit', () => {
           }),
         });
         expect(await checkAuthLockout(attemptReq)).toBeNull();
-        await recordFailedAuthAttempt(attemptReq);
+        await recordAuthFailure(attemptReq);
       }
 
       const sixthGuestToken = await signGuestToken({
@@ -358,28 +353,41 @@ describe('rateLimit', () => {
       process.env.TRUST_PROXY = 'true';
     });
 
-    test('sanitizes IPv4 ports, bracketed IPv6 ports, quotes, and preserves unbracketed IPv6', () => {
-      expect(sanitizeIpToken('203.0.113.45:54321')).toBe('203.0.113.45');
-      expect(sanitizeIpToken('"[2001:DB8::1]:8443"')).toBe('2001:db8::1');
-      expect(sanitizeIpToken('[2001:db8::42]')).toBe('2001:db8::42');
-      expect(sanitizeIpToken('2001:db8::1')).toBe('2001:db8::1');
-      expect(sanitizeIpToken('fe80::1%eth0')).toBe('fe80::1');
-      expect(sanitizeIpToken('not-a-valid-ip:8080')).toBeNull();
-      expect(sanitizeIpToken('')).toBeNull();
+    test('sanitizes IPv4 ports, bracketed IPv6 ports, quotes, and preserves unbracketed IPv6', async () => {
+      const cases: Array<[string, string]> = [
+        ['203.0.113.45:54321', '203.0.113.45'],
+        ['"[2001:DB8::1]:8443"', '2001:db8::1'],
+        ['[2001:db8::42]', '2001:db8::42'],
+        ['2001:db8::1', '2001:db8::1'],
+        ['fe80::1%eth0', 'fe80::1'],
+        ['not-a-valid-ip:8080', '127.0.0.1'],
+        ['', '127.0.0.1'],
+      ];
+
+      for (const [forwarded, expectedIp] of cases) {
+        resetRateLimitsForTesting();
+        const req = new NextRequest('http://localhost/api/test', {
+          headers: forwarded ? { 'x-forwarded-for': forwarded } : {},
+        });
+        expect(await rateLimit(req, 5, 60000)).toBeNull();
+        expect(getRateLimitsForTesting().has(`/api/test:${expectedIp}`)).toBe(true);
+      }
     });
 
-    test('resolves <client-ip> from two-hop Cloud Run X-Forwarded-For: <client-ip>, <lb-ip> when TRUST_PROXY=2', () => {
+    test('resolves <client-ip> from two-hop Cloud Run X-Forwarded-For: <client-ip>, <lb-ip> when TRUST_PROXY=2', async () => {
       process.env.TRUST_PROXY = '2';
 
       const cloudRunReq = new NextRequest('http://localhost/api/guest/login', {
         headers: { 'x-forwarded-for': '203.0.113.77:51234, 34.107.200.5' },
       });
-      expect(getClientIp(cloudRunReq)).toBe('203.0.113.77');
+      expect(await rateLimit(cloudRunReq, 5, 60000, undefined, 'general')).toBeNull();
+      expect(getRateLimitsForTesting().has('/api/guest/login:203.0.113.77')).toBe(true);
 
       const ipv6CloudRunReq = new NextRequest('http://localhost/api/guest/login', {
         headers: { 'x-forwarded-for': '[2001:db8::88]:443, 34.107.200.5' },
       });
-      expect(getClientIp(ipv6CloudRunReq)).toBe('2001:db8::88');
+      expect(await rateLimit(ipv6CloudRunReq, 5, 60000, undefined, 'general')).toBeNull();
+      expect(getRateLimitsForTesting().has('/api/guest/login:2001:db8::88')).toBe(true);
     });
 
     test('allows requests within rate limit and blocks when limit is exceeded', async () => {
@@ -438,8 +446,8 @@ describe('rateLimit', () => {
         headers: { 'x-real-ip': '198.51.100.42:55100' },
       });
 
-      expect(getClientIp(req)).toBe('198.51.100.42');
       expect(await rateLimit(req, 1, 60000)).toBeNull();
+      expect(getRateLimitsForTesting().has('/api/test:198.51.100.42')).toBe(true);
       const blocked = await rateLimit(req, 1, 60000);
       expect(blocked?.status).toBe(429);
     });
@@ -630,15 +638,13 @@ describe('rateLimit', () => {
     });
 
     test('bounds cache capacity to MAX_RATE_LIMIT_KEYS and evicts oldest entry when full', async () => {
-      expect(MAX_RATE_LIMIT_KEYS).toBe(10000);
-
-      for (let i = 0; i < MAX_RATE_LIMIT_KEYS; i++) {
+      for (let i = 0; i < EXPECTED_MAX_RATE_LIMIT_KEYS; i++) {
         const req = new NextRequest('http://localhost/api/test', {
           headers: { 'x-forwarded-for': `172.16.${Math.floor(i / 256)}.${i % 256}` },
         });
         await rateLimit(req, 10, 60000);
       }
-      expect(getRateLimitsCountForTesting()).toBe(MAX_RATE_LIMIT_KEYS);
+      expect(getRateLimitsCountForTesting()).toBe(EXPECTED_MAX_RATE_LIMIT_KEYS);
 
       const oldestKey = '/api/test:172.16.0.0';
       expect(getRateLimitsForTesting().has(oldestKey)).toBe(true);
@@ -648,7 +654,7 @@ describe('rateLimit', () => {
       });
       await rateLimit(overflowReq, 10, 60000);
 
-      expect(getRateLimitsCountForTesting()).toBe(MAX_RATE_LIMIT_KEYS);
+      expect(getRateLimitsCountForTesting()).toBe(EXPECTED_MAX_RATE_LIMIT_KEYS);
       expect(getRateLimitsForTesting().has(oldestKey)).toBe(false);
       expect(getRateLimitsForTesting().has('/api/test:192.168.99.99')).toBe(true);
     });
@@ -661,12 +667,12 @@ describe('rateLimit', () => {
           headers: { 'x-forwarded-for': '203.0.113.77' },
         });
         expect(await checkAuthLockout(loginReq)).toBeNull();
-        await recordFailedAuthAttempt(loginReq);
+        await recordAuthFailure(loginReq);
       }
       expect(getAuthRateLimitsCountForTesting()).toBe(1);
 
       // Flood 10,000 dynamic API URLs from the same fixed IP
-      for (let i = 0; i < MAX_RATE_LIMIT_KEYS + 100; i++) {
+      for (let i = 0; i < EXPECTED_MAX_RATE_LIMIT_KEYS + 100; i++) {
         const dynReq = new NextRequest(`http://localhost/api/admin/evict/key-${i}.png`, {
           headers: { 'x-forwarded-for': '203.0.113.77' },
         });
@@ -678,13 +684,13 @@ describe('rateLimit', () => {
       expect(getRateLimitsForTesting().has('/api/admin/:entity/:id:203.0.113.77')).toBe(true);
 
       // Even if general store is filled across 10,000 distinct client IPs, auth lockout remains active
-      for (let i = 0; i < MAX_RATE_LIMIT_KEYS + 50; i++) {
+      for (let i = 0; i < EXPECTED_MAX_RATE_LIMIT_KEYS + 50; i++) {
         const ipReq = new NextRequest('http://localhost/api/weather', {
           headers: { 'x-forwarded-for': `10.1.${Math.floor(i / 256)}.${i % 256}` },
         });
         await rateLimit(ipReq, 100, 60000);
       }
-      expect(getRateLimitsCountForTesting()).toBe(MAX_RATE_LIMIT_KEYS);
+      expect(getRateLimitsCountForTesting()).toBe(EXPECTED_MAX_RATE_LIMIT_KEYS);
 
       const postFloodLoginReq = new NextRequest('http://localhost/api/guest/login', {
         method: 'POST',
@@ -700,12 +706,29 @@ describe('rateLimit', () => {
       process.env.TRUST_PROXY = '1';
     });
 
-    test('hashes raw client IP keys with HMAC-SHA256 so raw IPs never appear in digest', () => {
-      const rawKey = '/api/guest/login:203.0.113.99';
-      const hashed = hashAuthLockoutKey(rawKey);
-      expect(hashed).toMatch(/^[a-f0-9]{64}$/);
-      expect(hashed).not.toContain('203.0.113.99');
-      expect(hashAuthLockoutKey(rawKey)).toBe(hashed);
+    test('hashes raw client IP keys with HMAC-SHA256 so raw IPs never appear in digest', async () => {
+      const observedHashes: string[] = [];
+      const mockPool = {
+        query: jest.fn(async (_sql: string, params: unknown[]) => {
+          if (typeof params?.[0] === 'string') {
+            observedHashes.push(params[0]);
+          }
+          return { rows: [] };
+        }),
+      } as unknown as Pool;
+      setAuthLockoutPoolForTesting(mockPool);
+
+      const req = new NextRequest('http://localhost/api/guest/login', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '203.0.113.99' },
+      });
+      expect(await checkAuthLockout(req, 5, 15 * 60 * 1000)).toBeNull();
+      expect(await checkAuthLockout(req, 5, 15 * 60 * 1000)).toBeNull();
+
+      expect(observedHashes).toHaveLength(2);
+      expect(observedHashes[0]).toMatch(/^[a-f0-9]{64}$/);
+      expect(observedHashes[0]).not.toContain('203.0.113.99');
+      expect(observedHashes[1]).toBe(observedHashes[0]);
     });
 
     test('skips PostgreSQL queries during STATIC_EXPORT=true builds and uses local memory', async () => {
@@ -727,10 +750,7 @@ describe('rateLimit', () => {
       const failingPool = {
         query: jest.fn().mockRejectedValue(new Error('connection refused')),
       } as unknown as Pool;
-      const instanceWithBrokenDb = createAuthLockoutInstance({
-        pool: failingPool,
-        queryTimeoutMs: 25,
-      });
+      setAuthLockoutPoolForTesting(failingPool);
 
       const req = new NextRequest('http://localhost/api/guest/login', {
         method: 'POST',
@@ -738,64 +758,78 @@ describe('rateLimit', () => {
       });
 
       // Valid check does not fail when DB errors
-      expect(await instanceWithBrokenDb.checkLockout(req, 5, 15 * 60 * 1000)).toBeNull();
+      expect(await checkAuthLockout(req, 5, 15 * 60 * 1000)).toBeNull();
 
       // 5 failed attempts fall back to local memory store
       for (let i = 0; i < 5; i++) {
-        await instanceWithBrokenDb.recordFailure(req, 15 * 60 * 1000);
+        await recordAuthFailure(req, 15 * 60 * 1000);
       }
-      expect(instanceWithBrokenDb.getLocalStoreSize()).toBe(1);
+      expect(getAuthRateLimitsCountForTesting()).toBe(1);
 
       // 6th check enforces 429 from local memory fallback
-      const blocked = await instanceWithBrokenDb.checkLockout(req, 5, 15 * 60 * 1000);
+      const blocked = await checkAuthLockout(req, 5, 15 * 60 * 1000);
       expect(blocked?.status).toBe(429);
 
       // Hanging pool times out cleanly and fails open
-      const hangingPool = {
-        query: jest.fn(() => new Promise(() => {})),
-      } as unknown as Pool;
-      const instanceWithTimeout = createAuthLockoutInstance({
-        pool: hangingPool,
-        queryTimeoutMs: 20,
-      });
-      const freshReq = new NextRequest('http://localhost/api/guest/login', {
-        method: 'POST',
-        headers: { 'x-forwarded-for': '203.0.113.67' },
-      });
-      expect(await instanceWithTimeout.checkLockout(freshReq, 5, 15 * 60 * 1000)).toBeNull();
+      jest.useFakeTimers();
+      try {
+        const hangingPool = {
+          query: jest.fn(() => new Promise(() => {})),
+        } as unknown as Pool;
+        setAuthLockoutPoolForTesting(hangingPool);
+        const freshReq = new NextRequest('http://localhost/api/guest/login', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '203.0.113.67' },
+        });
+        const pendingCheck = checkAuthLockout(freshReq, 5, 15 * 60 * 1000);
+        await jest.advanceTimersByTimeAsync(1100);
+        expect(await pendingCheck).toBeNull();
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 
   describe('normalizeApiPathname', () => {
-    test('preserves static API endpoints while collapsing dynamic parameters', () => {
-      expect(normalizeApiPathname('/api/admin/login')).toBe('/api/admin/login');
-      expect(normalizeApiPathname('/api/admin/geocode')).toBe('/api/admin/geocode');
-      expect(normalizeApiPathname('/api/admin/setup/')).toBe('/api/admin/setup');
-      expect(normalizeApiPathname('/api/guest/session')).toBe('/api/guest/session');
-      expect(normalizeApiPathname('/api/registry/validate-code')).toBe('/api/registry/validate-code');
-      expect(normalizeApiPathname('/api/registry/payment-intent/reconcile')).toBe(
-        '/api/registry/payment-intent/reconcile'
-      );
-      expect(normalizeApiPathname('/api/registry/items/batch')).toBe('/api/registry/items/batch');
-      expect(normalizeApiPathname('/api/registry/items/item-123')).toBe('/api/registry/items/:id');
-      expect(normalizeApiPathname('/api/media/export')).toBe('/api/media/export');
-      expect(normalizeApiPathname('/api/media/photo-abc')).toBe('/api/media/:id');
-      expect(normalizeApiPathname('/api/admin/evict/key-42.png')).toBe('/api/admin/:entity/:id');
-      expect(normalizeApiPathname('/api/schedule/sub-1/ics')).toBe('/api/schedule/:id/ics');
-      expect(normalizeApiPathname('/api/admin/versions/v-1/restore')).toBe('/api/admin/versions/:id/restore');
-      expect(normalizeApiPathname('/api/admin/registry/items/item-42/unclaim')).toBe('/api/admin/registry/items/:id/unclaim');
-      expect(normalizeApiPathname('/api/admin/broadcast/history')).toBe('/api/admin/broadcast/history');
-      expect(normalizeApiPathname('/api/admin/broadcast/bc-123')).toBe('/api/admin/broadcast/:id');
-      expect(normalizeApiPathname('/api/admin/broadcast/schedule/bc-123')).toBe('/api/admin/broadcast/schedule/:id');
-      expect(normalizeApiPathname('/api/admin/invitation-codes/merge')).toBe('/api/admin/invitation-codes/merge');
-      expect(normalizeApiPathname('/api/admin/contributors/c-99')).toBe('/api/admin/:entity/:id');
-      expect(normalizeApiPathname('/api/admin/contributors/c-99/action')).toBe('/api/admin/contributors/:id/action');
-      expect(normalizeApiPathname('/api/admin/registry/items/item-123/unclaim')).toBe(
-        '/api/admin/registry/items/:id/unclaim'
-      );
-      expect(normalizeApiPathname('/api/admin/geocode')).toBe('/api/admin/geocode');
-      expect(normalizeApiPathname('/api/registry/claim')).toBe('/api/registry/claim');
-      expect(normalizeApiPathname('/api/uploads/photos/hero.webp')).toBe('/api/uploads/:path');
+    beforeEach(() => {
+      process.env.TRUST_PROXY = '1';
+    });
+
+    test('preserves static API endpoints while collapsing dynamic parameters', async () => {
+      const cases: Array<[string, string]> = [
+        ['/api/admin/login', '/api/admin/login'],
+        ['/api/admin/geocode', '/api/admin/geocode'],
+        ['/api/admin/setup/', '/api/admin/setup'],
+        ['/api/guest/session', '/api/guest/session'],
+        ['/api/registry/validate-code', '/api/registry/validate-code'],
+        ['/api/registry/payment-intent/reconcile', '/api/registry/payment-intent/reconcile'],
+        ['/api/registry/items/batch', '/api/registry/items/batch'],
+        ['/api/registry/items/item-123', '/api/registry/items/:id'],
+        ['/api/media/export', '/api/media/export'],
+        ['/api/media/photo-abc', '/api/media/:id'],
+        ['/api/admin/evict/key-42.png', '/api/admin/:entity/:id'],
+        ['/api/schedule/sub-1/ics', '/api/schedule/:id/ics'],
+        ['/api/admin/versions/v-1/restore', '/api/admin/versions/:id/restore'],
+        ['/api/admin/registry/items/item-42/unclaim', '/api/admin/registry/items/:id/unclaim'],
+        ['/api/admin/broadcast/history', '/api/admin/broadcast/history'],
+        ['/api/admin/broadcast/bc-123', '/api/admin/broadcast/:id'],
+        ['/api/admin/broadcast/schedule/bc-123', '/api/admin/broadcast/schedule/:id'],
+        ['/api/admin/invitation-codes/merge', '/api/admin/invitation-codes/merge'],
+        ['/api/admin/contributors/c-99', '/api/admin/:entity/:id'],
+        ['/api/admin/contributors/c-99/action', '/api/admin/contributors/:id/action'],
+        ['/api/admin/registry/items/item-123/unclaim', '/api/admin/registry/items/:id/unclaim'],
+        ['/api/registry/claim', '/api/registry/claim'],
+        ['/api/uploads/photos/hero.webp', '/api/uploads/:path'],
+      ];
+
+      for (const [inputPath, expectedPath] of cases) {
+        resetRateLimitsForTesting();
+        const req = new NextRequest(`http://localhost${inputPath}`, {
+          headers: { 'x-forwarded-for': '203.0.113.1' },
+        });
+        expect(await rateLimit(req, 5, 60000, undefined, 'general')).toBeNull();
+        expect(getRateLimitsForTesting().has(`${expectedPath}:203.0.113.1`)).toBe(true);
+      }
     });
   });
 
@@ -928,7 +962,7 @@ describe('rateLimit', () => {
       expect(await rateLimit(hotReq, 10, 60_000)).toBeNull();
 
       // Fill up to MAX_RATE_LIMIT_KEYS (currently 3 entries -> insert 9,997 + 1 overflow = 9,998 unblocked keys)
-      for (let i = 0; i < MAX_RATE_LIMIT_KEYS - 2; i++) {
+      for (let i = 0; i < EXPECTED_MAX_RATE_LIMIT_KEYS - 2; i++) {
         const fillerReq = new NextRequest('http://localhost/api/weather', {
           headers: { 'x-forwarded-for': `10.99.${Math.floor(i / 256)}.${i % 256}` },
         });
@@ -936,20 +970,20 @@ describe('rateLimit', () => {
       }
 
       // Cold unblocked key was evicted first, while refreshed hot key AND active blocked key remain!
-      expect(getRateLimitsCountForTesting()).toBe(MAX_RATE_LIMIT_KEYS);
+      expect(getRateLimitsCountForTesting()).toBe(EXPECTED_MAX_RATE_LIMIT_KEYS);
       expect(getRateLimitsForTesting().has(`/api/weather:${coldUnblockedIp}`)).toBe(false);
       expect(getRateLimitsForTesting().has(`/api/weather:${hotUnblockedIp}`)).toBe(true);
       expect(getRateLimitsForTesting().has(`public_address_collect:${blockedGeneralIp}`)).toBe(true);
 
       // Insert 10,000 MORE unblocked keys to churn the entire unblocked capacity
-      for (let i = 0; i < MAX_RATE_LIMIT_KEYS; i++) {
+      for (let i = 0; i < EXPECTED_MAX_RATE_LIMIT_KEYS; i++) {
         const churnReq = new NextRequest('http://localhost/api/weather', {
           headers: { 'x-forwarded-for': `10.100.${Math.floor(i / 256)}.${i % 256}` },
         });
         expect(await rateLimit(churnReq, 10, 60_000)).toBeNull();
       }
 
-      expect(getRateLimitsCountForTesting()).toBe(MAX_RATE_LIMIT_KEYS);
+      expect(getRateLimitsCountForTesting()).toBe(EXPECTED_MAX_RATE_LIMIT_KEYS);
       expect(getRateLimitsForTesting().has(`public_address_collect:${blockedGeneralIp}`)).toBe(true);
       expect(
         (await rateLimit(makeBlockedReq(), 2, 60_000, 'public_address_collect', 'general', { scope: 'ip' }))?.status
@@ -966,7 +1000,7 @@ describe('rateLimit', () => {
       }
       expect((await checkAuthLockout(blockedAuthReq, 5, 15 * 60 * 1000))?.status).toBe(429);
 
-      for (let i = 0; i < MAX_RATE_LIMIT_KEYS; i++) {
+      for (let i = 0; i < EXPECTED_MAX_RATE_LIMIT_KEYS; i++) {
         const unblockedAuthReq = new NextRequest('http://localhost/api/admin/login', {
           method: 'POST',
           headers: { 'x-forwarded-for': `10.101.${Math.floor(i / 256)}.${i % 256}` },
@@ -974,7 +1008,7 @@ describe('rateLimit', () => {
         await recordAuthFailure(unblockedAuthReq, 15 * 60 * 1000);
       }
 
-      expect(getAuthRateLimitsCountForTesting()).toBe(MAX_RATE_LIMIT_KEYS);
+      expect(getAuthRateLimitsCountForTesting()).toBe(EXPECTED_MAX_RATE_LIMIT_KEYS);
       expect((await checkAuthLockout(blockedAuthReq, 5, 15 * 60 * 1000))?.status).toBe(429);
     });
 

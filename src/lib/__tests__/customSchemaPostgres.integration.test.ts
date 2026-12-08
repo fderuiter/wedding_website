@@ -509,25 +509,32 @@ describe('Custom PostgreSQL schema & TLS migration/runtime parity integration', 
       }) as typeof pool.query);
 
       try {
-        // 0. AuthLockout (src/utils/rateLimit.ts:L718-L793 + resetRateLimitsForTesting)
-        const { createAuthLockoutInstance, resetRateLimitsForTesting } = await import(
-          '@/utils/rateLimit'
-        );
-        const lockout = createAuthLockoutInstance({ pool });
-        const authReq = new NextRequest('http://localhost:3000/api/admin/login', {
-          headers: { 'x-forwarded-for': '203.0.113.42' },
-        });
-        await lockout.recordFailure(authReq, 60_000, 'auth-it', 2);
-        const lockoutCountRes = await pool.query<{ cnt: number }>(
-          `SELECT COUNT(*)::int AS cnt FROM "${CUSTOM_SCHEMA_NAME}"."AuthLockout"`
-        );
-        expect(lockoutCountRes.rows[0]?.cnt).toBe(1);
-        const notLockedYet = await lockout.checkLockout(authReq, 2, 60_000, 'auth-it');
-        expect(notLockedYet).toBeNull();
-        await lockout.recordFailure(authReq, 60_000, 'auth-it', 2);
-        const lockedResponse = await lockout.checkLockout(authReq, 2, 60_000, 'auth-it');
-        expect(lockedResponse?.status).toBe(429);
-        resetRateLimitsForTesting();
+        // 0. AuthLockout (src/utils/rateLimit.ts + resetRateLimitsForTesting)
+        const {
+          checkAuthLockout,
+          recordAuthFailure,
+          resetRateLimitsForTesting,
+          setAuthLockoutPoolForTesting,
+        } = await import('@/utils/rateLimit');
+        setAuthLockoutPoolForTesting(pool);
+        try {
+          const authReq = new NextRequest('http://localhost:3000/api/admin/login', {
+            headers: { 'x-forwarded-for': '203.0.113.42' },
+          });
+          await recordAuthFailure(authReq, 60_000, 'auth-it', undefined, 2);
+          const lockoutCountRes = await pool.query<{ cnt: number }>(
+            `SELECT COUNT(*)::int AS cnt FROM "${CUSTOM_SCHEMA_NAME}"."AuthLockout"`
+          );
+          expect(lockoutCountRes.rows[0]?.cnt).toBe(1);
+          const notLockedYet = await checkAuthLockout(authReq, 2, 60_000, 'auth-it');
+          expect(notLockedYet).toBeNull();
+          await recordAuthFailure(authReq, 60_000, 'auth-it', undefined, 2);
+          const lockedResponse = await checkAuthLockout(authReq, 2, 60_000, 'auth-it');
+          expect(lockedResponse?.status).toBe(429);
+        } finally {
+          setAuthLockoutPoolForTesting(undefined);
+          resetRateLimitsForTesting();
+        }
 
         // Prepare domain services from public barrels
         const {
