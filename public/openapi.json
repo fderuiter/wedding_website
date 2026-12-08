@@ -15667,6 +15667,172 @@
         }
       }
     },
+    "/api/admin/overview-summary": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "GET /api/admin/overview-summary",
+        "description": "Aggregates live couple-planning KPIs (RSVP attendance, gift funding, pending RESERVED holds,\nand thank-you note progress) in parallel for the Admin Overview dashboard.",
+        "security": [
+          {
+            "adminCookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "registryEnabled": {
+                      "type": "boolean"
+                    },
+                    "rsvp": {
+                      "type": "object",
+                      "properties": {
+                        "totalInvitations": {
+                          "type": "number"
+                        },
+                        "attendingHouseholds": {
+                          "type": "number"
+                        },
+                        "declinedHouseholds": {
+                          "type": "number"
+                        },
+                        "pendingHouseholds": {
+                          "type": "number"
+                        },
+                        "attendingHeadcount": {
+                          "type": "number"
+                        },
+                        "declinedHeadcount": {
+                          "type": "number"
+                        },
+                        "pendingHeadcount": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "totalInvitations",
+                        "attendingHouseholds",
+                        "declinedHouseholds",
+                        "pendingHouseholds",
+                        "attendingHeadcount",
+                        "declinedHeadcount",
+                        "pendingHeadcount"
+                      ]
+                    },
+                    "registry": {
+                      "type": "object",
+                      "properties": {
+                        "totalItems": {
+                          "type": "number"
+                        },
+                        "claimedItems": {
+                          "type": "number"
+                        },
+                        "mostWantedCount": {
+                          "type": "number"
+                        },
+                        "totalFundedAmount": {
+                          "type": "number"
+                        },
+                        "pendingHoldsCount": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "totalItems",
+                        "claimedItems",
+                        "mostWantedCount",
+                        "totalFundedAmount",
+                        "pendingHoldsCount"
+                      ],
+                      "nullable": true
+                    },
+                    "thankYou": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "number"
+                        },
+                        "sent": {
+                          "type": "number"
+                        },
+                        "unsent": {
+                          "type": "number"
+                        },
+                        "notNeeded": {
+                          "type": "number"
+                        },
+                        "thanked": {
+                          "type": "number"
+                        },
+                        "completionPercentage": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "total",
+                        "sent",
+                        "unsent",
+                        "notNeeded",
+                        "thanked",
+                        "completionPercentage"
+                      ],
+                      "nullable": true
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "registryEnabled",
+                    "rsvp",
+                    "registry",
+                    "thankYou"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/photos/{id}": {
       "patch": {
         "tags": [
