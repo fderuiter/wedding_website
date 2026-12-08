@@ -13,6 +13,7 @@ import {
 } from '@/testing/factories/registryFactory';
 import { ExternalStoreRegistriesSection } from '../ExternalStoreRegistriesSection';
 import { AdminLinkedStoreRegistries } from '../AdminLinkedStoreRegistries';
+import { recordStoredSessionClaimHold } from '../../lib/claimHubStorage';
 import AddRegistryItemPage from '../../pages/add-item';
 import RegistryPage from '../../pages/index';
 
@@ -435,6 +436,305 @@ describe('External Store Registries UI & Accessibility', () => {
       fireEvent.click(confirmBtn);
       await waitFor(() => {
         expect(onDeleteStore).toHaveBeenCalledWith('store-1');
+      });
+    });
+
+    it('prompts discard confirmation when pressing Escape on a dirty modal (WCAG 2.2 SC 3.3.4)', async () => {
+      const onCreateStore = jest.fn().mockResolvedValue({});
+      renderWithProviders(
+        <main>
+          <AdminLinkedStoreRegistries stores={[]} onCreateStore={onCreateStore} />
+        </main>,
+      );
+
+      fireEvent.click(
+        screen.getByRole('button', { name: /Link Store Registry/i }),
+      );
+      const createDialog = await screen.findByRole('dialog', {
+        name: 'Link Store Registry',
+      });
+      const urlInput = within(createDialog).getByLabelText('Registry URL');
+      fireEvent.change(urlInput, {
+        target: { value: 'www.amazon.com/wedding/share/unsaved-draft' },
+      });
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      expect(
+        await screen.findByText(
+          'You have unsaved changes. Are you sure you want to discard them?',
+        ),
+      ).toBeInTheDocument();
+      // Dialog stays open while confirmation is pending
+      expect(
+        screen.getByRole('dialog', { name: 'Link Store Registry' }),
+      ).toBeInTheDocument();
+    });
+  });
+
+  describe('Sample store locks, store-only /registry layout, and Store Link handoff', () => {
+    it('renders Sample badge and disables outbound navigation on sample store cards', async () => {
+      const stores = [
+        createMockExternalRegistry({
+          id: 'sample-store-1',
+          name: 'Amazon Wedding Registry',
+          provider: 'amazon',
+          url: 'https://www.amazon.com/wedding/share/alex-and-taylor',
+          note: 'Kitchen essentials & home goods',
+          isVisible: true,
+          isSample: true,
+        }),
+      ];
+
+      const { container } = render(
+        <main>
+          <ExternalStoreRegistriesSection stores={stores} />
+        </main>,
+      );
+
+      expect(screen.getByTestId('sample-store-badge')).toHaveTextContent('Sample');
+      const lockedBtn = screen.getByTestId('external-store-locked-sample-store-1');
+      expect(lockedBtn).toBeDisabled();
+      expect(lockedBtn).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.queryByRole('link')).not.toBeInTheDocument();
+      expect(await axe(container)).toHaveNoViolations();
+    });
+
+    it('hides filters and EmptyState on store-only /registry and shows copyable shipping card', async () => {
+      const writeText = jest.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText },
+        configurable: true,
+      });
+
+      const mockStore = createMockExternalRegistry({
+        id: 'store-only-1',
+        name: 'Amazon Wedding Registry',
+        provider: 'amazon',
+        url: 'https://www.amazon.com/wedding/share/couple',
+        note: 'Kitchen essentials',
+        isVisible: true,
+        isSample: false,
+      });
+
+      server.use(
+        http.get('*/api/registry/items', () => HttpResponse.json([])),
+        http.get('*/api/registry/stores', () =>
+          HttpResponse.json({ stores: [mockStore] }),
+        ),
+        http.get('*/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: null,
+              giftAccessTier: 'PASSCODE_GUESTS',
+              shippingDisclosureTier: 'PASSCODE_GUESTS',
+              maxPendingReservations: 5,
+              hasShippingAddress: true,
+              shippingAddress: {
+                recipientName: 'Jane & John Doe',
+                addressLine1: '412 Nicollet Mall',
+                addressLine2: 'Apt 8B',
+                city: 'Minneapolis',
+                state: 'MN',
+                zip: '55401',
+                country: 'United States',
+                phone: '',
+                deliveryNotes: 'Lobby concierge accepts packages daily.',
+              },
+            },
+          }),
+        ),
+      );
+
+      renderWithProviders(<RegistryPage />);
+
+      expect(
+        await screen.findByTestId('external-store-registries-section'),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByTestId('store-only-shipping-card'),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole('navigation', { name: 'Registry Filters' }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/No gifts have been added/i),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId('store-only-shipping-address-text'),
+      ).toHaveTextContent('Jane & John Doe · 412 Nicollet Mall, Apt 8B, Minneapolis, MN 55401');
+
+      const copyBtn = screen.getByTestId('store-only-copy-address-button');
+      fireEvent.click(copyBtn);
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          expect.stringContaining('412 Nicollet Mall'),
+        );
+      });
+      expect(copyBtn).toHaveTextContent('Copied!');
+    });
+
+    it('opens SessionRecoveryModal on store-only /registry for unverified INVITED_HOUSEHOLDS sessions and suppresses POST_CLAIM_ONLY notice', async () => {
+      const mockStore = createMockExternalRegistry({
+        id: 'store-only-2',
+        name: 'Target Registry',
+        provider: 'target',
+        url: 'https://www.target.com/gift-registry/gift/couple',
+        isVisible: true,
+        isSample: false,
+      });
+
+      server.use(
+        http.get('*/api/registry/items', () => HttpResponse.json([])),
+        http.get('*/api/registry/stores', () =>
+          HttpResponse.json({ stores: [mockStore] }),
+        ),
+        http.get('*/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: null,
+              giftAccessTier: 'INVITED_HOUSEHOLDS',
+              shippingDisclosureTier: 'INVITED_HOUSEHOLDS',
+              maxPendingReservations: 5,
+              hasShippingAddress: true,
+            },
+          }),
+        ),
+      );
+
+      const { unmount } = renderWithProviders(<RegistryPage />);
+
+      const verifyBtn = await screen.findByTestId(
+        'store-only-verify-household-button',
+      );
+      fireEvent.click(verifyBtn);
+      expect(
+        await screen.findByRole('dialog', { name: 'Session Expired' }),
+      ).toBeInTheDocument();
+      unmount();
+
+      // POST_CLAIM_ONLY with items.length === 0 suppresses registry-page-shipping-disclosure-notice
+      recordStoredSessionClaimHold({
+        confirmToken: 'confirm-token-1',
+        cancelToken: 'cancel-token-1',
+        itemId: 'item-1',
+      });
+      server.use(
+        http.get('*/api/registry/capabilities', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: null,
+              giftAccessTier: 'PASSCODE_GUESTS',
+              shippingDisclosureTier: 'POST_CLAIM_ONLY',
+              maxPendingReservations: 5,
+              hasShippingAddress: true,
+            },
+          }),
+        ),
+      );
+
+      renderWithProviders(<RegistryPage />);
+      await screen.findByTestId('external-store-registries-section');
+      expect(
+        screen.queryByTestId('registry-page-shipping-disclosure-notice'),
+      ).not.toBeInTheDocument();
+      expect(
+        await screen.findByTestId('open-claim-hub-button'),
+      ).toHaveTextContent('My Reserved Gifts');
+      window.sessionStorage.clear();
+    });
+
+    it('offers Switch to Store Link handoff, focuses first invalid control, persists drafts across tabs, and normalizes bare domains', async () => {
+      window.sessionStorage.clear();
+      let savedPayload: Record<string, unknown> | null = null;
+
+      server.use(
+        http.get('*/api/registry/items', () => HttpResponse.json([])),
+        http.get('*/api/admin/external-registries', () => HttpResponse.json([])),
+        http.post('*/api/registry/stores', async ({ request }) => {
+          savedPayload = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            createMockExternalRegistry({
+              id: 'store-normalized',
+              ...(savedPayload as object),
+            }),
+            { status: 201 },
+          );
+        }),
+      );
+
+      renderWithProviders(<AddRegistryItemPage />);
+
+      // Paste store share link into Single Item scraper
+      const scrapeInput = screen.getByLabelText(/Import from Product URL/i);
+      fireEvent.change(scrapeInput, {
+        target: { value: 'www.amazon.com/wedding/share/couple' },
+      });
+
+      const handoffBtn = await screen.findByTestId('switch-to-store-link-button');
+      fireEvent.click(handoffBtn);
+
+      const urlInput = (await screen.findByLabelText(
+        'Registry URL',
+      )) as HTMLInputElement;
+      expect(urlInput.value).toBe('https://www.amazon.com/wedding/share/couple');
+
+      // Switch to Batch URLs tab and back — draft persists
+      const noteInput = screen.getByLabelText('Guest Note (Optional)');
+      fireEvent.change(noteInput, { target: { value: 'Persisted draft note' } });
+      fireEvent.click(screen.getByRole('tab', { name: 'Batch URLs' }));
+
+      // Batch URL scraper also offers Switch to Store Link for store URLs
+      const batchTextarea = screen.getByLabelText('Product URLs textarea');
+      fireEvent.change(batchTextarea, {
+        target: { value: 'www.target.com/gift-registry/gift/couple' },
+      });
+      expect(
+        await screen.findByTestId('batch-switch-to-store-link-button'),
+      ).toBeInTheDocument();
+
+      // Return to Store Link tab and verify persisted note survived
+      fireEvent.click(screen.getByRole('tab', { name: 'Store Link' }));
+      expect(
+        (await screen.findByLabelText('Guest Note (Optional)') as HTMLTextAreaElement)
+          .value,
+      ).toBe('Persisted draft note');
+
+      // Invalid submit focuses first invalid control (Store Title) without role="alert"
+      const titleInput = screen.getByLabelText('Store Title');
+      fireEvent.change(titleInput, { target: { value: '' } });
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Link Store Registry' }),
+      );
+      await waitFor(() => {
+        expect(document.activeElement).toBe(titleInput);
+      });
+      expect(screen.getByText('Store title is required.')).not.toHaveAttribute(
+        'role',
+        'alert',
+      );
+
+      // Bare domain normalizes to https:// on submit
+      fireEvent.change(titleInput, { target: { value: 'Amazon Wedding Registry' } });
+      fireEvent.change(screen.getByLabelText('Registry URL'), {
+        target: { value: 'www.amazon.com/wedding/share/couple' },
+      });
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Link Store Registry' }),
+      );
+
+      await waitFor(() => {
+        expect(savedPayload).toMatchObject({
+          name: 'Amazon Wedding Registry',
+          url: 'https://www.amazon.com/wedding/share/couple',
+          note: 'Persisted draft note',
+        });
       });
     });
   });

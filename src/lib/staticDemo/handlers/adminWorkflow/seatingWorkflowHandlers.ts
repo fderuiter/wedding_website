@@ -219,16 +219,177 @@ export async function handleSeatingWorkflowRoutes(
       if (!inv) return null;
       const tableId =
         typeof body.tableId === 'string' && body.tableId ? body.tableId : null;
+      const requestedSeat =
+        tableId && typeof body.seatNumber === 'number' && body.seatNumber > 0
+          ? body.seatNumber
+          : null;
+      const swapWithSeatNumber =
+        tableId && typeof body.swapWithSeatNumber === 'number' && body.swapWithSeatNumber > 0
+          ? body.swapWithSeatNumber
+          : null;
+      const memberId = typeof body.memberId === 'string' ? body.memberId : null;
+      const companionIndex =
+        typeof body.companionIndex === 'number' ? body.companionIndex : null;
+      const isAttendeeScoped =
+        body.scope === 'attendee' ||
+        Boolean(memberId) ||
+        (companionIndex !== null && companionIndex >= 0);
+
+      const displacedDtos: Array<Record<string, unknown>> = [];
+
+      if (tableId && (isAttendeeScoped || swapWithSeatNumber !== null) && inv.tableId === tableId) {
+        const destSeat = swapWithSeatNumber ?? requestedSeat;
+        if (destSeat !== null) {
+          const getRecordSeats = (rec: DemoInvitationCodeRecord): number[] => {
+            const needed = computePartyChairs(draft, rec);
+            const seats: number[] = [];
+            const used = new Set<number>();
+            if (typeof rec.seatNumber === 'number' && rec.seatNumber > 0) {
+              seats.push(rec.seatNumber);
+              used.add(rec.seatNumber);
+            }
+            for (const s of rec.plusOneSeatNumbers || []) {
+              if (typeof s === 'number' && s > 0 && !used.has(s)) {
+                seats.push(s);
+                used.add(s);
+              }
+            }
+            let cand = 1;
+            while (seats.length < needed) {
+              while (used.has(cand)) cand += 1;
+              seats.push(cand);
+              used.add(cand);
+            }
+            return seats;
+          };
+
+          const linkedMembers = draft.householdMember
+            .filter((m) => m.invitationCodeId === inv.id)
+            .sort((a, b) => a.displayOrder - b.displayOrder);
+          let sourceSlotIdx = 0;
+          if (memberId) {
+            const idx = linkedMembers.findIndex((m) => m.id === memberId);
+            if (idx >= 0) sourceSlotIdx = idx;
+          } else if (companionIndex !== null && companionIndex >= 0) {
+            sourceSlotIdx = companionIndex + 1;
+          }
+
+          const sourceSeats = getRecordSeats(inv);
+          const sourceSeat = sourceSeats[sourceSlotIdx] ?? inv.seatNumber ?? 1;
+
+          let peerInv: DemoInvitationCodeRecord | null = null;
+          let peerSlotIdx = -1;
+          for (const candidate of draft.invitationCode) {
+            if (candidate.tableId !== tableId) continue;
+            const cSeats = getRecordSeats(candidate);
+            const idx = cSeats.indexOf(destSeat);
+            if (idx >= 0) {
+              peerInv = candidate;
+              peerSlotIdx = idx;
+              break;
+            }
+          }
+
+          if (peerInv && peerInv.id === inv.id && peerSlotIdx >= 0) {
+            const nextSeats = [...sourceSeats];
+            nextSeats[sourceSlotIdx] = destSeat;
+            nextSeats[peerSlotIdx] = sourceSeat;
+            inv.seatNumber = nextSeats[0] ?? null;
+            inv.plusOneSeatNumbers = nextSeats.slice(1);
+            syncMemberSeats(draft, inv, nowIso);
+            inv.updatedAt = nowIso;
+            pushAuditVersion(draft, 'InvitationCode', inv.id, inv);
+            return {
+              kind: 'single' as const,
+              payload: {
+                ...toInvitationCodeDto(draft, inv),
+                invitationCode: { ...inv },
+                assignedCount: 1,
+              },
+            };
+          }
+
+          if (peerInv && peerInv.id !== inv.id && peerSlotIdx >= 0) {
+            const nextSourceSeats = [...sourceSeats];
+            nextSourceSeats[sourceSlotIdx] = destSeat;
+            const peerSeats = getRecordSeats(peerInv);
+            const nextPeerSeats = [...peerSeats];
+            nextPeerSeats[peerSlotIdx] = sourceSeat;
+
+            inv.seatNumber = nextSourceSeats[0] ?? null;
+            inv.plusOneSeatNumbers = nextSourceSeats.slice(1);
+            syncMemberSeats(draft, inv, nowIso);
+            inv.updatedAt = nowIso;
+
+            peerInv.seatNumber = nextPeerSeats[0] ?? null;
+            peerInv.plusOneSeatNumbers = nextPeerSeats.slice(1);
+            syncMemberSeats(draft, peerInv, nowIso);
+            peerInv.updatedAt = nowIso;
+
+            pushAuditVersion(draft, 'InvitationCode', inv.id, inv);
+            pushAuditVersion(draft, 'InvitationCode', peerInv.id, peerInv);
+            const sourceDto = toInvitationCodeDto(draft, inv);
+            const peerDto = toInvitationCodeDto(draft, peerInv);
+            return {
+              kind: 'single' as const,
+              payload: {
+                ...sourceDto,
+                invitationCode: { ...inv },
+                assignedCount: 1,
+                displacedGuests: [peerDto],
+                updatedGuests: [sourceDto, peerDto],
+              },
+            };
+          }
+
+          const nextSourceSeats = [...sourceSeats];
+          nextSourceSeats[sourceSlotIdx] = destSeat;
+          inv.seatNumber = nextSourceSeats[0] ?? null;
+          inv.plusOneSeatNumbers = nextSourceSeats.slice(1);
+          syncMemberSeats(draft, inv, nowIso);
+          inv.updatedAt = nowIso;
+          pushAuditVersion(draft, 'InvitationCode', inv.id, inv);
+          return {
+            kind: 'single' as const,
+            payload: {
+              ...toInvitationCodeDto(draft, inv),
+              invitationCode: { ...inv },
+              assignedCount: 1,
+            },
+          };
+        }
+      }
+
       inv.tableId = tableId;
       if (tableId) {
+        if (requestedSeat !== null) {
+          for (const peer of draft.invitationCode) {
+            if (peer.tableId !== tableId || peer.id === inv.id) continue;
+            const primaryCollides = peer.seatNumber === requestedSeat;
+            const plusCollides =
+              Array.isArray(peer.plusOneSeatNumbers) &&
+              peer.plusOneSeatNumbers.includes(requestedSeat);
+            if (primaryCollides || plusCollides) {
+              if (primaryCollides) peer.seatNumber = null;
+              if (plusCollides) {
+                peer.plusOneSeatNumbers = peer.plusOneSeatNumbers.filter(
+                  (s) => s !== requestedSeat,
+                );
+              }
+              syncMemberSeats(draft, peer, nowIso);
+              peer.updatedAt = nowIso;
+              displacedDtos.push(toInvitationCodeDto(draft, peer));
+            }
+          }
+        }
         const occupied = collectOccupiedSeats(
           draft,
           tableId,
           new Set([inv.id]),
         );
-        if (typeof body.seatNumber === 'number' && body.seatNumber > 0) {
-          inv.seatNumber = body.seatNumber;
-          occupied.add(body.seatNumber);
+        if (requestedSeat !== null) {
+          inv.seatNumber = requestedSeat;
+          occupied.add(requestedSeat);
         } else {
           let seat = 1;
           while (occupied.has(seat)) seat += 1;
@@ -262,12 +423,19 @@ export async function handleSeatingWorkflowRoutes(
       syncMemberSeats(draft, inv, nowIso);
       inv.updatedAt = nowIso;
       pushAuditVersion(draft, 'InvitationCode', inv.id, inv);
+      const primaryDto = toInvitationCodeDto(draft, inv);
       return {
         kind: 'single' as const,
         payload: {
-          ...toInvitationCodeDto(draft, inv),
+          ...primaryDto,
           invitationCode: { ...inv },
           assignedCount: 1,
+          ...(displacedDtos.length > 0
+            ? {
+              displacedGuests: displacedDtos,
+              updatedGuests: [primaryDto, ...displacedDtos],
+            }
+            : {}),
         },
       };
     });

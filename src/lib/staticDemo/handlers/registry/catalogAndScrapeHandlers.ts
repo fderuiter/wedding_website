@@ -40,13 +40,18 @@ export async function handleRegistryCatalogAndScrapeRoutes(
     const snapshot = store.getSnapshot();
     const includeHidden =
       searchParams.get('includeHidden') === 'true' && snapshot.isAdminAuthenticated;
+    const excludeSample = searchParams.get('includeSample') === 'false';
     const stores = [...(snapshot.externalRegistry ?? [])]
-      .filter((s) => includeHidden || s.isVisible)
+      .filter(
+        (s) =>
+          (includeHidden || s.isVisible) &&
+          (!excludeSample || !s.isSample),
+      )
       .sort(
         (a, b) =>
           a.displayOrder - b.displayOrder || a.createdAt.localeCompare(b.createdAt),
       )
-      .map((s) => ({ ...s }));
+      .map((s) => ({ ...s, isSample: Boolean(s.isSample) }));
     return wrapMiddlewareJson({ stores });
   }
 

@@ -75,6 +75,10 @@ const SingleAssignSeatSchema = z.object({
   tableId: z.string().nullable(),
   seatNumber: z.number().int().positive().nullable().optional(),
   plusOneSeatNumbers: z.array(z.number().int().positive()).optional(),
+  memberId: z.string().min(1).nullable().optional(),
+  companionIndex: z.number().int().min(-1).nullable().optional(),
+  scope: z.enum(['attendee', 'household']).optional(),
+  swapWithSeatNumber: z.number().int().positive().nullable().optional(),
 });
 
 const BatchSeatActionEnum = z.enum(['assignBatch', 'clearTable', 'undo']);

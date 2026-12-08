@@ -30,6 +30,7 @@ import {
 } from '@/utils/registryPagination';
 
 import { GuestSessionProvider, useGuestSession } from '../context/GuestSessionContext';
+import { formatRegistryShippingAddress } from '../utils/paymentUrls';
 
 interface RegistryModalLoadingContextValue {
   titleId?: string;
@@ -229,9 +230,15 @@ function RegistryPageContent() {
 
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);
-  const { isVerified: isHouseholdVerified, hasPasscodeSession } = useGuestSession();
+  const {
+    isVerified: isHouseholdVerified,
+    hasPasscodeSession,
+    openRecoveryModal,
+  } = useGuestSession();
   const [isClaimHubOpen, setIsClaimHubOpen] = useState(false);
   const [storedHoldCount, setStoredHoldCount] = useState(0);
+  const [shippingCopied, setShippingCopied] = useState(false);
+  const shippingCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const syncStoredCount = () => {
@@ -244,16 +251,72 @@ function RegistryPageContent() {
     };
   }, []);
 
+  const isStoreOnlyRegistry = Boolean(
+    !isLoading && !error && items.length === 0 && externalStores.length > 0
+  );
+
   const showMyReservedGiftsLink = Boolean(
     isHouseholdVerified || hasPasscodeSession || storedHoldCount > 0 || isDemoMode
   );
   const showPageShippingDisclosureNotice = Boolean(
     !isAdmin &&
+      !isStoreOnlyRegistry &&
       hasShippingAddress &&
       !shippingAddress &&
       (shippingDisclosureTier === 'INVITED_HOUSEHOLDS' ||
-        shippingDisclosureTier === 'POST_CLAIM_ONLY')
+        (shippingDisclosureTier === 'POST_CLAIM_ONLY' && items.length > 0))
   );
+
+  const formattedShippingAddress = useMemo(
+    () => (shippingAddress ? formatRegistryShippingAddress(shippingAddress) : ''),
+    [shippingAddress]
+  );
+
+  const shippingSummaryLine = useMemo(() => {
+    if (!shippingAddress) return '';
+    const streetParts = [
+      shippingAddress.addressLine1?.trim(),
+      shippingAddress.addressLine2?.trim(),
+    ].filter(Boolean);
+    const cityState = [
+      shippingAddress.city?.trim(),
+      shippingAddress.state?.trim(),
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const locality = [cityState, shippingAddress.zip?.trim()]
+      .filter(Boolean)
+      .join(' ');
+    const locationPart = [
+      ...streetParts,
+      locality,
+      shippingAddress.country?.trim(),
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return [shippingAddress.recipientName?.trim(), locationPart]
+      .filter(Boolean)
+      .join(' · ');
+  }, [shippingAddress]);
+
+  const handleCopyStoreOnlyShippingAddress = useCallback(async () => {
+    if (!formattedShippingAddress) return;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(formattedShippingAddress);
+      }
+      setShippingCopied(true);
+      if (shippingCopyTimerRef.current) {
+        clearTimeout(shippingCopyTimerRef.current);
+      }
+      shippingCopyTimerRef.current = setTimeout(() => {
+        setShippingCopied(false);
+        shippingCopyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      // Clipboard write may be blocked in restricted contexts
+    }
+  }, [formattedShippingAddress]);
 
   const [isLoadingMoreState, setIsLoadingMoreState] = useState(false);
   const isLoadingMore = useRef(false);
@@ -270,6 +333,9 @@ function RegistryPageContent() {
     return () => {
       if (loadMoreTimerRef.current) {
         clearTimeout(loadMoreTimerRef.current);
+      }
+      if (shippingCopyTimerRef.current) {
+        clearTimeout(shippingCopyTimerRef.current);
       }
     };
   }, []);
@@ -393,135 +459,371 @@ function RegistryPageContent() {
           Wedding Registry
         </motion.h1>
         <ExternalStoreRegistriesSection stores={externalStores} />
-        <nav
-          ref={filterNavRef}
-          style={{ top: 'var(--header-h)' }}
-          className="sticky top-[var(--header-h)] z-30 bg-white/90 dark:bg-gray-800/90 backdrop-blur border-b border-primary dark:border-gray-700 max-w-4xl mx-auto px-2 sm:px-6 mb-10 flex flex-col gap-4 py-4 rounded-xl shadow-md"
-          aria-label="Registry Filters"
-          role="navigation"
-        >
-          <FormGroup className="w-full">
-            <Label htmlFor="registry-search-input" className="sr-only">
-              Search gifts
-            </Label>
-            <div className="relative flex items-center w-full">
-              <Icon
-                name="Search"
-                className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-text pointer-events-none"
-              />
-              <Input
-                id="registry-search-input"
-                type="text"
-                placeholder="Search gifts by name or description..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery?.(e.target.value)}
-                className="pl-9 pr-9"
-                aria-label="Search gifts"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery?.('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-6 min-h-6 flex items-center justify-center text-muted-text hover:text-gray-700 dark:hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary rounded p-1"
-                  aria-label="Clear search query"
+
+        {isStoreOnlyRegistry && (
+          <section
+            aria-label="Direct Gift Shipping Address"
+            className="max-w-4xl mx-auto px-2 sm:px-4 mb-10"
+          >
+            {shippingAddress && formattedShippingAddress ? (
+              <div
+                data-testid="store-only-shipping-card"
+                className="bg-surface rounded-2xl border border-stone-200 dark:border-stone-700 p-5 sm:p-6 shadow-sm"
+              >
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <Icon name="MapPin" className="w-4 h-4 text-primary shrink-0" />
+                      <h2 className="font-serif text-lg font-bold text-foreground">
+                        Direct Gift Shipping Address
+                      </h2>
+                    </div>
+                    <p className="text-sm text-muted-text">
+                      Sending a gift from a partner store? Ship packages directly to the couple:
+                    </p>
+                    <p
+                      data-testid="store-only-shipping-address-text"
+                      className="text-sm font-medium text-foreground pt-0.5"
+                    >
+                      {shippingSummaryLine || formattedShippingAddress}
+                    </p>
+                    {shippingAddress.deliveryNotes && (
+                      <p className="text-xs text-muted-text">
+                        {shippingAddress.deliveryNotes}
+                      </p>
+                    )}
+                    {shippingAddress.phone && (
+                      <p className="text-xs text-muted-text">
+                        Phone: {shippingAddress.phone}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="store-only-copy-address-button"
+                      onClick={() => void handleCopyStoreOnlyShippingAddress()}
+                      className="inline-flex items-center justify-center gap-2 min-h-10 py-2 px-4 rounded-lg border border-primary text-primary text-sm font-semibold hover:bg-primary hover:text-[var(--color-text-on-primary,#ffffff)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      <Icon
+                        name={shippingCopied ? 'Check' : 'Copy'}
+                        className="w-4 h-4 shrink-0"
+                      />
+                      <span>{shippingCopied ? 'Copied!' : 'Copy Address'}</span>
+                    </button>
+                    <span className="sr-only" aria-live="polite">
+                      {shippingCopied ? 'Shipping address copied to clipboard.' : ''}
+                    </span>
+                    {showMyReservedGiftsLink && (
+                      <Link
+                        href="/guest/claim"
+                        data-testid="open-claim-hub-button"
+                        onPointerEnter={preloadClaimFulfillmentHub}
+                        onMouseEnter={preloadClaimFulfillmentHub}
+                        onFocus={preloadClaimFulfillmentHub}
+                        onClick={(e) => {
+                          if (
+                            !e.metaKey &&
+                            !e.ctrlKey &&
+                            !e.shiftKey &&
+                            !e.altKey &&
+                            e.button === 0
+                          ) {
+                            e.preventDefault();
+                            setIsClaimHubOpen(true);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 text-sm font-semibold text-muted-text hover:text-primary underline underline-offset-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                      >
+                        <span>My Reserved Gifts</span>
+                        {storedHoldCount > 0 && (
+                          <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-xs font-bold">
+                            {storedHoldCount}
+                          </span>
+                        )}
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : !isAdmin &&
+              hasShippingAddress &&
+              shippingDisclosureTier === 'INVITED_HOUSEHOLDS' ? (
+                <div
+                  data-testid="store-only-shipping-verify-card"
+                  className="bg-surface rounded-2xl border border-stone-200 dark:border-stone-700 p-5 sm:p-6 shadow-sm"
                 >
-                  <Icon name="X" className="w-4 h-4" />
-                </button>
-              )}
+                  <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <Icon name="MapPin" className="w-4 h-4 text-primary shrink-0" />
+                        <h2 className="font-serif text-lg font-bold text-foreground">
+                          Direct Gift Shipping Address
+                        </h2>
+                      </div>
+                      <p className="text-sm text-muted-text">
+                        Verify the personal household code printed on your wedding invitation to view and copy the couple&apos;s shipping address.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        data-testid="store-only-verify-household-button"
+                        onClick={openRecoveryModal}
+                      >
+                        Verify Invitation Code
+                      </Button>
+                      {storedHoldCount > 0 && (
+                        <Link
+                          href="/guest/claim"
+                          data-testid="open-claim-hub-button"
+                          onPointerEnter={preloadClaimFulfillmentHub}
+                          onMouseEnter={preloadClaimFulfillmentHub}
+                          onFocus={preloadClaimFulfillmentHub}
+                          onClick={(e) => {
+                            if (
+                              !e.metaKey &&
+                            !e.ctrlKey &&
+                            !e.shiftKey &&
+                            !e.altKey &&
+                            e.button === 0
+                            ) {
+                              e.preventDefault();
+                              setIsClaimHubOpen(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 text-sm font-semibold text-muted-text hover:text-primary underline underline-offset-4 transition-colors"
+                        >
+                          <span>My Reserved Gifts</span>
+                          <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-xs font-bold">
+                            {storedHoldCount}
+                          </span>
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : !isAdmin &&
+              hasShippingAddress &&
+              shippingDisclosureTier === 'PASSCODE_GUESTS' ? (
+                  <div
+                    data-testid="store-only-shipping-signin-card"
+                    className="bg-surface rounded-2xl border border-stone-200 dark:border-stone-700 p-5 sm:p-6 shadow-sm"
+                  >
+                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <Icon name="MapPin" className="w-4 h-4 text-primary shrink-0" />
+                          <h2 className="font-serif text-lg font-bold text-foreground">
+                            Direct Gift Shipping Address
+                          </h2>
+                        </div>
+                        <p className="text-sm text-muted-text">
+                          Sign in with the wedding passcode to view and copy the couple&apos;s direct shipping address.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 shrink-0">
+                        <Link
+                          href="/guest/login?callbackUrl=/registry"
+                          className="inline-flex items-center justify-center min-h-10 py-2 px-4 rounded-lg border border-primary text-primary text-sm font-semibold hover:bg-primary hover:text-[var(--color-text-on-primary,#ffffff)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                        >
+                          Sign in with Wedding Passcode
+                        </Link>
+                        {storedHoldCount > 0 && (
+                          <Link
+                            href="/guest/claim"
+                            data-testid="open-claim-hub-button"
+                            onPointerEnter={preloadClaimFulfillmentHub}
+                            onMouseEnter={preloadClaimFulfillmentHub}
+                            onFocus={preloadClaimFulfillmentHub}
+                            onClick={(e) => {
+                              if (
+                                !e.metaKey &&
+                            !e.ctrlKey &&
+                            !e.shiftKey &&
+                            !e.altKey &&
+                            e.button === 0
+                              ) {
+                                e.preventDefault();
+                                setIsClaimHubOpen(true);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1.5 text-sm font-semibold text-muted-text hover:text-primary underline underline-offset-4 transition-colors"
+                          >
+                            <span>My Reserved Gifts</span>
+                            <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-xs font-bold">
+                              {storedHoldCount}
+                            </span>
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : storedHoldCount > 0 ? (
+                  <div className="flex justify-center">
+                    <Link
+                      href="/guest/claim"
+                      data-testid="open-claim-hub-button"
+                      onPointerEnter={preloadClaimFulfillmentHub}
+                      onMouseEnter={preloadClaimFulfillmentHub}
+                      onFocus={preloadClaimFulfillmentHub}
+                      onClick={(e) => {
+                        if (
+                          !e.metaKey &&
+                      !e.ctrlKey &&
+                      !e.shiftKey &&
+                      !e.altKey &&
+                      e.button === 0
+                        ) {
+                          e.preventDefault();
+                          setIsClaimHubOpen(true);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      <Icon name="Gift" className="w-4 h-4 shrink-0" />
+                      <span>My Reserved Gifts</span>
+                      <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-xs font-bold">
+                        {storedHoldCount}
+                      </span>
+                    </Link>
+                  </div>
+                ) : null}
+          </section>
+        )}
+
+        {!isStoreOnlyRegistry && (
+          <nav
+            ref={filterNavRef}
+            style={{ top: 'var(--header-h)' }}
+            className="sticky top-[var(--header-h)] z-30 bg-white/90 dark:bg-gray-800/90 backdrop-blur border-b border-primary dark:border-gray-700 max-w-4xl mx-auto px-2 sm:px-6 mb-10 flex flex-col gap-4 py-4 rounded-xl shadow-md"
+            aria-label="Registry Filters"
+            role="navigation"
+          >
+            <FormGroup className="w-full">
+              <Label htmlFor="registry-search-input" className="sr-only">
+                Search gifts
+              </Label>
+              <div className="relative flex items-center w-full">
+                <Icon
+                  name="Search"
+                  className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-text pointer-events-none"
+                />
+                <Input
+                  id="registry-search-input"
+                  type="text"
+                  placeholder="Search gifts by name or description..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery?.(e.target.value)}
+                  className="pl-9 pr-9"
+                  aria-label="Search gifts"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery?.('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-w-6 min-h-6 flex items-center justify-center text-muted-text hover:text-gray-700 dark:hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-primary rounded p-1"
+                    aria-label="Clear search query"
+                  >
+                    <Icon name="X" className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </FormGroup>
+            <div className="flex flex-col md:flex-row md:items-center gap-4">
+              <CategoryFilter
+                categories={categories}
+                selected={categoryFilter}
+                onChange={setCategoryFilter}
+                label="Filter gifts by category"
+              />
+              <PriceRangeFilter
+                min={minPrice}
+                max={maxPrice}
+                value={priceRange}
+                onChange={setPriceRange}
+              />
+              <FormGroup className="flex items-center space-y-0 space-x-2">
+                <Label className="font-semibold text-sm whitespace-nowrap">
+                  Sort by:
+                </Label>
+                <Select
+                  value={sortOption}
+                  onChange={(e) => setSortOption(e.target.value as SortOption)}
+                  aria-label="Sort gifts"
+                  className="w-auto"
+                >
+                  <option value="default">Default</option>
+                  <option value="price-asc">Price: Low to High</option>
+                  <option value="price-desc">Price: High to Low</option>
+                  <option value="most-wanted">Most Wanted</option>
+                </Select>
+              </FormGroup>
             </div>
-          </FormGroup>
-          <div className="flex flex-col md:flex-row md:items-center gap-4">
-            <CategoryFilter
-              categories={categories}
-              selected={categoryFilter}
-              onChange={setCategoryFilter}
-              label="Filter gifts by category"
-            />
-            <PriceRangeFilter
-              min={minPrice}
-              max={maxPrice}
-              value={priceRange}
-              onChange={setPriceRange}
-            />
-            <FormGroup className="flex items-center space-y-0 space-x-2">
-              <Label className="font-semibold text-sm whitespace-nowrap">
-                Sort by:
-              </Label>
-              <Select
-                value={sortOption}
-                onChange={(e) => setSortOption(e.target.value as SortOption)}
-                aria-label="Sort gifts"
-                className="w-auto"
-              >
-                <option value="default">Default</option>
-                <option value="price-asc">Price: Low to High</option>
-                <option value="price-desc">Price: High to Low</option>
-                <option value="most-wanted">Most Wanted</option>
-              </Select>
-            </FormGroup>
-          </div>
-          <div className="flex flex-wrap justify-center items-center gap-4 mt-4">
-            <FormGroup className="flex items-center space-y-0 space-x-2">
-              <Checkbox
-                checked={showGroupGiftsOnly}
-                onChange={(e) => setShowGroupGiftsOnly(e.target.checked)}
-              />
-              <Label className="font-normal cursor-pointer">
-                Show only group gifts
-              </Label>
-            </FormGroup>
-            <FormGroup className="flex items-center space-y-0 space-x-2">
-              <Checkbox
-                checked={showAvailableOnly}
-                onChange={(e) => setShowAvailableOnly(e.target.checked)}
-              />
-              <Label className="font-normal cursor-pointer">
-                Show only available gifts
-              </Label>
-            </FormGroup>
-            {hasActiveFilters && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleClearFilters}
-                data-testid="inline-clear-filters-button"
-              >
-                Clear Filters
-              </Button>
-            )}
-            {showMyReservedGiftsLink && (
-              <Link
-                href="/guest/claim"
-                data-testid="open-claim-hub-button"
-                onPointerEnter={preloadClaimFulfillmentHub}
-                onMouseEnter={preloadClaimFulfillmentHub}
-                onFocus={preloadClaimFulfillmentHub}
-                onClick={(e) => {
-                  if (
-                    !e.metaKey &&
+            <div className="flex flex-wrap justify-center items-center gap-4 mt-4">
+              <FormGroup className="flex items-center space-y-0 space-x-2">
+                <Checkbox
+                  checked={showGroupGiftsOnly}
+                  onChange={(e) => setShowGroupGiftsOnly(e.target.checked)}
+                />
+                <Label className="font-normal cursor-pointer">
+                  Show only group gifts
+                </Label>
+              </FormGroup>
+              <FormGroup className="flex items-center space-y-0 space-x-2">
+                <Checkbox
+                  checked={showAvailableOnly}
+                  onChange={(e) => setShowAvailableOnly(e.target.checked)}
+                />
+                <Label className="font-normal cursor-pointer">
+                  Show only available gifts
+                </Label>
+              </FormGroup>
+              {hasActiveFilters && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleClearFilters}
+                  data-testid="inline-clear-filters-button"
+                >
+                  Clear Filters
+                </Button>
+              )}
+              {showMyReservedGiftsLink && (
+                <Link
+                  href="/guest/claim"
+                  data-testid="open-claim-hub-button"
+                  onPointerEnter={preloadClaimFulfillmentHub}
+                  onMouseEnter={preloadClaimFulfillmentHub}
+                  onFocus={preloadClaimFulfillmentHub}
+                  onClick={(e) => {
+                    if (
+                      !e.metaKey &&
                     !e.ctrlKey &&
                     !e.shiftKey &&
                     !e.altKey &&
                     e.button === 0
-                  ) {
-                    e.preventDefault();
-                    setIsClaimHubOpen(true);
-                  }
-                }}
-                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <Icon name="Gift" className="w-4 h-4 shrink-0" />
-                <span>My Reserved Gifts</span>
-                {storedHoldCount > 0 && (
-                  <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-xs font-bold">
-                    {storedHoldCount}
-                  </span>
-                )}
-              </Link>
-            )}
-          </div>
-        </nav>
+                    ) {
+                      e.preventDefault();
+                      setIsClaimHubOpen(true);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <Icon name="Gift" className="w-4 h-4 shrink-0" />
+                  <span>My Reserved Gifts</span>
+                  {storedHoldCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-primary text-[var(--color-text-on-primary,#ffffff)] text-xs font-bold">
+                      {storedHoldCount}
+                    </span>
+                  )}
+                </Link>
+              )}
+            </div>
+          </nav>
+        )}
 
         {showPageShippingDisclosureNotice && (
           <div
@@ -593,15 +895,13 @@ function RegistryPageContent() {
             ))}
           </div>
         ) : items.length === 0 ? (
-          <EmptyState
-            message={
-              externalStores.length > 0
-                ? 'Individual gifts and cash funds will appear here once added. Explore our partner store registries above in the meantime!'
-                : 'No gifts have been added to the registry yet. Please check back later!'
-            }
-            onAction={() => refetch()}
-            actionLabel="Refresh Registry"
-          />
+          isStoreOnlyRegistry ? null : (
+            <EmptyState
+              message="No gifts have been added to the registry yet. Please check back later!"
+              onAction={() => refetch()}
+              actionLabel="Refresh Registry"
+            />
+          )
         ) : visibleItems.length > 0 ? (
           <motion.div
             className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-10 max-w-7xl mx-auto"

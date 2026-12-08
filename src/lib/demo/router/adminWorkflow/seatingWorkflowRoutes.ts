@@ -127,37 +127,242 @@ export async function handleDemoSeatingWorkflowRoutes(
     }
     const guestId = String(body.invitationCodeId || '');
     const tableId = typeof body.tableId === 'string' ? body.tableId : null;
-    const seatNumber = tableId && typeof body.seatNumber === 'number' ? body.seatNumber : null;
-    const plusOneSeatNumbers =
-      tableId && Array.isArray(body.plusOneSeatNumbers)
-        ? body.plusOneSeatNumbers.filter((n): n is number => typeof n === 'number')
-        : [];
+    const requestedSeat =
+      tableId && typeof body.seatNumber === 'number' && body.seatNumber > 0
+        ? body.seatNumber
+        : null;
+    const swapWithSeatNumber =
+      tableId && typeof body.swapWithSeatNumber === 'number' && body.swapWithSeatNumber > 0
+        ? body.swapWithSeatNumber
+        : null;
+    const memberId = typeof body.memberId === 'string' ? body.memberId : null;
+    const companionIndex =
+      typeof body.companionIndex === 'number' ? body.companionIndex : null;
+    const isAttendeeScoped =
+      body.scope === 'attendee' ||
+      Boolean(memberId) ||
+      (companionIndex !== null && companionIndex >= 0);
+
     let updatedGuest: InvitationCodeDTO | null = null;
+    const displacedGuests: InvitationCodeDTO[] = [];
+
     mutateActiveDataset((current) => {
-      const nextGuests = current.guests.map((g) => {
-        if (g.id !== guestId) return g;
-        const members = buildDemoHouseholdMembersForGuest(g);
-        const next: InvitationCodeDTO = {
-          ...g,
-          tableId,
-          seatNumber,
-          plusOneSeatNumbers,
-          members: members.map((m, mIdx) => ({
-            ...m,
-            seatNumber: !tableId
-              ? null
-              : mIdx === 0
-                ? seatNumber
-                : (plusOneSeatNumbers[mIdx - 1] ?? null),
-          })),
+      const target = current.guests.find((g) => g.id === guestId);
+      if (!target) return current;
+
+      const syncDemoMembers = (
+        guest: InvitationCodeDTO,
+        nextTableId: string | null,
+        nextPrimary: number | null,
+        nextPlusOnes: number[],
+      ): InvitationCodeDTO => {
+        const members = buildDemoHouseholdMembersForGuest(guest);
+        const seatSeq = [nextPrimary, ...nextPlusOnes];
+        let seatCursor = 0;
+        const nextMembers = members.map((m) => ({
+          ...m,
+          seatNumber: !nextTableId ? null : (seatSeq[seatCursor++] ?? null),
+        }));
+        return {
+          ...guest,
+          tableId: nextTableId,
+          seatNumber: nextPrimary,
+          plusOneSeatNumbers: nextTableId ? nextPlusOnes : [],
+          members: nextMembers,
         };
+      };
+
+      const targetTable = tableId
+        ? current.seatingTables.find((t) => t.id === tableId)
+        : undefined;
+      const capacity = targetTable?.capacity ?? 8;
+
+      if (tableId && (isAttendeeScoped || swapWithSeatNumber !== null) && target.tableId === tableId) {
+        const destSeat = swapWithSeatNumber ?? requestedSeat;
+        if (destSeat !== null) {
+          const tableGuests = current.guests.filter((g) => g.tableId === tableId);
+          const getSlots = (g: InvitationCodeDTO): number[] => {
+            const members = buildDemoHouseholdMembersForGuest(g);
+            const attendingCount = Math.max(1, members.length);
+            const seats: number[] = [];
+            const used = new Set<number>();
+            if (typeof g.seatNumber === 'number') {
+              seats.push(g.seatNumber);
+              used.add(g.seatNumber);
+            }
+            const plusOnes = Array.isArray(g.plusOneSeatNumbers) ? g.plusOneSeatNumbers : [];
+            for (const s of plusOnes) {
+              if (typeof s === 'number' && !used.has(s)) {
+                seats.push(s);
+                used.add(s);
+              }
+            }
+            let candidate = 1;
+            while (seats.length < attendingCount) {
+              while (used.has(candidate)) candidate += 1;
+              seats.push(candidate);
+              used.add(candidate);
+            }
+            return seats;
+          };
+
+          const targetMembers = buildDemoHouseholdMembersForGuest(target);
+          let sourceSlotIdx = 0;
+          if (memberId) {
+            const foundIdx = targetMembers.findIndex((m) => m.id === memberId);
+            if (foundIdx >= 0) sourceSlotIdx = foundIdx;
+          } else if (companionIndex !== null && companionIndex >= 0) {
+            sourceSlotIdx = companionIndex + 1;
+          }
+          const sourceSlots = getSlots(target);
+          const sourceSeat = sourceSlots[sourceSlotIdx] ?? target.seatNumber ?? 1;
+
+          // Find occupant of destSeat
+          let peerGuest: InvitationCodeDTO | null = null;
+          let peerSlotIdx = -1;
+          for (const g of tableGuests) {
+            const slots = getSlots(g);
+            const idx = slots.indexOf(destSeat);
+            if (idx >= 0) {
+              peerGuest = g;
+              peerSlotIdx = idx;
+              break;
+            }
+          }
+
+          if (peerGuest && peerGuest.id === target.id && peerSlotIdx >= 0) {
+            const nextSlots = [...sourceSlots];
+            nextSlots[sourceSlotIdx] = destSeat;
+            nextSlots[peerSlotIdx] = sourceSeat;
+            const nextTarget = syncDemoMembers(
+              target,
+              tableId,
+              nextSlots[0] ?? null,
+              nextSlots.slice(1),
+            );
+            updatedGuest = nextTarget;
+            return {
+              ...current,
+              guests: current.guests.map((g) => (g.id === target.id ? nextTarget : g)),
+            };
+          }
+
+          if (peerGuest && peerGuest.id !== target.id && peerSlotIdx >= 0) {
+            const nextSourceSlots = [...sourceSlots];
+            nextSourceSlots[sourceSlotIdx] = destSeat;
+            const peerSlots = getSlots(peerGuest);
+            const nextPeerSlots = [...peerSlots];
+            nextPeerSlots[peerSlotIdx] = sourceSeat;
+            const nextTarget = syncDemoMembers(
+              target,
+              tableId,
+              nextSourceSlots[0] ?? null,
+              nextSourceSlots.slice(1),
+            );
+            const nextPeer = syncDemoMembers(
+              peerGuest,
+              tableId,
+              nextPeerSlots[0] ?? null,
+              nextPeerSlots.slice(1),
+            );
+            updatedGuest = nextTarget;
+            displacedGuests.push(nextPeer);
+            return {
+              ...current,
+              guests: current.guests.map((g) =>
+                g.id === target.id ? nextTarget : g.id === peerGuest!.id ? nextPeer : g,
+              ),
+            };
+          }
+
+          const nextSourceSlots = [...sourceSlots];
+          nextSourceSlots[sourceSlotIdx] = destSeat;
+          const nextTarget = syncDemoMembers(
+            target,
+            tableId,
+            nextSourceSlots[0] ?? null,
+            nextSourceSlots.slice(1),
+          );
+          updatedGuest = nextTarget;
+          return {
+            ...current,
+            guests: current.guests.map((g) => (g.id === target.id ? nextTarget : g)),
+          };
+        }
+      }
+
+      const occupied = new Set<number>();
+      const displacedMap = new Map<string, InvitationCodeDTO>();
+      if (tableId) {
+        for (const g of current.guests) {
+          if (g.tableId !== tableId || g.id === guestId) continue;
+          const prevPlus = Array.isArray(g.plusOneSeatNumbers) ? g.plusOneSeatNumbers : [];
+          const primaryCollides = requestedSeat !== null && g.seatNumber === requestedSeat;
+          const plusCollides = requestedSeat !== null && prevPlus.includes(requestedSeat);
+          if (primaryCollides || plusCollides) {
+            const nextPrimary = primaryCollides ? null : (g.seatNumber ?? null);
+            const nextPlus = plusCollides ? prevPlus.filter((s) => s !== requestedSeat) : prevPlus;
+            const displaced = syncDemoMembers(g, tableId, nextPrimary, nextPlus);
+            displacedMap.set(g.id, displaced);
+            displacedGuests.push(displaced);
+            if (typeof nextPrimary === 'number') occupied.add(nextPrimary);
+            for (const s of nextPlus) occupied.add(s);
+          } else {
+            if (typeof g.seatNumber === 'number') occupied.add(g.seatNumber);
+            for (const s of prevPlus) occupied.add(s);
+          }
+        }
+      }
+
+      const claimSeat = (): number => {
+        for (let s = 1; s <= capacity; s += 1) {
+          if (!occupied.has(s)) {
+            occupied.add(s);
+            return s;
+          }
+        }
+        let s = capacity + 1;
+        while (occupied.has(s)) s += 1;
+        occupied.add(s);
+        return s;
+      };
+
+      const nextGuests = current.guests.map((g) => {
+        if (displacedMap.has(g.id)) return displacedMap.get(g.id)!;
+        if (g.id !== guestId) return g;
+        if (!tableId) {
+          const cleared = syncDemoMembers(g, null, null, []);
+          updatedGuest = cleared;
+          return cleared;
+        }
+        const primarySeat =
+          requestedSeat !== null && !occupied.has(requestedSeat)
+            ? (occupied.add(requestedSeat), requestedSeat)
+            : claimSeat();
+        const members = buildDemoHouseholdMembersForGuest(g);
+        const attendingCount = Math.max(1, members.length);
+        const plusOneCount = Math.max(0, attendingCount - 1, g.plusOneAllocations ?? 0);
+        const plusOneSeatNumbers = Array.isArray(body.plusOneSeatNumbers)
+          ? body.plusOneSeatNumbers.filter(
+            (n): n is number => typeof n === 'number' && n !== primarySeat,
+          )
+          : Array.from({ length: plusOneCount }, () => claimSeat());
+        const next = syncDemoMembers(g, tableId, primarySeat, plusOneSeatNumbers);
         updatedGuest = next;
         return next;
       });
       return { ...current, guests: nextGuests };
     });
     if (!updatedGuest) return jsonResponse({ error: 'Guest not found' }, 404);
-    return jsonResponse({ success: true, data: updatedGuest });
+    const responsePayload =
+      displacedGuests.length > 0
+        ? {
+          ...(updatedGuest as InvitationCodeDTO),
+          displacedGuests,
+          updatedGuests: [updatedGuest, ...displacedGuests],
+        }
+        : updatedGuest;
+    return jsonResponse({ success: true, data: responsePayload });
   }
 
   if (path === '/api/admin/seating/auto-assign' && method === 'POST') {
