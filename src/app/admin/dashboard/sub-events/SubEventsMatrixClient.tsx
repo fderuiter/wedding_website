@@ -95,6 +95,7 @@ async function requestAccessMatrix(query: AccessMatrixQuery): Promise<AccessMatr
   const params = new URLSearchParams();
   params.set('page', query.page.toString());
   params.set('limit', query.limit.toString());
+  params.set('includeAllAllowedIds', 'false');
   if (query.searchQuery.trim()) params.set('search', query.searchQuery.trim());
   if (query.selectedTagFilter !== 'all') params.set('partyTag', query.selectedTagFilter);
   if (query.selectedGroupFilter !== 'all') params.set('partyGroup', query.selectedGroupFilter);

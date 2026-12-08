@@ -33,6 +33,10 @@ const mockHotelAttraction: AttractionDTO = {
 };
 
 describe('ThingsToDoCard', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('renders the attraction details correctly', () => {
     const { rerender } = render(<ThingsToDoCard attraction={mockAttraction} />);
 
@@ -71,8 +75,15 @@ describe('ThingsToDoCard', () => {
     expect(image.src).toContain('/images/placeholder.png');
   });
 
-  it('renders hotel block metadata when present', async () => {
-    const { container } = render(<ThingsToDoCard attraction={mockHotelAttraction} />);
+  it('renders active hotel block metadata when cutoff date has not passed', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'],
+      now: new Date('2026-10-15T20:00:00.000Z'),
+    });
+
+    const { container } = render(
+      <ThingsToDoCard attraction={mockHotelAttraction} timezone="America/Los_Angeles" />
+    );
 
     expect(
       await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
@@ -82,6 +93,7 @@ describe('ThingsToDoCard', () => {
     expect(screen.getByText('$149/night')).toBeInTheDocument();
     expect(screen.getByText('WEDDING2026')).toBeInTheDocument();
     expect(screen.getByText('October 15, 2026')).toBeInTheDocument();
+    expect(screen.queryByTestId('hotel-cutoff-expired-banner')).not.toBeInTheDocument();
     expect(screen.getByText('Shuttle leaves every 30 minutes')).toBeInTheDocument();
 
     const bookBtn = screen.getByRole('link', {
@@ -89,6 +101,61 @@ describe('ThingsToDoCard', () => {
     });
     expect(bookBtn).toHaveAttribute('href', 'https://hyatt.example.com/booking');
     expect(bookBtn).toHaveAttribute('target', '_blank');
+  });
+
+  it('renders expired warning banner and secondary standard rates link after cutoff passes', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'],
+      now: new Date('2026-10-16T07:00:00.000Z'),
+    });
+
+    const isoCutoffHotel: AttractionDTO = {
+      ...mockHotelAttraction,
+      cutoffDate: '2026-10-15',
+    };
+
+    const { container } = render(
+      <ThingsToDoCard attraction={isoCutoffHotel} timezone="America/Los_Angeles" />
+    );
+
+    expect(
+      await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
+    ).toHaveNoViolations();
+
+    const alertBanner = screen.getByRole('alert');
+    expect(alertBanner).toHaveTextContent('Room block expired on October 15, 2026');
+    expect(screen.queryByText(/Cutoff Date:/i)).not.toBeInTheDocument();
+
+    expect(
+      screen.queryByRole('link', {
+        name: 'Book Hotel Block for Grand Hyatt Hotel (opens in a new tab)',
+      })
+    ).not.toBeInTheDocument();
+
+    const secondaryBtn = screen.getByRole('link', {
+      name: 'Check Standard Rates (Block Expired) for Grand Hyatt Hotel (opens in a new tab)',
+    });
+    expect(secondaryBtn).toHaveAttribute('href', 'https://hyatt.example.com/booking');
+    expect(secondaryBtn).toHaveAttribute('target', '_blank');
+  });
+
+  it('preserves raw text without expired warning for unparseable legacy cutoff strings', () => {
+    jest.useFakeTimers().setSystemTime(new Date('2030-01-01T00:00:00.000Z'));
+
+    const legacyHotel: AttractionDTO = {
+      ...mockHotelAttraction,
+      cutoffDate: 'Book 30 days prior',
+    };
+
+    render(<ThingsToDoCard attraction={legacyHotel} timezone="America/Los_Angeles" />);
+
+    expect(screen.getByText('Book 30 days prior')).toBeInTheDocument();
+    expect(screen.queryByTestId('hotel-cutoff-expired-banner')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('link', {
+        name: 'Book Hotel Block for Grand Hyatt Hotel (opens in a new tab)',
+      })
+    ).toBeInTheDocument();
   });
 
   it('handles promo code copy interaction', async () => {

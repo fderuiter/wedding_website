@@ -25,6 +25,66 @@ type TestableWindow = Window & {
   __mockWebGLSupport?: boolean;
 };
 
+type NavigatorWithDeviceMemory = Navigator & {
+  deviceMemory?: number;
+};
+
+const MOBILE_VIEWPORT_BREAKPOINT = 768;
+const LOW_TIER_MAX_DEVICE_MEMORY_GB = 2;
+const MEDIUM_TIER_MAX_DEVICE_MEMORY_GB = 4;
+const LOW_TIER_MAX_HARDWARE_CONCURRENCY = 2;
+const MEDIUM_TIER_MAX_HARDWARE_CONCURRENCY = 3;
+
+export function resolveInitialPerformanceTier(): PerformanceTier {
+  if (typeof window === 'undefined') {
+    return 'high';
+  }
+
+  const nav = typeof navigator !== 'undefined' ? (navigator as NavigatorWithDeviceMemory) : undefined;
+  const deviceMemory =
+    typeof nav?.deviceMemory === 'number' && Number.isFinite(nav.deviceMemory) && nav.deviceMemory > 0
+      ? nav.deviceMemory
+      : undefined;
+  const hardwareConcurrency =
+    typeof nav?.hardwareConcurrency === 'number' &&
+    Number.isFinite(nav.hardwareConcurrency) &&
+    nav.hardwareConcurrency > 0
+      ? nav.hardwareConcurrency
+      : undefined;
+
+  if (
+    (deviceMemory !== undefined && deviceMemory <= LOW_TIER_MAX_DEVICE_MEMORY_GB) ||
+    (hardwareConcurrency !== undefined && hardwareConcurrency <= LOW_TIER_MAX_HARDWARE_CONCURRENCY)
+  ) {
+    return 'low';
+  }
+
+  const isNarrowViewport =
+    typeof window.innerWidth === 'number' &&
+    window.innerWidth > 0 &&
+    window.innerWidth < MOBILE_VIEWPORT_BREAKPOINT;
+
+  let isCoarsePointer = false;
+  if (typeof window.matchMedia === 'function') {
+    try {
+      isCoarsePointer = Boolean(window.matchMedia('(pointer: coarse)')?.matches);
+    } catch {
+      isCoarsePointer = false;
+    }
+  }
+
+  if (
+    isNarrowViewport ||
+    isCoarsePointer ||
+    (deviceMemory !== undefined && deviceMemory <= MEDIUM_TIER_MAX_DEVICE_MEMORY_GB) ||
+    (hardwareConcurrency !== undefined && hardwareConcurrency <= MEDIUM_TIER_MAX_HARDWARE_CONCURRENCY)
+  ) {
+    return 'medium';
+  }
+
+  return 'high';
+}
+
 let cachedWebGL2Support: boolean | null = null;
 
 const subscribeToWebGLSupport = () => () => {};
@@ -290,7 +350,9 @@ export default function HeartClient({
     isWebGLAvailable,
     getServerWebGLSnapshot,
   );
-  const [performanceTier, setPerformanceTier] = useState<PerformanceTier>('high');
+  const [performanceTier, setPerformanceTier] = useState<PerformanceTier>(() =>
+    resolveInitialPerformanceTier(),
+  );
   const markSceneReady = useCallback(() => {
     setSceneReady(true);
   }, []);
@@ -315,7 +377,7 @@ export default function HeartClient({
   const handleReset = () => {
     const recoveringFromFailure = isContextLost || hasSceneError;
     setInteracted(false);
-    setPerformanceTier('high');
+    setPerformanceTier(resolveInitialPerformanceTier());
     setResetKey((prevKey) => prevKey + 1);
     if (recoveringFromFailure) {
       setIsContextLost(false);
