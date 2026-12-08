@@ -15,6 +15,32 @@ import { GuestSessionProvider } from '../../context/GuestSessionContext';
 import { recordStoredSessionClaimHold } from '../../lib/claimHubStorage';
 import type { ClaimHubResponse } from '../../types';
 
+jest.mock('next/dynamic', () => {
+  const actualDynamic = jest.requireActual<{
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => React.ComponentType<Record<string, unknown>>;
+  }>('next/dynamic');
+
+  return {
+    __esModule: true,
+    default: (
+      loader: () => Promise<unknown>,
+      options?: { ssr?: boolean; loading?: () => React.ReactNode }
+    ) => {
+      const source = loader.toString();
+      if (source.includes('RegistryItemCard')) {
+        return RegistryItemCard;
+      }
+      if (source.includes('ClaimFulfillmentHub')) {
+        return ClaimFulfillmentHub;
+      }
+      return actualDynamic.default(loader, options);
+    },
+  };
+});
+
 expect.extend(toHaveNoViolations);
 
 const mockPush = jest.fn();
