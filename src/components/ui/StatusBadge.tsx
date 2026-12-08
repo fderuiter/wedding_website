@@ -1,9 +1,9 @@
 import React from 'react';
 import { cn } from '@/utils/cn';
 
-export type StatusBadgeTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
-export type StatusBadgeVariant = 'subtle' | 'solid';
-export type StatusBadgeSize = 'xs' | 'sm' | 'md';
+type StatusBadgeTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
+type StatusBadgeVariant = 'subtle' | 'solid';
+type StatusBadgeSize = 'xs' | 'sm' | 'md';
 
 export interface StatusBadgeProps extends React.ComponentPropsWithRef<'span'> {
   tone?: StatusBadgeTone;
@@ -47,7 +47,7 @@ const STATUS_BADGE_VARIANTS: Record<StatusBadgeVariant, Record<StatusBadgeTone, 
   },
 };
 
-export function getStatusBadgeClassName({
+function getStatusBadgeClassName({
   tone = 'neutral',
   variant = 'subtle',
   size = 'sm',

@@ -1,6 +1,6 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
-import { FaqAccordion, FAQItemInput } from '../FaqAccordion';
+import FaqAccordion, { type FAQItemInput } from '../FaqAccordion';
 
 expect.extend(toHaveNoViolations);
 

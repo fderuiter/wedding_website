@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { getPresetTokens, stripPresetDefaultTokens } from './presets';
 
-export const SCENE_3D_ASSET_IDS = [
+const SCENE_3D_ASSET_IDS = [
   'extruded-heart',
   'interlocked-rings',
   'floral-crest',
@@ -9,7 +9,7 @@ export const SCENE_3D_ASSET_IDS = [
   'champagne-flutes',
 ] as const;
 
-export const SCENE_3D_ANIMATION_IDS = [
+const SCENE_3D_ANIMATION_IDS = [
   'classic-spin',
   'gentle-float',
   'heartbeat-pulse',
@@ -17,14 +17,14 @@ export const SCENE_3D_ANIMATION_IDS = [
   'still-monument',
 ] as const;
 
-export const SCENE_3D_LIGHTING_IDS = [
+const SCENE_3D_LIGHTING_IDS = [
   'candlelight-studio',
   'golden-hour-garden',
   'moonlit-ballroom',
   'minimal-gallery',
 ] as const;
 
-export const SCENE_3D_BACKDROP_IDS = [
+const SCENE_3D_BACKDROP_IDS = [
   'starlight-noir',
   'blush-velvet',
   'champagne-mist',
@@ -133,14 +133,14 @@ interface Scene3DBooleanBound {
   type: 'boolean';
 }
 
-export type Scene3DTokenBound = Scene3DNumericBound | Scene3DBooleanBound;
+type Scene3DTokenBound = Scene3DNumericBound | Scene3DBooleanBound;
 
 /**
  * Strict numeric and boolean bounds for all 27 `--3d-*` CSS theme tokens.
  * Enforced in both the Settings UI and server-side Zod validation to protect
  * mobile GPU/physics frame rates and visual cohesion.
  */
-export const SCENE_3D_TOKEN_BOUNDS: Record<string, Scene3DTokenBound> = {
+const SCENE_3D_TOKEN_BOUNDS: Record<string, Scene3DTokenBound> = {
   // Finish / Material
   '--3d-metalness': { type: 'number', min: 0, max: 1, step: 0.05 },
   '--3d-roughness': { type: 'number', min: 0, max: 1, step: 0.05 },

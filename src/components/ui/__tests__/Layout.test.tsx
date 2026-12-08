@@ -8,7 +8,6 @@ import {
   SiteFooter,
   type HeadingLevel,
   type HeadingProps,
-  type HeadingVariant,
   type MainLandmarkProps,
   type SiteFooterProps,
 } from '../Layout';
@@ -145,7 +144,7 @@ describe('Layout Components', () => {
     expect(ref.current?.tagName).toBe(level.toUpperCase());
   });
 
-  const variantCases: Array<{ as: HeadingLevel; variant: HeadingVariant; expectedClass?: string }> = [
+  const variantCases: Array<{ as: HeadingLevel; variant: HeadingProps['variant']; expectedClass?: string }> = [
     { as: 'h1', variant: 'display', expectedClass: 'type-display' },
     { as: 'h2', variant: 'h1', expectedClass: 'type-h1' },
     { as: 'h3', variant: 'h2', expectedClass: 'type-h2' },

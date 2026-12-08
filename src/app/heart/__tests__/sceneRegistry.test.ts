@@ -1,10 +1,7 @@
+import type * as THREE from 'three';
 import { THEME_PRESETS, THEME_PRESET_KEYS } from '@/lib/theme/presets';
 import {
   DEFAULT_SCENE_3D,
-  SCENE_3D_ANIMATION_IDS,
-  SCENE_3D_ASSET_IDS,
-  SCENE_3D_BACKDROP_IDS,
-  SCENE_3D_LIGHTING_IDS,
   SCENE_3D_TOKEN_KEYS,
   resolveScene3DConfig,
 } from '@/lib/theme/scene3d';
@@ -20,9 +17,24 @@ import {
 } from '../registry';
 import {
   ASSET_REGISTRY,
-  MAX_ASSET_TRIANGLES,
-  countAssetTriangles,
+  type BuiltAssetResult,
 } from '../registry/assets';
+
+const MAX_ASSET_TRIANGLES = 6000;
+
+function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
+  const index = geometry.getIndex();
+  if (index) {
+    return Math.floor(index.count / 3);
+  }
+  const pos = geometry.getAttribute('position');
+  if (!pos) return 0;
+  return Math.floor(pos.count / 3);
+}
+
+function countAssetTriangles(result: BuiltAssetResult): number {
+  return result.parts.reduce((total, part) => total + countGeometryTriangles(part.geometry), 0);
+}
 
 describe('Curated 3D Scene Registries & Token Guardrails', () => {
   describe('Procedural Asset Registry', () => {
@@ -32,7 +44,9 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
       expect(metadataKeys).toEqual(builderKeys);
       expect(ASSET_METADATA_LIST).toEqual(Object.values(ASSET_METADATA_REGISTRY));
 
-      for (const assetId of SCENE_3D_ASSET_IDS) {
+      for (const assetId of Object.keys(ASSET_METADATA_REGISTRY) as Array<
+        keyof typeof ASSET_METADATA_REGISTRY
+      >) {
         const meta: AssetPresetMetadata = ASSET_METADATA_REGISTRY[assetId];
         const builder = ASSET_REGISTRY[assetId];
         expect(meta).toBeDefined();
@@ -41,8 +55,10 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
     });
 
     it('builds all 5 curated assets within the strict 6,000-triangle budget', () => {
-      for (const assetId of SCENE_3D_ASSET_IDS) {
-        const preset = ASSET_REGISTRY[assetId];
+      const assets = Object.values(ASSET_REGISTRY);
+      expect(assets).toHaveLength(5);
+
+      for (const preset of assets) {
         expect(preset).toBeDefined();
         const built = preset.build();
         try {
@@ -67,8 +83,10 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
         idleRotationSpeed: 0.002,
       };
 
-      for (const animId of SCENE_3D_ANIMATION_IDS) {
-        const preset = ANIMATION_REGISTRY[animId];
+      const animations = Object.values(ANIMATION_REGISTRY);
+      expect(animations).toHaveLength(5);
+
+      for (const preset of animations) {
         expect(preset).toBeDefined();
         const out = preset.computeFrame(ctx);
         expect(Number.isFinite(out.scale)).toBe(true);
@@ -95,8 +113,10 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
 
   describe('Lighting Rig & Backdrop Registries', () => {
     it('defines 4 procedural lighting rigs with Lightformer panels', () => {
-      for (const lightingId of SCENE_3D_LIGHTING_IDS) {
-        const rig = LIGHTING_REGISTRY[lightingId];
+      const lightingRigs = Object.values(LIGHTING_REGISTRY);
+      expect(lightingRigs).toHaveLength(4);
+
+      for (const rig of lightingRigs) {
         expect(rig).toBeDefined();
         expect(rig.lightformers.length).toBeGreaterThan(0);
         expect(rig.swatchColors).toHaveLength(3);
@@ -104,8 +124,10 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
     });
 
     it('defines 4 backdrops capped at 250 particles', () => {
-      for (const backdropId of SCENE_3D_BACKDROP_IDS) {
-        const backdrop = BACKDROP_REGISTRY[backdropId];
+      const backdrops = Object.values(BACKDROP_REGISTRY);
+      expect(backdrops).toHaveLength(4);
+
+      for (const backdrop of backdrops) {
         expect(backdrop).toBeDefined();
         expect(backdrop.particleCount).toBeLessThanOrEqual(MAX_PARTICLE_COUNT);
         expect(backdrop.particleCount).toBeGreaterThanOrEqual(0);
@@ -122,10 +144,10 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
         const tokens = THEME_PRESETS[presetKey];
         const resolved = resolveScene3DConfig(tokens, DEFAULT_SCENE_3D);
 
-        expect(SCENE_3D_ASSET_IDS).toContain(resolved.asset);
-        expect(SCENE_3D_ANIMATION_IDS).toContain(resolved.animation);
-        expect(SCENE_3D_LIGHTING_IDS).toContain(resolved.lighting);
-        expect(SCENE_3D_BACKDROP_IDS).toContain(resolved.backdrop);
+        expect(Object.keys(ASSET_REGISTRY)).toContain(resolved.asset);
+        expect(Object.keys(ANIMATION_REGISTRY)).toContain(resolved.animation);
+        expect(Object.keys(LIGHTING_REGISTRY)).toContain(resolved.lighting);
+        expect(Object.keys(BACKDROP_REGISTRY)).toContain(resolved.backdrop);
 
         const signature = `${resolved.asset}|${resolved.animation}|${resolved.lighting}|${resolved.backdrop}`;
         seenCombinations.add(signature);

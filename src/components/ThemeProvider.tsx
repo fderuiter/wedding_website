@@ -33,7 +33,7 @@ import {
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
-export type RsvpAccessMode = 'CODE_ONLY' | 'PASSCODE_AND_NAME' | 'OPEN_NAME_LOOKUP';
+type RsvpAccessMode = 'CODE_ONLY' | 'PASSCODE_AND_NAME' | 'OPEN_NAME_LOOKUP';
 
 export type ThemePhysics = {
   accessibilityImpulse: number;
