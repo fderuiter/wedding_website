@@ -4,6 +4,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import {
   UploadAlert,
   UploadProgressBar,
@@ -90,8 +91,28 @@ interface ActiveBatchState {
   itemIds: Set<string>;
 }
 
+export interface GuestUploadQueueSummary {
+  totalCount: number;
+  sessionTotalCount: number;
+  stagedCount: number;
+  stagedBatchCount: number;
+  stagedCaptionCount: number;
+  pendingCount: number;
+  uploadingCount: number;
+  activeCount: number;
+  completedCount: number;
+  sessionCompletedCount: number;
+  publishedLiveCount: number;
+  pendingReviewCount: number;
+  errorCount: number;
+  retryableFailedCount: number;
+  progressPercent: number;
+  uploaderName: string;
+}
+
 interface GuestPhotoDropzoneProps {
   onUploadSuccess?: (photo: UploadedPhoto) => void;
+  onQueueSummaryChange?: (summary: GuestUploadQueueSummary) => void;
   defaultUploaderName?: string;
   dropzoneRef?: React.Ref<HTMLDivElement>;
   className?: string;
@@ -187,6 +208,7 @@ function resolveFormatLabel(filename: string): string {
 
 export function GuestPhotoDropzone({
   onUploadSuccess,
+  onQueueSummaryChange,
   defaultUploaderName,
   dropzoneRef,
   className,
@@ -1023,16 +1045,79 @@ export function GuestPhotoDropzone({
     });
   };
 
+  const sessionUploads = uploads.filter((item) => !item.isRestoredReceipt);
   const stagedItems = uploads.filter((item) => item.status === 'staged');
   const stagedCount = stagedItems.length;
   const stagedBatchCount = Math.ceil(stagedCount / MAX_FILES_PER_BATCH);
+  const stagedCaptionCount = stagedItems.filter((item) => Boolean(item.caption?.trim())).length;
+  const pendingCount = uploads.filter((item) => item.status === 'pending').length;
+  const uploadingItems = uploads.filter((item) => item.status === 'uploading');
+  const uploadingCount = uploadingItems.length;
+  const activeCount = pendingCount + uploadingCount;
   const completedCount = uploads.filter((item) => item.status === 'success').length;
+  const sessionCompletedCount = sessionUploads.filter((item) => item.status === 'success').length;
+  const publishedLiveCount = sessionUploads.filter(
+    (item) => item.status === 'success' && Boolean(item.publishedLive)
+  ).length;
   const errorItems = uploads.filter((item) => item.status === 'error');
   const errorCount = errorItems.length;
   const retryableFailedCount = errorItems.filter((item) => Boolean(item.file)).length;
   const pendingReviewCount = uploads.filter(
     (item) => item.status === 'success' && !item.publishedLive
   ).length;
+  const sessionTotalCount = sessionUploads.length;
+  const activeBatchItems = sessionUploads.filter((item) => item.status !== 'staged');
+  const progressPercent =
+    activeBatchItems.length > 0
+      ? Math.round(
+        activeBatchItems.reduce((sum, item) => {
+          if (item.status === 'success') return sum + 100;
+          if (item.status === 'uploading') return sum + item.progress;
+          return sum;
+        }, 0) / activeBatchItems.length
+      )
+      : 0;
+  const trimmedUploaderName = uploaderName.trim();
+
+  useEffect(() => {
+    onQueueSummaryChange?.({
+      totalCount: uploads.length,
+      sessionTotalCount,
+      stagedCount,
+      stagedBatchCount,
+      stagedCaptionCount,
+      pendingCount,
+      uploadingCount,
+      activeCount,
+      completedCount,
+      sessionCompletedCount,
+      publishedLiveCount,
+      pendingReviewCount,
+      errorCount,
+      retryableFailedCount,
+      progressPercent,
+      uploaderName: trimmedUploaderName,
+    });
+  }, [
+    onQueueSummaryChange,
+    uploads.length,
+    sessionTotalCount,
+    stagedCount,
+    stagedBatchCount,
+    stagedCaptionCount,
+    pendingCount,
+    uploadingCount,
+    activeCount,
+    completedCount,
+    sessionCompletedCount,
+    publishedLiveCount,
+    pendingReviewCount,
+    errorCount,
+    retryableFailedCount,
+    progressPercent,
+    trimmedUploaderName,
+  ]);
+
   const batchSummaryText =
     completedCount > 0 && errorCount > 0
       ? `${completedCount} uploaded, ${errorCount} failed`
@@ -1042,8 +1127,43 @@ export function GuestPhotoDropzone({
           ? `${errorCount} failed`
           : '';
 
+  const liveStatusAnnouncement = (() => {
+    if (activeCount > 0) {
+      const batchTotal = activeCount + sessionCompletedCount + errorCount;
+      const inProgressIndex = Math.min(sessionCompletedCount + uploadingCount, batchTotal);
+      const parts = [
+        `Uploading ${inProgressIndex} of ${batchTotal} ${batchTotal === 1 ? 'photo' : 'photos'}`,
+      ];
+      if (sessionCompletedCount > 0) {
+        parts.push(`${sessionCompletedCount} uploaded`);
+      }
+      if (errorCount > 0) {
+        parts.push(`${errorCount} failed`);
+      }
+      return `${parts.join(', ')}.`;
+    }
+    if (stagedCount > 0) {
+      const photoWord = stagedCount === 1 ? 'photo' : 'photos';
+      const batchWord = stagedBatchCount === 1 ? 'batch' : 'batches';
+      return `${stagedCount} ${photoWord} staged in ${stagedBatchCount} ${batchWord}. Ready to upload.`;
+    }
+    if (sessionCompletedCount > 0 && errorCount > 0) {
+      return `${sessionCompletedCount} uploaded, ${errorCount} failed.`;
+    }
+    if (sessionCompletedCount > 0) {
+      return `${sessionCompletedCount} ${sessionCompletedCount === 1 ? 'photo' : 'photos'} uploaded.`;
+    }
+    if (errorCount > 0) {
+      return `${errorCount} ${errorCount === 1 ? 'upload' : 'uploads'} failed.`;
+    }
+    return '';
+  })();
+
   return (
     <div className={className}>
+      <LiveStatusRegion data-testid="dropzone-live-status">
+        {liveStatusAnnouncement}
+      </LiveStatusRegion>
       <div className="mb-4">
         <FormGroup>
           <Label

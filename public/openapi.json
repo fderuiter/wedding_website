@@ -17566,6 +17566,31 @@
                           "exclusiveMinimum": true,
                           "maximum": 9007199254740991
                         }
+                      },
+                      "memberId": {
+                        "nullable": true,
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "companionIndex": {
+                        "nullable": true,
+                        "type": "integer",
+                        "minimum": -1,
+                        "maximum": 9007199254740991
+                      },
+                      "scope": {
+                        "type": "string",
+                        "enum": [
+                          "attendee",
+                          "household"
+                        ]
+                      },
+                      "swapWithSeatNumber": {
+                        "nullable": true,
+                        "type": "integer",
+                        "minimum": 0,
+                        "exclusiveMinimum": true,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": [
@@ -17634,6 +17659,31 @@
                                 "exclusiveMinimum": true,
                                 "maximum": 9007199254740991
                               }
+                            },
+                            "memberId": {
+                              "nullable": true,
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "companionIndex": {
+                              "nullable": true,
+                              "type": "integer",
+                              "minimum": -1,
+                              "maximum": 9007199254740991
+                            },
+                            "scope": {
+                              "type": "string",
+                              "enum": [
+                                "attendee",
+                                "household"
+                              ]
+                            },
+                            "swapWithSeatNumber": {
+                              "nullable": true,
+                              "type": "integer",
+                              "minimum": 0,
+                              "exclusiveMinimum": true,
+                              "maximum": 9007199254740991
                             }
                           },
                           "required": [
@@ -26222,6 +26272,9 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "groupGiftingEnabled": {
+                          "type": "boolean"
+                        },
                         "giftAccessTier": {
                           "type": "string",
                           "enum": [
@@ -26247,6 +26300,7 @@
                       "required": [
                         "cardCheckoutEnabled",
                         "stripePublishableKey",
+                        "groupGiftingEnabled",
                         "giftAccessTier",
                         "shippingDisclosureTier",
                         "maxPendingReservations",
@@ -30174,6 +30228,14 @@
         "parameters": [
           {
             "name": "includeHidden",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "includeSample",
             "in": "query",
             "required": false,
             "schema": {

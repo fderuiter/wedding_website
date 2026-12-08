@@ -16,12 +16,11 @@ import { resolveDetailedSeatAssignments } from '../seatLayout';
 import {
   ADDRESS_COLLECTION_TAG,
   getAttendingPlusOneCount,
-  getDietaryBadges,
   getGuestAttendanceStatus,
-  getGuestCompanionNames,
   getGuestPartySize,
   getGuestPlusOneNamesList,
   getGuestsHeadcount,
+  getSeatingPartyDisplaySummary,
   isGuestEligibleForSeating,
   isLandmarkTable,
 } from '../utils/seatingHelpers';
@@ -614,19 +613,26 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
 
   const renderGuestBadges = (guest: InvitationCodeDTO) => {
     const status = getGuestAttendanceStatus(guest);
-    const dietaryBadges = getDietaryBadges(guest.dietaryNotes, guest.extraFields, guest.partyTags);
+    const {
+      leadName,
+      companionNames: partyCompanionNames,
+      dietaryBadges,
+      dietaryNotesSummary,
+    } = getSeatingPartyDisplaySummary(guest);
     const partySize = getGuestPartySize(guest);
     const plusOneCount = getAttendingPlusOneCount(guest);
     const plusOneNames = getGuestPlusOneNamesList(guest);
-    const companions = partySize > 1 ? getGuestCompanionNames(guest) : [];
+    const companions = partySize > 1 ? partyCompanionNames : [];
     const companionNames = formatGuestPlusOneNames(guest);
     const companionSummary =
-      companionNames ||
-      (plusOneNames.length > 0
-        ? plusOneNames.join(', ')
-        : plusOneCount > 0
-          ? `${plusOneCount} guest${plusOneCount === 1 ? '' : 's'}`
-          : '');
+      companions.length > 0
+        ? companions.join(', ')
+        : companionNames ||
+          (plusOneNames.length > 0
+            ? plusOneNames.join(', ')
+            : plusOneCount > 0
+              ? `${plusOneCount} guest${plusOneCount === 1 ? '' : 's'}`
+              : '');
     const mealSelections = formatGuestMealSelections(guest);
     const customAnswers = formatGuestCustomAnswers(guest);
 
@@ -662,7 +668,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
           {partySize > 1 && (
             <span
               data-testid="guest-party-size-badge"
-              title={`Party of ${partySize}: ${[guest.guestName, ...companions].join(', ')}`}
+              title={`Party of ${partySize}: ${[leadName, ...companions].join(', ')}`}
               className="text-[9px] px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-800 dark:bg-sky-950/70 dark:text-sky-200 border border-sky-300 dark:border-sky-800 font-semibold"
             >
               +{partySize - 1} ({partySize} seats)
@@ -682,7 +688,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
             <span
               key={badge.category}
               data-testid="guest-dietary-badge"
-              title={guest.dietaryNotes ? `${badge.label}: ${guest.dietaryNotes}` : badge.label}
+              title={dietaryNotesSummary ? `${badge.label}: ${dietaryNotesSummary}` : badge.label}
               className="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 font-semibold"
             >
               🍽️ {badge.shortLabel}
@@ -918,7 +924,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                         >
                           <div className="min-w-0 pr-1 space-y-0.5">
                             <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">
-                              {guest.guestName}
+                              {getSeatingPartyDisplaySummary(guest).leadName}
                             </p>
                             <p className="text-[10px] font-mono text-gray-600 dark:text-gray-300">
                               Code: {guest.code}
@@ -930,7 +936,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                             type="button"
                             onClick={() => openQuickAssignModal(guest)}
                             className="min-h-[28px] text-[11px] font-medium px-2.5 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-primary hover:text-white hover:border-primary text-gray-700 dark:text-gray-200 rounded transition-colors shrink-0"
-                            aria-label={`Assign ${guest.guestName} to table`}
+                            aria-label={`Assign ${getSeatingPartyDisplaySummary(guest).leadName} to table`}
                           >
                             Assign
                           </button>
@@ -963,7 +969,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
               >
                 <div className="min-w-0 pr-2 space-y-0.5">
                   <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5 flex-wrap">
-                    <span>{guest.guestName}</span>
+                    <span>{getSeatingPartyDisplaySummary(guest).leadName}</span>
                     {guest.householdName && (
                       <span
                         className="text-[10px] px-1.5 py-0.5 font-normal rounded bg-purple-100 text-purple-900 dark:bg-purple-950/60 dark:text-purple-200"
@@ -984,7 +990,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                   type="button"
                   onClick={() => openQuickAssignModal(guest)}
                   className="min-h-[28px] text-[11px] font-medium px-2.5 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-primary hover:text-white hover:border-primary text-gray-700 dark:text-gray-200 rounded transition-colors shrink-0"
-                  aria-label={`Assign ${guest.guestName} to table`}
+                  aria-label={`Assign ${getSeatingPartyDisplaySummary(guest).leadName} to table`}
                 >
                   Assign
                 </button>
@@ -1118,7 +1124,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                 return Array.from({ length: selTable.capacity }, (_, idx) => idx + 1).map((seatNum) => {
                   const occ = resolvedSeatMap.get(seatNum);
                   return (
-                    <option key={seatNum} value={seatNum}>
+                    <option key={seatNum} value={seatNum} disabled={Boolean(occ)}>
                       Seat {seatNum} {occ ? `(${occ.displayName})` : '(Empty)'}
                     </option>
                   );

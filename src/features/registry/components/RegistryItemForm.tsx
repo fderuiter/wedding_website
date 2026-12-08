@@ -1,5 +1,5 @@
 'use client';
-import React, { useContext, useState, useRef } from 'react';
+import React, { useContext, useMemo, useState, useRef } from 'react';
 import Link from 'next/link';
 import { RegistryItem } from '../types';
 import { Icon } from '@/components/ui/Icon';
@@ -9,6 +9,10 @@ import { apiClient } from '@/lib/apiClient';
 import { FormGroup, Label, Input, FormMessage, Textarea, Checkbox, Select } from '@/components/ui/forms';
 import { ToastContext, type ToastContextValue } from '@/components/ui/ToastProvider';
 import { useFormPersist } from '@/hooks/useFormPersist';
+import {
+  matchPartnerStoreRegistryUrl,
+  type ExternalRegistryProvider,
+} from '@/utils/externalRegistryPresets';
 
 const FallbackToastContext = React.createContext<ToastContextValue | null>(null);
 import { formatCurrency } from '@/utils/intl';
@@ -30,6 +34,8 @@ interface RegistryItemFormProps {
   submitLabel?: string;
   /** Optional callback invoked when the user cancels editing or adding an item. */
   onCancel?: () => void;
+  /** Optional runtime flag indicating whether the groupGifting module is enabled. */
+  groupGiftingEnabled?: boolean;
   /** Optional runtime flag indicating whether Stripe card processing is configured. */
   cardCheckoutEnabled?: boolean;
   /** Optional site-wide default payment handle type fallback. */
@@ -38,6 +44,12 @@ interface RegistryItemFormProps {
   defaultPaymentHandle?: string | null;
   /** Optional server-side submission error to display inline in the form. */
   submitError?: string | null;
+  /** Optional callback to switch to the Store Link tab when a partner store registry URL is detected. */
+  onSwitchToStoreLink?: (_prefill: {
+    url: string;
+    provider: ExternalRegistryProvider;
+    name: string;
+  }) => void;
 }
 
 const defaultValues: Partial<RegistryItem> = {
@@ -76,10 +88,12 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
   isSubmitting = false,
   submitLabel,
   onCancel,
+  groupGiftingEnabled,
   cardCheckoutEnabled,
   defaultPaymentHandleType,
   defaultPaymentHandle,
   submitError = null,
+  onSwitchToStoreLink,
 }) => {
   const toastContext = useContext(ToastContext ?? FallbackToastContext);
   const storageKey =
@@ -156,15 +170,24 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
     ? `Cannot disable group gifting while partial contributions (${formatCurrency(activeContributedCents / 100)}) do not match whole item units (${formatCurrency(numericPrice > 0 ? numericPrice : 0)} each). Keep group gifting enabled, adjust the unit price to divide evenly into ${formatCurrency(activeContributedCents / 100)}, or reset claims from the Registry Dashboard first.`
     : null;
   const {
+    groupGiftingEnabled: detectedGroupGiftingEnabled,
     cardCheckoutEnabled: detectedCardCheckoutEnabled,
     defaultPaymentHandleType: detectedDefaultPaymentHandleType,
     defaultPaymentHandle: detectedDefaultPaymentHandle,
     isCapabilitiesLoading,
   } = useRegistryCapabilities({
     enabled:
-      (cardCheckoutEnabled === undefined || defaultPaymentHandle === undefined) &&
+      (cardCheckoutEnabled === undefined ||
+        defaultPaymentHandle === undefined ||
+        groupGiftingEnabled === undefined) &&
       isPayableGroupGift,
   });
+  const effectiveGroupGiftingEnabled =
+    groupGiftingEnabled !== undefined
+      ? groupGiftingEnabled
+      : isCapabilitiesLoading
+        ? undefined
+        : detectedGroupGiftingEnabled;
   const effectiveCardCheckoutEnabled =
     cardCheckoutEnabled !== undefined
       ? cardCheckoutEnabled
@@ -410,6 +433,11 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
     onCancel?.();
   };
 
+  const matchedStoreRegistry = useMemo(
+    () => matchPartnerStoreRegistryUrl(scrapeUrl),
+    [scrapeUrl]
+  );
+
   return (
     <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="form">
       <FormGroup className="col-span-1 md:col-span-2">
@@ -458,6 +486,33 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
                 )}
               </Button>
             </div>
+            {matchedStoreRegistry && onSwitchToStoreLink && (
+              <div
+                data-testid="store-link-handoff-banner"
+                className="mt-2 p-3 rounded-md bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-100 text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <p className="text-xs leading-relaxed">
+                  This looks like a partner store registry link ({matchedStoreRegistry.label}). Link it directly under{' '}
+                  <span className="font-semibold">Store Link</span> without product scraping.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="switch-to-store-link-button"
+                  onClick={() =>
+                    onSwitchToStoreLink({
+                      url: matchedStoreRegistry.normalizedUrl,
+                      provider: matchedStoreRegistry.provider,
+                      name: matchedStoreRegistry.defaultTitle,
+                    })
+                  }
+                  className="shrink-0"
+                >
+                  Switch to Store Link
+                </Button>
+              </div>
+            )}
             {scrapeError && (
               <div className="mt-2 p-3 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-sm flex flex-col gap-1" data-testid="scrape-error-banner" data-error-domain={scrapeErrorDomain || undefined}>
                 <div className="font-semibold flex items-center gap-1.5">
@@ -569,7 +624,34 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
             )}
           </FormGroup>
 
-          {effectiveCardCheckoutEnabled === false &&
+          {effectiveGroupGiftingEnabled === false && (
+            <div
+              role="alert"
+              data-testid="group-gifting-disabled-form-warning"
+              className="col-span-1 md:col-span-2 p-3.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-sm"
+            >
+              <div className="font-semibold flex items-center gap-1.5 mb-1">
+                <Icon name="AlertTriangle" className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>Group Gifting Is Currently Disabled</span>
+              </div>
+              <p className="text-xs leading-relaxed">
+                {isFund
+                  ? 'You can still save this cash/experience fund, but it will remain hidden from guests while Group Gifting is disabled.'
+                  : 'You can still save this physical item with Group Gifting checked, but guests will see it as a standard single-buyer gift (without partial contributions or payment handles) while Group Gifting is disabled.'}{' '}
+                Enable Group Gifting in{' '}
+                <Link
+                  href="/admin/dashboard/settings"
+                  className="font-semibold underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                >
+                  Site Settings
+                </Link>{' '}
+                to make group gifting and funds live for guests.
+              </p>
+            </div>
+          )}
+
+          {effectiveGroupGiftingEnabled !== false &&
+            effectiveCardCheckoutEnabled === false &&
             !(values.paymentHandle && values.paymentHandle.trim()) &&
             !(effectiveDefaultHandle && effectiveDefaultHandle.trim()) && (
             <div

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
 import { EnsureToastProvider, useToast } from '@/components/ui/ToastProvider';
 import type { SeatingTableDTO } from '../schemas';
+import type { AssignSeatOptions } from '../admin.service';
 import {
   type InvitationCodeDTO,
   formatGuestCustomAnswers,
@@ -117,6 +118,15 @@ type ActivePointerGesture =
     hasMoved: boolean;
   };
 
+interface DraggedSeatMeta {
+  guestId: string;
+  tableId: string;
+  seatNumber: number;
+  isCompanionSeat: boolean;
+  memberId?: string;
+  companionIndex: number;
+}
+
 interface FloorplanCanvasProps {
   tables: SeatingTableDTO[];
   guests?: InvitationCodeDTO[];
@@ -125,7 +135,12 @@ interface FloorplanCanvasProps {
   onSelectTable: (tableId: string | null) => void;
   onUpdateTablePosition: (tableId: string, x: number, y: number) => void;
   onUpdateTableRotation?: (tableId: string, rotation: number) => void;
-  onDropGuestOnTable: (guestId: string, tableId: string, seatNumber?: number) => void;
+  onDropGuestOnTable: (
+    guestId: string,
+    tableId: string,
+    seatNumber?: number,
+    options?: AssignSeatOptions
+  ) => void;
   onDropGuestsOnTable?: (guestIds: string[], tableId: string) => void;
   onUnassignGuest: (guestId: string) => void;
   searchQuery?: string;
@@ -191,6 +206,8 @@ function areTableDisplayPropsEqual(prev: SeatingTableDTO, next: SeatingTableDTO)
 interface ResolvedSeatSummary {
   assignedGuest: InvitationCodeDTO;
   isCompanionSeat: boolean;
+  memberId?: string;
+  companionIndex: number;
   seatDisplayLabel: string;
   seatInitials: string;
   dietaryBadges: DietaryBadgeInfo[];
@@ -229,7 +246,7 @@ interface FloorplanTableNodeProps {
   onSeatDragEnter: (e: React.DragEvent, tableId: string, seatNumber: number) => void;
   onSeatDragOver: (e: React.DragEvent, tableId: string, seatNumber: number) => void;
   onSeatDragLeave: (e: React.DragEvent, tableId: string, seatNumber: number) => void;
-  onSeatDragStart: (e: React.DragEvent, guestId: string) => void;
+  onSeatDragStart: (e: React.DragEvent, meta: DraggedSeatMeta) => void;
   onSeatDragEnd: (e: React.DragEvent) => void;
   onDropOnTable: (e: React.DragEvent, tableId: string, seatNumber?: number) => void;
   onSeatClick: (tableId: string, seatNumber: number, hasAssignedGuest: boolean) => void;
@@ -370,6 +387,8 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
         summaries[i] = {
           assignedGuest: occupant.guest,
           isCompanionSeat,
+          memberId: occupant.memberId,
+          companionIndex: occupant.companionIndex,
           seatDisplayLabel,
           seatInitials: getSeatInitials(seatDisplayLabel, isCompanionSeat),
           dietaryBadges,
@@ -495,7 +514,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
       const isMatch = assignedGuest ? matchingGuestIds.has(assignedGuest.id) : false;
       const isSeatDropTarget = dropTargetSeatNumber === i;
       const isSeatDropDisabled = isSeatDropTarget && isDropTargetBlocked;
-      const isDraggablePrimarySeat = Boolean(assignedGuest && !isCompanionSeat);
+      const isDraggableSeat = Boolean(assignedGuest);
       const coords = seatCoordinates[i];
       const seatX = coords ? coords.x : 0;
       const seatY = coords ? coords.y : 0;
@@ -506,7 +525,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
             type="button"
             tabIndex={0}
             role="button"
-            draggable={isDraggablePrimarySeat}
+            draggable={isDraggableSeat}
             data-table-id={table.id}
             data-seat-number={i}
             data-is-plus-one={isCompanionSeat ? 'true' : undefined}
@@ -518,15 +537,22 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
                 : `Seat ${i}: Empty`
             }
             onDragStart={
-              isDraggablePrimarySeat && assignedGuest
+              isDraggableSeat && assignedGuest
                 ? (e) => {
                   e.stopPropagation();
-                  onSeatDragStart(e, assignedGuest.id);
+                  onSeatDragStart(e, {
+                    guestId: assignedGuest.id,
+                    tableId: table.id,
+                    seatNumber: i,
+                    isCompanionSeat,
+                    memberId: occupant?.memberId,
+                    companionIndex: occupant?.companionIndex ?? -1,
+                  });
                 }
                 : undefined
             }
             onDragEnd={
-              isDraggablePrimarySeat
+              isDraggableSeat
                 ? (e) => {
                   e.stopPropagation();
                   onSeatDragEnd(e);
@@ -558,14 +584,12 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
             title={
               assignedGuest
                 ? isMatch
-                  ? `Seat ${i}: ${seatDisplayLabel}${dietarySummary ? ` (${dietarySummary})` : ''} (Search Match! Drag to open seat or double click to unassign)`
-                  : isDraggablePrimarySeat
-                    ? `Seat ${i}: ${seatDisplayLabel}${dietarySummary ? ` (${dietarySummary})` : ''} (Drag to open seat, double click, or press Enter/Space/Delete to unassign)`
-                    : `Seat ${i}: ${seatDisplayLabel}${dietarySummary ? ` (${dietarySummary})` : ''} (Double click or press Enter/Space/Delete to unassign)`
-                : `Seat ${i}: Empty (Drop guest or press Enter/Space to assign)`
+                  ? `Seat ${i}: ${seatDisplayLabel}${dietarySummary ? ` (${dietarySummary})` : ''} (Search Match! Click or press Enter/Space to move or swap, drag to open seat, or press Delete to unassign)`
+                  : `Seat ${i}: ${seatDisplayLabel}${dietarySummary ? ` (${dietarySummary})` : ''} (Click or press Enter/Space to move or swap, drag to open seat, double click or press Delete to unassign)`
+                : `Seat ${i}: Empty (Drop guest or click/press Enter/Space to assign)`
             }
             className={`absolute pointer-events-auto -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full border text-xs font-semibold flex items-center justify-center transition-all focus:outline-none focus:ring-2 focus:ring-primary ${
-              isDraggablePrimarySeat ? 'cursor-grab active:cursor-grabbing ' : ''
+              isDraggableSeat ? 'cursor-grab active:cursor-grabbing ' : ''
             }${
               isSeatDropTarget
                 ? isSeatDropDisabled
@@ -1033,6 +1057,7 @@ function FloorplanCanvasContent({
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [activeDropTarget, setActiveDropTarget] = useState<ActiveDropTarget | null>(null);
   const draggedGuestIdRef = useRef<string | null>(null);
+  const draggedSeatMetaRef = useRef<DraggedSeatMeta | null>(null);
   const [internalPlacementTableId, setInternalPlacementTableId] = useState<string | null>(null);
   const [measuredViewportBounds, setMeasuredViewportBounds] = useState<{
     width: number;
@@ -1794,6 +1819,7 @@ function FloorplanCanvasContent({
     (tableId: string, seatNumber: number, hasAssignedGuest: boolean) => {
       if (hasAssignedGuest) {
         canvasContextRef.current.onSelectTable(tableId);
+        canvasContextRef.current.onOpenSeatAssignModal?.(tableId, seatNumber);
       } else {
         canvasContextRef.current.onOpenSeatAssignModal?.(tableId, seatNumber);
       }
@@ -1820,21 +1846,7 @@ function FloorplanCanvasContent({
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.stopPropagation();
-        if (assignedGuest) {
-          void (async () => {
-            const confirmed = await canvasContextRef.current.confirm(
-              `Remove ${assignedGuest.guestName} from ${table.name} (Seat ${seatNumber})?`
-            );
-            if (confirmed) {
-              canvasContextRef.current.onUnassignGuest(assignedGuest.id);
-              setLiveAnnouncement(
-                `${assignedGuest.guestName} unassigned from ${table.name} Seat ${seatNumber}`
-              );
-            }
-          })();
-        } else {
-          canvasContextRef.current.onOpenSeatAssignModal?.(table.id, seatNumber);
-        }
+        canvasContextRef.current.onOpenSeatAssignModal?.(table.id, seatNumber);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && assignedGuest) {
         e.preventDefault();
         e.stopPropagation();
@@ -1846,16 +1858,18 @@ function FloorplanCanvasContent({
   );
 
   // HTML5 Drag and Drop Handlers for Seated Draggables and Dropzones
-  const handleSeatDragStart = useCallback((e: React.DragEvent, guestId: string) => {
-    draggedGuestIdRef.current = guestId;
+  const handleSeatDragStart = useCallback((e: React.DragEvent, meta: DraggedSeatMeta) => {
+    draggedGuestIdRef.current = meta.guestId;
+    draggedSeatMetaRef.current = meta;
     if (e.dataTransfer) {
-      e.dataTransfer.setData('text/plain', guestId);
+      e.dataTransfer.setData('text/plain', meta.guestId);
       e.dataTransfer.effectAllowed = 'move';
     }
   }, []);
 
   const handleSeatDragEnd = useCallback(() => {
     draggedGuestIdRef.current = null;
+    draggedSeatMetaRef.current = null;
     setActiveDropTarget(null);
   }, []);
 
@@ -2007,7 +2021,9 @@ function FloorplanCanvasContent({
       e.preventDefault();
       e.stopPropagation();
       const activeSeatDragId = draggedGuestIdRef.current;
+      const activeSeatMeta = draggedSeatMetaRef.current;
       draggedGuestIdRef.current = null;
+      draggedSeatMetaRef.current = null;
       setActiveDropTarget(null);
       const rawData =
         (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '') || activeSeatDragId || '';
@@ -2072,6 +2088,15 @@ function FloorplanCanvasContent({
         if (seatNumber !== undefined) {
           const currentOccupant = resolved.get(seatNumber);
           if (
+            activeSeatMeta &&
+            activeSeatMeta.guestId === guestId &&
+            activeSeatMeta.tableId === tableId &&
+            activeSeatMeta.seatNumber === seatNumber
+          ) {
+            return;
+          }
+          if (
+            !activeSeatMeta &&
             currentOccupant &&
             currentOccupant.guest.id === guestId &&
             !currentOccupant.isCompanion
@@ -2080,7 +2105,7 @@ function FloorplanCanvasContent({
           }
           if (isSeatedMove && currentOccupant && currentOccupant.guest.id !== guestId) {
             setLiveAnnouncement(
-              `Seat ${seatNumber} on "${targetTable.name}" is already occupied. Drop onto an open seat.`
+              `Seat ${seatNumber} on "${targetTable.name}" is already occupied. Click the seat or press Enter to swap.`
             );
             return;
           }
@@ -2105,6 +2130,21 @@ function FloorplanCanvasContent({
           );
           return;
         }
+      }
+
+      if (
+        activeSeatMeta &&
+        activeSeatMeta.guestId === guestId &&
+        activeSeatMeta.isCompanionSeat &&
+        activeSeatMeta.tableId === tableId &&
+        seatNumber !== undefined
+      ) {
+        dropSingle(guestId, tableId, seatNumber, {
+          scope: 'attendee',
+          memberId: activeSeatMeta.memberId ?? null,
+          companionIndex: activeSeatMeta.companionIndex,
+        });
+        return;
       }
 
       dropSingle(guestId, tableId, seatNumber);

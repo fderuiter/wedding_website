@@ -31,7 +31,7 @@ function isOverlayTabbableVisible(el: HTMLElement): boolean {
   return true;
 }
 
-export function getOverlayTabbableElements(root: ParentNode): HTMLElement[] {
+function getOverlayTabbableElements(root: ParentNode): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(OVERLAY_TABBABLE_SELECTORS)).filter(
     isOverlayTabbableVisible
   );
@@ -148,34 +148,6 @@ function syncModalInertState(): void {
   } finally {
     isSyncingModalInert = false;
   }
-}
-
-export function useModalInert(
-  isOpen: boolean,
-  rootRef: RefObject<HTMLElement | null>,
-  allowToastInteraction = true
-): void {
-  const id = useId();
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const entry: ModalInertEntry = {
-      id,
-      getRootElement: () => rootRef.current,
-      allowToastInteraction,
-    };
-    modalInertStack.push(entry);
-    syncModalInertState();
-
-    return () => {
-      const idx = modalInertStack.findIndex((item) => item.id === id);
-      if (idx !== -1) {
-        modalInertStack.splice(idx, 1);
-      }
-      syncModalInertState();
-    };
-  }, [isOpen, id, rootRef, allowToastInteraction]);
 }
 
 interface UseOverlayOptions {

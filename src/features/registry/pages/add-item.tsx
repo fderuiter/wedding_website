@@ -18,6 +18,7 @@ import { useAdminRegistry } from '@/hooks/admin/useAdminRegistry';
 import { AdminEditorContainer } from '@/components/admin/AdminEditorContainer';
 import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { useToast } from '@/components/ui/ToastProvider';
+import type { ExternalRegistryProvider } from '@/utils/externalRegistryPresets';
 
 export type AddItemTab = 'single' | 'store-link' | 'batch' | 'csv';
 
@@ -62,10 +63,24 @@ const ADD_ITEM_TABS = [
 export default function AddRegistryItemPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<AddItemTab>('single');
+  const [storeLinkPrefill, setStoreLinkPrefill] = useState<{
+    url: string;
+    provider: ExternalRegistryProvider;
+    name: string;
+  } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmittingStore, setIsSubmittingStore] = useState(false);
   const { create, createStoreRegistry } = useAdminRegistry();
   const { addToast } = useToast();
+
+  const handleSwitchToStoreLink = (prefill: {
+    url: string;
+    provider: ExternalRegistryProvider;
+    name: string;
+  }) => {
+    setStoreLinkPrefill(prefill);
+    setActiveTab('store-link');
+  };
 
   const handleAddSingle = async (values: Partial<RegistryItem>) => {
     setIsSubmitting(true);
@@ -119,6 +134,7 @@ export default function AddRegistryItemPage() {
             mode="add"
             onSubmit={handleAddSingle}
             onCancel={() => router.push('/admin/dashboard/registry')}
+            onSwitchToStoreLink={handleSwitchToStoreLink}
             isSubmitting={isSubmitting}
             submitLabel="Add Item"
           />
@@ -136,6 +152,8 @@ export default function AddRegistryItemPage() {
             </p>
           </div>
           <ExternalRegistryForm
+            initialValues={storeLinkPrefill ?? undefined}
+            persistKey="registry_external_store_add_draft"
             onSubmit={handleAddStoreRegistry}
             onCancel={() => router.push('/admin/dashboard/registry')}
             isSubmitting={isSubmittingStore}
@@ -147,7 +165,10 @@ export default function AddRegistryItemPage() {
 
       {activeTab === 'batch' && (
         <SegmentedTabPanel id="panel-batch" tabId="tab-batch">
-          <BatchUrlScraper onSuccess={() => router.push('/admin/dashboard/registry')} />
+          <BatchUrlScraper
+            onSuccess={() => router.push('/admin/dashboard/registry')}
+            onSwitchToStoreLink={handleSwitchToStoreLink}
+          />
         </SegmentedTabPanel>
       )}
 

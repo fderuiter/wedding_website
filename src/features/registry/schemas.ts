@@ -600,7 +600,7 @@ export const ExternalRegistryUrlSchema = z
   .min(1, 'Registry URL is required.')
   .max(2000, 'Registry URL must be under 2000 characters.')
   .refine((val) => isValidExternalRegistryUrl(val), {
-    message: 'Registry URL must start with https:// or http://.',
+    message: 'Registry URL must be a valid domain or start with https:// or http://.',
   })
   .transform((val) => sanitizeExternalRegistryHref(val) ?? val);
 

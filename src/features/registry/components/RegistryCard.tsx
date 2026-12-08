@@ -28,6 +28,8 @@ interface RegistryCardProps {
   onPrefetch?: () => void;
   /** Whether the user is an admin. */
   isAdmin?: boolean;
+  /** Whether the groupGifting module is enabled. */
+  groupGiftingEnabled?: boolean;
   /** Whether runtime Stripe card processing is configured. */
   cardCheckoutEnabled?: boolean;
   /** Optional site-wide default payment handle type fallback. */
@@ -57,6 +59,7 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
   onClick,
   onPrefetch,
   isAdmin,
+  groupGiftingEnabled = true,
   cardCheckoutEnabled,
   defaultPaymentHandleType,
   defaultPaymentHandle,
@@ -67,11 +70,15 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
   const status = getRegistryItemStatus(item);
   const isClaimed = status === 'claimed' || status === 'fullyFunded';
   const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
-  const isPayableGroupGift = Boolean(isFund || item.isGroupGift);
-  const effectiveHandle = resolveEffectivePaymentHandle(item, {
-    defaultPaymentHandleType,
-    defaultPaymentHandle,
-  });
+  const effectiveIsFund = groupGiftingEnabled && isFund;
+  const effectiveIsGroupGift = groupGiftingEnabled && item.isGroupGift;
+  const isPayableGroupGift = Boolean(effectiveIsFund || effectiveIsGroupGift);
+  const effectiveHandle = groupGiftingEnabled
+    ? resolveEffectivePaymentHandle(item, {
+      defaultPaymentHandleType,
+      defaultPaymentHandle,
+    })
+    : { paymentHandleType: null, paymentHandle: null };
   const isUnconfiguredGroupGift =
     isPayableGroupGift &&
     !item.isSample &&
@@ -179,12 +186,12 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
         </Heading>
         <div className="flex items-center justify-between gap-2">
           <p className="text-base text-muted font-medium">{item.category}</p>
-          {item.itemType === 'CASH_FUND' && (
+          {effectiveIsFund && item.itemType === 'CASH_FUND' && (
             <span className="bg-badge text-badge-text border border-card-border text-xs font-bold px-2 py-0.5 rounded-full">
               Cash Fund
             </span>
           )}
-          {item.itemType === 'EXPERIENCE_FUND' && (
+          {effectiveIsFund && item.itemType === 'EXPERIENCE_FUND' && (
             <span className="bg-badge text-badge-text border border-card-border text-xs font-bold px-2 py-0.5 rounded-full">
               Experience Fund
             </span>
@@ -201,7 +208,7 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
             </span>
           )}
         </div>
-        {item.isGroupGift && !isClaimed && (
+        {effectiveIsGroupGift && !isClaimed && (
           <div className="mt-1 flex flex-col gap-1">
             <div className="flex items-center justify-between text-base text-secondary font-semibold">
               <span>
@@ -255,9 +262,9 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
               variant="primary"
               size="sm"
               onClick={handleContribute}
-              aria-label={`Contribute to ${item.name}`}
+              aria-label={groupGiftingEnabled ? `Contribute to ${item.name}` : `Claim ${item.name}`}
             >
-              Contribute
+              {groupGiftingEnabled ? 'Contribute' : 'Claim Gift'}
             </Button>
           </div>
         )}

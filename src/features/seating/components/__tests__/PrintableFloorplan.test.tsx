@@ -662,5 +662,82 @@ describe('PrintableFloorplan component', () => {
 
       expect(await axe(container)).toHaveNoViolations();
     });
+
+    it('shades exact relational HouseholdMember seats in PrintableFloorplanSvg and renders split-household badges in PrintableUnassignedSection', () => {
+      const relationalTable: SeatingTableDTO = {
+        id: 'tbl-rel-print',
+        name: 'Table 1',
+        shape: 'round',
+        capacity: 6,
+        x: 100,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [
+          createMockInvitationCode({
+            id: 'rel-seated-1',
+            guestName: 'Elena Rostova',
+            tableId: 'tbl-rel-print',
+            seatNumber: 1,
+            plusOneSeatNumbers: [4],
+            plusOneAllocations: 1,
+            used: true,
+            extraFields: { attending: true },
+            members: [
+              { id: 'm1', fullName: 'Elena Rostova', role: 'PRIMARY', displayOrder: 0, seatNumber: 1, tags: [] },
+              { id: 'm2', fullName: 'Claire Bennett', role: 'PARTNER', displayOrder: 1, seatNumber: 4, tags: [] },
+            ],
+          } as Partial<InvitationCodeDTO>),
+        ],
+      };
+
+      const splitUnassigned = createMockInvitationCode({
+        id: 'u-split-print',
+        code: 'SPLIT2',
+        guestName: 'Rohan Patel',
+        used: true,
+        plusOneAllocations: 2,
+        members: [
+          { id: 'mr', fullName: 'Rohan Patel', role: 'PRIMARY', displayOrder: 0, seatNumber: null, dietaryNotes: 'Gluten free', tags: [] },
+          { id: 'mm', fullName: 'Maya Patel', role: 'PARTNER', displayOrder: 1, seatNumber: null, dietaryNotes: 'Nut allergy, dairy-free', tags: [] },
+          { id: 'ma', fullName: 'Aarav Patel', role: 'CHILD', displayOrder: 2, seatNumber: null, tags: ['Kids meal'] },
+        ],
+        subEventRsvps: [
+          {
+            id: 'rsvp-p',
+            subEventId: 'ev-1',
+            status: 'attending',
+            memberRsvps: [
+              { householdMemberId: 'mr', status: 'declined' },
+              { householdMemberId: 'mm', status: 'attending' },
+              { householdMemberId: 'ma', status: 'attending' },
+            ],
+          },
+        ],
+      } as Partial<InvitationCodeDTO>);
+
+      const { container } = render(
+        <PrintableFloorplan tables={[relationalTable]} unassignedGuests={[splitUnassigned]} />
+      );
+
+      // Seats 1 and 4 are occupied; Seats 2, 3, 5, 6 are empty
+      const seatCircles = container.querySelectorAll(
+        '[data-testid="printable-svg-table"][data-table-id="tbl-rel-print"] [data-testid="printable-svg-seat"]'
+      );
+      expect(seatCircles).toHaveLength(6);
+      expect(seatCircles[0]).toHaveAttribute('data-occupied', 'true');
+      expect(seatCircles[1]).toHaveAttribute('data-occupied', 'false');
+      expect(seatCircles[2]).toHaveAttribute('data-occupied', 'false');
+      expect(seatCircles[3]).toHaveAttribute('data-occupied', 'true');
+
+      // PrintableUnassignedSection omits declined primary host and shows NF/DF/KIDS badges
+      expect(screen.getByText(/Maya Patel/)).toBeInTheDocument();
+      expect(screen.queryByText(/Rohan Patel/)).not.toBeInTheDocument();
+      expect(screen.getByText(/NF/)).toBeInTheDocument();
+      expect(screen.getByText(/DF/)).toBeInTheDocument();
+      expect(screen.getByText(/KIDS/)).toBeInTheDocument();
+    });
   });
 });

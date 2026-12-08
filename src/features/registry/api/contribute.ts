@@ -26,6 +26,12 @@ import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { getStripeInstance } from '@/lib/stripe';
 import { checkAuthLockout, recordAuthFailure } from '@/utils/rateLimit';
 import { signContributorActionToken } from '../lib/contributorToken';
+import {
+  hasWholeUnitInventory,
+  isRegistryFundItem,
+  isWholeUnitContributionAmount,
+  projectGuestRegistryItem,
+} from '../lib/groupGiftingProjection';
 import type { GuestClaimActions } from '../types';
 import {
   extractShippingAddressFromConfig,
@@ -119,14 +125,20 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   if (!isFeatureEnabled('groupGifting', config.modules)) {
-    if (targetItem && (targetItem.isGroupGift || amount < targetItem.price)) {
+    if (
+      targetItem &&
+      (isRegistryFundItem(targetItem) ||
+        !isWholeUnitContributionAmount(targetItem.price, amount) ||
+        (targetItem.isGroupGift && !hasWholeUnitInventory(targetItem)))
+    ) {
       throw new ApiError(400, 'Group gifting is currently disabled.');
     }
   }
 
+  const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
   const isFund =
     targetItem?.itemType === 'CASH_FUND' || targetItem?.itemType === 'EXPERIENCE_FUND';
-  const isPayableGroupGift = Boolean(isFund || targetItem?.isGroupGift);
+  const isPayableGroupGift = Boolean(groupGiftingEnabled && (isFund || targetItem?.isGroupGift));
   const effectiveHandle = resolveEffectivePaymentHandle(targetItem, config);
 
   if (isPayableGroupGift && !paymentIntentId && !effectiveHandle.paymentHandle) {
@@ -374,5 +386,10 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     }
   }
 
-  return NextResponse.json(projectViewerRegistryItem(updatedItem, isAdmin, claimActions));
+  const projectedResponseItem =
+    !isAdmin && !groupGiftingEnabled
+      ? (projectGuestRegistryItem(updatedItem, false) ?? updatedItem)
+      : updatedItem;
+
+  return NextResponse.json(projectViewerRegistryItem(projectedResponseItem, isAdmin, claimActions));
 }, { limit: 20, windowMs: 60 * 1000, keyPrefix: 'registry-contribute', ipLimit: 20 });

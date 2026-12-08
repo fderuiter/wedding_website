@@ -1,8 +1,16 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
-import { Checkbox, FormGroup, Input, Label, Textarea } from '@/components/ui/forms';
+import {
+  Checkbox,
+  FormGroup,
+  Input,
+  Label,
+  Textarea,
+  focusFirstInvalidControl,
+} from '@/components/ui/forms';
+import { useFormPersist } from '@/hooks/useFormPersist';
 import {
   EXTERNAL_REGISTRY_PRESETS,
   getExternalRegistryPreset,
@@ -26,6 +34,16 @@ export interface ExternalRegistryFormProps {
   isSubmitting?: boolean;
   submitLabel?: string;
   idPrefix?: string;
+  persistKey?: string;
+  onDirtyChange?: (_isDirty: boolean) => void;
+}
+
+interface ExternalRegistryDraft {
+  provider: ExternalRegistryProvider;
+  name: string;
+  url: string;
+  note: string;
+  isVisible: boolean;
 }
 
 const PRESET_DEFAULT_TITLES = new Set(
@@ -39,34 +57,96 @@ export function ExternalRegistryForm({
   isSubmitting = false,
   submitLabel = 'Save Store Registry',
   idPrefix,
+  persistKey,
+  onDirtyChange,
 }: ExternalRegistryFormProps) {
   const generatedId = useId();
   const prefix = idPrefix ?? `external-registry-${generatedId}`;
+  const formRef = useRef<HTMLFormElement>(null);
 
   const initialPreset = getExternalRegistryPreset(initialValues?.provider ?? 'amazon');
-  const [provider, setProvider] = useState<ExternalRegistryProvider>(initialPreset.id);
-  const [name, setName] = useState<string>(
-    initialValues?.name ?? initialPreset.defaultTitle,
+  const baselineValues = useMemo<ExternalRegistryDraft>(
+    () => ({
+      provider: initialPreset.id,
+      name: initialValues?.name ?? initialPreset.defaultTitle,
+      url: initialValues?.url ?? '',
+      note: initialValues?.note ?? '',
+      isVisible: initialValues?.isVisible !== false,
+    }),
+    [
+      initialPreset.defaultTitle,
+      initialPreset.id,
+      initialValues?.isVisible,
+      initialValues?.name,
+      initialValues?.note,
+      initialValues?.url,
+    ],
   );
-  const [url, setUrl] = useState<string>(initialValues?.url ?? '');
-  const [note, setNote] = useState<string>(initialValues?.note ?? '');
-  const [isVisible, setIsVisible] = useState<boolean>(
-    initialValues?.isVisible !== false,
+
+  const [draft, setDraft, clearPersistedState] = useFormPersist<ExternalRegistryDraft>(
+    persistKey ?? `external-registry-ephemeral-${prefix}`,
+    baselineValues,
+    { enabled: Boolean(persistKey) },
   );
+
+  const lastAppliedPrefillUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    const incomingUrl = initialValues?.url?.trim();
+    if (
+      persistKey &&
+      incomingUrl &&
+      incomingUrl !== lastAppliedPrefillUrlRef.current
+    ) {
+      lastAppliedPrefillUrlRef.current = incomingUrl;
+      const incomingPreset = getExternalRegistryPreset(
+        initialValues?.provider ?? 'amazon',
+      );
+      setDraft((prev) => ({
+        ...prev,
+        provider: incomingPreset.id,
+        name: initialValues?.name ?? incomingPreset.defaultTitle,
+        url: incomingUrl,
+      }));
+    }
+  }, [initialValues?.name, initialValues?.provider, initialValues?.url, persistKey, setDraft]);
+
+  const { provider, name, url, note, isVisible } = draft;
   const [nameError, setNameError] = useState<string | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [validationErrorTick, setValidationErrorTick] = useState(0);
+
+  const isDirty =
+    provider !== baselineValues.provider ||
+    name !== baselineValues.name ||
+    url !== baselineValues.url ||
+    note !== baselineValues.note ||
+    isVisible !== baselineValues.isVisible;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (validationErrorTick > 0) {
+      focusFirstInvalidControl(formRef.current);
+    }
+  }, [validationErrorTick]);
 
   const activePreset = getExternalRegistryPreset(provider);
 
   const handleSelectPreset = (nextProvider: ExternalRegistryProvider) => {
     const nextPreset = getExternalRegistryPreset(nextProvider);
-    setProvider(nextProvider);
-    setName((currentName) => {
-      const trimmed = currentName.trim();
-      if (!trimmed || PRESET_DEFAULT_TITLES.has(trimmed)) {
-        return nextPreset.defaultTitle;
-      }
-      return currentName;
+    setDraft((prev) => {
+      const trimmed = prev.name.trim();
+      const nextName =
+        !trimmed || PRESET_DEFAULT_TITLES.has(trimmed)
+          ? nextPreset.defaultTitle
+          : prev.name;
+      return {
+        ...prev,
+        provider: nextProvider,
+        name: nextName,
+      };
     });
     if (nameError && nextPreset.defaultTitle) {
       setNameError(null);
@@ -95,6 +175,7 @@ export function ExternalRegistryForm({
     }
 
     if (hasError || !safeUrl) {
+      setValidationErrorTick((tick) => tick + 1);
       return;
     }
 
@@ -105,6 +186,12 @@ export function ExternalRegistryForm({
       note: note.trim() ? note.trim() : null,
       isVisible,
     });
+    clearPersistedState();
+  };
+
+  const handleCancelClick = () => {
+    clearPersistedState();
+    onCancel?.();
   };
 
   const nameErrorId = `${prefix}-name-error`;
@@ -112,7 +199,7 @@ export function ExternalRegistryForm({
   const urlErrorId = `${prefix}-url-error`;
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="space-y-5">
+    <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-5">
       <fieldset>
         <legend className="text-sm font-semibold text-foreground mb-2">
           Quick Retailer Presets
@@ -148,8 +235,9 @@ export function ExternalRegistryForm({
           maxLength={120}
           value={name}
           onChange={(e) => {
-            setName(e.target.value);
-            if (nameError && e.target.value.trim()) {
+            const nextValue = e.target.value;
+            setDraft((prev) => ({ ...prev, name: nextValue }));
+            if (nameError && nextValue.trim()) {
               setNameError(null);
             }
           }}
@@ -161,7 +249,6 @@ export function ExternalRegistryForm({
         {nameError && (
           <p
             id={nameErrorId}
-            role="alert"
             className="text-xs font-medium text-red-700 dark:text-red-300 mt-1"
           >
             {nameError}
@@ -178,8 +265,9 @@ export function ExternalRegistryForm({
           maxLength={2000}
           value={url}
           onChange={(e) => {
-            setUrl(e.target.value);
-            if (urlError && sanitizeExternalRegistryHref(e.target.value)) {
+            const nextValue = e.target.value;
+            setDraft((prev) => ({ ...prev, url: nextValue }));
+            if (urlError && sanitizeExternalRegistryHref(nextValue)) {
               setUrlError(null);
             }
           }}
@@ -189,12 +277,11 @@ export function ExternalRegistryForm({
           required
         />
         <p id={urlHintId} className="text-xs text-muted-text mt-1">
-          Paste your public store registry share link (https:// or http://). Saved directly without product scraping.
+          Paste your public store registry share link (e.g., www.amazon.com/wedding/share/... or https://...). Saved directly without product scraping.
         </p>
         {urlError && (
           <p
             id={urlErrorId}
-            role="alert"
             className="text-xs font-medium text-red-700 dark:text-red-300 mt-1"
           >
             {urlError}
@@ -209,7 +296,10 @@ export function ExternalRegistryForm({
           rows={2}
           maxLength={300}
           value={note}
-          onChange={(e) => setNote(e.target.value)}
+          onChange={(e) => {
+            const nextValue = e.target.value;
+            setDraft((prev) => ({ ...prev, note: nextValue }));
+          }}
           placeholder={activePreset.notePlaceholder}
         />
       </FormGroup>
@@ -218,7 +308,10 @@ export function ExternalRegistryForm({
         <Checkbox
           id={`${prefix}-visible`}
           checked={isVisible}
-          onChange={(e) => setIsVisible(e.target.checked)}
+          onChange={(e) => {
+            const nextChecked = e.target.checked;
+            setDraft((prev) => ({ ...prev, isVisible: nextChecked }));
+          }}
         />
         <Label htmlFor={`${prefix}-visible`} className="font-normal cursor-pointer">
           Display on public registry directory
@@ -231,7 +324,7 @@ export function ExternalRegistryForm({
             type="button"
             variant="outline"
             disabled={isSubmitting}
-            onClick={onCancel}
+            onClick={handleCancelClick}
           >
             Cancel
           </Button>
