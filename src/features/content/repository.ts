@@ -9,6 +9,7 @@ import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
 import {
   buildApprovedPhotoNodeData,
+  formatGuestPhotoFallbackLabel,
   normalizeRawRecordDates,
   type PhotoMetadataOverrides,
 } from '@/utils/photoMetadata';
@@ -636,6 +637,14 @@ export class ContentRepository implements IContentRepository {
             },
           });
           for (const node of existingEditedNodes) {
+            const currentNodeData =
+              node.data && typeof node.data === 'object' && !Array.isArray(node.data)
+                ? (node.data as Record<string, unknown>)
+                : {};
+            const previousAutoLabel = formatGuestPhotoFallbackLabel(
+              currentNodeData.caption,
+              currentNodeData.uploaderName
+            );
             const nextData = buildApprovedPhotoNodeData(node, pendingEdits?.[node.id]);
             const updated = await tx.contentNode.update({
               where: { id: node.id },
@@ -643,10 +652,24 @@ export class ContentRepository implements IContentRepository {
             });
             if (nextData.mediaId && nextData.altText && typeof tx.media?.update === 'function') {
               try {
-                await tx.media.update({
-                  where: { id: String(nextData.mediaId) },
-                  data: { altText: String(nextData.altText) },
-                });
+                const existingMedia =
+                  typeof tx.media?.findUnique === 'function'
+                    ? await tx.media.findUnique({ where: { id: String(nextData.mediaId) } })
+                    : undefined;
+                const existingMediaAlt =
+                  typeof existingMedia?.altText === 'string' ? existingMedia.altText.trim() : '';
+                const shouldSyncMediaAlt =
+                  existingMedia !== undefined && existingMedia !== null
+                    ? !existingMedia.isDecorative &&
+                      (!existingMediaAlt || existingMediaAlt === previousAutoLabel)
+                    : !currentNodeData.altText ||
+                      String(currentNodeData.altText).trim() === previousAutoLabel;
+                if (shouldSyncMediaAlt) {
+                  await tx.media.update({
+                    where: { id: String(nextData.mediaId) },
+                    data: { altText: String(nextData.altText) },
+                  });
+                }
               } catch {
                 // Ignore optional media altText sync failure
               }

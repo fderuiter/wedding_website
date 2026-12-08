@@ -13,16 +13,22 @@ const targetHelperPath = path.join(standaloneDir, 'socket-ip-boundary.js');
 
 const PATCH_MARKER = '/* wedding_website:socket-ip-boundary */';
 
-if (fs.existsSync(standaloneServerPath) && fs.existsSync(sourceHelperPath)) {
-  fs.copyFileSync(sourceHelperPath, targetHelperPath);
+if (!fs.existsSync(standaloneServerPath)) {
+  throw new Error(`Standalone server entrypoint not found: ${standaloneServerPath}`);
+}
 
-  const serverContent = fs.readFileSync(standaloneServerPath, 'utf8');
-  if (!serverContent.includes(PATCH_MARKER)) {
-    const usesEsmImport = /^\s*import\s+/m.test(serverContent);
-    const preamble = usesEsmImport
-      ? `${PATCH_MARKER}\nimport { installHttpSocketIpBoundary } from './socket-ip-boundary.js';\ninstallHttpSocketIpBoundary();\n`
-      : `${PATCH_MARKER}\nimport('./socket-ip-boundary.js').then((m) => m.installHttpSocketIpBoundary());\n`;
+if (!fs.existsSync(sourceHelperPath)) {
+  throw new Error(`Socket IP boundary helper not found: ${sourceHelperPath}`);
+}
 
-    fs.writeFileSync(standaloneServerPath, `${preamble}${serverContent}`, 'utf8');
-  }
+fs.copyFileSync(sourceHelperPath, targetHelperPath);
+
+const serverContent = fs.readFileSync(standaloneServerPath, 'utf8');
+if (!serverContent.includes(PATCH_MARKER)) {
+  const usesEsmImport = /^\s*import\s+/m.test(serverContent);
+  const preamble = usesEsmImport
+    ? `${PATCH_MARKER}\nimport { installHttpSocketIpBoundary } from './socket-ip-boundary.js';\ninstallHttpSocketIpBoundary();\n`
+    : `${PATCH_MARKER}\nimport('./socket-ip-boundary.js').then((m) => m.installHttpSocketIpBoundary());\n`;
+
+  fs.writeFileSync(standaloneServerPath, `${preamble}${serverContent}`, 'utf8');
 }

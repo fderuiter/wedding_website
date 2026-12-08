@@ -154,45 +154,62 @@ export function spawnBufferedCommand({
  * @param {number} options.concurrency
  * @param {(item: TItem, index: number, signal: AbortSignal) => Promise<TResult>} options.runItem
  * @param {(item: TItem, result: TResult, index: number) => void} [options.onSuccess]
+ * @param {AbortSignal} [options.signal]
  * @returns {Promise<{ failed: null | { item: TItem, index: number, error: unknown } }>}
  */
-export async function runBoundedPool({ items, concurrency, runItem, onSuccess }) {
-  if (items.length === 0) {
+export async function runBoundedPool({ items, concurrency, runItem, onSuccess, signal }) {
+  if (items.length === 0 || signal?.aborted) {
     return { failed: null };
   }
 
   const workerCount = Math.max(1, Math.min(items.length, concurrency));
   const abortController = new AbortController();
+  const onExternalAbort = () => {
+    abortController.abort();
+  };
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
   let nextIndex = 0;
   /** @type {null | { item: TItem, index: number, error: unknown }} */
   let firstFailure = null;
 
-  const workers = Array.from({ length: workerCount }, async () => {
-    while (!abortController.signal.aborted) {
-      const currentIndex = nextIndex++;
-      if (currentIndex >= items.length) {
-        return;
-      }
-
-      const item = items[currentIndex];
-      try {
-        const result = await runItem(item, currentIndex, abortController.signal);
-        if (abortController.signal.aborted) {
+  try {
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!abortController.signal.aborted) {
+        const currentIndex = nextIndex++;
+        if (currentIndex >= items.length) {
           return;
         }
-        if (onSuccess) {
-          onSuccess(item, result, currentIndex);
-        }
-      } catch (error) {
-        if (firstFailure === null) {
-          firstFailure = { item, index: currentIndex, error };
-          abortController.abort();
-        }
-        return;
-      }
-    }
-  });
 
-  await Promise.allSettled(workers);
-  return { failed: firstFailure };
+        const item = items[currentIndex];
+        try {
+          const result = await runItem(item, currentIndex, abortController.signal);
+          if (abortController.signal.aborted) {
+            return;
+          }
+          if (onSuccess) {
+            onSuccess(item, result, currentIndex);
+          }
+        } catch (error) {
+          if (abortController.signal.aborted) {
+            return;
+          }
+          if (firstFailure === null) {
+            firstFailure = { item, index: currentIndex, error };
+            abortController.abort();
+          }
+          return;
+        }
+      }
+    });
+
+    await Promise.allSettled(workers);
+    return { failed: firstFailure };
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }

@@ -477,6 +477,7 @@ describe('RegistryRepository', () => {
       expect(item.amountContributed).toBe(50);
       expect(tx.registryItem.findUnique).toHaveBeenCalledWith({
         where: { id: '1' },
+        include: { contributors: true },
       });
       expect(tx.registryItem.update).toHaveBeenCalledWith({
         where: { id: '1' },

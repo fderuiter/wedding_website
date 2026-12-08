@@ -4057,4 +4057,168 @@ exit 0
     expect(fs.readFileSync(outputFile, 'utf8')).toContain(`previous_image_tag=${c1Sha}`);
     expect(fs.readFileSync(outputFile, 'utf8')).toContain('previous_tag_source=git-parent-sha');
   });
+
+  it('anchors standalone-target to attested digest provenance, fails closed on image_tag or commit_sha mismatch, and skips duplicate attestation lookups', () => {
+    const standaloneTargetScript = extractStepRunScript(
+      deployProviderYml,
+      'Resolve Standalone Promotion Commit & Main Ancestry'
+    );
+
+    const parsedDeployProvider = parseDocument(deployProviderYml, { version: '1.2', strict: true }).toJS() as {
+      jobs?: {
+        preflight?: {
+          steps?: Array<{ id?: string; env?: Record<string, string> }>;
+        };
+      };
+    };
+    const standaloneStep = parsedDeployProvider.jobs?.preflight?.steps?.find(
+      (step) => step.id === 'standalone-target'
+    );
+    expect(standaloneStep?.env?.ATTESTED_SOURCE_REVISION).toBe(
+      '${{ steps.provenance.outputs.source_revision }}'
+    );
+    expect(standaloneStep?.env?.INPUT_COMMIT_SHA).toBe('${{ inputs.commit_sha }}');
+
+    const bareOrigin = path.join(tempDir, 'origin-standalone-anchor.git');
+    const workRepo = path.join(tempDir, 'work-standalone-anchor');
+    spawnSync('git', ['init', '--bare', bareOrigin], { stdio: 'pipe' });
+    spawnSync('git', ['init', '-b', 'main', workRepo], { stdio: 'pipe' });
+    copyReleaseGateScripts(workRepo);
+    spawnSync('git', ['-C', workRepo, 'config', 'user.email', 'ci@example.com'], { stdio: 'pipe' });
+    spawnSync('git', ['-C', workRepo, 'config', 'user.name', 'CI Bot'], { stdio: 'pipe' });
+    spawnSync('git', ['-C', workRepo, 'remote', 'add', 'origin', bareOrigin], { stdio: 'pipe' });
+
+    fs.writeFileSync(path.join(workRepo, 'app.txt'), 'commit-a-migrated\n');
+    spawnSync('git', ['-C', workRepo, 'add', 'app.txt'], { stdio: 'pipe' });
+    spawnSync('git', ['-C', workRepo, 'commit', '-m', 'commit A migrated'], { stdio: 'pipe' });
+    const commitASha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['-C', workRepo, 'tag', 'v1.0.0', commitASha], { stdio: 'pipe' });
+
+    fs.writeFileSync(path.join(workRepo, 'app.txt'), 'commit-b-unmigrated\n');
+    spawnSync('git', ['-C', workRepo, 'add', 'app.txt'], { stdio: 'pipe' });
+    spawnSync('git', ['-C', workRepo, 'commit', '-m', 'commit B unmigrated'], { stdio: 'pipe' });
+    const commitBSha = spawnSync('git', ['-C', workRepo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['-C', workRepo, 'push', 'origin', 'main', '--tags'], { stdio: 'pipe' });
+
+    setMockCiRuns([
+      {
+        id: 7701,
+        event: 'push',
+        updated_at: '2026-11-30T10:00:00Z',
+        head_sha: commitASha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 7702,
+        event: 'push',
+        updated_at: '2026-11-30T10:05:00Z',
+        head_sha: commitBSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+    ]);
+
+    const baseEnv = {
+      GH_TOKEN: 'ghs_test_token',
+      GITHUB_ACTOR_LOGIN: 'octocat',
+      IMAGE_URI: `ghcr.io/ownerorg/wedding_website@${VALID_DIGEST}`,
+      EXPECTED_SOURCE_REF: 'refs/heads/main',
+      REPO_OWNER: 'OwnerOrg',
+      SIGNER_WORKFLOW: 'OwnerOrg/Wedding_Website/.github/workflows/publish-artifact.yml',
+      MOCK_INDEX_REVISION: commitBSha,
+      MOCK_ATTESTATION_SHA: commitBSha,
+    };
+
+    // 1. Fails closed when image_digest is attested to commit B and RAW_TAG is migrated commit A SHA
+    fs.writeFileSync(outputFile, '');
+    fs.writeFileSync(callLogFile, '');
+    const shaMismatchRes = runBashStep(
+      standaloneTargetScript,
+      {
+        ...baseEnv,
+        ATTESTED_SOURCE_REVISION: commitBSha,
+        RAW_TAG: commitASha,
+        INPUT_COMMIT_SHA: '',
+      },
+      workRepo
+    );
+    expect(shaMismatchRes.status).not.toBe(0);
+    expect(shaMismatchRes.stdout + shaMismatchRes.stderr).toContain('Commit mismatch');
+    expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('gh attestation verify');
+
+    // 2. Fails closed when image_digest is attested to commit B and RAW_TAG is v* tag pointing to commit A
+    fs.writeFileSync(outputFile, '');
+    fs.writeFileSync(callLogFile, '');
+    const tagMismatchRes = runBashStep(
+      standaloneTargetScript,
+      {
+        ...baseEnv,
+        ATTESTED_SOURCE_REVISION: commitBSha,
+        RAW_TAG: 'v1.0.0',
+        INPUT_COMMIT_SHA: '',
+      },
+      workRepo
+    );
+    expect(tagMismatchRes.status).not.toBe(0);
+    expect(tagMismatchRes.stdout + tagMismatchRes.stderr).toContain('Commit mismatch');
+    expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('gh attestation verify');
+
+    // 3. Fails closed when image_digest is attested to commit B and INPUT_COMMIT_SHA is commit A
+    fs.writeFileSync(outputFile, '');
+    fs.writeFileSync(callLogFile, '');
+    const commitInputMismatchRes = runBashStep(
+      standaloneTargetScript,
+      {
+        ...baseEnv,
+        ATTESTED_SOURCE_REVISION: commitBSha,
+        RAW_TAG: '',
+        INPUT_COMMIT_SHA: commitASha,
+      },
+      workRepo
+    );
+    expect(commitInputMismatchRes.status).not.toBe(0);
+    expect(commitInputMismatchRes.stdout + commitInputMismatchRes.stderr).toContain('Commit mismatch');
+    expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('gh attestation verify');
+
+    // 4. Succeeds with matching 40-char SHA RAW_TAG (case-insensitive) and INPUT_COMMIT_SHA without duplicate gh attestation verify
+    fs.writeFileSync(outputFile, '');
+    fs.writeFileSync(callLogFile, '');
+    const matchingShaRes = runBashStep(
+      standaloneTargetScript,
+      {
+        ...baseEnv,
+        ATTESTED_SOURCE_REVISION: commitBSha,
+        RAW_TAG: commitBSha.toUpperCase(),
+        INPUT_COMMIT_SHA: commitBSha.toUpperCase(),
+      },
+      workRepo
+    );
+    expect(matchingShaRes.status).toBe(0);
+    expect(fs.readFileSync(outputFile, 'utf8')).toContain(`target_sha=${commitBSha}`);
+    expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('gh attestation verify');
+    expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('docker ');
+
+    // 5. Succeeds with matching v* release tag RAW_TAG and ATTESTED_SOURCE_REVISION without duplicate gh attestation verify
+    fs.writeFileSync(outputFile, '');
+    fs.writeFileSync(callLogFile, '');
+    const matchingTagRes = runBashStep(
+      standaloneTargetScript,
+      {
+        ...baseEnv,
+        ATTESTED_SOURCE_REVISION: commitASha,
+        RAW_TAG: 'v1.0.0',
+        INPUT_COMMIT_SHA: '',
+        MOCK_INDEX_REVISION: commitASha,
+        MOCK_ATTESTATION_SHA: commitASha,
+      },
+      workRepo
+    );
+    expect(matchingTagRes.status).toBe(0);
+    expect(fs.readFileSync(outputFile, 'utf8')).toContain(`target_sha=${commitASha}`);
+    expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('gh attestation verify');
+    expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('docker ');
+  });
 });

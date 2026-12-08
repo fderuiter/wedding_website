@@ -251,15 +251,24 @@ export async function middleware(request: NextRequest) {
   }
 
   if (!isExcluded) {
-    const isGuest =
-      (await isGuestRequest(request, { edgeOnly: true })) ||
-      Boolean(await getSignedGuestInviteSession(request));
+    const hasGuestPasscode = await isGuestRequest(request, { edgeOnly: true });
+    const hasGuestInvite = Boolean(await getSignedGuestInviteSession(request));
+    const isGuest = hasGuestPasscode || hasGuestInvite;
     const isAdmin = await isAdminRequest(request, { edgeOnly: true });
     const hasPhotoAccess =
       isPhotoScopedRoute(normalizedPath, method) &&
       Boolean(await getSignedPhotoUploadSession(request));
+    const isPageReadRequest =
+      (method === 'GET' || method === 'HEAD') &&
+      !isApiRoute &&
+      !isUploadAssetRoute &&
+      !isProtected;
+    const upgradeCode = isPageReadRequest
+      ? (request.nextUrl.searchParams.get('code')?.trim() ?? '')
+      : '';
+    const shouldUpgradeInviteSession = Boolean(upgradeCode) && !hasGuestInvite;
 
-    if (!isGuest && !isAdmin && !hasPhotoAccess) {
+    if ((!isGuest && !isAdmin && !hasPhotoAccess) || shouldUpgradeInviteSession) {
       if (isPhotoUploadAssetRoute) {
         const authHeaders = {
           'Content-Security-Policy': "default-src 'none'; sandbox",

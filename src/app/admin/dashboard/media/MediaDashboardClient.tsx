@@ -1,13 +1,19 @@
 'use client';
-import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
+import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { AdminViewState } from '@/components/admin/AdminViewState';
 import { PhotoUploadQRModal } from '@/components/admin/PhotoUploadQRModal';
 import { Button } from '@/components/ui/Button';
+import { Dialog } from '@/components/ui/Dialog';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { FormGroup, Label, Input, Checkbox } from '@/components/ui/forms';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { apiClient, getResponsePaginationMeta } from '@/lib/apiClient';
-import type { MediaDTO } from '@/features/media';
+import { type MediaDTO } from '@/features/media';
+import {
+  formatExportBlockReasonLabel,
+  type ExportBlockReason,
+} from '@/utils/exportEligibility';
 import { MediaImage } from '@/components/MediaImage';
 import Dropzone from '@/components/Dropzone';
 import EmptyState from '@/components/EmptyState';
@@ -41,6 +47,61 @@ interface BatchModerationItemResult {
   success: boolean;
   action?: string;
   error?: string;
+}
+
+interface PendingSelectionMeta {
+  page: number;
+  title: string;
+  uploaderName?: string;
+}
+
+function getPendingPhotoTitle(
+  photo: PendingPhoto,
+  draft?: { caption: string; uploaderName: string },
+  hasDraftEdit = false
+): string {
+  const photoData = photo.data || {};
+  const caption = (draft ? draft.caption : String(photo.caption ?? photoData.caption ?? '')).trim();
+  const uploaderName = (
+    draft ? draft.uploaderName : String(photo.uploaderName ?? photoData.uploaderName ?? '')
+  ).trim();
+  return (
+    caption ||
+    (!hasDraftEdit ? photo.title || photoData.title || photoData.altText : undefined) ||
+    (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo')
+  );
+}
+
+function resolveMediaExportEligibility(
+  m: MediaDTO,
+  pendingPhotos: PendingPhoto[]
+): { exportEligible: boolean; exportBlockReason: ExportBlockReason | null } {
+  if (typeof m.exportEligible === 'boolean') {
+    return {
+      exportEligible: m.exportEligible,
+      exportBlockReason: m.exportEligible ? null : m.exportBlockReason ?? 'hidden',
+    };
+  }
+  if (!m.url || !m.url.trim()) {
+    return { exportEligible: false, exportBlockReason: 'missing_url' };
+  }
+  if (m.isSample) {
+    return { exportEligible: false, exportBlockReason: 'sample' };
+  }
+  if (
+    !m.publishToGallery &&
+    (m.moderationStatus === 'PENDING' ||
+      pendingPhotos.some((p) => p.mediaId === m.id || p.data?.mediaId === m.id))
+  ) {
+    return { exportEligible: false, exportBlockReason: 'pending' };
+  }
+  if (!m.publishToGallery && m.moderationStatus === 'REJECTED') {
+    return { exportEligible: false, exportBlockReason: 'rejected' };
+  }
+  if (m.publishToGallery === false && m.moderationStatus === 'APPROVED') {
+    return { exportEligible: false, exportBlockReason: 'hidden' };
+  }
+  return { exportEligible: true, exportBlockReason: null };
 }
 
 function extractActionErrorMessage(err: unknown, fallback: string): string {
@@ -127,6 +188,10 @@ function MediaDashboardContent({
   const [isEditing, setIsEditing] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
+  const [selectedPendingMeta, setSelectedPendingMeta] = useState<
+    Record<string, PendingSelectionMeta>
+  >({});
+  const [offPageRejectDialogIds, setOffPageRejectDialogIds] = useState<string[] | null>(null);
   const [pendingEdits, setPendingEdits] = useState<
     Record<string, { caption: string; uploaderName: string }>
   >({});
@@ -134,8 +199,78 @@ function MediaDashboardContent({
   const [isExporting, setIsExporting] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const { confirm, addToast } = useToast();
+  const { requestFocusHandoff } = useFocusHandoff();
 
   const effectivePendingTotal = Math.max(pendingTotal, pendingPhotos.length);
+
+  const visiblePendingIdSet = useMemo(
+    () => new Set(pendingPhotos.map((p) => p.id)),
+    [pendingPhotos]
+  );
+  const onPageSelectedPendingIds = useMemo(
+    () => selectedPendingIds.filter((id) => visiblePendingIdSet.has(id)),
+    [selectedPendingIds, visiblePendingIdSet]
+  );
+  const offPageSelectedPendingIds = useMemo(
+    () => selectedPendingIds.filter((id) => !visiblePendingIdSet.has(id)),
+    [selectedPendingIds, visiblePendingIdSet]
+  );
+
+  const recordPendingPhotosMeta = useCallback(
+    (photosToRecord: PendingPhoto[]) => {
+      if (photosToRecord.length === 0) return;
+      setSelectedPendingMeta((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const photo of photosToRecord) {
+          const title = getPendingPhotoTitle(photo);
+          const uploaderName =
+            String(photo.uploaderName ?? photo.data?.uploaderName ?? '').trim() || undefined;
+          const existing = next[photo.id];
+          if (
+            !existing ||
+            existing.page !== pendingPage ||
+            existing.title !== title ||
+            existing.uploaderName !== uploaderName
+          ) {
+            next[photo.id] = { page: pendingPage, title, uploaderName };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    },
+    [pendingPage]
+  );
+
+  const scheduleModerationFocusHandoff = useCallback(
+    (removedIds: string[]) => {
+      const removedSet = new Set(removedIds);
+      const firstRemovedIdx = pendingPhotos.findIndex((p) => removedSet.has(p.id));
+      const remainingOnPage = pendingPhotos.filter((p) => !removedSet.has(p.id));
+      const nextCard =
+        firstRemovedIdx >= 0 && remainingOnPage.length > 0
+          ? remainingOnPage[Math.min(firstRemovedIdx, remainingOnPage.length - 1)]
+          : remainingOnPage[0];
+
+      const resolveFallbackTarget = (): HTMLElement | null => {
+        if (typeof document === 'undefined') return null;
+        return (
+          document.querySelector<HTMLElement>('[data-testid^="approve-photo-"]') ??
+          document.querySelector<HTMLElement>('[data-testid="moderation-prev-page-btn"]:not(:disabled)') ??
+          document.querySelector<HTMLElement>('[data-testid="moderation-next-page-btn"]:not(:disabled)') ??
+          document.querySelector<HTMLElement>('[data-testid="empty-moderation-queue"]') ??
+          document.querySelector<HTMLElement>('[data-testid="toggle-moderation-drawer"]')
+        );
+      };
+
+      requestFocusHandoff(
+        nextCard ? `[data-testid="approve-photo-${nextCard.id}"]` : resolveFallbackTarget,
+        { fallback: resolveFallbackTarget }
+      );
+    },
+    [pendingPhotos, requestFocusHandoff]
+  );
 
   const announcePoliteStatus = (message: string) => {
     setA11yNotice((prev) => (prev === message ? `${message} ` : message));
@@ -227,8 +362,9 @@ function MediaDashboardContent({
         return next;
       });
       clearPendingItemError(id);
+      scheduleModerationFocusHandoff([id]);
       await reconcilePendingAfterRemoval([id]);
-      announcePoliteStatus('Photo approved successfully.');
+      announcePoliteStatus('Photo approved.');
       fetchMedia(page, { background: true });
     } catch (e) {
       console.error(e);
@@ -259,8 +395,9 @@ function MediaDashboardContent({
         return next;
       });
       clearPendingItemError(id);
+      scheduleModerationFocusHandoff([id]);
       await reconcilePendingAfterRemoval([id]);
-      announcePoliteStatus('Photo rejected and removed.');
+      announcePoliteStatus('Photo rejected.');
       fetchMedia(page, { background: true });
     } catch (e) {
       console.error(e);
@@ -377,6 +514,9 @@ function MediaDashboardContent({
           }
           return next;
         });
+        if (failedIds.length === 0) {
+          scheduleModerationFocusHandoff(succeededIds);
+        }
         await reconcilePendingAfterRemoval(succeededIds);
         fetchMedia(page, { background: true });
       }
@@ -420,12 +560,8 @@ function MediaDashboardContent({
     }
   };
 
-  const handleBatchReject = async (idsToReject: string[] = selectedPendingIds) => {
+  const executeBatchReject = async (idsToReject: string[]) => {
     if (idsToReject.length === 0) return;
-    const confirmed = await confirm(
-      `Reject ${idsToReject.length} selected photo(s)? Rejecting permanently deletes the uploaded photos and cannot be undone.`
-    );
-    if (!confirmed) return;
     try {
       const res = await apiClient.post('/api/admin/photos/moderation/batch', {
         ids: idsToReject,
@@ -455,6 +591,9 @@ function MediaDashboardContent({
           }
           return next;
         });
+        if (failedIds.length === 0) {
+          scheduleModerationFocusHandoff(succeededIds);
+        }
         await reconcilePendingAfterRemoval(succeededIds);
         fetchMedia(page, { background: true });
       }
@@ -479,7 +618,7 @@ function MediaDashboardContent({
           `Batch rejection finished with ${succeededIds.length} removed and ${failedIds.length} failed. Failed ${noun} remain visible and selected in the moderation drawer for retry.`
         );
       } else {
-        announcePoliteStatus(`Successfully rejected and removed ${succeededIds.length} photo(s).`);
+        announcePoliteStatus(`Rejected ${succeededIds.length} photo(s).`);
       }
     } catch (e) {
       console.error(e);
@@ -498,7 +637,25 @@ function MediaDashboardContent({
     }
   };
 
+  const handleBatchReject = async (idsToReject: string[] = selectedPendingIds) => {
+    if (idsToReject.length === 0) return;
+    const hasOffPageItems = idsToReject.some((id) => !visiblePendingIdSet.has(id));
+    if (hasOffPageItems) {
+      setOffPageRejectDialogIds(idsToReject);
+      return;
+    }
+    const confirmed = await confirm(
+      `Reject ${idsToReject.length} selected photo(s)? Rejecting permanently deletes the uploaded photos and cannot be undone.`
+    );
+    if (!confirmed) return;
+    await executeBatchReject(idsToReject);
+  };
+
   const toggleSelectPendingPhoto = (id: string) => {
+    const target = pendingPhotos.find((p) => p.id === id);
+    if (target) {
+      recordPendingPhotosMeta([target]);
+    }
     setSelectedPendingIds((prev) =>
       prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
     );
@@ -506,12 +663,19 @@ function MediaDashboardContent({
 
   const toggleSelectAllPendingPhotos = () => {
     if (pendingPhotos.length === 0) return;
-    const allSelected = pendingPhotos.every((p) => selectedPendingIds.includes(p.id));
-    if (allSelected) {
-      setSelectedPendingIds([]);
+    const allPageSelected = pendingPhotos.every((p) => selectedPendingIds.includes(p.id));
+    if (allPageSelected) {
+      setSelectedPendingIds((prev) => prev.filter((id) => !visiblePendingIdSet.has(id)));
     } else {
-      setSelectedPendingIds(pendingPhotos.map((p) => p.id));
+      recordPendingPhotosMeta(pendingPhotos);
+      const pageIds = pendingPhotos.map((p) => p.id);
+      setSelectedPendingIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     }
+  };
+
+  const handleClearOffPagePending = () => {
+    setSelectedPendingIds((prev) => prev.filter((id) => visiblePendingIdSet.has(id)));
+    announcePoliteStatus('Cleared off-page pending photo selections.');
   };
 
   const handleUploadSuccess = (url: string, file: File) => {
@@ -624,20 +788,40 @@ function MediaDashboardContent({
     }
   };
 
+  const pageMediaEligibility = useMemo(
+    () =>
+      media.map((m) => ({
+        media: m,
+        ...resolveMediaExportEligibility(m, pendingPhotos),
+      })),
+    [media, pendingPhotos]
+  );
+
+  const eligiblePageMedia = useMemo(
+    () => pageMediaEligibility.filter((entry) => entry.exportEligible).map((entry) => entry.media),
+    [pageMediaEligibility]
+  );
+
+  const excludedPageCount = pageMediaEligibility.length - eligiblePageMedia.length;
+
   const toggleSelectMedia = (id: string) => {
+    const entry = pageMediaEligibility.find((item) => item.media.id === id);
+    if (entry && !entry.exportEligible) {
+      return;
+    }
     setSelectedIds(prev =>
       prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
     );
   };
 
   const toggleSelectAllPage = () => {
-    if (media.length === 0) return;
-    const allPageSelected = media.every(m => selectedIds.includes(m.id));
-    if (allPageSelected) {
-      setSelectedIds(prev => prev.filter(id => !media.some(m => m.id === id)));
+    if (eligiblePageMedia.length === 0) return;
+    const eligiblePageIds = new Set(eligiblePageMedia.map((m) => m.id));
+    const allEligiblePageSelected = eligiblePageMedia.every((m) => selectedIds.includes(m.id));
+    if (allEligiblePageSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !eligiblePageIds.has(id)));
     } else {
-      const pageIds = media.map(m => m.id);
-      setSelectedIds(prev => Array.from(new Set([...prev, ...pageIds])));
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...eligiblePageMedia.map((m) => m.id)])));
     }
   };
 
@@ -653,10 +837,14 @@ function MediaDashboardContent({
       });
     } catch (e) {
       console.error('Failed to export media archive:', e);
-      addToast('Failed to export media archive. Please retry the download.', 'error');
-      announcePoliteStatus(
-        'Media archive export failed. Check your selection and retry the ZIP download.'
-      );
+      const detail = extractActionErrorMessage(e, '');
+      const errorMessage = detail
+        ? /failed to export media archive/i.test(detail)
+          ? detail
+          : `Failed to export media archive: ${detail}. Please retry the download.`
+        : 'Failed to export media archive. Please retry the download.';
+      addToast(errorMessage, 'error');
+      announcePoliteStatus(errorMessage);
     } finally {
       setIsExporting(false);
     }
@@ -740,7 +928,7 @@ function MediaDashboardContent({
               variant="secondary"
               data-testid="export-selected-admin-btn"
             >
-              Export Selected ({selectedIds.length}) (.zip)
+              Export Eligible ({selectedIds.length}) (.zip)
             </Button>
           )}
 
@@ -814,7 +1002,11 @@ function MediaDashboardContent({
           </div>
 
           {pendingPhotos.length === 0 ? (
-            <div className="text-center py-8" data-testid="empty-moderation-queue">
+            <div
+              className="text-center py-8 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-xl"
+              data-testid="empty-moderation-queue"
+              tabIndex={-1}
+            >
               <Icon name="Check" className="w-10 h-10 text-emerald-500 mx-auto mb-2 opacity-80" />
               <p className="text-sm font-medium text-stone-700 dark:text-stone-300">
                 All caught up! No guest photos waiting for review.
@@ -830,9 +1022,34 @@ function MediaDashboardContent({
                   data-testid="select-all-pending-btn"
                 >
                   {pendingPhotos.length > 0 && pendingPhotos.every((p) => selectedPendingIds.includes(p.id))
-                    ? 'Deselect All Pending'
-                    : 'Select All Pending'}
+                    ? 'Deselect Page Pending'
+                    : 'Select Page Pending'}
                 </Button>
+
+                {selectedPendingIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span
+                      data-testid="pending-selection-summary"
+                      className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-stone-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-200"
+                    >
+                      {offPageSelectedPendingIds.length > 0
+                        ? `${onPageSelectedPendingIds.length} on Page ${pendingPage} · ${offPageSelectedPendingIds.length} off-page`
+                        : `${onPageSelectedPendingIds.length} selected on Page ${pendingPage}`}
+                    </span>
+                    {offPageSelectedPendingIds.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={handleClearOffPagePending}
+                        data-testid="clear-off-page-pending-btn"
+                        className="text-xs font-semibold text-amber-800 dark:text-amber-300 underline underline-offset-2"
+                      >
+                        Clear Off-Page
+                      </Button>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
@@ -1080,10 +1297,12 @@ function MediaDashboardContent({
         <div className="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-lg mb-8 border border-primary dark:border-gray-700">
           <h2 className="text-2xl font-bold mb-4">{currentMedia.id ? 'Edit' : 'Create'} Media</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-            <FormGroup className="md:col-span-2">
-              <Label>File Upload</Label>
-              <Dropzone onUploadSuccess={handleUploadSuccess} />
-            </FormGroup>
+            <div className="md:col-span-2">
+              <Dropzone
+                label="File Upload: Drag and drop an image file here, or click to browse"
+                onUploadSuccess={handleUploadSuccess}
+              />
+            </div>
             <FormGroup>
               <Label>Image URL</Label>
               <Input
@@ -1121,12 +1340,18 @@ function MediaDashboardContent({
                 data-testid="media-uploader-input"
               />
             </FormGroup>
-            <FormGroup className="md:col-span-2">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+            <div className="md:col-span-2 flex flex-col sm:flex-row sm:items-center gap-4">
+              <FormGroup className="space-y-0">
                 <div className="flex items-center">
-                  <Checkbox checked={currentMedia.isDecorative || false} onChange={e => setCurrentMedia({...currentMedia, isDecorative: e.target.checked})} className="mr-2" />
+                  <Checkbox
+                    checked={currentMedia.isDecorative || false}
+                    onChange={e => setCurrentMedia({...currentMedia, isDecorative: e.target.checked})}
+                    className="mr-2"
+                  />
                   <Label className="mb-0">Decorative (no alt text)</Label>
                 </div>
+              </FormGroup>
+              <FormGroup className="space-y-0">
                 <div className="flex items-center">
                   <Checkbox
                     checked={Boolean(currentMedia.publishToGallery)}
@@ -1136,8 +1361,8 @@ function MediaDashboardContent({
                   />
                   <Label className="mb-0">Publish to Photo Gallery</Label>
                 </div>
-              </div>
-            </FormGroup>
+              </FormGroup>
+            </div>
           </div>
           <div className="flex gap-4 mt-6">
             <Button onClick={handleSave} variant="primary">Save</Button>
@@ -1157,27 +1382,38 @@ function MediaDashboardContent({
         />
       ) : (
         <>
-          <div className="flex justify-between items-center mb-4 p-3 rounded-lg bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-4 p-3 rounded-lg bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
             <Button
               variant="ghost"
               size="sm"
+              disabled={eligiblePageMedia.length === 0}
               onClick={toggleSelectAllPage}
               data-testid="select-all-media-btn"
             >
-              {media.length > 0 && media.every(m => selectedIds.includes(m.id))
-                ? 'Deselect Page Items'
-                : 'Select Page Items'}
+              {eligiblePageMedia.length > 0 &&
+              eligiblePageMedia.every((m) => selectedIds.includes(m.id))
+                ? 'Deselect Eligible Page Items'
+                : 'Select Eligible Page Items'}
             </Button>
-            {selectedIds.length > 0 && (
-              <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">
-                {selectedIds.length} item(s) selected
+            <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-300 font-medium">
+              <span data-testid="media-export-eligibility-summary">
+                {eligiblePageMedia.length} eligible {eligiblePageMedia.length === 1 ? 'item' : 'items'}
+                {excludedPageCount > 0
+                  ? ` · ${excludedPageCount} excluded from ZIP`
+                  : ''}
               </span>
-            )}
+              {selectedIds.length > 0 && (
+                <span>· {selectedIds.length} selected</span>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            {media.map(m => {
-              const isSelected = selectedIds.includes(m.id);
+            {pageMediaEligibility.map(({ media: m, exportEligible, exportBlockReason }) => {
+              const isSelected = exportEligible && selectedIds.includes(m.id);
+              const blockReasonLabel = exportEligible
+                ? undefined
+                : formatExportBlockReasonLabel(exportBlockReason);
               return (
                 <div
                   key={m.id}
@@ -1185,14 +1421,30 @@ function MediaDashboardContent({
                     isSelected ? 'ring-2 ring-primary border-primary' : ''
                   }`}
                 >
-                  <div className="absolute top-2 left-2 z-10 p-1 bg-white/80 dark:bg-gray-900/80 backdrop-blur rounded">
+                  <div
+                    className={`absolute top-2 left-2 z-10 p-1 backdrop-blur rounded ${
+                      exportEligible
+                        ? 'bg-white/80 dark:bg-gray-900/80'
+                        : 'bg-gray-100/90 dark:bg-gray-800/90'
+                    }`}
+                    title={blockReasonLabel}
+                  >
                     <input
                       type="checkbox"
                       checked={isSelected}
+                      disabled={!exportEligible}
                       onChange={() => toggleSelectMedia(m.id)}
-                      aria-label={`Select media item ${m.altText || m.id}`}
+                      aria-label={
+                        exportEligible
+                          ? `Select media item ${m.altText || m.id}`
+                          : `${m.altText || m.id}: ${blockReasonLabel}`
+                      }
                       data-testid={`media-checkbox-${m.id}`}
-                      className="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
+                      className={`w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary ${
+                        exportEligible
+                          ? 'cursor-pointer'
+                          : 'cursor-not-allowed opacity-60 bg-gray-200 dark:bg-gray-700'
+                      }`}
                     />
                   </div>
 
@@ -1245,6 +1497,18 @@ function MediaDashboardContent({
                           className="font-bold uppercase shadow"
                         >
                           Sample
+                        </StatusBadge>
+                      )}
+                      {!exportEligible && (
+                        <StatusBadge
+                          tone="neutral"
+                          variant="solid"
+                          size="xs"
+                          data-testid={`media-export-excluded-badge-${m.id}`}
+                          title={blockReasonLabel}
+                          className="font-bold uppercase shadow"
+                        >
+                          Excluded from ZIP
                         </StatusBadge>
                       )}
                     </div>
@@ -1322,6 +1586,93 @@ function MediaDashboardContent({
           Next
         </Button>
       </div>
+
+      <Dialog
+        isOpen={offPageRejectDialogIds !== null}
+        onClose={() => setOffPageRejectDialogIds(null)}
+        role="alertdialog"
+        title="Confirm Cross-Page Photo Rejection"
+        description="Your selection includes pending photos from other pages. Rejecting permanently deletes all selected uploads and cannot be undone."
+        showCloseButton
+      >
+        {offPageRejectDialogIds && (() => {
+          const dialogOnPage = offPageRejectDialogIds.filter((id) => visiblePendingIdSet.has(id));
+          const dialogOffPage = offPageRejectDialogIds.filter((id) => !visiblePendingIdSet.has(id));
+          return (
+            <div className="space-y-4" data-testid="off-page-reject-dialog">
+              <p className="text-sm text-stone-700 dark:text-stone-200">
+                You are about to permanently delete{' '}
+                <strong>{offPageRejectDialogIds.length}</strong> pending photo(s):{' '}
+                <strong>{dialogOnPage.length}</strong> on Page {pendingPage} and{' '}
+                <strong>{dialogOffPage.length}</strong> off-page.
+              </p>
+              <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-amber-900 dark:text-amber-200 mb-2">
+                  Off-Page Photos Included ({dialogOffPage.length})
+                </p>
+                <ul
+                  className="space-y-1.5 max-h-48 overflow-y-auto text-xs text-stone-800 dark:text-stone-100"
+                  data-testid="off-page-reject-items-list"
+                >
+                  {dialogOffPage.map((id) => {
+                    const meta = selectedPendingMeta[id];
+                    return (
+                      <li
+                        key={id}
+                        className="flex items-center justify-between gap-2 py-1 border-b border-amber-200/60 dark:border-amber-900/60 last:border-b-0"
+                      >
+                        <span className="font-medium truncate">
+                          {meta?.title || `Pending Photo (${id})`}
+                          {meta?.uploaderName ? ` · ${meta.uploaderName}` : ''}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-stone-600 dark:text-stone-300">
+                          {meta?.page ? `Page ${meta.page}` : 'Off-page'}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setOffPageRejectDialogIds(null)}
+                  data-testid="cancel-off-page-reject-btn"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    handleClearOffPagePending();
+                    setOffPageRejectDialogIds(null);
+                  }}
+                  data-testid="dialog-clear-off-page-btn"
+                >
+                  Clear Off-Page
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  onClick={() => {
+                    const targetIds = offPageRejectDialogIds;
+                    setOffPageRejectDialogIds(null);
+                    void executeBatchReject(targetIds);
+                  }}
+                  data-testid="confirm-off-page-reject-btn"
+                >
+                  Reject Selected ({offPageRejectDialogIds.length})
+                </Button>
+              </div>
+            </div>
+          );
+        })()}
+      </Dialog>
 
       <PhotoUploadQRModal
         isOpen={qrModalOpen}

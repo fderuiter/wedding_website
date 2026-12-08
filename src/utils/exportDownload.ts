@@ -13,6 +13,42 @@ interface NativeExportDownloadOptions {
   payload?: NativeExportDownloadPayload;
 }
 
+async function extractExportErrorMessage(res: Response, fallback: string): Promise<string> {
+  let errorMessage = fallback;
+  try {
+    const contentType = res.headers?.get?.('content-type') || '';
+    if (contentType.includes('application/json') && typeof res.json === 'function') {
+      const payload: unknown = await res.json();
+      const extracted =
+        payload && typeof payload === 'object'
+          ? (payload as { error?: unknown; message?: unknown }).error ??
+            (payload as { error?: unknown; message?: unknown }).message
+          : null;
+      if (typeof extracted === 'string' && extracted.trim()) {
+        errorMessage = extracted.trim();
+      }
+    } else if (typeof res.text === 'function') {
+      const rawText = await res.text();
+      if (rawText.trim()) {
+        try {
+          const parsed = JSON.parse(rawText) as { error?: unknown; message?: unknown };
+          const extracted = parsed?.error ?? parsed?.message;
+          if (typeof extracted === 'string' && extracted.trim()) {
+            errorMessage = extracted.trim();
+          }
+        } catch {
+          if (rawText.trim().length < 200) {
+            errorMessage = rawText.trim();
+          }
+        }
+      }
+    }
+  } catch {
+    // Preserve HTTP status fallback message
+  }
+  return errorMessage;
+}
+
 /**
  * Validates export readiness via a lightweight preflight request, then triggers
  * a native browser download (via `<a download>` for GET or a hidden `<form method="POST">`
@@ -38,7 +74,11 @@ export async function triggerNativeExportDownload({
     });
 
     if (!preflightRes.ok) {
-      throw new Error(`Export request failed with HTTP ${preflightRes.status}`);
+      const errorMessage = await extractExportErrorMessage(
+        preflightRes,
+        `Export request failed with HTTP ${preflightRes.status}`
+      );
+      throw new Error(errorMessage);
     }
 
     const form = document.createElement('form');
@@ -88,7 +128,11 @@ export async function triggerNativeExportDownload({
 
   const preflightRes = await fetch(`${preflightUrl.pathname}${preflightUrl.search}`);
   if (!preflightRes.ok) {
-    throw new Error(`Export request failed with HTTP ${preflightRes.status}`);
+    const errorMessage = await extractExportErrorMessage(
+      preflightRes,
+      `Export request failed with HTTP ${preflightRes.status}`
+    );
+    throw new Error(errorMessage);
   }
 
   const downloadUrl = new URL(parsedUrl.toString());
@@ -133,38 +177,10 @@ export async function downloadExportBlob(
   const res = init !== undefined ? await fetch(resolvedUrl, init) : await fetch(resolvedUrl);
 
   if (!res.ok) {
-    let errorMessage = `Export failed (HTTP ${res.status}).`;
-    try {
-      const contentType = res.headers?.get?.('content-type') || '';
-      if (contentType.includes('application/json') && typeof res.json === 'function') {
-        const payload: unknown = await res.json();
-        const extracted =
-          payload && typeof payload === 'object'
-            ? (payload as { error?: unknown; message?: unknown }).error ??
-              (payload as { error?: unknown; message?: unknown }).message
-            : null;
-        if (typeof extracted === 'string' && extracted.trim()) {
-          errorMessage = extracted.trim();
-        }
-      } else if (typeof res.text === 'function') {
-        const rawText = await res.text();
-        if (rawText.trim()) {
-          try {
-            const parsed = JSON.parse(rawText) as { error?: unknown; message?: unknown };
-            const extracted = parsed?.error ?? parsed?.message;
-            if (typeof extracted === 'string' && extracted.trim()) {
-              errorMessage = extracted.trim();
-            }
-          } catch {
-            if (rawText.trim().length < 200) {
-              errorMessage = rawText.trim();
-            }
-          }
-        }
-      }
-    } catch {
-      // Preserve HTTP status fallback message
-    }
+    const errorMessage = await extractExportErrorMessage(
+      res,
+      `Export failed (HTTP ${res.status}).`
+    );
     throw new Error(errorMessage);
   }
 

@@ -80,4 +80,82 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
       }
     }
   });
+
+  it('uploads failure traces with unique artifact names and 7-day retention across all Playwright CI jobs', () => {
+    const expectedTraceUploads = [
+      {
+        jobId: 'static-export-build',
+        runCommand: 'npm run test:e2e:static',
+        artifactName: 'playwright-static-traces',
+        tracePath: 'test-results/playwright-static/',
+      },
+      {
+        jobId: 'e2e-test',
+        runCommand: 'npx playwright test',
+        artifactName: 'playwright-traces',
+        tracePath: 'test-results/playwright/',
+      },
+      {
+        jobId: 'pages-verify',
+        runCommand: 'npm run pages:verify',
+        artifactName: 'playwright-pages-traces',
+        tracePath: 'test-results/playwright/',
+      },
+    ] as const;
+
+    const artifactNames: string[] = [];
+
+    for (const { jobId, runCommand, artifactName, tracePath } of expectedTraceUploads) {
+      const steps = jobs[jobId]?.steps ?? [];
+      const testStepIndex = steps.findIndex((step) => step.run === runCommand);
+      expect({ jobId, testStepIndex }).toEqual({
+        jobId,
+        testStepIndex: expect.any(Number),
+      });
+      expect(testStepIndex).toBeGreaterThanOrEqual(0);
+
+      const traceUploadIndex = steps.findIndex(
+        (step) =>
+          typeof step.uses === 'string' &&
+          step.uses.startsWith('actions/upload-artifact@') &&
+          step.with?.name === artifactName
+      );
+      expect({ jobId, hasTraceUploadStep: traceUploadIndex >= 0 }).toEqual({
+        jobId,
+        hasTraceUploadStep: true,
+      });
+      expect(traceUploadIndex).toBeGreaterThan(testStepIndex);
+
+      const traceUploadStep = steps[traceUploadIndex];
+      expect(traceUploadStep?.if).toBe('failure()');
+      expect(traceUploadStep?.['timeout-minutes']).toBe(3);
+      expect(traceUploadStep?.with?.path).toBe(tracePath);
+      expect(traceUploadStep?.with?.['if-no-files-found']).toBe('ignore');
+      expect(traceUploadStep?.with?.['retention-days']).toBe(7);
+
+      if (typeof traceUploadStep?.with?.name === 'string') {
+        artifactNames.push(traceUploadStep.with.name);
+      }
+    }
+
+    expect(new Set(artifactNames).size).toBe(expectedTraceUploads.length);
+  });
+
+  it('enforces forbidOnly in CI across all Playwright configs', () => {
+    for (const configFile of [
+      'playwright.config.ts',
+      'playwright.static.config.ts',
+      'playwright.storybook.config.ts',
+    ] as const) {
+      const configPath = path.join(process.cwd(), configFile);
+      const source = fs.readFileSync(configPath, 'utf8');
+      expect({
+        configFile,
+        enforcesForbidOnly: /^\s*forbidOnly:\s*!!process\.env\.CI,?\s*$/m.test(source),
+      }).toEqual({
+        configFile,
+        enforcesForbidOnly: true,
+      });
+    }
+  });
 });

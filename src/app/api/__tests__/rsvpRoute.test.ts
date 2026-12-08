@@ -1,17 +1,24 @@
 import { POST } from '../rsvp/route';
 import { NextRequest } from 'next/server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
-import { subEventService } from '@/features/sub-events';
+import { subEventService, sendRsvpConfirmationEmail } from '@/features/sub-events';
 
 jest.mock('@/core/auth/guestInviteSession');
 jest.mock('@/features/sub-events/service');
+jest.mock('@/features/sub-events/notifications', () => ({
+  sendRsvpConfirmationEmail: jest.fn(),
+}));
 
 describe('POST /api/rsvp Route', () => {
   const mockGetGuestInviteSession = getGuestInviteSession as jest.MockedFunction<typeof getGuestInviteSession>;
   const mockSubmitSubEventRsvps = subEventService.submitSubEventRsvps as jest.MockedFunction<typeof subEventService.submitSubEventRsvps>;
+  const mockSendRsvpConfirmationEmail = sendRsvpConfirmationEmail as jest.MockedFunction<
+    typeof sendRsvpConfirmationEmail
+  >;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSendRsvpConfirmationEmail.mockResolvedValue({ status: 'skipped_unconfigured' });
   });
 
   it('returns 401 Unauthorized if guest session cookie is missing', async () => {
@@ -247,5 +254,59 @@ describe('POST /api/rsvp Route', () => {
     expect(batchJson.error).toContain('Please select Attending or Declined before saving.');
     expect(mockGetRsvpStatus).not.toHaveBeenCalled();
     expect(mockSubmitSubEventRsvps).not.toHaveBeenCalled();
+  });
+
+  it('returns emailReceipt from confirmation helper and succeeds even when email helper rejects', async () => {
+    mockGetGuestInviteSession.mockResolvedValue({
+      code: 'VALIDCODE',
+      guestName: 'Jane Smith',
+    });
+    mockSubmitSubEventRsvps.mockResolvedValue([
+      {
+        id: 'rsvp-1',
+        subEventId: 'se-1',
+        invitationCodeId: 'inv-123',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+    mockSendRsvpConfirmationEmail.mockResolvedValueOnce({
+      status: 'sent',
+      maskedEmail: 'j***e@example.com',
+    });
+
+    const sentRes = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subEventId: 'se-1', status: 'attending' }),
+      }),
+      {}
+    );
+    const sentJson = await sentRes.json();
+    expect(sentRes.status).toBe(200);
+    expect(sentJson.success).toBe(true);
+    expect(sentJson.emailReceipt).toEqual({
+      status: 'sent',
+      maskedEmail: 'j***e@example.com',
+    });
+
+    mockSendRsvpConfirmationEmail.mockRejectedValueOnce(new Error('SMTP timeout'));
+    const failedEmailRes = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subEventId: 'se-1', status: 'attending' }),
+      }),
+      {}
+    );
+    const failedEmailJson = await failedEmailRes.json();
+    expect(failedEmailRes.status).toBe(200);
+    expect(failedEmailJson.success).toBe(true);
+    expect(failedEmailJson.data).toHaveLength(1);
+    expect(failedEmailJson.emailReceipt).toEqual({ status: 'failed' });
   });
 });

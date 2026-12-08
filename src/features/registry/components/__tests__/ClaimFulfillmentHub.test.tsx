@@ -127,6 +127,7 @@ const mockMultiHoldResponse: ClaimHubResponse = {
 describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    window.localStorage.clear();
     window.sessionStorage.clear();
     mockedCheckAdminClient.mockResolvedValue(false);
   });
@@ -226,6 +227,13 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
     });
 
     fireEvent.click(screen.getByTestId('guest-claim-release-button'));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Release Gift Reservation' })
+    ).toBeInTheDocument();
+    expect(submittedPayloads).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId('guest-claim-submit-button'));
 
     expect(
       await screen.findByRole('heading', { name: 'Reservation Released' })

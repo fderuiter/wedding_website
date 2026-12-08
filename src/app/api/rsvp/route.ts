@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
-import { subEventService } from '@/features/sub-events';
+import {
+  subEventService,
+  sendRsvpConfirmationEmail,
+  SubEventRsvpBatchSubmissionSchema,
+  SubEventRsvpSubmissionItemSchema,
+  type RsvpEmailReceipt,
+} from '@/features/sub-events';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
-import { SubEventRsvpBatchSubmissionSchema, SubEventRsvpSubmissionItemSchema } from '@/features/sub-events';
 
 export const POST = withApiMiddleware(async (request: NextRequest) => {
   const session = await getGuestInviteSession(request);
@@ -44,8 +49,14 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       })
       : await subEventService.submitSubEventRsvps(session.code, submissions);
 
+  const emailReceipt: RsvpEmailReceipt = await sendRsvpConfirmationEmail({
+    invitationCode: session.code,
+    submittedRsvps: updatedRsvps,
+  }).catch(() => ({ status: 'failed' as const }));
+
   return NextResponse.json({
     success: true,
     data: updatedRsvps,
+    emailReceipt,
   });
 });

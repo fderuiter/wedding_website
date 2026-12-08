@@ -1656,13 +1656,15 @@ export function checkDockerBuild(
     });
   } else {
     try {
-      const pkg = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')) as {
+      const pkgRaw = fs.readFileSync(packageJsonPath, 'utf8');
+      const pkg = JSON.parse(pkgRaw) as {
         engines?: { node?: string; npm?: string };
         devEngines?: {
           runtime?: { name?: string; version?: string; onFail?: string };
           packageManager?: { name?: string; version?: string; onFail?: string };
         };
         devDependencies?: Record<string, string>;
+        scripts?: Record<string, string>;
       };
       const enginesNode = pkg.engines?.node ?? '';
       const enginesNpm = pkg.engines?.npm ?? '';
@@ -1738,6 +1740,23 @@ export function checkDockerBuild(
             reason: `package.json devDependencies["@types/node"] ("${typesNodeVersion}") does not match .nvmrc ("${expectedNodeMajor ?? 'unknown'}").`,
           });
         }
+      }
+      const postbuildScript = pkg.scripts?.postbuild;
+      if (
+        typeof postbuildScript === 'string' &&
+        /\|\|\s*(?:true|:)(?:\s*;?\s*fi)?\s*;?\s*$/.test(postbuildScript.trim())
+      ) {
+        const postbuildLineIndex = pkgRaw
+          .split('\n')
+          .findIndex((line) => line.includes('"postbuild"'));
+        violations.push({
+          filePath: 'package.json',
+          lineNumber: postbuildLineIndex === -1 ? 1 : postbuildLineIndex + 1,
+          lineContent: `"postbuild": ${JSON.stringify(postbuildScript)}`,
+          imageRef: 'scripts.postbuild',
+          reason:
+            'package.json scripts.postbuild must not mask failures with trailing "|| true" or "|| :"; guard optional .next/standalone packaging with an explicit `if [ -d .next/standalone ]; then ...; fi` block.',
+        });
       }
     } catch {
       violations.push({

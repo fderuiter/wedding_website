@@ -1,6 +1,8 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import GuestClaimPage from '../page';
+
+const CLAIM_HUB_STORAGE_KEY = 'wedding_registry_claim_hub_tokens_v1';
 
 expect.extend(toHaveNoViolations);
 
@@ -12,18 +14,39 @@ jest.mock('next/navigation', () => ({
   }),
 }));
 
+function passcodeSessionResponse() {
+  return Promise.resolve({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => ({
+      success: true,
+      data: {
+        authenticated: false,
+        isVerified: false,
+        hasPasscodeSession: true,
+      },
+    }),
+  });
+}
+
 describe('GuestClaimPage (/guest/claim)', () => {
   const mockFetch = jest.fn();
 
   beforeEach(() => {
     mockSearchToken = 'signed-confirm-token-123';
     mockFetch.mockReset();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
     (global.fetch as unknown) = mockFetch as unknown as typeof fetch;
     (window.fetch as unknown) = mockFetch as unknown as typeof fetch;
   });
 
   it('loads gift preview via GET without mutating state, confirms only on explicit form submit, and passes axe', async () => {
     mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
       if (url.startsWith('/api/registry/claim?token=') && (!options?.method || options.method === 'GET')) {
         return Promise.resolve({
           ok: true,
@@ -95,6 +118,9 @@ describe('GuestClaimPage (/guest/claim)', () => {
   it('supports explicit reservation cancellation via signed cancel link', async () => {
     mockSearchToken = 'signed-cancel-token-456';
     mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
       if (url.startsWith('/api/registry/claim?token=') && (!options?.method || options.method === 'GET')) {
         return Promise.resolve({
           ok: true,
@@ -142,15 +168,195 @@ describe('GuestClaimPage (/guest/claim)', () => {
     expect(screen.getByTestId('guest-claim-completed')).toHaveTextContent('cancelled');
   });
 
-  it('displays an accessible error banner when token is missing or expired', async () => {
+  it('skips /api/registry/claim and renders neutral My Reserved Gifts empty state for passcode guests without holds', async () => {
     mockSearchToken = null;
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    const { container } = render(<GuestClaimPage />);
+
+    expect(await screen.findByTestId('claim-hub-empty-state')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'My Reserved Gifts' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { level: 2, name: 'No Active Gift Reservations' })
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('guest-claim-error')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('claim-hub-browse-registry-action')).toHaveAttribute(
+      'href',
+      '/registry'
+    );
+
+    const toggleBtn = screen.getByTestId('claim-hub-household-lookup-toggle');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByLabelText(/Household Invitation Code/i)).not.toBeInTheDocument();
+
+    // Must not have called /api/registry/claim at all
+    expect(
+      mockFetch.mock.calls.some(([url]) => String(url).includes('/api/registry/claim'))
+    ).toBe(false);
+
+    const results = await axe(container);
+    expect(results).toHaveNoViolations();
+  });
+
+  it('displays Gift Link Unavailable and accessible error alert when an explicit token is invalid or expired', async () => {
+    mockSearchToken = 'invalid-expired-token';
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
+      if (url.startsWith('/api/registry/claim?token=')) {
+        return Promise.resolve({
+          ok: false,
+          status: 401,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            success: false,
+            error: 'This gift link is invalid or has expired.',
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
     const { container } = render(<GuestClaimPage />);
 
     expect(await screen.findByTestId('guest-claim-error')).toHaveTextContent(
-      /Missing gift verification link/i
+      /This gift link is invalid or has expired/i
     );
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Gift Link Unavailable' })
+    ).toBeInTheDocument();
+
     const results = await axe(container);
     expect(results).toHaveNoViolations();
+  });
+
+  it('prunes invalid/expired stored hold tokens on 401/404 and falls back to the neutral empty state', async () => {
+    mockSearchToken = null;
+    window.localStorage.setItem(
+      CLAIM_HUB_STORAGE_KEY,
+      JSON.stringify([
+        {
+          confirmToken: 'expired-stored-token',
+          cancelToken: 'expired-cancel-token',
+          itemId: 'item-stale',
+          createdAt: new Date().toISOString(),
+        },
+      ])
+    );
+
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
+      if (url.startsWith('/api/registry/claim?hub=1&tokens=')) {
+        return Promise.resolve({
+          ok: false,
+          status: 401,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            success: false,
+            error: 'This gift link is invalid or has expired.',
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    render(<GuestClaimPage />);
+
+    expect(await screen.findByTestId('claim-hub-empty-state')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'My Reserved Gifts' })).toBeInTheDocument();
+    expect(screen.queryByTestId('guest-claim-error')).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(CLAIM_HUB_STORAGE_KEY)).toBeNull();
+  });
+
+  it('expands the household invitation code disclosure and loads family reservations after verification', async () => {
+    mockSearchToken = null;
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
+      if (url === '/api/registry/validate-code' && options?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            success: true,
+            data: {
+              valid: true,
+              code: 'SMITH2026',
+              guestName: 'The Smith Family',
+            },
+          }),
+        });
+      }
+      if (url === '/api/registry/claim?hub=1') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            success: true,
+            data: {
+              holds: [
+                {
+                  contributorId: 'hold-family-1',
+                  status: 'RESERVED',
+                  amount: 180,
+                  createdAt: '2026-11-20T12:00:00.000Z',
+                  itemId: 'item-kettle',
+                  itemName: 'Electric Gooseneck Kettle',
+                  itemDescription: 'Matte black pour-over kettle',
+                  itemImageUrl: null,
+                  itemCategory: 'Kitchen',
+                  itemType: 'PHYSICAL',
+                  isGroupGift: false,
+                  vendorUrl: 'https://retailer.example.com/kettle',
+                  paymentHandle: null,
+                  paymentHandleType: null,
+                  retailerOrderNumber: null,
+                  carrier: null,
+                  trackingNumber: null,
+                  confirmToken: 'tok-family-confirm',
+                  cancelToken: 'tok-family-cancel',
+                },
+              ],
+              maxPendingReservations: 5,
+              coupleNames: 'Elena & Julian',
+              shippingAddress: null,
+              selectedContributorId: 'hold-family-1',
+              selectedAction: 'confirm',
+            },
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    render(<GuestClaimPage />);
+
+    const toggleBtn = await screen.findByTestId('claim-hub-household-lookup-toggle');
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+
+    const codeInput = screen.getByLabelText(/Household Invitation Code/i);
+    fireEvent.change(codeInput, { target: { value: 'SMITH2026' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Code' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Electric Gooseneck Kettle')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Confirm Your Wedding Gift' })
+    ).toBeInTheDocument();
   });
 
   it('displays vendorUrl, copies shippingAddress, and submits optional order tracking details on physical gift confirmation', async () => {
@@ -162,6 +368,9 @@ describe('GuestClaimPage (/guest/claim)', () => {
 
     mockSearchToken = 'signed-physical-confirm-789';
     mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
       if (url.startsWith('/api/registry/claim?token=') && (!options?.method || options.method === 'GET')) {
         return Promise.resolve({
           ok: true,

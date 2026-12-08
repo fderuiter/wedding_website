@@ -51,6 +51,7 @@ import type {
   PartyMemberDraft,
   WorkspaceEventItem,
 } from './rsvp-workspace/types';
+import { RsvpConfirmationReceiptCard } from './rsvp-workspace/RsvpConfirmationReceiptCard';
 import { WorkspaceEventCard } from './rsvp-workspace/WorkspaceEventCard';
 import { WorkspacePartyRail } from './rsvp-workspace/WorkspacePartyRail';
 
@@ -88,6 +89,9 @@ function HouseholdRsvpWorkspaceComponent({
   const theme = useTheme();
   const surfaceId = useId();
   const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const receiptCardRef = useRef<HTMLElement | null>(null);
+  const receiptHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const eventsSectionRef = useRef<HTMLElement | null>(null);
   const isMountedRef = useRef(true);
   const isInternalRosterSaveRef = useRef(false);
   const hasLoadedScheduleOnceRef = useRef(Boolean(initialSchedule));
@@ -168,6 +172,7 @@ function HouseholdRsvpWorkspaceComponent({
 
   const [draftSyncStatus, setDraftSyncStatus] = useState<string | null>(null);
   const [validationAttemptSeq, setValidationAttemptSeq] = useState(0);
+  const [isReceiptCollapsed, setIsReceiptCollapsed] = useState(false);
 
   const normalizedInviteKey = useMemo(
     () => (invitationCode || 'SESSION').trim().toUpperCase(),
@@ -612,6 +617,27 @@ function HouseholdRsvpWorkspaceComponent({
   ]);
 
   const isWorkspaceDirty = effectiveRsvpOpen && (isPartyDirty || rsvpManager.dirtyCount > 0);
+
+  const { eventsMap: rsvpEventsMap, getRsvpState } = rsvpManager;
+  const hasPendingInvitedEventResponses = useMemo(() => {
+    if (invitedEvents.length === 0) return false;
+    return invitedEvents.some((ev) => {
+      const st = rsvpEventsMap[ev.id] ?? getRsvpState(ev.id);
+      if (isRelationalMode && Array.isArray(st.current.memberRsvps)) {
+        return partyDrafts.some((member) => {
+          const mr = st.current.memberRsvps?.find((r) => r.householdMemberId === member.id);
+          return !mr || mr.status === 'pending';
+        });
+      }
+      return st.current.status === 'pending';
+    });
+  }, [getRsvpState, invitedEvents, isRelationalMode, partyDrafts, rsvpEventsMap]);
+
+  const isAllRsvpsSaved =
+    effectiveRsvpOpen &&
+    invitedEvents.length > 0 &&
+    !isWorkspaceDirty &&
+    !hasPendingInvitedEventResponses;
 
   useEffect(() => {
     setGuestSurfaceDirty(`rsvp-workspace-${surfaceId}`, isWorkspaceDirty);
@@ -1131,12 +1157,12 @@ function HouseholdRsvpWorkspaceComponent({
         }))
       : undefined;
 
-    const ok = await rsvpManager.submitAll({
+    const receipt = await rsvpManager.submitAll({
       partyMembers: partyMembersForSubmit,
       externalIssues,
     });
 
-    if (!ok) {
+    if (!receipt) {
       setValidationAttemptSeq((s) => s + 1);
       return;
     }
@@ -1160,6 +1186,12 @@ function HouseholdRsvpWorkspaceComponent({
     } else {
       setLegacyBaselineStandingDietary(legacyStandingDietary);
     }
+
+    setIsReceiptCollapsed(false);
+    requestFocusHandoff(() => {
+      receiptCardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      return receiptHeadingRef.current;
+    });
     onSubmitted?.();
   }, [
     cancelPendingDraftTimers,
@@ -1169,9 +1201,18 @@ function HouseholdRsvpWorkspaceComponent({
     legacyStandingDietary,
     onSubmitted,
     partyDrafts,
+    requestFocusHandoff,
     rsvpManager,
     storageKey,
   ]);
+
+  const handleToggleReceiptCollapse = useCallback(() => {
+    setIsReceiptCollapsed((prev) => !prev);
+  }, []);
+
+  const handleEditResponses = useCallback(() => {
+    eventsSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }, []);
 
   const plusOneRailMeta = useMemo(() => {
     const attendingById: Record<string, boolean> = {};
@@ -1276,18 +1317,18 @@ function HouseholdRsvpWorkspaceComponent({
         </div>
       )}
 
-      {rsvpManager.batchSuccessMessage && !rsvpManager.batchError && (
-        <div
-          role="status"
-          data-testid="rsvp-workspace-success-banner"
-          className="rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/35 p-4 text-sm font-medium text-emerald-900 dark:text-emerald-100 flex items-center gap-2.5"
-        >
-          <Icon
-            name="Check"
-            className="h-5 w-5 text-emerald-700 dark:text-emerald-300 shrink-0"
-          />
-          <span>{rsvpManager.batchSuccessMessage}</span>
-        </div>
+      {rsvpManager.lastReceipt && !rsvpManager.batchError && (
+        <RsvpConfirmationReceiptCard
+          surfaceId={surfaceId}
+          receipt={rsvpManager.lastReceipt}
+          events={events}
+          effectiveTimezone={effectiveTimezone}
+          isCollapsed={isReceiptCollapsed}
+          onToggleCollapse={handleToggleReceiptCollapse}
+          onEditResponses={handleEditResponses}
+          cardRef={receiptCardRef}
+          headingRef={receiptHeadingRef}
+        />
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
@@ -1318,6 +1359,7 @@ function HouseholdRsvpWorkspaceComponent({
 
         {/* Right Column: 2. All Invited Events (Always-mounted unfiltered checklist) */}
         <section
+          ref={eventsSectionRef}
           aria-labelledby={`rsvp-workspace-events-heading-${surfaceId}`}
           data-testid="household-events-checklist"
           className="lg:col-span-8 space-y-5"
@@ -1356,11 +1398,21 @@ function HouseholdRsvpWorkspaceComponent({
                 type="button"
                 variant="primary"
                 busy={isControlDisabled}
+                disabled={isAllRsvpsSaved && !isControlDisabled}
                 onClick={() => void handleSubmitAll()}
                 data-testid="rsvp-workspace-submit-all"
                 className="self-start sm:self-center shrink-0"
               >
-                {rsvpManager.isAnySubmitting ? 'Saving RSVPs...' : 'Save Responded RSVPs'}
+                {rsvpManager.isAnySubmitting ? (
+                  'Saving RSVPs...'
+                ) : isAllRsvpsSaved ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Icon name="Check" className="h-4 w-4 shrink-0" />
+                    <span>All RSVPs Saved</span>
+                  </span>
+                ) : (
+                  'Submit All RSVPs'
+                )}
               </Button>
             )}
           </div>
@@ -1386,6 +1438,7 @@ function HouseholdRsvpWorkspaceComponent({
                 hasWorkspaceAlert={hasWorkspaceAlert}
                 onUpdateRsvp={rsvpManager.updateRsvp}
                 onUpdateMemberRsvp={rsvpManager.updateMemberRsvp}
+                onUpdateAllMembersRsvp={rsvpManager.updateAllMembersRsvp}
                 onSubmitSingle={effectiveRsvpOpen ? handleSubmitSingleClick : undefined}
               />
             ))}
@@ -1397,10 +1450,20 @@ function HouseholdRsvpWorkspaceComponent({
                 type="button"
                 variant="primary"
                 busy={isControlDisabled}
+                disabled={isAllRsvpsSaved && !isControlDisabled}
                 onClick={() => void handleSubmitAll()}
                 data-testid="rsvp-workspace-submit-all-bottom"
               >
-                {rsvpManager.isAnySubmitting ? 'Saving RSVPs...' : 'Save Responded RSVPs'}
+                {rsvpManager.isAnySubmitting ? (
+                  'Saving RSVPs...'
+                ) : isAllRsvpsSaved ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Icon name="Check" className="h-4 w-4 shrink-0" />
+                    <span>All RSVPs Saved</span>
+                  </span>
+                ) : (
+                  'Submit All RSVPs'
+                )}
               </Button>
             </div>
           )}

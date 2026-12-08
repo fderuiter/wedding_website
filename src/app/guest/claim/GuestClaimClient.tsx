@@ -3,16 +3,18 @@
 import { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Container } from '@/components/ui/Layout';
-import { ClaimFulfillmentHub } from '@/features/registry';
+import { ClaimFulfillmentHub, GuestSessionProvider } from '@/features/registry';
 
 function GuestClaimContent() {
   const searchParams = useSearchParams();
   const token = searchParams?.get('token')?.trim() || '';
 
   return (
-    <Container className="max-w-none bg-[var(--color-background,#f8fafc)] text-[var(--color-foreground,#0f172a)] py-12 sm:py-16 px-4">
-      <ClaimFulfillmentHub mode="page" initialToken={token} />
-    </Container>
+    <GuestSessionProvider>
+      <Container className="max-w-none bg-[var(--color-background,#f8fafc)] text-[var(--color-foreground,#0f172a)] py-12 sm:py-16 px-4">
+        <ClaimFulfillmentHub mode="page" initialToken={token} />
+      </Container>
+    </GuestSessionProvider>
   );
 }
 
