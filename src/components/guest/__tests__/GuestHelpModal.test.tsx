@@ -2,27 +2,70 @@ import { render, screen, fireEvent, within, waitFor } from '@testing-library/rea
 import '@testing-library/jest-dom';
 import { axe } from 'jest-axe';
 import {
-  GuestHelpModal,
   GuestHelpProvider,
   GuestHelpTrigger,
   getSafeHostEmailLink,
   getSafeHostPhoneLink,
   resolveHelpCategoryForPath,
-  sanitizeConfigText,
   useGuestHelp,
   type GuestHelpCategory,
   type GuestHelpConfig,
-  type GuestHelpModalProps,
   type GuestHelpProviderProps,
   type GuestHelpTriggerProps,
 } from '../GuestHelpModal';
 
+function renderOpenHelpDialog(
+  config?: GuestHelpConfig | null,
+  initialCategory: GuestHelpCategory = 'passcode'
+) {
+  const buildTree = (
+    nextConfig?: GuestHelpConfig | null,
+    nextCategory: GuestHelpCategory = initialCategory
+  ) => (
+    <GuestHelpProvider config={nextConfig}>
+      <GuestHelpTrigger defaultCategory={nextCategory} label="Open Guest Help" />
+    </GuestHelpProvider>
+  );
+
+  const utils = render(buildTree(config, initialCategory));
+  fireEvent.click(screen.getByRole('button', { name: /Open Guest Help/i }));
+
+  return {
+    container: utils.container,
+    rerenderConfig: (
+      nextConfig?: GuestHelpConfig | null,
+      nextCategory: GuestHelpCategory = initialCategory
+    ) => {
+      utils.rerender(buildTree(nextConfig, nextCategory));
+      if (nextCategory !== initialCategory) {
+        fireEvent.click(screen.getByRole('button', { name: /Open Guest Help/i }));
+      }
+    },
+  };
+}
+
 describe('GuestHelpModal sanitization helpers', () => {
-  it('strips HTML tags, angle brackets, URI schemes, and control characters from config strings', () => {
-    expect(sanitizeConfigText('  <script>alert("xss")</script>Alex\r\n  ')).toBe('alert("xss")Alex');
-    expect(sanitizeConfigText('Taylor <img src=x onerror=alert(1)>')).toBe('Taylor');
-    expect(sanitizeConfigText('javascript:alert(1)')).toBe('alert(1)');
-    expect(sanitizeConfigText(null)).toBe('');
+  it('strips HTML tags, angle brackets, URI schemes, and control characters from config strings rendered in the dialog', () => {
+    renderOpenHelpDialog({
+      partner1Name: '  <script>alert("xss")</script>Alex\r\n  ',
+      partner2Name: 'Taylor <img src=x onerror=alert(1)>',
+      faqs: [
+        {
+          id: 'faq-sanitize',
+          question: 'javascript:alert(1)',
+          answer: 'Plain answer',
+          isVisible: true,
+        },
+      ],
+    });
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.innerHTML).not.toContain('<script>');
+    expect(dialog.innerHTML).not.toContain('<img');
+    expect(within(dialog).getByText(/alert\("xss"\)Alex & Taylor's celebration/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Wedding Q&A/i }));
+    expect(within(dialog).getByText('alert(1)')).toBeInTheDocument();
   });
 
   it('validates and builds safe mailto links while rejecting XSS payloads', () => {
@@ -118,14 +161,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('renders passcode, dietary, and registry tabs with keyboard roving navigation', () => {
-    const modalProps: GuestHelpModalProps = {
-      isOpen: true,
-      onClose: jest.fn(),
-      initialCategory: 'passcode',
-      config: sampleConfig,
-    };
-
-    render(<GuestHelpModal {...modalProps} />);
+    renderOpenHelpDialog(sampleConfig, 'passcode');
 
     const passcodeTab = screen.getByRole('tab', { name: /Invitation Code/i });
     const dietaryTab = screen.getByRole('tab', { name: /RSVP & Dietary/i });
@@ -159,9 +195,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('renders host email and telephone links from configuration and fallback when absent', () => {
-    const { rerender } = render(
-      <GuestHelpModal isOpen={true} onClose={jest.fn()} config={sampleConfig} />
-    );
+    const { rerenderConfig } = renderOpenHelpDialog(sampleConfig);
 
     const emailLink = screen.getByRole('link', { name: /couple@example\.com/i });
     expect(emailLink).toHaveAttribute(
@@ -172,7 +206,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     const phoneLink = screen.getByRole('link', { name: /\+1 \(555\) 867-5309/i });
     expect(phoneLink).toHaveAttribute('href', 'tel:+15558675309');
 
-    rerender(<GuestHelpModal isOpen={true} onClose={jest.fn()} config={{}} />);
+    rerenderConfig({});
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
     expect(
       screen.getByText(/contact the couple directly using the email address or phone number/i)
@@ -211,9 +245,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('passes automated jest-axe WCAG 2.1 AA accessibility checks across tabs', async () => {
-    const { container } = render(
-      <GuestHelpModal isOpen={true} onClose={jest.fn()} config={sampleConfig} />
-    );
+    const { container } = renderOpenHelpDialog(sampleConfig);
 
     expect(await axe(container)).toHaveNoViolations();
 
@@ -225,19 +257,15 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('displays the formatted active RSVP deadline while open and shows closed guidance linking to host contacts once RSVPs close', async () => {
-    const { container, rerender } = render(
-      <GuestHelpModal
-        isOpen={true}
-        onClose={jest.fn()}
-        initialCategory="dietary"
-        config={{
-          ...sampleConfig,
-          rsvpOpen: true,
-          isRsvpOpen: true,
-          rsvpDeadlineDate: '2026-08-15',
-          timezone: 'America/Chicago',
-        }}
-      />
+    const { container, rerenderConfig } = renderOpenHelpDialog(
+      {
+        ...sampleConfig,
+        rsvpOpen: true,
+        isRsvpOpen: true,
+        rsvpDeadlineDate: '2026-08-15',
+        timezone: 'America/Chicago',
+      },
+      'dietary'
     );
 
     expect(screen.getByText(/RSVP deadline & updating responses/i)).toBeInTheDocument();
@@ -246,19 +274,15 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     ).toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
 
-    rerender(
-      <GuestHelpModal
-        isOpen={true}
-        onClose={jest.fn()}
-        initialCategory="dietary"
-        config={{
-          ...sampleConfig,
-          rsvpOpen: false,
-          isRsvpOpen: false,
-          rsvpClosedMessage: '<script>xss()</script>RSVPs are now closed — reach out to us directly!',
-          timezone: 'America/Chicago',
-        }}
-      />
+    rerenderConfig(
+      {
+        ...sampleConfig,
+        rsvpOpen: false,
+        isRsvpOpen: false,
+        rsvpClosedMessage: '<script>xss()</script>RSVPs are now closed — reach out to us directly!',
+        timezone: 'America/Chicago',
+      },
+      'dietary'
     );
 
     expect(
@@ -280,13 +304,9 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('explains companion full names, structured entrée menus, custom prompts, and severe allergies in both open and closed RSVP states', () => {
-    const { rerender } = render(
-      <GuestHelpModal
-        isOpen={true}
-        onClose={jest.fn()}
-        initialCategory="dietary"
-        config={{ ...sampleConfig, rsvpOpen: true, isRsvpOpen: true }}
-      />
+    const { rerenderConfig } = renderOpenHelpDialog(
+      { ...sampleConfig, rsvpOpen: true, isRsvpOpen: true },
+      'dietary'
     );
 
     // Open RSVP state guidance
@@ -296,13 +316,9 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     expect(screen.getByText(/Allergy & cross-contamination notes/i)).toBeInTheDocument();
 
     // Closed RSVP state guidance
-    rerender(
-      <GuestHelpModal
-        isOpen={true}
-        onClose={jest.fn()}
-        initialCategory="dietary"
-        config={{ ...sampleConfig, rsvpOpen: false, isRsvpOpen: false }}
-      />
+    rerenderConfig(
+      { ...sampleConfig, rsvpOpen: false, isRsvpOpen: false },
+      'dietary'
     );
 
     expect(screen.getByText(/plus-one companion full names/i)).toBeInTheDocument();
@@ -339,13 +355,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('hides Wedding Q&A tab when no visible FAQs exist and renders it with sanitized links, roving tab order, and zero axe violations when couple FAQs exist', async () => {
-    const { container, rerender } = render(
-      <GuestHelpModal
-        isOpen={true}
-        onClose={jest.fn()}
-        config={{ ...sampleConfig, faqs: [] }}
-      />
-    );
+    const { container, rerenderConfig } = renderOpenHelpDialog({ ...sampleConfig, faqs: [] });
 
     expect(screen.queryByRole('tab', { name: /Wedding Q&A/i })).not.toBeInTheDocument();
 
@@ -367,14 +377,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
       },
     ];
 
-    rerender(
-      <GuestHelpModal
-        isOpen={true}
-        onClose={jest.fn()}
-        initialCategory="registry"
-        config={{ ...sampleConfig, faqs: coupleFaqs }}
-      />
-    );
+    rerenderConfig({ ...sampleConfig, faqs: coupleFaqs }, 'registry');
 
     const registryTab = screen.getByRole('tab', { name: /Registry & Gifts/i });
     const faqTab = screen.getByRole('tab', { name: /Wedding Q&A/i });
@@ -455,25 +458,14 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     }) as unknown as typeof fetch;
 
     try {
-      const { container, rerender } = render(
-        <GuestHelpModal
-          isOpen={true}
-          onClose={jest.fn()}
-          initialCategory="passcode"
-          config={{ ...sampleConfig, isMessagingActive: false }}
-        />
+      const { container, rerenderConfig } = renderOpenHelpDialog(
+        { ...sampleConfig, isMessagingActive: false },
+        'passcode'
       );
 
       expect(screen.queryByTestId('guest-signin-link-recovery')).not.toBeInTheDocument();
 
-      rerender(
-        <GuestHelpModal
-          isOpen={true}
-          onClose={jest.fn()}
-          initialCategory="passcode"
-          config={{ ...sampleConfig, isMessagingActive: true }}
-        />
-      );
+      rerenderConfig({ ...sampleConfig, isMessagingActive: true }, 'passcode');
 
       expect(
         screen.getByRole('heading', { level: 4, name: /Email or Text Me My Sign-In Link/i })

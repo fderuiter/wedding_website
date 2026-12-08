@@ -297,7 +297,7 @@ export async function getGuestInviteSession(
   return null;
 }
 
-export function buildGuestLoginRedirectTarget(
+function buildGuestLoginRedirectTarget(
   callbackPath: string | null,
   options?: { clearPhotoSession?: boolean }
 ): string {

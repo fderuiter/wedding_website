@@ -41,8 +41,6 @@ import {
 import {
   buildPartyMemberDrafts,
   cleanPlusOneNamesList,
-  deriveMemberDietaryBadges,
-  formatRoleLabel,
   isPartyMemberDraftDirty,
   mapRawEventsToWorkspaceItems,
   toCleanMemberFullName,
@@ -55,8 +53,6 @@ import type {
 } from './rsvp-workspace/types';
 import { WorkspaceEventCard } from './rsvp-workspace/WorkspaceEventCard';
 import { WorkspacePartyRail } from './rsvp-workspace/WorkspacePartyRail';
-
-export { deriveMemberDietaryBadges, formatRoleLabel };
 
 export interface HouseholdRsvpWorkspaceProps {
   invitationCode?: string;

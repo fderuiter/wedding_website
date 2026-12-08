@@ -1,5 +1,5 @@
 import { renderHook, act } from '@testing-library/react';
-import { useScheduleRsvpManager, type EventRsvpFiniteState } from '../useScheduleRsvpManager';
+import { useScheduleRsvpManager } from '../useScheduleRsvpManager';
 
 describe('useScheduleRsvpManager', () => {
   const sampleEvents = [
@@ -37,8 +37,7 @@ describe('useScheduleRsvpManager', () => {
     );
 
     const event1 = result.current.getRsvpState('event-1');
-    const expectedIdle: EventRsvpFiniteState = 'idle';
-    expect(event1.state).toBe(expectedIdle);
+    expect(event1.state).toBe('idle');
     expect(event1.isDirty).toBe(false);
     expect(event1.current.status).toBe('pending');
     expect(event1.baseline.status).toBe('pending');
@@ -77,7 +76,7 @@ describe('useScheduleRsvpManager', () => {
     expect(result.current.dirtyCount).toBe(0);
   });
 
-  it('submits single event and synchronizes baseline state upon success', async () => {
+  it('submits unified RSVP payload and synchronizes baseline state upon success', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -89,6 +88,13 @@ describe('useScheduleRsvpManager', () => {
             status: 'attending',
             plusOneCount: 2,
             dietaryNotes: 'No nuts',
+          },
+          {
+            id: 'rsvp-2',
+            subEventId: 'event-2',
+            status: 'attending',
+            plusOneCount: 1,
+            dietaryNotes: 'Vegetarian',
           },
         ],
       }),
@@ -108,7 +114,7 @@ describe('useScheduleRsvpManager', () => {
 
     let success = false;
     await act(async () => {
-      success = await result.current.submitSingle('event-1');
+      success = await result.current.submitAll();
     });
 
     expect(success).toBe(true);
@@ -116,10 +122,20 @@ describe('useScheduleRsvpManager', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        subEventId: 'event-1',
-        status: 'attending',
-        plusOneCount: 2,
-        dietaryNotes: 'No nuts',
+        rsvps: [
+          {
+            subEventId: 'event-1',
+            status: 'attending',
+            plusOneCount: 2,
+            dietaryNotes: 'No nuts',
+          },
+          {
+            subEventId: 'event-2',
+            status: 'attending',
+            plusOneCount: 1,
+            dietaryNotes: 'Vegetarian',
+          },
+        ],
       }),
     });
 
@@ -130,10 +146,10 @@ describe('useScheduleRsvpManager', () => {
     expect(event1.baseline.plusOneCount).toBe(2);
     expect(event1.baseline.dietaryNotes).toBe('No nuts');
     expect(event1.message).toBe('RSVP submitted successfully!');
-    expect(result.current.liveMessage).toBe('Successfully saved RSVP.');
+    expect(result.current.liveMessage).toBe('Successfully saved RSVPs for 2 events.');
   });
 
-  it('dispatches batch submissions conforming to SubEventRsvpBatchSubmissionSchema', async () => {
+  it('dispatches unified batch submissions conforming to SubEventRsvpBatchSubmissionSchema', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -170,7 +186,7 @@ describe('useScheduleRsvpManager', () => {
 
     let success = false;
     await act(async () => {
-      success = await result.current.submitBatch();
+      success = await result.current.submitAll();
     });
 
     expect(success).toBe(true);
@@ -202,7 +218,7 @@ describe('useScheduleRsvpManager', () => {
     expect(result.current.liveMessage).toBe('Successfully saved RSVPs for 2 events.');
   });
 
-  it('rolls back to error state and preserves user edits on batch failure', async () => {
+  it('rolls back to error state and preserves user edits on submission failure', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: false,
       json: async () => ({
@@ -221,7 +237,7 @@ describe('useScheduleRsvpManager', () => {
 
     let success = false;
     await act(async () => {
-      success = await result.current.submitBatch();
+      success = await result.current.submitAll();
     });
 
     expect(success).toBe(false);
@@ -242,7 +258,10 @@ describe('useScheduleRsvpManager', () => {
       ok: true,
       json: async () => ({
         success: true,
-        data: [{ id: 'rsvp-1', subEventId: 'event-1', status: 'attending', plusOneCount: 0, dietaryNotes: '' }],
+        data: [
+          { id: 'rsvp-1', subEventId: 'event-1', status: 'attending', plusOneCount: 0, dietaryNotes: '' },
+          { id: 'rsvp-2', subEventId: 'event-2', status: 'attending', plusOneCount: 1, dietaryNotes: 'Vegetarian' },
+        ],
       }),
     });
 
@@ -255,7 +274,7 @@ describe('useScheduleRsvpManager', () => {
     });
 
     await act(async () => {
-      await result.current.submitSingle('event-1');
+      await result.current.submitAll();
     });
 
     expect(result.current.getRsvpState('event-1').message).toBe('RSVP submitted successfully!');
@@ -271,7 +290,7 @@ describe('useScheduleRsvpManager', () => {
     expect(updated.state).toBe('dirty');
   });
 
-  it('excludes read-only fallback events from RSVP tracking', async () => {
+  it('excludes read-only fallback events from RSVP tracking and submitAll payloads', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -294,19 +313,29 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('se-live', { status: 'attending' });
     });
 
-    let readOnlySubmitted = true;
-    await act(async () => {
-      readOnlySubmitted = await result.current.submitSingle('cn-readonly');
-    });
-    expect(readOnlySubmitted).toBe(false);
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(result.current.eventsMap['cn-readonly']).toBeUndefined();
+    expect(result.current.dirtyCount).toBe(1);
 
     let liveSubmitted = false;
     await act(async () => {
-      liveSubmitted = await result.current.submitSingle('se-live');
+      liveSubmitted = await result.current.submitAll();
     });
     expect(liveSubmitted).toBe(true);
     expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rsvps: [
+          {
+            subEventId: 'se-live',
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: '',
+          },
+        ],
+      }),
+    });
   });
 
   it('clamps plus-one updates to 0 when maxPlusOnes is 0', () => {
@@ -324,12 +353,15 @@ describe('useScheduleRsvpManager', () => {
     expect(result.current.getRsvpState('event-1').current.plusOneCount).toBe(0);
   });
 
-  it('allows plus-ones up to positive maxPlusOnes and blocks submitSingle / submitBatch above limit', async () => {
+  it('allows plus-ones up to positive maxPlusOnes and blocks submitAll above limit', async () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
         success: true,
-        data: [{ id: 'r1', subEventId: 'event-1', status: 'attending', plusOneCount: 2, dietaryNotes: '' }],
+        data: [
+          { id: 'r1', subEventId: 'event-1', status: 'attending', plusOneCount: 2, dietaryNotes: '' },
+          { id: 'r2', subEventId: 'event-2', status: 'attending', plusOneCount: 1, dietaryNotes: 'Vegetarian' },
+        ],
       }),
     });
 
@@ -347,7 +379,7 @@ describe('useScheduleRsvpManager', () => {
 
     let ok = false;
     await act(async () => {
-      ok = await result.current.submitSingle('event-1');
+      ok = await result.current.submitAll();
     });
     expect(ok).toBe(true);
     expect(global.fetch).toHaveBeenCalledTimes(1);
@@ -357,25 +389,17 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-1', { status: 'attending', plusOneCount: 3 });
     });
 
-    let blockedSingle = true;
+    let blocked = true;
     await act(async () => {
-      blockedSingle = await result.current.submitSingle('event-1');
+      blocked = await result.current.submitAll();
     });
-    expect(blockedSingle).toBe(false);
+    expect(blocked).toBe(false);
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(result.current.getRsvpState('event-1').error).toBe(
       'Plus-one count (3) exceeds your allocated limit of 2.'
     );
     expect(result.current.getRsvpState('event-1').current.plusOneCount).toBe(3);
-
-    let blockedBatch = true;
-    await act(async () => {
-      blockedBatch = await result.current.submitBatch();
-    });
-    expect(blockedBatch).toBe(false);
-    expect(result.current.batchError).toBe(
-      'Plus-one count (3) exceeds your allocated limit of 2.'
-    );
+    expect(result.current.batchError).toBe('1 item needs attention: plus-one count in Ceremony.');
   });
 
   it('resets plusOneCount to 0 when declining even if maxPlusOnes was lowered below baseline plusOneCount', async () => {
@@ -408,7 +432,7 @@ describe('useScheduleRsvpManager', () => {
 
     let ok = false;
     await act(async () => {
-      ok = await result.current.submitSingle('event-2');
+      ok = await result.current.submitAll();
     });
 
     expect(ok).toBe(true);
@@ -416,33 +440,28 @@ describe('useScheduleRsvpManager', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        subEventId: 'event-2',
-        status: 'declined',
-        plusOneCount: 0,
-        dietaryNotes: 'Vegetarian',
+        rsvps: [
+          {
+            subEventId: 'event-2',
+            status: 'declined',
+            plusOneCount: 0,
+            dietaryNotes: 'Vegetarian',
+          },
+        ],
       }),
     });
   });
 
   it('surfaces HTTP 403 closing message in polite liveMessage and invokes onRsvpClosed when cutoff expires while page stays open', async () => {
     const onRsvpClosed = jest.fn();
-    (global.fetch as jest.Mock)
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        json: async () => ({
-          success: false,
-          error: 'Online RSVPs closed at midnight. Please email couple@example.com.',
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        json: async () => ({
-          success: false,
-          error: 'Online RSVPs closed at midnight. Please email couple@example.com.',
-        }),
-      });
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        success: false,
+        error: 'Online RSVPs closed at midnight. Please email couple@example.com.',
+      }),
+    });
 
     const { result } = renderHook(() =>
       useScheduleRsvpManager({ initialEvents: sampleEvents, onRsvpClosed })
@@ -452,32 +471,22 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-1', { status: 'attending' });
     });
 
-    let singleOk = true;
+    let submitted = true;
     await act(async () => {
-      singleOk = await result.current.submitSingle('event-1');
+      submitted = await result.current.submitAll();
     });
 
-    expect(singleOk).toBe(false);
+    expect(submitted).toBe(false);
     expect(result.current.liveMessage).toBe(
       'Online RSVPs closed at midnight. Please email couple@example.com.'
     );
+    expect(onRsvpClosed).toHaveBeenCalledTimes(1);
     expect(onRsvpClosed).toHaveBeenCalledWith(
       'Online RSVPs closed at midnight. Please email couple@example.com.'
     );
-
-    let batchOk = true;
-    await act(async () => {
-      batchOk = await result.current.submitBatch();
-    });
-
-    expect(batchOk).toBe(false);
-    expect(result.current.liveMessage).toBe(
-      'Online RSVPs closed at midnight. Please email couple@example.com.'
-    );
-    expect(onRsvpClosed).toHaveBeenCalledTimes(2);
   });
 
-  it('blocks submitSingle and submitBatch when attending guests omit required meal selections or required custom prompts, and clears them on declined', async () => {
+  it('blocks submitAll when attending guests omit required meal selections or required custom prompts, and clears them on declined', async () => {
     const dinnerEvents = [
       {
         id: 'event-dinner',
@@ -519,11 +528,11 @@ describe('useScheduleRsvpManager', () => {
       'Jordan Taylor',
     ]);
 
-    let singleOk = true;
+    let mealOk = true;
     await act(async () => {
-      singleOk = await result.current.submitSingle('event-dinner');
+      mealOk = await result.current.submitAll();
     });
-    expect(singleOk).toBe(false);
+    expect(mealOk).toBe(false);
     expect(global.fetch).not.toHaveBeenCalled();
     expect(result.current.getRsvpState('event-dinner').error).toBe(
       'Please select an entrée option for all 2 attending guests.'
@@ -535,15 +544,16 @@ describe('useScheduleRsvpManager', () => {
       });
     });
 
-    let batchOk = true;
+    let promptOk = true;
     await act(async () => {
-      batchOk = await result.current.submitBatch();
+      promptOk = await result.current.submitAll();
     });
-    expect(batchOk).toBe(false);
+    expect(promptOk).toBe(false);
     expect(global.fetch).not.toHaveBeenCalled();
-    expect(result.current.batchError).toBe(
+    expect(result.current.getRsvpState('event-dinner').error).toBe(
       'Please answer required question: "Will you take the hotel shuttle?".'
     );
+    expect(result.current.batchError).toContain('Will you take the hotel shuttle?');
 
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
@@ -569,21 +579,26 @@ describe('useScheduleRsvpManager', () => {
       });
     });
 
+    let validOk = false;
     await act(async () => {
-      singleOk = await result.current.submitSingle('event-dinner');
+      validOk = await result.current.submitAll();
     });
-    expect(singleOk).toBe(true);
+    expect(validOk).toBe(true);
     expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        subEventId: 'event-dinner',
-        status: 'attending',
-        plusOneCount: 1,
-        dietaryNotes: '',
-        mealSelections: ['m-salmon', 'm-beef'],
-        customAnswers: { 'q-shuttle': 'Yes' },
-        plusOneNames: ['Jordan Taylor'],
+        rsvps: [
+          {
+            subEventId: 'event-dinner',
+            status: 'attending',
+            plusOneCount: 1,
+            dietaryNotes: '',
+            mealSelections: ['m-salmon', 'm-beef'],
+            customAnswers: { 'q-shuttle': 'Yes' },
+            plusOneNames: ['Jordan Taylor'],
+          },
+        ],
       }),
     });
 
@@ -597,7 +612,7 @@ describe('useScheduleRsvpManager', () => {
     expect(declinedState.plusOneNames).toEqual([]);
   });
 
-  it('rejects submitSingle and submitBatch when status remains pending', async () => {
+  it('rejects submitAll when status remains pending', async () => {
     const { result } = renderHook(() =>
       useScheduleRsvpManager({
         initialEvents: [
@@ -614,41 +629,31 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-pending', { dietaryNotes: 'Gluten-free' });
     });
 
-    let singleOk = true;
+    let ok = true;
     await act(async () => {
-      singleOk = await result.current.submitSingle('event-pending');
+      ok = await result.current.submitAll();
     });
-    expect(singleOk).toBe(false);
+    expect(ok).toBe(false);
     expect(result.current.getRsvpState('event-pending').error).toBe(
       'Please select Attending or Declined before saving.'
     );
-    expect(global.fetch).not.toHaveBeenCalled();
-
-    let batchOk = true;
-    await act(async () => {
-      batchOk = await result.current.submitBatch();
-    });
-    expect(batchOk).toBe(false);
-    expect(result.current.batchError).toBe('Please select Attending or Declined before saving.');
+    expect(result.current.batchError).toBe(
+      '1 item needs attention: attendance response in Ceremony.'
+    );
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it('sends clearDietaryNotes: true when baseline dietary notes are intentionally cleared from pending or attending states', async () => {
-    (global.fetch as jest.Mock)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          success: true,
-          data: [{ id: 'r1', subEventId: 'event-prefill', status: 'attending', plusOneCount: 0, dietaryNotes: '' }],
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          success: true,
-          data: [{ id: 'r2', subEventId: 'event-attending', status: 'attending', plusOneCount: 1, dietaryNotes: '' }],
-        }),
-      });
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          { id: 'r1', subEventId: 'event-prefill', status: 'attending', plusOneCount: 0, dietaryNotes: '' },
+          { id: 'r2', subEventId: 'event-attending', status: 'attending', plusOneCount: 1, dietaryNotes: '' },
+        ],
+      }),
+    });
 
     const { result } = renderHook(() =>
       useScheduleRsvpManager({
@@ -669,41 +674,33 @@ describe('useScheduleRsvpManager', () => {
 
     act(() => {
       result.current.updateRsvp('event-prefill', { status: 'attending', dietaryNotes: '' });
-    });
-
-    await act(async () => {
-      await result.current.submitSingle('event-prefill');
-    });
-
-    expect(global.fetch).toHaveBeenNthCalledWith(1, '/api/rsvp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        subEventId: 'event-prefill',
-        status: 'attending',
-        plusOneCount: 0,
-        dietaryNotes: '',
-        clearDietaryNotes: true,
-      }),
-    });
-
-    act(() => {
       result.current.updateRsvp('event-attending', { dietaryNotes: '' });
     });
 
     await act(async () => {
-      await result.current.submitSingle('event-attending');
+      await result.current.submitAll();
     });
 
-    expect(global.fetch).toHaveBeenNthCalledWith(2, '/api/rsvp', {
+    expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        subEventId: 'event-attending',
-        status: 'attending',
-        plusOneCount: 1,
-        dietaryNotes: '',
-        clearDietaryNotes: true,
+        rsvps: [
+          {
+            subEventId: 'event-prefill',
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            clearDietaryNotes: true,
+          },
+          {
+            subEventId: 'event-attending',
+            status: 'attending',
+            plusOneCount: 1,
+            dietaryNotes: '',
+            clearDietaryNotes: true,
+          },
+        ],
       }),
     });
   });
@@ -715,7 +712,7 @@ describe('useScheduleRsvpManager', () => {
         title: 'Welcome Drinks',
         mealOptions: [],
         customQuestions: [],
-        userRsvp: { status: 'pending' as const, plusOneCount: 0, dietaryNotes: '' },
+        userRsvp: { status: 'attending' as const, plusOneCount: 0, dietaryNotes: '' },
       },
       {
         id: 'se-dinner',
@@ -745,7 +742,7 @@ describe('useScheduleRsvpManager', () => {
 
     let dinnerOk = true;
     await act(async () => {
-      dinnerOk = await result.current.submitSingle('se-dinner');
+      dinnerOk = await result.current.submitAll();
     });
     expect(dinnerOk).toBe(false);
     expect(result.current.getRsvpState('se-dinner').error).toMatch(/companion|plus-one/i);
@@ -765,7 +762,7 @@ describe('useScheduleRsvpManager', () => {
     ]);
   });
 
-  it('populates per-field fieldErrors, clears them on updateRsvp, guards concurrent submissions while isAnySubmitting, and suppresses duplicate liveMessage during inline alerts', async () => {
+  it('populates per-field fieldErrors, clears them on updateRsvp, guards concurrent submitAll while isAnySubmitting, and suppresses duplicate liveMessage during inline alerts', async () => {
     const promptEvents = [
       {
         id: 'se-gala',
@@ -794,7 +791,7 @@ describe('useScheduleRsvpManager', () => {
     // Saving while status is still pending sets fieldErrors.status and suppresses duplicate liveMessage
     let pendingValid = true;
     await act(async () => {
-      pendingValid = await result.current.submitSingle('se-gala');
+      pendingValid = await result.current.submitAll();
     });
     expect(pendingValid).toBe(false);
     expect(result.current.getRsvpState('se-gala').fieldErrors.status).toBe(
@@ -811,7 +808,7 @@ describe('useScheduleRsvpManager', () => {
 
     let valid = true;
     await act(async () => {
-      valid = await result.current.submitSingle('se-gala');
+      valid = await result.current.submitAll();
     });
 
     expect(valid).toBe(false);
@@ -834,7 +831,7 @@ describe('useScheduleRsvpManager', () => {
     });
     expect(result.current.getRsvpState('se-gala').fieldErrors).toEqual({});
 
-    // Guard concurrent submitSingle and submitBatch while in-flight
+    // Guard concurrent submitAll while in-flight
     let resolveInFlight: ((val: unknown) => void) | null = null;
     (global.fetch as jest.Mock).mockImplementationOnce(
       () =>
@@ -844,21 +841,18 @@ describe('useScheduleRsvpManager', () => {
     );
 
     let firstPromise!: Promise<boolean>;
-    let duplicateSingleResult = true;
-    let duplicateBatchResult = true;
+    let duplicateAllResult = true;
 
     act(() => {
-      firstPromise = result.current.submitSingle('se-gala');
+      firstPromise = result.current.submitAll();
     });
     expect(result.current.isAnySubmitting).toBe(true);
 
     await act(async () => {
-      duplicateSingleResult = await result.current.submitSingle('se-gala');
-      duplicateBatchResult = await result.current.submitBatch();
+      duplicateAllResult = await result.current.submitAll();
     });
 
-    expect(duplicateSingleResult).toBe(false);
-    expect(duplicateBatchResult).toBe(false);
+    expect(duplicateAllResult).toBe(false);
     expect(global.fetch).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -884,7 +878,7 @@ describe('useScheduleRsvpManager', () => {
     });
 
     expect(result.current.isAnySubmitting).toBe(false);
-    expect(result.current.liveMessage).toBe('Successfully saved RSVP.');
+    expect(result.current.liveMessage).toBe('Successfully saved RSVPs for 1 event.');
   });
 
   it('skips setEventsMap and preserves memberRsvps references when syncHouseholdMembers receives non-companion edits, while propagating companion updates', async () => {
