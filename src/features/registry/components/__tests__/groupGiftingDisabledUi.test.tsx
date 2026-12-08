@@ -85,9 +85,9 @@ describe('Group Gifting Disabled UI Projection & Admin Warnings', () => {
         />
       );
 
-      expect(screen.getByRole('button', { name: 'Claim KitchenAid Stand Mixer' })).toHaveTextContent(
-        'Claim Gift'
-      );
+      expect(
+        screen.getByRole('button', { name: 'Claim Gift: KitchenAid Stand Mixer' })
+      ).toHaveTextContent('Claim Gift');
       expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
       expect(screen.queryByText(/Cash Fund/i)).not.toBeInTheDocument();
     });

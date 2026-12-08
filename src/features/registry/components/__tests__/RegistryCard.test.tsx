@@ -247,7 +247,7 @@ describe('RegistryCard', () => {
     }
 
     const shareButton = screen.getByRole('button', { name: `Share ${mockItem.name}` });
-    const claimButton = screen.getByRole('button', { name: `Claim ${mockItem.name}` });
+    const claimButton = screen.getByRole('button', { name: `Claim Gift: ${mockItem.name}` });
     expect(shareButton).toBeInTheDocument();
     expect(claimButton).toBeInTheDocument();
     expect(claimButton).toHaveTextContent('Claim Gift');
@@ -466,7 +466,7 @@ describe('RegistryCard', () => {
     fireEvent.mouseEnter(card);
     expect(onPrefetch).toHaveBeenCalledTimes(1);
 
-    const claimBtn = screen.getByRole('button', { name: `Claim ${mockItem.name}` });
+    const claimBtn = screen.getByRole('button', { name: `Claim Gift: ${mockItem.name}` });
     fireEvent.focus(claimBtn);
     expect(onPrefetch).toHaveBeenCalledTimes(2);
 
@@ -495,7 +495,7 @@ describe('RegistryCard', () => {
         onClick={() => {}}
       />
     );
-    expect(screen.getByRole('button', { name: `Claim ${mockItem.name}` })).toHaveTextContent('Claim Gift');
+    expect(screen.getByRole('button', { name: `Claim Gift: ${mockItem.name}` })).toHaveTextContent('Claim Gift');
 
     rerender(
       <RegistryCard

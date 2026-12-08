@@ -370,7 +370,7 @@ describe('RegistryPage end-to-end contribution receipt and cache sync integratio
     renderWithProviders(queryClient);
 
     const claimBtn = await screen.findByRole('button', {
-      name: /claim pour-over electric kettle/i,
+      name: /claim gift: pour-over electric kettle/i,
     });
     fireEvent.click(claimBtn);
 
@@ -443,7 +443,7 @@ describe('RegistryPage end-to-end contribution receipt and cache sync integratio
     renderWithProviders(queryClient);
 
     const claimBtn = await screen.findByRole('button', {
-      name: /claim pour-over electric kettle/i,
+      name: /claim gift: pour-over electric kettle/i,
     });
     fireEvent.click(claimBtn);
 
@@ -499,7 +499,7 @@ describe('RegistryPage end-to-end contribution receipt and cache sync integratio
     renderWithProviders(queryClient);
 
     const claimBtn = await screen.findByRole('button', {
-      name: /claim pour-over electric kettle/i,
+      name: /claim gift: pour-over electric kettle/i,
     });
     fireEvent.click(claimBtn);
 

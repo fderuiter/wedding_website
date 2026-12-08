@@ -469,7 +469,7 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
       );
 
       const claimBtn = await screen.findByRole('button', {
-        name: /Claim Espresso Kettle/i,
+        name: /Claim Gift: Espresso Kettle/i,
       });
       fireEvent.click(claimBtn);
 

@@ -49,6 +49,7 @@ describe('GET /api/admin/onboarding-milestones (PostgreSQL integration)', () => 
     await purgeSampleData();
     await prisma.contributor.deleteMany({});
     await prisma.registryItem.deleteMany({});
+    await prisma.externalRegistry.deleteMany({});
     await prisma.invitationCode.deleteMany({});
     await prisma.seatingTable.deleteMany({});
     await prisma.subEvent.deleteMany({});
