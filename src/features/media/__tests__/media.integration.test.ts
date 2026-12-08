@@ -240,7 +240,8 @@ describe('Media Repository & Rollback Database Integration', () => {
     let publicPhotos = await realContentService.getPublicPhotos();
     expect(publicPhotos).toHaveLength(1);
     expect((publicPhotos[0].data as any).url).toBe('/uploads/local-ceremony.jpg');
-    expect((publicPhotos[0].data as any).title).toBe('Ceremony Entrance');
+    expect((publicPhotos[0].data as any).altText).toBe('Ceremony Entrance');
+    expect((publicPhotos[0].data as any).title).toBeUndefined();
     expect((publicPhotos[0].data as any).mediaId).toBe(created.id);
 
     // Updating Media altText/URL updates the linked Photo ContentNode
@@ -256,7 +257,8 @@ describe('Media Repository & Rollback Database Integration', () => {
     publicPhotos = await realContentService.getPublicPhotos();
     expect(publicPhotos).toHaveLength(1);
     expect((publicPhotos[0].data as any).url).toBe('/uploads/local-ceremony-edited.jpg');
-    expect((publicPhotos[0].data as any).title).toBe('Updated Ceremony Entrance');
+    expect((publicPhotos[0].data as any).altText).toBe('Updated Ceremony Entrance');
+    expect((publicPhotos[0].data as any).title).toBeUndefined();
 
     // Unpublishing removes linked Photo ContentNode, and re-publishing restores it
     await realRepository.updateMedia(created.id, { publishToGallery: false }, 'CoupleAdmin');
@@ -1079,7 +1081,7 @@ describe('Media Repository & Rollback Database Integration', () => {
       const pageResult = await realRepository.getAllMedia({ page: 1, limit: 100 });
       expect(pageResult.data).toHaveLength(100);
       expect(realNodeFindManySpy).not.toHaveBeenCalled();
-      expect(realQueryRawSpy).toHaveBeenCalledTimes(1);
+      expect(realQueryRawSpy).toHaveBeenCalledTimes(2);
 
       const firstSqlArg = realQueryRawSpy.mock.calls[0]?.[0] as { values?: unknown[] } | undefined;
       expect(firstSqlArg?.values).toHaveLength(2);

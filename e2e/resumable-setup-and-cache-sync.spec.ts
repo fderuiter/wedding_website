@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import pg from 'pg';
 import {
   generateAdminCookieValue,
   seedAdminAndGuestAuthCookies,
@@ -6,6 +7,19 @@ import {
 } from './helpers/auth';
 
 const captureScreenshots = process.env.CAPTURE_E2E_SCREENSHOTS === '1';
+const E2E_DATABASE_URL =
+  process.env.DATABASE_URL || 'postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public';
+
+async function resetSetupCompletedFlag(): Promise<void> {
+  const cleanUrl = E2E_DATABASE_URL.replace(/\?schema=[^&]+$/, '');
+  const client = new pg.Client({ connectionString: cleanUrl });
+  await client.connect();
+  try {
+    await client.query('UPDATE "AppConfig" SET "setupCompleted" = false');
+  } finally {
+    await client.end();
+  }
+}
 
 test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () => {
   test.afterAll(async ({ request }) => {
@@ -13,6 +27,7 @@ test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () =>
     const headers = { Cookie: `admin_auth=${adminCookie}` };
 
     await request.delete('/api/admin/sample-data', { headers });
+    await resetSetupCompletedFlag();
     await request.post('/api/admin/setup', {
       headers,
       data: {
@@ -61,6 +76,7 @@ test.describe('Resumable Setup Route & Unified Sample Cache Invalidation', () =>
         });
       }
     }
+    await resetSetupCompletedFlag();
     const resetRes = await request.post('/api/admin/setup', {
       headers,
       data: {

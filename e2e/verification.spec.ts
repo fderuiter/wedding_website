@@ -469,6 +469,11 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
         )
         .toBe(true);
 
+      const toggleFiltersButton = page.getByTestId('toggle-filters-button');
+      await expect(toggleFiltersButton).toHaveAttribute('aria-expanded', 'false');
+      await toggleFiltersButton.click();
+      await expect(toggleFiltersButton).toHaveAttribute('aria-expanded', 'true');
+
       await expect(page.getByRole('slider', { name: 'Minimum price' })).toHaveAttribute(
         'aria-valuetext',
         /^\$/
