@@ -227,6 +227,7 @@ export interface IRegistryRepository {
     code?: string;
     message?: string | null;
     coverFee?: boolean;
+    transferConfirmed?: boolean;
     stripePaymentIntentId?: string | null;
     stripeChargeId?: string | null;
     transactionTimestamp?: Date | string | null;

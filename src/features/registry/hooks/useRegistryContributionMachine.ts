@@ -60,7 +60,8 @@ interface UseRegistryContributionMachineOptions {
     paymentIntentId?: string,
     orderDetails?: OrderTrackingDetails,
     addressDetails?: ContributorAddressDetails,
-    clientSecret?: string
+    clientSecret?: string,
+    transferConfirmed?: boolean
   ) => Promise<unknown>;
   initialContributorName?: string;
   initialEmail?: string;
@@ -163,6 +164,7 @@ interface UseRegistryContributionMachineReturn {
       coverFeeOverride?: boolean;
       identityOverride?: Omit<VerifiedSubmissionIdentity, 'ok'>;
       clientSecret?: string;
+      transferConfirmed?: boolean;
     }
   ) => Promise<void>;
   handlePresetClick: (presetValue: number) => void;
@@ -865,6 +867,7 @@ export function useRegistryContributionMachine({
         coverFeeOverride?: boolean;
         identityOverride?: Omit<VerifiedSubmissionIdentity, 'ok'>;
         clientSecret?: string;
+        transferConfirmed?: boolean;
       }
     ) => {
       if (e) {
@@ -957,6 +960,7 @@ export function useRegistryContributionMachine({
         code: isIdentityVerified ? resolvedIdentity.code || undefined : undefined,
         message: message || undefined,
         coverFee: effectiveCoverFee,
+        transferConfirmed: Boolean(options?.transferConfirmed),
         paymentIntentId,
         clientSecret: paymentIntentId ? options?.clientSecret || undefined : undefined,
         retailerOrderNumber: retailerOrderNumber || undefined,
@@ -1043,7 +1047,22 @@ export function useRegistryContributionMachine({
       setPhase('submitting');
       try {
         let contributeResult: unknown;
-        if (validData.clientSecret !== undefined && onContribute.length >= 11) {
+        if (validData.transferConfirmed) {
+          contributeResult = await onContribute(
+            item.id,
+            validData.name,
+            finalAmount,
+            validData.code || undefined,
+            validData.message || undefined,
+            validData.coverFee,
+            validData.email || undefined,
+            paymentIntentId,
+            orderDetailsPayload,
+            addressDetailsPayload,
+            validData.clientSecret,
+            true
+          );
+        } else if (validData.clientSecret !== undefined && onContribute.length >= 11) {
           contributeResult = await onContribute(
             item.id,
             validData.name,

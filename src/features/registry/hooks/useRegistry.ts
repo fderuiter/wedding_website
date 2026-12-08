@@ -34,6 +34,7 @@ import { isDemoRuntimeFlagActive } from '@/lib/demo/runtimeFlag';
 import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
 export type SortOption = 'default' | 'price-asc' | 'price-desc' | 'most-wanted';
+export type GiftTypeFilter = 'ALL' | 'PHYSICAL' | 'FUND';
 
 const EMPTY_ITEMS: RegistryItem[] = [];
 const EMPTY_STORES: ExternalRegistry[] = [];
@@ -54,6 +55,7 @@ interface ContributeVariables {
   code?: string;
   message?: string | null;
   coverFee?: boolean;
+  transferConfirmed?: boolean;
   email?: string | null;
   paymentIntentId?: string;
   clientSecret?: string;
@@ -86,7 +88,8 @@ function applyOptimisticContribution(item: RegistryItem, variables: ContributeVa
           name: variables.purchaserName,
           amount: variables.amount,
           refundedAmount: 0,
-          status: variables.paymentIntentId ? 'CONFIRMED' : 'RESERVED',
+          status:
+            variables.paymentIntentId || variables.transferConfirmed ? 'CONFIRMED' : 'RESERVED',
           coverFee: effectiveCoverFee,
           feeAmount: effectiveCoverFee
             ? Math.round(variables.amount * CARD_PROCESSING_FEE_RATE * 100) / 100
@@ -169,6 +172,7 @@ export function useRegistry() {
   const [visibleItemsCount, setVisibleItemsCount] = useState(REGISTRY_INITIAL_VISIBLE_ITEMS);
   const [isAdmin, setIsAdmin] = useState(false);
   const [priceRange, setPriceRange] = useState<[number, number]>([0, 1000]);
+  const [giftTypeFilter, setGiftTypeFilterState] = useState<GiftTypeFilter>('ALL');
   const [showGroupGiftsOnly, setShowGroupGiftsOnlyState] = useState(false);
   const [showAvailableOnly, setShowAvailableOnlyState] = useState(false);
   const [searchQuery, setSearchQueryState] = useState('');
@@ -336,6 +340,11 @@ export function useRegistry() {
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
   }, []);
 
+  const setGiftTypeFilter = useCallback((value: SetStateAction<GiftTypeFilter>) => {
+    setGiftTypeFilterState(value);
+    setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
+  }, []);
+
   const setShowGroupGiftsOnly = useCallback((value: SetStateAction<boolean>) => {
     setShowGroupGiftsOnlyState(value);
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
@@ -364,6 +373,7 @@ export function useRegistry() {
       code,
       message,
       coverFee,
+      transferConfirmed,
       email,
       paymentIntentId,
       clientSecret,
@@ -384,6 +394,7 @@ export function useRegistry() {
         code,
         message,
         coverFee,
+        ...(transferConfirmed ? { transferConfirmed: true } : {}),
         email,
         paymentIntentId,
         ...(paymentIntentId && clientSecret ? { clientSecret } : {}),
@@ -465,6 +476,10 @@ export function useRegistry() {
   const filteredItems = useMemo(() => {
     const trimmedQuery = searchQuery.trim().toLowerCase();
     const result = categoryFilteredItems.filter(item => {
+      const isFundItem = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+      const matchesGiftType =
+        giftTypeFilter === 'ALL' ||
+        (giftTypeFilter === 'FUND' ? isFundItem : !isFundItem);
       const inPrice = item.price >= effectivePriceRange[0] && item.price <= effectivePriceRange[1];
       const isGroupGift = !groupGiftingEnabled || !showGroupGiftsOnly || item.isGroupGift;
       const isAvailable = !showAvailableOnly || !item.purchased;
@@ -472,7 +487,7 @@ export function useRegistry() {
         (item.name?.toLowerCase().includes(trimmedQuery) ?? false) ||
         (item.description?.toLowerCase().includes(trimmedQuery) ?? false)
       );
-      return inPrice && isGroupGift && isAvailable && matchesSearch;
+      return matchesGiftType && inPrice && isGroupGift && isAvailable && matchesSearch;
     });
 
     if (sortOption === 'price-asc') {
@@ -493,7 +508,7 @@ export function useRegistry() {
       });
     }
     return result;
-  }, [categoryFilteredItems, effectivePriceRange, groupGiftingEnabled, showGroupGiftsOnly, showAvailableOnly, searchQuery, sortOption]);
+  }, [categoryFilteredItems, giftTypeFilter, effectivePriceRange, groupGiftingEnabled, showGroupGiftsOnly, showAvailableOnly, searchQuery, sortOption]);
 
   const visibleItems = useMemo(() => {
     return filteredItems.slice(0, visibleItemsCount);
@@ -791,7 +806,8 @@ export function useRegistry() {
     paymentIntentId?: string,
     orderDetails?: OrderTrackingDetails,
     addressDetails?: ContributorAddressDetails,
-    clientSecret?: string
+    clientSecret?: string,
+    transferConfirmed?: boolean
   ) => {
     setReconciledItems((prev) => {
       if (!(itemId in prev)) return prev;
@@ -808,6 +824,7 @@ export function useRegistry() {
           code,
           message,
           coverFee,
+          transferConfirmed: transferConfirmed ? true : undefined,
           email,
           paymentIntentId,
           clientSecret: paymentIntentId ? clientSecret : undefined,
@@ -835,6 +852,7 @@ export function useRegistry() {
 
   const handleClearFilters = useCallback(() => {
     setCategoryFilter([]);
+    setGiftTypeFilterState('ALL');
     setPriceRange([minPrice, maxPrice]);
     setPriceRangeUserSet(false);
     setShowGroupGiftsOnlyState(false);
@@ -876,6 +894,8 @@ export function useRegistry() {
     setCategoryFilter: handleSetCategoryFilter,
     priceRange: effectivePriceRange,
     setPriceRange: handleSetPriceRange,
+    giftTypeFilter,
+    setGiftTypeFilter,
     showGroupGiftsOnly,
     setShowGroupGiftsOnly,
     showAvailableOnly,

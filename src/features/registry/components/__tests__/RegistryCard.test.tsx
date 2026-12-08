@@ -247,16 +247,17 @@ describe('RegistryCard', () => {
     }
 
     const shareButton = screen.getByRole('button', { name: `Share ${mockItem.name}` });
-    const contributeButton = screen.getByRole('button', { name: `Contribute to ${mockItem.name}` });
+    const claimButton = screen.getByRole('button', { name: `Claim ${mockItem.name}` });
     expect(shareButton).toBeInTheDocument();
-    expect(contributeButton).toBeInTheDocument();
+    expect(claimButton).toBeInTheDocument();
+    expect(claimButton).toHaveTextContent('Claim Gift');
 
     // Pressing Enter or Space on nested Share button must not trigger outer card onClick
     fireEvent.keyDown(shareButton, { key: 'Enter' });
     fireEvent.keyDown(shareButton, { key: ' ' });
     expect(mockOnClick).not.toHaveBeenCalled();
 
-    fireEvent.click(contributeButton);
+    fireEvent.click(claimButton);
     expect(mockOnClick).toHaveBeenCalledTimes(1);
     expect(mockOnClick).toHaveBeenCalledWith(mockItem);
 
@@ -465,8 +466,8 @@ describe('RegistryCard', () => {
     fireEvent.mouseEnter(card);
     expect(onPrefetch).toHaveBeenCalledTimes(1);
 
-    const contributeBtn = screen.getByRole('button', { name: `Contribute to ${mockItem.name}` });
-    fireEvent.focus(contributeBtn);
+    const claimBtn = screen.getByRole('button', { name: `Claim ${mockItem.name}` });
+    fireEvent.focus(claimBtn);
     expect(onPrefetch).toHaveBeenCalledTimes(2);
 
     onPrefetch.mockClear();
@@ -485,6 +486,40 @@ describe('RegistryCard', () => {
     fireEvent.mouseEnter(adminCard);
     fireEvent.focus(adminCard);
     expect(onPrefetch).not.toHaveBeenCalled();
+  });
+
+  it('shows Claim Gift for non-group physical items and Contribute for group gifts and funds', () => {
+    const { rerender } = render(
+      <RegistryCard
+        item={{ ...mockItem, itemType: 'PHYSICAL', isGroupGift: false }}
+        onClick={() => {}}
+      />
+    );
+    expect(screen.getByRole('button', { name: `Claim ${mockItem.name}` })).toHaveTextContent('Claim Gift');
+
+    rerender(
+      <RegistryCard
+        item={{ ...mockItem, itemType: 'PHYSICAL', isGroupGift: true }}
+        onClick={() => {}}
+      />
+    );
+    expect(screen.getByRole('button', { name: `Contribute to ${mockItem.name}` })).toHaveTextContent('Contribute');
+
+    rerender(
+      <RegistryCard
+        item={{ ...mockItem, itemType: 'CASH_FUND', isGroupGift: false }}
+        onClick={() => {}}
+      />
+    );
+    expect(screen.getByRole('button', { name: `Contribute to ${mockItem.name}` })).toHaveTextContent('Contribute');
+
+    rerender(
+      <RegistryCard
+        item={{ ...mockItem, itemType: 'EXPERIENCE_FUND', isGroupGift: false }}
+        onClick={() => {}}
+      />
+    );
+    expect(screen.getByRole('button', { name: `Contribute to ${mockItem.name}` })).toHaveTextContent('Contribute');
   });
 });
 

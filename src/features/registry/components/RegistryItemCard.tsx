@@ -90,7 +90,8 @@ interface RegistryItemCardProps {
     paymentIntentId?: string,
     orderDetails?: OrderTrackingDetails,
     addressDetails?: ContributorAddressDetails,
-    clientSecret?: string
+    clientSecret?: string,
+    transferConfirmed?: boolean
   ) => Promise<unknown>;
   onItemUpdated?: (item: RegistryItem) => void;
   titleId?: string;
@@ -369,6 +370,13 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const requireInvitationCode =
     !isDemoMode && !isAdmin && effectiveGiftAccessTier === 'INVITED_HOUSEHOLDS';
 
+  const defaultDirectAmount: number | '' =
+    effectiveIsGroupGift && remainingAmount > 0
+      ? remainingAmount >= FIXED_PRESETS[0]
+        ? FIXED_PRESETS[0]
+        : remainingAmount
+      : '';
+
   const {
     isValidatingCode,
     isCodeLocked,
@@ -431,6 +439,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   } = useRegistryContributionMachine({
     item: effectiveItem,
     onContribute,
+    initialAmount: isDirectMode && effectiveIsGroupGift ? defaultDirectAmount : '',
     requireEmailWhenUnverified,
     requireInvitationCode,
   });
@@ -463,6 +472,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const [copiedHandle, setCopiedHandle] = useState(false);
   const [dismissedRecoveryMessage, setDismissedRecoveryMessage] = useState<string | null>(null);
   const [isReturnAddressOpen, setIsReturnAddressOpen] = useState(false);
+  const [transferConfirmed, setTransferConfirmed] = useState(false);
+  const [confirmedDirectTransferKey, setConfirmedDirectTransferKey] = useState<string | null>(null);
   const [isCardProcessing, setIsCardProcessing] = useState(false);
   const [postClaimOverride, setPostClaimOverride] = useState<{
     key: string;
@@ -537,6 +548,15 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     if (redirectRecoveryError) {
       setDismissedRecoveryMessage(redirectRecoveryError);
     }
+    if (mode !== 'direct') {
+      setTransferConfirmed(false);
+    } else if (
+      effectiveIsGroupGift &&
+      typeof defaultDirectAmount === 'number' &&
+      !(typeof amount === 'number' ? amount > 0 : parseFloat(amount) > 0)
+    ) {
+      setAmount(defaultDirectAmount);
+    }
     if (mode !== 'card') {
       setCoverFee(false);
       if (syncTimerRef.current) {
@@ -565,15 +585,16 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     0,
     Math.round((baseContributionAmount - estimatedProcessingFee) * 100) / 100
   );
+  const hasPositiveDirectAmount = baseContributionAmount > 0;
   const paymentDescriptor = useMemo(
     () =>
       getPaymentDescriptor(
         effectiveHandleType,
         effectiveHandleValue,
-        baseContributionAmount,
+        hasPositiveDirectAmount ? baseContributionAmount : null,
         item.name
       ),
-    [effectiveHandleType, effectiveHandleValue, baseContributionAmount, item.name]
+    [effectiveHandleType, effectiveHandleValue, hasPositiveDirectAmount, baseContributionAmount, item.name]
   );
   const paymentUrl = paymentDescriptor.url;
   const isManualZelle = paymentDescriptor.kind === 'manual_zelle';
@@ -828,7 +849,12 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     }
 
     if (isDirectMode) {
-      await handleSubmit(e, undefined, { coverFeeOverride: false });
+      const wasConfirmed = transferConfirmed;
+      setConfirmedDirectTransferKey(wasConfirmed ? item.id : null);
+      await handleSubmit(e, undefined, {
+        coverFeeOverride: false,
+        transferConfirmed: wasConfirmed,
+      });
       return;
     }
 
@@ -1143,7 +1169,15 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const postClaimStatus: 'RESERVED' | 'CONFIRMED' | 'CANCELLED' =
     postClaimOverride && postClaimOverride.key === activeClaimKey
       ? postClaimOverride.status
-      : 'RESERVED';
+      : claimActions?.status === 'CONFIRMED'
+        ? 'CONFIRMED'
+        : claimActions?.status === 'CANCELLED'
+          ? 'CANCELLED'
+          : 'RESERVED';
+  const isDirectTransferConfirmedSuccess = Boolean(
+    isDirectMode &&
+      (confirmedDirectTransferKey === item.id || claimActions?.status === 'CONFIRMED')
+  );
 
   const handlePostClaimAction = async (action: 'confirm' | 'cancel') => {
     if (!claimActions || isClaimActionPending) return;
@@ -1396,6 +1430,112 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     (isDemoMode
       ? isDirectMode
       : !isPayableGroupGift || isDirectMode || isSampleLocked);
+  const showDirectTransferInlineInForm = Boolean(
+    showDirectTransferDetails &&
+      isDirectMode &&
+      !isSampleLocked &&
+      !isConfirmedSuccess &&
+      (!item.purchased || isBusy)
+  );
+  const directTransferInstructionsBlock = showDirectTransferDetails ? (
+    <div
+      data-testid="direct-transfer-instructions"
+      className="mb-3 p-3 bg-gray-50 dark:bg-gray-900/60 rounded-md border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
+    >
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+          Send directly via {effectiveHandleType || 'Payment App'}:
+        </p>
+        <div className="flex flex-wrap items-center gap-2 mt-1">
+          <span className="text-sm font-mono text-primary font-bold select-all">
+            {effectiveHandleValue}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="copy-payment-handle-button"
+            onClick={() => void handleCopyPaymentHandle()}
+            className="inline-flex items-center gap-1.5 text-xs"
+          >
+            <Icon name={copiedHandle ? 'Check' : 'Copy'} className="w-3.5 h-3.5" />
+            {copiedHandle ? 'Handle Copied!' : 'Copy Handle'}
+          </Button>
+          {!isManualTransfer && paymentUrl && (
+            !isDirectMode || isSampleLocked || hasPositiveDirectAmount ? (
+              <AccessibleExternalLink
+                href={paymentUrl}
+                className="inline-flex items-center gap-1 text-xs text-primary dark:text-primary hover:underline font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                srContext={`for ${effectiveHandleType || 'Payment App'}`}
+                showIcon
+                iconClassName="w-3.5 h-3.5"
+              >
+                <span>Open Link</span>
+              </AccessibleExternalLink>
+            ) : (
+              <span
+                data-testid="direct-transfer-amount-required-notice"
+                className="text-xs font-medium text-amber-800 dark:text-amber-300"
+              >
+                Enter an amount above to generate payment link
+              </span>
+            )
+          )}
+        </div>
+        {isManualZelle ? (
+          <p
+            data-testid="zelle-bank-instructions"
+            className="text-xs text-gray-600 dark:text-gray-300 mt-1.5"
+          >
+            {paymentDescriptor.instructions}
+            {isDirectMode && !isSampleLocked && !isConfirmedSuccess && !item.purchased
+              ? ' Then record your contribution below so the couple can thank you.'
+              : ''}
+          </p>
+        ) : isManualHandle ? (
+          <p
+            data-testid="manual-handle-instructions"
+            className="text-xs text-gray-600 dark:text-gray-300 mt-1.5"
+          >
+            {paymentDescriptor.instructions ||
+              'Open your payment app, copy this recipient handle, send your gift, and submit the form below to record your contribution.'}
+          </p>
+        ) : (
+          isDirectMode &&
+          !isSampleLocked &&
+          !isConfirmedSuccess &&
+          !item.purchased && (
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5">
+              {hasPositiveDirectAmount
+                ? `Send ${formatCurrency(baseContributionAmount)} using the link or QR code, then record your transfer below so the couple can thank you.`
+                : 'Select a preset or enter a positive amount above to enable the payment link and QR code.'}
+            </p>
+          )
+        )}
+      </div>
+      {paymentDescriptor.supportsQrCode &&
+        paymentUrl &&
+        (!isDirectMode || isSampleLocked || hasPositiveDirectAmount) && (
+        <div
+          className="flex flex-col items-center p-2 rounded border shrink-0 self-center sm:self-auto"
+          style={{
+            backgroundColor: 'var(--card-bg, #ffffff)',
+            borderColor: 'var(--color-surface-border, #e5e7eb)',
+          }}
+        >
+          <ThemedQRCode
+            value={paymentUrl}
+            size={80}
+            level="M"
+            aria-label={`QR code to pay via ${effectiveHandleType || 'Payment App'}`}
+          />
+          <span className="text-[10px] text-gray-500 dark:text-gray-400 mt-1 font-sans">
+            Scan to Pay
+          </span>
+        </div>
+      )}
+    </div>
+  ) : null;
 
   return (
     <div
@@ -1594,92 +1734,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         </div>
       )}
 
-      {showDirectTransferDetails && (
-        <div
-          data-testid="direct-transfer-instructions"
-          className="mb-3 p-3 bg-gray-50 dark:bg-gray-900/60 rounded-md border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3"
-        >
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">
-              Send directly via {effectiveHandleType || 'Payment App'}:
-            </p>
-            <div className="flex flex-wrap items-center gap-2 mt-1">
-              <span className="text-sm font-mono text-primary font-bold select-all">
-                {effectiveHandleValue}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="copy-payment-handle-button"
-                onClick={() => void handleCopyPaymentHandle()}
-                className="inline-flex items-center gap-1.5 text-xs"
-              >
-                <Icon name={copiedHandle ? 'Check' : 'Copy'} className="w-3.5 h-3.5" />
-                {copiedHandle ? 'Handle Copied!' : 'Copy Handle'}
-              </Button>
-              {!isManualTransfer && paymentUrl && (
-                <AccessibleExternalLink
-                  href={paymentUrl}
-                  className="inline-flex items-center gap-1 text-xs text-primary dark:text-primary hover:underline font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
-                  srContext={`for ${effectiveHandleType || 'Payment App'}`}
-                  showIcon
-                  iconClassName="w-3.5 h-3.5"
-                >
-                  <span>Open Link</span>
-                </AccessibleExternalLink>
-              )}
-            </div>
-            {isManualZelle ? (
-              <p
-                data-testid="zelle-bank-instructions"
-                className="text-xs text-gray-600 dark:text-gray-300 mt-1.5"
-              >
-                {paymentDescriptor.instructions}
-                {isDirectMode && !isSampleLocked && !isConfirmedSuccess && !item.purchased
-                  ? ' Then record your contribution below so the couple can thank you.'
-                  : ''}
-              </p>
-            ) : isManualHandle ? (
-              <p
-                data-testid="manual-handle-instructions"
-                className="text-xs text-gray-600 dark:text-gray-300 mt-1.5"
-              >
-                {paymentDescriptor.instructions ||
-                  'Open your payment app, copy this recipient handle, send your gift, and submit the form below to record your contribution.'}
-              </p>
-            ) : (
-              isDirectMode &&
-              !isSampleLocked &&
-              !isConfirmedSuccess &&
-              !item.purchased && (
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5">
-                  Send your gift using the handle or QR code, then record your contribution below so the couple can thank you.
-                </p>
-              )
-            )}
-          </div>
-          {paymentDescriptor.supportsQrCode && paymentUrl && (
-            <div
-              className="flex flex-col items-center p-2 rounded border shrink-0 self-center sm:self-auto"
-              style={{
-                backgroundColor: 'var(--card-bg, #ffffff)',
-                borderColor: 'var(--color-surface-border, #e5e7eb)',
-              }}
-            >
-              <ThemedQRCode
-                value={paymentUrl}
-                size={80}
-                level="M"
-                aria-label={`QR code to pay via ${effectiveHandleType || 'Payment App'}`}
-              />
-              <span className="text-[10px] text-gray-500 dark:text-gray-400 mt-1 font-sans">
-                Scan to Pay
-              </span>
-            </div>
-          )}
-        </div>
-      )}
+      {showDirectTransferDetails && !showDirectTransferInlineInForm && !isConfirmedSuccess && directTransferInstructionsBlock}
 
       {effectiveIsGroupGift && (
         <div className="mb-3">
@@ -1853,43 +1908,61 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               </p>
             </div>
           ) : (isDemoMode ? isDirectMode : isPayableGroupGift) && !receiptTransactionId && hasPaymentHandle ? (
-            <>
-              <div role="status" aria-live="polite">
-                <h3 className="text-xl font-bold text-[var(--form-success-text,#15803d)] mb-1">
-                  Direct Transfer Recorded!
+            isDirectTransferConfirmedSuccess ? (
+              <div role="status" aria-live="polite" className="mb-4 space-y-2">
+                <h3 className="text-xl font-bold text-[var(--form-success-text,#15803d)]">
+                  Direct Transfer Confirmed!
                 </h3>
-                <p className="text-sm text-gray-700 dark:text-gray-300 mb-3">
-                  Thank you, <span className="font-semibold">{receiptContributorName}</span>! Your self-reported direct transfer of{' '}
-                  <span className="font-semibold">{formatCurrency(receiptBaseAmount)}</span> (0% fee) has been recorded for the couple.
+                <div className="flex justify-center">
+                  <ContributorLifecycleBadge
+                    status="CONFIRMED"
+                    amount={receiptBaseAmount}
+                  />
+                </div>
+                <p className="text-sm text-gray-700 dark:text-gray-300">
+                  Thank you, <span className="font-semibold">{receiptContributorName}</span>! Your direct transfer of{' '}
+                  <span className="font-semibold">{formatCurrency(receiptBaseAmount)}</span> (0% fee) has been confirmed for the couple.
                 </p>
               </div>
-              <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 mb-4 text-left">
-                <p className="font-semibold mb-1">
-                  Reminder: Complete your transfer in {isManualZelle ? 'your banking or Zelle app' : effectiveHandleType || 'your payment app'}
-                </p>
-                <p>
-                  No card was charged on this website. If you have not sent your transfer yet, send{' '}
-                  <span className="font-semibold">{formatCurrency(receiptBaseAmount)}</span> directly to{' '}
-                  <span className="font-mono font-bold select-all">{effectiveHandleValue}</span>
-                  {isManualZelle ? (
-                    ' via Zelle in your banking app'
-                  ) : paymentUrl ? (
-                    <>
-                      {' '}
-                      (
-                      <AccessibleExternalLink
-                        href={paymentUrl}
-                        className="underline font-semibold text-primary"
-                      >
-                        Open {effectiveHandleType || 'Payment Link'}
-                      </AccessibleExternalLink>
-                      )
-                    </>
-                  ) : null}
-                  .
-                </p>
-              </div>
-            </>
+            ) : (
+              <>
+                <div role="status" aria-live="polite">
+                  <h3 className="text-xl font-bold text-[var(--form-success-text,#15803d)] mb-1">
+                    Direct Transfer Recorded!
+                  </h3>
+                  <p className="text-sm text-gray-700 dark:text-gray-300 mb-3">
+                    Thank you, <span className="font-semibold">{receiptContributorName}</span>! Your self-reported direct transfer of{' '}
+                    <span className="font-semibold">{formatCurrency(receiptBaseAmount)}</span> (0% fee) has been recorded for the couple.
+                  </p>
+                </div>
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 mb-4 text-left">
+                  <p className="font-semibold mb-1">
+                    Reminder: Complete your transfer in {isManualZelle ? 'your banking or Zelle app' : effectiveHandleType || 'your payment app'}
+                  </p>
+                  <p>
+                    No card was charged on this website. If you have not sent your transfer yet, send{' '}
+                    <span className="font-semibold">{formatCurrency(receiptBaseAmount)}</span> directly to{' '}
+                    <span className="font-mono font-bold select-all">{effectiveHandleValue}</span>
+                    {isManualZelle ? (
+                      ' via Zelle in your banking app'
+                    ) : paymentUrl ? (
+                      <>
+                        {' '}
+                        (
+                        <AccessibleExternalLink
+                          href={paymentUrl}
+                          className="underline font-semibold text-primary"
+                        >
+                          Open {effectiveHandleType || 'Payment Link'}
+                        </AccessibleExternalLink>
+                        )
+                      </>
+                    ) : null}
+                    .
+                  </p>
+                </div>
+              </>
+            )
           ) : (
             <>
               <div role="status" aria-live="polite">
@@ -1914,7 +1987,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             </>
           )}
 
-          {claimActions && !receiptTransactionId && (
+          {claimActions && !receiptTransactionId && !isDirectTransferConfirmedSuccess && (
             <div
               data-testid="post-claim-lifecycle-controls"
               className="mb-4 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-left space-y-2.5"
@@ -2360,6 +2433,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             </FormGroup>
           )}
 
+          {showDirectTransferInlineInForm && directTransferInstructionsBlock}
+
           {showFeeDisclosurePanel && (
             <div
               data-testid="fee-disclosure-panel"
@@ -2457,71 +2532,6 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             <Elements stripe={stripePromise} options={elementsOptions}>
               <StripeCardPaymentSection controllerRef={stripeControllerRef} />
             </Elements>
-          )}
-
-          {isVendorUrlSafe && isClaimMode && (
-            <div
-              data-testid="external-order-tracking-fields"
-              className="mb-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 space-y-2.5"
-            >
-              <p className="text-xs font-semibold text-gray-700 dark:text-gray-200">
-                Order &amp; Shipping Details (Optional)
-              </p>
-              <FormGroup
-                busy={isBusy}
-                state={fieldErrors.retailerOrderNumber ? 'error' : 'default'}
-                className="mb-0"
-              >
-                <Label>Retailer Order Number (Optional)</Label>
-                <Input
-                  type="text"
-                  placeholder="e.g. 114-3941689-8772232"
-                  value={retailerOrderNumber}
-                  onChange={(e) => setRetailerOrderNumber(e.target.value)}
-                  busy={isBusy}
-                  maxLength={120}
-                />
-                {fieldErrors.retailerOrderNumber && (
-                  <FormMessage>{fieldErrors.retailerOrderNumber}</FormMessage>
-                )}
-              </FormGroup>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <FormGroup
-                  busy={isBusy}
-                  state={fieldErrors.carrier ? 'error' : 'default'}
-                  className="mb-0"
-                >
-                  <Label>Shipping Carrier (Optional)</Label>
-                  <Input
-                    type="text"
-                    placeholder="e.g. UPS, FedEx, USPS"
-                    value={carrier}
-                    onChange={(e) => setCarrier(e.target.value)}
-                    busy={isBusy}
-                    maxLength={100}
-                  />
-                  {fieldErrors.carrier && <FormMessage>{fieldErrors.carrier}</FormMessage>}
-                </FormGroup>
-                <FormGroup
-                  busy={isBusy}
-                  state={fieldErrors.trackingNumber ? 'error' : 'default'}
-                  className="mb-0"
-                >
-                  <Label>Tracking Number (Optional)</Label>
-                  <Input
-                    type="text"
-                    placeholder="e.g. 1Z999AA10123456784"
-                    value={trackingNumber}
-                    onChange={(e) => setTrackingNumber(e.target.value)}
-                    busy={isBusy}
-                    maxLength={120}
-                  />
-                  {fieldErrors.trackingNumber && (
-                    <FormMessage>{fieldErrors.trackingNumber}</FormMessage>
-                  )}
-                </FormGroup>
-              </div>
-            </div>
           )}
 
           <div className="mb-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50">
@@ -2744,6 +2754,21 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                 </div>
               )}
             </FormGroup>
+          )}
+          {isDirectMode && (
+            <label className="flex items-start gap-2.5 cursor-pointer mb-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 select-none">
+              <input
+                type="checkbox"
+                data-testid="direct-transfer-sent-checkbox"
+                checked={transferConfirmed}
+                onChange={(e) => setTransferConfirmed(e.target.checked)}
+                disabled={isBusy}
+                className="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary shrink-0 cursor-pointer"
+              />
+              <span className="text-xs text-gray-800 dark:text-gray-200 font-medium leading-relaxed">
+                I have already sent this {effectiveHandleType || 'direct'} transfer
+              </span>
+            </label>
           )}
           <Button
             type="submit"

@@ -26914,6 +26914,10 @@
                     "default": false,
                     "type": "boolean"
                   },
+                  "transferConfirmed": {
+                    "default": false,
+                    "type": "boolean"
+                  },
                   "paymentIntentId": {
                     "type": "string"
                   },
@@ -31530,7 +31534,8 @@
                                     "type": "string",
                                     "enum": [
                                       "attending",
-                                      "declined"
+                                      "declined",
+                                      "pending"
                                     ]
                                   },
                                   "mealOptionId": {
@@ -31659,7 +31664,8 @@
                               "type": "string",
                               "enum": [
                                 "attending",
-                                "declined"
+                                "declined",
+                                "pending"
                               ]
                             },
                             "mealOptionId": {

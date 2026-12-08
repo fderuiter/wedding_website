@@ -497,7 +497,7 @@ describe('GuestEditorModal', () => {
     const onSave = jest.fn().mockResolvedValue({});
     const putPayloads: any[] = [];
     const originalFetch = global.fetch;
-    global.fetch = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+    global.fetch = jest.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
         putPayloads.push(JSON.parse(String(init.body)));
         return {
