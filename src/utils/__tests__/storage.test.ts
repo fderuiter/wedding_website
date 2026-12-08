@@ -196,6 +196,29 @@ describe('Hybrid Storage Provider', () => {
       await expect(localProvider.openReadStream('/images/placeholder.png')).rejects.toThrow();
     });
 
+    it('populates weak etag from file size and mtime on LocalStorageProvider.openReadStream', async () => {
+      const localProvider = new LocalStorageProvider();
+      const updatedAt = new Date('2026-06-15T10:20:30.456Z');
+      (stat as jest.Mock).mockResolvedValueOnce({
+        size: 4096,
+        mtime: updatedAt,
+        isFile: () => true,
+        isSymbolicLink: () => false,
+      });
+
+      const headResult = await localProvider.openReadStream('/uploads/photos/etag-check.jpg', {
+        headOnly: true,
+      });
+
+      expect(headResult).toEqual({
+        key: 'uploads/photos/etag-check.jpg',
+        size: 4096,
+        mimeType: 'image/jpeg',
+        updatedAt,
+        etag: `W/"${(4096).toString(16)}-${updatedAt.getTime().toString(16)}"`,
+      });
+    });
+
     it('returns null when metadata file is missing', async () => {
       const provider = getStorageProvider();
       (stat as jest.Mock).mockRejectedValueOnce(new Error('File not found'));
@@ -356,6 +379,7 @@ describe('Hybrid Storage Provider', () => {
           return {
             ContentLength: payloadBytes.byteLength,
             ContentType: 'text/html',
+            ETag: '"s3-etag-get-123"',
             LastModified: new Date('2026-06-01T12:00:00Z'),
             Body: {
               transformToWebStream: () =>
@@ -373,6 +397,7 @@ describe('Hybrid Storage Provider', () => {
           return {
             ContentLength: payloadBytes.byteLength,
             ContentType: 'text/html',
+            ETag: '"s3-etag-head-123"',
             LastModified: new Date('2026-06-01T12:00:00Z'),
           } as never;
         })
@@ -382,6 +407,7 @@ describe('Hybrid Storage Provider', () => {
       expect(streamed).not.toBeNull();
       expect(streamed?.mimeType).toBe('image/jpeg');
       expect(streamed?.size).toBe(4);
+      expect(streamed?.etag).toBe('"s3-etag-get-123"');
       const chunks: Uint8Array[] = [];
       const reader = streamed!.stream!.getReader();
       while (true) {
@@ -396,6 +422,7 @@ describe('Hybrid Storage Provider', () => {
       });
       expect(headMeta?.stream).toBeUndefined();
       expect(headMeta?.size).toBe(4);
+      expect(headMeta?.etag).toBe('"s3-etag-head-123"');
 
       const missing = await provider.openReadStream('uploads/photos/missing.jpg');
       expect(missing).toBeNull();
