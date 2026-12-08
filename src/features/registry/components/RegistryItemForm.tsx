@@ -13,6 +13,7 @@ import { useFormPersist } from '@/hooks/useFormPersist';
 const FallbackToastContext = React.createContext<ToastContextValue | null>(null);
 import { formatCurrency } from '@/utils/intl';
 import { useRegistryCapabilities } from '../hooks/useRegistryCapabilities';
+import { getItemUnitCounts } from '../lib/registryStatusUtils';
 
 /**
  * Props for the RegistryItemForm component.
@@ -128,12 +129,45 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
   const isFund = values.itemType === 'CASH_FUND' || values.itemType === 'EXPERIENCE_FUND';
   const isPayableGroupGift = Boolean(isFund || values.isGroupGift);
 
-  const activeContributedCents = React.useMemo(() => {
+  const activeClaimedUnits = React.useMemo(() => {
+    if (isFund || initialValues?.isSample || !initialValues) {
+      return 0;
+    }
+    const { claimedUnits } = getItemUnitCounts({
+      price: Number(initialValues.price) || 0,
+      quantity: Number(initialValues.quantity) || 1,
+      amountContributed: Number(initialValues.amountContributed) || 0,
+      purchased: Boolean(initialValues.purchased),
+      itemType: initialValues.itemType,
+      isGroupGift: initialValues.isGroupGift,
+      contributors: initialValues.contributors,
+    });
+    return claimedUnits;
+  }, [initialValues, isFund]);
+
+  const numericQuantity = Math.floor(Number(values.quantity));
+  const quantityBelowClaimedError =
+    !isFund &&
+    !initialValues?.isSample &&
+    activeClaimedUnits > 0 &&
+    Number.isFinite(numericQuantity) &&
+    numericQuantity < activeClaimedUnits
+      ? `Quantity cannot be lower than the ${activeClaimedUnits} already claimed ${activeClaimedUnits === 1 ? 'unit' : 'units'}.`
+      : null;
+
+  const activeDollarOnlyContributedCents = React.useMemo(() => {
     const contributors = initialValues?.contributors;
     if (Array.isArray(contributors) && contributors.length > 0) {
       return contributors.reduce((sum, contributor) => {
         const status = String(contributor?.status || 'CONFIRMED').toUpperCase();
         if (status !== 'RESERVED' && status !== 'CONFIRMED') return sum;
+        if (
+          typeof contributor?.unitCount === 'number' &&
+          Number.isInteger(contributor.unitCount) &&
+          contributor.unitCount > 0
+        ) {
+          return sum;
+        }
         const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
         const refundedCents = Math.max(
           0,
@@ -150,10 +184,10 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
   const hasFractionalActiveContributions =
     !isFund &&
     !initialValues?.isSample &&
-    activeContributedCents > 0 &&
-    (unitPriceCents <= 0 || activeContributedCents % unitPriceCents !== 0);
+    activeDollarOnlyContributedCents > 0 &&
+    (unitPriceCents <= 0 || activeDollarOnlyContributedCents % unitPriceCents !== 0);
   const groupGiftGuardrailMessage = hasFractionalActiveContributions
-    ? `Cannot disable group gifting while partial contributions (${formatCurrency(activeContributedCents / 100)}) do not match whole item units (${formatCurrency(numericPrice > 0 ? numericPrice : 0)} each). Keep group gifting enabled, adjust the unit price to divide evenly into ${formatCurrency(activeContributedCents / 100)}, or reset claims from the Registry Dashboard first.`
+    ? `Cannot disable group gifting while partial contributions (${formatCurrency(activeDollarOnlyContributedCents / 100)}) do not match whole item units (${formatCurrency(numericPrice > 0 ? numericPrice : 0)} each). Keep group gifting enabled, adjust the unit price to divide evenly into ${formatCurrency(activeDollarOnlyContributedCents / 100)}, or reset claims from the Registry Dashboard first.`
     : null;
   const {
     cardCheckoutEnabled: detectedCardCheckoutEnabled,
@@ -373,6 +407,11 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
       return;
     }
 
+    if (quantityBelowClaimedError) {
+      setFormError(quantityBelowClaimedError);
+      return;
+    }
+
     if (hasFractionalActiveContributions && !groupGiftEnabled && groupGiftGuardrailMessage) {
       setFormError(groupGiftGuardrailMessage);
       return;
@@ -518,9 +557,26 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
       </FormGroup>
 
       {!isFund && (
-        <FormGroup>
+        <FormGroup state={quantityBelowClaimedError ? 'error' : 'default'}>
           <Label>Quantity <span className="text-red-700 dark:text-red-400">*</span></Label>
-          <Input type="number" name="quantity" value={values.quantity ?? 1} onChange={handleChange} required aria-required="true" />
+          <Input
+            type="number"
+            name="quantity"
+            value={values.quantity ?? 1}
+            onChange={handleChange}
+            min={Math.max(1, activeClaimedUnits)}
+            required
+            aria-required="true"
+          />
+          {quantityBelowClaimedError && (
+            <div
+              role="alert"
+              data-testid="quantity-floor-error"
+              className="mt-1.5 text-xs text-red-700 dark:text-red-300 font-medium"
+            >
+              {quantityBelowClaimedError}
+            </div>
+          )}
         </FormGroup>
       )}
 
@@ -647,7 +703,7 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
               <Icon name="Lock" className="h-3.5 w-3.5 shrink-0" />
               <span>
                 Group mode is required while partial contributions (
-                {formatCurrency(activeContributedCents / 100)}) do not divide evenly into{' '}
+                {formatCurrency(activeDollarOnlyContributedCents / 100)}) do not divide evenly into{' '}
                 {formatCurrency(numericPrice > 0 ? numericPrice : 0)} units. Adjust the unit price
                 or reset claims from the Registry Dashboard before disabling.
               </span>

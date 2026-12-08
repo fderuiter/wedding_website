@@ -33,6 +33,9 @@ export interface ClaimHubHold {
   action?: 'confirm' | 'cancel';
   status: ContributorStatus;
   amount: number;
+  unitCount?: number | null;
+  unitPrice?: number;
+  requestedUnits?: number;
   itemId: string;
   itemName: string;
   itemDescription: string;
@@ -179,6 +182,7 @@ export interface OrderTrackingDetails {
   retailerOrderNumber?: string | null;
   carrier?: string | null;
   trackingNumber?: string | null;
+  confirmedUnitCount?: number;
 }
 
 export interface ContributorAddressDetails {

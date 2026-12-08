@@ -88,9 +88,11 @@ interface RegistryItemCardProps {
     paymentIntentId?: string,
     orderDetails?: OrderTrackingDetails,
     addressDetails?: ContributorAddressDetails,
-    clientSecret?: string
+    clientSecret?: string,
+    unitCount?: number
   ) => Promise<unknown>;
   onItemUpdated?: (item: RegistryItem) => void;
+  onDirtyChange?: (isDirty: boolean) => void;
   titleId?: string;
   cardCheckoutEnabled?: boolean;
   stripePublishableKey?: string | null;
@@ -214,6 +216,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   giftAccessTier,
   shippingDisclosureTier,
   onOpenClaimHub,
+  onDirtyChange,
   isAdmin = false,
   reconciledReceipt = null,
   redirectRecoveryError = null,
@@ -241,6 +244,31 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const isFullyFunded = remainingAmount <= 0;
 
   const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const canToggleGroupUnitMode =
+    !isFund && Boolean(item.isGroupGift) && requestedUnits > 1 && remainingUnits > 0;
+  const [groupPurchaseModeOverride, setGroupPurchaseModeOverride] = useState<{
+    itemId: string;
+    mode: 'custom' | 'units';
+  } | null>(null);
+  const groupPurchaseMode: 'custom' | 'units' =
+    groupPurchaseModeOverride && groupPurchaseModeOverride.itemId === item.id
+      ? groupPurchaseModeOverride.mode
+      : 'custom';
+  const setGroupPurchaseMode = (mode: 'custom' | 'units') => {
+    setGroupPurchaseModeOverride({ itemId: item.id, mode });
+  };
+  const isWholeUnitSelection =
+    !isFund &&
+    ((!item.isGroupGift && requestedUnits > 1) ||
+      (canToggleGroupUnitMode && groupPurchaseMode === 'units'));
+  const isSinglePhysicalClaim = !isFund && !item.isGroupGift && requestedUnits === 1;
+  const isUnitClaimMode = isWholeUnitSelection || isSinglePhysicalClaim;
+  const [editedDraftItemId, setEditedDraftItemId] = useState<string | null>(null);
+  const markDraftEdited = () => {
+    if (editedDraftItemId !== item.id) {
+      setEditedDraftItemId(item.id);
+    }
+  };
   const isPayableGroupGift = Boolean(isFund || item.isGroupGift);
   const effectiveHandle = resolveEffectivePaymentHandle(item, {
     defaultPaymentHandleType: defaultPaymentHandleType ?? (isDemoMode ? 'Venmo' : null),
@@ -386,6 +414,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     onContribute,
     requireEmailWhenUnverified,
     requireInvitationCode,
+    isUnitClaimMode,
   });
 
   const isEmailRequired = requireEmailWhenUnverified && !isCodeLocked;
@@ -462,6 +491,32 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const activeReconciledReceipt =
     reconciledReceipt && reconciledReceipt.itemId === item.id ? reconciledReceipt : null;
   const isConfirmedSuccess = isSuccess || Boolean(activeReconciledReceipt);
+  const isFormDirty = Boolean(
+    !isConfirmedSuccess &&
+      editedDraftItemId === item.id &&
+      (contributorName.trim().length > 0 ||
+        email.trim().length > 0 ||
+        message.trim().length > 0 ||
+        (item.isGroupGift && !isWholeUnitSelection && String(amount).trim().length > 0) ||
+        (isWholeUnitSelection && selectedUnits > 1) ||
+        retailerOrderNumber.trim().length > 0 ||
+        carrier.trim().length > 0 ||
+        trackingNumber.trim().length > 0 ||
+        addressLine1.trim().length > 0 ||
+        city.trim().length > 0 ||
+        state.trim().length > 0 ||
+        zipCode.trim().length > 0)
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isFormDirty);
+  }, [isFormDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
   const activeRedirectRecoveryError =
     redirectRecoveryError && dismissedRecoveryMessage !== redirectRecoveryError
       ? redirectRecoveryError
@@ -496,12 +551,12 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     }
   };
 
-  const parsedContributionAmount = item.isGroupGift
-    ? typeof amount === 'number'
-      ? amount
-      : parseFloat(amount as string)
-    : requestedUnits > 1
-      ? Math.round(item.price * selectedUnits * 100) / 100
+  const parsedContributionAmount = isWholeUnitSelection
+    ? Math.round(item.price * selectedUnits * 100) / 100
+    : item.isGroupGift
+      ? typeof amount === 'number'
+        ? amount
+        : parseFloat(amount as string)
       : item.price;
   const baseContributionAmount =
     !isNaN(parsedContributionAmount) && parsedContributionAmount > 0 ? parsedContributionAmount : 0;
@@ -1132,10 +1187,21 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         : `Not added (${formatCurrency(receiptBaseAmount)} total charged)`
       : 'No processing fee ($0.00)';
 
+    const receiptUnitCount = isUnitClaimMode
+      ? isWholeUnitSelection
+        ? selectedUnits
+        : 1
+      : null;
+
     const lines = [
       `Registry Receipt - ${item.name}`,
       `Contributor: ${trimmedGuestName}`,
       `Gift Amount: ${formatCurrency(receiptBaseAmount)}`,
+      ...(receiptUnitCount
+        ? [
+          `Quantity: ${receiptUnitCount} ${receiptUnitCount === 1 ? 'unit' : 'units'} (${formatCurrency(item.price)} each)`,
+        ]
+        : []),
       `Fee Coverage: ${feeCoverageLine}`,
       `Payment Method: ${paymentMethodLine}`,
       `Date: ${
@@ -2125,7 +2191,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               busy={isBusy}
               placeholder="Jane Doe"
               value={contributorName}
-              onChange={(e) => setContributorName(e.target.value)}
+              onChange={(e) => {
+                markDraftEdited();
+                setContributorName(e.target.value);
+              }}
             />
             {fieldErrors.name && <FormMessage>{fieldErrors.name}</FormMessage>}
           </FormGroup>
@@ -2147,11 +2216,48 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               busy={isBusy}
               placeholder="jane@example.com"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                markDraftEdited();
+                setEmail(e.target.value);
+              }}
             />
             {fieldErrors.email && <FormMessage>{fieldErrors.email}</FormMessage>}
           </FormGroup>
-          {!item.isGroupGift && requestedUnits > 1 && (
+          {canToggleGroupUnitMode && (
+            <FormGroup busy={isBusy} className="mb-3">
+              <Label>Contribution Mode</Label>
+              <div
+                role="group"
+                aria-label="Contribution mode"
+                data-testid="group-purchase-mode-toggle"
+                className="flex flex-wrap gap-2"
+              >
+                <Button
+                  type="button"
+                  data-testid="group-mode-custom-btn"
+                  variant={groupPurchaseMode === 'custom' ? 'primary' : 'outline'}
+                  size="sm"
+                  aria-pressed={groupPurchaseMode === 'custom'}
+                  disabled={isSubmitting}
+                  onClick={() => setGroupPurchaseMode('custom')}
+                >
+                  Custom amount
+                </Button>
+                <Button
+                  type="button"
+                  data-testid="group-mode-units-btn"
+                  variant={groupPurchaseMode === 'units' ? 'primary' : 'outline'}
+                  size="sm"
+                  aria-pressed={groupPurchaseMode === 'units'}
+                  disabled={isSubmitting}
+                  onClick={() => setGroupPurchaseMode('units')}
+                >
+                  Buy whole units
+                </Button>
+              </div>
+            </FormGroup>
+          )}
+          {isWholeUnitSelection && (
             <FormGroup
               required
               busy={isBusy}
@@ -2164,7 +2270,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                 required
                 busy={isBusy}
                 value={String(selectedUnits)}
-                onChange={(e) => setSelectedUnits(Number(e.target.value))}
+                onChange={(e) => {
+                  markDraftEdited();
+                  setSelectedUnits(Number(e.target.value));
+                }}
               >
                 {Array.from({ length: Math.max(1, remainingUnits) }, (_, idx) => idx + 1).map(
                   (unitOption) => (
@@ -2178,7 +2287,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               {fieldErrors.units && <FormMessage>{fieldErrors.units}</FormMessage>}
             </FormGroup>
           )}
-          {item.isGroupGift && (
+          {item.isGroupGift && !isWholeUnitSelection && (
             <FormGroup
               required
               busy={isBusy}
@@ -2248,7 +2357,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                 busy={isBusy}
                 placeholder={`Up to ${formatCurrency(remainingAmount)}`}
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => {
+                  markDraftEdited();
+                  setAmount(e.target.value);
+                }}
                 min="0.01"
                 step="0.01"
                 max={remainingAmount}

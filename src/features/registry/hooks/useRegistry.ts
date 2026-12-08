@@ -50,6 +50,7 @@ interface ContributeVariables {
   itemId: string;
   purchaserName: string;
   amount: number;
+  unitCount?: number | null;
   code?: string;
   message?: string | null;
   coverFee?: boolean;
@@ -84,6 +85,7 @@ function applyOptimisticContribution(item: RegistryItem, variables: ContributeVa
         {
           name: variables.purchaserName,
           amount: variables.amount,
+          ...(typeof variables.unitCount === 'number' ? { unitCount: variables.unitCount } : {}),
           refundedAmount: 0,
           status: variables.paymentIntentId ? 'CONFIRMED' : 'RESERVED',
           coverFee: effectiveCoverFee,
@@ -348,6 +350,7 @@ export function useRegistry() {
       itemId,
       purchaserName,
       amount,
+      unitCount,
       code,
       message,
       coverFee,
@@ -368,6 +371,9 @@ export function useRegistry() {
         itemId,
         purchaserName,
         amount,
+        ...(typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0
+          ? { unitCount }
+          : {}),
         code,
         message,
         coverFee,
@@ -776,7 +782,8 @@ export function useRegistry() {
     paymentIntentId?: string,
     orderDetails?: OrderTrackingDetails,
     addressDetails?: ContributorAddressDetails,
-    clientSecret?: string
+    clientSecret?: string,
+    unitCount?: number
   ) => {
     setReconciledItems((prev) => {
       if (!(itemId in prev)) return prev;
@@ -790,6 +797,9 @@ export function useRegistry() {
           itemId,
           purchaserName,
           amount,
+          ...(typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0
+            ? { unitCount }
+            : {}),
           code,
           message,
           coverFee,

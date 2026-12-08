@@ -540,25 +540,53 @@ const RegistryItemFundingStatus = memo(function RegistryItemFundingStatus({
   const totalTargetAmount = getItemTotalTargetAmount(item);
   const remainingAmount = getItemRemainingAmount(item);
   const contributed = Math.max(0, Number(item.amountContributed) || 0);
+  const effectiveTargetAmount =
+    !isFund && contributed + remainingAmount > totalTargetAmount
+      ? Math.round((contributed + remainingAmount) * 100) / 100
+      : totalTargetAmount;
   const progressPercent =
-    totalTargetAmount > 0
-      ? Math.min(100, Math.round((contributed / totalTargetAmount) * 100))
-      : item.purchased
-        ? 100
-        : 0;
+    !isFund && !item.isGroupGift
+      ? requestedUnits > 0
+        ? Math.min(100, Math.round((claimedUnits / requestedUnits) * 100))
+        : item.purchased
+          ? 100
+          : 0
+      : effectiveTargetAmount > 0
+        ? Math.min(100, Math.round((contributed / effectiveTargetAmount) * 100))
+        : item.purchased
+          ? 100
+          : 0;
 
   const unitPriceCents = Math.round((Number(item.price) || 0) * 100);
-  const contributedCents = Math.round(contributed * 100);
+  const legacyDollarContributedCents = Array.isArray(item.contributors) && item.contributors.length > 0
+    ? item.contributors.reduce((sum, contributor) => {
+      const status = String(contributor?.status || 'CONFIRMED').toUpperCase();
+      if (status !== 'RESERVED' && status !== 'CONFIRMED') return sum;
+      if (
+        typeof contributor?.unitCount === 'number' &&
+        Number.isInteger(contributor.unitCount) &&
+        contributor.unitCount > 0
+      ) {
+        return sum;
+      }
+      const grossCents = Math.max(0, Math.round((Number(contributor?.amount) || 0) * 100));
+      const refundedCents = Math.max(
+        0,
+        Math.round((Number(contributor?.refundedAmount) || 0) * 100)
+      );
+      return sum + Math.max(0, grossCents - refundedCents);
+    }, 0)
+    : Math.round(contributed * 100);
   const isGroupModeLocked =
     !isFund &&
     Boolean(item.isGroupGift) &&
-    contributedCents > 0 &&
-    (unitPriceCents <= 0 || contributedCents % unitPriceCents !== 0);
+    legacyDollarContributedCents > 0 &&
+    (unitPriceCents <= 0 || legacyDollarContributedCents % unitPriceCents !== 0);
 
   const summaryText = isFund
     ? `${item.purchased ? 'Funded' : 'Open'} · ${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)}`
     : item.isGroupGift
-      ? `${item.purchased ? 'Funded' : 'Group Gift'} · ${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)}${
+      ? `${item.purchased ? 'Funded' : 'Group Gift'} · ${formatCurrency(contributed)} of ${formatCurrency(effectiveTargetAmount)}${
         requestedUnits > 1 ? ` (${claimedUnits} of ${requestedUnits} claimed)` : ''
       }`
       : `${claimedUnits} of ${requestedUnits} claimed`;
@@ -570,7 +598,9 @@ const RegistryItemFundingStatus = memo(function RegistryItemFundingStatus({
         : 'All units claimed'
       : isFund || item.isGroupGift
         ? `${formatCurrency(remainingAmount)} remaining`
-        : `${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)} · ${formatCurrency(remainingAmount)} remaining`;
+        : Math.abs(contributed + remainingAmount - totalTargetAmount) > 0.005
+          ? `${formatCurrency(contributed)} claimed · ${formatCurrency(remainingAmount)} remaining`
+          : `${formatCurrency(contributed)} of ${formatCurrency(totalTargetAmount)} · ${formatCurrency(remainingAmount)} remaining`;
 
   return (
     <div

@@ -126,6 +126,12 @@ export const ContributorSchema = z.object({
   amount: z.coerce
     .number({ message: 'Contribution amount must be a positive number.' })
     .positive('Contribution amount must be a positive number.'),
+  unitCount: z.coerce
+    .number({ message: 'Unit count must be a positive integer.' })
+    .int('Unit count must be a positive integer.')
+    .positive('Unit count must be a positive integer.')
+    .nullable()
+    .optional(),
   refundedAmount: z.coerce
     .number()
     .min(0, 'Refunded amount cannot be negative.')
@@ -222,6 +228,11 @@ export const GuestClaimQuerySchema = z
 
 export const GuestClaimActionSchema = z.object({
   token: z.string({ message: 'Missing or invalid claim token.' }).trim().min(1, 'Missing or invalid claim token.'),
+  confirmedUnitCount: z.coerce
+    .number({ message: 'Confirmed unit count must be a positive integer.' })
+    .int('Confirmed unit count must be a positive integer.')
+    .positive('Confirmed unit count must be a positive integer.')
+    .optional(),
   retailerOrderNumber: optionalNullableTrimmedField(
     120,
     'Retailer order number',
@@ -371,6 +382,12 @@ export const ContributionSchema = z
       amount: z.coerce
         .number({ message: 'Contribution amount must be a positive number.' })
         .positive('Contribution amount must be a positive number.'),
+      unitCount: z.coerce
+        .number({ message: 'Unit count must be a positive integer.' })
+        .int('Unit count must be a positive integer.')
+        .positive('Unit count must be a positive integer.')
+        .nullable()
+        .optional(),
       code: z.string().trim().optional(),
       message: z
         .string()
@@ -841,6 +858,21 @@ export function translateContributorSnapshot(
     create.amount = resolvedAmount;
   } else {
     create.amount = 0;
+  }
+
+  if (snapshotData.unitCount !== undefined) {
+    if (snapshotData.unitCount === null) {
+      update.unitCount = null;
+      create.unitCount = null;
+    } else {
+      const parsedUnits = Number(snapshotData.unitCount);
+      const resolvedUnitCount =
+        Number.isInteger(parsedUnits) && parsedUnits > 0 ? parsedUnits : null;
+      update.unitCount = resolvedUnitCount;
+      create.unitCount = resolvedUnitCount;
+    }
+  } else {
+    create.unitCount = null;
   }
 
   if (

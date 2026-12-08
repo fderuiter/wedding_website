@@ -356,6 +356,7 @@ export const BackupContributorSchema = z.object({
   country: z.string().max(255).nullable().optional(),
   isPlusOne: z.boolean().optional(),
   amount: z.number().min(0).optional(),
+  unitCount: z.number().int().positive().nullable().optional(),
   refundedAmount: z.number().min(0).optional(),
   status: z.enum(['RESERVED', 'CONFIRMED', 'CANCELLED', 'REFUNDED']).optional(),
   coverFee: z.boolean().optional(),
