@@ -8,6 +8,7 @@ import { Heading, type HeadingLevel } from '@/components/ui/Layout';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { sanitizeUrl } from '@/utils/validation';
+import { formatCategoryLabel } from '@/utils/category';
 import {
   resolveDirectionsUrl,
   formatDistanceFromVenue,
@@ -24,12 +25,13 @@ interface ThingsToDoCardProps {
   attraction: AttractionDTO;
   venueCoords?: LatLonCoordinates | null;
   headingLevel?: HeadingLevel;
+  layout?: 'vertical' | 'horizontal';
 }
 
 /**
  * @function ThingsToDoCard
  * @description A React component that displays a card for a "thing to do" or attraction/hotel block.
- * It includes an image, name, description, optional hotel block details, and links to website and directions.
+ * It includes an image, category badge, name, description, optional hotel block details, and links to website and directions.
  * @param {ThingsToDoCardProps} props - The props for the component.
  * @returns {JSX.Element} The rendered ThingsToDoCard component.
  */
@@ -37,6 +39,7 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
   attraction,
   venueCoords,
   headingLevel = 'h2',
+  layout = 'vertical',
 }) => {
   const [copied, setCopied] = useState(false);
 
@@ -55,6 +58,8 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
   const safeWebsiteUrl = sanitizeUrl(attraction.website);
   const directionsUrl = resolveDirectionsUrl(attraction);
   const distanceLabel = formatDistanceFromVenue(venueCoords, attraction);
+  const categoryLabel = formatCategoryLabel(attraction.category);
+  const isHorizontal = layout === 'horizontal';
 
   const isSafeUrl = (url?: string): url is string => {
     if (!url) return false;
@@ -90,23 +95,37 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
 
   return (
     <article
-      className="group bg-white dark:bg-gray-800 rounded-xl shadow-[var(--shadow-lg)] overflow-hidden transform hover:scale-105 transition-transform duration-[var(--motion-duration-normal)] flex flex-col h-full"
+      className={`group bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-[var(--shadow-lg)] overflow-hidden transition-shadow duration-[var(--motion-duration-normal)] hover:shadow-xl flex ${
+        isHorizontal ? 'flex-col sm:flex-row' : 'flex-col h-full'
+      }`}
       style={{ boxShadow: 'var(--shadow-lg)' }}
     >
-      <div className="relative h-48 w-full">
+      <div
+        className={`relative overflow-hidden bg-gray-100 dark:bg-gray-900 ${
+          isHorizontal ? 'h-48 sm:h-auto sm:w-48 shrink-0' : 'h-48 sm:h-56 w-full'
+        }`}
+      >
         <MediaImage
           media={attraction.image}
           fallbackUrl={attraction.imageUrl || '/images/placeholder.png'}
           fallbackAlt={attraction.name}
-          className="object-cover w-full h-full transition-transform duration-[var(--motion-duration-normal)] group-hover:scale-110"
+          className="object-cover w-full h-full transition-transform duration-[var(--motion-duration-normal)] group-hover:scale-105"
         />
       </div>
-      <div className="p-6 flex flex-col flex-grow">
+      <div className={`${isHorizontal ? 'p-5' : 'p-6'} flex flex-col flex-grow min-w-0`}>
+        {categoryLabel && (
+          <span
+            data-testid="attraction-category-badge"
+            className="inline-block self-start px-2.5 py-0.5 mb-2 text-xs font-medium rounded-full bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200"
+          >
+            {categoryLabel}
+          </span>
+        )}
         <Heading
           as={headingLevel}
           variant="none"
           unstyledColor
-          className="text-2xl font-bold mb-2 text-primary dark:text-primary"
+          className={`${isHorizontal ? 'text-xl' : 'text-2xl'} font-bold mb-2 text-primary dark:text-primary`}
         >
           {attraction.name}
         </Heading>

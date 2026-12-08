@@ -119,6 +119,38 @@ describe('CategoryFilter', () => {
     expect(handleChange).toHaveBeenLastCalledWith(['Bedroom']);
   });
 
+  it('merges case-variant categories into a single title-cased checkbox and toggles accurately', () => {
+    const handleChange = jest.fn();
+    const { rerender } = render(
+      <CategoryFilter
+        categories={['hotel', 'Hotel', 'dining', 'activities']}
+        selected={[]}
+        onChange={handleChange}
+      />
+    );
+
+    const checkboxes = screen.getAllByRole('checkbox');
+    expect(checkboxes).toHaveLength(3);
+    expect(screen.getByLabelText('Hotel')).toBeInTheDocument();
+    expect(screen.getByLabelText('Dining')).toBeInTheDocument();
+    expect(screen.getByLabelText('Activities')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Hotel'));
+    expect(handleChange).toHaveBeenLastCalledWith(['Hotel']);
+
+    rerender(
+      <CategoryFilter
+        categories={['hotel', 'Hotel', 'dining', 'activities']}
+        selected={['hotel']}
+        onChange={handleChange}
+      />
+    );
+    expect(screen.getByLabelText('Hotel')).toBeChecked();
+
+    fireEvent.click(screen.getByLabelText('Hotel'));
+    expect(handleChange).toHaveBeenLastCalledWith([]);
+  });
+
   it('forwards DOM ref and merges custom className via cn()', () => {
     const ref = React.createRef<HTMLDivElement>();
     const { container } = render(

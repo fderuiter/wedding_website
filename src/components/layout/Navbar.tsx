@@ -70,7 +70,7 @@ interface HomeFeatureSection {
   visible?: boolean;
 }
 
-const PRIMARY_GUEST_PATHS = new Set(['/', '/guest', '/registry', '/photos']);
+const PRIMARY_GUEST_PATHS = new Set(['/', '/guest', '/registry', '/photos', '/things-to-do']);
 
 function subscribeToHashChange(onStoreChange: () => void) {
   if (typeof window === 'undefined') {
@@ -447,7 +447,9 @@ function NavbarInner({
         : regularLinks.filter((l) => !PRIMARY_GUEST_PATHS.has(l.href)),
     [isScopedPhotoQrMode, regularLinks]
   );
-  const hasThingsToDoPage = rawGuidePageLinks.some((l) => l.href === '/things-to-do');
+  const hasThingsToDoPage =
+    primaryLinks.some((l) => l.href === '/things-to-do') ||
+    rawGuidePageLinks.some((l) => l.href === '/things-to-do');
 
   const { sectionLinks, guidePageLinks, secondaryLinks } = useMemo(() => {
     if (isScopedPhotoQrMode) {
