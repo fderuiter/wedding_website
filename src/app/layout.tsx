@@ -25,11 +25,13 @@ import { CSP_NONCE_HEADER, isValidCspNonce } from '@/lib/csp';
 import { generateThemeStylesheet } from '@/lib/theme/stylesheet';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
+import { verifyGuestInternalHeaders } from '@/core/auth/guestHeaderSignature';
 import {
   enforceActiveGuestPageSession,
   getGuestInviteSession,
 } from '@/core/auth/guestInviteSession';
 import { logisticsService } from '@/features/logistics';
+import { isFeatureEnabled } from '@/lib/modules';
 import { withPageQuery } from '@/lib/query-wrapper';
 
 const geistSans = Geist({
@@ -110,17 +112,21 @@ export default async function RootLayout({
                          process.env.npm_lifecycle_event === 'build:export';
 
   let initialThemeMode: ThemeMode = 'system';
+  let isAdminSession = false;
   let isAuthenticated = isStaticExport;
   let cspNonce: string | undefined;
+  let requestPathname: string | null = null;
   if (!isStaticExport) {
     await enforceActiveGuestPageSession();
 
     try {
+      isAdminSession = await isAdminRequest();
       isAuthenticated =
-        (await isAdminRequest()) ||
+        isAdminSession ||
         (await isGuestRequest()) ||
         Boolean(await getGuestInviteSession());
     } catch {
+      isAdminSession = false;
       isAuthenticated = false;
     }
 
@@ -141,19 +147,43 @@ export default async function RootLayout({
       if (isValidCspNonce(rawNonce)) {
         cspNonce = rawNonce;
       }
+      const verifiedHeaders = await verifyGuestInternalHeaders(headerStore);
+      if (verifiedHeaders.valid && verifiedHeaders.callbackUrl) {
+        const rawPath = verifiedHeaders.callbackUrl.split(/[?#]/)[0] || '/';
+        requestPathname = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath;
+      }
     } catch {
       // Ignore if headers are unavailable
     }
   }
 
-  const visibleFaqs =
-    isUninitialized || !isAuthenticated
-      ? []
-      : await withPageQuery(() => logisticsService.getVisibleFaqs(), []);
-
   const layoutConfig = isAuthenticated
     ? toPublicAppConfig(config)
     : toUnauthenticatedAppConfig(config);
+
+  const hasFaqFeatureSection =
+    Array.isArray(layoutConfig.features) &&
+    layoutConfig.features.some(
+      (f) => f && f.visible && Boolean(f.id) && (f.id === 'faq' || f.type === 'faq')
+    );
+  const isStandaloneRoute =
+    requestPathname === '/heart' ||
+    requestPathname === '/admin/setup' ||
+    Boolean(requestPathname?.startsWith('/admin/setup/')) ||
+    (requestPathname === '/photos/slideshow' &&
+      isFeatureEnabled('gallery', layoutConfig.modules));
+
+  const shouldCheckVisibleFaqs =
+    !isStaticExport &&
+    !isUninitialized &&
+    isAuthenticated &&
+    !isAdminSession &&
+    !isStandaloneRoute &&
+    hasFaqFeatureSection;
+
+  const hasVisibleFaqs = shouldCheckVisibleFaqs
+    ? await withPageQuery(() => logisticsService.hasVisibleFaqs(), false)
+    : undefined;
 
   const initialHtmlClass =
     initialThemeMode === 'dark' ? 'dark' : initialThemeMode === 'light' ? 'light' : '';
@@ -182,7 +212,11 @@ export default async function RootLayout({
             <SetupWizard />
           ) : (
             <ToastProvider>
-              <RootLayoutClient config={layoutConfig} faqs={visibleFaqs} isStaticExport={isStaticExport}>
+              <RootLayoutClient
+                config={layoutConfig}
+                hasVisibleFaqs={hasVisibleFaqs}
+                isStaticExport={isStaticExport}
+              >
                 {children}
               </RootLayoutClient>
             </ToastProvider>

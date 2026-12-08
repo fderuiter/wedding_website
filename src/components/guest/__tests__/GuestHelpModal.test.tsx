@@ -1,6 +1,17 @@
+import { useEffect } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe } from 'jest-axe';
+import { tokenizeSafeLinks } from '@/utils/linkifyText';
+
+jest.mock('@/utils/linkifyText', () => {
+  const actual = jest.requireActual('@/utils/linkifyText');
+  return {
+    ...actual,
+    tokenizeSafeLinks: jest.fn(actual.tokenizeSafeLinks),
+  };
+});
 import {
   GuestHelpProvider,
   GuestHelpTrigger,
@@ -506,6 +517,171 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
       const resetBtn = screen.getByRole('button', { name: /Try another email or guest name/i });
       expect(document.activeElement).toBe(resetBtn);
       expect(await axe(container)).toHaveNoViolations();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('skips FAQ link tokenization and network requests while closed, and parses each FAQ in a single pass when opened', () => {
+    const tokenizeMock = jest.mocked(tokenizeSafeLinks);
+    tokenizeMock.mockClear();
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <GuestHelpProvider
+            pathname="/guest"
+            config={{
+              ...sampleConfig,
+              faqs: [
+                {
+                  id: 'lazy-faq-1',
+                  question: 'Where is parking?',
+                  answer: 'Valet is at the main gate.',
+                  category: 'Logistics',
+                  isVisible: true,
+                  displayOrder: 0,
+                },
+                {
+                  id: 'lazy-faq-2',
+                  question: 'What is the dress code?',
+                  answer: 'Cocktail attire.',
+                  category: 'Attire',
+                  isVisible: true,
+                  displayOrder: 1,
+                },
+              ],
+            }}
+          >
+            <GuestHelpTrigger label="Open Help" defaultCategory="passcode" />
+          </GuestHelpProvider>
+        </QueryClientProvider>
+      );
+
+      // Closed modal executes zero FAQ parsing and zero network calls
+      expect(tokenizeMock).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Opening modal parses each FAQ item exactly once (single pass)
+      fireEvent.click(screen.getByRole('button', { name: /Open Help/i }));
+      expect(tokenizeMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('fetches GET /api/faqs on demand once when opened without inline FAQs and reuses the React Query cache across re-opens', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'api-faq-1',
+            question: 'Is there a shuttle from the hotel?',
+            answer: 'Yes, shuttles depart every 20 minutes.',
+            category: 'Travel',
+            isVisible: true,
+            displayOrder: 0,
+          },
+        ],
+      }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <GuestHelpProvider pathname="/registry" config={sampleConfig}>
+            <GuestHelpTrigger label="Open Help" defaultCategory="registry" />
+          </GuestHelpProvider>
+        </QueryClientProvider>
+      );
+
+      // Closed modal makes zero requests
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // First open triggers a single GET /api/faqs request
+      fireEvent.click(screen.getByRole('button', { name: /Open Help/i }));
+      const faqTab = await screen.findByRole('tab', { name: /Wedding Q&A/i });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith('/api/faqs');
+
+      fireEvent.click(faqTab);
+      expect(screen.getByText('Is there a shuttle from the hotel?')).toBeInTheDocument();
+
+      // Close and reopen — should reuse React Query cache without a second fetch
+      fireEvent.click(screen.getByRole('button', { name: /^Close$/i }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Open Help/i }));
+      expect(await screen.findByRole('tab', { name: /Wedding Q&A/i })).toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('uses FAQs synced via syncLiveConfig on the homepage without issuing a GET /api/faqs request', () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    function HomepageLiveSyncStub() {
+      const { syncLiveConfig } = useGuestHelp();
+      useEffect(() => {
+        syncLiveConfig({
+          faqs: [
+            {
+              id: 'home-faq-1',
+              question: 'Are kids invited?',
+              answer: 'Adults-only celebration.',
+              category: 'General',
+              isVisible: true,
+              displayOrder: 0,
+            },
+          ],
+        });
+      }, [syncLiveConfig]);
+      return null;
+    }
+
+    try {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <GuestHelpProvider pathname="/" config={sampleConfig}>
+            <HomepageLiveSyncStub />
+            <GuestHelpTrigger label="Open Help" defaultCategory="dietary" />
+          </GuestHelpProvider>
+        </QueryClientProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Open Help/i }));
+      const faqTab = screen.getByRole('tab', { name: /Wedding Q&A/i });
+      fireEvent.click(faqTab);
+
+      expect(screen.getByText('Are kids invited?')).toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       global.fetch = originalFetch;
     }
