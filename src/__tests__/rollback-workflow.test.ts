@@ -2350,6 +2350,88 @@ process.exit(1);
       expect(dryProbeRes.outputs.service_url).toBe('http://127.0.0.1:3000');
     });
 
+    it('keeps retrying and writes GITHUB_OUTPUT under set -o pipefail when curl fails with empty output', async () => {
+      const mockBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rollback-curl-pipefail-'));
+      const countFile = path.join(mockBinDir, 'health-attempts.txt');
+      const modeFile = path.join(mockBinDir, 'curl-mode.txt');
+      const mockCurlPath = path.join(mockBinDir, 'curl');
+
+      fs.writeFileSync(
+        mockCurlPath,
+        [
+          '#!/usr/bin/env bash',
+          'set -eu',
+          'url="${@: -1}"',
+          `mode="$(cat "${modeFile}")"`,
+          'if [[ "$url" == *"/api/ready" ]]; then',
+          '  printf \'{"status":"ready","database":"connected"}\\nHTTP_STATUS_CODE:200\'',
+          '  exit 0',
+          'fi',
+          'count=0',
+          `if [ -f "${countFile}" ]; then count="$(cat "${countFile}")"; fi`,
+          'count=$((count + 1))',
+          `printf '%s' "$count" > "${countFile}"`,
+          'if [ "$mode" = "recover" ] && [ "$count" -ge 2 ]; then',
+          '  printf \'{"success":true,"data":{"status":"ok","database":"connected"}}\\nHTTP_STATUS_CODE:200\'',
+          '  exit 0',
+          'fi',
+          'exit 7',
+          '',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+
+      const pipefailRecoverScript = `set -o pipefail\n${healthProbeScript
+        .replace('MAX_TIMEOUT=55', 'MAX_TIMEOUT=5')
+        .replace('DELAY=2', 'DELAY=1')}`;
+      const pipefailTimeoutScript = `set -o pipefail\n${healthProbeScript
+        .replace('MAX_TIMEOUT=55', 'MAX_TIMEOUT=2')
+        .replace('DELAY=2', 'DELAY=1')}`;
+      const mockedPath = `${mockBinDir}${path.delimiter}${process.env.PATH || ''}`;
+
+      try {
+        // Initial empty curl failure retries under pipefail and recovers to healthy
+        fs.writeFileSync(modeFile, 'recover');
+        fs.writeFileSync(countFile, '0');
+        const recoverRes = await runBashStepAsync(pipefailRecoverScript, {
+          PATH: mockedPath,
+          VAR_SERVICE_URL: 'https://wedding.example.com',
+          ENV_SERVICE_URL: '',
+          PROVIDER_SERVICE_URL: '',
+          IS_DRY_RUN: 'false',
+          TARGET_ENV: 'production',
+          RESTORED_TAG: 'v1.2.2',
+        });
+        expect(recoverRes.status).toBe(0);
+        expect(recoverRes.outputs.health_status).toBe('healthy');
+        expect(recoverRes.outputs.http_status).toBe('200');
+        expect(recoverRes.outputs.service_url).toBe('https://wedding.example.com');
+        expect(recoverRes.stdout).toContain("Probe query failed with HTTP status 'unreachable'");
+        expect(Number(fs.readFileSync(countFile, 'utf8'))).toBeGreaterThanOrEqual(2);
+
+        // Repeated empty curl failures time out under pipefail and still write GITHUB_OUTPUT
+        fs.writeFileSync(modeFile, 'always-empty');
+        fs.writeFileSync(countFile, '0');
+        const timeoutRes = await runBashStepAsync(pipefailTimeoutScript, {
+          PATH: mockedPath,
+          VAR_SERVICE_URL: 'https://wedding.example.com',
+          ENV_SERVICE_URL: '',
+          PROVIDER_SERVICE_URL: '',
+          IS_DRY_RUN: 'false',
+          TARGET_ENV: 'production',
+          RESTORED_TAG: 'v1.2.2',
+        });
+        expect(timeoutRes.status).toBe(1);
+        expect(timeoutRes.outputs.health_status).toBe('unhealthy');
+        expect(timeoutRes.outputs.http_status).toBe('unreachable');
+        expect(timeoutRes.outputs.service_url).toBe('https://wedding.example.com');
+        expect(timeoutRes.stdout).toContain('Post-rollback health and readiness check timed out');
+        expect(Number(fs.readFileSync(countFile, 'utf8'))).toBeGreaterThanOrEqual(2);
+      } finally {
+        fs.rmSync(mockBinDir, { recursive: true, force: true });
+      }
+    }, 15000);
+
     it('gates $GITHUB_STEP_SUMMARY reporting on upstream outcomes so failures log FAILED and exit non-zero', () => {
       const successReport = runBashStep(reportScript, {
         TARGET_ENV: 'production',

@@ -97,6 +97,7 @@ export { useRegistryCapabilities } from './hooks/useRegistryCapabilities';
 export { AdminLinkedStoreRegistries } from './components/AdminLinkedStoreRegistries';
 export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';
 export { ContributorLifecycleBadge } from './components/ContributorLifecycleBadge';
+export { GuestSessionProvider } from './context/GuestSessionContext';
 export { default as AddItemPage } from './pages/add-item';
 export { default as EditItemPage } from './pages/edit-item';
 export { default as RegistryPage } from './pages/index';

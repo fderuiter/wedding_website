@@ -140,4 +140,22 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
 
     expect(new Set(artifactNames).size).toBe(expectedTraceUploads.length);
   });
+
+  it('enforces forbidOnly in CI across all Playwright configs', () => {
+    for (const configFile of [
+      'playwright.config.ts',
+      'playwright.static.config.ts',
+      'playwright.storybook.config.ts',
+    ] as const) {
+      const configPath = path.join(process.cwd(), configFile);
+      const source = fs.readFileSync(configPath, 'utf8');
+      expect({
+        configFile,
+        enforcesForbidOnly: /^\s*forbidOnly:\s*!!process\.env\.CI,?\s*$/m.test(source),
+      }).toEqual({
+        configFile,
+        enforcesForbidOnly: true,
+      });
+    }
+  });
 });

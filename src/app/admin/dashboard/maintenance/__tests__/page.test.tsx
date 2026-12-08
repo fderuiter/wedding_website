@@ -280,4 +280,95 @@ describe('MaintenanceHubPage Pre-flight Validation & Progress Tracking', () => {
       expect(mockAddToast).toHaveBeenCalledWith('Backup export unavailable', 'error');
     });
   });
+
+  test('renders failed stage badge, prior green checkmarks, accurate progress, and alert banner on restore error', () => {
+    (useAdminMaintenance as jest.Mock).mockReturnValue({
+      preflightState: 'valid',
+      preflightSummary: {
+        fileName: 'wedding-backup-2026.json',
+        fileSize: 2048,
+        exportedAt: null,
+        version: '2.0',
+        schemaVersion: '2.0',
+        counts: {
+          appConfig: 1,
+          media: 0,
+          registryItem: 0,
+          contributor: 0,
+          weddingPartyMember: 0,
+          attraction: 0,
+          contentNode: 0,
+          seatingTable: 0,
+        },
+        totalRecords: 1,
+      },
+      diagnostics: [],
+      validateFile: mockValidateFile,
+      resetPreflight: mockResetPreflight,
+
+      importStage: 'error',
+      failedStage: 'restoring_database',
+      importing: false,
+      importError: 'Failed to restore backup snapshot records.',
+      importData: mockImportData,
+      resetImport: mockResetImport,
+
+      exportData: mockExportData,
+    });
+
+    render(<MaintenanceHubPage />);
+
+    expect(screen.getByText('70%')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '70');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Current Phase: Restoration failed during Data Restoration.'
+    );
+
+    const fileReadingRow = screen.getByText('File Reading').parentElement;
+    const verificationRow = screen.getByText('Backup Verification').parentElement;
+    const restorationRow = screen.getByText('Data Restoration').parentElement;
+    const refreshRow = screen.getByText('Dashboard Refresh').parentElement;
+    const completeRow = screen.getByText('Complete').parentElement;
+
+    expect(fileReadingRow).toHaveTextContent('✓File Reading');
+    expect(verificationRow).toHaveTextContent('✓Backup Verification');
+    expect(restorationRow).toHaveTextContent('✕Data Restoration');
+    expect(refreshRow).toHaveTextContent('4Dashboard Refresh');
+    expect(completeRow).toHaveTextContent('5Complete');
+
+    const alertBanner = screen.getByRole('alert');
+    expect(alertBanner).toHaveTextContent(
+      'Error during restoration: Failed to restore backup snapshot records.'
+    );
+  });
+
+  test('falls back to 0% progress and renders alert banner when importStage is error with null failedStage', () => {
+    (useAdminMaintenance as jest.Mock).mockReturnValue({
+      preflightState: 'valid',
+      preflightSummary: null,
+      diagnostics: [],
+      validateFile: mockValidateFile,
+      resetPreflight: mockResetPreflight,
+
+      importStage: 'error',
+      failedStage: null,
+      importing: false,
+      importError: 'Unexpected failure',
+      importData: mockImportData,
+      resetImport: mockResetImport,
+
+      exportData: mockExportData,
+    });
+
+    render(<MaintenanceHubPage />);
+
+    expect(screen.getByText('0%')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '0');
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Current Phase: Restoration failed due to an error.'
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Error during restoration: Unexpected failure'
+    );
+  });
 });

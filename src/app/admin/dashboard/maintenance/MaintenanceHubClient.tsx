@@ -19,6 +19,7 @@ export default function MaintenanceHubPage() {
     resetPreflight,
 
     importStage,
+    failedStage,
     importing,
     importError,
     importData,
@@ -94,8 +95,12 @@ export default function MaintenanceHubPage() {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
-  const getProgressPercentage = (stage: ImportStage): number => {
-    switch (stage) {
+  const getProgressPercentage = (
+    stage: ImportStage,
+    failed: ImportStage | null | undefined = null
+  ): number => {
+    const resolvedStage = stage === 'error' ? failed : stage;
+    switch (resolvedStage) {
       case 'reading_file':
         return 20;
       case 'validating_schema':
@@ -105,8 +110,6 @@ export default function MaintenanceHubPage() {
       case 'refetching_state':
         return 90;
       case 'complete':
-        return 100;
-      case 'error':
         return 100;
       default:
         return 0;
@@ -121,7 +124,7 @@ export default function MaintenanceHubPage() {
     { key: 'complete', label: 'Complete' },
   ];
 
-  const getStageIndex = (stage: ImportStage): number => {
+  const getStageIndex = (stage: ImportStage | null | undefined): number => {
     switch (stage) {
       case 'reading_file':
         return 0;
@@ -137,6 +140,12 @@ export default function MaintenanceHubPage() {
         return -1;
     }
   };
+
+  const progressPercentage = getProgressPercentage(importStage, failedStage);
+  const activeStageIndex = getStageIndex(importStage === 'error' ? failedStage : importStage);
+  const failedStageLabel = failedStage
+    ? STAGES.find((stage) => stage.key === failedStage)?.label
+    : undefined;
 
   const isPreflightValidating =
     preflightState === 'reading_file' || preflightState === 'validating_schema';
@@ -426,7 +435,7 @@ export default function MaintenanceHubPage() {
                       Restoration Stage Progress
                     </h3>
                     <span className="text-xs font-bold font-mono px-2.5 py-1 bg-gray-100 dark:bg-gray-800 rounded-full text-primary">
-                      {getProgressPercentage(importStage)}%
+                      {progressPercentage}%
                     </span>
                   </div>
 
@@ -440,9 +449,9 @@ export default function MaintenanceHubPage() {
                             ? 'bg-emerald-600'
                             : 'bg-primary'
                       }`}
-                      style={{ width: `${getProgressPercentage(importStage)}%` }}
+                      style={{ width: `${progressPercentage}%` }}
                       role="progressbar"
-                      aria-valuenow={getProgressPercentage(importStage)}
+                      aria-valuenow={progressPercentage}
                       aria-valuemin={0}
                       aria-valuemax={100}
                     />
@@ -455,23 +464,31 @@ export default function MaintenanceHubPage() {
                     className="text-xs text-gray-600 dark:text-gray-300 font-medium"
                   >
                     Current Phase:{' '}
-                    <strong className="text-primary">
+                    <strong
+                      className={
+                        importStage === 'error'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-primary'
+                      }
+                    >
                       {importStage === 'reading_file' && '1. Reading backup file contents...'}
                       {importStage === 'validating_schema' && '2. Verifying backup contents...'}
                       {importStage === 'restoring_database' && '3. Restoring your wedding data...'}
                       {importStage === 'refetching_state' && '4. Refreshing dashboard data...'}
                       {importStage === 'complete' && '5. Backup restoration completed!'}
-                      {importStage === 'error' && 'Restoration failed due to an error.'}
+                      {importStage === 'error' &&
+                        (failedStageLabel
+                          ? `Restoration failed during ${failedStageLabel}.`
+                          : 'Restoration failed due to an error.')}
                     </strong>
                   </div>
 
                   {/* Stage Stepper List */}
                   <div className="space-y-2 pt-2 border-t border-gray-200 dark:border-gray-800 text-xs">
                     {STAGES.map((s, idx) => {
-                      const currentIdx = getStageIndex(importStage);
-                      const isPast = currentIdx > idx || importStage === 'complete';
-                      const isCurrent = currentIdx === idx && importStage !== 'error';
-                      const isFailed = importStage === 'error' && currentIdx === idx;
+                      const isPast = activeStageIndex > idx || importStage === 'complete';
+                      const isCurrent = activeStageIndex === idx && importStage !== 'error';
+                      const isFailed = importStage === 'error' && activeStageIndex === idx;
 
                       return (
                         <div key={s.key} className="flex items-center gap-3">
@@ -524,7 +541,10 @@ export default function MaintenanceHubPage() {
 
                   {/* Failure banner */}
                   {importStage === 'error' && importError && (
-                    <div className="p-3 bg-red-100 dark:bg-red-950/60 rounded-lg text-xs font-semibold text-red-900 dark:text-red-200">
+                    <div
+                      role="alert"
+                      className="p-3 bg-red-100 dark:bg-red-950/60 border border-red-300 dark:border-red-800 rounded-lg text-xs font-semibold text-red-900 dark:text-red-200"
+                    >
                       ✕ Error during restoration: {importError}
                     </div>
                   )}
