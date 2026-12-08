@@ -1155,5 +1155,83 @@ describe('AdminSettingsPage Unsaved Draft Guard & Secret Storage Safety', () => 
     expect(laDateInput.value).toBe('2027-06-20');
     expect(laTimeInput.value).toBe('19:30');
   }, 15000);
+
+  it('clears stale coordinates on venue edit, shows Pin updates on save badge, and previews derived starter copy', async () => {
+    const { synthesizeSetupStarterCopy } = await import('@/lib/setupCopy');
+    const starter = synthesizeSetupStarterCopy({
+      partner1Name: 'Alice',
+      partner2Name: 'Bob',
+      weddingDate: '2028-06-20T16:00:00.000Z',
+      venueName: 'The Grand Hall',
+      venueCity: 'Chicago',
+      venueState: 'IL',
+    });
+
+    const starterConfig = {
+      ...mockConfig,
+      partner1Name: 'Alice',
+      partner2Name: 'Bob',
+      brideName: 'Alice',
+      groomName: 'Bob',
+      weddingDate: '2028-06-20T16:00:00.000Z',
+      venueName: 'The Grand Hall',
+      venueAddress: '100 Main St',
+      venueCity: 'Chicago',
+      venueState: 'IL',
+      venueZip: '60601',
+      latitude: 41.88,
+      longitude: -87.63,
+      heroTitle: starter.heroTitle,
+      heroSubtitle: starter.heroSubtitle,
+      storyText: starter.storyText,
+      seoTitle: starter.seoTitle,
+      seoDescription: starter.seoDescription,
+    };
+
+    const putPayloads: Record<string, unknown>[] = [];
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (typeof url === 'string' && url.startsWith('/api/admin/settings')) {
+        if (options?.method === 'PUT') {
+          const parsed = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+          putPayloads.push(parsed);
+          return Promise.resolve({ ok: true, json: async () => ({ ...starterConfig, ...parsed }) });
+        }
+        if (url.includes('list=true')) {
+          return Promise.resolve({ ok: true, json: async () => [starterConfig] });
+        }
+        return Promise.resolve({ ok: true, json: async () => starterConfig });
+      }
+      return Promise.reject(new Error(`Unhandled: ${url}`));
+    });
+
+    render(<AdminSettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Loading settings...')).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('settings-venue-lookup-verified-badge')).toBeInTheDocument();
+
+    // Edit venue name -> clears stale coordinates and shows pending badge + starter copy sync notice
+    fireEvent.change(screen.getByLabelText('Venue Name'), {
+      target: { value: 'Botanical Conservatory' },
+    });
+
+    expect(screen.getByTestId('settings-venue-lookup-pending-badge')).toHaveTextContent(
+      'Pin updates on save'
+    );
+    expect(screen.getByRole('button', { name: 'Re-verify Now' })).toBeInTheDocument();
+    expect(screen.getByTestId('venue-starter-copy-sync-note')).toHaveTextContent(
+      /Unmodified starter.*will update.*automatically on save/i
+    );
+
+    // Saving sends cleared (0, 0) coordinates so the backend re-geocodes
+    fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+    await waitFor(() => {
+      expect(putPayloads.length).toBe(1);
+    });
+    expect(putPayloads[0].latitude).toBe(0);
+    expect(putPayloads[0].longitude).toBe(0);
+  });
 });
 

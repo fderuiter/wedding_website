@@ -5,6 +5,7 @@ import { FormGroup, Label, Input, FormMessage } from '@/components/ui/forms';
 import {
   AddressLookupInput,
   type AddressLookupCandidate,
+  type CoordinateBadgeState,
 } from '@/components/admin/AddressLookupInput';
 import { SearchableTimezoneSelect } from '@/components/admin/SearchableTimezoneSelect';
 import type { SettingsFieldChangeHandler } from './types';
@@ -161,6 +162,9 @@ interface VenueLocationSectionProps {
   venueZip: string;
   latitude: number | string | undefined;
   longitude: number | string | undefined;
+  coordinateStatus?: CoordinateBadgeState;
+  reverifyQuery?: string;
+  starterCopySyncNotice?: string | null;
   onChange: SettingsFieldChangeHandler;
   onAddressSelect: (match: AddressLookupCandidate) => void;
 }
@@ -173,6 +177,9 @@ export const VenueLocationSection = React.memo(function VenueLocationSection({
   venueZip,
   latitude,
   longitude,
+  coordinateStatus,
+  reverifyQuery,
+  starterCopySyncNotice,
   onChange,
   onAddressSelect,
 }: VenueLocationSectionProps) {
@@ -203,6 +210,8 @@ export const VenueLocationSection = React.memo(function VenueLocationSection({
         placeholder="Search venue name or street address..."
         helperText="Select a verified location to fill street address, postal code, and map coordinates automatically."
         verifiedCoordinates={verifiedCoordinates}
+        coordinateStatus={coordinateStatus}
+        reverifyQuery={reverifyQuery}
         onSelect={onAddressSelect}
       />
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -227,6 +236,14 @@ export const VenueLocationSection = React.memo(function VenueLocationSection({
           <Input type="text" name="venueZip" value={venueZip} onChange={onChange} />
         </FormGroup>
       </div>
+      {starterCopySyncNotice && (
+        <div
+          data-testid="venue-starter-copy-sync-note"
+          className="rounded-lg bg-gray-50 dark:bg-zinc-900/50 border border-gray-200 dark:border-zinc-700 px-3.5 py-2.5 text-xs text-gray-600 dark:text-gray-300"
+        >
+          {starterCopySyncNotice}
+        </div>
+      )}
       <details className="mt-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/60 dark:bg-gray-900/40 p-3">
         <summary className="cursor-pointer select-none font-medium text-sm text-gray-700 dark:text-gray-200 min-h-11 flex items-center justify-between gap-2">
           <span>Manual Coordinates (Optional)</span>

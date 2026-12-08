@@ -1985,4 +1985,61 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     expect(laPayload.weddingDate).toBe('2027-06-21T02:30:00.000Z');
     expect(laPayload.ceremonyTime).toBe('19:30');
   });
+
+  test('clears stored coordinates and shows Pin updates on save badge when editing venue address fields on Step 2', async () => {
+    const submittedPayloads: Record<string, unknown>[] = [];
+    global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = url.toString();
+      if (urlStr.includes('/api/admin/setup') && init?.method === 'POST') {
+        submittedPayloads.push(JSON.parse(String(init.body || '{}')));
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true }),
+        } as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({}),
+      } as Response);
+    }) as jest.Mock;
+
+    renderWithProviders(
+      <SetupWizard
+        initialSavedConfig={{
+          step: 2,
+          partner1Name: 'Maya',
+          partner2Name: 'Liam',
+          weddingDate: '2028-06-20',
+          ceremonyTime: '16:00',
+          timezone: 'America/Chicago',
+          baseUrl: 'https://mayaliam.org',
+          venueName: 'Old Conservatory',
+          venueAddress: '100 Old St',
+          venueCity: 'Chicago',
+          venueState: 'IL',
+          venueZip: '60601',
+          latitude: 41.88,
+          longitude: -87.63,
+        }}
+      />
+    );
+
+    await screen.findByText('Step 2: The Essentials');
+    expect(screen.getByTestId('setupVenueLookup-verified-badge')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Venue Name/i), {
+      target: { value: 'New Conservatory' },
+    });
+
+    expect(screen.getByTestId('setupVenueLookup-pending-badge')).toHaveTextContent(
+      'Pin updates on save'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Next Step/i }));
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+    expect(submittedPayloads[0].latitude).toBe(0);
+    expect(submittedPayloads[0].longitude).toBe(0);
+  });
 });
