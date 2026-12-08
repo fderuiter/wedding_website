@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import type { AttractionDTO } from '@/features/attractions';
 import { Button } from '@/components/ui/Button';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { FormGroup, Label, Input, Textarea, Select, Checkbox } from '@/components/ui/forms';
 import {
   AddressLookupInput,
@@ -412,7 +413,7 @@ export function AttractionCard({
       ref={ref}
       className={cn(
         'bg-white dark:bg-zinc-800 p-4 rounded-lg shadow-sm border border-gray-200 dark:border-zinc-700 flex flex-wrap justify-between items-center gap-4',
-        !attraction.isVisible && 'opacity-60',
+        !attraction.isVisible && 'border-dashed border-gray-300 dark:border-zinc-600',
         className
       )}
     >
@@ -422,7 +423,10 @@ export function AttractionCard({
           <img
             src={withBasePath(attraction.image.url || '/images/placeholder.png')}
             alt={attraction.image.isDecorative ? '' : (attraction.image.altText || attraction.name)}
-            className="w-12 h-12 shrink-0 rounded-lg object-cover bg-gray-100"
+            className={cn(
+              'w-12 h-12 shrink-0 rounded-lg object-cover bg-gray-100',
+              !attraction.isVisible && 'opacity-60'
+            )}
           />
         )}
         <div className="min-w-0">
@@ -434,7 +438,9 @@ export function AttractionCard({
               </span>
             )}
             {!attraction.isVisible && (
-              <span className="text-xs text-red-500 font-normal">(Hidden)</span>
+              <StatusBadge tone="danger" variant="subtle" size="xs">
+                (Hidden)
+              </StatusBadge>
             )}
           </div>
           <div className="text-xs text-secondary font-medium uppercase">{attraction.category}</div>

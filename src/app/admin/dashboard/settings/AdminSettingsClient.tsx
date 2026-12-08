@@ -1007,7 +1007,14 @@ export default function AdminSettingsPage() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-8 pb-10">
+            <form
+              onSubmit={handleSubmit}
+              className="space-y-8"
+              style={{
+                paddingBottom:
+                  'calc(var(--local-sticky-bottom, 0px) + var(--focus-scroll-clearance, 8px))',
+              }}
+            >
               <CoreIdentitySection
                 partner1Name={localConfig.partner1Name ?? localConfig.brideName ?? ''}
                 partner2Name={localConfig.partner2Name ?? localConfig.groomName ?? ''}

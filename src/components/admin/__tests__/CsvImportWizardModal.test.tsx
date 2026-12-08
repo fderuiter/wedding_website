@@ -2206,6 +2206,70 @@ describe('CsvImportWizardModal Component', () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
+  test('marks Step 3 preview table wrapper with data-scroll-region and publishes --local-sticky-top from sticky thead', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const originalResizeObserver = global.ResizeObserver;
+    global.ResizeObserver = jest.fn().mockImplementation((cb: ResizeObserverCallback) => {
+      resizeCallbacks.push(cb);
+      return {
+        observe: jest.fn(),
+        unobserve: jest.fn(),
+        disconnect: jest.fn(),
+      };
+    });
+
+    try {
+      window.sessionStorage.clear();
+      renderModal(true);
+
+      const csvContent = 'Guest Name,Invitation Code\nAlice Smith,ALICE100\nBob Jones,BOB200';
+      const file = new File([csvContent], 'guests.csv', { type: 'text/csv' });
+      (file as unknown as { _content: string })._content = csvContent;
+
+      const input = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+      fireEvent.change(input, { target: { files: [file] } });
+
+      await waitFor(() => {
+        expect(screen.getByText(/Guest Name Column \(Required\)/i)).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /Continue to Review/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('3. Review & Validate')).toBeInTheDocument();
+      });
+
+      const tableScrollRegion = screen.getByTestId('csv-preview-table-scroll-region');
+      expect(tableScrollRegion).toHaveAttribute('data-scroll-region', '');
+
+      const thead = tableScrollRegion.querySelector('thead') as HTMLTableSectionElement;
+      expect(thead).not.toBeNull();
+
+      Object.defineProperty(thead, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          right: 800,
+          bottom: 36,
+          width: 800,
+          height: 36,
+          toJSON: () => ({}),
+        }),
+      });
+
+      act(() => {
+        resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+      });
+
+      expect(tableScrollRegion.style.getPropertyValue('--local-sticky-top')).toBe('36px');
+    } finally {
+      global.ResizeObserver = originalResizeObserver;
+    }
+  });
+
   test('renders custom extra metadata column checkboxes inside a named group role container', async () => {
     window.sessionStorage.clear();
     renderModal(true);
