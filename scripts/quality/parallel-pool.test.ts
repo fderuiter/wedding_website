@@ -83,6 +83,62 @@ describe('scripts/quality/parallel-pool.mjs', () => {
     expect(failRes.failed?.item).toBe('fail');
   });
 
+  it('aborts in-flight items and skips queued items when an external AbortSignal is aborted', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preAbortedStarted: string[] = [];
+
+    const preAbortedRes = await runBoundedPool({
+      items: ['a', 'b'],
+      concurrency: 2,
+      signal: preAborted.signal,
+      runItem: async (item) => {
+        preAbortedStarted.push(item);
+        return item;
+      },
+    });
+
+    expect(preAbortedRes.failed).toBeNull();
+    expect(preAbortedStarted).toEqual([]);
+
+    const externalController = new AbortController();
+    const started: string[] = [];
+    const abortedItems: string[] = [];
+    const completed: string[] = [];
+
+    const poolPromise = runBoundedPool({
+      items: ['first', 'second', 'queued'],
+      concurrency: 2,
+      signal: externalController.signal,
+      runItem: (item, _idx, signal) =>
+        new Promise<string>((resolve, reject) => {
+          started.push(item);
+          const timer = setTimeout(() => resolve(item), 5000);
+          signal.addEventListener(
+            'abort',
+            () => {
+              abortedItems.push(item);
+              clearTimeout(timer);
+              reject(new Error('Aborted'));
+            },
+            { once: true }
+          );
+          if (started.length === 2) {
+            setTimeout(() => externalController.abort(), 10);
+          }
+        }),
+      onSuccess: (_item, result) => {
+        completed.push(result);
+      },
+    });
+
+    const res = await poolPromise;
+    expect(res.failed).toBeNull();
+    expect(started).toEqual(['first', 'second']);
+    expect(abortedItems.slice().sort()).toEqual(['first', 'second']);
+    expect(completed).toEqual([]);
+  });
+
   it('buffers stdout/stderr in spawnBufferedCommand and terminates child process trees on abort', async () => {
     const controller = new AbortController();
     const ok = await spawnBufferedCommand({

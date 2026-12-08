@@ -228,12 +228,19 @@ function flushCheckOutput(stdout, stderr) {
   }
 }
 
-async function executeChecks(targetDir, childEnv, includeLockfileAudit) {
+async function executeChecks(targetDir, childEnv, includeLockfileAudit, signal) {
+  if (signal?.aborted) {
+    return 1;
+  }
+
   const prismaPrep = await ensurePrismaClientReady(targetDir, {
     env: childEnv,
     repoRoot,
     isIsolatedWorktree: path.resolve(targetDir) !== path.resolve(repoRoot),
   });
+  if (signal?.aborted) {
+    return 1;
+  }
   if (!prismaPrep.ok) {
     flushCheckOutput(prismaPrep.stdout, prismaPrep.stderr);
     console.error('\n❌ Pre-push check failed: Prisma Client generation failed.');
@@ -260,14 +267,15 @@ async function executeChecks(targetDir, childEnv, includeLockfileAudit) {
   const { failed } = await runBoundedPool({
     items: orderedChecks,
     concurrency,
-    runItem: async (check, _index, signal) => {
+    signal,
+    runItem: async (check, _index, itemSignal) => {
       console.log(`Running ${check.name}...`);
       const result = await spawnBufferedCommand({
         command: 'npm',
         args: ['run', check.script, ...(check.args ?? [])],
         cwd: targetDir,
         env: childEnv,
-        signal,
+        signal: itemSignal,
       });
       if (!result.aborted && result.status !== 0) {
         throw Object.assign(new Error(`${check.name} failed`), {
@@ -282,6 +290,10 @@ async function executeChecks(targetDir, childEnv, includeLockfileAudit) {
       flushCheckOutput(result.stdout, result.stderr);
     },
   });
+
+  if (signal?.aborted) {
+    return 1;
+  }
 
   if (failed !== null) {
     const err = /** @type {{ status?: number, stdout?: string, stderr?: string }} */ (failed.error);
@@ -347,9 +359,17 @@ function cleanupAllWorktrees() {
   }
 }
 
+const abortController = new AbortController();
+let handlingSignal = false;
+
 process.on('exit', cleanupAllWorktrees);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(sig, () => {
+    if (handlingSignal) {
+      return;
+    }
+    handlingSignal = true;
+    abortController.abort();
     cleanupAllWorktrees();
     process.exit(1);
   });
@@ -370,7 +390,7 @@ if (canRunInPlace) {
     commitSha,
     commitUpdates.get(commitSha)
   );
-  const status = await executeChecks(repoRoot, process.env, includeAudit);
+  const status = await executeChecks(repoRoot, process.env, includeAudit, abortController.signal);
   if (status !== 0) {
     process.exit(status);
   }
@@ -398,7 +418,7 @@ if (canRunInPlace) {
         status = addRes.status ?? 1;
       } else {
         hydrateWorktreeCaches(repoRoot, worktreeDir);
-        status = await executeChecks(worktreeDir, worktreeEnv, includeAudit);
+        status = await executeChecks(worktreeDir, worktreeEnv, includeAudit, abortController.signal);
       }
     } finally {
       cleanupWorktree(worktreeDir);

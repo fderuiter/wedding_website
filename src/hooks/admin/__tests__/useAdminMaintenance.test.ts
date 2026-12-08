@@ -270,12 +270,85 @@ describe('useAdminMaintenance Hook Unit Tests', () => {
     });
 
     expect(result.current.importStage).toBe('complete');
+    expect(result.current.failedStage).toBeNull();
     expect(apiClient.post).toHaveBeenCalledTimes(1);
     const postedPayload = (apiClient.post as jest.Mock).mock.calls[0][1];
     expect(postedPayload.appConfig[0].multisiteEnabled).toBeUndefined();
     expect(postedPayload.appConfig[0].typographyScale).toBeUndefined();
     expect(postedPayload.appConfig[0].modules).toEqual(DEFAULT_MODULE_CONFIG);
     expect(mockInvalidateQueries).toHaveBeenCalled();
+  });
+
+  test('tracks failedStage and preserves importError across consecutive restore retry failures', async () => {
+    (apiClient.post as jest.Mock)
+      .mockRejectedValueOnce(new Error('Database transaction timed out'))
+      .mockRejectedValueOnce(new Error('Snapshot write failed on retry'));
+
+    const { result } = renderHook(() => useAdminMaintenance());
+    const file = new File([JSON.stringify(getValidBackupData())], 'backup.json', {
+      type: 'application/json',
+    });
+
+    await act(async () => {
+      await expect(result.current.importData(file)).rejects.toThrow(
+        'Database transaction timed out'
+      );
+    });
+
+    expect(result.current.importStage).toBe('error');
+    expect(result.current.failedStage).toBe('restoring_database');
+    expect(result.current.importError).toBe('Database transaction timed out');
+
+    // Retry immediately without calling resetImport first — error banner must not be suppressed
+    await act(async () => {
+      await expect(result.current.importData(file)).rejects.toThrow(
+        'Snapshot write failed on retry'
+      );
+    });
+
+    expect(result.current.importStage).toBe('error');
+    expect(result.current.failedStage).toBe('restoring_database');
+    expect(result.current.importError).toBe('Snapshot write failed on retry');
+
+    act(() => {
+      result.current.resetImport();
+    });
+
+    expect(result.current.importStage).toBe('idle');
+    expect(result.current.failedStage).toBeNull();
+    expect(result.current.importError).toBeNull();
+  });
+
+  test('records failedStage accurately when importData fails during file reading or schema validation', async () => {
+    const { result } = renderHook(() => useAdminMaintenance());
+
+    const malformedFile = new File(['{ bad json'], 'broken.json', {
+      type: 'application/json',
+    });
+
+    await act(async () => {
+      await expect(result.current.importData(malformedFile)).rejects.toThrow();
+    });
+
+    expect(result.current.importStage).toBe('error');
+    expect(result.current.failedStage).toBe('reading_file');
+    expect(result.current.importError).toMatch(/^JSON Parsing Error:/);
+
+    const invalidData = getValidBackupData();
+    invalidData.registryItem[0].price = -10;
+    const invalidSchemaFile = new File([JSON.stringify(invalidData)], 'invalid-schema.json', {
+      type: 'application/json',
+    });
+
+    await act(async () => {
+      await expect(result.current.importData(invalidSchemaFile)).rejects.toThrow(
+        /Backup Verification Failed:/
+      );
+    });
+
+    expect(result.current.importStage).toBe('error');
+    expect(result.current.failedStage).toBe('validating_schema');
+    expect(result.current.importError).toMatch(/^Backup Verification Failed:/);
   });
 
   test('exportData downloads JSON backup via fetch-backed blob without window.open', async () => {
