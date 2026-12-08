@@ -1140,7 +1140,7 @@ describe('PhotoGalleryClient', () => {
       });
 
       expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringMatching(/^\/api\/photos/),
+        '/api/photos?includeQr=false',
         expect.objectContaining({ credentials: 'same-origin' })
       );
 
@@ -1153,6 +1153,436 @@ describe('PhotoGalleryClient', () => {
       });
 
       fetchSpy.mockRestore();
+    });
+
+    it('polls with ?since=<cursor>&includeQr=false, pauses while hidden, and runs one catch-up poll on visibilitychange after 30s', async () => {
+      jest.useFakeTimers();
+      let visibilityState: DocumentVisibilityState = 'visible';
+      const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => visibilityState,
+      });
+
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'p-2',
+                url: '/uploads/p2.jpg',
+                title: 'New Photo',
+                createdAt: '2026-06-20T19:00:00.000Z',
+                updatedAt: '2026-06-20T19:05:00.000Z',
+              },
+            ],
+            activeIds: ['p-2', 'p-1'],
+          }),
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [],
+            activeIds: ['p-2', 'p-1'],
+          }),
+        } as unknown as Response);
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="curated"
+            initialPhotos={[
+              {
+                id: 'p-1',
+                url: '/uploads/p1.jpg',
+                title: 'Initial Photo',
+                category: 'curated',
+                createdAt: '2026-06-20T18:00:00.000Z',
+                updatedAt: '2026-06-20T18:10:00.000Z',
+              },
+            ]}
+          />
+        );
+
+        // Hide tab before first 30s tick -> 0 requests while hidden
+        visibilityState = 'hidden';
+        await act(async () => {
+          jest.advanceTimersByTime(60_000);
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+
+        // Restore visibility after >=30s -> immediate catch-up poll with cursor + includeQr=false
+        visibilityState = 'visible';
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(fetchSpy).toHaveBeenNthCalledWith(
+          1,
+          `/api/photos?since=${encodeURIComponent('2026-06-20T18:10:00.000Z')}&includeQr=false`,
+          expect.objectContaining({ credentials: 'same-origin' })
+        );
+
+        await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View New Photo'
+          );
+        });
+
+        // Timer was reset on catch-up: 29s later -> still 1 call
+        await act(async () => {
+          jest.advanceTimersByTime(29_000);
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        // 1s later (30s after catch-up) -> next poll uses updated server cursor
+        await act(async () => {
+          jest.advanceTimersByTime(1_000);
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenNthCalledWith(
+          2,
+          `/api/photos?since=${encodeURIComponent('2026-06-20T19:05:00.000Z')}&includeQr=false`,
+          expect.objectContaining({ credentials: 'same-origin' })
+        );
+      } finally {
+        fetchSpy.mockRestore();
+        if (visibilityDescriptor) {
+          Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
+        }
+      }
+    });
+
+    it('reconciles out-of-order approvals, displayOrder updates, caption edits, deletions, unknown activeIds resync, selection pruning, and lightbox anchoring', async () => {
+      jest.useFakeTimers();
+
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        // Poll 1: out-of-order approval + caption edit + deletion of p-1
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'p-2',
+                url: '/uploads/p2.jpg',
+                title: 'Edited Second Photo',
+                caption: 'Edited Second Photo',
+                createdAt: '2026-06-20T18:05:00.000Z',
+                updatedAt: '2026-06-20T18:20:00.000Z',
+              },
+              {
+                id: 'p-0',
+                url: '/uploads/p0.jpg',
+                title: 'Older Approved Photo',
+                createdAt: '2026-06-20T17:00:00.000Z',
+                updatedAt: '2026-06-20T18:21:00.000Z',
+              },
+            ],
+            activeIds: ['p-0', 'p-2', 'p-3'],
+          }),
+        } as unknown as Response)
+        // Poll 2: displayOrder update moves p-3 ahead of p-0 and p-2
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'p-3',
+                url: '/uploads/p3.jpg',
+                title: 'Third Photo',
+                displayOrder: 0,
+                createdAt: '2026-06-20T18:10:00.000Z',
+                updatedAt: '2026-06-20T18:30:00.000Z',
+              },
+              {
+                id: 'p-0',
+                url: '/uploads/p0.jpg',
+                title: 'Older Approved Photo',
+                displayOrder: 1,
+                createdAt: '2026-06-20T17:00:00.000Z',
+                updatedAt: '2026-06-20T18:30:00.000Z',
+              },
+            ],
+            activeIds: ['p-0', 'p-2', 'p-3'],
+          }),
+        } as unknown as Response)
+        // Poll 3: delta reports unknown activeId 'p-unknown' -> triggers one un-cursored resync
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [],
+            activeIds: ['p-unknown', 'p-3', 'p-0', 'p-2'],
+          }),
+        } as unknown as Response)
+        // Poll 3 resync response: full catalog including p-unknown
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'p-unknown',
+                url: '/uploads/p-unknown.jpg',
+                title: 'Resynced Photo',
+                displayOrder: 0,
+                createdAt: '2026-06-20T16:00:00.000Z',
+                updatedAt: '2026-06-20T18:35:00.000Z',
+              },
+              {
+                id: 'p-3',
+                url: '/uploads/p3.jpg',
+                title: 'Third Photo',
+                displayOrder: 1,
+                createdAt: '2026-06-20T18:10:00.000Z',
+                updatedAt: '2026-06-20T18:30:00.000Z',
+              },
+              {
+                id: 'p-0',
+                url: '/uploads/p0.jpg',
+                title: 'Older Approved Photo',
+                displayOrder: 2,
+                createdAt: '2026-06-20T17:00:00.000Z',
+                updatedAt: '2026-06-20T18:30:00.000Z',
+              },
+              {
+                id: 'p-2',
+                url: '/uploads/p2.jpg',
+                title: 'Edited Second Photo',
+                caption: 'Edited Second Photo',
+                createdAt: '2026-06-20T18:05:00.000Z',
+                updatedAt: '2026-06-20T18:20:00.000Z',
+              },
+            ],
+          }),
+        } as unknown as Response);
+
+      try {
+        render(
+          <PhotoGalleryClient
+            isAdmin={true}
+            defaultTab="curated"
+            initialPhotos={[
+              {
+                id: 'p-1',
+                url: '/uploads/p1.jpg',
+                title: 'First Photo',
+                category: 'curated',
+                createdAt: '2026-06-20T18:00:00.000Z',
+                updatedAt: '2026-06-20T18:00:00.000Z',
+              },
+              {
+                id: 'p-2',
+                url: '/uploads/p2.jpg',
+                title: 'Second Photo',
+                category: 'curated',
+                createdAt: '2026-06-20T18:05:00.000Z',
+                updatedAt: '2026-06-20T18:05:00.000Z',
+              },
+              {
+                id: 'p-3',
+                url: '/uploads/p3.jpg',
+                title: 'Third Photo',
+                category: 'curated',
+                createdAt: '2026-06-20T18:10:00.000Z',
+                updatedAt: '2026-06-20T18:10:00.000Z',
+              },
+            ]}
+          />
+        );
+
+        // Admin selects p-1 (will be evicted) and p-2 (will stay)
+        fireEvent.click(screen.getByTestId('photo-checkbox-0'));
+        fireEvent.click(screen.getByTestId('photo-checkbox-1'));
+        expect(screen.getByTestId('export-selected-photos-btn')).toHaveTextContent('(2)');
+
+        // Open lightbox on p-3 (index 2)
+        fireEvent.click(screen.getByTestId('photo-thumbnail-2'));
+        expect(screen.getByRole('dialog')).toBeInTheDocument();
+        expect(screen.getByRole('dialog')).toHaveTextContent('Third Photo');
+
+        // Poll 1: p-1 evicted, p-0 inserted at index 0, p-2 caption edited at index 1, p-3 remains at index 2
+        await act(async () => {
+          jest.advanceTimersByTime(30_000);
+        });
+
+        await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View Older Approved Photo'
+          );
+          expect(screen.getByTestId('photo-thumbnail-1')).toHaveAttribute(
+            'aria-label',
+            'View Edited Second Photo'
+          );
+          expect(screen.getByTestId('photo-thumbnail-2')).toHaveAttribute(
+            'aria-label',
+            'View Third Photo'
+          );
+          // Evicted p-1 URL pruned from selectedUrls -> count drops from 2 to 1
+          expect(screen.getByTestId('export-selected-photos-btn')).toHaveTextContent('(1)');
+          // Lightbox stays anchored on Third Photo
+          expect(screen.getByRole('dialog')).toHaveTextContent('Third Photo');
+        });
+
+        // Poll 2: displayOrder moves p-3 to index 0 -> lightbox index shifts to 0 while staying anchored on Third Photo
+        await act(async () => {
+          jest.advanceTimersByTime(30_000);
+        });
+
+        await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View Third Photo'
+          );
+          expect(screen.getByTestId('photo-thumbnail-1')).toHaveAttribute(
+            'aria-label',
+            'View Older Approved Photo'
+          );
+          expect(screen.getByTestId('photo-thumbnail-2')).toHaveAttribute(
+            'aria-label',
+            'View Edited Second Photo'
+          );
+          expect(screen.getByRole('dialog')).toHaveTextContent('Third Photo');
+        });
+
+        // Poll 3: unknown activeId triggers one un-cursored /api/photos?includeQr=false resync
+        await act(async () => {
+          jest.advanceTimersByTime(30_000);
+        });
+
+        await waitFor(() => {
+          expect(fetchSpy).toHaveBeenCalledTimes(4);
+          expect(fetchSpy).toHaveBeenNthCalledWith(
+            4,
+            '/api/photos?includeQr=false',
+            expect.objectContaining({ credentials: 'same-origin' })
+          );
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View Resynced Photo'
+          );
+          expect(screen.getByTestId('photo-thumbnail-1')).toHaveAttribute(
+            'aria-label',
+            'View Third Photo'
+          );
+          // Lightbox stays anchored on Third Photo (now at index 1)
+          expect(screen.getByRole('dialog')).toHaveTextContent('Third Photo');
+        });
+
+        // Close lightbox -> focus returns to Third Photo's updated thumbnail (index 1)
+        fireEvent.keyDown(window, { key: 'Escape' });
+        await waitFor(() => {
+          expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+          expect(document.activeElement).toBe(screen.getByTestId('photo-thumbnail-1'));
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('guards concurrent fetches, skips immediate catch-up when hidden under 30s, and closes lightbox if the open photo is evicted', async () => {
+      jest.useFakeTimers();
+      let visibilityState: DocumentVisibilityState = 'visible';
+      const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => visibilityState,
+      });
+
+      let resolvePendingFetch: ((value: Response) => void) | null = null;
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockImplementationOnce(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolvePendingFetch = resolve;
+            })
+        );
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="curated"
+            initialPhotos={[
+              {
+                id: 'p-1',
+                url: '/uploads/p1.jpg',
+                title: 'First Photo',
+                category: 'curated',
+                createdAt: '2026-06-20T18:00:00.000Z',
+                updatedAt: '2026-06-20T18:00:00.000Z',
+              },
+              {
+                id: 'p-2',
+                url: '/uploads/p2.jpg',
+                title: 'Second Photo',
+                category: 'curated',
+                createdAt: '2026-06-20T18:05:00.000Z',
+                updatedAt: '2026-06-20T18:05:00.000Z',
+              },
+            ]}
+          />
+        );
+
+        // Hide and restore after only 10s (<30s) -> no immediate catch-up poll
+        visibilityState = 'hidden';
+        await act(async () => {
+          jest.advanceTimersByTime(10_000);
+        });
+        visibilityState = 'visible';
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+
+        // Open lightbox on p-2 (index 1)
+        fireEvent.click(screen.getByTestId('photo-thumbnail-1'));
+        expect(screen.getByRole('dialog')).toHaveTextContent('Second Photo');
+
+        // Advance 20s more (total 30s) -> starts first fetch (remains pending)
+        await act(async () => {
+          jest.advanceTimersByTime(20_000);
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        // Advance another 30s while first fetch is still in-flight -> concurrent fetch is skipped
+        await act(async () => {
+          jest.advanceTimersByTime(30_000);
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        // Resolve first fetch with p-2 evicted -> lightbox closes cleanly
+        await act(async () => {
+          resolvePendingFetch?.({
+            ok: true,
+            json: async () => ({
+              success: true,
+              photos: [],
+              activeIds: ['p-1'],
+            }),
+          } as unknown as Response);
+        });
+
+        await waitFor(() => {
+          expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+          expect(screen.queryByTestId('photo-thumbnail-1')).not.toBeInTheDocument();
+        });
+      } finally {
+        fetchSpy.mockRestore();
+        if (visibilityDescriptor) {
+          Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
+        }
+      }
     });
   });
 
