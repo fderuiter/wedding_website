@@ -4,6 +4,7 @@ import { handleMediaFields } from '@/features/admin';
 import { getAppConfig } from '@/lib/config';
 import { geocodeBestMatch } from '@/lib/geocoding';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
+import { parseHotelCutoffDate } from '@/utils/hotelCutoff';
 import { AttractionInputSchema, AttractionDTO } from './schemas';
 
 async function mapAttractionData(
@@ -109,14 +110,33 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
 
   override async update(id: string, data: any, author: string = 'Admin'): Promise<AttractionDTO> {
     return this.repo.transaction(async (txRepo) => {
-      await this.validate(data, txRepo.client);
       const existing =
         typeof txRepo.findUnique === 'function'
           ? await txRepo.findUnique(id)
           : typeof this.repo.findUnique === 'function'
             ? await this.repo.findUnique(id)
             : null;
-      const processedData = await mapAttractionData(data, txRepo.client, author, existing);
+      let updatePayload = data;
+      if (
+        data &&
+        typeof data === 'object' &&
+        typeof data.cutoffDate === 'string' &&
+        typeof existing?.cutoffDate === 'string'
+      ) {
+        const incomingCutoff = data.cutoffDate.trim();
+        const existingCutoff = existing.cutoffDate.trim();
+        if (
+          incomingCutoff &&
+          incomingCutoff === existingCutoff &&
+          !parseHotelCutoffDate(existingCutoff)
+        ) {
+          const rest = { ...data };
+          delete rest.cutoffDate;
+          updatePayload = rest;
+        }
+      }
+      await this.validate(updatePayload, txRepo.client);
+      const processedData = await mapAttractionData(updatePayload, txRepo.client, author, existing);
       const record = await txRepo.update(id, processedData);
       await this.createSnapshot(record.id, record, author, txRepo.client);
       return record;
