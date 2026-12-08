@@ -60,10 +60,10 @@ export const HotelBlockDetails: React.FC<HotelBlockDetailsProps> = ({
       )}
 
       {attraction.promoCode && (
-        <div className="flex items-center justify-between gap-2 p-2 bg-white dark:bg-gray-800 rounded border border-gray-200 dark:border-gray-700">
-          <div className="flex items-center overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-white dark:bg-gray-800 rounded border border-gray-200 dark:border-gray-700">
+          <div className="flex items-center min-w-0">
             <Icon name="Gift" size={16} className="mr-2 text-primary shrink-0" />
-            <span className="text-gray-700 dark:text-gray-300 truncate">
+            <span className="text-gray-700 dark:text-gray-300 break-words">
               Code: <code className="font-mono font-bold bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 rounded text-primary">{attraction.promoCode}</code>
             </span>
           </div>

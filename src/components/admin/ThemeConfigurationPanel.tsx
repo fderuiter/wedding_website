@@ -267,7 +267,7 @@ export const ThemeConfigurationPanel = React.memo(function ThemeConfigurationPan
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div
                       aria-hidden="true"
                       data-testid={`preset-palette-${preset}`}
@@ -281,12 +281,12 @@ export const ThemeConfigurationPanel = React.memo(function ThemeConfigurationPan
                         />
                       ))}
                     </div>
-                    <span className="text-[11px] font-medium text-gray-600 dark:text-zinc-300 truncate">
+                    <span className="text-[11px] font-medium text-gray-600 dark:text-zinc-300 break-words">
                       {shortHeadingFont} · {cardRadius}
                     </span>
                   </div>
 
-                  <p className="text-xs text-gray-600 dark:text-gray-300 line-clamp-2">
+                  <p className="text-xs text-gray-600 dark:text-gray-300">
                     {PRESET_DESCRIPTIONS[preset]}
                   </p>
                 </div>

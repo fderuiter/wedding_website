@@ -16,7 +16,7 @@ export const BUTTON_DEFAULT_STYLE: React.CSSProperties = {
 };
 
 const BUTTON_BASE_STYLES =
-  'inline-flex items-center justify-center text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:forced-colors:outline focus-visible:forced-colors:outline-2 disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-busy:cursor-wait';
+  'inline-flex items-center justify-center text-center text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:forced-colors:outline focus-visible:forced-colors:outline-2 disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-busy:cursor-wait';
 
 const BUTTON_VARIANTS: Record<NonNullable<ButtonProps['variant']>, string> = {
   primary:
@@ -36,9 +36,9 @@ const BUTTON_VARIANTS: Record<NonNullable<ButtonProps['variant']>, string> = {
 };
 
 const BUTTON_SIZES: Record<NonNullable<ButtonProps['size']>, string> = {
-  sm: 'h-8 px-3 text-xs',
-  md: 'h-10 py-2 px-4',
-  lg: 'h-12 px-8 text-lg',
+  sm: 'min-h-8 py-1.5 px-3 text-xs',
+  md: 'min-h-10 py-2 px-4',
+  lg: 'min-h-12 py-2.5 px-8 text-lg',
 };
 
 const EXPLICIT_POSITION_CLASS_RE = /(?:^|\s)!?(?:static|fixed|absolute|relative|sticky)(?:\s|$)/;

@@ -179,7 +179,7 @@ const RegistryCard: React.FC<RegistryCardProps> = ({
           as={headingLevel}
           variant="none"
           unstyledColor
-          className="text-2xl font-extrabold truncate text-primary"
+          className="text-2xl font-extrabold break-words text-primary"
           title={item.name}
         >
           {item.name}

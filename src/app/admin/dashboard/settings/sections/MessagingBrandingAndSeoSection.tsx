@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { FormGroup, Label, Input, Textarea, Select, FormMessage } from '@/components/ui/forms';
-import { Button } from '@/components/ui/Button';
+import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { MediaImage } from '@/components/MediaImage';
 import type { SettingsFieldChangeHandler, SettingsFileUploadHandler } from './types';
 
@@ -66,7 +66,7 @@ export const MessagingBroadcastSection = React.memo(function MessagingBroadcastS
 }: MessagingBroadcastSectionProps) {
   return (
     <section className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-md space-y-4">
-      <div className="flex justify-between items-center mb-2">
+      <div className="flex flex-wrap justify-between items-center gap-4 mb-2">
         <div>
           <h2 className="text-xl font-semibold">Messaging &amp; Broadcast Settings</h2>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
@@ -79,7 +79,8 @@ export const MessagingBroadcastSection = React.memo(function MessagingBroadcastS
             href="/admin/dashboard/history?tab=broadcasts"
             prefetch={false}
             onClick={onLogsClick}
-            className="inline-flex items-center justify-center h-8 px-3 text-xs font-medium rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 bg-[var(--btn-secondary-bg,var(--color-secondary,#B45309))] text-[var(--btn-secondary-text,#ffffff)] hover:bg-[var(--btn-secondary-hover-bg,var(--color-secondary,#B45309))] border border-[var(--btn-secondary-border,transparent)]"
+            style={BUTTON_DEFAULT_STYLE}
+            className={getButtonClassName({ variant: 'secondary', size: 'sm' })}
           >
             Broadcast Delivery Logs
           </Link>
