@@ -1171,7 +1171,7 @@ export default function ThankYouNotesPage() {
                   role="menuitem"
                   onClick={() => handleExportLabels('avery_5160')}
                   onKeyDown={handleMenuKeyDown}
-                  className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:bg-gray-100 dark:focus:bg-gray-700 flex flex-col"
+                  className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus:bg-gray-100 dark:focus:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus-ring,var(--color-primary,#B91C1C))] focus-visible:forced-colors:outline focus-visible:forced-colors:outline-2 focus-visible:forced-colors:-outline-offset-2 flex flex-col"
                 >
                   <span className="font-semibold">Avery 5160 PDF</span>
                   <span className="text-xs text-gray-500 dark:text-gray-400">Standard Address Labels (30/sheet)</span>
@@ -1181,7 +1181,7 @@ export default function ThankYouNotesPage() {
                   role="menuitem"
                   onClick={() => handleExportLabels('avery_5163')}
                   onKeyDown={handleMenuKeyDown}
-                  className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none focus:bg-gray-100 dark:focus:bg-gray-700 flex flex-col"
+                  className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus:bg-gray-100 dark:focus:bg-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus-ring,var(--color-primary,#B91C1C))] focus-visible:forced-colors:outline focus-visible:forced-colors:outline-2 focus-visible:forced-colors:-outline-offset-2 flex flex-col"
                 >
                   <span className="font-semibold">Avery 5163 PDF</span>
                   <span className="text-xs text-gray-500 dark:text-gray-400">Large Shipping Labels (10/sheet)</span>

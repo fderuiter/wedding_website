@@ -1,8 +1,11 @@
 'use client';
 
-import { memo, useMemo, type RefObject } from 'react';
+import { memo, useMemo, useState, type RefObject } from 'react';
 import { Icon } from '@/components/ui/Icon';
+import { useOptionalToast } from '@/components/ui/ToastProvider';
 import type { RsvpSubmissionReceipt } from '@/hooks/useScheduleRsvpManager';
+import { isValidScheduleEventWindow } from '@/utils/calendar';
+import { downloadExportBlob } from '@/utils/exportDownload';
 import { formatWorkspaceEventDateTime } from './helpers';
 import type { WorkspaceEventItem } from './types';
 
@@ -11,6 +14,7 @@ interface RsvpConfirmationReceiptCardProps {
   receipt: RsvpSubmissionReceipt;
   events: WorkspaceEventItem[];
   effectiveTimezone: string;
+  showAddToCalendar?: boolean;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
   onEditResponses: () => void;
@@ -42,12 +46,15 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
   receipt,
   events,
   effectiveTimezone,
+  showAddToCalendar = true,
   isCollapsed,
   onToggleCollapse,
   onEditResponses,
   cardRef,
   headingRef,
 }: RsvpConfirmationReceiptCardProps) {
+  const [isExportingIcs, setIsExportingIcs] = useState(false);
+  const toast = useOptionalToast();
   const headingId = `rsvp-confirmation-receipt-heading-${surfaceId}`;
   const detailsId = `rsvp-confirmation-receipt-details-${surfaceId}`;
 
@@ -55,6 +62,35 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
     () => new Map(events.map((ev) => [ev.id, ev])),
     [events]
   );
+
+  const hasExportableAttendingEvent = useMemo(() => {
+    if (!showAddToCalendar) return false;
+    return receipt.events.some((evSummary) => {
+      const isAttending =
+        evSummary.attendingCount > 0 || evSummary.status === 'attending';
+      if (!isAttending) return false;
+      const rawEvent = eventById.get(evSummary.subEventId);
+      if (!rawEvent) return false;
+      return isValidScheduleEventWindow(rawEvent.startTime, rawEvent.endTime);
+    });
+  }, [eventById, receipt.events, showAddToCalendar]);
+
+  const handleExportAttendingIcs = async () => {
+    setIsExportingIcs(true);
+    try {
+      await downloadExportBlob('/api/schedule/ics?scope=attending', 'my-attending-events.ics');
+      toast?.addToast('Your attending events (.ics) downloaded.', 'success');
+    } catch (err: unknown) {
+      toast?.addToast(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to download attending events calendar.',
+        'error'
+      );
+    } finally {
+      setIsExportingIcs(false);
+    }
+  };
 
   const savedCountLabel =
     receipt.skippedEventCount > 0
@@ -103,6 +139,19 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0 print:hidden">
+          {hasExportableAttendingEvent && (
+            <button
+              type="button"
+              data-testid="rsvp-receipt-export-ics-button"
+              disabled={isExportingIcs}
+              onClick={() => void handleExportAttendingIcs()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-400 dark:border-emerald-700 bg-white dark:bg-zinc-900 text-emerald-900 dark:text-emerald-100 text-xs font-semibold hover:bg-emerald-100/70 dark:hover:bg-emerald-900/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 disabled:opacity-60"
+            >
+              <Icon name="Calendar" className="h-4 w-4 shrink-0" />
+              <span>{isExportingIcs ? 'Exporting...' : 'Add Attending Events (.ics)'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="rsvp-receipt-print-button"

@@ -78,10 +78,23 @@ function buildSynthesizedMemberInputsFromRecord(record: {
   }));
 }
 
+const BULK_SQL_VALUES_CHUNK_SIZE = 250;
+
+function chunkArray<T>(items: ReadonlyArray<T>, chunkSize: number = BULK_SQL_VALUES_CHUNK_SIZE): T[][] {
+  if (items.length === 0) return [];
+  const size = Math.max(1, chunkSize);
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
 interface HouseholdMemberTxClient {
+  $executeRaw?: (query: Prisma.Sql) => Promise<number>;
   householdMember?: {
     findMany?: (args: {
-      where: { invitationCodeId: string };
+      where: { invitationCodeId: string | { in: string[] } };
       orderBy: { displayOrder: 'asc' };
     }) => Promise<HouseholdMemberDTO[]>;
     update?: (args: {
@@ -91,10 +104,258 @@ interface HouseholdMemberTxClient {
     create?: (args: {
       data: Record<string, unknown>;
     }) => Promise<{ id?: string }>;
+    createMany?: (args: {
+      data: Array<Record<string, unknown>>;
+    }) => Promise<unknown>;
     deleteMany?: (args: {
       where: { id: { in: string[] } };
     }) => Promise<unknown>;
   };
+}
+
+interface BatchHouseholdMemberUpdateRow {
+  id: string;
+  fullName: string;
+  firstName: string | null;
+  lastName: string | null;
+  role: HouseholdMemberRole;
+  email: string | null;
+  phone: string | null;
+  dietaryNotes: string | null;
+  tags: string[];
+  displayOrder: number;
+  hasSeatNumber: boolean;
+  seatNumber: number | null;
+}
+
+async function reconcileHouseholdMembersBatchInTx(
+  client: unknown,
+  desiredByInvitationId: Map<string, NormalizedHouseholdMemberInput[]>,
+  preloadedExistingByInvitationId?: Map<string, HouseholdMemberDTO[]>
+): Promise<Map<string, HouseholdMemberDTO[]>> {
+  const result = new Map<string, HouseholdMemberDTO[]>();
+  const typedClient = client as HouseholdMemberTxClient | null | undefined;
+  if (
+    desiredByInvitationId.size === 0 ||
+    typeof typedClient?.householdMember?.findMany !== 'function'
+  ) {
+    return result;
+  }
+
+  const targetIds = Array.from(desiredByInvitationId.keys());
+  let existingByInvitationId: Map<string, HouseholdMemberDTO[]>;
+
+  if (preloadedExistingByInvitationId) {
+    existingByInvitationId = preloadedExistingByInvitationId;
+  } else {
+    const allExisting = await typedClient.householdMember.findMany({
+      where: { invitationCodeId: { in: targetIds } },
+      orderBy: { displayOrder: 'asc' },
+    });
+    existingByInvitationId = new Map<string, HouseholdMemberDTO[]>();
+    for (const member of allExisting) {
+      if (!member.invitationCodeId) continue;
+      const list = existingByInvitationId.get(member.invitationCodeId);
+      if (list) list.push(member);
+      else existingByInvitationId.set(member.invitationCodeId, [member]);
+    }
+  }
+
+  const updates: BatchHouseholdMemberUpdateRow[] = [];
+  const creates: Array<Record<string, unknown>> = [];
+  const idsToDelete: string[] = [];
+  const mergedInMemoryByInviteId = new Map<string, HouseholdMemberDTO[]>();
+
+  const canUpdate =
+    typeof typedClient.$executeRaw === 'function' ||
+    typeof typedClient.householdMember.update === 'function';
+  const canCreate =
+    typeof typedClient.householdMember.createMany === 'function' ||
+    typeof typedClient.householdMember.create === 'function';
+
+  for (const [invitationCodeId, desiredMembers] of desiredByInvitationId.entries()) {
+    const existing = existingByInvitationId.get(invitationCodeId) ?? [];
+    const existingById = new Map(existing.map((m) => [m.id, m]));
+    const usedIds = new Set<string>();
+    const nextMembersForInvite: HouseholdMemberDTO[] = [];
+
+    for (let idx = 0; idx < desiredMembers.length; idx++) {
+      const m = desiredMembers[idx];
+      let targetId: string | undefined;
+      if (m.id && existingById.has(m.id) && !usedIds.has(m.id)) {
+        targetId = m.id;
+      } else if (idx === 0) {
+        const existingPrimary = existing.find((em) => em.role === 'PRIMARY' && !usedIds.has(em.id));
+        if (existingPrimary) {
+          targetId = existingPrimary.id;
+        }
+      }
+
+      if (targetId && canUpdate) {
+        usedIds.add(targetId);
+        const normalizedTags = Array.isArray(m.tags) ? m.tags : [];
+        updates.push({
+          id: targetId,
+          fullName: m.fullName,
+          firstName: m.firstName ?? null,
+          lastName: m.lastName ?? null,
+          role: m.role,
+          email: m.email ?? null,
+          phone: m.phone ?? null,
+          dietaryNotes: m.dietaryNotes ?? null,
+          tags: normalizedTags,
+          displayOrder: idx,
+          hasSeatNumber: m.seatNumber !== undefined,
+          seatNumber: m.seatNumber ?? null,
+        });
+        const prev = existingById.get(targetId)!;
+        nextMembersForInvite.push({
+          ...prev,
+          fullName: m.fullName,
+          firstName: m.firstName ?? null,
+          lastName: m.lastName ?? null,
+          role: m.role,
+          email: m.email ?? null,
+          phone: m.phone ?? null,
+          dietaryNotes: m.dietaryNotes ?? null,
+          tags: [...normalizedTags],
+          displayOrder: idx,
+          ...(m.seatNumber !== undefined ? { seatNumber: m.seatNumber } : {}),
+        });
+      } else if (canCreate) {
+        creates.push({
+          invitationCodeId,
+          fullName: m.fullName,
+          firstName: m.firstName ?? null,
+          lastName: m.lastName ?? null,
+          role: m.role,
+          email: m.email ?? null,
+          phone: m.phone ?? null,
+          dietaryNotes: m.dietaryNotes ?? null,
+          tags: Array.isArray(m.tags) ? m.tags : [],
+          displayOrder: idx,
+          seatNumber: m.seatNumber ?? null,
+        });
+      }
+    }
+
+    for (const em of existing) {
+      if (!usedIds.has(em.id)) {
+        idsToDelete.push(em.id);
+      }
+    }
+
+    nextMembersForInvite.sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+    mergedInMemoryByInviteId.set(invitationCodeId, nextMembersForInvite);
+  }
+
+  if (updates.length > 0) {
+    if (typeof typedClient.$executeRaw === 'function') {
+      const householdMemberTable = Prisma.raw(qualifyPostgresTable('HouseholdMember'));
+      for (const chunk of chunkArray(updates)) {
+        const valueRows = chunk.map(
+          (u) => Prisma.sql`(
+            ${u.id}::text,
+            ${u.fullName}::text,
+            ${u.firstName}::text,
+            ${u.lastName}::text,
+            ${u.role}::text,
+            ${u.email}::text,
+            ${u.phone}::text,
+            ${u.dietaryNotes}::text,
+            ${u.tags}::text[],
+            ${u.displayOrder}::integer,
+            ${u.seatNumber}::integer,
+            ${u.hasSeatNumber}::boolean
+          )`
+        );
+        const values = Prisma.join(valueRows, ', ');
+        await typedClient.$executeRaw(Prisma.sql`
+          UPDATE ${householdMemberTable} AS t
+          SET
+            "fullName" = v."fullName",
+            "firstName" = v."firstName",
+            "lastName" = v."lastName",
+            "role" = v."role",
+            "email" = v."email",
+            "phone" = v."phone",
+            "dietaryNotes" = v."dietaryNotes",
+            "tags" = v."tags",
+            "displayOrder" = v."displayOrder",
+            "seatNumber" = CASE WHEN v."has_seatNumber" THEN v."seatNumber" ELSE t."seatNumber" END,
+            "updatedAt" = NOW()
+          FROM (VALUES ${values}) AS v(
+            "id",
+            "fullName",
+            "firstName",
+            "lastName",
+            "role",
+            "email",
+            "phone",
+            "dietaryNotes",
+            "tags",
+            "displayOrder",
+            "seatNumber",
+            "has_seatNumber"
+          )
+          WHERE t."id" = v."id"
+        `);
+      }
+    } else if (typeof typedClient.householdMember.update === 'function') {
+      for (const u of updates) {
+        await typedClient.householdMember.update({
+          where: { id: u.id },
+          data: {
+            fullName: u.fullName,
+            firstName: u.firstName,
+            lastName: u.lastName,
+            role: u.role,
+            email: u.email,
+            phone: u.phone,
+            dietaryNotes: u.dietaryNotes,
+            tags: u.tags,
+            displayOrder: u.displayOrder,
+            ...(u.hasSeatNumber ? { seatNumber: u.seatNumber } : {}),
+          },
+        });
+      }
+    }
+  }
+
+  if (creates.length > 0) {
+    if (typeof typedClient.householdMember.createMany === 'function') {
+      await typedClient.householdMember.createMany({ data: creates });
+    } else if (typeof typedClient.householdMember.create === 'function') {
+      for (const createData of creates) {
+        await typedClient.householdMember.create({ data: createData });
+      }
+    }
+  }
+
+  if (idsToDelete.length > 0 && typeof typedClient.householdMember.deleteMany === 'function') {
+    await typedClient.householdMember.deleteMany({
+      where: { id: { in: idsToDelete } },
+    });
+  }
+
+  if (creates.length > 0) {
+    const refreshed = await typedClient.householdMember.findMany({
+      where: { invitationCodeId: { in: targetIds } },
+      orderBy: { displayOrder: 'asc' },
+    });
+    for (const id of targetIds) {
+      result.set(id, []);
+    }
+    for (const member of refreshed) {
+      if (!member.invitationCodeId) continue;
+      const list = result.get(member.invitationCodeId);
+      if (list) list.push(member);
+      else result.set(member.invitationCodeId, [member]);
+    }
+    return result;
+  }
+
+  return mergedInMemoryByInviteId;
 }
 
 async function reconcileHouseholdMembersInTx(
@@ -298,6 +559,494 @@ export async function projectHouseholdScalarsInTx(
   });
   updated.members = members;
   return { record: updated, members };
+}
+
+interface BatchScalarProjectionUpdateRow {
+  id: string;
+  guestName: string;
+  email: string | null;
+  dietaryNotes: string | null;
+  plusOneAllocations: number;
+  plusOneFirstName: string | null;
+  plusOneLastName: string | null;
+  seatNumber: number | null;
+  plusOneSeatNumbers: number[];
+  hasExtraFields: boolean;
+  extraFields: Prisma.InputJsonValue | null;
+}
+
+async function projectHouseholdScalarsBatchInTx(
+  client: unknown,
+  invitationsById: Map<string, InvitationCodeDTO>,
+  membersByInvitationId: Map<string, HouseholdMemberDTO[]>,
+  options?: { syncExtraPlusOneNames?: boolean }
+): Promise<Map<string, { scalars: Record<string, unknown>; members: HouseholdMemberDTO[] }>> {
+  const result = new Map<
+    string,
+    { scalars: Record<string, unknown>; members: HouseholdMemberDTO[] }
+  >();
+  const typedClient = client as HouseholdScalarProjectionTxClient | null | undefined;
+  if (
+    membersByInvitationId.size === 0 ||
+    typeof typedClient?.householdMember?.findMany !== 'function'
+  ) {
+    return result;
+  }
+
+  const updates: BatchScalarProjectionUpdateRow[] = [];
+
+  for (const [invitationCodeId, members] of membersByInvitationId.entries()) {
+    const projected = computeScalarProjectionFromMembers(members);
+    if (!projected) continue;
+
+    const existingInvite = invitationsById.get(invitationCodeId) ?? null;
+    const hasTable = existingInvite ? Boolean(existingInvite.tableId) : true;
+    const seatNumber = hasTable ? projected.seatNumber : null;
+    const plusOneSeatNumbers = hasTable ? projected.plusOneSeatNumbers : [];
+
+    let hasExtraFields = false;
+    let extraFields: Prisma.InputJsonValue | null = null;
+    if (options?.syncExtraPlusOneNames !== false && existingInvite) {
+      const nextExtra = parseExtraObject(existingInvite.extraFields);
+      const hadPlusOneNames = Array.isArray(nextExtra.plusOneNames);
+      if (hadPlusOneNames || projected.namedCompanionNames.length > 0) {
+        nextExtra.plusOneNames = projected.namedCompanionNames;
+      }
+      if (projected.primaryPhone) {
+        nextExtra.phone = projected.primaryPhone;
+      }
+      if (Object.keys(nextExtra).length > 0) {
+        hasExtraFields = true;
+        extraFields = nextExtra as Prisma.InputJsonValue;
+      }
+    }
+
+    const scalars: Record<string, unknown> = {
+      guestName: projected.guestName,
+      email: projected.email,
+      dietaryNotes: projected.dietaryNotes,
+      plusOneAllocations: projected.plusOneAllocations,
+      plusOneFirstName: projected.plusOneFirstName,
+      plusOneLastName: projected.plusOneLastName,
+      seatNumber,
+      plusOneSeatNumbers,
+      ...(hasExtraFields ? { extraFields } : {}),
+    };
+
+    result.set(invitationCodeId, { scalars, members });
+    updates.push({
+      id: invitationCodeId,
+      guestName: projected.guestName,
+      email: projected.email,
+      dietaryNotes: projected.dietaryNotes,
+      plusOneAllocations: projected.plusOneAllocations,
+      plusOneFirstName: projected.plusOneFirstName,
+      plusOneLastName: projected.plusOneLastName,
+      seatNumber,
+      plusOneSeatNumbers,
+      hasExtraFields,
+      extraFields,
+    });
+  }
+
+  if (updates.length === 0) {
+    return result;
+  }
+
+  if (typeof typedClient.$executeRaw === 'function') {
+    const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
+    for (const chunk of chunkArray(updates)) {
+      const valueRows = chunk.map(
+        (u) => Prisma.sql`(
+          ${u.id}::text,
+          ${u.guestName}::text,
+          ${u.email}::text,
+          ${u.dietaryNotes}::text,
+          ${u.plusOneAllocations}::integer,
+          ${u.plusOneFirstName}::text,
+          ${u.plusOneLastName}::text,
+          ${u.seatNumber}::integer,
+          ${u.plusOneSeatNumbers}::integer[],
+          ${u.hasExtraFields && u.extraFields !== null ? JSON.stringify(u.extraFields) : null}::jsonb,
+          ${u.hasExtraFields}::boolean
+        )`
+      );
+      const values = Prisma.join(valueRows, ', ');
+      await typedClient.$executeRaw(Prisma.sql`
+        UPDATE ${invitationCodeTable} AS t
+        SET
+          "guestName" = v."guestName",
+          "email" = v."email",
+          "dietaryNotes" = v."dietaryNotes",
+          "plusOneAllocations" = v."plusOneAllocations",
+          "plusOneFirstName" = v."plusOneFirstName",
+          "plusOneLastName" = v."plusOneLastName",
+          "seatNumber" = v."seatNumber",
+          "plusOneSeatNumbers" = v."plusOneSeatNumbers",
+          "extraFields" = CASE WHEN v."has_extraFields" THEN v."extraFields" ELSE t."extraFields" END,
+          "updatedAt" = NOW()
+        FROM (VALUES ${values}) AS v(
+          "id",
+          "guestName",
+          "email",
+          "dietaryNotes",
+          "plusOneAllocations",
+          "plusOneFirstName",
+          "plusOneLastName",
+          "seatNumber",
+          "plusOneSeatNumbers",
+          "extraFields",
+          "has_extraFields"
+        )
+        WHERE t."id" = v."id"
+      `);
+    }
+  } else if (typeof typedClient.invitationCode?.update === 'function') {
+    for (const u of updates) {
+      const entry = result.get(u.id);
+      if (!entry) continue;
+      await typedClient.invitationCode.update({
+        where: { id: u.id },
+        data: entry.scalars,
+      });
+    }
+  }
+
+  return result;
+}
+
+interface MergeHouseholdMemberPatch {
+  invitationCodeId?: string;
+  fullName?: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  role?: HouseholdMemberRole;
+  email?: string | null;
+  phone?: string | null;
+  dietaryNotes?: string | null;
+  tags?: string[];
+  displayOrder?: number;
+  seatNumber?: number | null;
+}
+
+async function flushMergeHouseholdMemberUpdatesInTx(
+  client: {
+    $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+    householdMember?: {
+      update?: (args: { where: { id: string }; data: Record<string, unknown> }) => Promise<unknown>;
+    };
+  },
+  patchesById: Map<string, MergeHouseholdMemberPatch>
+): Promise<void> {
+  if (patchesById.size === 0) return;
+  const entries = Array.from(patchesById.entries());
+
+  if (typeof client.$executeRaw === 'function') {
+    const table = Prisma.raw(qualifyPostgresTable('HouseholdMember'));
+    for (const chunk of chunkArray(entries)) {
+      const rows = chunk.map(
+        ([id, p]) => Prisma.sql`(
+          ${id}::text,
+          ${'invitationCodeId' in p ? p.invitationCodeId : null}::text,
+          ${'invitationCodeId' in p}::boolean,
+          ${'fullName' in p ? p.fullName : null}::text,
+          ${'fullName' in p}::boolean,
+          ${'firstName' in p ? (p.firstName ?? null) : null}::text,
+          ${'firstName' in p}::boolean,
+          ${'lastName' in p ? (p.lastName ?? null) : null}::text,
+          ${'lastName' in p}::boolean,
+          ${'role' in p ? p.role : null}::text,
+          ${'role' in p}::boolean,
+          ${'email' in p ? (p.email ?? null) : null}::text,
+          ${'email' in p}::boolean,
+          ${'phone' in p ? (p.phone ?? null) : null}::text,
+          ${'phone' in p}::boolean,
+          ${'dietaryNotes' in p ? (p.dietaryNotes ?? null) : null}::text,
+          ${'dietaryNotes' in p}::boolean,
+          ${'tags' in p ? (p.tags ?? []) : null}::text[],
+          ${'tags' in p}::boolean,
+          ${'displayOrder' in p ? p.displayOrder : null}::integer,
+          ${'displayOrder' in p}::boolean,
+          ${'seatNumber' in p ? (p.seatNumber ?? null) : null}::integer,
+          ${'seatNumber' in p}::boolean
+        )`
+      );
+      const values = Prisma.join(rows, ', ');
+      await client.$executeRaw(Prisma.sql`
+        UPDATE ${table} AS t
+        SET
+          "invitationCodeId" = CASE WHEN v."has_invitationCodeId" THEN v."invitationCodeId" ELSE t."invitationCodeId" END,
+          "fullName" = CASE WHEN v."has_fullName" THEN v."fullName" ELSE t."fullName" END,
+          "firstName" = CASE WHEN v."has_firstName" THEN v."firstName" ELSE t."firstName" END,
+          "lastName" = CASE WHEN v."has_lastName" THEN v."lastName" ELSE t."lastName" END,
+          "role" = CASE WHEN v."has_role" THEN v."role" ELSE t."role" END,
+          "email" = CASE WHEN v."has_email" THEN v."email" ELSE t."email" END,
+          "phone" = CASE WHEN v."has_phone" THEN v."phone" ELSE t."phone" END,
+          "dietaryNotes" = CASE WHEN v."has_dietaryNotes" THEN v."dietaryNotes" ELSE t."dietaryNotes" END,
+          "tags" = CASE WHEN v."has_tags" THEN v."tags" ELSE t."tags" END,
+          "displayOrder" = CASE WHEN v."has_displayOrder" THEN v."displayOrder" ELSE t."displayOrder" END,
+          "seatNumber" = CASE WHEN v."has_seatNumber" THEN v."seatNumber" ELSE t."seatNumber" END,
+          "updatedAt" = NOW()
+        FROM (VALUES ${values}) AS v(
+          "id",
+          "invitationCodeId",
+          "has_invitationCodeId",
+          "fullName",
+          "has_fullName",
+          "firstName",
+          "has_firstName",
+          "lastName",
+          "has_lastName",
+          "role",
+          "has_role",
+          "email",
+          "has_email",
+          "phone",
+          "has_phone",
+          "dietaryNotes",
+          "has_dietaryNotes",
+          "tags",
+          "has_tags",
+          "displayOrder",
+          "has_displayOrder",
+          "seatNumber",
+          "has_seatNumber"
+        )
+        WHERE t."id" = v."id"
+      `);
+    }
+  } else if (typeof client.householdMember?.update === 'function') {
+    for (const [id, patch] of entries) {
+      await client.householdMember.update({
+        where: { id },
+        data: { ...patch },
+      });
+    }
+  }
+}
+
+interface MergeSubEventMemberRsvpUpdateRow {
+  id: string;
+  subEventRsvpId?: string;
+  householdMemberId?: string;
+  status: 'attending' | 'declined' | 'pending';
+  mealOptionId: string | null;
+  dietaryNotes: string | null;
+}
+
+async function flushSubEventMemberRsvpUpdatesInTx(
+  client: {
+    $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+    subEventMemberRsvp?: {
+      update?: (args: { where: { id: string }; data: Record<string, unknown> }) => Promise<unknown>;
+    };
+  },
+  updates: ReadonlyArray<MergeSubEventMemberRsvpUpdateRow>
+): Promise<void> {
+  if (updates.length === 0) return;
+  if (typeof client.$executeRaw === 'function') {
+    const table = Prisma.raw(qualifyPostgresTable('SubEventMemberRsvp'));
+    for (const chunk of chunkArray(updates)) {
+      const rows = chunk.map(
+        (u) => Prisma.sql`(
+          ${u.id}::text,
+          ${u.subEventRsvpId ?? null}::text,
+          ${u.subEventRsvpId !== undefined}::boolean,
+          ${u.householdMemberId ?? null}::text,
+          ${u.householdMemberId !== undefined}::boolean,
+          ${u.status}::text,
+          ${u.mealOptionId}::text,
+          ${u.dietaryNotes}::text
+        )`
+      );
+      const values = Prisma.join(rows, ', ');
+      await client.$executeRaw(Prisma.sql`
+        UPDATE ${table} AS t
+        SET
+          "subEventRsvpId" = CASE WHEN v."has_subEventRsvpId" THEN v."subEventRsvpId" ELSE t."subEventRsvpId" END,
+          "householdMemberId" = CASE WHEN v."has_householdMemberId" THEN v."householdMemberId" ELSE t."householdMemberId" END,
+          "status" = v."status",
+          "mealOptionId" = v."mealOptionId",
+          "dietaryNotes" = v."dietaryNotes",
+          "updatedAt" = NOW()
+        FROM (VALUES ${values}) AS v(
+          "id",
+          "subEventRsvpId",
+          "has_subEventRsvpId",
+          "householdMemberId",
+          "has_householdMemberId",
+          "status",
+          "mealOptionId",
+          "dietaryNotes"
+        )
+        WHERE t."id" = v."id"
+      `);
+    }
+  } else if (typeof client.subEventMemberRsvp?.update === 'function') {
+    for (const u of updates) {
+      await client.subEventMemberRsvp.update({
+        where: { id: u.id },
+        data: {
+          ...(u.subEventRsvpId !== undefined ? { subEventRsvpId: u.subEventRsvpId } : {}),
+          ...(u.householdMemberId !== undefined ? { householdMemberId: u.householdMemberId } : {}),
+          status: u.status,
+          mealOptionId: u.mealOptionId,
+          dietaryNotes: u.dietaryNotes,
+        },
+      });
+    }
+  }
+}
+
+interface MergeSubEventRsvpUpdateRow {
+  id: string;
+  invitationCodeId?: string;
+  status?: string;
+  plusOneCount?: number;
+  dietaryNotes?: string;
+  mealSelections?: string[];
+  customAnswers?: Record<string, string>;
+  plusOneNames?: string[];
+}
+
+async function flushSubEventRsvpUpdatesInTx(
+  client: {
+    $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+    subEventRsvp?: {
+      update?: (args: { where: { id: string }; data: Record<string, unknown> }) => Promise<unknown>;
+    };
+  },
+  updates: ReadonlyArray<MergeSubEventRsvpUpdateRow>
+): Promise<void> {
+  if (updates.length === 0) return;
+
+  if (
+    (updates.length === 1 || typeof client.$executeRaw !== 'function') &&
+    typeof client.subEventRsvp?.update === 'function'
+  ) {
+    for (const u of updates) {
+      const data: Record<string, unknown> = {};
+      if (u.invitationCodeId !== undefined) data.invitationCodeId = u.invitationCodeId;
+      if (u.status !== undefined) data.status = u.status;
+      if (u.plusOneCount !== undefined) data.plusOneCount = u.plusOneCount;
+      if (u.dietaryNotes !== undefined) data.dietaryNotes = u.dietaryNotes;
+      if (u.mealSelections !== undefined) data.mealSelections = u.mealSelections;
+      if (u.customAnswers !== undefined) data.customAnswers = u.customAnswers;
+      if (u.plusOneNames !== undefined) data.plusOneNames = u.plusOneNames;
+      await client.subEventRsvp.update({
+        where: { id: u.id },
+        data,
+      });
+    }
+    return;
+  }
+
+  if (typeof client.$executeRaw === 'function') {
+    const table = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+    for (const chunk of chunkArray(updates)) {
+      const rows = chunk.map(
+        (u) => Prisma.sql`(
+          ${u.id}::text,
+          ${u.invitationCodeId ?? null}::text,
+          ${u.invitationCodeId !== undefined}::boolean,
+          ${u.status ?? null}::text,
+          ${u.status !== undefined}::boolean,
+          ${u.plusOneCount ?? null}::integer,
+          ${u.plusOneCount !== undefined}::boolean,
+          ${u.dietaryNotes ?? null}::text,
+          ${u.dietaryNotes !== undefined}::boolean,
+          ${u.mealSelections !== undefined ? JSON.stringify(u.mealSelections) : null}::jsonb,
+          ${u.mealSelections !== undefined}::boolean,
+          ${u.customAnswers !== undefined ? JSON.stringify(u.customAnswers) : null}::jsonb,
+          ${u.customAnswers !== undefined}::boolean,
+          ${u.plusOneNames !== undefined ? JSON.stringify(u.plusOneNames) : null}::jsonb,
+          ${u.plusOneNames !== undefined}::boolean
+        )`
+      );
+      const values = Prisma.join(rows, ', ');
+      await client.$executeRaw(Prisma.sql`
+        UPDATE ${table} AS t
+        SET
+          "invitationCodeId" = CASE WHEN v."has_invitationCodeId" THEN v."invitationCodeId" ELSE t."invitationCodeId" END,
+          "status" = CASE WHEN v."has_status" THEN v."status" ELSE t."status" END,
+          "plusOneCount" = CASE WHEN v."has_plusOneCount" THEN v."plusOneCount" ELSE t."plusOneCount" END,
+          "dietaryNotes" = CASE WHEN v."has_dietaryNotes" THEN v."dietaryNotes" ELSE t."dietaryNotes" END,
+          "mealSelections" = CASE WHEN v."has_mealSelections" THEN v."mealSelections" ELSE t."mealSelections" END,
+          "customAnswers" = CASE WHEN v."has_customAnswers" THEN v."customAnswers" ELSE t."customAnswers" END,
+          "plusOneNames" = CASE WHEN v."has_plusOneNames" THEN v."plusOneNames" ELSE t."plusOneNames" END,
+          "updatedAt" = NOW()
+        FROM (VALUES ${values}) AS v(
+          "id",
+          "invitationCodeId",
+          "has_invitationCodeId",
+          "status",
+          "has_status",
+          "plusOneCount",
+          "has_plusOneCount",
+          "dietaryNotes",
+          "has_dietaryNotes",
+          "mealSelections",
+          "has_mealSelections",
+          "customAnswers",
+          "has_customAnswers",
+          "plusOneNames",
+          "has_plusOneNames"
+        )
+        WHERE t."id" = v."id"
+      `);
+    }
+  }
+}
+
+async function flushBroadcastMessageTargetFiltersInTx(
+  client: {
+    $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+    broadcastMessage?: {
+      update?: (args: { where: { id: string }; data: { targetFilters: Prisma.InputJsonValue } }) => Promise<unknown>;
+    };
+  },
+  updates: ReadonlyArray<{ id: string; targetFilters: Record<string, unknown> }>
+): Promise<void> {
+  if (updates.length === 0) return;
+
+  if (
+    (updates.length === 1 || typeof client.$executeRaw !== 'function') &&
+    typeof client.broadcastMessage?.update === 'function'
+  ) {
+    for (const u of updates) {
+      await client.broadcastMessage.update({
+        where: { id: u.id },
+        data: {
+          targetFilters: u.targetFilters as Prisma.InputJsonValue,
+        },
+      });
+    }
+    return;
+  }
+
+  if (typeof client.$executeRaw === 'function') {
+    const table = Prisma.raw(qualifyPostgresTable('BroadcastMessage'));
+    for (const chunk of chunkArray(updates)) {
+      const rows = chunk.map(
+        (u) => Prisma.sql`(
+          ${u.id}::text,
+          ${JSON.stringify(u.targetFilters)}::jsonb
+        )`
+      );
+      const values = Prisma.join(rows, ', ');
+      await client.$executeRaw(Prisma.sql`
+        UPDATE ${table} AS t
+        SET
+          "targetFilters" = v."targetFilters",
+          "updatedAt" = NOW()
+        FROM (VALUES ${values}) AS v(
+          "id",
+          "targetFilters"
+        )
+        WHERE t."id" = v."id"
+      `);
+    }
+  }
 }
 
 function buildDesiredMembersFromExistingAndScalarPatch(
@@ -1244,30 +1993,61 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           'tableId' in processedData ||
           'seatNumber' in processedData)
       ) {
-        for (const rec of records) {
-          if (!rec?.id) continue;
-          const existingMembers: HouseholdMemberDTO[] = await txRepo.client.householdMember.findMany(
-            {
-              where: { invitationCodeId: rec.id },
+        const validRecords = records.filter(
+          (rec): rec is InvitationCodeDTO & { id: string } => Boolean(rec?.id)
+        );
+        if (validRecords.length > 0) {
+          const validIds = validRecords.map((rec) => rec.id);
+          const allExistingMembers: HouseholdMemberDTO[] =
+            await txRepo.client.householdMember.findMany({
+              where: { invitationCodeId: { in: validIds } },
               orderBy: { displayOrder: 'asc' },
-            }
+            });
+          const existingMembersByInviteId = new Map<string, HouseholdMemberDTO[]>();
+          for (const member of allExistingMembers) {
+            if (!member.invitationCodeId) continue;
+            const list = existingMembersByInviteId.get(member.invitationCodeId);
+            if (list) list.push(member);
+            else existingMembersByInviteId.set(member.invitationCodeId, [member]);
+          }
+
+          const desiredByInvitationId = new Map<string, NormalizedHouseholdMemberInput[]>();
+          const invitationsById = new Map<string, InvitationCodeDTO>();
+          for (const rec of validRecords) {
+            invitationsById.set(rec.id, rec);
+            const desired = buildDesiredMembersFromExistingAndScalarPatch(
+              existingMembersByInviteId.get(rec.id) ?? [],
+              rec,
+              {
+                hasGuestName: 'guestName' in processedData,
+                hasEmail: 'email' in processedData,
+                hasDietaryNotes: 'dietaryNotes' in processedData,
+                hasPlusOneAllocations: 'plusOneAllocations' in processedData,
+                hasPlusOneNames:
+                  'plusOneFirstName' in processedData || 'plusOneLastName' in processedData,
+                hasTableCleared: 'tableId' in processedData && rec.tableId === null,
+                hasSeatNumber: 'seatNumber' in processedData,
+              }
+            );
+            desiredByInvitationId.set(rec.id, desired);
+          }
+
+          const reconciledByInviteId = await reconcileHouseholdMembersBatchInTx(
+            txRepo.client,
+            desiredByInvitationId,
+            existingMembersByInviteId
           );
-          const desired = buildDesiredMembersFromExistingAndScalarPatch(existingMembers, rec, {
-            hasGuestName: 'guestName' in processedData,
-            hasEmail: 'email' in processedData,
-            hasDietaryNotes: 'dietaryNotes' in processedData,
-            hasPlusOneAllocations: 'plusOneAllocations' in processedData,
-            hasPlusOneNames:
-              'plusOneFirstName' in processedData || 'plusOneLastName' in processedData,
-            hasTableCleared: 'tableId' in processedData && rec.tableId === null,
-            hasSeatNumber: 'seatNumber' in processedData,
-          });
-          await reconcileHouseholdMembersInTx(txRepo.client, rec.id, desired);
-          const projected = await projectHouseholdScalarsInTx(txRepo.client, rec.id);
-          if (projected?.record) {
-            Object.assign(rec, projected.record);
-          } else if (projected?.members) {
-            rec.members = projected.members;
+          const projectedByInviteId = await projectHouseholdScalarsBatchInTx(
+            txRepo.client,
+            invitationsById,
+            reconciledByInviteId
+          );
+          for (const rec of validRecords) {
+            const projected = projectedByInviteId.get(rec.id);
+            if (projected) {
+              Object.assign(rec, projected.scalars);
+              rec.members = projected.members;
+            }
           }
         }
       }
@@ -1586,136 +2366,172 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           )`;
         });
 
-        const values = Prisma.join(rows, ', ');
         const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
 
-        const bulkUpdateQuery = Prisma.sql`
-          UPDATE ${invitationCodeTable} AS t
-          SET
-            "guestName" = COALESCE(v."guestName", t."guestName"),
-            "email" = CASE WHEN v."has_email" THEN v."email" ELSE t."email" END,
-            "addressLine1" = CASE WHEN v."has_addressLine1" THEN v."addressLine1" ELSE t."addressLine1" END,
-            "addressLine2" = CASE WHEN v."has_addressLine2" THEN v."addressLine2" ELSE t."addressLine2" END,
-            "city" = CASE WHEN v."has_city" THEN v."city" ELSE t."city" END,
-            "state" = CASE WHEN v."has_state" THEN v."state" ELSE t."state" END,
-            "zipCode" = CASE WHEN v."has_zipCode" THEN v."zipCode" ELSE t."zipCode" END,
-            "country" = CASE WHEN v."has_country" THEN v."country" ELSE t."country" END,
-            "dietaryNotes" = CASE WHEN v."has_dietaryNotes" THEN v."dietaryNotes" ELSE t."dietaryNotes" END,
-            "plusOneAllocations" = CASE WHEN v."has_plusOneAllocations" THEN v."plusOneAllocations" ELSE t."plusOneAllocations" END,
-            "plusOneFirstName" = CASE WHEN v."has_plusOneFirstName" THEN v."plusOneFirstName" ELSE t."plusOneFirstName" END,
-            "plusOneLastName" = CASE WHEN v."has_plusOneLastName" THEN v."plusOneLastName" ELSE t."plusOneLastName" END,
-            "householdName" = CASE WHEN v."has_householdName" THEN v."householdName" ELSE t."householdName" END,
-            "partyGroup" = CASE WHEN v."has_partyGroup" THEN v."partyGroup" ELSE t."partyGroup" END,
-            "partyTags" = CASE WHEN v."has_partyTags" THEN v."partyTags" ELSE t."partyTags" END,
-            "extraFields" = CASE
-              WHEN v."has_extraFields" AND v."extraFields" IS NOT NULL AND jsonb_typeof(v."extraFields") = 'object' THEN
-                (
-                  CASE
-                    WHEN t."extraFields" IS NOT NULL AND jsonb_typeof(t."extraFields") = 'object'
-                      THEN t."extraFields"
-                    ELSE '{}'::jsonb
-                  END
-                ) || (
-                  CASE
-                    WHEN t."used" = true
-                      OR (
-                        t."extraFields" IS NOT NULL
-                        AND jsonb_typeof(t."extraFields") = 'object'
-                        AND (
-                          (t."extraFields" -> 'attendanceStatus') IS NOT NULL
-                          OR jsonb_typeof(t."extraFields" -> 'plusOneNames') = 'array'
+        for (const chunkRows of chunkArray(rows)) {
+          const values = Prisma.join(chunkRows, ', ');
+          const bulkUpdateQuery = Prisma.sql`
+            UPDATE ${invitationCodeTable} AS t
+            SET
+              "guestName" = COALESCE(v."guestName", t."guestName"),
+              "email" = CASE WHEN v."has_email" THEN v."email" ELSE t."email" END,
+              "addressLine1" = CASE WHEN v."has_addressLine1" THEN v."addressLine1" ELSE t."addressLine1" END,
+              "addressLine2" = CASE WHEN v."has_addressLine2" THEN v."addressLine2" ELSE t."addressLine2" END,
+              "city" = CASE WHEN v."has_city" THEN v."city" ELSE t."city" END,
+              "state" = CASE WHEN v."has_state" THEN v."state" ELSE t."state" END,
+              "zipCode" = CASE WHEN v."has_zipCode" THEN v."zipCode" ELSE t."zipCode" END,
+              "country" = CASE WHEN v."has_country" THEN v."country" ELSE t."country" END,
+              "dietaryNotes" = CASE WHEN v."has_dietaryNotes" THEN v."dietaryNotes" ELSE t."dietaryNotes" END,
+              "plusOneAllocations" = CASE WHEN v."has_plusOneAllocations" THEN v."plusOneAllocations" ELSE t."plusOneAllocations" END,
+              "plusOneFirstName" = CASE WHEN v."has_plusOneFirstName" THEN v."plusOneFirstName" ELSE t."plusOneFirstName" END,
+              "plusOneLastName" = CASE WHEN v."has_plusOneLastName" THEN v."plusOneLastName" ELSE t."plusOneLastName" END,
+              "householdName" = CASE WHEN v."has_householdName" THEN v."householdName" ELSE t."householdName" END,
+              "partyGroup" = CASE WHEN v."has_partyGroup" THEN v."partyGroup" ELSE t."partyGroup" END,
+              "partyTags" = CASE WHEN v."has_partyTags" THEN v."partyTags" ELSE t."partyTags" END,
+              "extraFields" = CASE
+                WHEN v."has_extraFields" AND v."extraFields" IS NOT NULL AND jsonb_typeof(v."extraFields") = 'object' THEN
+                  (
+                    CASE
+                      WHEN t."extraFields" IS NOT NULL AND jsonb_typeof(t."extraFields") = 'object'
+                        THEN t."extraFields"
+                      ELSE '{}'::jsonb
+                    END
+                  ) || (
+                    CASE
+                      WHEN t."used" = true
+                        OR (
+                          t."extraFields" IS NOT NULL
+                          AND jsonb_typeof(t."extraFields") = 'object'
+                          AND (
+                            (t."extraFields" -> 'attendanceStatus') IS NOT NULL
+                            OR jsonb_typeof(t."extraFields" -> 'plusOneNames') = 'array'
+                          )
                         )
-                      )
-                      THEN (v."extraFields" - 'plusOneNames')
-                    ELSE v."extraFields"
-                  END
-                )
-              ELSE t."extraFields"
-            END,
-            "updatedAt" = NOW()
-          FROM (VALUES ${values}) AS v(
-            "id",
-            "guestName",
-            "email",
-            "has_email",
-            "addressLine1",
-            "has_addressLine1",
-            "addressLine2",
-            "has_addressLine2",
-            "city",
-            "has_city",
-            "state",
-            "has_state",
-            "zipCode",
-            "has_zipCode",
-            "country",
-            "has_country",
-            "dietaryNotes",
-            "has_dietaryNotes",
-            "plusOneAllocations",
-            "has_plusOneAllocations",
-            "plusOneFirstName",
-            "has_plusOneFirstName",
-            "plusOneLastName",
-            "has_plusOneLastName",
-            "householdName",
-            "has_householdName",
-            "partyGroup",
-            "has_partyGroup",
-            "partyTags",
-            "has_partyTags",
-            "extraFields",
-            "has_extraFields"
-          )
-          WHERE t."id" = v."id"
-        `;
+                        THEN (v."extraFields" - 'plusOneNames')
+                      ELSE v."extraFields"
+                    END
+                  )
+                ELSE t."extraFields"
+              END,
+              "updatedAt" = NOW()
+            FROM (VALUES ${values}) AS v(
+              "id",
+              "guestName",
+              "email",
+              "has_email",
+              "addressLine1",
+              "has_addressLine1",
+              "addressLine2",
+              "has_addressLine2",
+              "city",
+              "has_city",
+              "state",
+              "has_state",
+              "zipCode",
+              "has_zipCode",
+              "country",
+              "has_country",
+              "dietaryNotes",
+              "has_dietaryNotes",
+              "plusOneAllocations",
+              "has_plusOneAllocations",
+              "plusOneFirstName",
+              "has_plusOneFirstName",
+              "plusOneLastName",
+              "has_plusOneLastName",
+              "householdName",
+              "has_householdName",
+              "partyGroup",
+              "has_partyGroup",
+              "partyTags",
+              "has_partyTags",
+              "extraFields",
+              "has_extraFields"
+            )
+            WHERE t."id" = v."id"
+          `;
 
-        await tx.$executeRaw(bulkUpdateQuery);
+          await tx.$executeRaw(bulkUpdateQuery);
+        }
 
         const txUpdateMemberDelegate = (
           tx as unknown as {
             householdMember?: {
               findMany?: (args: {
-                where: { invitationCodeId: string };
+                where: { invitationCodeId: string | { in: string[] } };
                 orderBy: { displayOrder: 'asc' };
               }) => Promise<HouseholdMemberDTO[]>;
-            };
-            invitationCode?: {
-              findUnique?: (args: { where: { id: string } }) => Promise<InvitationCodeDTO | null>;
             };
           }
         )?.householdMember;
 
         if (typeof txUpdateMemberDelegate?.findMany === 'function') {
-          for (const [updatedId, patchData] of updatesById.entries()) {
-            const explicitMembers = updatedMembersById.get(updatedId);
-            if (explicitMembers && explicitMembers.length > 0) {
-              await reconcileHouseholdMembersInTx(tx, updatedId, explicitMembers);
-              await projectHouseholdScalarsInTx(tx, updatedId);
-            } else if (typeof tx.invitationCode?.findUnique === 'function') {
-              const refreshed = await tx.invitationCode.findUnique({ where: { id: updatedId } });
+          const updatedIds = Array.from(updatesById.keys());
+          const refreshedById = new Map<string, InvitationCodeDTO>();
+
+          if (typeof tx.invitationCode?.findMany === 'function') {
+            const refreshedRows = (await tx.invitationCode.findMany({
+              where: { id: { in: updatedIds } },
+            })) as unknown as InvitationCodeDTO[];
+            for (const row of refreshedRows) {
+              refreshedById.set(row.id, row);
+            }
+          } else if (typeof tx.invitationCode?.findUnique === 'function') {
+            for (const updatedId of updatedIds) {
+              const refreshed = (await tx.invitationCode.findUnique({
+                where: { id: updatedId },
+              })) as unknown as InvitationCodeDTO | null;
               if (refreshed) {
-                const existingMembers = await txUpdateMemberDelegate.findMany({
-                  where: { invitationCodeId: updatedId },
-                  orderBy: { displayOrder: 'asc' },
-                });
-                const desired = buildDesiredMembersFromExistingAndScalarPatch(
-                  existingMembers,
-                  refreshed,
-                  {
-                    hasGuestName: 'guestName' in patchData,
-                    hasEmail: 'email' in patchData,
-                    hasDietaryNotes: 'dietaryNotes' in patchData,
-                    hasPlusOneAllocations: 'plusOneAllocations' in patchData,
-                    hasPlusOneNames:
-                      'plusOneFirstName' in patchData || 'plusOneLastName' in patchData,
-                  }
-                );
-                await reconcileHouseholdMembersInTx(tx, updatedId, desired);
-                await projectHouseholdScalarsInTx(tx, updatedId);
+                refreshedById.set(updatedId, refreshed);
               }
             }
           }
+
+          const allExistingMembers = await txUpdateMemberDelegate.findMany({
+            where: { invitationCodeId: { in: updatedIds } },
+            orderBy: { displayOrder: 'asc' },
+          });
+          const existingMembersByInviteId = new Map<string, HouseholdMemberDTO[]>();
+          for (const member of allExistingMembers) {
+            if (!member.invitationCodeId) continue;
+            const list = existingMembersByInviteId.get(member.invitationCodeId);
+            if (list) list.push(member);
+            else existingMembersByInviteId.set(member.invitationCodeId, [member]);
+          }
+
+          const desiredByInvitationId = new Map<string, NormalizedHouseholdMemberInput[]>();
+          for (const [updatedId, patchData] of updatesById.entries()) {
+            const explicitMembers = updatedMembersById.get(updatedId);
+            if (explicitMembers && explicitMembers.length > 0) {
+              desiredByInvitationId.set(updatedId, explicitMembers);
+            } else {
+              const refreshed = refreshedById.get(updatedId);
+              if (refreshed) {
+                desiredByInvitationId.set(
+                  updatedId,
+                  buildDesiredMembersFromExistingAndScalarPatch(
+                    existingMembersByInviteId.get(updatedId) ?? [],
+                    refreshed,
+                    {
+                      hasGuestName: 'guestName' in patchData,
+                      hasEmail: 'email' in patchData,
+                      hasDietaryNotes: 'dietaryNotes' in patchData,
+                      hasPlusOneAllocations: 'plusOneAllocations' in patchData,
+                      hasPlusOneNames:
+                        'plusOneFirstName' in patchData || 'plusOneLastName' in patchData,
+                    }
+                  )
+                );
+              }
+            }
+          }
+
+          const reconciledByInviteId = await reconcileHouseholdMembersBatchInTx(
+            tx,
+            desiredByInvitationId,
+            existingMembersByInviteId
+          );
+          await projectHouseholdScalarsBatchInTx(tx, refreshedById, reconciledByInviteId);
         }
       }
 
@@ -2828,16 +3644,18 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
       }
       const txAny = tx as unknown as {
         $queryRaw?: unknown;
-        $executeRaw?: unknown;
+        $executeRaw?: (query: Prisma.Sql) => Promise<number>;
         householdMember?: {
           findMany?: (args: Record<string, unknown>) => Promise<MergeMemberRecord[]>;
           create?: (args: { data: Record<string, unknown> }) => Promise<MergeMemberRecord>;
+          createMany?: (args: { data: Array<Record<string, unknown>> }) => Promise<unknown>;
           update?: (args: Record<string, unknown>) => Promise<MergeMemberRecord>;
           deleteMany?: (args: Record<string, unknown>) => Promise<unknown>;
         };
         subEventMemberRsvp?: {
           findMany?: (args: Record<string, unknown>) => Promise<MergeSubEventMemberRsvpRecord[]>;
           create?: (args: { data: Record<string, unknown> }) => Promise<MergeSubEventMemberRsvpRecord>;
+          createMany?: (args: { data: Array<Record<string, unknown>> }) => Promise<unknown>;
           update?: (args: Record<string, unknown>) => Promise<MergeSubEventMemberRsvpRecord>;
           deleteMany?: (args: Record<string, unknown>) => Promise<unknown>;
         };
@@ -2865,15 +3683,19 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
       );
       const rsvpWinnersByTargetId = new Map<string, Record<string, string>>();
       let consolidatedCompanionCount = 0;
+      let resolvedPrimarySeat: number | null = resolvedTableId ? (merged.seatNumber ?? null) : null;
 
       if (hasRelationalMembers) {
-        const allMembers = await txAny.householdMember!.findMany!({
+        let allMembers = await txAny.householdMember!.findMany!({
           where: { invitationCodeId: { in: allIds } },
           orderBy: { displayOrder: 'asc' },
         });
 
         // Materialize missing HouseholdMember rows for any legacy invitation before merging
-        if (typeof txAny.householdMember!.create === 'function') {
+        const canMaterializeCreateMany = typeof txAny.householdMember!.createMany === 'function';
+        const canMaterializeCreate = typeof txAny.householdMember!.create === 'function';
+        if (canMaterializeCreateMany || canMaterializeCreate) {
+          const membersToMaterialize: Array<Record<string, unknown>> = [];
           for (const inv of [primary, ...secondaries]) {
             const existingForInv = allMembers.filter((m) => m.invitationCodeId === inv.id);
             const expectedMin = 1 + Math.max(0, inv.plusOneAllocations ?? 0);
@@ -2884,21 +3706,32 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
               });
               for (let idx = existingForInv.length; idx < derived.length; idx++) {
                 const dm = derived[idx];
-                const created = await txAny.householdMember!.create({
-                  data: {
-                    invitationCodeId: inv.id,
-                    fullName: dm.fullName,
-                    firstName: dm.firstName ?? null,
-                    lastName: dm.lastName ?? null,
-                    role: dm.role,
-                    email: dm.email ?? null,
-                    phone: dm.phone ?? null,
-                    dietaryNotes: dm.dietaryNotes ?? null,
-                    tags: dm.tags ?? [],
-                    displayOrder: idx,
-                    seatNumber: dm.seatNumber ?? null,
-                  },
+                membersToMaterialize.push({
+                  invitationCodeId: inv.id,
+                  fullName: dm.fullName,
+                  firstName: dm.firstName ?? null,
+                  lastName: dm.lastName ?? null,
+                  role: dm.role,
+                  email: dm.email ?? null,
+                  phone: dm.phone ?? null,
+                  dietaryNotes: dm.dietaryNotes ?? null,
+                  tags: dm.tags ?? [],
+                  displayOrder: idx,
+                  seatNumber: dm.seatNumber ?? null,
                 });
+              }
+            }
+          }
+          if (membersToMaterialize.length > 0) {
+            if (canMaterializeCreateMany) {
+              await txAny.householdMember!.createMany!({ data: membersToMaterialize });
+              allMembers = await txAny.householdMember!.findMany!({
+                where: { invitationCodeId: { in: allIds } },
+                orderBy: { displayOrder: 'asc' },
+              });
+            } else if (canMaterializeCreate) {
+              for (const createData of membersToMaterialize) {
+                const created = await txAny.householdMember!.create!({ data: createData });
                 allMembers.push(created);
               }
             }
@@ -2927,6 +3760,18 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           );
 
         const memberIdsToDelete: string[] = [];
+        const memberUpdatesById = new Map<string, MergeHouseholdMemberPatch>();
+        const queueMemberPatch = (id: string, patch: MergeHouseholdMemberPatch) => {
+          const existingPatch = memberUpdatesById.get(id);
+          if (existingPatch) {
+            Object.assign(existingPatch, patch);
+          } else {
+            memberUpdatesById.set(id, { ...patch });
+          }
+        };
+        const canUpdateMembers =
+          typeof txAny.$executeRaw === 'function' ||
+          typeof txAny.householdMember!.update === 'function';
 
         for (let idx = 0; idx < primaryMembers.length; idx++) {
           const pm = primaryMembers[idx];
@@ -2943,11 +3788,8 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
                 : pm.role === 'PRIMARY'
                   ? 'PARTNER'
                   : (pm.role as HouseholdMemberRole);
-          if ((pm.role !== nextRole || pm.displayOrder !== survivingMembers.length) && typeof txAny.householdMember!.update === 'function') {
-            await txAny.householdMember!.update({
-              where: { id: pm.id },
-              data: { role: nextRole, displayOrder: survivingMembers.length },
-            });
+          if ((pm.role !== nextRole || pm.displayOrder !== survivingMembers.length) && canUpdateMembers) {
+            queueMemberPatch(pm.id, { role: nextRole, displayOrder: survivingMembers.length });
             pm.role = nextRole;
             pm.displayOrder = survivingMembers.length;
           }
@@ -2990,7 +3832,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             continue;
           }
 
-          if (action === 'pair' && matchedTarget && typeof txAny.householdMember!.update === 'function') {
+          if (action === 'pair' && matchedTarget && canUpdateMembers) {
             const mergedMemberTags = Array.from(
               new Set([
                 ...(Array.isArray(matchedTarget.tags) ? matchedTarget.tags : []),
@@ -3029,22 +3871,19 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
               }
             }
 
-            await txAny.householdMember!.update({
-              where: { id: matchedTarget.id },
-              data: {
-                ...(shouldPromotePlaceholder
-                  ? {
-                    fullName: nextFullName,
-                    firstName: nextFirstName,
-                    lastName: nextLastName,
-                    role: nextRole,
-                  }
-                  : {}),
-                email: nextEmail,
-                phone: nextPhone,
-                dietaryNotes: mergedMemberDietary,
-                tags: mergedMemberTags,
-              },
+            queueMemberPatch(matchedTarget.id, {
+              ...(shouldPromotePlaceholder
+                ? {
+                  fullName: nextFullName,
+                  firstName: nextFirstName,
+                  lastName: nextLastName,
+                  role: nextRole,
+                }
+                : {}),
+              email: nextEmail,
+              phone: nextPhone,
+              dietaryNotes: mergedMemberDietary,
+              tags: mergedMemberTags,
             });
             if (shouldPromotePlaceholder) {
               matchedTarget.fullName = nextFullName;
@@ -3067,7 +3906,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
                 ...explicit.rsvpWinners,
               });
             }
-          } else if (typeof txAny.householdMember!.update === 'function') {
+          } else if (canUpdateMembers) {
             const defaultTransferredRole: HouseholdMemberRole =
               sm.role === 'PRIMARY' && survivingMembers.length > 0
                 ? 'PARTNER'
@@ -3079,14 +3918,11 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
                   ? explicit.role
                   : defaultTransferredRole;
             const nextOrder = survivingMembers.length;
-            await txAny.householdMember!.update({
-              where: { id: sm.id },
-              data: {
-                invitationCodeId: cleanPrimaryId,
-                role: transferredRole,
-                tags: cleanedSecTags,
-                displayOrder: nextOrder,
-              },
+            queueMemberPatch(sm.id, {
+              invitationCodeId: cleanPrimaryId,
+              role: transferredRole,
+              tags: cleanedSecTags,
+              displayOrder: nextOrder,
             });
             const updatedSm: MergeMemberRecord = {
               ...sm,
@@ -3101,6 +3937,88 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             }
           }
         }
+
+        // Compute chair seat allocation and primary email override into the same member update batch
+        if (survivingMembers.length > 0) {
+          const targetTable =
+            resolvedTableId && typeof txAny.seatingTable?.findUnique === 'function'
+              ? await txAny.seatingTable.findUnique({ where: { id: resolvedTableId } })
+              : null;
+          const otherOccupiedSeats = await this.getOtherOccupiedTableSeats(
+            tx,
+            resolvedTableId,
+            allIds,
+            targetTable?.capacity ?? null
+          );
+
+          const chairInputs = survivingMembers.map((sm) => {
+            const explicit = resolutionMap.get(sm.id);
+            if (explicit?.seatNumber !== undefined) {
+              return {
+                memberId: sm.id,
+                candidateSeatNumber: explicit.seatNumber,
+                hadExplicitOverride: true,
+              };
+            }
+            const origInviteId = memberSourceInviteId.get(sm.id) ?? sm.invitationCodeId;
+            const origInvite = byId.get(origInviteId);
+            let candidateSeat: number | null =
+              origInvite && origInvite.tableId === resolvedTableId ? (sm.seatNumber ?? null) : null;
+
+            if (candidateSeat === null) {
+              const pairedSources = pairedSourcesByTargetId.get(sm.id) ?? [];
+              for (const ps of pairedSources) {
+                const psInviteId = memberSourceInviteId.get(ps.id) ?? ps.invitationCodeId;
+                const psInvite = byId.get(psInviteId);
+                if (
+                  psInvite &&
+                  psInvite.tableId === resolvedTableId &&
+                  typeof ps.seatNumber === 'number' &&
+                  ps.seatNumber > 0
+                ) {
+                  candidateSeat = ps.seatNumber;
+                  break;
+                }
+              }
+            }
+
+            return {
+              memberId: sm.id,
+              candidateSeatNumber: candidateSeat,
+              hadExplicitOverride: false,
+            };
+          });
+
+          const allocatedChairs = this.allocateMergedHouseholdChairs(
+            chairInputs,
+            resolvedTableId,
+            targetTable?.capacity ?? null,
+            otherOccupiedSeats
+          );
+
+          if (canUpdateMembers) {
+            for (const sm of survivingMembers) {
+              const nextSeat = allocatedChairs.get(sm.id)?.seatNumber ?? null;
+              if ((sm.seatNumber ?? null) !== nextSeat) {
+                queueMemberPatch(sm.id, { seatNumber: nextSeat });
+                sm.seatNumber = nextSeat;
+              }
+            }
+          }
+
+          resolvedPrimarySeat = allocatedChairs.get(survivingMembers[0].id)?.seatNumber ?? null;
+
+          if (
+            options?.contactSourceId !== undefined &&
+            canUpdateMembers &&
+            (survivingMembers[0].email ?? null) !== (merged.email ?? null)
+          ) {
+            queueMemberPatch(survivingMembers[0].id, { email: merged.email ?? null });
+            survivingMembers[0].email = merged.email ?? null;
+          }
+        }
+
+        await flushMergeHouseholdMemberUpdatesInTx(txAny, memberUpdatesById);
 
         if (
           memberIdsToDelete.length > 0 &&
@@ -3143,6 +4061,17 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
 
       let transferredRsvpCount = 0;
       const rsvpIdsToDelete: string[] = [];
+      const memberRsvpIdsToDelete: string[] = [];
+      const memberRsvpUpdates: MergeSubEventMemberRsvpUpdateRow[] = [];
+      const memberRsvpCreates: Array<Record<string, unknown>> = [];
+      const subEventRsvpUpdates: MergeSubEventRsvpUpdateRow[] = [];
+
+      const canUpdateMemberRsvp =
+        typeof txAny.$executeRaw === 'function' ||
+        typeof txAny.subEventMemberRsvp?.update === 'function';
+      const canCreateMemberRsvp =
+        typeof txAny.subEventMemberRsvp?.createMany === 'function' ||
+        typeof txAny.subEventMemberRsvp?.create === 'function';
 
       for (const [subEventId, group] of rsvpsBySubEvent.entries()) {
         const primaryRsvp = group.find((r) => r.invitationCodeId === cleanPrimaryId);
@@ -3189,10 +4118,6 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             }
           } else {
             const chosenSec = secRsvps.find((r) => r.status !== 'pending') ?? secRsvps[0];
-            await tx.subEventRsvp.update({
-              where: { id: chosenSec.id },
-              data: { invitationCodeId: cleanPrimaryId },
-            });
             targetRsvpId = chosenSec.id;
             repointedSecAsTarget = true;
             transferredRsvpCount++;
@@ -3295,52 +4220,35 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             const reusableDbRow =
               existingOnTarget ?? candidatePool.find((c) => !c.isVirtual);
 
-            if (existingOnTarget && typeof txAny.subEventMemberRsvp?.update === 'function') {
-              await txAny.subEventMemberRsvp.update({
-                where: { id: existingOnTarget.id },
-                data: {
-                  status: nextStatus,
-                  mealOptionId: nextMeal,
-                  dietaryNotes: mergedMrDietary,
-                },
+            if (existingOnTarget && canUpdateMemberRsvp) {
+              memberRsvpUpdates.push({
+                id: existingOnTarget.id,
+                status: nextStatus,
+                mealOptionId: nextMeal,
+                dietaryNotes: mergedMrDietary,
               });
               // Delete any other duplicate DB rows on targetRsvpId if they pointed to paired members
-              const redundantIds = candidatePool
-                .filter(
-                  (c) =>
-                    !c.isVirtual &&
-                    c.id !== existingOnTarget.id &&
-                    c.subEventRsvpId === targetRsvpId
-                )
-                .map((c) => c.id);
-              if (
-                redundantIds.length > 0 &&
-                typeof txAny.subEventMemberRsvp?.deleteMany === 'function'
-              ) {
-                await txAny.subEventMemberRsvp.deleteMany({
-                  where: { id: { in: redundantIds } },
-                });
+              for (const c of candidatePool) {
+                if (!c.isVirtual && c.id !== existingOnTarget.id && c.subEventRsvpId === targetRsvpId) {
+                  memberRsvpIdsToDelete.push(c.id);
+                }
               }
-            } else if (reusableDbRow && typeof txAny.subEventMemberRsvp?.update === 'function') {
-              await txAny.subEventMemberRsvp.update({
-                where: { id: reusableDbRow.id },
-                data: {
-                  subEventRsvpId: targetRsvpId,
-                  householdMemberId: survMember.id,
-                  status: nextStatus,
-                  mealOptionId: nextMeal,
-                  dietaryNotes: mergedMrDietary,
-                },
+            } else if (reusableDbRow && canUpdateMemberRsvp) {
+              memberRsvpUpdates.push({
+                id: reusableDbRow.id,
+                subEventRsvpId: targetRsvpId,
+                householdMemberId: survMember.id,
+                status: nextStatus,
+                mealOptionId: nextMeal,
+                dietaryNotes: mergedMrDietary,
               });
-            } else if (typeof txAny.subEventMemberRsvp?.create === 'function') {
-              await txAny.subEventMemberRsvp.create({
-                data: {
-                  subEventRsvpId: targetRsvpId,
-                  householdMemberId: survMember.id,
-                  status: nextStatus,
-                  mealOptionId: nextMeal,
-                  dietaryNotes: mergedMrDietary,
-                },
+            } else if (canCreateMemberRsvp) {
+              memberRsvpCreates.push({
+                subEventRsvpId: targetRsvpId,
+                householdMemberId: survMember.id,
+                status: nextStatus,
+                mealOptionId: nextMeal,
+                dietaryNotes: mergedMrDietary,
               });
             }
 
@@ -3374,16 +4282,15 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
               ...finalMemberStatuses.map((e) => e.dietaryNotes),
             ]) ?? '';
 
-          await tx.subEventRsvp.update({
-            where: { id: targetRsvpId },
-            data: {
-              status: resolvedStatus,
-              plusOneCount: resolvedPlusOneCount,
-              dietaryNotes: combinedMemberDietary,
-              mealSelections: resolvedMeals,
-              customAnswers: resolvedStatus === 'declined' ? {} : resolvedAnswers,
-              plusOneNames: resolvedPlusOneNames,
-            },
+          subEventRsvpUpdates.push({
+            id: targetRsvpId,
+            ...(repointedSecAsTarget ? { invitationCodeId: cleanPrimaryId } : {}),
+            status: resolvedStatus,
+            plusOneCount: resolvedPlusOneCount,
+            dietaryNotes: combinedMemberDietary,
+            mealSelections: resolvedMeals,
+            customAnswers: resolvedStatus === 'declined' ? {} : resolvedAnswers,
+            plusOneNames: resolvedPlusOneNames,
           });
           if (!repointedSecAsTarget && secRsvps.length > 0) {
             transferredRsvpCount++;
@@ -3446,32 +4353,9 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             combinedRsvpDietary !== (primaryRsvp.dietaryNotes ?? '') ||
             jsonbChanged
           ) {
-            await tx.subEventRsvp.update({
-              where: { id: primaryRsvp.id },
-              data: {
-                status: resolvedStatus,
-                plusOneCount: resolvedPlusOneCount,
-                dietaryNotes: combinedRsvpDietary,
-                ...(hasJsonbRsvpFields
-                  ? {
-                    mealSelections: resolvedMeals,
-                    customAnswers: resolvedAnswers,
-                    plusOneNames: resolvedPlusOneNames,
-                  }
-                  : {}),
-              },
-            });
-            transferredRsvpCount++;
-          }
-          for (const sr of secRsvps) {
-            rsvpIdsToDelete.push(sr.id);
-          }
-        } else {
-          const chosenSec = secRsvps.find((r) => r.status !== 'pending') ?? secRsvps[0];
-          await tx.subEventRsvp.update({
-            where: { id: chosenSec.id },
-            data: {
-              invitationCodeId: cleanPrimaryId,
+            subEventRsvpUpdates.push({
+              id: primaryRsvp.id,
+              status: resolvedStatus,
               plusOneCount: resolvedPlusOneCount,
               dietaryNotes: combinedRsvpDietary,
               ...(hasJsonbRsvpFields
@@ -3481,7 +4365,26 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
                   plusOneNames: resolvedPlusOneNames,
                 }
                 : {}),
-            },
+            });
+            transferredRsvpCount++;
+          }
+          for (const sr of secRsvps) {
+            rsvpIdsToDelete.push(sr.id);
+          }
+        } else {
+          const chosenSec = secRsvps.find((r) => r.status !== 'pending') ?? secRsvps[0];
+          subEventRsvpUpdates.push({
+            id: chosenSec.id,
+            invitationCodeId: cleanPrimaryId,
+            plusOneCount: resolvedPlusOneCount,
+            dietaryNotes: combinedRsvpDietary,
+            ...(hasJsonbRsvpFields
+              ? {
+                mealSelections: resolvedMeals,
+                customAnswers: resolvedAnswers,
+                plusOneNames: resolvedPlusOneNames,
+              }
+              : {}),
           });
           transferredRsvpCount++;
           for (const sr of secRsvps) {
@@ -3491,6 +4394,37 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           }
         }
       }
+
+      if (
+        memberRsvpIdsToDelete.length > 0 &&
+        typeof txAny.subEventMemberRsvp?.deleteMany === 'function'
+      ) {
+        await txAny.subEventMemberRsvp.deleteMany({
+          where: { id: { in: memberRsvpIdsToDelete } },
+        });
+      }
+
+      await flushSubEventMemberRsvpUpdatesInTx(txAny, memberRsvpUpdates);
+
+      if (memberRsvpCreates.length > 0) {
+        if (typeof txAny.subEventMemberRsvp?.createMany === 'function') {
+          await txAny.subEventMemberRsvp.createMany({ data: memberRsvpCreates });
+        } else if (typeof txAny.subEventMemberRsvp?.create === 'function') {
+          for (const createData of memberRsvpCreates) {
+            await txAny.subEventMemberRsvp.create({ data: createData });
+          }
+        }
+      }
+
+      await flushSubEventRsvpUpdatesInTx(
+        tx as unknown as {
+          $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+          subEventRsvp?: {
+            update?: (args: { where: { id: string }; data: Record<string, unknown> }) => Promise<unknown>;
+          };
+        },
+        subEventRsvpUpdates
+      );
 
       if (rsvpIdsToDelete.length > 0) {
         await tx.subEventRsvp.deleteMany({
@@ -3510,6 +4444,10 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           select: { id: true, targetFilters: true },
         });
         const secondaryIdSet = new Set(trimmedSecondaries);
+        const broadcastTargetFilterUpdates: Array<{
+          id: string;
+          targetFilters: Record<string, unknown>;
+        }> = [];
         for (const bm of scheduledBroadcasts) {
           const tf = bm.targetFilters;
           if (tf && typeof tf === 'object' && !Array.isArray(tf)) {
@@ -3526,19 +4464,29 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
                 }
               }
               if (changed) {
-                await tx.broadcastMessage.update({
-                  where: { id: bm.id },
-                  data: {
-                    targetFilters: {
-                      ...tfRecord,
-                      selectedIds: rewrittenIds,
-                    } as Prisma.InputJsonValue,
+                broadcastTargetFilterUpdates.push({
+                  id: bm.id,
+                  targetFilters: {
+                    ...tfRecord,
+                    selectedIds: rewrittenIds,
                   },
                 });
               }
             }
           }
         }
+        await flushBroadcastMessageTargetFiltersInTx(
+          tx as unknown as {
+            $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+            broadcastMessage?: {
+              update?: (args: {
+                where: { id: string };
+                data: { targetFilters: Prisma.InputJsonValue };
+              }) => Promise<unknown>;
+            };
+          },
+          broadcastTargetFilterUpdates
+        );
       }
 
       // 5. Delete secondary InvitationCode records before consolidating seating & scalars onto primary
@@ -3546,96 +4494,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         where: { id: { in: trimmedSecondaries } },
       });
 
-      // 6. Clear cross-table seat collisions & remap colliding chairs on target table
-      let resolvedPrimarySeat: number | null = resolvedTableId ? (merged.seatNumber ?? null) : null;
-      if (hasRelationalMembers && survivingMembers.length > 0) {
-        const targetTable =
-          resolvedTableId && typeof txAny.seatingTable?.findUnique === 'function'
-            ? await txAny.seatingTable.findUnique({ where: { id: resolvedTableId } })
-            : null;
-        const otherOccupiedSeats = await this.getOtherOccupiedTableSeats(
-          tx,
-          resolvedTableId,
-          allIds,
-          targetTable?.capacity ?? null
-        );
-
-        const chairInputs = survivingMembers.map((sm) => {
-          const explicit = resolutionMap.get(sm.id);
-          if (explicit?.seatNumber !== undefined) {
-            return {
-              memberId: sm.id,
-              candidateSeatNumber: explicit.seatNumber,
-              hadExplicitOverride: true,
-            };
-          }
-          const origInviteId = memberSourceInviteId.get(sm.id) ?? sm.invitationCodeId;
-          const origInvite = byId.get(origInviteId);
-          let candidateSeat: number | null =
-            origInvite && origInvite.tableId === resolvedTableId ? (sm.seatNumber ?? null) : null;
-
-          if (candidateSeat === null) {
-            const pairedSources = pairedSourcesByTargetId.get(sm.id) ?? [];
-            for (const ps of pairedSources) {
-              const psInviteId = memberSourceInviteId.get(ps.id) ?? ps.invitationCodeId;
-              const psInvite = byId.get(psInviteId);
-              if (
-                psInvite &&
-                psInvite.tableId === resolvedTableId &&
-                typeof ps.seatNumber === 'number' &&
-                ps.seatNumber > 0
-              ) {
-                candidateSeat = ps.seatNumber;
-                break;
-              }
-            }
-          }
-
-          return {
-            memberId: sm.id,
-            candidateSeatNumber: candidateSeat,
-            hadExplicitOverride: false,
-          };
-        });
-
-        const allocatedChairs = this.allocateMergedHouseholdChairs(
-          chairInputs,
-          resolvedTableId,
-          targetTable?.capacity ?? null,
-          otherOccupiedSeats
-        );
-
-        if (typeof txAny.householdMember?.update === 'function') {
-          for (const sm of survivingMembers) {
-            const nextSeat = allocatedChairs.get(sm.id)?.seatNumber ?? null;
-            if ((sm.seatNumber ?? null) !== nextSeat) {
-              await txAny.householdMember.update({
-                where: { id: sm.id },
-                data: { seatNumber: nextSeat },
-              });
-              sm.seatNumber = nextSeat;
-            }
-          }
-        }
-
-        resolvedPrimarySeat = allocatedChairs.get(survivingMembers[0].id)?.seatNumber ?? null;
-      }
-
-      // 7. Consolidate profile, seating, and canonical scalar projections onto primary InvitationCode
-      if (
-        hasRelationalMembers &&
-        survivingMembers.length > 0 &&
-        options?.contactSourceId !== undefined &&
-        typeof txAny.householdMember?.update === 'function' &&
-        (survivingMembers[0].email ?? null) !== (merged.email ?? null)
-      ) {
-        await txAny.householdMember.update({
-          where: { id: survivingMembers[0].id },
-          data: { email: merged.email ?? null },
-        });
-        survivingMembers[0].email = merged.email ?? null;
-      }
-
+      // 6 & 7. Consolidate profile, seating, and canonical scalar projections onto primary InvitationCode
       const projectedFromSurviving = hasRelationalMembers
         ? computeScalarProjectionFromMembers(survivingMembers as unknown as HouseholdMemberDTO[])
         : null;

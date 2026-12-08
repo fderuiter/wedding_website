@@ -237,6 +237,48 @@ describe('ThingsToDoList', () => {
     expect(screen.getByText('Test Museum')).toBeInTheDocument();
   });
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('threads venue timezone into hotel showcase cards to evaluate expired room blocks', async () => {
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask'],
+      now: new Date('2026-10-16T07:00:00.000Z'),
+    });
+
+    const mixedAttractions = [
+      ...attractions,
+      {
+        id: 'hotel-expired',
+        name: 'Expired Block Inn',
+        description: 'Official wedding hotel block',
+        category: 'hotel',
+        cutoffDate: '2026-10-15',
+        bookingUrl: 'https://hotel.example.com/book',
+        website: 'https://hotel.example.com',
+        directions: 'https://maps.google.com',
+        latitude: 45.05,
+        longitude: -90.05,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+    ];
+
+    render(<ThingsToDoList attractions={mixedAttractions as any} timezone="America/Los_Angeles" />);
+    await screen.findByTestId('things-to-do-map');
+
+    const hotelShowcase = screen.getByTestId('hotel-blocks-showcase');
+    expect(hotelShowcase).toHaveTextContent('Room block expired on October 15, 2026');
+    expect(
+      screen.getByRole('link', {
+        name: 'Check Standard Rates (Block Expired) for Expired Block Inn (opens in a new tab)',
+      })
+    ).toBeInTheDocument();
+  });
+
   it('ignores non-array DRAFT_UPDATE payloads without crashing and preserves existing attractions', async () => {
     render(<ThingsToDoList attractions={attractions as any} />);
     await screen.findByTestId('things-to-do-map');

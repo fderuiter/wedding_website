@@ -54,7 +54,8 @@ export type IconName =
   | 'Star'
   | 'Smartphone'
   | 'Lock'
-  | 'Printer';
+  | 'Printer'
+  | 'Heart';
 
 interface IconProps extends React.ComponentPropsWithRef<'svg'> {
   name: IconName;
@@ -500,6 +501,12 @@ export function Icon({
           <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
           <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
           <rect x="6" y="14" width="12" height="8" rx="1" />
+        </svg>
+      );
+    case 'Heart':
+      return (
+        <svg {...(commonProps as React.SVGProps<SVGSVGElement>)}>
+          <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
         </svg>
       );
     default:

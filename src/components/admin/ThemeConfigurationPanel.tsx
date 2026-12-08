@@ -3,6 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { FormGroup, Label, Input, FormMessage } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
+import { Scene3DCustomizationPanel } from '@/components/admin/Scene3DCustomizationPanel';
 import {
   THEME_PRESET_KEYS,
   ThemePreset,
@@ -362,9 +363,17 @@ export const ThemeConfigurationPanel = React.memo(function ThemeConfigurationPan
       </div>
 
       {mode === 'essentials' ? (
-        <p className="text-xs text-gray-600 dark:text-gray-300">
-          Layout spacing, card rounding, and print styling colors can be customized anytime in Site Settings.
-        </p>
+        <>
+          <Scene3DCustomizationPanel
+            mode="compact"
+            themePreset={selectedPreset}
+            themeTokens={values.themeTokens}
+            onChange={(updated) => onChange(updated)}
+          />
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            Layout spacing, card rounding, and print styling colors can be customized anytime in Site Settings.
+          </p>
+        </>
       ) : (
         <>
           {/* Layout & Spacing Controls */}

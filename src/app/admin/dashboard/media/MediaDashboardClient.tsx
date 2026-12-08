@@ -200,6 +200,14 @@ function MediaDashboardContent({
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const { confirm, addToast } = useToast();
   const { requestFocusHandoff } = useFocusHandoff();
+  const moderationDrawerTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const closeModerationDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    requestFocusHandoff(() => moderationDrawerTriggerRef.current, {
+      fallback: '[data-testid="toggle-moderation-drawer"]',
+    });
+  }, [requestFocusHandoff, setDrawerOpen]);
 
   const effectivePendingTotal = Math.max(pendingTotal, pendingPhotos.length);
 
@@ -942,6 +950,7 @@ function MediaDashboardContent({
           </Button>
 
           <Button
+            ref={moderationDrawerTriggerRef}
             variant={drawerOpen ? 'primary' : 'outline'}
             onClick={() => setDrawerOpen(!drawerOpen)}
             aria-expanded={drawerOpen}
@@ -992,7 +1001,7 @@ function MediaDashboardContent({
               </span>
               <button
                 type="button"
-                onClick={() => setDrawerOpen(false)}
+                onClick={closeModerationDrawer}
                 className="text-muted-text hover:text-stone-600 dark:hover:text-stone-200 p-1 rounded-lg"
                 aria-label="Close moderation drawer"
               >

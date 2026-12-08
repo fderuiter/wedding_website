@@ -1393,4 +1393,31 @@ describe('MediaDashboardPage', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('restores focus to toggle-moderation-drawer when closing the moderation drawer via its close button', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.includes('/api/media/pending')) {
+        return { photos: [], pendingCount: 0, page: 1, limit: 24, totalPages: 1 };
+      }
+      return { items: [], total: 0, page: 1, limit: 24, totalPages: 1 };
+    });
+
+    render(<MediaDashboardPage />);
+
+    const trigger = await screen.findByTestId('toggle-moderation-drawer');
+    fireEvent.click(trigger);
+
+    expect(screen.getByTestId('moderation-drawer')).toBeInTheDocument();
+
+    const closeBtn = screen.getByRole('button', { name: 'Close moderation drawer' });
+    closeBtn.focus();
+    expect(document.activeElement).toBe(closeBtn);
+
+    fireEvent.click(closeBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('moderation-drawer')).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
 });

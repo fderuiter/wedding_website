@@ -1495,4 +1495,245 @@ describe('AdminRegistryPage', () => {
     const results = await axe(container);
     expect(results).toHaveNoViolations();
   });
+
+  it('renders header shortcuts, live in-memory summary strip, filters Pending Holds, and disables reordering when filtered', async () => {
+    const reservedItem = createMockRegistryItem({
+      id: 'item-reserved',
+      name: 'KitchenAid Stand Mixer',
+      category: 'Kitchen',
+      price: 350,
+      isMostWanted: true,
+      purchased: false,
+      amountContributed: 150,
+      contributors: [
+        createMockContributor({
+          id: 'c-res-1',
+          name: 'Sarah Jenkins',
+          amount: 150,
+          status: 'RESERVED',
+        }),
+      ],
+    });
+
+    const claimedItem = createMockRegistryItem({
+      id: 'item-claimed',
+      name: 'Espresso Machine',
+      category: 'Coffee',
+      price: 600,
+      isMostWanted: true,
+      purchased: true,
+      amountContributed: 600,
+      contributors: [
+        createMockContributor({
+          id: 'c-conf-1',
+          name: 'Alex Rivera',
+          amount: 600,
+          status: 'CONFIRMED',
+        }),
+      ],
+    });
+
+    const availableItem = createMockRegistryItem({
+      id: 'item-available',
+      name: 'Honeymoon Dinner Fund',
+      category: 'Experiences',
+      itemType: 'CASH_FUND',
+      price: 500,
+      isMostWanted: false,
+      purchased: false,
+      amountContributed: 200,
+      contributors: [
+        createMockContributor({
+          id: 'c-res-2',
+          name: 'Marcus Chen',
+          amount: 200,
+          status: 'RESERVED',
+        }),
+      ],
+    });
+
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('/api/registry/items')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => [reservedItem, claimedItem, availableItem],
+        });
+      }
+      if (url.includes('/api/registry/stores')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [] }),
+        });
+      }
+      if (url.includes('/api/registry/capabilities')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              groupGiftingEnabled: true,
+              cardCheckoutEnabled: true,
+              defaultPaymentHandle: '@couple',
+            },
+          }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ success: true, data: {} }),
+      });
+    });
+
+    const { container } = renderWithProviders(
+      <main>
+        <AdminRegistryPage />
+      </main>
+    );
+
+    expect(await screen.findByText('KitchenAid Stand Mixer')).toBeInTheDocument();
+
+    // Header shortcuts
+    expect(screen.getByTestId('registry-header-thank-you-link')).toHaveAttribute(
+      'href',
+      '/admin/dashboard/thank-you-notes'
+    );
+    expect(screen.getByTestId('registry-header-settings-link')).toHaveAttribute(
+      'href',
+      '/admin/dashboard/settings'
+    );
+
+    // Live summary strip derived from safeItems (150 + 600 + 200 = 950; 2 RESERVED holds; 1 of 3 claimed; 2 Most Wanted)
+    expect(screen.getByTestId('registry-summary-total-funded')).toHaveTextContent('$950.00');
+    expect(screen.getByTestId('registry-summary-pending-holds')).toHaveTextContent('2');
+    expect(screen.getByTestId('registry-summary-claimed')).toHaveTextContent('1 of 3');
+    expect(screen.getByTestId('registry-summary-most-wanted')).toHaveTextContent('2');
+
+    // Clicking Pending Holds summary card activates Pending Holds filter
+    fireEvent.click(screen.getByTestId('registry-summary-pending-holds'));
+    expect(screen.getByTestId('registry-filter-pending-holds')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByText('KitchenAid Stand Mixer')).toBeInTheDocument();
+    expect(screen.getByText('Honeymoon Dinner Fund')).toBeInTheDocument();
+    expect(screen.queryByText('Espresso Machine')).not.toBeInTheDocument();
+
+    // Reorder hint is shown and move buttons are disabled while filtered
+    expect(screen.getByTestId('registry-reorder-disabled-hint')).toHaveTextContent(
+      'Clear filters to reorder items'
+    );
+    expect(
+      screen.getByRole('button', { name: 'Move KitchenAid Stand Mixer down' })
+    ).toBeDisabled();
+
+    // Drag end handler is guarded while filtered and must not call reorder endpoint
+    const latestDragEnd = capturedDragEndHandlers[capturedDragEndHandlers.length - 1];
+    await act(async () => {
+      latestDragEnd?.({
+        draggableId: 'item-reserved',
+        type: 'DEFAULT',
+        source: { droppableId: 'desktop-registry-items', index: 0 },
+        destination: { droppableId: 'desktop-registry-items', index: 1 },
+        reason: 'DROP',
+        mode: 'FLUID',
+        combine: null,
+      });
+    });
+    expect(mockFetch).not.toHaveBeenCalledWith(
+      expect.stringContaining('/reorder'),
+      expect.anything()
+    );
+
+    // Claimed / Funded filter
+    fireEvent.click(screen.getByTestId('registry-filter-claimed'));
+    expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
+    expect(screen.queryByText('KitchenAid Stand Mixer')).not.toBeInTheDocument();
+
+    // Reset back to All and search by contributor name, category, and item name
+    fireEvent.click(screen.getByTestId('registry-filter-all'));
+    expect(screen.queryByTestId('registry-reorder-disabled-hint')).not.toBeInTheDocument();
+
+    const searchInput = screen.getByTestId('registry-search-input');
+    fireEvent.change(searchInput, { target: { value: 'Sarah Jenkins' } });
+    expect(screen.getByText('KitchenAid Stand Mixer')).toBeInTheDocument();
+    expect(screen.queryByText('Espresso Machine')).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: 'Coffee' } });
+    expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
+    expect(screen.queryByText('KitchenAid Stand Mixer')).not.toBeInTheDocument();
+
+    // Empty filtered state and Reset Filters button
+    fireEvent.change(searchInput, { target: { value: 'non-existent-gift-xyz' } });
+    expect(screen.getByTestId('registry-filtered-empty-state')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('registry-reset-filters-button'));
+    expect(screen.getByText('KitchenAid Stand Mixer')).toBeInTheDocument();
+    expect(screen.getByText('Espresso Machine')).toBeInTheDocument();
+    expect(screen.getByText('Honeymoon Dinner Fund')).toBeInTheDocument();
+
+    const results = await axe(container);
+    expect(results).toHaveNoViolations();
+  });
+
+  it('filters mobile registry cards by contributor name and shows filtered empty state', async () => {
+    mockViewportMatchMedia(false);
+
+    const mixerItem = createMockRegistryItem({
+      id: 'item-mobile-1',
+      name: 'Stand Mixer',
+      category: 'Kitchen',
+      price: 300,
+      amountContributed: 150,
+      contributors: [
+        createMockContributor({
+          id: 'c-m-1',
+          name: 'Elena Gilbert',
+          amount: 150,
+          status: 'RESERVED',
+        }),
+      ],
+    });
+    const toasterItem = createMockRegistryItem({
+      id: 'item-mobile-2',
+      name: 'Toaster Oven',
+      category: 'Appliances',
+      price: 120,
+      amountContributed: 0,
+      contributors: [],
+    });
+
+    mockFetch.mockImplementation((url: string) => {
+      if (url.includes('/api/registry/items')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => [mixerItem, toasterItem],
+        });
+      }
+      if (url.includes('/api/registry/stores')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: [] }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ success: true, data: {} }),
+      });
+    });
+
+    renderWithProviders(
+      <main>
+        <AdminRegistryPage />
+      </main>
+    );
+
+    expect(await screen.findByText('Stand Mixer')).toBeInTheDocument();
+    expect(screen.getByText('Toaster Oven')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('registry-search-input'), {
+      target: { value: 'Elena' },
+    });
+    expect(screen.getByText('Stand Mixer')).toBeInTheDocument();
+    expect(screen.queryByText('Toaster Oven')).not.toBeInTheDocument();
+    expect(screen.getByTestId('registry-reorder-disabled-hint')).toBeInTheDocument();
+  });
 });

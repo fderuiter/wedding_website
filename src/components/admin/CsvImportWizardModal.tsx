@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useReducer, useMemo, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Label, Input } from '@/components/ui/forms';
@@ -78,6 +78,13 @@ interface CsvImportPersistedState {
     invalidSkipped?: number;
   } | null;
 }
+
+type CsvImportDraftPayload = Omit<CsvImportPersistedState, 'rawRows'>;
+
+const DRAFT_STORAGE_KEY = 'csv_import_wizard_draft';
+const RAW_ROWS_STORAGE_KEY = 'csv_import_wizard_raw_rows';
+const DRAFT_SAVE_DEBOUNCE_MS = 300;
+const STEP_3_PAGE_SIZE = 50;
 
 const initialCsvImportState: CsvImportPersistedState = {
   step: 1,
@@ -949,25 +956,41 @@ function computeWizardSummary(
     return serverSummary;
   }
   const total = editableRows.length;
-  const validCount = validatedRows.filter((r) => r.isValid).length;
-  const invalidCount = validatedRows.filter((r) => !r.isValid).length;
-  const duplicateCount = validatedRows.filter(
-    (r) =>
+  let validCount = 0;
+  let invalidCount = 0;
+  let duplicateCount = 0;
+  let updatedCount = 0;
+  let skippedCount = 0;
+
+  for (let i = 0; i < validatedRows.length; i++) {
+    const r = validatedRows[i];
+    if (r.isValid) {
+      validCount++;
+    } else {
+      invalidCount++;
+    }
+    if (
       r.isDuplicate ||
       r.existingGuestName ||
       r.warnings?.some((w) => w.includes('already exists') || w.includes('Duplicate')) ||
       r.errors?.some((e) => e.includes('Duplicate'))
-  ).length;
-  const updatedCount = validatedRows.filter(
-    (r) =>
+    ) {
+      duplicateCount++;
+    }
+    if (
       r.actionOutcome === 'update' ||
       (collisionStrategy === 'update' && r.warnings?.some((w) => w.includes('Will be updated')))
-  ).length;
-  const skippedCount = validatedRows.filter(
-    (r) =>
+    ) {
+      updatedCount++;
+    }
+    if (
       r.actionOutcome === 'skip' ||
       (collisionStrategy === 'skip' && r.warnings?.some((w) => w.includes('Will be skipped')))
-  ).length;
+    ) {
+      skippedCount++;
+    }
+  }
+
   const createdCount = validCount - updatedCount - skippedCount;
   return {
     total,
@@ -983,10 +1006,23 @@ function computeWizardSummary(
 function initWizardState(initial: WizardState, existingDbSet: Set<string>): WizardState {
   if (typeof window === 'undefined') return initial;
   try {
-    const saved = window.sessionStorage.getItem('csv_import_wizard_draft');
+    const saved = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (typeof parsed === 'object' && parsed !== null) {
+        let rawRows: Record<string, string>[] = Array.isArray(parsed.rawRows) ? parsed.rawRows : [];
+        try {
+          const savedRawRows = window.sessionStorage.getItem(RAW_ROWS_STORAGE_KEY);
+          if (savedRawRows) {
+            const parsedRawRows = JSON.parse(savedRawRows);
+            if (Array.isArray(parsedRawRows)) {
+              rawRows = parsedRawRows;
+            }
+          }
+        } catch (rawErr) {
+          console.warn('initWizardState: Failed to read raw rows from sessionStorage:', rawErr);
+        }
+
         let validatedRows: ExtendedParsedCsvRow[] = [];
         let freqMap = new Map<string, number>();
         if (parsed.step === 3 && Array.isArray(parsed.editableRows) && parsed.editableRows.length > 0) {
@@ -997,6 +1033,7 @@ function initWizardState(initial: WizardState, existingDbSet: Set<string>): Wiza
         return {
           ...initial,
           ...parsed,
+          rawRows,
           groupByHousehold: Boolean(parsed.groupByHousehold),
           failedRows: Array.isArray(parsed.failedRows) ? parsed.failedRows : [],
           importSummary: parsed.importSummary ?? null,
@@ -1374,11 +1411,10 @@ export function CsvImportWizardModal({
 
   const existingDbSetRef = useRef(existingDbSet);
 
-  const [state, rawDispatch] = useReducer(
-    (s: WizardState, a: WizardAction) => wizardReducer(s, a, existingDbSet),
-    initialWizardState,
-    (init) => initWizardState(init, existingDbSet)
+  const [state, setState] = useState<WizardState>(() =>
+    initWizardState(initialWizardState, existingDbSet)
   );
+  const [currentPage, setCurrentPage] = useState(1);
 
   const stateRef = useRef(state);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1392,8 +1428,11 @@ export function CsvImportWizardModal({
   }, [state]);
 
   const dispatch = useCallback((action: WizardAction) => {
-    stateRef.current = wizardReducer(stateRef.current, action, existingDbSetRef.current);
-    rawDispatch(action);
+    const nextState = wizardReducer(stateRef.current, action, existingDbSetRef.current);
+    if (nextState !== stateRef.current) {
+      stateRef.current = nextState;
+      setState(nextState);
+    }
   }, []);
 
   const {
@@ -1434,62 +1473,104 @@ export function CsvImportWizardModal({
     importSummary,
   } = state;
 
-  // Sync draft state to sessionStorage
-  useEffect(() => {
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraftRef = useRef<WizardState | null>(null);
+  const lastPersistedStepRef = useRef<number>(step);
+
+  const writeDraftToStorage = useCallback((s: WizardState) => {
     if (typeof window === 'undefined') return;
     try {
       if (
-        step === 1 &&
-        !fileName &&
-        rawRows.length === 0 &&
-        editableRows.length === 0 &&
-        failedRows.length === 0 &&
-        !importSummary
+        s.step === 1 &&
+        !s.fileName &&
+        s.rawRows.length === 0 &&
+        s.editableRows.length === 0 &&
+        s.failedRows.length === 0 &&
+        !s.importSummary
       ) {
-        window.sessionStorage.removeItem('csv_import_wizard_draft');
+        window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+        window.sessionStorage.removeItem(RAW_ROWS_STORAGE_KEY);
         return;
       }
-      const persisted: CsvImportPersistedState = {
-        step,
-        fileName,
-        csvHeaders,
-        rawRows,
-        guestNameCol,
-        guestFirstNameCol,
-        guestLastNameCol,
-        codeCol,
-        emailCol,
-        phoneCol,
-        addressLine1Col,
-        addressLine2Col,
-        cityCol,
-        stateCol,
-        zipCodeCol,
-        countryCol,
-        dietaryNotesCol,
-        plusOneCol,
-        plusOneNameCol,
-        plusOneFirstNameCol,
-        plusOneLastNameCol,
-        householdNameCol,
-        partyGroupCol,
-        partyTagsCol,
-        selectedExtraCols,
-        groupByHousehold,
-        collisionStrategy,
-        editableRows,
-        failedRows,
-        importSummary,
+      // Column mapping fields store CSV header names (not guest values); derive them from descriptors
+      const columnMappings = Object.fromEntries(
+        STEP_2_COLUMN_DESCRIPTORS.map(({ field }) => [field, s[field]])
+      ) as Pick<CsvImportDraftPayload, CsvColumnMappingField>;
+      const persisted: CsvImportDraftPayload = {
+        step: s.step,
+        fileName: s.fileName,
+        csvHeaders: s.csvHeaders,
+        ...columnMappings,
+        selectedExtraCols: s.selectedExtraCols,
+        groupByHousehold: s.groupByHousehold,
+        collisionStrategy: s.collisionStrategy,
+        editableRows: s.editableRows,
+        failedRows: s.failedRows,
+        importSummary: s.importSummary,
       };
-      window.sessionStorage.setItem('csv_import_wizard_draft', JSON.stringify(persisted));
+      window.sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(persisted));
     } catch (err) {
-      console.warn('Failed to write key "csv_import_wizard_draft" to sessionStorage:', err);
+      console.warn(`Failed to write key "${DRAFT_STORAGE_KEY}" to sessionStorage:`, err);
+    }
+  }, []);
+
+  const flushPendingDraftSave = useCallback(() => {
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    if (pendingDraftRef.current) {
+      const pending = pendingDraftRef.current;
+      pendingDraftRef.current = null;
+      writeDraftToStorage(pending);
+    }
+  }, [writeDraftToStorage]);
+
+  // Persist rawRows separately so Step 3 edits do not re-serialize raw CSV data
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (rawRows.length === 0) {
+        window.sessionStorage.removeItem(RAW_ROWS_STORAGE_KEY);
+      } else {
+        window.sessionStorage.setItem(RAW_ROWS_STORAGE_KEY, JSON.stringify(rawRows));
+      }
+    } catch (err) {
+      console.warn(`Failed to write key "${RAW_ROWS_STORAGE_KEY}" to sessionStorage:`, err);
+    }
+  }, [rawRows]);
+
+  // Sync compact draft state to sessionStorage (debounced during Step 3 edits)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const isStep3Edit = step === 3 && lastPersistedStepRef.current === 3;
+    lastPersistedStepRef.current = step;
+
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+
+    if (isStep3Edit) {
+      pendingDraftRef.current = stateRef.current;
+      draftSaveTimerRef.current = setTimeout(() => {
+        draftSaveTimerRef.current = null;
+        const latest = pendingDraftRef.current;
+        pendingDraftRef.current = null;
+        if (latest) {
+          writeDraftToStorage(latest);
+        }
+      }, DRAFT_SAVE_DEBOUNCE_MS);
+    } else {
+      pendingDraftRef.current = null;
+      writeDraftToStorage(stateRef.current);
     }
   }, [
     step,
     fileName,
     csvHeaders,
-    rawRows,
+    rawRows.length,
     guestNameCol,
     guestFirstNameCol,
     guestLastNameCol,
@@ -1516,13 +1597,28 @@ export function CsvImportWizardModal({
     editableRows,
     failedRows,
     importSummary,
+    writeDraftToStorage,
   ]);
 
-  const setStep = (s: 1 | 2 | 3 | 4) => dispatch({ type: 'SET_STEP', step: s });
+  // Flush any pending debounced draft save on unmount
+  useEffect(() => {
+    return () => {
+      flushPendingDraftSave();
+    };
+  }, [flushPendingDraftSave]);
+
+  const setStep = (s: 1 | 2 | 3 | 4) => {
+    if (s !== stateRef.current.step) {
+      flushPendingDraftSave();
+    }
+    dispatch({ type: 'SET_STEP', step: s });
+  };
   const setCollisionStrategy = (strategy: 'skip' | 'update' | 'reject') =>
     dispatch({ type: 'SET_COLLISION_STRATEGY', strategy });
-  const setStatusFilter = (filter: 'all' | 'valid' | 'invalid' | 'duplicate' | 'update' | 'skip') =>
+  const setStatusFilter = (filter: 'all' | 'valid' | 'invalid' | 'duplicate' | 'update' | 'skip') => {
+    setCurrentPage(1);
     dispatch({ type: 'SET_STATUS_FILTER', filter });
+  };
   const toggleExtraCol = (header: string) => dispatch({ type: 'TOGGLE_EXTRA_COL', header });
 
   const handleDownloadSample = () => {
@@ -1574,6 +1670,7 @@ export function CsvImportWizardModal({
         return;
       }
 
+      setCurrentPage(1);
       dispatch({
         type: 'FILE_UPLOADED',
         fileName: file.name,
@@ -1690,6 +1787,7 @@ export function CsvImportWizardModal({
       existingDbSetRef.current
     );
 
+    setCurrentPage(1);
     dispatch({
       type: 'CONFIRM_MAPPING',
       editableRows: mappedRows,
@@ -1952,6 +2050,15 @@ export function CsvImportWizardModal({
     return validatedRows;
   }, [validatedRows, statusFilter]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / STEP_3_PAGE_SIZE));
+  const effectivePage = Math.min(currentPage, totalPages);
+  const pageStartIndex = (effectivePage - 1) * STEP_3_PAGE_SIZE;
+  const pageEndIndex = Math.min(pageStartIndex + STEP_3_PAGE_SIZE, filteredRows.length);
+  const paginatedRows = useMemo(
+    () => filteredRows.slice(pageStartIndex, pageStartIndex + STEP_3_PAGE_SIZE),
+    [filteredRows, pageStartIndex]
+  );
+
   const handleCellEdit = useCallback((
     index: number,
     field: EditableField,
@@ -1969,6 +2076,8 @@ export function CsvImportWizardModal({
   }, [dispatch]);
 
   const handleCommitBatch = async () => {
+    flushPendingDraftSave();
+
     if (stateRef.current.editableRows.length === 0) {
       addToast('No records to import.', 'error');
       return;
@@ -2070,13 +2179,20 @@ export function CsvImportWizardModal({
   };
 
   const handleResetModal = useCallback(() => {
+    if (draftSaveTimerRef.current) {
+      clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    pendingDraftRef.current = null;
     if (typeof window !== 'undefined') {
       try {
-        window.sessionStorage.removeItem('csv_import_wizard_draft');
+        window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+        window.sessionStorage.removeItem(RAW_ROWS_STORAGE_KEY);
       } catch (err) {
         console.warn('Failed to clear sessionStorage:', err);
       }
     }
+    setCurrentPage(1);
     dispatch({ type: 'RESET_MODAL' });
     onClose();
   }, [dispatch, onClose]);
@@ -2528,7 +2644,7 @@ export function CsvImportWizardModal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
-                  {filteredRows.map((row) => {
+                  {paginatedRows.map((row) => {
                     const realIdx = row.rowIndex - 1;
                     return (
                       <EditableTableRow
@@ -2552,6 +2668,39 @@ export function CsvImportWizardModal({
                 </tbody>
               </table>
             </div>
+
+            {filteredRows.length > STEP_3_PAGE_SIZE && (
+              <nav
+                aria-label="Preview table pagination"
+                className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 dark:text-zinc-300"
+              >
+                <span>
+                  Showing {pageStartIndex + 1}–{pageEndIndex} of {filteredRows.length} rows (Page {effectivePage} of {totalPages})
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage(Math.max(1, effectivePage - 1))}
+                    disabled={effectivePage <= 1}
+                    aria-label="Previous page"
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage(Math.min(totalPages, effectivePage + 1))}
+                    disabled={effectivePage >= totalPages}
+                    aria-label="Next page"
+                  >
+                    Next
+                  </Button>
+                </div>
+              </nav>
+            )}
 
             <div className="flex justify-between items-center pt-2">
               <Button variant="secondary" onClick={() => setStep(2)} disabled={isSubmitting}>

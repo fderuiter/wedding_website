@@ -43,6 +43,67 @@ import { isDemoRuntimeFlagActive } from '@/lib/demo/runtimeFlag';
 import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
 type RegistryLayoutVariant = 'desktop' | 'mobile';
+type RegistryStatusFilter = 'all' | 'pending-holds' | 'claimed' | 'available' | 'most-wanted';
+
+const REGISTRY_STATUS_FILTER_OPTIONS: ReadonlyArray<{
+  id: RegistryStatusFilter;
+  label: string;
+}> = [
+  { id: 'all', label: 'All' },
+  { id: 'pending-holds', label: 'Pending Holds' },
+  { id: 'claimed', label: 'Claimed / Funded' },
+  { id: 'available', label: 'Available' },
+  { id: 'most-wanted', label: 'Most Wanted' },
+];
+
+function parseInitialRegistryStatusFilter(): RegistryStatusFilter {
+  if (typeof window === 'undefined') return 'all';
+  try {
+    const param = new URLSearchParams(window.location.search).get('filter');
+    if (
+      param === 'pending-holds' ||
+      param === 'claimed' ||
+      param === 'available' ||
+      param === 'most-wanted'
+    ) {
+      return param;
+    }
+  } catch {
+    // Ignore URL parsing errors
+  }
+  return 'all';
+}
+
+function itemHasPendingHold(item: RegistryItem): boolean {
+  return (item.contributors || []).some(
+    (c) => normalizeContributorStatus(c.status) === 'RESERVED'
+  );
+}
+
+function itemMatchesStatusFilter(item: RegistryItem, filter: RegistryStatusFilter): boolean {
+  switch (filter) {
+    case 'pending-holds':
+      return itemHasPendingHold(item);
+    case 'claimed':
+      return Boolean(item.purchased);
+    case 'available':
+      return !item.purchased;
+    case 'most-wanted':
+      return Boolean(item.isMostWanted);
+    case 'all':
+    default:
+      return true;
+  }
+}
+
+function itemMatchesSearchQuery(item: RegistryItem, normalizedQuery: string): boolean {
+  if (!normalizedQuery) return true;
+  if ((item.name || '').toLowerCase().includes(normalizedQuery)) return true;
+  if ((item.category || '').toLowerCase().includes(normalizedQuery)) return true;
+  return (item.contributors || []).some((c) =>
+    (c.name || '').toLowerCase().includes(normalizedQuery)
+  );
+}
 
 interface PreparedRegistryItem {
   item: RegistryItem;
@@ -339,15 +400,23 @@ const ContributionsList = memo(function ContributionsList({
 const RegistryItemDragHandle = memo(function RegistryItemDragHandle({
   dragHandleProps,
   itemLabel,
+  disabled = false,
 }: {
   dragHandleProps: DraggableProvidedDragHandleProps | null | undefined;
   itemLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <div
-      {...dragHandleProps}
-      aria-label={`Reorder ${itemLabel}`}
-      className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded p-1 transition-colors"
+      {...(disabled ? {} : dragHandleProps)}
+      aria-label={disabled ? `Reordering disabled for ${itemLabel}` : `Reorder ${itemLabel}`}
+      aria-disabled={disabled ? 'true' : undefined}
+      tabIndex={disabled ? -1 : dragHandleProps?.tabIndex}
+      className={
+        disabled
+          ? 'text-gray-500 dark:text-gray-400 opacity-40 cursor-not-allowed rounded p-1'
+          : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded p-1 transition-colors'
+      }
     >
       <Icon name="DragHandle" className="h-5 w-5" />
     </div>
@@ -700,6 +769,7 @@ interface RegistryItemRowProps {
   isPriority: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
+  isReorderDisabled: boolean;
   itemLabel: string;
   isUnconfiguredFund: boolean;
   canResetClaims: boolean;
@@ -729,6 +799,7 @@ const DesktopRegistryItemRow = memo(function DesktopRegistryItemRow({
   isPriority,
   canMoveUp,
   canMoveDown,
+  isReorderDisabled,
   itemLabel,
   isUnconfiguredFund,
   canResetClaims,
@@ -770,7 +841,7 @@ const DesktopRegistryItemRow = memo(function DesktopRegistryItemRow({
   );
 
   return (
-    <Draggable draggableId={item.id} index={index}>
+    <Draggable draggableId={item.id} index={index} isDragDisabled={isReorderDisabled}>
       {(draggableProvided) => (
         <TableRow
           ref={draggableProvided.innerRef}
@@ -781,6 +852,7 @@ const DesktopRegistryItemRow = memo(function DesktopRegistryItemRow({
               <RegistryItemDragHandle
                 dragHandleProps={draggableProvided.dragHandleProps}
                 itemLabel={itemLabel}
+                disabled={isReorderDisabled}
               />
               <RegistryItemMoveButtons
                 itemLabel={itemLabel}
@@ -847,6 +919,7 @@ const MobileRegistryItemRow = memo(function MobileRegistryItemRow({
   isPriority,
   canMoveUp,
   canMoveDown,
+  isReorderDisabled,
   itemLabel,
   isUnconfiguredFund,
   canResetClaims,
@@ -888,7 +961,7 @@ const MobileRegistryItemRow = memo(function MobileRegistryItemRow({
   );
 
   return (
-    <Draggable draggableId={item.id} index={index}>
+    <Draggable draggableId={item.id} index={index} isDragDisabled={isReorderDisabled}>
       {(draggableProvided) => (
         <div
           ref={draggableProvided.innerRef}
@@ -901,6 +974,7 @@ const MobileRegistryItemRow = memo(function MobileRegistryItemRow({
                 <RegistryItemDragHandle
                   dragHandleProps={draggableProvided.dragHandleProps}
                   itemLabel={itemLabel}
+                  disabled={isReorderDisabled}
                 />
                 <span className="font-bold text-lg text-primary">{item.name}</span>
               </div>
@@ -1367,6 +1441,11 @@ export default function AdminRegistryPage() {
     [confirm, performContributorAction, addToast]
   );
 
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<RegistryStatusFilter>(
+    parseInitialRegistryStatusFilter
+  );
+
   const safeItems = useMemo<RegistryItem[]>(
     () => (Array.isArray(items) ? items : []),
     [items]
@@ -1383,6 +1462,45 @@ export default function AdminRegistryPage() {
     () => [...mostWantedItems, ...standardItems],
     [mostWantedItems, standardItems]
   );
+
+  const registrySummary = useMemo(() => {
+    let totalFunded = 0;
+    let pendingHoldsCount = 0;
+    let claimedCount = 0;
+    let mostWantedCount = 0;
+
+    for (const item of safeItems) {
+      totalFunded += Math.max(0, Number(item.amountContributed) || 0);
+      if (item.purchased) claimedCount += 1;
+      if (item.isMostWanted) mostWantedCount += 1;
+      for (const contributor of item.contributors || []) {
+        if (normalizeContributorStatus(contributor.status) === 'RESERVED') {
+          pendingHoldsCount += 1;
+        }
+      }
+    }
+
+    return {
+      totalFunded: Math.round(totalFunded * 100) / 100,
+      pendingHoldsCount,
+      claimedCount,
+      totalCount: safeItems.length,
+      mostWantedCount,
+    };
+  }, [safeItems]);
+
+  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
+  const isFilteringActive = normalizedSearchQuery.length > 0 || statusFilter !== 'all';
+  const isFilteringActiveRef = useRef(isFilteringActive);
+  useEffect(() => {
+    isFilteringActiveRef.current = isFilteringActive;
+  }, [isFilteringActive]);
+
+  const handleResetFilters = useCallback(() => {
+    setSearchQuery('');
+    setStatusFilter('all');
+    setAnnouncement('Cleared registry search and status filters.');
+  }, []);
 
   const hasFundWithoutHandle = useMemo(
     () => safeItems.some(isFundMissingPaymentHandle),
@@ -1435,25 +1553,39 @@ export default function AdminRegistryPage() {
 
   const preparedItems = useMemo<PreparedRegistryItem[]>(
     () =>
-      orderedItems.map((item, index) => {
-        const isPriority = Boolean(item.isMostWanted);
-        const groupLength = isPriority ? mostWantedItems.length : standardItems.length;
-        const groupIndex = isPriority ? index : index - mostWantedItems.length;
+      orderedItems
+        .map((item, index) => {
+          const isPriority = Boolean(item.isMostWanted);
+          const groupLength = isPriority ? mostWantedItems.length : standardItems.length;
+          const groupIndex = isPriority ? index : index - mostWantedItems.length;
 
-        return {
-          item,
-          index,
-          isPriority,
-          groupIndex,
-          canMoveUp: groupIndex > 0,
-          canMoveDown: groupIndex < groupLength - 1,
-          itemLabel: item.name || item.id,
-          isUnconfiguredFund:
-            showUnconfiguredFundWarning && isFundMissingPaymentHandle(item),
-          canResetClaims: hasActiveClaimsOrFunding(item),
-        };
-      }),
-    [orderedItems, mostWantedItems.length, standardItems.length, showUnconfiguredFundWarning]
+          return {
+            item,
+            index,
+            isPriority,
+            groupIndex,
+            canMoveUp: !isFilteringActive && groupIndex > 0,
+            canMoveDown: !isFilteringActive && groupIndex < groupLength - 1,
+            itemLabel: item.name || item.id,
+            isUnconfiguredFund:
+              showUnconfiguredFundWarning && isFundMissingPaymentHandle(item),
+            canResetClaims: hasActiveClaimsOrFunding(item),
+          };
+        })
+        .filter(
+          (entry) =>
+            itemMatchesStatusFilter(entry.item, statusFilter) &&
+            itemMatchesSearchQuery(entry.item, normalizedSearchQuery)
+        ),
+    [
+      orderedItems,
+      mostWantedItems.length,
+      standardItems.length,
+      showUnconfiguredFundWarning,
+      isFilteringActive,
+      statusFilter,
+      normalizedSearchQuery,
+    ]
   );
 
   const catalogOrderRef = useRef({
@@ -1476,6 +1608,7 @@ export default function AdminRegistryPage() {
 
   const handleMoveItem = useCallback(
     async (index: number, direction: 'up' | 'down') => {
+      if (isFilteringActiveRef.current) return;
       const {
         orderedItems: currentOrderedItems,
         mostWantedCount,
@@ -1513,6 +1646,7 @@ export default function AdminRegistryPage() {
 
   const handleDragEnd = useCallback(
     async (result: DropResult) => {
+      if (isFilteringActiveRef.current) return;
       if (!result.destination) return;
 
       const sourceIndex = result.source.index;
@@ -1635,19 +1769,114 @@ export default function AdminRegistryPage() {
   return (
     <div className="py-10">
       <div className="max-w-5xl mx-auto">
-        <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
-          <div>
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
+          <div className="min-w-0">
             <h1 className="text-4xl font-extrabold text-primary tracking-tight drop-shadow-lg">
               Gift Registry
             </h1>
-            <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+            <p className="text-sm text-gray-600 dark:text-gray-300 mt-1">
               Manage gifts, cash funds, linked store registries, priority ordering, and verified guest contributions.
             </p>
           </div>
-          <Button onClick={handleAddNewItem}>
-            Add New Item
-          </Button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <Link
+              href="/admin/dashboard/thank-you-notes"
+              data-testid="registry-header-thank-you-link"
+              className="inline-flex items-center justify-center rounded-lg bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 px-3.5 py-2 text-sm font-medium text-gray-800 dark:text-gray-100 shadow-sm hover:border-primary hover:text-primary dark:hover:border-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+            >
+              Thank-You Notes
+            </Link>
+            <Link
+              href="/admin/dashboard/settings"
+              data-testid="registry-header-settings-link"
+              className="inline-flex items-center justify-center rounded-lg bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 px-3.5 py-2 text-sm font-medium text-gray-800 dark:text-gray-100 shadow-sm hover:border-primary hover:text-primary dark:hover:border-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+            >
+              Registry Settings
+            </Link>
+            <Button onClick={handleAddNewItem}>
+              Add New Item
+            </Button>
+          </div>
         </div>
+
+        {/* Live Registry Summary Strip (computed in-memory from loaded items) */}
+        <section
+          aria-label="Registry Metrics Summary"
+          data-testid="registry-summary-strip"
+          className="mb-6 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-sm overflow-hidden"
+        >
+          <div className="grid grid-cols-2 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-gray-200 dark:divide-gray-700">
+            <div
+              data-testid="registry-summary-total-funded"
+              className="px-5 py-3.5 flex flex-col justify-center"
+            >
+              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">
+                {formatCurrency(registrySummary.totalFunded)}
+              </span>
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 mt-0.5">
+                Total Funded
+              </span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="registry-summary-pending-holds"
+              aria-pressed={statusFilter === 'pending-holds'}
+              aria-label={`Filter by Pending Holds (${registrySummary.pendingHoldsCount})`}
+              onClick={() => setStatusFilter('pending-holds')}
+              className={`px-5 py-3.5 flex flex-col justify-center text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
+                statusFilter === 'pending-holds'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 ring-2 ring-inset ring-amber-500/80 dark:ring-amber-400/70'
+                  : registrySummary.pendingHoldsCount > 0
+                    ? 'bg-amber-50/50 dark:bg-amber-950/25 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                    : 'hover:bg-gray-50 dark:hover:bg-gray-700/50'
+              }`}
+            >
+              <span
+                className={`text-xl font-bold tracking-tight ${
+                  registrySummary.pendingHoldsCount > 0 || statusFilter === 'pending-holds'
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : 'text-gray-900 dark:text-gray-100'
+                }`}
+              >
+                {registrySummary.pendingHoldsCount}
+              </span>
+              <span
+                className={`text-xs font-semibold mt-0.5 ${
+                  registrySummary.pendingHoldsCount > 0 || statusFilter === 'pending-holds'
+                    ? 'text-amber-900 dark:text-amber-200'
+                    : 'text-gray-600 dark:text-gray-300'
+                }`}
+              >
+                Pending Holds
+              </span>
+            </button>
+
+            <div
+              data-testid="registry-summary-claimed"
+              className="px-5 py-3.5 flex flex-col justify-center"
+            >
+              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">
+                {registrySummary.claimedCount} of {registrySummary.totalCount}
+              </span>
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 mt-0.5">
+                Claimed Gifts
+              </span>
+            </div>
+
+            <div
+              data-testid="registry-summary-most-wanted"
+              className="px-5 py-3.5 flex flex-col justify-center"
+            >
+              <span className="text-xl font-bold text-gray-900 dark:text-gray-100 tracking-tight">
+                {registrySummary.mostWantedCount}
+              </span>
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 mt-0.5">
+                Most Wanted
+              </span>
+            </div>
+          </div>
+        </section>
 
         <LiveStatusRegion data-testid="registry-live-announcement">
           {announcement}
@@ -1731,8 +1960,95 @@ export default function AdminRegistryPage() {
           onAnnounce={setAnnouncement}
         />
 
+        {/* Search and Status Filter Toolbar */}
+        <section
+          aria-label="Filter Registry Items"
+          data-testid="registry-filter-toolbar"
+          className="mb-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+        >
+          <div className="relative w-full lg:w-72">
+            <Icon
+              name="Search"
+              className="w-4 h-4 text-gray-500 dark:text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            />
+            <Input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search items or contributors..."
+              aria-label="Search registry items, categories, or contributors"
+              data-testid="registry-search-input"
+              className="w-full pl-9 pr-3 py-1.5 text-sm"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-label="Filter registry items by status"
+              className="inline-flex flex-wrap items-center bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-0.5 shadow-sm text-xs font-medium"
+            >
+              {REGISTRY_STATUS_FILTER_OPTIONS.map((option) => {
+                const isActive = statusFilter === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-testid={`registry-filter-${option.id}`}
+                    aria-pressed={isActive}
+                    onClick={() => setStatusFilter(option.id)}
+                    className={`px-3 py-1.5 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 ${
+                      isActive
+                        ? 'bg-primary text-white font-semibold shadow-sm'
+                        : 'text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isFilteringActive && (
+              <span
+                data-testid="registry-reorder-disabled-hint"
+                className="text-xs text-gray-600 dark:text-gray-300 italic"
+              >
+                Clear filters to reorder items
+              </span>
+            )}
+          </div>
+        </section>
+
         {/* Active Viewport Drag-and-Drop Layout: Table for Desktop, Cards for Mobile */}
-        {layoutVariant === 'desktop' ? (
+        {safeItems.length > 0 && preparedItems.length === 0 ? (
+          <div
+            data-testid="registry-filtered-empty-state"
+            className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-6 py-10 text-center shadow-sm space-y-3"
+          >
+            <Icon
+              name="SearchX"
+              className="w-8 h-8 mx-auto text-gray-500 dark:text-gray-400"
+            />
+            <p className="text-base font-semibold text-gray-900 dark:text-gray-100">
+              No registry items match your current filters.
+            </p>
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              Try a different search term or reset your status filter to view all registry items.
+            </p>
+            <div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="registry-reset-filters-button"
+                onClick={handleResetFilters}
+              >
+                Reset Filters
+              </Button>
+            </div>
+          </div>
+        ) : layoutVariant === 'desktop' ? (
           <div className="hidden md:block">
             <div className="overflow-x-auto rounded-xl shadow-lg bg-white dark:bg-gray-800 border border-primary dark:border-gray-700">
               <DragDropContext onDragEnd={handleDragEnd}>
@@ -1748,7 +2064,10 @@ export default function AdminRegistryPage() {
                       <TableHead>Actions</TableHead>
                     </TableRow>
                   </TableHeader>
-                  <Droppable droppableId="desktop-registry-items">
+                  <Droppable
+                    droppableId="desktop-registry-items"
+                    isDropDisabled={isFilteringActive}
+                  >
                     {(droppableProvided) => (
                       <TableBody
                         ref={getMergedRefCallback(desktopContainerRef, droppableProvided.innerRef)}
@@ -1772,6 +2091,7 @@ export default function AdminRegistryPage() {
                               isPriority={isPriority}
                               canMoveUp={canMoveUp}
                               canMoveDown={canMoveDown}
+                              isReorderDisabled={isFilteringActive}
                               itemLabel={itemLabel}
                               isUnconfiguredFund={isUnconfiguredFund}
                               canResetClaims={canResetClaims}
@@ -1801,7 +2121,10 @@ export default function AdminRegistryPage() {
           </div>
         ) : (
           <DragDropContext onDragEnd={handleDragEnd}>
-            <Droppable droppableId="mobile-registry-items">
+            <Droppable
+              droppableId="mobile-registry-items"
+              isDropDisabled={isFilteringActive}
+            >
               {(droppableProvided) => (
                 <div
                   className="md:hidden space-y-6"
@@ -1826,6 +2149,7 @@ export default function AdminRegistryPage() {
                         isPriority={isPriority}
                         canMoveUp={canMoveUp}
                         canMoveDown={canMoveDown}
+                        isReorderDisabled={isFilteringActive}
                         itemLabel={itemLabel}
                         isUnconfiguredFund={isUnconfiguredFund}
                         canResetClaims={canResetClaims}

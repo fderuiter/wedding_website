@@ -1557,4 +1557,35 @@ describe('ThankYouNotesPage', () => {
 
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('renders address label export menu items with focus-visible ring and forced-colors outline classes without focus:outline-none', async () => {
+    render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+    });
+
+    const trigger = screen.getByRole('button', { name: /Export Address Labels/i });
+    fireEvent.click(trigger);
+
+    const avery5160 = screen.getByRole('menuitem', { name: /Avery 5160 PDF/i });
+    const avery5163 = screen.getByRole('menuitem', { name: /Avery 5163 PDF/i });
+
+    for (const item of [avery5160, avery5163]) {
+      expect(item).not.toHaveClass('focus:outline-none');
+      expect(item).toHaveClass(
+        'focus-visible:outline-none',
+        'focus-visible:ring-2',
+        'focus-visible:ring-inset',
+        'focus-visible:ring-[var(--color-focus-ring,var(--color-primary,#B91C1C))]',
+        'focus-visible:forced-colors:outline',
+        'focus-visible:forced-colors:outline-2',
+        'focus-visible:forced-colors:-outline-offset-2'
+      );
+    }
+  });
 });
