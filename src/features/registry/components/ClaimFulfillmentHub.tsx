@@ -8,6 +8,7 @@ import {
   BUTTON_DEFAULT_STYLE,
   getButtonClassName,
 } from '@/components/ui/Button';
+import { useDialogRequestClose } from '@/components/ui/Dialog';
 import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
@@ -19,6 +20,7 @@ import { useGuestSession } from '../context/GuestSessionContext';
 import { ContributorLifecycleBadge } from './ContributorLifecycleBadge';
 import {
   readStoredSessionClaimHolds,
+  reconcileStoredSessionClaimHolds,
   removeStoredSessionClaimHoldByToken,
   removeStoredSessionClaimHoldsByTokens,
   subscribeClaimHubStorage,
@@ -170,6 +172,8 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   onItemUpdated,
   onHoldsChanged,
 }) => {
+  const dialogRequestClose = useDialogRequestClose();
+  const handleRequestClose = dialogRequestClose ?? onClose;
   const token = initialToken.trim();
   const {
     isVerified: isHouseholdVerified,
@@ -276,8 +280,9 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
       .then((raw) => {
         if (!active) return;
         const normalized = normalizeClaimResponse(raw, token);
-        if (!token && extraTokens.length > 0 && normalized.holds.length === 0) {
-          removeStoredSessionClaimHoldsByTokens(extraTokens);
+        const queriedTokens = [...(token ? [token] : []), ...extraTokens];
+        if (queriedTokens.length > 0) {
+          reconcileStoredSessionClaimHolds(queriedTokens, normalized.holds);
         }
         setFetchState({ key: requestKey, hubData: normalized, error: null });
         setSelectedId((prev) => {
@@ -740,12 +745,12 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
             {hubData?.coupleNames || 'the couple'}.
           </p>
         </div>
-        {mode === 'modal' && onClose && (
+        {mode === 'modal' && handleRequestClose && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            onClick={onClose}
+            onClick={handleRequestClose}
             aria-label="Close modal"
             className="shrink-0 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700"
           >
@@ -829,12 +834,12 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
             </p>
           </div>
 
-          {mode === 'modal' && onClose ? (
+          {mode === 'modal' && handleRequestClose ? (
             <Button
               type="button"
               variant="primary"
               size="md"
-              onClick={onClose}
+              onClick={handleRequestClose}
               className="w-full h-auto py-3 px-6 font-semibold"
               data-testid="claim-hub-browse-registry-action"
             >

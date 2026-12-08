@@ -635,7 +635,7 @@ function RegistryPageContent() {
                       type="button"
                       variant="outline"
                       data-testid="store-only-verify-household-button"
-                      onClick={openRecoveryModal}
+                      onClick={() => openRecoveryModal('verify')}
                     >
                       Verify Invitation Code
                     </Button>
