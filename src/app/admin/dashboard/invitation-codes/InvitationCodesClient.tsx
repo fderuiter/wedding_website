@@ -638,6 +638,7 @@ export default function InvitationCodesDashboardPage() {
   const [bulkSelectedSubEventIds, setBulkSelectedSubEventIds] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(INVITATION_DEFAULT_PAGE_SIZE);
+  const [expandedTextQuestionKeys, setExpandedTextQuestionKeys] = useState<Record<string, boolean>>({});
 
   const handleBatchSubEventAccess = async () => {
     if (selectedIds.length === 0) return;
@@ -2274,30 +2275,79 @@ export default function InvitationCodesDashboardPage() {
                 Custom RSVP Question Breakdown
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                {rsvpSummary.global.questionBreakdowns.map((q) => (
-                  <div
-                    key={`${q.subEventId}-${q.questionId}`}
-                    className="bg-gray-50 dark:bg-gray-700/40 p-2.5 rounded-lg border border-gray-100 dark:border-gray-700"
-                  >
-                    <div className="font-semibold text-gray-800 dark:text-gray-100">
-                      {q.subEventTitle}: {q.prompt}
+                {rsvpSummary.global.questionBreakdowns.map((q) => {
+                  const questionKey = `${q.subEventId}-${q.questionId}`;
+                  const isExpanded = Boolean(expandedTextQuestionKeys[questionKey]);
+                  const panelId = `rsvp-text-responses-${q.subEventId}-${q.questionId}`;
+                  const textResponses = q.textResponses ?? [];
+
+                  return (
+                    <div
+                      key={questionKey}
+                      className="bg-gray-50 dark:bg-gray-700/40 p-2.5 rounded-lg border border-gray-100 dark:border-gray-700"
+                    >
+                      <div className="font-semibold text-gray-800 dark:text-gray-100">
+                        {q.subEventTitle}: {q.prompt}
+                      </div>
+                      <div className="text-gray-600 dark:text-gray-300 mt-1 flex flex-wrap items-center gap-1.5">
+                        {q.type === 'choice'
+                          ? q.optionCounts.map(({ option, count }) => (
+                            <span
+                              key={option}
+                              className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800"
+                            >
+                              {option}: {count}
+                            </span>
+                          ))
+                          : (
+                            <>
+                              <span>
+                                {q.totalResponses} text{' '}
+                                {q.totalResponses === 1 ? 'response' : 'responses'}
+                              </span>
+                              {textResponses.length > 0 && (
+                                <button
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  aria-controls={panelId}
+                                  onClick={() =>
+                                    setExpandedTextQuestionKeys((prev) => ({
+                                      ...prev,
+                                      [questionKey]: !prev[questionKey],
+                                    }))
+                                  }
+                                  className="ml-auto text-xs font-medium text-primary hover:underline focus:outline-none focus:ring-2 focus:ring-primary/40 rounded px-1.5 py-0.5"
+                                >
+                                  {isExpanded ? 'Hide replies' : 'View replies'}
+                                </button>
+                              )}
+                            </>
+                          )}
+                      </div>
+                      {q.type !== 'choice' && isExpanded && textResponses.length > 0 && (
+                        <dl
+                          id={panelId}
+                          data-testid={`text-responses-panel-${q.questionId}`}
+                          className="mt-2 pt-2 border-t border-gray-200 dark:border-gray-600/60 space-y-1.5"
+                        >
+                          {textResponses.map((resp, idx) => (
+                            <div
+                              key={`${resp.invitationCodeId}-${idx}`}
+                              className="rounded bg-white dark:bg-gray-800/70 px-2 py-1.5 border border-gray-100 dark:border-gray-700/70"
+                            >
+                              <dt className="font-semibold text-gray-800 dark:text-gray-100">
+                                {resp.guestName}
+                              </dt>
+                              <dd className="text-gray-700 dark:text-gray-300 mt-0.5 break-words">
+                                {resp.answer}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      )}
                     </div>
-                    <div className="text-gray-600 dark:text-gray-300 mt-1 flex flex-wrap gap-1.5">
-                      {q.type === 'choice'
-                        ? q.optionCounts.map(({ option, count }) => (
-                          <span
-                            key={option}
-                            className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800"
-                          >
-                            {option}: {count}
-                          </span>
-                        ))
-                        : (
-                          <span>{q.totalResponses} text {q.totalResponses === 1 ? 'response' : 'responses'}</span>
-                        )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

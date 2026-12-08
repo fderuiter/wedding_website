@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { EnsureToastProvider } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
-import { FormGroup, Label, Input, Textarea } from '@/components/ui/forms';
+import { FormGroup, Label, Input, Select, Textarea, FormMessage } from '@/components/ui/forms';
 import {
   OPEN_PLUS_ONE_PLACEHOLDER,
   deriveHouseholdMembersFromInvitation,
@@ -21,6 +21,7 @@ import type {
   AdminSubEventRsvpOverrideItemDTO,
 } from '@/features/sub-events';
 import { cn } from '@/utils/cn';
+import { filterActiveCustomAnswers } from '@/utils/rsvpPrompts';
 import { withBasePath } from '@/lib/basePath';
 import {
   ADDRESS_LINE_MAX_LENGTH,
@@ -285,6 +286,7 @@ type GuestEditorFormProps =
     memberLiveRsvpSummaries?: Record<string, MemberLiveRsvpSummary>;
     rsvpOverrideSlot?: React.ReactNode;
     rsvpDirty?: boolean;
+    onValidateRsvpOverrides?: () => string | null;
     onSaveRsvpOverrides?: (_profileContext?: {
       guestName: string;
       plusOneFirstName: string | null;
@@ -719,6 +721,14 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
     if (fieldErrors.length > 0) {
       setValidationError(fieldErrors[0]);
       return;
+    }
+
+    if (props.mode === 'edit' && props.rsvpDirty && props.onValidateRsvpOverrides) {
+      const rsvpValidationError = props.onValidateRsvpOverrides();
+      if (rsvpValidationError) {
+        setValidationError(rsvpValidationError);
+        return;
+      }
     }
 
     setIsSaving(true);
@@ -1395,7 +1405,9 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       : [];
   });
   const [subEvents, setSubEvents] = useState<AdminInvitationRsvpsDetail['subEvents']>([]);
+  const [initialEventDrafts, setInitialEventDrafts] = useState<Record<string, EventRsvpDraft>>({});
   const [eventDrafts, setEventDrafts] = useState<Record<string, EventRsvpDraft>>({});
+  const [rsvpFieldErrors, setRsvpFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -1516,7 +1528,9 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
           setSharedCompanionNames(discoveredNames);
         }
         setSubEvents(detail.subEvents);
+        setInitialEventDrafts(initialDrafts);
         setEventDrafts(initialDrafts);
+        setRsvpFieldErrors({});
       })
       .catch(() => {
         // Ignore unmocked fetch in isolated unit tests
@@ -1736,7 +1750,151 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       return nextMap;
     });
     setClearAllPending(false);
+    setRsvpFieldErrors((prev) => {
+      const prefixKeys = Object.keys(prev).filter((k) => k.includes(`:${subEventId}:`));
+      if (prefixKeys.length === 0) return prev;
+      const next = { ...prev };
+      for (const k of prefixKeys) {
+        delete next[k];
+      }
+      return next;
+    });
     markRsvpDirty(true);
+  };
+
+  const areEventDraftsEqual = (
+    a: EventRsvpDraft | undefined,
+    b: EventRsvpDraft | undefined
+  ): boolean => {
+    const emptyDraft: EventRsvpDraft = {
+      status: 'unresponded',
+      plusOneCount: 0,
+      plusOneNames: [],
+      mealSelections: [],
+      dietaryNotes: '',
+      customAnswers: {},
+    };
+    const left = a ?? emptyDraft;
+    const right = b ?? emptyDraft;
+    if (left.status !== right.status) return false;
+    if (left.plusOneCount !== right.plusOneCount) return false;
+    if (left.dietaryNotes.trim() !== right.dietaryNotes.trim()) return false;
+    if (Boolean(left.useMemberRsvps) !== Boolean(right.useMemberRsvps)) return false;
+
+    const leftNames = left.plusOneNames.slice(0, Math.max(0, left.plusOneCount)).map((n) => n.trim());
+    const rightNames = right.plusOneNames.slice(0, Math.max(0, right.plusOneCount)).map((n) => n.trim());
+    if (leftNames.length !== rightNames.length || leftNames.some((n, i) => n !== rightNames[i])) {
+      return false;
+    }
+
+    const leftMeals = left.mealSelections.slice(0, 1 + Math.max(0, left.plusOneCount));
+    const rightMeals = right.mealSelections.slice(0, 1 + Math.max(0, right.plusOneCount));
+    if (leftMeals.length !== rightMeals.length || leftMeals.some((m, i) => (m ?? '') !== (rightMeals[i] ?? ''))) {
+      return false;
+    }
+
+    const leftAnswerEntries = Object.entries(left.customAnswers)
+      .map(([k, v]) => [k, v.trim()] as const)
+      .filter(([, v]) => v.length > 0)
+      .sort(([aKey], [bKey]) => aKey.localeCompare(bKey));
+    const rightAnswerEntries = Object.entries(right.customAnswers)
+      .map(([k, v]) => [k, v.trim()] as const)
+      .filter(([, v]) => v.length > 0)
+      .sort(([aKey], [bKey]) => aKey.localeCompare(bKey));
+    if (
+      leftAnswerEntries.length !== rightAnswerEntries.length ||
+      leftAnswerEntries.some(
+        ([k, v], i) => k !== rightAnswerEntries[i][0] || v !== rightAnswerEntries[i][1]
+      )
+    ) {
+      return false;
+    }
+
+    if (left.useMemberRsvps || right.useMemberRsvps) {
+      const leftMembers = left.memberRsvps ?? [];
+      const rightMembers = right.memberRsvps ?? [];
+      if (leftMembers.length !== rightMembers.length) return false;
+      for (let i = 0; i < leftMembers.length; i++) {
+        const lm = leftMembers[i];
+        const rm = rightMembers[i];
+        if (
+          lm.householdMemberId !== rm.householdMemberId ||
+          lm.status !== rm.status ||
+          (lm.mealOptionId ?? '') !== (rm.mealOptionId ?? '') ||
+          lm.dietaryNotes.trim() !== rm.dietaryNotes.trim()
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  };
+
+  const validateRsvpOverrides = (): string | null => {
+    if (!rsvpDirty || clearAllPending || subEvents.length === 0) {
+      setRsvpFieldErrors({});
+      return null;
+    }
+
+    const nextErrors: Record<string, string> = {};
+    let firstError: string | null = null;
+    const recordError = (key: string, message: string) => {
+      nextErrors[key] = message;
+      if (!firstError) {
+        firstError = message;
+      }
+    };
+
+    for (const se of subEvents) {
+      const draft = eventDrafts[se.id];
+      const baseline = initialEventDrafts[se.id];
+      if (!draft || areEventDraftsEqual(draft, baseline)) continue;
+      if (draft.status === 'unresponded' || draft.status === 'clear') continue;
+
+      const validMealIds = new Set(se.mealOptions.map((opt) => opt.id));
+      if (draft.useMemberRsvps && Array.isArray(draft.memberRsvps)) {
+        for (const mr of draft.memberRsvps) {
+          if (
+            mr.status === 'attending' &&
+            mr.mealOptionId &&
+            se.mealOptions.length > 0 &&
+            !validMealIds.has(mr.mealOptionId)
+          ) {
+            recordError(
+              `member-meal:${se.id}:${mr.householdMemberId}`,
+              `Selected meal option is no longer available for "${se.title}". Please choose an active meal option.`
+            );
+          }
+        }
+      } else if (draft.status === 'attending' && se.mealOptions.length > 0) {
+        const partySize = 1 + Math.max(0, draft.plusOneCount);
+        for (let idx = 0; idx < partySize; idx++) {
+          const mealId = draft.mealSelections[idx];
+          if (mealId && !validMealIds.has(mealId)) {
+            recordError(
+              `meal:${se.id}:${idx}`,
+              `Selected meal option is no longer available for "${se.title}". Please choose an active meal option.`
+            );
+          }
+        }
+      }
+
+      if (draft.status === 'attending' || draft.status === 'pending') {
+        for (const q of se.customQuestions) {
+          const rawVal = (draft.customAnswers[q.id] ?? '').trim();
+          if (q.type === 'choice' && rawVal && !q.options.includes(rawVal)) {
+            recordError(
+              `question:${se.id}:${q.id}`,
+              `Selected answer for "${q.prompt}" (${se.title}) is no longer available. Please choose an active option.`
+            );
+          }
+        }
+      }
+    }
+
+    setRsvpFieldErrors(nextErrors);
+    return firstError;
   };
 
   const handleSaveRsvpOverrides = async (profileContext?: {
@@ -1763,7 +1921,14 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       const rsvpsPayload: AdminSubEventRsvpOverrideItemDTO[] = [];
       for (const se of subEvents) {
         const draft = eventDrafts[se.id];
+        const baseline = initialEventDrafts[se.id];
         if (!draft || draft.status === 'unresponded') continue;
+        if (areEventDraftsEqual(draft, baseline)) continue;
+
+        const activeCustomAnswers = filterActiveCustomAnswers(
+          draft.customAnswers,
+          se.customQuestions
+        );
 
         if (draft.useMemberRsvps && Array.isArray(draft.memberRsvps) && draft.memberRsvps.length > 0) {
           const validMemberIds = new Set(
@@ -1805,7 +1970,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
             plusOneNames: derivedPoNames,
             mealSelections: derivedMeals,
             dietaryNotes: draft.dietaryNotes.trim() || null,
-            customAnswers: resolvedStatus !== 'declined' ? draft.customAnswers : {},
+            customAnswers: resolvedStatus !== 'declined' ? activeCustomAnswers : {},
             ...(persistedMemberRsvps.length > 0
               ? {
                 memberRsvps: persistedMemberRsvps.map((mr) => ({
@@ -1836,8 +2001,11 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
               ? draft.mealSelections.slice(0, 1 + poCount)
               : [],
           dietaryNotes: draft.dietaryNotes.trim() || null,
-          customAnswers: draft.status !== 'declined' ? draft.customAnswers : {},
+          customAnswers: draft.status !== 'declined' ? activeCustomAnswers : {},
         });
+      }
+      if (rsvpsPayload.length === 0) {
+        return;
       }
       bodyPayload = {
         invitationCodeId: guest.id,
@@ -1873,6 +2041,9 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       throw new Error(errBody?.error || 'Failed to save RSVP overrides.');
     }
 
+    setInitialEventDrafts(eventDrafts);
+    setRsvpFieldErrors({});
+    markRsvpDirty(false);
     onRsvpUpdated?.();
   };
 
@@ -1926,7 +2097,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <FormGroup>
             <Label htmlFor="guest-overall-rsvp-status">Overall RSVP Status</Label>
-            <select
+            <Select
               id="guest-overall-rsvp-status"
               aria-label="Overall RSVP Status"
               value={overallStatus}
@@ -1934,12 +2105,11 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                 setOverallStatus(e.target.value as 'attending' | 'declined' | 'pending');
                 markRsvpDirty(true);
               }}
-              className={selectControlClassName}
             >
               <option value="pending">Pending</option>
               <option value="attending">Attending</option>
               <option value="declined">Declined</option>
-            </select>
+            </Select>
           </FormGroup>
 
           {overallStatus === 'attending' && (
@@ -2012,8 +2182,12 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                     </span>
                   </div>
 
-                  <div className="w-48">
-                    <select
+                  <FormGroup className="mb-0 w-48">
+                    <Label htmlFor={`rsvp-status-${se.id}`} className="sr-only">
+                      {`RSVP status for ${se.title}`}
+                    </Label>
+                    <Select
+                      id={`rsvp-status-${se.id}`}
                       aria-label={`RSVP status for ${se.title}`}
                       value={draft.status}
                       onChange={(e) => {
@@ -2023,15 +2197,14 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                           status: nextStatus,
                         }));
                       }}
-                      className={selectControlClassName}
                     >
                       <option value="unresponded">No Response</option>
                       <option value="attending">Attending</option>
                       <option value="declined">Declined</option>
                       <option value="pending">Pending</option>
                       <option value="clear">Clear Response</option>
-                    </select>
-                  </div>
+                    </Select>
+                  </FormGroup>
                 </div>
 
                 {draft.status === 'attending' && (
@@ -2122,7 +2295,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                 <Label htmlFor={statusSelectId} className="sr-only">
                                   {`Member status for ${memberDisplayLabel} (${se.title})`}
                                 </Label>
-                                <select
+                                <Select
                                   id={statusSelectId}
                                   aria-label={`Member status for ${memberDisplayLabel} (${se.title})`}
                                   value={mr.status}
@@ -2155,58 +2328,75 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                       return { ...prev, memberRsvps: nextList };
                                     });
                                   }}
-                                  className={selectControlClassName}
                                 >
                                   <option value="attending">Attending</option>
                                   <option value="declined">Declined</option>
                                   <option value="pending">Pending</option>
-                                </select>
+                                </Select>
                               </FormGroup>
 
-                              {se.mealOptions.length > 0 && (
-                                <FormGroup className="mb-0">
-                                  <Label htmlFor={mealSelectId} className="sr-only">
-                                    {`Member meal for ${memberDisplayLabel} (${se.title})`}
-                                  </Label>
-                                  <select
-                                    id={mealSelectId}
-                                    aria-label={`Member meal for ${memberDisplayLabel} (${se.title})`}
-                                    disabled={mr.status !== 'attending'}
-                                    value={mr.status === 'attending' ? mr.mealOptionId : ''}
-                                    onChange={(e) => {
-                                      const nextMeal = e.target.value;
-                                      updateEventDraft(se.id, (prev) => {
-                                        const baseList =
-                                          prev.memberRsvps ??
-                                          membersDraftSnapshot.map((m) => ({
-                                            householdMemberId: m.id,
-                                            status: 'pending' as const,
-                                            mealOptionId: '',
-                                            dietaryNotes: '',
-                                          }));
-                                        const nextList = baseList.map((row) =>
-                                          row.householdMemberId === member.id
-                                            ? { ...row, mealOptionId: nextMeal }
-                                            : row
-                                        );
-                                        return { ...prev, memberRsvps: nextList };
-                                      });
-                                    }}
-                                    className={selectControlClassName}
+                              {se.mealOptions.length > 0 && (() => {
+                                const memberMealError =
+                                  rsvpFieldErrors[`member-meal:${se.id}:${member.id}`];
+                                return (
+                                  <FormGroup
+                                    className="mb-0"
+                                    state={memberMealError ? 'error' : 'default'}
                                   >
-                                    <option value="">
-                                      {mr.status === 'attending'
-                                        ? '-- Select meal --'
-                                        : 'Not attending'}
-                                    </option>
-                                    {se.mealOptions.map((opt) => (
-                                      <option key={opt.id} value={opt.id}>
-                                        {opt.label}
+                                    <Label htmlFor={mealSelectId} className="sr-only">
+                                      {`Member meal for ${memberDisplayLabel} (${se.title})`}
+                                    </Label>
+                                    <Select
+                                      id={mealSelectId}
+                                      aria-label={`Member meal for ${memberDisplayLabel} (${se.title})`}
+                                      disabled={mr.status !== 'attending'}
+                                      value={mr.status === 'attending' ? mr.mealOptionId : ''}
+                                      onChange={(e) => {
+                                        const nextMeal = e.target.value;
+                                        updateEventDraft(se.id, (prev) => {
+                                          const baseList =
+                                            prev.memberRsvps ??
+                                            membersDraftSnapshot.map((m) => ({
+                                              householdMemberId: m.id,
+                                              status: 'pending' as const,
+                                              mealOptionId: '',
+                                              dietaryNotes: '',
+                                            }));
+                                          const nextList = baseList.map((row) =>
+                                            row.householdMemberId === member.id
+                                              ? { ...row, mealOptionId: nextMeal }
+                                              : row
+                                          );
+                                          return { ...prev, memberRsvps: nextList };
+                                        });
+                                      }}
+                                    >
+                                      <option value="">
+                                        {mr.status === 'attending'
+                                          ? '-- Select meal --'
+                                          : 'Not attending'}
                                       </option>
-                                    ))}
-                                  </select>
-                                </FormGroup>
-                              )}
+                                      {mr.status === 'attending' &&
+                                        mr.mealOptionId &&
+                                        !se.mealOptions.some(
+                                          (opt) => opt.id === mr.mealOptionId
+                                        ) && (
+                                        <option value={mr.mealOptionId}>
+                                          {`${mr.mealOptionId} (Unavailable — previously selected)`}
+                                        </option>
+                                      )}
+                                      {se.mealOptions.map((opt) => (
+                                        <option key={opt.id} value={opt.id}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </Select>
+                                    {memberMealError && (
+                                      <FormMessage>{memberMealError}</FormMessage>
+                                    )}
+                                  </FormGroup>
+                                );
+                              })()}
                             </div>
                           );
                         })}
@@ -2316,11 +2506,12 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                   ? `Meal selection for primary guest (${se.title})`
                                   : `Meal selection for plus-one ${attendeeIdx} (${se.title})`;
                               const fieldId = `rsvp-meal-${se.id}-${attendeeIdx}`;
+                              const mealError = rsvpFieldErrors[`meal:${se.id}:${attendeeIdx}`];
 
                               return (
-                                <FormGroup key={fieldId}>
+                                <FormGroup key={fieldId} state={mealError ? 'error' : 'default'}>
                                   <Label htmlFor={fieldId}>{attendeeLabel}</Label>
-                                  <select
+                                  <Select
                                     id={fieldId}
                                     aria-label={selectAriaLabel}
                                     value={draft.mealSelections[attendeeIdx] ?? ''}
@@ -2331,7 +2522,6 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                         return { ...prev, mealSelections: nextMeals };
                                       })
                                     }
-                                    className={selectControlClassName}
                                   >
                                     <option value="">-- Select meal --</option>
                                     {draft.mealSelections[attendeeIdx] &&
@@ -2350,7 +2540,10 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                           : ''}
                                       </option>
                                     ))}
-                                  </select>
+                                  </Select>
+                                  {mealError && (
+                                    <FormMessage>{mealError}</FormMessage>
+                                  )}
                                 </FormGroup>
                               );
                             })}
@@ -2368,12 +2561,13 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                       const qFieldId = `rsvp-question-${se.id}-${q.id}`;
                       const qAriaLabel = `${q.prompt} (${se.title})`;
                       const currentVal = draft.customAnswers[q.id] ?? '';
+                      const questionError = rsvpFieldErrors[`question:${se.id}:${q.id}`];
 
                       return (
-                        <FormGroup key={qFieldId}>
+                        <FormGroup key={qFieldId} state={questionError ? 'error' : 'default'}>
                           <Label htmlFor={qFieldId}>{q.prompt}</Label>
                           {q.type === 'choice' ? (
-                            <select
+                            <Select
                               id={qFieldId}
                               aria-label={qAriaLabel}
                               value={currentVal}
@@ -2386,7 +2580,6 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                   },
                                 }))
                               }
-                              className={selectControlClassName}
                             >
                               <option value="">-- Select response --</option>
                               {currentVal && !q.options.includes(currentVal) && (
@@ -2399,7 +2592,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                   {opt}
                                 </option>
                               ))}
-                            </select>
+                            </Select>
                           ) : (
                             <Input
                               id={qFieldId}
@@ -2418,6 +2611,9 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                               }
                               placeholder="Enter response"
                             />
+                          )}
+                          {questionError && (
+                            <FormMessage>{questionError}</FormMessage>
                           )}
                         </FormGroup>
                       );
@@ -2442,6 +2638,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
       memberLiveRsvpSummaries={memberLiveRsvpSummaries}
       rsvpOverrideSlot={rsvpOverrideSection}
       rsvpDirty={rsvpDirty}
+      onValidateRsvpOverrides={validateRsvpOverrides}
       onSaveRsvpOverrides={handleSaveRsvpOverrides}
       onProfileCompanionChange={handleProfileCompanionChange}
       onMembersDraftChange={setMembersDraftSnapshot}
