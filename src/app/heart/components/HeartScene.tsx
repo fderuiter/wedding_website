@@ -14,11 +14,33 @@ import type { Scene3DAnimationId, Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
 import { useHeartPhysics } from '../hooks/useHeartPhysics';
 import { ASSET_REGISTRY, BACKDROP_REGISTRY, LIGHTING_REGISTRY } from '../registry';
-import { Heart3D } from './Heart3D';
+import { Heart3D, useHeart3DResources } from './Heart3D';
 import { ScreenBounds } from './ScreenBounds';
 import { Sparkles } from './Sparkles';
 
 export type PerformanceTier = 'high' | 'medium' | 'low';
+
+const TIER_DPR: Record<PerformanceTier, [number, number]> = {
+  high: [1, 2],
+  medium: [1, 1.5],
+  low: [1, 1],
+};
+
+const TIER_SPARKLE_COUNT: Record<PerformanceTier, number> = {
+  high: 200,
+  medium: 80,
+  low: 0,
+};
+
+const TIER_ENVIRONMENT_RESOLUTION: Record<PerformanceTier, number> = {
+  high: 256,
+  medium: 128,
+  low: 0,
+};
+
+const MAX_TRACKED_DELTA_SECONDS = 0.5;
+const LOW_FPS_DOWNGRADE_SECONDS = 1.5;
+const LOW_FPS_DECAY_RATE = 0.5;
 
 const KEYBOARD_STEP_SCALE = 0.05;
 const MAIN_BODY_USER_DATA = { id: 'main' };
@@ -63,6 +85,7 @@ function PhysicsHeart({
   interacted,
   onInteract,
   isPaused = false,
+  performanceTier,
   primaryColor,
   secondaryColor,
   accentColor,
@@ -77,6 +100,7 @@ function PhysicsHeart({
   interacted: boolean;
   onInteract: () => void;
   isPaused?: boolean;
+  performanceTier: PerformanceTier;
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;
@@ -88,6 +112,12 @@ function PhysicsHeart({
   groomName?: string;
 }) {
   const isBreakable = ASSET_REGISTRY[assetPreset]?.breakable ?? true;
+  const sharedHeartResources = useHeart3DResources({
+    primaryColor,
+    secondaryColor,
+    assetPreset,
+    performanceTier,
+  });
   const p1 = partner1Name || brideName || '';
   const p2 = partner2Name || groomName || '';
   const namesText = [p1, p2].filter(Boolean).join(' and ');
@@ -102,7 +132,8 @@ function PhysicsHeart({
   const brokenHeartLeftRef = useRef<RapierRigidBody>(null!);
   const brokenHeartRightRef = useRef<RapierRigidBody>(null!);
   const groupRef = useRef<THREE.Group>(null!);
-  const [pulseSpeed, setPulseSpeed] = useState(physics.pulseSpeedIdle);
+  const [isDraggingHeart, setIsDraggingHeart] = useState(false);
+  const pulseSpeed = isDraggingHeart ? physics.pulseSpeedDragging : physics.pulseSpeedIdle;
   const [showEasterEgg, setShowEasterEgg] = useState(false);
   const [isKeyboardControlled, setIsKeyboardControlled] = useState(false);
   const keyboardPositionRef = useRef<{ x: number; y: number; z: number } | null>(null);
@@ -217,7 +248,7 @@ function PhysicsHeart({
       setIsKeyboardControlled(false);
       keyboardPositionRef.current = null;
       if (!interacted) onInteract();
-      setPulseSpeed(physics.pulseSpeedDragging);
+      setIsDraggingHeart(true);
       if (heartRef.current) {
         heartRef.current.setBodyType(RigidBodyType.KinematicPositionBased, true);
       }
@@ -232,7 +263,7 @@ function PhysicsHeart({
       }
     },
     onDragEnd: ({ vx, vy }) => {
-      setPulseSpeed(physics.pulseSpeedIdle);
+      setIsDraggingHeart(false);
       if (heartRef.current) {
         heartRef.current.setBodyType(RigidBodyType.Dynamic, true);
         if (!reduceMotion && (Math.abs(vx) > 0.1 || Math.abs(vy) > 0.1)) {
@@ -404,6 +435,8 @@ function PhysicsHeart({
             partner1Name={p1}
             partner2Name={p2}
             assetPreset={assetPreset}
+            performanceTier={performanceTier}
+            sharedResources={sharedHeartResources ?? undefined}
           />
         </group>
       </RigidBody>
@@ -419,6 +452,8 @@ function PhysicsHeart({
             partner2Name={p2}
             shardSide="left"
             assetPreset={assetPreset}
+            performanceTier={performanceTier}
+            sharedResources={sharedHeartResources ?? undefined}
           />
         </group>
         {isBroken && (
@@ -447,6 +482,8 @@ function PhysicsHeart({
             partner2Name={p2}
             shardSide="right"
             assetPreset={assetPreset}
+            performanceTier={performanceTier}
+            sharedResources={sharedHeartResources ?? undefined}
           />
         </group>
         {isBroken && (
@@ -491,6 +528,9 @@ function PerformanceTracker({
   const lowFpsAccumulatorRef = useRef(0);
 
   useFrame((_, delta) => {
+    if (delta <= 0 || !Number.isFinite(delta)) return;
+
+    const clampedDelta = Math.min(delta, MAX_TRACKED_DELTA_SECONDS);
     let fps = 1 / delta;
 
     if (typeof window !== 'undefined') {
@@ -503,8 +543,8 @@ function PerformanceTracker({
     if (currentTier === 'low') return;
 
     if (fps < 30) {
-      lowFpsAccumulatorRef.current += delta;
-      if (lowFpsAccumulatorRef.current >= 3.0) {
+      lowFpsAccumulatorRef.current += clampedDelta;
+      if (lowFpsAccumulatorRef.current >= LOW_FPS_DOWNGRADE_SECONDS) {
         if (currentTier === 'high') {
           onTierChange('medium');
         } else if (currentTier === 'medium') {
@@ -513,7 +553,10 @@ function PerformanceTracker({
         lowFpsAccumulatorRef.current = 0;
       }
     } else {
-      lowFpsAccumulatorRef.current = 0;
+      lowFpsAccumulatorRef.current = Math.max(
+        0,
+        lowFpsAccumulatorRef.current - clampedDelta * LOW_FPS_DECAY_RATE,
+      );
     }
   });
 
@@ -577,7 +620,7 @@ export default function HeartScene({
       className={isContextLost ? 'hidden' : undefined}
       style={isContextLost ? { display: 'none' } : undefined}
       camera={{ position: [0, 0, 15], fov: 50 }}
-      dpr={[1, 2]}
+      dpr={TIER_DPR[performanceTier]}
       gl={{ localClippingEnabled: true }}
       onCreated={({ gl }) => {
         canvasCleanupRef.current?.();
@@ -619,7 +662,7 @@ export default function HeartScene({
             <Physics key={resetKey} gravity={[0, 0, 0]}>
               {performanceTier !== 'low' && backdropPreset.particleStyle !== 'none' && (
                 <Sparkles
-                  count={backdropPreset.particleCount}
+                  count={Math.min(backdropPreset.particleCount, TIER_SPARKLE_COUNT[performanceTier])}
                   color={backdropPreset.particleColor}
                   particleStyle={backdropPreset.particleStyle}
                   size={backdropPreset.particleSize}
@@ -627,7 +670,7 @@ export default function HeartScene({
                 />
               )}
               {performanceTier !== 'low' && (
-                <Environment frames={1} resolution={256}>
+                <Environment frames={1} resolution={TIER_ENVIRONMENT_RESOLUTION[performanceTier]}>
                   {lightingPreset.lightformers.map((lf, idx) => (
                     <Lightformer
                       key={`${lightingPreset.id}-${idx}`}
@@ -645,6 +688,7 @@ export default function HeartScene({
                 interacted={interacted}
                 onInteract={onInteract}
                 isPaused={isPaused}
+                performanceTier={performanceTier}
                 primaryColor={primaryColor}
                 secondaryColor={secondaryColor}
                 accentColor={accentColor}

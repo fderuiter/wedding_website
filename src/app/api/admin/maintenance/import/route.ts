@@ -26,6 +26,7 @@ import {
 import { resolveModuleConfig } from '@/lib/modules';
 import { deriveHouseholdMembersFromInvitation } from '@/features/registry';
 import { generateSecureUUID } from '@/utils/uuid';
+import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 
 function serializeDatesForJson(value: unknown): Prisma.InputJsonValue {
   if (value instanceof Date) {
@@ -618,6 +619,8 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       },
     ),
   );
+
+  clearUploadAccessCache();
 
   // Prune only entities whose restored snapshot count exceeds HISTORY_VERSION_LIMIT
   const snapshotCountsByEntity = new Map<

@@ -4,8 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 
-import { useTheme } from '@/components/ThemeProvider';
+import { type ThemeLighting, useTheme } from '@/components/ThemeProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
+import {
+  resolveHeart2DSceneStyle,
+  SculptedHeartSvg,
+  ThemedHeartBackdrop,
+} from '@/components/heart/ThemedHeartArtwork';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import {
@@ -16,6 +21,7 @@ import {
   type Scene3DLightingId,
   type ThemeScene3D,
 } from '@/lib/theme/scene3d';
+import type { ThemePreset } from '@/lib/theme/presets';
 import type { PerformanceTier } from './components/HeartScene';
 import { AssetFallbackSvg } from './components/AssetFallbackSvg';
 import { SceneCustomizerDrawer } from './components/SceneCustomizerDrawer';
@@ -29,6 +35,66 @@ const HeartScene = dynamic(() => import('./components/HeartScene'), {
 type TestableWindow = Window & {
   __mockWebGLSupport?: boolean;
 };
+
+type NavigatorWithDeviceMemory = Navigator & {
+  deviceMemory?: number;
+};
+
+const MOBILE_VIEWPORT_BREAKPOINT = 768;
+const LOW_TIER_MAX_DEVICE_MEMORY_GB = 2;
+const MEDIUM_TIER_MAX_DEVICE_MEMORY_GB = 4;
+const LOW_TIER_MAX_HARDWARE_CONCURRENCY = 2;
+const MEDIUM_TIER_MAX_HARDWARE_CONCURRENCY = 3;
+
+export function resolveInitialPerformanceTier(): PerformanceTier {
+  if (typeof window === 'undefined') {
+    return 'high';
+  }
+
+  const nav = typeof navigator !== 'undefined' ? (navigator as NavigatorWithDeviceMemory) : undefined;
+  const deviceMemory =
+    typeof nav?.deviceMemory === 'number' && Number.isFinite(nav.deviceMemory) && nav.deviceMemory > 0
+      ? nav.deviceMemory
+      : undefined;
+  const hardwareConcurrency =
+    typeof nav?.hardwareConcurrency === 'number' &&
+    Number.isFinite(nav.hardwareConcurrency) &&
+    nav.hardwareConcurrency > 0
+      ? nav.hardwareConcurrency
+      : undefined;
+
+  if (
+    (deviceMemory !== undefined && deviceMemory <= LOW_TIER_MAX_DEVICE_MEMORY_GB) ||
+    (hardwareConcurrency !== undefined && hardwareConcurrency <= LOW_TIER_MAX_HARDWARE_CONCURRENCY)
+  ) {
+    return 'low';
+  }
+
+  const isNarrowViewport =
+    typeof window.innerWidth === 'number' &&
+    window.innerWidth > 0 &&
+    window.innerWidth < MOBILE_VIEWPORT_BREAKPOINT;
+
+  let isCoarsePointer = false;
+  if (typeof window.matchMedia === 'function') {
+    try {
+      isCoarsePointer = Boolean(window.matchMedia('(pointer: coarse)')?.matches);
+    } catch {
+      isCoarsePointer = false;
+    }
+  }
+
+  if (
+    isNarrowViewport ||
+    isCoarsePointer ||
+    (deviceMemory !== undefined && deviceMemory <= MEDIUM_TIER_MAX_DEVICE_MEMORY_GB) ||
+    (hardwareConcurrency !== undefined && hardwareConcurrency <= MEDIUM_TIER_MAX_HARDWARE_CONCURRENCY)
+  ) {
+    return 'medium';
+  }
+
+  return 'high';
+}
 
 let cachedWebGL2Support: boolean | null = null;
 
@@ -78,6 +144,11 @@ function WebGLFallback({
   accentColor,
   assetPreset = 'extruded-heart',
   backdropPreset = 'starlight-noir',
+  themePreset,
+  lighting,
+  metalness,
+  roughness,
+  glowFilter,
   isPaused = false,
   statusNotice,
 }: {
@@ -90,13 +161,33 @@ function WebGLFallback({
   accentColor: string;
   assetPreset?: Scene3DAssetId;
   backdropPreset?: Scene3DBackdropId;
+  themePreset?: ThemePreset | string;
+  lighting?: Partial<ThemeLighting>;
+  metalness?: number;
+  roughness?: number;
+  glowFilter?: string;
   isPaused?: boolean;
   statusNotice?: string;
 }) {
-  const { glowFilter } = useTheme();
+  const theme = useTheme();
   const backdrop = BACKDROP_REGISTRY[backdropPreset] ?? BACKDROP_REGISTRY['starlight-noir'];
-  const p1 = partner1Name || brideName || '';
-  const p2 = partner2Name || groomName || '';
+  const p1 = (partner1Name || brideName || '').trim();
+  const p2 = (partner2Name || groomName || '').trim();
+  const namesLabel = p1 && p2 ? `${p1} and ${p2}` : p1 || p2;
+  const heartAriaLabel = namesLabel
+    ? `Interactive 2D Heart: ${namesLabel}. Use arrow keys to move, or drag with mouse/touch.`
+    : 'Interactive 2D Heart. Use arrow keys to move, or drag with mouse/touch.';
+
+  const sceneStyle = resolveHeart2DSceneStyle({
+    themePreset: themePreset ?? theme.themePreset,
+    primaryColor: primaryColor || theme.themePrimary,
+    secondaryColor: secondaryColor || theme.themeSecondary,
+    accentColor: accentColor || theme.themeAccent,
+    lighting: lighting ?? theme.lighting,
+    metalness: metalness ?? theme.metalness,
+    roughness: roughness ?? theme.roughness,
+    glowFilter: glowFilter ?? theme.glowFilter,
+  });
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const dragStart = useRef({ x: 0, y: 0 });
@@ -167,10 +258,21 @@ function WebGLFallback({
 
   return (
     <div
-      className="flex items-center justify-center h-full w-full relative overflow-hidden text-white"
-      style={{ background: backdrop.backgroundStyle }}
+      data-testid="webgl-fallback-scene"
       data-backdrop-preset={backdrop.id}
+      data-theme-preset={sceneStyle.preset}
+      data-ambient-intensity={String(sceneStyle.ambientIntensity)}
+      data-directional-intensity={String(sceneStyle.directionalIntensity)}
+      data-metalness={String(sceneStyle.metalness)}
+      data-roughness={String(sceneStyle.roughness)}
+      className="flex items-center justify-center h-full w-full relative overflow-hidden text-white"
+      style={{
+        background:
+          backdrop.backgroundStyle.replace(/,\s*#[0-9a-fA-F]{6}$/, '') ||
+          sceneStyle.backdropBackground,
+      }}
     >
+      <ThemedHeartBackdrop sceneStyle={sceneStyle} isPaused={isPaused} variant="fullscreen" />
       <div className="sr-only" role="status" aria-live="polite">
         {announcement}
       </div>
@@ -178,8 +280,8 @@ function WebGLFallback({
         data-testid="webgl-fallback-heart"
         tabIndex={0}
         role="button"
-        aria-label={`Interactive 2D Heart: ${p1} and ${p2}. Use arrow keys to move, or drag with mouse/touch.`}
-        className="absolute cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 select-none"
+        aria-label={heartAriaLabel}
+        className="relative z-10 cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 select-none"
         style={{
           transform: `translate(${position.x}px, ${position.y}px)`,
         }}
@@ -188,24 +290,41 @@ function WebGLFallback({
         onPointerUp={handlePointerUp}
         onKeyDown={handleKeyDown}
       >
-        <AssetFallbackSvg
-          assetPreset={assetPreset}
-          primaryColor={primaryColor}
-          secondaryColor={secondaryColor}
-          width={240}
-          height={220}
-          className={isPaused ? 'animate-none' : 'animate-pulse motion-reduce:animate-none'}
-          style={{
-            filter:
-              glowFilter ||
-              `drop-shadow(0 0 25px ${accentColor || 'rgba(244, 63, 94, 0.45)'}) drop-shadow(0 0 50px rgba(225, 29, 72, 0.25))`,
-          }}
-        />
-        <div className="absolute inset-0 flex flex-col items-center justify-center pb-4 px-8 text-center pointer-events-none select-none text-white">
-          <span className="text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">{p1}</span>
-          <span className="text-xs font-normal opacity-80 leading-none my-0.5">&amp;</span>
-          <span className="text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">{p2}</span>
-        </div>
+        {assetPreset === 'extruded-heart' ? (
+          <SculptedHeartSvg sceneStyle={sceneStyle} isPaused={isPaused} width={240} height={228} />
+        ) : (
+          <AssetFallbackSvg
+            assetPreset={assetPreset}
+            primaryColor={primaryColor}
+            secondaryColor={secondaryColor}
+            width={240}
+            height={220}
+            className={isPaused ? 'animate-none' : 'animate-pulse motion-reduce:animate-none'}
+            style={{
+              filter:
+                glowFilter ||
+                theme.glowFilter ||
+                `drop-shadow(0 0 25px ${accentColor || 'rgba(244, 63, 94, 0.45)'}) drop-shadow(0 0 50px rgba(225, 29, 72, 0.25))`,
+            }}
+          />
+        )}
+        {(p1 || p2) && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center pb-5 px-8 text-center pointer-events-none select-none text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
+            {p1 && (
+              <span className="font-serif text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">
+                {p1}
+              </span>
+            )}
+            {p1 && p2 && (
+              <span className="text-xs font-normal opacity-85 leading-none my-0.5">&amp;</span>
+            )}
+            {p2 && (
+              <span className="font-serif text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">
+                {p2}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -237,7 +356,18 @@ export default function HeartClient({
 }) {
   const p1 = partner1Name || brideName || '';
   const p2 = partner2Name || groomName || '';
-  const { themePrimary, themeSecondary, themeAccent, lighting, scene3d: themeScene3d, setPreviewConfig } = useTheme();
+  const {
+    themePrimary,
+    themeSecondary,
+    themeAccent,
+    themePreset,
+    lighting,
+    metalness,
+    roughness,
+    glowFilter,
+    scene3d: themeScene3d,
+    setPreviewConfig,
+  } = useTheme();
   const demo = useOptionalDemo();
   const hasExpandedDemoToolbar = Boolean(demo?.isDemoMode && !demo.isToolbarCollapsed);
   const hasCollapsedDemoToolbar = Boolean(demo?.isDemoMode && demo.isToolbarCollapsed);
@@ -268,7 +398,9 @@ export default function HeartClient({
     isWebGLAvailable,
     getServerWebGLSnapshot,
   );
-  const [performanceTier, setPerformanceTier] = useState<PerformanceTier>('high');
+  const [performanceTier, setPerformanceTier] = useState<PerformanceTier>(() =>
+    resolveInitialPerformanceTier(),
+  );
 
   const isAdmin = isAdminProp ?? (Boolean(demo?.isDemoMode) || detectedAdmin);
 
@@ -302,7 +434,6 @@ export default function HeartClient({
       });
     return () => controller.abort();
   }, [isAdminProp, demo?.isDemoMode]);
-
   const markSceneReady = useCallback(() => {
     setSceneReady(true);
   }, []);
@@ -403,7 +534,7 @@ export default function HeartClient({
   const handleReset = () => {
     const recoveringFromFailure = isContextLost || hasSceneError;
     setInteracted(false);
-    setPerformanceTier('high');
+    setPerformanceTier(resolveInitialPerformanceTier());
     setResetKey((prevKey) => prevKey + 1);
     if (recoveringFromFailure) {
       setIsContextLost(false);
@@ -498,6 +629,11 @@ export default function HeartClient({
           accentColor={themeAccent}
           assetPreset={activeScene3d.asset}
           backdropPreset={activeScene3d.backdrop}
+          themePreset={themePreset}
+          lighting={lighting}
+          metalness={metalness}
+          roughness={roughness}
+          glowFilter={glowFilter}
           isPaused={isPaused}
           statusNotice={
             isRuntimeFallback ? 'Switched to 2D heart after 3D graphics reset.' : undefined

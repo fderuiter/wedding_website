@@ -19,12 +19,16 @@ interface AssetLabelPlacement {
   side: 'left' | 'right';
 }
 
-interface BuiltAssetResult {
+export interface BuiltAssetResult {
   parts: AssetPartSpec[];
   groupRotation: [number, number, number];
   labels: [AssetLabelPlacement, AssetLabelPlacement];
   disposables: THREE.BufferGeometry[];
 }
+
+type AssetBuildOptions = ThemeExtrusion & {
+  curveSegments?: number;
+};
 
 interface AssetPresetDefinition {
   id: Scene3DAssetId;
@@ -32,7 +36,7 @@ interface AssetPresetDefinition {
   description: string;
   breakable: boolean;
   geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
-  build: (extrusion?: ThemeExtrusion) => BuiltAssetResult;
+  build: (extrusion?: AssetBuildOptions) => BuiltAssetResult;
 }
 
 function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
@@ -49,12 +53,13 @@ export function countAssetTriangles(result: BuiltAssetResult): number {
   return result.parts.reduce((total, part) => total + countGeometryTriangles(part.geometry), 0);
 }
 
-function buildExtrudedHeart(extrusion?: ThemeExtrusion): BuiltAssetResult {
+function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {
   const depth = extrusion?.depth ?? 1.3;
   const bevelEnabled = extrusion?.bevelEnabled ?? true;
   const bevelSegments = Math.min(extrusion?.bevelSegments ?? 4, 4);
   const bevelThickness = extrusion?.bevelThickness ?? 0.25;
   const bevelSize = extrusion?.bevelSize ?? 0.18;
+  const curveSegments = extrusion?.curveSegments;
 
   const shape = new THREE.Shape();
   shape.moveTo(0, -1.4);
@@ -67,6 +72,7 @@ function buildExtrudedHeart(extrusion?: ThemeExtrusion): BuiltAssetResult {
     bevelSegments,
     bevelThickness,
     bevelSize,
+    ...(curveSegments !== undefined ? { curveSegments } : {}),
   });
   geom.center();
 

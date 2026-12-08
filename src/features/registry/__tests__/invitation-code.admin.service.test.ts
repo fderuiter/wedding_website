@@ -1140,4 +1140,259 @@ describe('InvitationCodeAdminService', () => {
       });
     });
   });
+
+  describe('set-based batch fallbacks and parameter chunking', () => {
+    it('falls back to Prisma delegate methods in updateBatch when tx.$executeRaw is absent', async () => {
+      const hmUpdate = jest.fn().mockResolvedValue({});
+      const hmCreate = jest.fn().mockResolvedValue({ id: 'hm-new' });
+      const hmDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const invUpdate = jest.fn().mockResolvedValue({});
+
+      const initialMembers = [
+        {
+          id: 'm-1',
+          invitationCodeId: 'inv-1',
+          fullName: 'Alice One',
+          firstName: 'Alice',
+          lastName: 'One',
+          role: 'PRIMARY',
+          email: 'old@example.com',
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 0,
+          seatNumber: null,
+        },
+        {
+          id: 'm-2',
+          invitationCodeId: 'inv-1',
+          fullName: 'Plus One',
+          firstName: null,
+          lastName: null,
+          role: 'PLUS_ONE',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 1,
+          seatNumber: null,
+        },
+      ];
+
+      const txNoRaw: any = {
+        // $executeRaw intentionally omitted
+        invitationCode: {
+          updateManyAndReturn: jest.fn().mockResolvedValue([
+            {
+              id: 'inv-1',
+              code: 'ALICE1',
+              guestName: 'Alice One',
+              email: 'new@example.com',
+              plusOneAllocations: 0,
+              tableId: null,
+              extraFields: null,
+            },
+          ]),
+          update: invUpdate,
+        },
+        householdMember: {
+          findMany: jest.fn().mockResolvedValue(initialMembers),
+          update: hmUpdate,
+          create: hmCreate,
+          deleteMany: hmDeleteMany,
+        },
+        snapshotVersion: {
+          createMany: jest.fn().mockResolvedValue({ count: 1 }),
+          findMany: jest.fn().mockResolvedValue([]),
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
+      };
+
+      service.repo.client = {
+        ...txNoRaw,
+        $transaction: jest.fn((cb: any) => cb(txNoRaw)),
+      };
+
+      const updated = await service.updateBatch(
+        ['inv-1'],
+        { email: 'new@example.com', plusOneAllocations: 0 },
+        'Admin'
+      );
+
+      expect(hmUpdate).toHaveBeenCalledTimes(1);
+      expect(hmUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'm-1' },
+          data: expect.objectContaining({ email: 'new@example.com' }),
+        })
+      );
+      expect(hmDeleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['m-2'] } },
+      });
+      expect(invUpdate).toHaveBeenCalledTimes(1);
+      expect(updated[0].email).toBe('new@example.com');
+      expect(updated[0].plusOneAllocations).toBe(0);
+      expect(updated[0].members).toHaveLength(1);
+    });
+
+    it('falls back to delegate updates in mergeDuplicates when tx.$executeRaw is absent', async () => {
+      const hmUpdate = jest.fn().mockResolvedValue({});
+      const broadcastUpdate = jest.fn().mockResolvedValue({});
+
+      const txNoRaw: any = {
+        // $executeRaw intentionally omitted
+        contributor: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        subEventAccess: {
+          findMany: jest.fn().mockResolvedValue([]),
+          deleteMany: jest.fn(),
+          updateMany: jest.fn(),
+        },
+        subEventRsvp: {
+          findMany: jest.fn().mockResolvedValue([]),
+          update: jest.fn(),
+          deleteMany: jest.fn(),
+        },
+        broadcastRecipient: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        broadcastMessage: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'bm-1', targetFilters: { selectedIds: ['sec-1'] } },
+            { id: 'bm-2', targetFilters: { selectedIds: ['sec-1', 'other-1'] } },
+          ]),
+          update: broadcastUpdate,
+        },
+        householdMember: {
+          findMany: jest
+            .fn()
+            .mockResolvedValueOnce([
+              { id: 'hm-pri', invitationCodeId: 'pri-1', fullName: 'Alice', role: 'PRIMARY', displayOrder: 0, tags: [] },
+              { id: 'hm-sec', invitationCodeId: 'sec-1', fullName: 'Bob', role: 'PRIMARY', displayOrder: 0, tags: [] },
+            ])
+            .mockResolvedValueOnce([
+              { id: 'hm-pri', invitationCodeId: 'pri-1', fullName: 'Alice', role: 'PRIMARY', displayOrder: 0, tags: [] },
+              { id: 'hm-sec', invitationCodeId: 'pri-1', fullName: 'Bob', role: 'PARTNER', displayOrder: 1, tags: [] },
+            ]),
+          update: hmUpdate,
+          deleteMany: jest.fn(),
+        },
+        invitationCode: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'pri-1', code: 'PRI1', guestName: 'Alice', partyTags: [] },
+            { id: 'sec-1', code: 'SEC1', guestName: 'Bob', partyTags: [] },
+          ]),
+          update: jest.fn().mockResolvedValue({ id: 'pri-1', code: 'PRI1', guestName: 'Alice' }),
+          deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        snapshotVersion: { create: jest.fn().mockResolvedValue({}) },
+      };
+
+      service.repo.client = {
+        ...txNoRaw,
+        $transaction: jest.fn((cb: any) => cb(txNoRaw)),
+      };
+
+      const res = await service.mergeDuplicates('pri-1', ['sec-1'], 'Admin');
+      expect(res.success).toBe(true);
+      expect(hmUpdate).toHaveBeenCalledWith({
+        where: { id: 'hm-sec' },
+        data: expect.objectContaining({
+          invitationCodeId: 'pri-1',
+          role: 'PARTNER',
+          displayOrder: 1,
+        }),
+      });
+      expect(broadcastUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it('chunks bulk VALUES statements when updating more than 250 households in importBatch', async () => {
+      const totalHouseholds = 260;
+      const dbRecords = Array.from({ length: totalHouseholds }, (_, idx) => ({
+        id: `inv-${idx + 1}`,
+        code: `CHUNK${String(idx + 1).padStart(3, '0')}`,
+        guestName: `Guest ${idx + 1}`,
+        email: `guest${idx + 1}@example.com`,
+        plusOneAllocations: 1,
+        plusOneFirstName: `Comp${idx + 1}`,
+        plusOneLastName: 'Old',
+        tableId: null,
+        extraFields: null,
+      }));
+      const existingMembers = dbRecords.flatMap((rec, idx) => [
+        {
+          id: `hm-${idx + 1}-a`,
+          invitationCodeId: rec.id,
+          fullName: rec.guestName,
+          firstName: 'Guest',
+          lastName: String(idx + 1),
+          role: 'PRIMARY',
+          email: rec.email,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 0,
+          seatNumber: null,
+        },
+        {
+          id: `hm-${idx + 1}-b`,
+          invitationCodeId: rec.id,
+          fullName: `Comp${idx + 1} Old`,
+          firstName: `Comp${idx + 1}`,
+          lastName: 'Old',
+          role: 'PARTNER',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 1,
+          seatNumber: null,
+        },
+      ]);
+
+      const executeRawMock = jest.fn().mockResolvedValue(250);
+      const txChunkMock: any = {
+        $executeRaw: executeRawMock,
+        invitationCode: {
+          findMany: jest.fn().mockResolvedValue(dbRecords),
+          createMany: jest.fn(),
+        },
+        householdMember: {
+          findMany: jest.fn().mockResolvedValue(existingMembers),
+          createMany: jest.fn(),
+          deleteMany: jest.fn(),
+        },
+        snapshotVersion: {
+          create: jest.fn().mockResolvedValue({ id: 'snap-chunk' }),
+          findMany: jest.fn().mockResolvedValue([]),
+          deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        },
+      };
+
+      service.repo.client = {
+        ...txChunkMock,
+        $transaction: jest.fn((cb: any) => cb(txChunkMock)),
+      };
+
+      const records = dbRecords.map((rec, idx) => ({
+        code: rec.code,
+        guestName: `Updated Guest ${idx + 1}`,
+        email: `updated${idx + 1}@example.com`,
+      }));
+
+      const result = await service.importBatch(records, 'update', 'Admin');
+      expect(result.updated).toBe(totalHouseholds);
+
+      // 260 InvitationCode bulk updates -> 2 chunks (250 + 10)
+      // 520 HouseholdMember bulk updates -> 3 chunks (250 + 250 + 20)
+      // 260 InvitationCode scalar projection updates -> 2 chunks (250 + 10)
+      expect(executeRawMock).toHaveBeenCalledTimes(7);
+
+      const memberUpdateCalls = executeRawMock.mock.calls.filter(([q]: any[]) =>
+        String(q.sql).includes('UPDATE "public"."HouseholdMember" AS t')
+      );
+      const inviteUpdateCalls = executeRawMock.mock.calls.filter(([q]: any[]) =>
+        String(q.sql).includes('UPDATE "public"."InvitationCode" AS t')
+      );
+      expect(memberUpdateCalls).toHaveLength(3);
+      expect(inviteUpdateCalls).toHaveLength(4);
+    });
+  });
 });

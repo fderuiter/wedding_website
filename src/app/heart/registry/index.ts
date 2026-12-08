@@ -3,6 +3,7 @@ export {
   ASSET_PRESET_LIST,
   MAX_ASSET_TRIANGLES,
   countAssetTriangles,
+  type BuiltAssetResult,
 } from './assets';
 export {
   ANIMATION_REGISTRY,

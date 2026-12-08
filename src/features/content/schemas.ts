@@ -18,18 +18,12 @@ import {
   isValidRsvpGracePeriodHours,
   sanitizeRsvpClosedMessage,
 } from '@/utils/rsvpDeadline';
+import { validate3DTokenValue } from '@/lib/theme/scene3d';
 import {
   isValidCeremonyTime,
   isValidDateOnly,
   normalizeVenueWeddingDate,
 } from '@/utils/venueDateTime';
-import {
-  SCENE_3D_TOKEN_KEYS,
-  Scene3DAnimationSchema,
-  Scene3DAssetSchema,
-  Scene3DBackdropSchema,
-  Scene3DLightingSchema,
-} from '@/lib/theme/scene3d';
 
 const hexColorRegex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/i;
 const layoutTokenRegex = /^\d+(\.\d+)?(px|rem|em|%|ch)$/;
@@ -72,13 +66,6 @@ export function isValidCssTokenValue(val: string): boolean {
   return true;
 }
 
-const SCENE_3D_TOKEN_VALIDATORS: Record<string, z.ZodType<string>> = {
-  [SCENE_3D_TOKEN_KEYS.asset]: Scene3DAssetSchema,
-  [SCENE_3D_TOKEN_KEYS.animation]: Scene3DAnimationSchema,
-  [SCENE_3D_TOKEN_KEYS.lighting]: Scene3DLightingSchema,
-  [SCENE_3D_TOKEN_KEYS.backdrop]: Scene3DBackdropSchema,
-};
-
 export const ThemeTokensSchema = z
   .record(
     z
@@ -92,16 +79,14 @@ export const ThemeTokensSchema = z
     }),
   )
   .superRefine((tokens, ctx) => {
-    for (const [tokenKey, validator] of Object.entries(SCENE_3D_TOKEN_VALIDATORS)) {
-      if (tokenKey in tokens) {
-        const result = validator.safeParse(tokens[tokenKey]);
-        if (!result.success) {
-          ctx.addIssue({
-            code: 'custom',
-            path: [tokenKey],
-            message: `Invalid 3D scene preset value for ${tokenKey}.`,
-          });
-        }
+    for (const [key, val] of Object.entries(tokens)) {
+      const errorMessage = validate3DTokenValue(key, val);
+      if (errorMessage) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: errorMessage,
+        });
       }
     }
   })

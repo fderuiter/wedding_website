@@ -315,4 +315,29 @@ describe('ThemeConfigurationPanel Component', () => {
     const axeResults = await axe(container);
     expect(axeResults).toHaveNoViolations();
   });
+
+  test('renders compact curated 3D look cards in essentials mode and emits sparse themeTokens', async () => {
+    const handleChange = jest.fn();
+    const { container } = render(
+      <ThemeConfigurationPanel
+        mode="essentials"
+        values={{ ...defaultValues, themeTokens: {} }}
+        onChange={handleChange}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: /Interactive 3D Scene/i })).toBeInTheDocument();
+    const softRoseBtn = screen.getByRole('button', { name: /Soft Rose/i });
+    fireEvent.click(softRoseBtn);
+
+    expect(handleChange).toHaveBeenCalledWith({
+      themeTokens: expect.objectContaining({
+        '--3d-metalness': '0.35',
+        '--3d-roughness': '0.45',
+      }),
+    });
+
+    const axeResults = await axe(container);
+    expect(axeResults).toHaveNoViolations();
+  });
 });

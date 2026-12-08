@@ -28,7 +28,7 @@ const APP_ROUTES: AppRoute[] = [
   { path: '/wedding-party', label: 'Wedding Party', roles: ['public', 'admin'], showInNav: true, requiredModule: 'weddingParty' },
   { path: '/things-to-do', label: 'Travel & Stay', roles: ['public', 'admin'], showInNav: true, requiredModule: 'attractions' },
   { path: '/weather', label: 'Weather', roles: ['public', 'admin'], showInNav: true, requiredModule: 'weather' },
-  { path: '/heart', label: 'Heart 3D', roles: ['public', 'admin'], showInNav: false, requiredModule: 'interactive3D' },
+  { path: '/heart', label: 'Heart 3D', roles: ['public', 'admin'], showInNav: true, requiredModule: 'interactive3D' },
   { path: '/archive', label: 'Archive', roles: ['public', 'admin'], showInNav: false },
   
   // Admin Navigation
