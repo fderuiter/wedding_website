@@ -835,5 +835,103 @@ describe('UnassignedGuestPanel quick-assign modal component', () => {
       });
       expect(results).toHaveNoViolations();
     });
+
+    test('disables occupied primary and companion seat options in quick-assign dropdown and renders split-household lead name with NF/DF/KIDS badges', () => {
+      const splitUnassigned = createMockInvitationCode({
+        id: 'u-split-patel',
+        code: 'PATEL99',
+        guestName: 'Rohan Patel',
+        householdName: 'Split Household',
+        used: true,
+        plusOneAllocations: 2,
+        members: [
+          {
+            id: 'm-rohan',
+            fullName: 'Rohan Patel',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            dietaryNotes: 'Gluten free',
+            tags: [],
+            seatNumber: null,
+          },
+          {
+            id: 'm-maya',
+            fullName: 'Maya Patel',
+            role: 'PARTNER',
+            displayOrder: 1,
+            dietaryNotes: 'Peanut allergy, dairy-free',
+            tags: [],
+            seatNumber: null,
+          },
+          {
+            id: 'm-aarav',
+            fullName: 'Aarav Patel',
+            role: 'CHILD',
+            displayOrder: 2,
+            dietaryNotes: null,
+            tags: ['Kids meal'],
+            seatNumber: null,
+          },
+        ],
+        subEventRsvps: [
+          {
+            id: 'sr-1',
+            subEventId: 'ev-1',
+            status: 'attending',
+            memberRsvps: [
+              { householdMemberId: 'm-rohan', status: 'declined' },
+              { householdMemberId: 'm-maya', status: 'attending' },
+              { householdMemberId: 'm-aarav', status: 'attending' },
+            ],
+          },
+        ],
+      } as Partial<InvitationCodeDTO>);
+
+      const tableWithCouple: SeatingTableDTO = {
+        ...mockTables[0],
+        id: 'tbl-occ-check',
+        name: 'Table 1',
+        capacity: 6,
+        invitationCodes: [
+          createMockInvitationCode({
+            id: 'seated-couple',
+            guestName: 'Elena Rostova',
+            tableId: 'tbl-occ-check',
+            seatNumber: 1,
+            plusOneSeatNumbers: [2],
+            plusOneAllocations: 1,
+            used: true,
+            extraFields: { attending: true, plusOneCount: 1, plusOneNames: ['Claire Bennett'] },
+          }),
+        ],
+      };
+
+      render(
+        <UnassignedGuestPanel
+          {...defaultProps}
+          tables={[tableWithCouple]}
+          unassignedGuests={[splitUnassigned]}
+        />
+      );
+
+      // Lead name omits declined primary host Rohan Patel and surfaces member dietary badges
+      expect(screen.getByText('Maya Patel')).toBeInTheDocument();
+      expect(screen.queryByText('Rohan Patel')).not.toBeInTheDocument();
+      const badgeTexts = screen
+        .getAllByTestId('guest-dietary-badge')
+        .map((el) => el.textContent || '');
+      expect(badgeTexts.some((t) => t.includes('NF'))).toBe(true);
+      expect(badgeTexts.some((t) => t.includes('DF'))).toBe(true);
+      expect(badgeTexts.some((t) => t.includes('KIDS'))).toBe(true);
+
+      // Open quick-assign dialog and verify both Seat 1 (primary) and Seat 2 (companion) are disabled
+      fireEvent.click(screen.getByRole('button', { name: /Assign Maya Patel/i }));
+      const seat1Opt = screen.getByRole('option', { name: /Seat 1 \(Elena Rostova\)/i });
+      const seat2Opt = screen.getByRole('option', { name: /Seat 2 \(Claire Bennett/i });
+      const seat3Opt = screen.getByRole('option', { name: 'Seat 3 (Empty)' });
+      expect(seat1Opt).toBeDisabled();
+      expect(seat2Opt).toBeDisabled();
+      expect(seat3Opt).not.toBeDisabled();
+    });
   });
 });

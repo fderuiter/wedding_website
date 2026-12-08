@@ -399,8 +399,22 @@ export async function handleDemoScheduleAndRsvpRoutes(
         );
       }
       if (hasMemberRsvps) {
+        let respondedCount = 0;
         for (const rawMr of sub.memberRsvps as Array<Record<string, unknown>>) {
           if (!rawMr || typeof rawMr !== 'object') continue;
+          const memberStatus = String(rawMr.status ?? '').trim().toLowerCase();
+          if (memberStatus !== 'attending' && memberStatus !== 'declined' && memberStatus !== 'pending') {
+            return jsonResponse(
+              {
+                success: false,
+                error: 'Please select Attending, Declined, or Pending for each household member.',
+              },
+              400,
+            );
+          }
+          if (memberStatus === 'attending' || memberStatus === 'declined') {
+            respondedCount += 1;
+          }
           const inlineName = typeof rawMr.fullName === 'string' ? rawMr.fullName.trim() : '';
           if (inlineName && isPlaceholderPlusOneName(inlineName)) {
             return jsonResponse(
@@ -412,7 +426,7 @@ export async function handleDemoScheduleAndRsvpRoutes(
               400,
             );
           }
-          if (String(rawMr.status ?? '').trim().toLowerCase() === 'attending') {
+          if (memberStatus === 'attending') {
             const member = preCheckMemberById.get(String(rawMr.householdMemberId ?? ''));
             const effectiveName = inlineName || member?.fullName || '';
             if (!member || isPlaceholderPlusOneName(effectiveName)) {
@@ -426,6 +440,16 @@ export async function handleDemoScheduleAndRsvpRoutes(
               );
             }
           }
+        }
+        if (respondedCount === 0) {
+          return jsonResponse(
+            {
+              success: false,
+              error:
+                'Please select Attending or Declined for at least one household member before saving.',
+            },
+            400,
+          );
         }
       } else if (rawStatus === 'attending' && sub.plusOneNames !== undefined) {
         const names = Array.isArray(sub.plusOneNames) ? sub.plusOneNames : [];

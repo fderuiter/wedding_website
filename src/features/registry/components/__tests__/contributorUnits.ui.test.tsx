@@ -78,9 +78,13 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
           {
             id: 'c-1',
             name: 'Guest A',
+            isPlusOne: false,
             amount: 135,
+            refundedAmount: 0,
             unitCount: 3,
             status: 'CONFIRMED',
+            coverFee: false,
+            feeAmount: 0,
             date: new Date().toISOString(),
           },
         ],
@@ -88,6 +92,7 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
 
       render(
         <RegistryItemForm
+          mode="edit"
           initialValues={existingItem}
           onSubmit={onSubmit}
           onCancel={jest.fn()}
@@ -185,7 +190,7 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
                 item={groupMultiItem}
                 onClose={jest.fn()}
                 onContribute={onContribute}
-                giftAccessTier="OPEN_PASSCODE"
+                giftAccessTier="PASSCODE_GUESTS"
                 defaultPaymentHandleType="Venmo"
                 defaultPaymentHandle="@couple-venmo"
               />
@@ -239,18 +244,18 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
 
       const hubResponse: ClaimHubResponse = {
         coupleNames: 'Elena & Julian',
-        shippingDisclosureTier: 'POST_CLAIM_ONLY',
-        hasShippingAddress: true,
         shippingAddress: {
-          recipient: 'Elena & Julian',
-          line1: '123 Olive St',
+          recipientName: 'Elena & Julian',
+          addressLine1: '123 Olive St',
+          addressLine2: '',
           city: 'Austin',
           state: 'TX',
-          zipCode: '78701',
+          zip: '78701',
           country: 'USA',
+          phone: '',
+          deliveryNotes: '',
         },
         maxPendingReservations: 3,
-        activeReservedCount: 2,
         holds: [
           {
             contributorId: 'hold-plates',
@@ -265,8 +270,7 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
             unitPrice: 45,
             requestedUnits: 4,
             status: 'RESERVED',
-            reservedAt: new Date().toISOString(),
-            confirmedAt: null,
+            createdAt: new Date().toISOString(),
             vendorUrl: 'https://example.com/plates',
             paymentHandle: null,
             paymentHandleType: null,
@@ -289,8 +293,7 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
             unitPrice: 30,
             requestedUnits: 2,
             status: 'RESERVED',
-            reservedAt: new Date().toISOString(),
-            confirmedAt: null,
+            createdAt: new Date().toISOString(),
             vendorUrl: 'https://example.com/bowls',
             paymentHandle: null,
             paymentHandleType: null,

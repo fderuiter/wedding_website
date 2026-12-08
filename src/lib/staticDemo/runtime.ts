@@ -250,6 +250,7 @@ export interface StaticDemoPageOverrides {
     mediaId?: string;
     url: string;
     title: string;
+    altText?: string;
     caption?: string;
     uploaderName?: string;
     isGuestUpload: boolean;
@@ -292,6 +293,10 @@ export function useStaticDemoPageOverrides(): StaticDemoPageOverrides | null {
           mediaId: typeof dto.mediaId === 'string' ? dto.mediaId : undefined,
           url: String(dto.url),
           title: String(dto.title || 'Wedding Photo'),
+          altText:
+            typeof dto.altText === 'string' && dto.altText.trim()
+              ? dto.altText.trim()
+              : undefined,
           caption: typeof dto.caption === 'string' && dto.caption ? dto.caption : undefined,
           uploaderName:
             typeof dto.uploaderName === 'string' && dto.uploaderName

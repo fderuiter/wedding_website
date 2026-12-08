@@ -21,6 +21,7 @@ import { MediaImage } from '@/components/MediaImage';
 import { Icon } from '@/components/ui/Icon';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { FormGroup, Label, Input, Textarea, FormMessage, Select } from '@/components/ui/forms';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { formatCurrency, formatDate } from '@/utils/intl';
 import { Button } from '@/components/ui/Button';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
@@ -38,6 +39,7 @@ import {
   getItemTotalTargetAmount,
   getItemUnitCounts,
 } from '../lib/registryStatusUtils';
+import { isWholeUnitContributionAmount } from '../lib/groupGiftingProjection';
 import { withBasePath } from '@/lib/basePath';
 import {
   CARD_PROCESSING_FEE_RATE,
@@ -94,6 +96,7 @@ interface RegistryItemCardProps {
   onItemUpdated?: (item: RegistryItem) => void;
   onDirtyChange?: (isDirty: boolean) => void;
   titleId?: string;
+  groupGiftingEnabled?: boolean;
   cardCheckoutEnabled?: boolean;
   stripePublishableKey?: string | null;
   defaultPaymentHandleType?: string | null;
@@ -207,6 +210,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   onContribute,
   onItemUpdated,
   titleId,
+  groupGiftingEnabled,
   cardCheckoutEnabled,
   stripePublishableKey,
   defaultPaymentHandleType,
@@ -244,8 +248,22 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const isFullyFunded = remainingAmount <= 0;
 
   const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+  const [hasLockedCodeOnce, setHasLockedCodeOnce] = useState(false);
+  const shouldFetchStandaloneCapabilities =
+    shippingAddress === undefined &&
+    !isDemoMode &&
+    Boolean(item.vendorUrl) &&
+    (isAdmin || hasLockedCodeOnce || hasPasscodeSession);
+  const standaloneCapabilities = useRegistryCapabilities({
+    enabled: shouldFetchStandaloneCapabilities,
+  });
+  const effectiveGroupGiftingEnabled =
+    groupGiftingEnabled ??
+    (shouldFetchStandaloneCapabilities ? standaloneCapabilities.groupGiftingEnabled : true);
+  const isFundBlockedByGroupGifting = isFund && !effectiveGroupGiftingEnabled;
+  const effectiveIsGroupGift = effectiveGroupGiftingEnabled && Boolean(item.isGroupGift);
   const canToggleGroupUnitMode =
-    !isFund && Boolean(item.isGroupGift) && requestedUnits > 1 && remainingUnits > 0;
+    !isFund && effectiveIsGroupGift && requestedUnits > 1 && remainingUnits > 0;
   const [groupPurchaseModeOverride, setGroupPurchaseModeOverride] = useState<{
     itemId: string;
     mode: 'custom' | 'units';
@@ -259,9 +277,9 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   };
   const isWholeUnitSelection =
     !isFund &&
-    ((!item.isGroupGift && requestedUnits > 1) ||
+    ((!effectiveIsGroupGift && requestedUnits > 1) ||
       (canToggleGroupUnitMode && groupPurchaseMode === 'units'));
-  const isSinglePhysicalClaim = !isFund && !item.isGroupGift && requestedUnits === 1;
+  const isSinglePhysicalClaim = !isFund && !effectiveIsGroupGift && requestedUnits === 1;
   const isUnitClaimMode = isWholeUnitSelection || isSinglePhysicalClaim;
   const [editedDraftItemId, setEditedDraftItemId] = useState<string | null>(null);
   const markDraftEdited = () => {
@@ -269,21 +287,40 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       setEditedDraftItemId(item.id);
     }
   };
-  const isPayableGroupGift = Boolean(isFund || item.isGroupGift);
-  const effectiveHandle = resolveEffectivePaymentHandle(item, {
-    defaultPaymentHandleType: defaultPaymentHandleType ?? (isDemoMode ? 'Venmo' : null),
-    defaultPaymentHandle: defaultPaymentHandle ?? (isDemoMode ? '@alex-and-taylor' : null),
-  });
+  const effectiveItem = useMemo<RegistryItem>(() => {
+    if (
+      !effectiveGroupGiftingEnabled &&
+      !isFund &&
+      (item.isGroupGift || item.paymentHandle || item.paymentHandleType)
+    ) {
+      return {
+        ...item,
+        isGroupGift: false,
+        paymentHandle: null,
+        paymentHandleType: null,
+      };
+    }
+    return item;
+  }, [effectiveGroupGiftingEnabled, isFund, item]);
+  const isPayableGroupGift = Boolean(effectiveGroupGiftingEnabled && (isFund || item.isGroupGift));
+  const effectiveHandle = effectiveGroupGiftingEnabled
+    ? resolveEffectivePaymentHandle(item, {
+      defaultPaymentHandleType: defaultPaymentHandleType ?? (isDemoMode ? 'Venmo' : null),
+      defaultPaymentHandle: defaultPaymentHandle ?? (isDemoMode ? '@alex-and-taylor' : null),
+    })
+    : { paymentHandleType: null, paymentHandle: null };
   const effectiveHandleType = effectiveHandle.paymentHandleType;
   const effectiveHandleValue = effectiveHandle.paymentHandle;
-  const hasPaymentHandle = Boolean(effectiveHandleValue);
+  const hasPaymentHandle = Boolean(effectiveGroupGiftingEnabled && effectiveHandleValue);
   const effectiveCardCheckoutEnabled = isDemoMode
     ? true
     : resolveEffectiveCardCheckoutEnabled(cardCheckoutEnabled, stripePublishableKey);
 
-  const isDualMode = isDemoMode
-    ? true
-    : isPayableGroupGift && hasPaymentHandle && effectiveCardCheckoutEnabled;
+  const isDualMode = !effectiveGroupGiftingEnabled
+    ? false
+    : isDemoMode
+      ? true
+      : isPayableGroupGift && hasPaymentHandle && effectiveCardCheckoutEnabled;
   const isUnconfiguredGroupGift =
     !isDemoMode && isPayableGroupGift && !hasPaymentHandle && !effectiveCardCheckoutEnabled;
 
@@ -293,13 +330,15 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     mode: 'claim' | 'direct' | 'card';
   } | null>(null);
 
-  const defaultSelectedMode: 'claim' | 'direct' | 'card' = isDemoMode
-    ? isPayableGroupGift
-      ? 'card'
-      : 'claim'
-    : hasPaymentHandle
-      ? 'direct'
-      : 'card';
+  const defaultSelectedMode: 'claim' | 'direct' | 'card' = !effectiveGroupGiftingEnabled
+    ? 'claim'
+    : isDemoMode
+      ? isPayableGroupGift
+        ? 'card'
+        : 'claim'
+      : hasPaymentHandle
+        ? 'direct'
+        : 'card';
 
   const selectedMode: 'claim' | 'direct' | 'card' =
     selectedModeOverride && selectedModeOverride.key === modeBaseKey
@@ -307,6 +346,9 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       : defaultSelectedMode;
 
   const activePaymentMode: FundPaymentMode | null = useMemo(() => {
+    if (!effectiveGroupGiftingEnabled) {
+      return isFund ? 'unavailable' : 'claim';
+    }
     if (isDemoMode) return selectedMode;
     if (!isPayableGroupGift) return null;
     if (isUnconfiguredGroupGift) return 'unavailable';
@@ -314,6 +356,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     if (!hasPaymentHandle && effectiveCardCheckoutEnabled) return 'card';
     return selectedMode;
   }, [
+    effectiveGroupGiftingEnabled,
+    isFund,
     isDemoMode,
     isPayableGroupGift,
     isUnconfiguredGroupGift,
@@ -322,25 +366,28 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     selectedMode,
   ]);
 
-  const isClaimMode = isDemoMode ? activePaymentMode === 'claim' : !isPayableGroupGift;
-  const isDirectMode = isDemoMode
-    ? activePaymentMode === 'direct'
-    : isPayableGroupGift && activePaymentMode === 'direct';
-  const isCardMode = isDemoMode
-    ? activePaymentMode === 'card'
-    : isPayableGroupGift && activePaymentMode === 'card';
-  const showFeeDisclosurePanel = isDemoMode ? isDirectMode || isCardMode : isPayableGroupGift;
+  const isClaimMode = !effectiveGroupGiftingEnabled
+    ? !isFund
+    : isDemoMode
+      ? activePaymentMode === 'claim'
+      : !isPayableGroupGift;
+  const isDirectMode = !effectiveGroupGiftingEnabled
+    ? false
+    : isDemoMode
+      ? activePaymentMode === 'direct'
+      : isPayableGroupGift && activePaymentMode === 'direct';
+  const isCardMode = !effectiveGroupGiftingEnabled
+    ? false
+    : isDemoMode
+      ? activePaymentMode === 'card'
+      : isPayableGroupGift && activePaymentMode === 'card';
+  const showFeeDisclosurePanel = !effectiveGroupGiftingEnabled
+    ? false
+    : isDemoMode
+      ? isDirectMode || isCardMode
+      : isPayableGroupGift;
   const requireEmailWhenUnverified = !isDemoMode && !isAdmin && (isClaimMode || isDirectMode);
 
-  const [hasLockedCodeOnce, setHasLockedCodeOnce] = useState(false);
-  const shouldFetchStandaloneCapabilities =
-    shippingAddress === undefined &&
-    !isDemoMode &&
-    Boolean(item.vendorUrl) &&
-    (isAdmin || hasLockedCodeOnce || hasPasscodeSession);
-  const standaloneCapabilities = useRegistryCapabilities({
-    enabled: shouldFetchStandaloneCapabilities,
-  });
   const effectiveGiftAccessTier: RegistryGiftAccessTier =
     giftAccessTier ?? standaloneCapabilities.giftAccessTier ?? 'PASSCODE_GUESTS';
   const effectiveShippingDisclosureTier: ShippingDisclosureTier =
@@ -410,7 +457,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     handleSubmit,
     handlePresetClick,
   } = useRegistryContributionMachine({
-    item,
+    item: effectiveItem,
     onContribute,
     requireEmailWhenUnverified,
     requireInvitationCode,
@@ -522,8 +569,11 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       ? redirectRecoveryError
       : null;
 
+  const [paymentIntentError, setPaymentIntentError] = useState<string | null>(null);
+  const paymentIntentErrorRef = useRef<string | null>(null);
   const isBusy = isSubmitting || isCardProcessing;
-  const isEffectiveSubmitDisabled = isSubmitDisabled || isCardProcessing;
+  const isEffectiveSubmitDisabled =
+    isSubmitDisabled || isCardProcessing || (isCardMode && Boolean(paymentIntentError));
 
   // Stripe PaymentIntent state (only used in Card Checkout mode, scoped by item.id)
   const [paymentIntentData, setPaymentIntentData] = useState<{
@@ -536,6 +586,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
 
   const handleSelectMode = (mode: 'claim' | 'direct' | 'card') => {
     setSelectedModeOverride({ key: modeBaseKey, mode });
+    paymentIntentErrorRef.current = null;
+    setPaymentIntentError(null);
     setSubmissionError(null);
     if (redirectRecoveryError) {
       setDismissedRecoveryMessage(redirectRecoveryError);
@@ -553,7 +605,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
 
   const parsedContributionAmount = isWholeUnitSelection
     ? Math.round(item.price * selectedUnits * 100) / 100
-    : item.isGroupGift
+    : effectiveIsGroupGift
       ? typeof amount === 'number'
         ? amount
         : parseFloat(amount as string)
@@ -583,7 +635,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const isManualHandle = paymentDescriptor.kind === 'manual_handle';
   const isManualTransfer = isManualZelle || isManualHandle;
 
-  const initialElementsAmount = item.isGroupGift
+  const initialElementsAmount = effectiveIsGroupGift
     ? Math.min(100, remainingAmount > 0 ? remainingAmount : item.price)
     : item.price;
 
@@ -635,6 +687,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       prevItemIdRef.current = item.id;
       syncedPaymentIntentRef.current = null;
       setPaymentIntentData((prev) => (prev === null ? prev : null));
+      paymentIntentErrorRef.current = null;
+      setPaymentIntentError(null);
     }
   }, [item.id, isCardMode]);
 
@@ -647,6 +701,12 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       item.purchased ||
       isSubmitting ||
       isConfirmedSuccess
+    ) {
+      return;
+    }
+    if (
+      !effectiveGroupGiftingEnabled &&
+      (isFund || !isWholeUnitContributionAmount(item.price, baseContributionAmount))
     ) {
       return;
     }
@@ -688,6 +748,12 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             : {}),
         });
         if (active && res && res.clientSecret && res.paymentIntentId) {
+          const prevIntentError = paymentIntentErrorRef.current;
+          paymentIntentErrorRef.current = null;
+          setPaymentIntentError(null);
+          if (prevIntentError) {
+            setSubmissionError(null);
+          }
           syncedPaymentIntentRef.current = {
             itemId: item.id,
             paymentIntentId: res.paymentIntentId,
@@ -750,6 +816,19 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             amount: baseContributionAmount,
             feeAmount: effectiveCoverFee ? fallbackFee : 0,
           });
+          return;
+        }
+        if (active) {
+          syncedPaymentIntentRef.current = null;
+          setPaymentIntentData(null);
+          const errorMessage =
+            err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : 'Unable to initialize card checkout right now. Please try again.';
+          paymentIntentErrorRef.current = errorMessage;
+          setPaymentIntentError(errorMessage);
+          setSubmissionError(errorMessage);
+          setModalStatusMessage(errorMessage);
         }
       }
     }, 250);
@@ -764,15 +843,17 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     };
   }, [
     isDemoMode,
-    item.id,
+    effectiveGroupGiftingEnabled,
+    isFund,
+    item,
     isSampleLocked,
-    item.purchased,
     remainingAmount,
     isSubmitting,
     isConfirmedSuccess,
     isCardMode,
     baseContributionAmount,
     effectiveCoverFee,
+    setSubmissionError,
   ]);
 
   // Form submission handling direct transfer, physical claims, simulated demo card checkout, and embedded Stripe Elements confirmation
@@ -782,12 +863,22 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       setDismissedRecoveryMessage(redirectRecoveryError);
     }
 
+    if (isFundBlockedByGroupGifting) {
+      return;
+    }
+
     if (isClaimMode) {
       await handleSubmit(e, undefined, { coverFeeOverride: false });
       return;
     }
 
     if (isUnconfiguredGroupGift) {
+      return;
+    }
+
+    if (isCardMode && paymentIntentError) {
+      setSubmissionError(paymentIntentError);
+      setModalStatusMessage(paymentIntentError);
       return;
     }
 
@@ -1365,6 +1456,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
 
   const isClaimedReadOnly = (item.purchased || isFullyFunded) && !isConfirmedSuccess;
   const showDirectTransferDetails =
+    effectiveGroupGiftingEnabled &&
     hasPaymentHandle &&
     !isClaimedReadOnly &&
     (isDemoMode
@@ -1376,15 +1468,9 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-xl w-full p-6 relative max-h-[90vh] overflow-y-auto text-gray-800 dark:text-gray-100"
       onClick={(e) => e.stopPropagation()}
     >
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="sr-only"
-        data-testid="registry-modal-status"
-      >
+      <LiveStatusRegion data-testid="registry-modal-status">
         {modalStatusMessage}
-      </div>
+      </LiveStatusRegion>
       <Button
         variant="ghost"
         size="sm"
@@ -1411,7 +1497,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
         <p className="text-lg font-semibold text-secondary">
           {isFund ? 'Target Goal:' : 'Price:'} {formatCurrency(item.price)}
-          {requestedUnits > 1 && item.isGroupGift
+          {requestedUnits > 1 && effectiveIsGroupGift
             ? ` (${formatCurrency(totalTargetAmount)} total)`
             : ''}
         </p>
@@ -1661,7 +1747,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         </div>
       )}
 
-      {item.isGroupGift && (
+      {effectiveIsGroupGift && (
         <div className="mb-3">
           <p className="text-sm text-secondary">
             {isFund ? 'Fund Contributions' : 'Group Gift'} - {formatCurrency(item.amountContributed)} contributed so far.
@@ -2033,6 +2119,23 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             </Button>
           </div>
         </div>
+      ) : isFundBlockedByGroupGifting && !item.purchased && !isBusy ? (
+        <div
+          role="alert"
+          data-testid="group-gifting-disabled-notice"
+          className="mt-5 pt-4 border-t border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-4 rounded-lg text-amber-950 dark:text-amber-100 text-sm space-y-2"
+        >
+          <div className="flex items-center gap-2 font-bold">
+            <Icon name="AlertTriangle" className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>Group Gifting &amp; Cash Funds Disabled</span>
+          </div>
+          <p className="text-xs leading-relaxed">
+            Contributions to cash and experience funds are currently unavailable because group gifting is turned off on this wedding registry.
+          </p>
+          <Button type="button" variant="secondary" disabled className="w-full">
+            Contributions Unavailable
+          </Button>
+        </div>
       ) : isUnconfiguredGroupGift && !item.purchased && !isBusy ? (
         <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-700 space-y-3">
           {isAdmin && (
@@ -2068,7 +2171,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       ) : (!item.purchased || isBusy) ? (
         <form noValidate className="mt-5 pt-4 border-t border-primary" onSubmit={handlePaymentSubmit}>
           <h3 className="font-semibold text-lg mb-3 text-primary">
-            {item.isGroupGift ? 'Contribute to this Gift' : 'Claim This Gift'}
+            {effectiveIsGroupGift ? 'Contribute to this Gift' : 'Claim This Gift'}
           </h3>
           {activeRedirectRecoveryError && !submissionError && (
             <div
@@ -2287,7 +2390,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               {fieldErrors.units && <FormMessage>{fieldErrors.units}</FormMessage>}
             </FormGroup>
           )}
-          {item.isGroupGift && !isWholeUnitSelection && (
+          {effectiveIsGroupGift && !isWholeUnitSelection && (
             <FormGroup
               required
               busy={isBusy}
@@ -2770,7 +2873,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               'Record Direct Transfer'
             ) : isClaimMode ? (
               'Claim Gift'
-            ) : item.isGroupGift ? (
+            ) : effectiveIsGroupGift ? (
               'Submit Contribution'
             ) : (
               'Submit Card Gift'
@@ -2780,7 +2883,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       ) : (
         <div className="mt-5 pt-4 border-t border-primary text-center">
           <p className="text-xl font-semibold text-green-700 dark:text-green-400">
-            {item.isGroupGift ? 'This gift is fully funded!' : 'This gift has been claimed!'}
+            {effectiveIsGroupGift ? 'This gift is fully funded!' : 'This gift has been claimed!'}
           </p>
           {isAdmin && item.purchaserName && item.purchaserName !== 'Anonymous' && !item.isGroupGift && (
             <p className="text-sm text-gray-600 dark:text-gray-400">Claimed by: {item.purchaserName}</p>

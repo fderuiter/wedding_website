@@ -64,6 +64,7 @@ class RegistryService {
     return {
       hasActivePhysicalItems: true,
       hasActiveFundsOrGroupGifts: true,
+      hasActiveExternalRegistries: true,
     };
   }
 

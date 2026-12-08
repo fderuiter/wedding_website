@@ -492,6 +492,128 @@ describe('GuestEditorModal', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('sends only dirty event overrides and blocks profile onSave when a dirty RSVP override has an unavailable meal or choice', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+    const putPayloads: any[] = [];
+    const originalFetch = global.fetch;
+    global.fetch = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        putPayloads.push(JSON.parse(String(init.body)));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [] }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            invitationCode: sampleGuest,
+            subEvents: [
+              {
+                id: 'se-welcome',
+                title: 'Welcome Drinks',
+                isPrivate: false,
+                mealOptions: [],
+                customQuestions: [
+                  {
+                    id: 'q-shuttle',
+                    prompt: 'Shuttle',
+                    type: 'choice',
+                    required: false,
+                    options: ['5:30 PM', 'Self-drive'],
+                  },
+                ],
+              },
+              {
+                id: 'se-dinner',
+                title: 'Reception Dinner',
+                isPrivate: false,
+                mealOptions: [
+                  { id: 'meal-salmon', label: 'Salmon', dietaryTags: [] },
+                ],
+                customQuestions: [],
+              },
+            ],
+            rsvps: [
+              {
+                subEventId: 'se-welcome',
+                status: 'attending',
+                plusOneCount: 0,
+                plusOneNames: [],
+                mealSelections: [],
+                dietaryNotes: '',
+                customAnswers: {
+                  'q-shuttle': 'Removed Bus',
+                  'q-deleted': 'Stale answer',
+                },
+              },
+              {
+                subEventId: 'se-dinner',
+                status: 'attending',
+                plusOneCount: 0,
+                plusOneNames: [],
+                mealSelections: ['meal-deleted'],
+                dietaryNotes: '',
+                customAnswers: {},
+              },
+            ],
+          },
+        }),
+      };
+    });
+
+    try {
+      render(
+        <GuestEditorModal
+          isOpen={true}
+          onClose={jest.fn()}
+          guest={sampleGuest}
+          onSave={onSave}
+        />
+      );
+
+      // Edit Welcome Drinks dietary note while leaving its unavailable choice 'Removed Bus' selected
+      const welcomeDietary = await screen.findByLabelText('Event dietary notes for Welcome Drinks');
+      fireEvent.change(welcomeDietary, { target: { value: 'Gluten-free' } });
+
+      // Attempt to save -> blocked before onSave commits profile edits
+      fireEvent.click(screen.getByRole('button', { name: 'Save Guest Changes' }));
+
+      await waitFor(() => {
+        const alerts = screen.getAllByRole('alert');
+        expect(alerts.some((el) => /no longer available/i.test(el.textContent ?? ''))).toBe(true);
+      });
+      expect(onSave).not.toHaveBeenCalled();
+      expect(putPayloads).toHaveLength(0);
+
+      // Pick a valid choice for Welcome Drinks; leave Reception Dinner (which still has 'meal-deleted') untouched
+      fireEvent.change(screen.getByLabelText('Shuttle (Welcome Drinks)'), {
+        target: { value: '5:30 PM' },
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save Guest Changes' }));
+
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledTimes(1);
+        expect(putPayloads).toHaveLength(1);
+      });
+
+      // Only dirty Welcome Drinks is sent, and deleted question key 'q-deleted' is filtered out
+      expect(putPayloads[0].rsvps).toHaveLength(1);
+      expect(putPayloads[0].rsvps[0]).toMatchObject({
+        subEventId: 'se-welcome',
+        dietaryNotes: 'Gluten-free',
+        customAnswers: { 'q-shuttle': '5:30 PM' },
+      });
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });
 
 describe('GuestEditorForm', () => {

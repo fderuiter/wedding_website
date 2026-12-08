@@ -530,9 +530,14 @@ describe('SeatingChartAdminPage Dialog integration', () => {
 
     render(<SeatingChartAdminPage />);
 
-    // Select occupied table via single-click on Seat 1 dot
+    // Select occupied table via single-click on Seat 1 dot (also opens Manage Seat modal)
     fireEvent.click(screen.getByLabelText('Seat 1: Jordan Taylor'));
     expect(mockUnassignGuest).not.toHaveBeenCalled();
+    expect(await screen.findByRole('dialog', { name: /Manage .+ \(Seat 1\)/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: /Manage .+ \(Seat 1\)/i })).not.toBeInTheDocument();
+    });
 
     // Inspector shows 2 seated out of 8 capacity and Seats 1, 2 range with companion name
     expect(screen.getByText('(round, 8 capacity, 2 seated)')).toBeInTheDocument();
@@ -950,5 +955,177 @@ describe('SeatingChartAdminPage Dialog integration', () => {
     fireEvent.submit(selectEl.closest('form')!);
 
     expect(mockAssignGuestToTable).toHaveBeenCalledWith('g-other-solo', 'table-1', 3);
+  });
+
+  test('opens Manage Seat modal on occupied companion chair via keyboard Enter, swaps chairs atomically, announces via LiveStatusRegion, and renders split-household badges in SelectedTableInspector', async () => {
+    const mockAssignGuestToTable = jest.fn().mockResolvedValue(true);
+    const mockUnassignGuest = jest.fn().mockResolvedValue(true);
+
+    const coupleGuest = {
+      id: 'g-couple',
+      code: 'CPL01',
+      guestName: 'Elena Rostova',
+      tableId: 'table-1',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      plusOneAllocations: 1,
+      used: true,
+      isSample: false,
+      partyTags: [],
+      extraFields: { attending: true },
+      members: [
+        { id: 'm-elena', fullName: 'Elena Rostova', role: 'PRIMARY', displayOrder: 0, seatNumber: 1, tags: [] },
+        { id: 'm-claire', fullName: 'Claire Bennett', role: 'PARTNER', displayOrder: 1, seatNumber: 2, dietaryNotes: 'Nut allergy', tags: [] },
+      ],
+    };
+
+    const marcusGuest = {
+      id: 'g-marcus',
+      code: 'MC01',
+      guestName: 'Marcus Cole',
+      tableId: 'table-1',
+      seatNumber: 5,
+      plusOneSeatNumbers: [],
+      plusOneAllocations: 0,
+      used: true,
+      isSample: false,
+      partyTags: [],
+      extraFields: { attending: true },
+      members: [
+        { id: 'm-marcus', fullName: 'Marcus Cole', role: 'PRIMARY', displayOrder: 0, seatNumber: 5, tags: [] },
+      ],
+    };
+
+    const splitSeatedGuest = {
+      id: 'g-split',
+      code: 'PATEL1',
+      guestName: 'Rohan Patel',
+      householdName: 'Patel Family',
+      tableId: 'table-1',
+      seatNumber: 6,
+      plusOneSeatNumbers: [7],
+      plusOneAllocations: 2,
+      used: true,
+      isSample: false,
+      partyTags: [],
+      extraFields: { attending: true },
+      members: [
+        { id: 'm-rohan', fullName: 'Rohan Patel', role: 'PRIMARY', displayOrder: 0, seatNumber: null, dietaryNotes: 'Gluten free', tags: [] },
+        { id: 'm-maya', fullName: 'Maya Patel', role: 'PARTNER', displayOrder: 1, seatNumber: 6, dietaryNotes: 'Peanut allergy, dairy-free', tags: [] },
+        { id: 'm-aarav', fullName: 'Aarav Patel', role: 'CHILD', displayOrder: 2, seatNumber: 7, tags: ['Kids meal'] },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-1',
+          subEventId: 'ev-1',
+          status: 'attending',
+          memberRsvps: [
+            { householdMemberId: 'm-rohan', status: 'declined' },
+            { householdMemberId: 'm-maya', status: 'attending' },
+            { householdMemberId: 'm-aarav', status: 'attending' },
+          ],
+        },
+      ],
+    };
+
+    const tables = [
+      {
+        id: 'table-1',
+        name: 'Table 1',
+        shape: 'round' as const,
+        capacity: 8,
+        x: 100,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [coupleGuest, marcusGuest, splitSeatedGuest],
+      },
+      {
+        id: 'table-2',
+        name: 'Table 2',
+        shape: 'round' as const,
+        capacity: 8,
+        x: 340,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [],
+      },
+    ];
+
+    (useSeatingState as jest.Mock).mockReturnValue({
+      tables,
+      allGuests: [coupleGuest, marcusGuest, splitSeatedGuest],
+      unassignedGuests: [],
+      hiddenSampleTableCount: 0,
+      hiddenSampleGuestCount: 0,
+      isLoading: false,
+      errorMsg: null,
+      canUndo: false,
+      undoLabel: null,
+      assignGuestToTable: mockAssignGuestToTable,
+      assignGuestsToTable: jest.fn(),
+      unassignGuest: mockUnassignGuest,
+      clearTableSeats: jest.fn(),
+      undoLastBatchAction: jest.fn(),
+      applyAutoAssignResult: jest.fn(),
+      saveTable: jest.fn(),
+      deleteTable: jest.fn(),
+      updateTablePosition: jest.fn(),
+      updateTableRotation: jest.fn(),
+    });
+
+    const { container } = render(<SeatingChartAdminPage />);
+
+    // Select Table 1 to inspect split-household chip
+    fireEvent.click(screen.getByRole('button', { name: /Table 1, shape round/i }));
+    const chips = screen.getAllByTestId('inspector-guest-chip');
+    const patelChip = chips.find((el) => el.textContent?.includes('Maya Patel'));
+    expect(patelChip).toBeDefined();
+    expect(patelChip?.textContent).not.toContain('Rohan Patel');
+    expect(patelChip?.textContent).toContain('NF');
+    expect(patelChip?.textContent).toContain('DF');
+    expect(patelChip?.textContent).toContain('KIDS');
+
+    // Open Manage Seat modal on occupied companion chair (Seat 2: Claire Bennett) via Enter key
+    const seat2Btn = container.querySelector(
+      'button[data-table-id="table-1"][data-seat-number="2"]'
+    ) as HTMLButtonElement;
+    fireEvent.keyDown(seat2Btn, { key: 'Enter' });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Manage Table 1 (Seat 2)' });
+    expect(within(dialog).getByTestId('manage-seat-subtitle')).toHaveTextContent(
+      /Claire Bennett · Partner · NF/i
+    );
+
+    // Select Seat 5 — Swap with Marcus Cole
+    const targetSeatSelect = within(dialog).getByLabelText('Target Seat or Swap') as HTMLSelectElement;
+    fireEvent.change(targetSeatSelect, { target: { value: '5' } });
+    expect(within(dialog).getByTestId('manage-seat-helper-note')).toHaveTextContent(
+      /Swapping exchanges Seat 2 \(Claire Bennett\) and Seat 5 \(Marcus Cole\) immediately\./i
+    );
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Swap Seats' }));
+
+    expect(mockAssignGuestToTable).toHaveBeenCalledWith('g-couple', 'table-1', 5, {
+      scope: 'attendee',
+      memberId: 'm-claire',
+      companionIndex: 0,
+      swapWithSeatNumber: 5,
+    });
+
+    // LiveStatusRegion announces the swap
+    const statusRegions = screen.getAllByRole('status');
+    expect(
+      statusRegions.some((r) =>
+        /Swapped Seat 2 \(Claire Bennett\) with Seat 5 \(Marcus Cole\) at Table 1\./i.test(
+          r.textContent || ''
+        )
+      )
+    ).toBe(true);
   });
 });

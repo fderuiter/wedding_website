@@ -10,6 +10,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import {
   DragDropContext,
   Droppable,
@@ -34,6 +35,7 @@ import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Input, Label, Textarea, FormGroup } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table';
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
 import { formatCurrency, formatDate } from '@/utils/intl';
@@ -1386,13 +1388,42 @@ export default function AdminRegistryPage() {
     () => safeItems.some(isFundMissingPaymentHandle),
     [safeItems]
   );
-  const { cardCheckoutEnabled, defaultPaymentHandle, isCapabilitiesLoading } =
-    useRegistryCapabilities({
-      enabled: !isLoading && !error && hasFundWithoutHandle,
-    });
+  const hiddenFundsWhenGroupGiftingDisabled = useMemo(
+    () =>
+      safeItems.filter(
+        (item) => item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND'
+      ),
+    [safeItems]
+  );
+  const projectedPhysicalGroupGiftsWhenDisabled = useMemo(
+    () =>
+      safeItems.filter(
+        (item) =>
+          item.itemType !== 'CASH_FUND' &&
+          item.itemType !== 'EXPERIENCE_FUND' &&
+          Boolean(item.isGroupGift)
+      ),
+    [safeItems]
+  );
+  const hasGroupOrFundItems =
+    hiddenFundsWhenGroupGiftingDisabled.length > 0 ||
+    projectedPhysicalGroupGiftsWhenDisabled.length > 0;
+  const {
+    groupGiftingEnabled,
+    cardCheckoutEnabled,
+    defaultPaymentHandle,
+    isCapabilitiesLoading,
+  } = useRegistryCapabilities({
+    enabled: !isLoading && !error && (hasFundWithoutHandle || hasGroupOrFundItems),
+  });
+  const showGroupGiftingDisabledWarning =
+    !isCapabilitiesLoading && !groupGiftingEnabled && hasGroupOrFundItems;
   const hasDefaultHandle = Boolean(defaultPaymentHandle && defaultPaymentHandle.trim());
   const showUnconfiguredFundWarning =
-    !isCapabilitiesLoading && !cardCheckoutEnabled && !hasDefaultHandle;
+    !isCapabilitiesLoading &&
+    groupGiftingEnabled &&
+    !cardCheckoutEnabled &&
+    !hasDefaultHandle;
 
   const unconfiguredFunds = useMemo(
     () =>
@@ -1618,14 +1649,58 @@ export default function AdminRegistryPage() {
           </Button>
         </div>
 
-        <div
-          aria-live="polite"
-          className="sr-only"
-          role="status"
-          data-testid="registry-live-announcement"
-        >
+        <LiveStatusRegion data-testid="registry-live-announcement">
           {announcement}
-        </div>
+        </LiveStatusRegion>
+
+        {showGroupGiftingDisabledWarning && (
+          <div
+            role="alert"
+            data-testid="admin-dashboard-group-gifting-disabled-warning"
+            className="mb-6 p-4 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-sm space-y-1.5"
+          >
+            <p className="font-bold flex items-center gap-2">
+              <Icon name="AlertTriangle" className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>Group Gifting is Currently Disabled for Guests</span>
+            </p>
+            <p className="text-xs leading-relaxed">
+              Your saved registry items have not been modified. While Group Gifting is turned off:{' '}
+              {hiddenFundsWhenGroupGiftingDisabled.length > 0 && (
+                <>
+                  {hiddenFundsWhenGroupGiftingDisabled.length}{' '}
+                  {hiddenFundsWhenGroupGiftingDisabled.length === 1 ? 'cash/experience fund is' : 'cash/experience funds are'}{' '}
+                  hidden from guests (
+                  <span className="font-semibold">
+                    {hiddenFundsWhenGroupGiftingDisabled.map((f) => f.name).join(', ')}
+                  </span>
+                  )
+                  {projectedPhysicalGroupGiftsWhenDisabled.length > 0 ? '; and ' : '.'}
+                </>
+              )}
+              {projectedPhysicalGroupGiftsWhenDisabled.length > 0 && (
+                <>
+                  {projectedPhysicalGroupGiftsWhenDisabled.length}{' '}
+                  {projectedPhysicalGroupGiftsWhenDisabled.length === 1
+                    ? 'physical group gift is'
+                    : 'physical group gifts are'}{' '}
+                  shown as standard single-buyer gifts when inventory is in whole units (
+                  <span className="font-semibold">
+                    {projectedPhysicalGroupGiftsWhenDisabled.map((g) => g.name).join(', ')}
+                  </span>
+                  ).
+                </>
+              )}{' '}
+              Re-enable Group Gifting anytime in{' '}
+              <Link
+                href="/admin/dashboard/settings"
+                className="font-semibold underline hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+              >
+                Site Settings
+              </Link>
+              .
+            </p>
+          </div>
+        )}
 
         {unconfiguredFunds.length > 0 && (
           <div

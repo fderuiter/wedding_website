@@ -1,6 +1,7 @@
 'use client';
 
 import { memo } from 'react';
+import { Button } from '@/components/ui/Button';
 import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
 import type { MealOptionDTO } from '@/features/sub-events';
@@ -207,6 +208,7 @@ interface WorkspaceEventCardProps {
     _householdMemberId: string,
     _patch: Partial<Omit<ScheduleMemberRsvpItem, 'householdMemberId'>>
   ) => void;
+  onSubmitSingle?: (_subEventId: string) => void;
 }
 
 function areWorkspaceEventCardPropsEqual(
@@ -226,7 +228,8 @@ function areWorkspaceEventCardPropsEqual(
     prev.isControlDisabled === next.isControlDisabled &&
     prev.hasWorkspaceAlert === next.hasWorkspaceAlert &&
     prev.onUpdateRsvp === next.onUpdateRsvp &&
-    prev.onUpdateMemberRsvp === next.onUpdateMemberRsvp
+    prev.onUpdateMemberRsvp === next.onUpdateMemberRsvp &&
+    prev.onSubmitSingle === next.onSubmitSingle
   );
 }
 
@@ -244,6 +247,7 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
   hasWorkspaceAlert,
   onUpdateRsvp,
   onUpdateMemberRsvp,
+  onSubmitSingle,
 }: WorkspaceEventCardProps) {
   const dateTimeLabel = formatWorkspaceEventDateTime(
     event.startTime,
@@ -254,6 +258,10 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
     .map((p) => p.trim())
     .filter(Boolean)
     .join(' — ');
+  const descriptionText = event.description?.trim() ?? '';
+  const eventMetaLine = [dateTimeLabel, locationDisplay, event.attireRules?.trim()]
+    .filter(Boolean)
+    .join(' · ');
 
   if (event.isReadOnly || !itemState) {
     return (
@@ -267,11 +275,16 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
             No RSVP Needed
           </span>
         </div>
-        {dateTimeLabel && (
-          <p className="text-xs font-medium text-gray-600 dark:text-zinc-300">{dateTimeLabel}</p>
+        {eventMetaLine && (
+          <p className="text-xs font-medium text-gray-600 dark:text-zinc-300">{eventMetaLine}</p>
         )}
-        {locationDisplay && (
-          <p className="text-xs text-gray-600 dark:text-zinc-300">{locationDisplay}</p>
+        {descriptionText && (
+          <p
+            data-testid={`rsvp-event-description-${event.id}`}
+            className="text-sm text-gray-700 dark:text-zinc-300 leading-relaxed"
+          >
+            {descriptionText}
+          </p>
         )}
       </article>
     );
@@ -329,19 +342,53 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
             .join('; ')
           : '';
 
+    const questionById = new Map(eventCustomQuestions.map((q) => [q.id, q]));
+    const savedCustomAnswerEntries: Array<{ id: string; prompt: string; answer: string }> =
+      savedRsvp.status !== 'declined'
+        ? (() => {
+          const seen = new Set<string>();
+          const entries: Array<{ id: string; prompt: string; answer: string }> = [];
+          for (const question of eventCustomQuestions) {
+            const ans = (savedRsvp.customAnswers[question.id] ?? '').trim();
+            if (ans) {
+              seen.add(question.id);
+              entries.push({ id: question.id, prompt: question.prompt, answer: ans });
+            }
+          }
+          for (const [qId, rawVal] of Object.entries(savedRsvp.customAnswers ?? {})) {
+            const ans = typeof rawVal === 'string' ? rawVal.trim() : '';
+            if (!ans || seen.has(qId)) continue;
+            entries.push({
+              id: qId,
+              prompt: questionById.get(qId)?.prompt || qId,
+              answer: ans,
+            });
+          }
+          return entries;
+        })()
+        : [];
+
     return (
       <article
         data-testid={`rsvp-readonly-${event.id}`}
         className="rounded-2xl border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800/80 p-5 space-y-3 text-gray-900 dark:text-white"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
             <h3 className="font-bold text-base">{event.title}</h3>
-            {dateTimeLabel && (
-              <p className="text-xs text-gray-600 dark:text-zinc-300 mt-0.5">{dateTimeLabel}</p>
+            {eventMetaLine && (
+              <p className="text-xs text-gray-600 dark:text-zinc-300">{eventMetaLine}</p>
+            )}
+            {descriptionText && (
+              <p
+                data-testid={`rsvp-event-description-${event.id}`}
+                className="text-sm text-gray-700 dark:text-zinc-300 leading-relaxed pt-0.5"
+              >
+                {descriptionText}
+              </p>
             )}
           </div>
-          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-200 dark:bg-zinc-700 text-gray-700 dark:text-zinc-200">
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-gray-200 dark:bg-zinc-700 text-gray-700 dark:text-zinc-200 shrink-0">
             RSVPs Closed
           </span>
         </div>
@@ -375,11 +422,19 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
           {savedMealsSummary && (
             <div className="sm:col-span-3">
               <dt className="font-semibold text-gray-600 dark:text-zinc-400 mb-1">
-                Entrée Selections
+                {eventMealOptions.length > 0 ? 'Entrée Selections' : 'Household Attendance'}
               </dt>
               <dd className="font-medium text-gray-900 dark:text-zinc-100">{savedMealsSummary}</dd>
             </div>
           )}
+          {savedCustomAnswerEntries.map((entry) => (
+            <div key={entry.id} className="sm:col-span-3">
+              <dt className="font-semibold text-gray-600 dark:text-zinc-400 mb-1">
+                {entry.prompt}
+              </dt>
+              <dd className="font-medium text-gray-900 dark:text-zinc-100">{entry.answer}</dd>
+            </div>
+          ))}
         </dl>
       </article>
     );
@@ -393,7 +448,12 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
     const attendingCount = partyDrafts.filter(
       (m) => memberRsvpById.get(m.id)?.status === 'attending'
     ).length;
+    const respondedCount = partyDrafts.filter((m) => {
+      const st = memberRsvpById.get(m.id)?.status;
+      return st === 'attending' || st === 'declined';
+    }).length;
     const anyAttending = attendingCount > 0;
+    const hasAnyResponse = respondedCount > 0;
 
     return (
       <article
@@ -427,9 +487,15 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
                 </span>
               )}
             </div>
-            {(dateTimeLabel || locationDisplay || event.attireRules) && (
-              <p className="text-xs text-gray-600 dark:text-zinc-300">
-                {[dateTimeLabel, locationDisplay, event.attireRules].filter(Boolean).join(' · ')}
+            {eventMetaLine && (
+              <p className="text-xs text-gray-600 dark:text-zinc-300">{eventMetaLine}</p>
+            )}
+            {descriptionText && (
+              <p
+                data-testid={`rsvp-event-description-${event.id}`}
+                className="text-sm text-gray-700 dark:text-zinc-300 leading-relaxed pt-0.5"
+              >
+                {descriptionText}
               </p>
             )}
           </div>
@@ -438,7 +504,14 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
             data-testid={`rsvp-attending-counter-${event.id}`}
             className="inline-flex items-center rounded-full bg-gray-100 dark:bg-zinc-900 px-3 py-1 text-xs font-semibold text-gray-800 dark:text-zinc-200 border border-gray-200 dark:border-zinc-700"
           >
-            {`${attendingCount} of ${partyDrafts.length} Attending`}
+            {hasAnyResponse ? (
+              `${attendingCount} of ${partyDrafts.length} Attending`
+            ) : (
+              <>
+                Undecided · Optional
+                <span className="sr-only">{` (${attendingCount} of ${partyDrafts.length} Attending)`}</span>
+              </>
+            )}
           </span>
         </div>
 
@@ -513,6 +586,11 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
                         className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
                       >
                         <option value="">Select an option...</option>
+                        {currentAnswer && !question.options.includes(currentAnswer) && (
+                          <option value={currentAnswer}>
+                            {`${currentAnswer} (Unavailable — previously selected)`}
+                          </option>
+                        )}
                         {question.options.map((choice) => (
                           <option key={choice} value={choice}>
                             {choice}
@@ -570,6 +648,40 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
             className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
           />
         </FormGroup>
+
+        {!hasAnyResponse && (
+          <p className="text-xs text-gray-600 dark:text-zinc-400 italic">
+            No selection yet — skipped until you respond
+          </p>
+        )}
+
+        {onSubmitSingle && (
+          <div className="pt-3 border-t border-gray-100 dark:border-zinc-700 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs">
+              {itemState.state === 'success' && itemState.message && (
+                <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                  {itemState.message}
+                </span>
+              )}
+              {itemState.state === 'error' && itemState.error && !hasWorkspaceAlert && (
+                <span role="alert" className="font-medium text-rose-700 dark:text-rose-300">
+                  {itemState.error}
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!hasAnyResponse || isControlDisabled}
+              busy={itemState.isSubmitting}
+              onClick={() => onSubmitSingle(event.id)}
+              data-testid={`rsvp-save-event-${event.id}`}
+            >
+              {itemState.isSubmitting ? 'Saving Event RSVP...' : 'Save Event RSVP'}
+            </Button>
+          </div>
+        )}
       </article>
     );
   }
@@ -599,15 +711,30 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
             : 'border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/90'
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3
-          id={`workspace-event-heading-${surfaceId}-${event.id}`}
-          className="text-base font-bold text-gray-900 dark:text-zinc-100"
-        >
-          {event.title}
-        </h3>
-        {dateTimeLabel && (
-          <span className="text-xs text-gray-600 dark:text-zinc-300">{dateTimeLabel}</span>
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3
+            id={`workspace-event-heading-${surfaceId}-${event.id}`}
+            className="text-base font-bold text-gray-900 dark:text-zinc-100"
+          >
+            {event.title}
+          </h3>
+          {dateTimeLabel && (
+            <span className="text-xs text-gray-600 dark:text-zinc-300">{dateTimeLabel}</span>
+          )}
+        </div>
+        {(locationDisplay || event.attireRules) && (
+          <p className="text-xs text-gray-600 dark:text-zinc-300">
+            {[locationDisplay, event.attireRules].filter(Boolean).join(' · ')}
+          </p>
+        )}
+        {descriptionText && (
+          <p
+            data-testid={`rsvp-event-description-${event.id}`}
+            className="text-sm text-gray-700 dark:text-zinc-300 leading-relaxed pt-0.5"
+          >
+            {descriptionText}
+          </p>
         )}
       </div>
 
@@ -731,6 +858,11 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
                   }}
                 >
                   <option value="">Select an entrée...</option>
+                  {selectedId && !selectedMealObj && (
+                    <option value={selectedId}>
+                      {`${selectedId} (Unavailable — previously selected)`}
+                    </option>
+                  )}
                   {eventMealOptions.map((opt) => (
                     <option key={opt.id} value={opt.id}>
                       {opt.label}
@@ -767,6 +899,40 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
           onChange={(e) => onUpdateRsvp(event.id, { dietaryNotes: e.target.value })}
         />
       </FormGroup>
+
+      {itemState.current.status === 'pending' && (
+        <p className="text-xs text-gray-600 dark:text-zinc-400 italic">
+          No selection yet — skipped until you respond
+        </p>
+      )}
+
+      {onSubmitSingle && (
+        <div className="pt-3 border-t border-gray-100 dark:border-zinc-700 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs">
+            {itemState.state === 'success' && itemState.message && (
+              <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                {itemState.message}
+              </span>
+            )}
+            {itemState.state === 'error' && itemState.error && !hasWorkspaceAlert && (
+              <span role="alert" className="font-medium text-rose-700 dark:text-rose-300">
+                {itemState.error}
+              </span>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={itemState.current.status === 'pending' || isControlDisabled}
+            busy={itemState.isSubmitting}
+            onClick={() => onSubmitSingle(event.id)}
+            data-testid={`rsvp-save-event-${event.id}`}
+          >
+            {itemState.isSubmitting ? 'Saving Event RSVP...' : 'Save Event RSVP'}
+          </Button>
+        </div>
+      )}
     </article>
   );
 }, areWorkspaceEventCardPropsEqual);

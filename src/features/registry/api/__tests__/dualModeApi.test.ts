@@ -129,6 +129,7 @@ describe('Dual-Mode Registry Capabilities, PaymentIntent & Contribute APIs', () 
         data: {
           cardCheckoutEnabled: false,
           stripePublishableKey: null,
+          groupGiftingEnabled: true,
           giftAccessTier: 'PASSCODE_GUESTS',
           shippingDisclosureTier: 'PASSCODE_GUESTS',
           maxPendingReservations: 5,
@@ -150,6 +151,7 @@ describe('Dual-Mode Registry Capabilities, PaymentIntent & Contribute APIs', () 
         data: {
           cardCheckoutEnabled: true,
           stripePublishableKey: 'pk_test_valid_pub_12345',
+          groupGiftingEnabled: true,
           giftAccessTier: 'PASSCODE_GUESTS',
           shippingDisclosureTier: 'PASSCODE_GUESTS',
           maxPendingReservations: 5,

@@ -10189,6 +10189,18 @@
                         "action"
                       ]
                     }
+                  },
+                  "addressSourceId": {
+                    "description": "Optional InvitationCode ID whose complete mailing address block (addressLine1, addressLine2, city, state, zipCode, country) is copied atomically onto the merged household.",
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contactSourceId": {
+                    "description": "Optional InvitationCode ID whose primary contact email and phone are copied onto the merged household.",
+                    "nullable": true,
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -17579,6 +17591,31 @@
                           "exclusiveMinimum": true,
                           "maximum": 9007199254740991
                         }
+                      },
+                      "memberId": {
+                        "nullable": true,
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "companionIndex": {
+                        "nullable": true,
+                        "type": "integer",
+                        "minimum": -1,
+                        "maximum": 9007199254740991
+                      },
+                      "scope": {
+                        "type": "string",
+                        "enum": [
+                          "attendee",
+                          "household"
+                        ]
+                      },
+                      "swapWithSeatNumber": {
+                        "nullable": true,
+                        "type": "integer",
+                        "minimum": 0,
+                        "exclusiveMinimum": true,
+                        "maximum": 9007199254740991
                       }
                     },
                     "required": [
@@ -17647,6 +17684,31 @@
                                 "exclusiveMinimum": true,
                                 "maximum": 9007199254740991
                               }
+                            },
+                            "memberId": {
+                              "nullable": true,
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "companionIndex": {
+                              "nullable": true,
+                              "type": "integer",
+                              "minimum": -1,
+                              "maximum": 9007199254740991
+                            },
+                            "scope": {
+                              "type": "string",
+                              "enum": [
+                                "attendee",
+                                "household"
+                              ]
+                            },
+                            "swapWithSeatNumber": {
+                              "nullable": true,
+                              "type": "integer",
+                              "minimum": 0,
+                              "exclusiveMinimum": true,
+                              "maximum": 9007199254740991
                             }
                           },
                           "required": [
@@ -26243,6 +26305,9 @@
                           "type": "string",
                           "nullable": true
                         },
+                        "groupGiftingEnabled": {
+                          "type": "boolean"
+                        },
                         "giftAccessTier": {
                           "type": "string",
                           "enum": [
@@ -26268,6 +26333,7 @@
                       "required": [
                         "cardCheckoutEnabled",
                         "stripePublishableKey",
+                        "groupGiftingEnabled",
                         "giftAccessTier",
                         "shippingDisclosureTier",
                         "maxPendingReservations",
@@ -30306,6 +30372,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "includeSample",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -31595,7 +31669,8 @@
                                     "type": "string",
                                     "enum": [
                                       "attending",
-                                      "declined"
+                                      "declined",
+                                      "pending"
                                     ]
                                   },
                                   "mealOptionId": {
@@ -31724,7 +31799,8 @@
                               "type": "string",
                               "enum": [
                                 "attending",
-                                "declined"
+                                "declined",
+                                "pending"
                               ]
                             },
                             "mealOptionId": {

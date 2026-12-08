@@ -197,10 +197,12 @@ export interface ContributorAddressDetails {
 export interface ActiveCatalogCapabilitiesSummary {
   hasActivePhysicalItems: boolean;
   hasActiveFundsOrGroupGifts: boolean;
+  hasActiveExternalRegistries: boolean;
 }
 
 export interface GetExternalRegistriesOptions {
   includeHidden?: boolean;
+  includeSample?: boolean;
 }
 
 export interface GetClaimHubContributionsParams {
@@ -226,6 +228,7 @@ export interface IRegistryRepository {
     name: string;
     email?: string | null;
     amount: number;
+    unitCount?: number | null;
     code?: string;
     message?: string | null;
     coverFee?: boolean;

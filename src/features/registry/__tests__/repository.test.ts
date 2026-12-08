@@ -2302,6 +2302,7 @@ describe('RegistryRepository', () => {
       expect(physicalOnly).toEqual({
         hasActivePhysicalItems: true,
         hasActiveFundsOrGroupGifts: false,
+        hasActiveExternalRegistries: false,
       });
 
       (prisma.registryItem.findFirst as jest.Mock)
@@ -2311,7 +2312,22 @@ describe('RegistryRepository', () => {
       expect(fundOnly).toEqual({
         hasActivePhysicalItems: false,
         hasActiveFundsOrGroupGifts: true,
+        hasActiveExternalRegistries: false,
       });
+
+      (prisma as unknown as { externalRegistry?: { findFirst: jest.Mock } }).externalRegistry = {
+        findFirst: jest.fn().mockResolvedValueOnce({ id: 'ext-store-1' }),
+      };
+      (prisma.registryItem.findFirst as jest.Mock)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      const storeOnly = await registryRepository.getActiveCatalogCapabilitiesSummary!();
+      expect(storeOnly).toEqual({
+        hasActivePhysicalItems: false,
+        hasActiveFundsOrGroupGifts: false,
+        hasActiveExternalRegistries: true,
+      });
+      delete (prisma as unknown as { externalRegistry?: unknown }).externalRegistry;
     });
   });
 

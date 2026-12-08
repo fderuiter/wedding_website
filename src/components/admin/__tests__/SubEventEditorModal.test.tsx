@@ -493,4 +493,53 @@ describe('SubEventEditorModal & SubEventDeleteConfirmModal', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('prompts confirmation Dialog before removing an existing saved question or choice in edit mode', async () => {
+    const onSave = jest.fn().mockResolvedValue({});
+    const eventWithSavedQuestion: EditableSubEvent = {
+      ...sampleEvents[0],
+      customQuestions: [
+        {
+          id: 'q-shuttle',
+          prompt: 'Shuttle preference',
+          type: 'choice',
+          required: false,
+          options: ['Yes, 5:30 PM', 'No, driving', 'Need taxi'],
+        },
+      ],
+    };
+
+    render(
+      <ToastProvider>
+        <SubEventEditorModal
+          isOpen={true}
+          onClose={jest.fn()}
+          editingEvent={eventWithSavedQuestion}
+          onSave={onSave}
+        />
+      </ToastProvider>
+    );
+
+    // Clicking Remove choice on an existing choice opens alertdialog warning
+    fireEvent.click(screen.getByRole('button', { name: 'Remove choice 3 from question 1' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(confirmDialog).toHaveTextContent(/permanently/i);
+
+    // Cancelling keeps the choice
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByLabelText('Question 1 choice 3')).toBeInTheDocument();
+
+    // Confirming removes the choice
+    fireEvent.click(screen.getByRole('button', { name: 'Remove choice 3 from question 1' }));
+    const confirmDialog2 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmDialog2).getByRole('button', { name: /Remove/i }));
+    expect(screen.queryByLabelText('Question 1 choice 3')).not.toBeInTheDocument();
+
+    // Clicking Remove question on an existing saved question also opens alertdialog
+    fireEvent.click(screen.getByRole('button', { name: 'Remove question Shuttle preference' }));
+    const questionDialog = await screen.findByRole('alertdialog');
+    expect(questionDialog).toHaveTextContent(/Shuttle preference/i);
+    fireEvent.click(within(questionDialog).getByRole('button', { name: /Remove/i }));
+    expect(screen.queryByLabelText('Question 1 choice 1')).not.toBeInTheDocument();
+  });
 });

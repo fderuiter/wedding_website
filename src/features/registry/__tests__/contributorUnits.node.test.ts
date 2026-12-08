@@ -80,9 +80,13 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
         {
           id: 'c-1',
           name: 'Alex Rivera',
+          isPlusOne: false,
           amount: 100,
+          refundedAmount: 0,
           unitCount: 2,
           status: 'CONFIRMED',
+          coverFee: false,
+          feeAmount: 0,
           date: new Date().toISOString(),
         },
       ],
@@ -149,9 +153,13 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
           {
             id: 'c-legacy',
             name: 'Legacy Guest',
+            isPlusOne: false,
             amount: 100,
+            refundedAmount: 0,
             unitCount: null,
             status: 'CONFIRMED',
+            coverFee: false,
+            feeAmount: 0,
             date: new Date().toISOString(),
           },
         ],
@@ -355,7 +363,6 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
           amount: 135,
           unitCount: 3,
           coverFee: false,
-          feeAmount: 0,
         },
       });
 
@@ -476,7 +483,7 @@ describe('Persisted contributor units (Node / Ledger / Repository / Emails)', ()
       };
       (prisma.$transaction as jest.Mock).mockImplementation((cb) => cb(tx));
 
-      const result = await registryRepository.confirmContribution('c-partial', 'Guest', {
+      const result = await registryRepository.confirmContribution!('c-partial', 'Guest', {
         confirmedUnitCount: 2,
         retailerOrderNumber: 'ORD-5521',
       });

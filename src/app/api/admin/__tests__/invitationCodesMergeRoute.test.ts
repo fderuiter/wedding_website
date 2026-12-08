@@ -130,4 +130,39 @@ describe('POST /api/admin/invitation-codes/merge', () => {
       'Admin'
     );
   });
+
+  test('forwards optional addressSourceId and contactSourceId and rejects unknown source IDs', async () => {
+    mockServiceInstance.mergeDuplicates.mockResolvedValue({ success: true, mergedCount: 1 });
+
+    const validReq = new NextRequest('http://localhost/api/admin/invitation-codes/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        primaryId: 'inv-1',
+        secondaryIds: ['inv-2'],
+        addressSourceId: 'inv-2',
+        contactSourceId: 'inv-1',
+      }),
+    });
+    const validRes = await POST(validReq);
+    expect(validRes.status).toBe(200);
+    expect(mockServiceInstance.mergeDuplicates).toHaveBeenCalledWith('inv-1', ['inv-2'], 'Admin', {
+      addressSourceId: 'inv-2',
+      contactSourceId: 'inv-1',
+    });
+
+    const invalidReq = new NextRequest('http://localhost/api/admin/invitation-codes/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        primaryId: 'inv-1',
+        secondaryIds: ['inv-2'],
+        addressSourceId: 'inv-unknown',
+      }),
+    });
+    const invalidRes = await POST(invalidReq);
+    expect(invalidRes.status).toBe(400);
+    const invalidBody = await invalidRes.json();
+    expect(invalidBody.error).toContain('addressSourceId');
+  });
 });

@@ -1,15 +1,20 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { GuestPhotoDropzone, UploadedPhoto } from './GuestPhotoDropzone';
+import {
+  GuestPhotoDropzone,
+  type GuestUploadQueueSummary,
+  type UploadedPhoto,
+} from './GuestPhotoDropzone';
 import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { MediaImage } from '@/components/MediaImage';
 import { Button } from '@/components/ui/Button';
+import { Overlay } from '@/components/ui/Overlay';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
-import { getOverlayTabbableElements, useModalInert } from '@/hooks/useOverlay';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { triggerNativeExportDownload } from '@/utils/exportDownload';
 import { withBasePath } from '@/lib/basePath';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
@@ -22,6 +27,7 @@ export interface PublicPhotoItem {
   mediaId?: string;
   url: string;
   title?: string;
+  altText?: string;
   caption?: string;
   uploaderName?: string;
   isGuestUpload?: boolean;
@@ -33,6 +39,46 @@ export interface PublicPhotoItem {
 
 interface NormalizedPhotoItem extends PublicPhotoItem {
   category: PhotoCategory;
+}
+
+interface PhotoSlideAnchor {
+  id?: string;
+  url: string;
+}
+
+const EMPTY_UPLOAD_QUEUE_SUMMARY: GuestUploadQueueSummary = {
+  totalCount: 0,
+  sessionTotalCount: 0,
+  stagedCount: 0,
+  stagedBatchCount: 0,
+  stagedCaptionCount: 0,
+  pendingCount: 0,
+  uploadingCount: 0,
+  activeCount: 0,
+  completedCount: 0,
+  sessionCompletedCount: 0,
+  publishedLiveCount: 0,
+  pendingReviewCount: 0,
+  errorCount: 0,
+  retryableFailedCount: 0,
+  progressPercent: 0,
+  uploaderName: '',
+};
+
+function doesPhotoMatchAnchor(photo: NormalizedPhotoItem, anchor: PhotoSlideAnchor): boolean {
+  return anchor.id ? photo.id === anchor.id : photo.url === anchor.url;
+}
+
+function formatPhotoAccessibleLabel(photo: NormalizedPhotoItem, fallbackLabel: string): string {
+  const baseLabel = photo.caption || photo.title || fallbackLabel;
+  const uploader = photo.uploaderName?.trim();
+  if (!uploader) {
+    return baseLabel;
+  }
+  if (baseLabel.toLowerCase().includes(uploader.toLowerCase())) {
+    return baseLabel;
+  }
+  return `${baseLabel}, shared by ${uploader}`;
 }
 
 export interface PhotoGalleryClientProps {
@@ -59,9 +105,11 @@ function normalizeInitialPhotos(items: (PublicPhotoItem | string)[]): Normalized
       const caption = item.caption?.trim() || undefined;
       const uploaderName = item.uploaderName?.trim() || undefined;
       const explicitTitle = item.title?.trim() || undefined;
+      const explicitAltText = item.altText?.trim() || undefined;
       const resolvedTitle =
         explicitTitle ||
         caption ||
+        explicitAltText ||
         (uploaderName ? `Photo by ${uploaderName}` : undefined) ||
         (isGuest ? 'Guest Photo' : `Wedding photo ${index + 1}`);
       const displayOrder =
@@ -73,6 +121,7 @@ function normalizeInitialPhotos(items: (PublicPhotoItem | string)[]): Normalized
         ...(item.mediaId ? { mediaId: item.mediaId } : {}),
         url: item.url,
         title: resolvedTitle,
+        ...(explicitAltText ? { altText: explicitAltText } : {}),
         ...(caption ? { caption } : {}),
         ...(uploaderName ? { uploaderName } : {}),
         isGuestUpload: isGuest,
@@ -249,6 +298,7 @@ function mapDraftContentNodesToPhotos(draftNodes: unknown[]): NormalizedPhotoIte
         ...(typeof data.mediaId === 'string' && data.mediaId ? { mediaId: data.mediaId } : {}),
         url,
         title: resolvedTitle,
+        ...(explicitAlt ? { altText: explicitAlt } : {}),
         ...(caption ? { caption } : {}),
         ...(uploaderName ? { uploaderName } : {}),
         isGuestUpload: isGuest,
@@ -312,6 +362,7 @@ function arePhotoListsEquivalent(
       a.mediaId !== b.mediaId ||
       a.url !== b.url ||
       a.title !== b.title ||
+      a.altText !== b.altText ||
       a.caption !== b.caption ||
       a.uploaderName !== b.uploaderName ||
       a.category !== b.category ||
@@ -382,6 +433,7 @@ export function PhotoGalleryClient({
             mediaId: p.mediaId,
             url: p.url,
             title: p.title,
+            ...(p.altText ? { altText: p.altText } : {}),
             ...(p.caption ? { caption: p.caption } : {}),
             ...(p.uploaderName ? { uploaderName: p.uploaderName } : {}),
             isGuestUpload: p.isGuestUpload,
@@ -403,6 +455,13 @@ export function PhotoGalleryClient({
     [photos]
   );
 
+  const { requestFocusHandoff } = useFocusHandoff();
+  const photosRef = useRef<NormalizedPhotoItem[]>(photos);
+
+  useEffect(() => {
+    photosRef.current = photos;
+  }, [photos]);
+
   const [activeTab, setActiveTab] = useState<PhotoCategory>(() => {
     if (typeof window !== 'undefined' && window.location?.search) {
       const tabParam = new URLSearchParams(window.location.search).get('tab');
@@ -414,12 +473,14 @@ export function PhotoGalleryClient({
     const normalized = normalizeInitialPhotos(initialPhotos);
     return normalized.some((p) => p.category === 'curated') ? 'curated' : 'guest';
   });
-  const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number | null>(null);
+  const [openPhotoAnchor, setOpenPhotoAnchor] = useState<PhotoSlideAnchor | null>(null);
+  const [uploadQueueSummary, setUploadQueueSummary] = useState<GuestUploadQueueSummary>(
+    EMPTY_UPLOAD_QUEUE_SUMMARY
+  );
   const [selectedUrls, setSelectedUrls] = useState<Set<string>>(new Set());
   const [isExporting, setIsExporting] = useState(false);
   const activeTabRef = useRef<PhotoCategory>(activeTab);
-  const selectedPhotoIndexRef = useRef<number | null>(selectedPhotoIndex);
-  const shouldFocusDropzoneRef = useRef(false);
+  const openPhotoAnchorRef = useRef<PhotoSlideAnchor | null>(openPhotoAnchor);
   const isHydrated = useSyncExternalStore(
     emptySubscribe,
     getClientHydratedSnapshot,
@@ -427,11 +488,11 @@ export function PhotoGalleryClient({
   );
 
   const triggerButtonRef = useRef<HTMLElement | null>(null);
-  const triggerIndexRef = useRef<number | null>(null);
-  const prevSelectedPhotoIndexRef = useRef<number | null>(null);
-  const gallerySectionRef = useRef<HTMLElement | null>(null);
-  const galleryGridRef = useRef<HTMLDivElement | null>(null);
-  const lightboxModalRef = useRef<HTMLDivElement | null>(null);
+  const triggerPhotoAnchorRef = useRef<PhotoSlideAnchor | null>(null);
+  const curatedSectionRef = useRef<HTMLElement | null>(null);
+  const curatedGridRef = useRef<HTMLDivElement | null>(null);
+  const guestSectionRef = useRef<HTMLElement | null>(null);
+  const guestGridRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const guestDropzoneRef = useRef<HTMLDivElement | null>(null);
 
@@ -440,8 +501,55 @@ export function PhotoGalleryClient({
   }, [activeTab]);
 
   useEffect(() => {
-    selectedPhotoIndexRef.current = selectedPhotoIndex;
-  }, [selectedPhotoIndex]);
+    openPhotoAnchorRef.current = openPhotoAnchor;
+  }, [openPhotoAnchor]);
+
+  const resolveFallbackGalleryControl = useCallback(
+    (tab: PhotoCategory = activeTabRef.current): HTMLElement | null => {
+      const grid = tab === 'curated' ? curatedGridRef.current : guestGridRef.current;
+      if (grid && grid.isConnected && !grid.closest('[hidden]')) {
+        return grid;
+      }
+      const section = tab === 'curated' ? curatedSectionRef.current : guestSectionRef.current;
+      if (section && section.isConnected && !section.closest('[hidden]')) {
+        return section;
+      }
+      if (typeof document !== 'undefined') {
+        return document.getElementById(tab === 'curated' ? 'tab-curated' : 'tab-guest');
+      }
+      return null;
+    },
+    []
+  );
+
+  const resolveTriggerRestoreTarget = useCallback(
+    (anchor: PhotoSlideAnchor | null, tab: PhotoCategory = activeTabRef.current): HTMLElement | null => {
+      if (anchor && typeof document !== 'undefined') {
+        const currentVisible = getVisiblePhotosForTab(photosRef.current, tab);
+        const resolvedIndex = currentVisible.findIndex((p) => doesPhotoMatchAnchor(p, anchor));
+        if (resolvedIndex !== -1) {
+          const panel = document.getElementById(
+            tab === 'curated' ? 'tabpanel-curated' : 'tabpanel-guest'
+          );
+          const thumb = panel?.querySelector<HTMLElement>(
+            `[data-photo-index="${resolvedIndex}"]`
+          );
+          if (thumb && thumb.isConnected && !thumb.closest('[hidden]')) {
+            return thumb;
+          }
+        }
+      }
+      if (
+        triggerButtonRef.current &&
+        triggerButtonRef.current.isConnected &&
+        !triggerButtonRef.current.closest('[hidden]')
+      ) {
+        return triggerButtonRef.current;
+      }
+      return null;
+    },
+    []
+  );
 
   useEffect(() => {
     if (isDemoMode || demoOverrides || hasDraftOverride) {
@@ -508,29 +616,17 @@ export function PhotoGalleryClient({
       }
 
       const currentTab = activeTabRef.current;
-      const prevVisible = getVisiblePhotosForTab(prevPhotos, currentTab);
       const nextVisible = getVisiblePhotosForTab(nextPhotos, currentTab);
 
-      const openIndex = selectedPhotoIndexRef.current;
-      if (openIndex !== null) {
-        const anchoredPhoto = prevVisible[openIndex];
-        if (anchoredPhoto) {
-          const nextOpenIndex = nextVisible.findIndex((p) =>
-            anchoredPhoto.id ? p.id === anchoredPhoto.id : p.url === anchoredPhoto.url
-          );
-          const resolvedOpenIndex = nextOpenIndex !== -1 ? nextOpenIndex : null;
-          selectedPhotoIndexRef.current = resolvedOpenIndex;
-          setSelectedPhotoIndex(resolvedOpenIndex);
-        }
-      }
-
-      if (triggerIndexRef.current !== null) {
-        const triggerPhoto = prevVisible[triggerIndexRef.current];
-        if (triggerPhoto) {
-          const nextTriggerIndex = nextVisible.findIndex((p) =>
-            triggerPhoto.id ? p.id === triggerPhoto.id : p.url === triggerPhoto.url
-          );
-          triggerIndexRef.current = nextTriggerIndex !== -1 ? nextTriggerIndex : null;
+      const currentOpenAnchor = openPhotoAnchorRef.current;
+      if (currentOpenAnchor) {
+        const stillVisible = nextVisible.some((p) => doesPhotoMatchAnchor(p, currentOpenAnchor));
+        if (!stillVisible) {
+          openPhotoAnchorRef.current = null;
+          setOpenPhotoAnchor(null);
+          triggerButtonRef.current = null;
+          triggerPhotoAnchorRef.current = null;
+          requestFocusHandoff(() => resolveFallbackGalleryControl(currentTab));
         }
       }
 
@@ -630,14 +726,7 @@ export function PhotoGalleryClient({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [demoOverrides, hasDraftOverride, isDemoMode]);
-
-  useEffect(() => {
-    if (activeTab === 'guest' && shouldFocusDropzoneRef.current) {
-      shouldFocusDropzoneRef.current = false;
-      guestDropzoneRef.current?.focus();
-    }
-  }, [activeTab]);
+  }, [demoOverrides, hasDraftOverride, isDemoMode, requestFocusHandoff, resolveFallbackGalleryControl]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -669,8 +758,14 @@ export function PhotoGalleryClient({
     return () => window.removeEventListener('message', handleMessage);
   }, []);
 
-  const curatedPhotos = photos.filter((p) => p.category === 'curated');
-  const guestPhotos = photos.filter((p) => p.category === 'guest' || p.isGuestUpload);
+  const curatedPhotos = useMemo(
+    () => photos.filter((p) => p.category === 'curated'),
+    [photos]
+  );
+  const guestPhotos = useMemo(
+    () => photos.filter((p) => p.category === 'guest' || p.isGuestUpload),
+    [photos]
+  );
   const visiblePhotos = activeTab === 'curated' ? curatedPhotos : guestPhotos;
 
   const visibleSelectedUrls = visiblePhotos.filter((p) => selectedUrls.has(p.url));
@@ -678,42 +773,63 @@ export function PhotoGalleryClient({
   const isAllSelectedInView = visiblePhotos.length > 0 && visibleSelectedCount === visiblePhotos.length;
 
   const openLightbox = (index: number, element?: HTMLElement) => {
-    triggerIndexRef.current = index;
+    const targetPhoto = visiblePhotos[index];
+    if (!targetPhoto) return;
+    const anchor: PhotoSlideAnchor = {
+      ...(targetPhoto.id ? { id: targetPhoto.id } : {}),
+      url: targetPhoto.url,
+    };
+    triggerPhotoAnchorRef.current = anchor;
     triggerButtonRef.current = element || (document.activeElement as HTMLElement) || null;
-    setSelectedPhotoIndex(index);
+    openPhotoAnchorRef.current = anchor;
+    setOpenPhotoAnchor(anchor);
   };
 
-  const handleUploadSuccess = (uploaded: UploadedPhoto) => {
+  const closeLightbox = useCallback(() => {
+    const restoreAnchor = triggerPhotoAnchorRef.current ?? openPhotoAnchorRef.current;
+    openPhotoAnchorRef.current = null;
+    setOpenPhotoAnchor(null);
+    requestFocusHandoff(
+      () => resolveTriggerRestoreTarget(restoreAnchor) ?? resolveFallbackGalleryControl(),
+      { fallback: () => resolveFallbackGalleryControl() }
+    );
+    triggerButtonRef.current = null;
+    triggerPhotoAnchorRef.current = null;
+  }, [requestFocusHandoff, resolveTriggerRestoreTarget, resolveFallbackGalleryControl]);
+
+  const handleUploadSuccess = useCallback((uploaded: UploadedPhoto) => {
     const uploadedUrl = uploaded.url;
     if (uploaded.status !== 'APPROVED' || uploaded.isVisible === false || !uploadedUrl) {
       return;
     }
     const caption = uploaded.caption?.trim() || undefined;
     const uploaderName = uploaded.uploaderName?.trim() || undefined;
+    const explicitAltText = uploaded.altText?.trim() || undefined;
     const resolvedTitle =
       caption ||
       uploaded.title ||
-      uploaded.altText ||
+      explicitAltText ||
       (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
-    setPhotos((prev) => [
-      {
-        id: uploaded.nodeId || uploaded.id,
-        ...(uploaded.id ? { mediaId: uploaded.id } : {}),
-        url: uploadedUrl,
-        title: resolvedTitle,
-        ...(caption ? { caption } : {}),
-        ...(uploaderName ? { uploaderName } : {}),
-        isGuestUpload: true,
-        category: 'guest',
-      },
-      ...prev,
-    ]);
-    setActiveTab('guest');
-    setSelectedPhotoIndex((prev) => (prev !== null ? prev + 1 : null));
-    if (triggerIndexRef.current !== null) {
-      triggerIndexRef.current += 1;
-    }
-  };
+    setPhotos((prev) => {
+      const next: NormalizedPhotoItem[] = [
+        {
+          id: uploaded.nodeId || uploaded.id,
+          ...(uploaded.id ? { mediaId: uploaded.id } : {}),
+          url: uploadedUrl,
+          title: resolvedTitle,
+          ...(explicitAltText ? { altText: explicitAltText } : {}),
+          ...(caption ? { caption } : {}),
+          ...(uploaderName ? { uploaderName } : {}),
+          isGuestUpload: true,
+          category: 'guest',
+        },
+        ...prev,
+      ];
+      localPhotosRef.current = next;
+      photosRef.current = next;
+      return next;
+    });
+  }, []);
 
   const toggleSelect = (url: string) => {
     setSelectedUrls((prev) => {
@@ -745,13 +861,33 @@ export function PhotoGalleryClient({
 
   const handleTabChange = (tab: PhotoCategory) => {
     setActiveTab(tab);
-    setSelectedPhotoIndex(null);
+    openPhotoAnchorRef.current = null;
+    setOpenPhotoAnchor(null);
   };
 
   const handleActivateGuestUpload = () => {
-    shouldFocusDropzoneRef.current = true;
     handleTabChange('guest');
+    requestFocusHandoff(() => guestDropzoneRef.current);
   };
+
+  const handleReturnToUploads = useCallback(() => {
+    setActiveTab('guest');
+    openPhotoAnchorRef.current = null;
+    setOpenPhotoAnchor(null);
+    requestFocusHandoff(
+      () => {
+        if (typeof document !== 'undefined') {
+          const panel = document.getElementById('tabpanel-guest');
+          const confirmBtn = panel?.querySelector<HTMLElement>('[data-testid="confirm-upload-btn"]');
+          if (confirmBtn) return confirmBtn;
+          const retryBtn = panel?.querySelector<HTMLElement>('[data-testid="retry-failed-button"]');
+          if (retryBtn) return retryBtn;
+        }
+        return guestDropzoneRef.current;
+      },
+      { fallback: () => guestDropzoneRef.current }
+    );
+  }, [requestFocusHandoff]);
 
   const handleDownload = async (
     url: string,
@@ -810,6 +946,12 @@ export function PhotoGalleryClient({
 
   const visiblePhotosCount = visiblePhotos.length;
   const hasMultiplePhotos = visiblePhotosCount > 1;
+  const selectedPhotoIndex = useMemo(() => {
+    if (!openPhotoAnchor) return null;
+    const idx = visiblePhotos.findIndex((p) => doesPhotoMatchAnchor(p, openPhotoAnchor));
+    return idx !== -1 ? idx : null;
+  }, [openPhotoAnchor, visiblePhotos]);
+
   const currentPhoto =
     selectedPhotoIndex !== null &&
     selectedPhotoIndex >= 0 &&
@@ -818,105 +960,41 @@ export function PhotoGalleryClient({
       : null;
 
   const handlePrev = useCallback(() => {
-    if (!hasMultiplePhotos) return;
-    setSelectedPhotoIndex((prev) => {
-      if (prev === null) return null;
-      return prev === 0 ? visiblePhotosCount - 1 : prev - 1;
-    });
-  }, [hasMultiplePhotos, visiblePhotosCount]);
+    if (!hasMultiplePhotos || selectedPhotoIndex === null) return;
+    const prevIndex = selectedPhotoIndex === 0 ? visiblePhotosCount - 1 : selectedPhotoIndex - 1;
+    const target = visiblePhotos[prevIndex];
+    if (!target) return;
+    const nextAnchor: PhotoSlideAnchor = {
+      ...(target.id ? { id: target.id } : {}),
+      url: target.url,
+    };
+    openPhotoAnchorRef.current = nextAnchor;
+    setOpenPhotoAnchor(nextAnchor);
+  }, [hasMultiplePhotos, selectedPhotoIndex, visiblePhotos, visiblePhotosCount]);
 
   const handleNext = useCallback(() => {
-    if (!hasMultiplePhotos) return;
-    setSelectedPhotoIndex((prev) => {
-      if (prev === null) return null;
-      return prev === visiblePhotosCount - 1 ? 0 : prev + 1;
-    });
-  }, [hasMultiplePhotos, visiblePhotosCount]);
-
-  useEffect(() => {
-    if (selectedPhotoIndex !== null) {
-      if (triggerIndexRef.current === null) {
-        triggerIndexRef.current = selectedPhotoIndex;
-      }
-      if (!triggerButtonRef.current && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-        triggerButtonRef.current = document.activeElement;
-      }
-      closeBtnRef.current?.focus();
-    } else if (prevSelectedPhotoIndexRef.current !== null && selectedPhotoIndex === null) {
-      const targetIndex = triggerIndexRef.current;
-      let targetElement: HTMLElement | null = null;
-
-      if (targetIndex !== null) {
-        targetElement = document.querySelector<HTMLElement>(`[data-testid="photo-thumbnail-${targetIndex}"]`);
-      }
-
-      if (!targetElement && triggerButtonRef.current && triggerButtonRef.current.isConnected) {
-        targetElement = triggerButtonRef.current;
-      }
-
-      if (targetElement && targetElement.isConnected) {
-        targetElement.focus();
-      } else if (galleryGridRef.current && galleryGridRef.current.isConnected) {
-        galleryGridRef.current.focus();
-      } else if (gallerySectionRef.current && gallerySectionRef.current.isConnected) {
-        gallerySectionRef.current.focus();
-      } else {
-        const fallback =
-          document.querySelector<HTMLElement>('[data-testid="curated-photos-grid"]') ||
-          document.querySelector<HTMLElement>('[data-testid="guest-photos-grid"]') ||
-          document.querySelector<HTMLElement>('[data-testid="curated-photos-section"]') ||
-          document.querySelector<HTMLElement>('[data-testid="guest-photos-section"]');
-        fallback?.focus();
-      }
-
-      triggerButtonRef.current = null;
-      triggerIndexRef.current = null;
-    }
-
-    prevSelectedPhotoIndexRef.current = selectedPhotoIndex;
-  }, [selectedPhotoIndex]);
+    if (!hasMultiplePhotos || selectedPhotoIndex === null) return;
+    const nextIndex = selectedPhotoIndex === visiblePhotosCount - 1 ? 0 : selectedPhotoIndex + 1;
+    const target = visiblePhotos[nextIndex];
+    if (!target) return;
+    const nextAnchor: PhotoSlideAnchor = {
+      ...(target.id ? { id: target.id } : {}),
+      url: target.url,
+    };
+    openPhotoAnchorRef.current = nextAnchor;
+    setOpenPhotoAnchor(nextAnchor);
+  }, [hasMultiplePhotos, selectedPhotoIndex, visiblePhotos, visiblePhotosCount]);
 
   const isLightboxOpen = Boolean(currentPhoto && selectedPhotoIndex !== null);
-  useModalInert(isLightboxOpen, lightboxModalRef);
 
   useEffect(() => {
-    if (selectedPhotoIndex === null) return;
+    if (!isLightboxOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSelectedPhotoIndex(null);
-      } else if (e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowLeft') {
         handlePrev();
       } else if (e.key === 'ArrowRight') {
         handleNext();
-      } else if (e.key === 'Tab') {
-        const modal = lightboxModalRef.current;
-        if (!modal) return;
-        const focusable = getOverlayTabbableElements(modal);
-        if (focusable.length === 0) return;
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        const activeEl =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-        if (!activeEl || !modal.contains(activeEl)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-          return;
-        }
-
-        if (e.shiftKey) {
-          if (activeEl === first) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else {
-          if (activeEl === last) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
       }
     };
 
@@ -924,7 +1002,74 @@ export function PhotoGalleryClient({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [selectedPhotoIndex, handlePrev, handleNext]);
+  }, [isLightboxOpen, handlePrev, handleNext]);
+
+  const hasCrossTabUploadActivity =
+    uploadQueueSummary.activeCount > 0 ||
+    uploadQueueSummary.stagedCount > 0 ||
+    uploadQueueSummary.errorCount > 0 ||
+    uploadQueueSummary.sessionCompletedCount > 0;
+
+  const crossTabBannerHeadline = (() => {
+    if (uploadQueueSummary.activeCount > 0) {
+      const batchTotal =
+        uploadQueueSummary.activeCount +
+        uploadQueueSummary.sessionCompletedCount +
+        uploadQueueSummary.errorCount;
+      const inProgressIndex = Math.min(
+        uploadQueueSummary.sessionCompletedCount + uploadQueueSummary.uploadingCount,
+        batchTotal
+      );
+      return `Uploading ${inProgressIndex} of ${batchTotal} ${batchTotal === 1 ? 'photo' : 'photos'} in Guest Uploads`;
+    }
+    if (uploadQueueSummary.stagedCount > 0) {
+      const photoWord = uploadQueueSummary.stagedCount === 1 ? 'photo' : 'photos';
+      return `${uploadQueueSummary.stagedCount} ${photoWord} staged in Guest Uploads`;
+    }
+    if (uploadQueueSummary.sessionCompletedCount > 0 && uploadQueueSummary.errorCount > 0) {
+      return `${uploadQueueSummary.sessionCompletedCount} uploaded, ${uploadQueueSummary.errorCount} failed in Guest Uploads`;
+    }
+    if (uploadQueueSummary.errorCount > 0) {
+      const word = uploadQueueSummary.errorCount === 1 ? 'upload' : 'uploads';
+      return `${uploadQueueSummary.errorCount} ${word} failed in Guest Uploads`;
+    }
+    if (uploadQueueSummary.sessionCompletedCount > 0) {
+      const word = uploadQueueSummary.sessionCompletedCount === 1 ? 'photo' : 'photos';
+      return `${uploadQueueSummary.sessionCompletedCount} ${word} uploaded in Guest Uploads`;
+    }
+    return '';
+  })();
+
+  const crossTabBannerDetail = (() => {
+    const uploaderSuffix = uploadQueueSummary.uploaderName
+      ? ` for ${uploadQueueSummary.uploaderName}`
+      : '';
+    if (uploadQueueSummary.stagedCaptionCount > 0) {
+      const captionWord = uploadQueueSummary.stagedCaptionCount === 1 ? 'caption' : 'captions';
+      return `${uploadQueueSummary.stagedCaptionCount} staged ${captionWord} saved${uploaderSuffix}`;
+    }
+    if (uploadQueueSummary.stagedCount > 0) {
+      const batchWord = uploadQueueSummary.stagedBatchCount === 1 ? 'batch' : 'batches';
+      return `Ready to upload in ${uploadQueueSummary.stagedBatchCount} ${batchWord}${uploaderSuffix}`;
+    }
+    if (uploadQueueSummary.activeCount > 0) {
+      return uploadQueueSummary.uploaderName
+        ? `Uploads continue in the background for ${uploadQueueSummary.uploaderName}`
+        : 'Uploads continue in the background while you browse';
+    }
+    if (uploadQueueSummary.errorCount > 0) {
+      return 'Return to Guest Uploads to review or retry failed photos.';
+    }
+    if (uploadQueueSummary.sessionCompletedCount > 0) {
+      return uploadQueueSummary.pendingReviewCount > 0
+        ? 'Saved for couple review in Guest Uploads.'
+        : 'Your shared photos are ready in Guest Uploads.';
+    }
+    return '';
+  })();
+
+  const crossTabLiveAnnouncement =
+    activeTab !== 'guest' && crossTabBannerHeadline ? `${crossTabBannerHeadline}.` : '';
 
   return (
     <div className="space-y-8" data-hydrated={isHydrated}>
@@ -967,6 +1112,64 @@ export function PhotoGalleryClient({
           <span>Live Slideshow</span>
         </Link>
       </div>
+
+      {/* Persistent Cross-Tab Upload Live Region (outside hidden panels for VoiceOver/NVDA) */}
+      <LiveStatusRegion data-testid="gallery-upload-live-status">
+        {crossTabLiveAnnouncement}
+      </LiveStatusRegion>
+
+      {/* Slim Cross-Tab Upload Status Banner */}
+      {activeTab !== 'guest' && hasCrossTabUploadActivity && crossTabBannerHeadline && (
+        <section
+          aria-label="Guest upload status"
+          data-testid="cross-tab-upload-banner"
+          className="bg-stone-50 dark:bg-stone-900/80 border border-stone-200 dark:border-stone-700 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm"
+        >
+          <div className="flex items-start gap-3.5 flex-1 min-w-0">
+            <div className="mt-0.5 p-2 rounded-lg bg-primary/10 text-[var(--color-primary-text,var(--color-primary,#B91C1C))] shrink-0">
+              <Icon name="Upload" className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                {crossTabBannerHeadline}
+              </p>
+              {uploadQueueSummary.activeCount > 0 && (
+                <div
+                  role="progressbar"
+                  aria-label="Guest photo upload progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={uploadQueueSummary.progressPercent}
+                  data-testid="cross-tab-upload-progress"
+                  className="w-full max-w-md h-1.5 bg-stone-200 dark:bg-stone-700 rounded-full overflow-hidden"
+                >
+                  <div
+                    className="h-full bg-[var(--color-primary,#B91C1C)] rounded-full transition-all duration-300"
+                    style={{ width: `${Math.max(5, Math.min(100, uploadQueueSummary.progressPercent))}%` }}
+                  />
+                </div>
+              )}
+              {crossTabBannerDetail && (
+                <p className="text-xs text-[var(--color-muted-text,#4b5563)] dark:text-stone-300">
+                  {crossTabBannerDetail}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleReturnToUploads}
+              data-testid="return-to-uploads-btn"
+              className="rounded-full"
+            >
+              Return to Uploads
+            </Button>
+          </div>
+        </section>
+      )}
 
       {/* Main Bulk Export Toolbar (Admin Only) */}
       {isAdmin && (
@@ -1021,45 +1224,208 @@ export function PhotoGalleryClient({
       )}
 
       {/* Curated Photos Tab Panel */}
-      {activeTab === 'curated' && (
+      <section
+        ref={curatedSectionRef}
+        tabIndex={-1}
+        id="tabpanel-curated"
+        role="tabpanel"
+        aria-labelledby="tab-curated"
+        hidden={activeTab !== 'curated'}
+        className="space-y-4 focus:outline-none"
+        data-testid="curated-photos-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-2xl font-bold text-stone-800 dark:text-stone-200 flex items-center gap-2">
+            <Icon name="Camera" className="w-6 h-6 text-primary" />
+            Curated Wedding Photos{curatedPhotos.length > 0 ? ` (${curatedPhotos.length})` : ''}
+          </h2>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={handleActivateGuestUpload}
+            data-testid="curated-upload-cta"
+            className="inline-flex items-center gap-2"
+          >
+            <Icon name="Upload" className="w-4 h-4" />
+            <span>Upload Guest Photos</span>
+          </Button>
+        </div>
+
+        {curatedPhotos.length > 0 ? (
+          <div
+            ref={curatedGridRef}
+            tabIndex={-1}
+            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 focus:outline-none"
+            data-testid="curated-photos-grid"
+          >
+            {curatedPhotos.map((photo, index) => {
+              const isSelected = selectedUrls.has(photo.url);
+              const downloadTarget = buildSinglePhotoDownloadHref(photo, index);
+              const accessibleLabel = formatPhotoAccessibleLabel(
+                photo,
+                `curated photo ${index + 1}`
+              );
+              const imageAlt = photo.altText || photo.title || `Curated photo ${index + 1}`;
+              return (
+                <div
+                  key={photo.id || index}
+                  data-category={photo.category}
+                  className={`group relative aspect-square rounded-2xl overflow-hidden cursor-pointer shadow-md border ${
+                    isSelected
+                      ? 'border-primary ring-2 ring-primary/50'
+                      : 'border-stone-200 dark:border-stone-800'
+                  } bg-stone-100 dark:bg-stone-900 transition-all hover:scale-[1.02]`}
+                >
+                  {/* Selection Checkbox (Admin Only) */}
+                  {isAdmin && (
+                    <div
+                      className="absolute top-2 left-2 z-20 p-1 bg-black/40 backdrop-blur-sm rounded-md"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelect(photo.url)}
+                        aria-label={`Select ${accessibleLabel}`}
+                        data-testid={
+                          activeTab === 'curated'
+                            ? `photo-checkbox-${index}`
+                            : `curated-photo-checkbox-${index}`
+                        }
+                        className="w-4 h-4 rounded border-stone-300 text-primary focus:ring-primary cursor-pointer"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    data-category={photo.category}
+                    data-photo-index={index}
+                    onClick={(e) => openLightbox(index, e.currentTarget)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openLightbox(index, e.currentTarget);
+                      }
+                    }}
+                    className="w-full h-full cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
+                    aria-label={`View ${accessibleLabel}`}
+                    data-testid={
+                      activeTab === 'curated'
+                        ? `photo-thumbnail-${index}`
+                        : `curated-photo-thumbnail-${index}`
+                    }
+                  >
+                    <MediaImage
+                      src={photo.url}
+                      alt={imageAlt}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-3 pointer-events-none"
+                    >
+                      <span className="text-xs font-medium text-white truncate">
+                        {photo.title || `Curated photo ${index + 1}`}
+                      </span>
+                    </div>
+                  </button>
+
+                  <a
+                    href={downloadTarget.href}
+                    download={downloadTarget.filename}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`Save ${accessibleLabel}`}
+                    data-testid={
+                      activeTab === 'curated'
+                        ? `download-photo-card-${index}`
+                        : `curated-download-photo-card-${index}`
+                    }
+                    className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/95 dark:bg-stone-950/90 backdrop-blur-md text-stone-800 dark:text-stone-100 hover:text-[var(--color-primary-text,var(--color-primary,#B91C1C))] shadow-sm text-xs font-semibold hover:bg-white dark:hover:bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition"
+                  >
+                    <Icon name="Download" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Save</span>
+                  </a>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div
+            data-testid="curated-photos-empty-state"
+            className="rounded-2xl border border-dashed border-stone-300 dark:border-stone-700 bg-stone-50/50 dark:bg-stone-900/30 p-8 text-center flex flex-col items-center justify-center space-y-3"
+          >
+            <div className="p-3 rounded-full bg-stone-200/60 dark:bg-stone-800 text-[var(--color-muted-text,#4b5563)]">
+              <Icon name="ImageOff" className="w-8 h-8" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-stone-800 dark:text-stone-200">
+                No curated photos yet
+              </h3>
+              <p className="text-sm text-[var(--color-muted-text,#4b5563)] mt-1 max-w-sm">
+                Curated wedding photos will appear here once published.
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Guest Photos Tab Panel (kept mounted with HTML hidden so uploads persist across tabs) */}
+      <div
+        id="tabpanel-guest"
+        role="tabpanel"
+        aria-labelledby="tab-guest"
+        hidden={activeTab !== 'guest'}
+        className="space-y-8"
+      >
+        {/* Upload Dropzone */}
+        <section className="max-w-2xl mx-auto" aria-label="Upload Photos">
+          <GuestPhotoDropzone
+            onUploadSuccess={handleUploadSuccess}
+            onQueueSummaryChange={setUploadQueueSummary}
+            defaultUploaderName={defaultUploaderName}
+            dropzoneRef={guestDropzoneRef}
+            approvedPhotoIds={approvedPhotoIds}
+          />
+        </section>
+
+        {/* Guest Uploaded Photos Grid / Gallery Section */}
         <section
-          ref={gallerySectionRef}
+          ref={guestSectionRef}
           tabIndex={-1}
-          id="tabpanel-curated"
-          role="tabpanel"
-          aria-labelledby="tab-curated"
           className="space-y-4 focus:outline-none"
-          data-testid="curated-photos-section"
+          data-testid="guest-photos-section"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center justify-between">
             <h2 className="text-2xl font-bold text-stone-800 dark:text-stone-200 flex items-center gap-2">
               <Icon name="Camera" className="w-6 h-6 text-primary" />
-              Curated Wedding Photos{curatedPhotos.length > 0 ? ` (${curatedPhotos.length})` : ''}
+              Guest Shared Photos{guestPhotos.length > 0 ? ` (${guestPhotos.length})` : ''}
             </h2>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={handleActivateGuestUpload}
-              data-testid="curated-upload-cta"
-              className="inline-flex items-center gap-2"
-            >
-              <Icon name="Upload" className="w-4 h-4" />
-              <span>Upload Guest Photos</span>
-            </Button>
           </div>
 
-          {curatedPhotos.length > 0 ? (
+          {guestPhotos.length > 0 ? (
             <div
-              ref={galleryGridRef}
+              ref={guestGridRef}
               tabIndex={-1}
               className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 focus:outline-none"
-              data-testid="curated-photos-grid"
+              data-testid="guest-photos-grid"
             >
-              {curatedPhotos.map((photo, index) => {
+              {guestPhotos.map((photo, index) => {
                 const isSelected = selectedUrls.has(photo.url);
+                const primaryLabel = photo.caption || photo.title || 'Guest Photo';
+                const uploaderLabel =
+                  photo.uploaderName &&
+                  !primaryLabel.toLowerCase().includes(photo.uploaderName.toLowerCase())
+                    ? `Shared by ${photo.uploaderName}`
+                    : undefined;
+                const accessibleLabel = formatPhotoAccessibleLabel(
+                  photo,
+                  `guest photo ${index + 1}`
+                );
+                const imageAlt = photo.altText || photo.title || `Guest photo ${index + 1}`;
+                const hasCustomAttribution = Boolean(photo.caption || photo.uploaderName);
                 const downloadTarget = buildSinglePhotoDownloadHref(photo, index);
-                const saveLabel = photo.title || `curated photo ${index + 1}`;
                 return (
                   <div
                     key={photo.id || index}
@@ -1080,8 +1446,12 @@ export function PhotoGalleryClient({
                           type="checkbox"
                           checked={isSelected}
                           onChange={() => toggleSelect(photo.url)}
-                          aria-label={`Select curated photo ${index + 1}`}
-                          data-testid={`photo-checkbox-${index}`}
+                          aria-label={`Select ${accessibleLabel}`}
+                          data-testid={
+                            activeTab === 'guest'
+                              ? `photo-checkbox-${index}`
+                              : `guest-photo-checkbox-${index}`
+                          }
                           className="w-4 h-4 rounded border-stone-300 text-primary focus:ring-primary cursor-pointer"
                         />
                       </div>
@@ -1090,6 +1460,7 @@ export function PhotoGalleryClient({
                     <button
                       type="button"
                       data-category={photo.category}
+                      data-photo-index={index}
                       onClick={(e) => openLightbox(index, e.currentTarget)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -1098,42 +1469,63 @@ export function PhotoGalleryClient({
                         }
                       }}
                       className="w-full h-full cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
-                      aria-label={photo.title ? `View ${photo.title}` : `View curated photo ${index + 1}`}
-                      data-testid={`photo-thumbnail-${index}`}
+                      aria-label={`View ${accessibleLabel}`}
+                      data-testid={
+                        activeTab === 'guest'
+                          ? `photo-thumbnail-${index}`
+                          : `guest-photo-thumbnail-${index}`
+                      }
                     >
                       <MediaImage
                         src={photo.url}
-                        alt={photo.title || `Curated photo ${index + 1}`}
+                        alt={imageAlt}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
-                      <div
-                        aria-hidden="true"
-                        className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-3 pointer-events-none"
-                      >
-                        <span className="text-xs font-medium text-white truncate">
-                          {photo.title || `Curated photo ${index + 1}`}
-                        </span>
-                      </div>
                     </button>
 
                     <a
                       href={downloadTarget.href}
                       download={downloadTarget.filename}
                       onClick={(e) => e.stopPropagation()}
-                      aria-label={`Save ${saveLabel}`}
-                      data-testid={`download-photo-card-${index}`}
+                      aria-label={`Save ${accessibleLabel}`}
+                      data-testid={
+                        activeTab === 'guest'
+                          ? `download-photo-card-${index}`
+                          : `guest-download-photo-card-${index}`
+                      }
                       className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/95 dark:bg-stone-950/90 backdrop-blur-md text-stone-800 dark:text-stone-100 hover:text-[var(--color-primary-text,var(--color-primary,#B91C1C))] shadow-sm text-xs font-semibold hover:bg-white dark:hover:bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition"
                     >
                       <Icon name="Download" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                       <span>Save</span>
                     </a>
+
+                    <div
+                      aria-hidden="true"
+                      className={`absolute inset-x-0 bottom-0 z-10 bg-stone-950/90 px-3 py-2 pointer-events-none transition-opacity ${
+                        hasCustomAttribution
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                      }`}
+                    >
+                      <p className="text-xs font-medium text-white truncate">
+                        {primaryLabel}
+                      </p>
+                      {uploaderLabel && (
+                        <p
+                          className="text-[11px] text-stone-200 truncate"
+                          data-testid={`guest-photo-uploader-${index}`}
+                        >
+                          {uploaderLabel}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 );
               })}
             </div>
           ) : (
             <div
-              data-testid="curated-photos-empty-state"
+              data-testid="guest-photos-empty-state"
               className="rounded-2xl border border-dashed border-stone-300 dark:border-stone-700 bg-stone-50/50 dark:bg-stone-900/30 p-8 text-center flex flex-col items-center justify-center space-y-3"
             >
               <div className="p-3 rounded-full bg-stone-200/60 dark:bg-stone-800 text-[var(--color-muted-text,#4b5563)]">
@@ -1141,188 +1533,53 @@ export function PhotoGalleryClient({
               </div>
               <div>
                 <h3 className="text-base font-semibold text-stone-800 dark:text-stone-200">
-                  No curated photos yet
+                  No guest photos yet
                 </h3>
                 <p className="text-sm text-[var(--color-muted-text,#4b5563)] mt-1 max-w-sm">
-                  Curated wedding photos will appear here once published.
+                  Be the first to share your favorite memories from the celebration using the upload section above!
                 </p>
               </div>
             </div>
           )}
         </section>
-      )}
+      </div>
 
-      {/* Guest Photos Tab Panel */}
-      {activeTab === 'guest' && (
-        <div
-          id="tabpanel-guest"
-          role="tabpanel"
-          aria-labelledby="tab-guest"
-          className="space-y-8"
-        >
-          {/* Upload Dropzone */}
-          <section className="max-w-2xl mx-auto" aria-label="Upload Photos">
-            <GuestPhotoDropzone
-              onUploadSuccess={handleUploadSuccess}
-              defaultUploaderName={defaultUploaderName}
-              dropzoneRef={guestDropzoneRef}
-              approvedPhotoIds={approvedPhotoIds}
-            />
-          </section>
+      {/* Lightbox Modal via Shared Overlay Primitive */}
+      <Overlay
+        isOpen={isLightboxOpen}
+        onClose={closeLightbox}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Photo Preview"
+        modal={true}
+        animationType="fade"
+        triggerRef={triggerButtonRef}
+        layoutClassName="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto select-none bg-black/80 backdrop-blur-sm"
+        className="relative max-w-4xl max-h-[calc(100vh-2rem)] w-full h-full flex items-center justify-center"
+      >
+        {currentPhoto && selectedPhotoIndex !== null && (() => {
+          const lightboxDownload = buildSinglePhotoDownloadHref(
+            currentPhoto,
+            selectedPhotoIndex
+          );
+          const lightboxAccessibleLabel = formatPhotoAccessibleLabel(
+            currentPhoto,
+            `photo ${selectedPhotoIndex + 1}`
+          );
+          const lightboxImageAlt =
+            currentPhoto.altText || currentPhoto.title || 'Photo preview';
+          const lightboxPrimaryCaption = currentPhoto.caption || currentPhoto.title;
+          const lightboxUploaderLabel =
+            currentPhoto.uploaderName &&
+            (!lightboxPrimaryCaption ||
+              !lightboxPrimaryCaption
+                .toLowerCase()
+                .includes(currentPhoto.uploaderName.toLowerCase()))
+              ? `Shared by ${currentPhoto.uploaderName}`
+              : undefined;
 
-          {/* Guest Uploaded Photos Grid / Gallery Section */}
-          <section
-            ref={gallerySectionRef}
-            tabIndex={-1}
-            className="space-y-4 focus:outline-none"
-            data-testid="guest-photos-section"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-2xl font-bold text-stone-800 dark:text-stone-200 flex items-center gap-2">
-                <Icon name="Camera" className="w-6 h-6 text-primary" />
-                Guest Shared Photos{guestPhotos.length > 0 ? ` (${guestPhotos.length})` : ''}
-              </h2>
-            </div>
-
-            {guestPhotos.length > 0 ? (
-              <div
-                ref={galleryGridRef}
-                tabIndex={-1}
-                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 focus:outline-none"
-                data-testid="guest-photos-grid"
-              >
-                {guestPhotos.map((photo, index) => {
-                  const isSelected = selectedUrls.has(photo.url);
-                  const primaryLabel = photo.caption || photo.title || 'Guest Photo';
-                  const uploaderLabel =
-                    photo.uploaderName && primaryLabel !== `Photo by ${photo.uploaderName}`
-                      ? `Photo by ${photo.uploaderName}`
-                      : undefined;
-                  const hasCustomAttribution = Boolean(photo.caption || photo.uploaderName);
-                  const downloadTarget = buildSinglePhotoDownloadHref(photo, index);
-                  return (
-                    <div
-                      key={photo.id || index}
-                      data-category={photo.category}
-                      className={`group relative aspect-square rounded-2xl overflow-hidden cursor-pointer shadow-md border ${
-                        isSelected
-                          ? 'border-primary ring-2 ring-primary/50'
-                          : 'border-stone-200 dark:border-stone-800'
-                      } bg-stone-100 dark:bg-stone-900 transition-all hover:scale-[1.02]`}
-                    >
-                      {/* Selection Checkbox (Admin Only) */}
-                      {isAdmin && (
-                        <div
-                          className="absolute top-2 left-2 z-20 p-1 bg-black/40 backdrop-blur-sm rounded-md"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelect(photo.url)}
-                            aria-label={`Select guest photo ${index + 1}`}
-                            data-testid={`photo-checkbox-${index}`}
-                            className="w-4 h-4 rounded border-stone-300 text-primary focus:ring-primary cursor-pointer"
-                          />
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        data-category={photo.category}
-                        onClick={(e) => openLightbox(index, e.currentTarget)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            openLightbox(index, e.currentTarget);
-                          }
-                        }}
-                        className="w-full h-full cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
-                        aria-label={photo.title ? `View ${photo.title}` : `View guest photo ${index + 1}`}
-                        data-testid={`photo-thumbnail-${index}`}
-                      >
-                        <MediaImage
-                          src={photo.url}
-                          alt={photo.title || `Guest photo ${index + 1}`}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                      </button>
-
-                      <a
-                        href={downloadTarget.href}
-                        download={downloadTarget.filename}
-                        onClick={(e) => e.stopPropagation()}
-                        aria-label={`Save ${primaryLabel}`}
-                        data-testid={`download-photo-card-${index}`}
-                        className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/95 dark:bg-stone-950/90 backdrop-blur-md text-stone-800 dark:text-stone-100 hover:text-[var(--color-primary-text,var(--color-primary,#B91C1C))] shadow-sm text-xs font-semibold hover:bg-white dark:hover:bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition"
-                      >
-                        <Icon name="Download" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>Save</span>
-                      </a>
-
-                      <div
-                        aria-hidden="true"
-                        className={`absolute inset-x-0 bottom-0 z-10 bg-stone-950/90 px-3 py-2 pointer-events-none transition-opacity ${
-                          hasCustomAttribution
-                            ? 'opacity-100'
-                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                        }`}
-                      >
-                        <p className="text-xs font-medium text-white truncate">
-                          {primaryLabel}
-                        </p>
-                        {uploaderLabel && (
-                          <p
-                            className="text-[11px] text-stone-200 truncate"
-                            data-testid={`guest-photo-uploader-${index}`}
-                          >
-                            {uploaderLabel}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div
-                data-testid="guest-photos-empty-state"
-                className="rounded-2xl border border-dashed border-stone-300 dark:border-stone-700 bg-stone-50/50 dark:bg-stone-900/30 p-8 text-center flex flex-col items-center justify-center space-y-3"
-              >
-                <div className="p-3 rounded-full bg-stone-200/60 dark:bg-stone-800 text-[var(--color-muted-text,#4b5563)]">
-                  <Icon name="ImageOff" className="w-8 h-8" />
-                </div>
-                <div>
-                  <h3 className="text-base font-semibold text-stone-800 dark:text-stone-200">
-                    No guest photos yet
-                  </h3>
-                  <p className="text-sm text-[var(--color-muted-text,#4b5563)] mt-1 max-w-sm">
-                    Be the first to share your favorite memories from the celebration using the upload section above!
-                  </p>
-                </div>
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-      {/* Lightbox Modal */}
-      {currentPhoto &&
-        selectedPhotoIndex !== null &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={lightboxModalRef}
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto select-none"
-            onClick={() => setSelectedPhotoIndex(null)}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Photo Preview"
-          >
-            <div
-              className="relative max-w-4xl max-h-[calc(100vh-2rem)] w-full h-full flex items-center justify-center"
-              onClick={(e) => e.stopPropagation()}
-            >
+          return (
+            <>
               {/* Position Counter Indicator */}
               <div
                 role="status"
@@ -1335,11 +1592,7 @@ export function PhotoGalleryClient({
                   {selectedPhotoIndex + 1} / {visiblePhotos.length}
                 </span>
                 <span className="sr-only">
-                  {`Photo ${selectedPhotoIndex + 1} of ${visiblePhotos.length}${
-                    currentPhoto.caption || currentPhoto.title
-                      ? `: ${currentPhoto.caption || currentPhoto.title}`
-                      : ''
-                  }`}
+                  {`Photo ${selectedPhotoIndex + 1} of ${visiblePhotos.length}: ${lightboxAccessibleLabel}`}
                 </span>
               </div>
 
@@ -1347,7 +1600,7 @@ export function PhotoGalleryClient({
               <button
                 ref={closeBtnRef}
                 type="button"
-                onClick={() => setSelectedPhotoIndex(null)}
+                onClick={closeLightbox}
                 className="absolute top-4 right-4 z-10 p-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
                 aria-label="Close photo preview"
                 data-testid="lightbox-close-btn"
@@ -1356,27 +1609,17 @@ export function PhotoGalleryClient({
               </button>
 
               {/* High-Resolution Single Photo Download Button */}
-              {(() => {
-                const lightboxDownload = buildSinglePhotoDownloadHref(
-                  currentPhoto,
-                  selectedPhotoIndex
-                );
-                const lightboxLabel =
-                  currentPhoto.caption || currentPhoto.title || `photo ${selectedPhotoIndex + 1}`;
-                return (
-                  <a
-                    href={lightboxDownload.href}
-                    download={lightboxDownload.filename}
-                    onClick={(e) => e.stopPropagation()}
-                    aria-label={`Save ${lightboxLabel}`}
-                    data-testid="lightbox-download-btn"
-                    className="absolute top-4 right-16 z-10 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
-                  >
-                    <Icon name="Download" className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Save</span>
-                  </a>
-                );
-              })()}
+              <a
+                href={lightboxDownload.href}
+                download={lightboxDownload.filename}
+                onClick={(e) => e.stopPropagation()}
+                aria-label={`Save ${lightboxAccessibleLabel}`}
+                data-testid="lightbox-download-btn"
+                className="absolute top-4 right-16 z-10 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
+              >
+                <Icon name="Download" className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Save</span>
+              </a>
 
               {/* Previous Navigation Button */}
               <button
@@ -1404,38 +1647,36 @@ export function PhotoGalleryClient({
 
               <MediaImage
                 src={currentPhoto.url}
-                alt={currentPhoto.title || 'Photo preview'}
+                alt={lightboxImageAlt}
                 width={1200}
                 height={800}
                 className="max-h-[calc(100vh-3rem)] max-w-full object-contain rounded-lg"
                 data-testid="lightbox-image"
               />
 
-              {(currentPhoto.caption || currentPhoto.title) && (
+              {lightboxPrimaryCaption && (
                 <div
                   aria-hidden="true"
                   className="absolute bottom-4 left-1/2 -translate-x-1/2 text-center bg-stone-950/90 border border-white/10 px-4 py-2 rounded-2xl max-w-md pointer-events-none shadow-lg"
                   data-testid="lightbox-caption"
                 >
                   <p className="text-white text-sm font-medium truncate">
-                    {currentPhoto.caption || currentPhoto.title}
+                    {lightboxPrimaryCaption}
                   </p>
-                  {currentPhoto.uploaderName &&
-                    (currentPhoto.caption || currentPhoto.title) !==
-                      `Photo by ${currentPhoto.uploaderName}` && (
+                  {lightboxUploaderLabel && (
                     <p
                       className="text-stone-200 text-xs mt-0.5 truncate"
                       data-testid="lightbox-uploader"
                     >
-                      Photo by {currentPhoto.uploaderName}
+                      {lightboxUploaderLabel}
                     </p>
                   )}
                 </div>
               )}
-            </div>
-          </div>,
-          document.body
-        )}
+            </>
+          );
+        })()}
+      </Overlay>
     </div>
   );
 }

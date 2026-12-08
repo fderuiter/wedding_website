@@ -29,11 +29,20 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
 
   try {
     const mergeOptions =
-      payload.targetTableId !== undefined || payload.memberResolutions !== undefined
+      payload.targetTableId !== undefined ||
+      payload.memberResolutions !== undefined ||
+      payload.addressSourceId !== undefined ||
+      payload.contactSourceId !== undefined
         ? {
           ...(payload.targetTableId !== undefined ? { targetTableId: payload.targetTableId } : {}),
           ...(payload.memberResolutions !== undefined
             ? { memberResolutions: payload.memberResolutions }
+            : {}),
+          ...(payload.addressSourceId !== undefined
+            ? { addressSourceId: payload.addressSourceId }
+            : {}),
+          ...(payload.contactSourceId !== undefined
+            ? { contactSourceId: payload.contactSourceId }
             : {}),
         }
         : undefined;

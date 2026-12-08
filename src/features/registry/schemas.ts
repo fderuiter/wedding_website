@@ -617,7 +617,7 @@ export const ExternalRegistryUrlSchema = z
   .min(1, 'Registry URL is required.')
   .max(2000, 'Registry URL must be under 2000 characters.')
   .refine((val) => isValidExternalRegistryUrl(val), {
-    message: 'Registry URL must start with https:// or http://.',
+    message: 'Registry URL must be a valid domain or start with https:// or http://.',
   })
   .transform((val) => sanitizeExternalRegistryHref(val) ?? val);
 
@@ -1517,6 +1517,8 @@ export interface MergeDuplicatesOptions {
   dryRun?: boolean;
   targetTableId?: string | null;
   memberResolutions?: MergeMemberResolutionInput[];
+  addressSourceId?: string | null;
+  contactSourceId?: string | null;
 }
 
 export const MergeInvitationCodesSchema = z
@@ -1556,6 +1558,24 @@ export const MergeInvitationCodesSchema = z
       .describe(
         'Optional interactive member-by-member pairing, role, RSVP winner, and chair resolution overrides.'
       ),
+    addressSourceId: z
+      .string()
+      .trim()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        'Optional InvitationCode ID whose complete mailing address block (addressLine1, addressLine2, city, state, zipCode, country) is copied atomically onto the merged household.'
+      ),
+    contactSourceId: z
+      .string()
+      .trim()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        'Optional InvitationCode ID whose primary contact email and phone are copied onto the merged household.'
+      ),
   })
   .superRefine((data, ctx) => {
     const distinctSecondaries = data.secondaryIds.filter(
@@ -1567,6 +1587,23 @@ export const MergeInvitationCodesSchema = z
         path: ['secondaryIds'],
         message:
           'At least one distinct secondary guest ID is required to merge.',
+      });
+    }
+    const validSourceIds = new Set([data.primaryId, ...distinctSecondaries]);
+    if (data.addressSourceId && !validSourceIds.has(data.addressSourceId)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['addressSourceId'],
+        message:
+          'addressSourceId must reference the primary or one of the secondary guest IDs.',
+      });
+    }
+    if (data.contactSourceId && !validSourceIds.has(data.contactSourceId)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['contactSourceId'],
+        message:
+          'contactSourceId must reference the primary or one of the secondary guest IDs.',
       });
     }
   })
@@ -1583,6 +1620,12 @@ export const MergeInvitationCodesSchema = z
       : {}),
     ...(data.memberResolutions !== undefined
       ? { memberResolutions: data.memberResolutions }
+      : {}),
+    ...(data.addressSourceId !== undefined
+      ? { addressSourceId: data.addressSourceId }
+      : {}),
+    ...(data.contactSourceId !== undefined
+      ? { contactSourceId: data.contactSourceId }
       : {}),
   }));
 
@@ -1609,7 +1652,7 @@ export interface MergePreviewMemberItem {
   firstName?: string | null;
   lastName?: string | null;
   role: HouseholdMemberRole;
-  suggestedAction: 'keep' | 'pair';
+  suggestedAction: 'keep' | 'pair' | 'drop';
   suggestedTargetMemberId: string | null;
   suggestedRole: HouseholdMemberRole;
   email: string | null;

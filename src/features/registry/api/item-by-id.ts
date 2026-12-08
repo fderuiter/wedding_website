@@ -8,16 +8,18 @@ import { isAdminRequest } from '@/core/auth/auth.server';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { maskRegistryItem, sanitizeRegistryItem } from '../lib/masking';
+import { projectGuestRegistryItem } from '../lib/groupGiftingProjection';
 
-async function assertRegistryEnabled(): Promise<void> {
+async function assertRegistryEnabled() {
   const config = await getAppConfig();
   if (!isFeatureEnabled('registry', config.modules)) {
     throw new ApiError(404, "Feature 'registry' is disabled");
   }
+  return config;
 }
 
 export const GET = withApiMiddleware(async (request: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
-  await assertRegistryEnabled();
+  const config = await assertRegistryEnabled();
   const { id } = await params;
   const isAdmin = await isAdminRequest(request);
   const item = await registryService.getItemById(id, { includeContributors: isAdmin });
@@ -27,7 +29,12 @@ export const GET = withApiMiddleware(async (request: NextRequest, { params }: { 
   }
 
   if (!isAdmin) {
-    return NextResponse.json(maskRegistryItem(item));
+    const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
+    const projectedItem = projectGuestRegistryItem(item, groupGiftingEnabled);
+    if (!projectedItem) {
+      throw new ApiError(404, 'Item not found');
+    }
+    return NextResponse.json(maskRegistryItem(projectedItem));
   }
   return NextResponse.json(sanitizeRegistryItem(item));
 });

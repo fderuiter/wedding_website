@@ -225,6 +225,93 @@ export function extractRsvpDraft(extraFields: unknown): RsvpDraftData | null {
   };
 }
 
+/**
+ * Prunes any orphaned HouseholdMember IDs from `extraFields.rsvpDraft`
+ * (`partyMembers` and `events[eventId].memberRsvps`) against the set of
+ * surviving member IDs. Removes `rsvpDraft` completely if no draft content remains.
+ */
+export function pruneRsvpDraftForMembers(
+  extraFields: Record<string, unknown> | null | undefined,
+  survivingMemberIds: ReadonlySet<string>
+): Record<string, unknown> | null {
+  if (!extraFields || typeof extraFields !== 'object' || Array.isArray(extraFields)) {
+    return null;
+  }
+
+  const nextExtra: Record<string, unknown> = { ...extraFields };
+  const rawDraft = nextExtra.rsvpDraft;
+  if (!rawDraft || typeof rawDraft !== 'object' || Array.isArray(rawDraft)) {
+    return Object.keys(nextExtra).length > 0 ? nextExtra : null;
+  }
+
+  const draftObj = rawDraft as Record<string, unknown>;
+  const prunedDraft: Record<string, unknown> = {};
+  if (typeof draftObj.updatedAt === 'string') {
+    prunedDraft.updatedAt = draftObj.updatedAt;
+  }
+
+  if (Array.isArray(draftObj.partyMembers)) {
+    const filteredParty = draftObj.partyMembers.filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        survivingMemberIds.has((item as { id: string }).id)
+    );
+    if (filteredParty.length > 0) {
+      prunedDraft.partyMembers = filteredParty;
+    }
+  }
+
+  if (draftObj.events && typeof draftObj.events === 'object' && !Array.isArray(draftObj.events)) {
+    const nextEvents: Record<string, unknown> = {};
+    for (const [eventId, rawEvent] of Object.entries(draftObj.events as Record<string, unknown>)) {
+      if (!rawEvent || typeof rawEvent !== 'object' || Array.isArray(rawEvent)) {
+        continue;
+      }
+      const evtCopy = { ...(rawEvent as Record<string, unknown>) };
+      if (Array.isArray(evtCopy.memberRsvps)) {
+        const filteredMemberRsvps = evtCopy.memberRsvps.filter(
+          (mr) =>
+            mr &&
+            typeof mr === 'object' &&
+            typeof (mr as { householdMemberId?: unknown }).householdMemberId === 'string' &&
+            survivingMemberIds.has((mr as { householdMemberId: string }).householdMemberId)
+        );
+        if (filteredMemberRsvps.length > 0) {
+          evtCopy.memberRsvps = filteredMemberRsvps;
+        } else {
+          delete evtCopy.memberRsvps;
+        }
+      }
+      if (Object.keys(evtCopy).length > 0) {
+        nextEvents[eventId] = evtCopy;
+      }
+    }
+    if (Object.keys(nextEvents).length > 0) {
+      prunedDraft.events = nextEvents;
+    }
+  }
+
+  if (
+    draftObj.address &&
+    typeof draftObj.address === 'object' &&
+    !Array.isArray(draftObj.address) &&
+    Object.keys(draftObj.address as Record<string, unknown>).length > 0
+  ) {
+    prunedDraft.address = draftObj.address;
+  }
+
+  const hasContent = Boolean(prunedDraft.partyMembers || prunedDraft.events || prunedDraft.address);
+  if (hasContent) {
+    nextExtra.rsvpDraft = prunedDraft;
+  } else {
+    delete nextExtra.rsvpDraft;
+  }
+
+  return Object.keys(nextExtra).length > 0 ? nextExtra : null;
+}
+
 export function applyRsvpDraftPatch(
   extraFields: unknown,
   patch: RsvpDraftPatchInput,
@@ -278,4 +365,153 @@ export function applyRsvpDraftPatch(
   baseExtra.rsvpDraft = nextDraft;
   return { nextExtraFields: baseExtra, draft: nextDraft };
 }
+
+export function filterActiveCustomAnswers(
+  rawAnswers: unknown,
+  activeQuestions?: ReadonlyArray<Pick<CustomRsvpQuestionDTO, 'id'>> | null
+): Record<string, string> {
+  const normalized = normalizeCustomAnswers(rawAnswers);
+  if (!Array.isArray(activeQuestions)) {
+    return normalized;
+  }
+  const activeIds = new Set(activeQuestions.map((q) => q.id.trim()).filter(Boolean));
+  const filtered: Record<string, string> = {};
+  for (const [qId, answer] of Object.entries(normalized)) {
+    if (activeIds.has(qId)) {
+      filtered[qId] = answer;
+    }
+  }
+  return filtered;
+}
+
+export interface PruneSubEventRsvpOptions {
+  validQuestions: ReadonlyArray<CustomRsvpQuestionDTO>;
+  validMealOptions: ReadonlyArray<MealOptionDTO>;
+  choiceRenames?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+}
+
+export function pruneCustomAnswersForQuestions(
+  rawAnswers: unknown,
+  validQuestions: ReadonlyArray<CustomRsvpQuestionDTO>,
+  choiceRenames?: ReadonlyMap<string, ReadonlyMap<string, string>>
+): { nextAnswers: Record<string, string>; mutated: boolean } {
+  const current = normalizeCustomAnswers(rawAnswers);
+  const questionById = new Map(validQuestions.map((q) => [q.id, q]));
+  const nextAnswers: Record<string, string> = {};
+  let mutated = false;
+
+  for (const [qId, val] of Object.entries(current)) {
+    const question = questionById.get(qId);
+    if (!question) {
+      mutated = true;
+      continue;
+    }
+    const renamed = choiceRenames?.get(qId)?.get(val);
+    const resolvedVal = renamed ?? val;
+    if (renamed && renamed !== val) {
+      mutated = true;
+    }
+    if (question.type === 'choice' && !question.options.includes(resolvedVal)) {
+      mutated = true;
+      continue;
+    }
+    nextAnswers[qId] = resolvedVal;
+  }
+
+  return { nextAnswers, mutated };
+}
+
+export function pruneRsvpDraftForSubEvent(
+  extraFields: unknown,
+  subEventId: string,
+  options: PruneSubEventRsvpOptions,
+  nowIso: string = new Date().toISOString()
+): { nextExtraFields: Record<string, unknown>; mutated: boolean } {
+  const baseExtra =
+    extraFields && typeof extraFields === 'object' && !Array.isArray(extraFields)
+      ? { ...(extraFields as Record<string, unknown>) }
+      : {};
+  const draft = extractRsvpDraft(baseExtra);
+  if (!draft?.events || !draft.events[subEventId]) {
+    return { nextExtraFields: baseExtra, mutated: false };
+  }
+
+  const eventDraft = draft.events[subEventId];
+  let mutated = false;
+  const validMealIds = new Set(options.validMealOptions.map((m) => m.id));
+
+  let nextCustomAnswers = eventDraft.customAnswers;
+  if (eventDraft.customAnswers && typeof eventDraft.customAnswers === 'object') {
+    const pruned = pruneCustomAnswersForQuestions(
+      eventDraft.customAnswers,
+      options.validQuestions,
+      options.choiceRenames
+    );
+    if (pruned.mutated) {
+      mutated = true;
+      nextCustomAnswers = pruned.nextAnswers;
+    }
+  }
+
+  let nextMealSelections = eventDraft.mealSelections;
+  if (Array.isArray(eventDraft.mealSelections)) {
+    const updatedMeals =
+      validMealIds.size === 0
+        ? []
+        : eventDraft.mealSelections.map((mealId) => {
+          const trimmed = typeof mealId === 'string' ? mealId.trim() : '';
+          if (trimmed && !validMealIds.has(trimmed)) {
+            mutated = true;
+            return '';
+          }
+          return trimmed;
+        });
+    if (validMealIds.size === 0 && eventDraft.mealSelections.length > 0) {
+      mutated = true;
+    }
+    if (mutated) {
+      nextMealSelections = updatedMeals;
+    }
+  }
+
+  let nextMemberRsvps = eventDraft.memberRsvps;
+  if (Array.isArray(eventDraft.memberRsvps)) {
+    let memberMutated = false;
+    const updatedMembers = eventDraft.memberRsvps.map((mr) => {
+      const mealId = typeof mr.mealOptionId === 'string' ? mr.mealOptionId.trim() : '';
+      if (mealId && !validMealIds.has(mealId)) {
+        memberMutated = true;
+        return { ...mr, mealOptionId: null };
+      }
+      return mr;
+    });
+    if (memberMutated) {
+      mutated = true;
+      nextMemberRsvps = updatedMembers;
+    }
+  }
+
+  if (!mutated) {
+    return { nextExtraFields: baseExtra, mutated: false };
+  }
+
+  const nextEventDraft = {
+    ...eventDraft,
+    ...(nextCustomAnswers !== undefined ? { customAnswers: nextCustomAnswers } : {}),
+    ...(nextMealSelections !== undefined ? { mealSelections: nextMealSelections } : {}),
+    ...(nextMemberRsvps !== undefined ? { memberRsvps: nextMemberRsvps } : {}),
+  };
+
+  baseExtra.rsvpDraft = {
+    ...draft,
+    updatedAt: nowIso,
+    events: {
+      ...draft.events,
+      [subEventId]: nextEventDraft,
+    },
+  };
+
+  return { nextExtraFields: baseExtra, mutated: true };
+}
+
 
