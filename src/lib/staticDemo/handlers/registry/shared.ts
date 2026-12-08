@@ -3,6 +3,7 @@ import {
   type ExternalRegistryProvider,
 } from '@/utils/externalRegistryPresets';
 import { isValidStripePublishableKey } from '@/lib/stripe.client';
+import { isFeatureEnabled } from '@/lib/modules';
 import type { StaticDemoSnapshot } from '../../types';
 import { getActiveAppConfig } from '../../dtoMappers';
 
@@ -94,6 +95,9 @@ export function resolveClientSafeCapabilities(
           ? hasInviteSession
           : true;
 
+  const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
+  const canDisclosePaymentHandle = snapshot.isAdminAuthenticated || groupGiftingEnabled;
+
   if (mode === 'msw') {
     const pubKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
     const secKey = process.env.STRIPE_SECRET_KEY;
@@ -110,6 +114,7 @@ export function resolveClientSafeCapabilities(
       return {
         cardCheckoutEnabled,
         stripePublishableKey: cardCheckoutEnabled && pubKey ? pubKey.trim() : null,
+        groupGiftingEnabled,
         hasShippingAddress,
         giftAccessTier,
         shippingDisclosureTier,
@@ -119,6 +124,7 @@ export function resolveClientSafeCapabilities(
     return {
       cardCheckoutEnabled: true,
       stripePublishableKey: 'pk_test_msw_mock_publishable_key',
+      groupGiftingEnabled,
       hasShippingAddress,
       giftAccessTier,
       shippingDisclosureTier,
@@ -131,12 +137,17 @@ export function resolveClientSafeCapabilities(
   return {
     cardCheckoutEnabled: false,
     stripePublishableKey: validLiveKey ? candidateKey.trim() : null,
+    groupGiftingEnabled,
     hasShippingAddress,
     giftAccessTier,
     shippingDisclosureTier,
     maxPendingReservations,
-    defaultPaymentHandle: config.defaultPaymentHandle || '@AlexAndTaylor2026',
-    defaultPaymentHandleType: config.defaultPaymentHandleType || 'Venmo',
+    ...(canDisclosePaymentHandle
+      ? {
+        defaultPaymentHandle: config.defaultPaymentHandle || '@AlexAndTaylor2026',
+        defaultPaymentHandleType: config.defaultPaymentHandleType || 'Venmo',
+      }
+      : {}),
     shippingAddress: canDiscloseShipping ? shippingAddress : null,
   };
 }
