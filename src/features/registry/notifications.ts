@@ -863,10 +863,12 @@ export async function dispatchContributionNotifications(
           signContributorActionToken({
             contributorId: savedContributor.id,
             action: 'confirm',
+            explicitConfig: activeConfig,
           }),
           signContributorActionToken({
             contributorId: savedContributor.id,
             action: 'cancel',
+            explicitConfig: activeConfig,
           }),
         ]);
         const claimPrefix = baseUrl ? `${baseUrl}/guest/claim` : '/guest/claim';
@@ -1269,8 +1271,16 @@ export async function dispatchPoliteReminderNotification(params: {
         : null;
 
     const [confirmToken, cancelToken] = await Promise.all([
-      signContributorActionToken({ contributorId: contributor.id, action: 'confirm' }),
-      signContributorActionToken({ contributorId: contributor.id, action: 'cancel' }),
+      signContributorActionToken({
+        contributorId: contributor.id,
+        action: 'confirm',
+        explicitConfig: activeConfig,
+      }),
+      signContributorActionToken({
+        contributorId: contributor.id,
+        action: 'cancel',
+        explicitConfig: activeConfig,
+      }),
     ]);
 
     const baseUrl = resolveBaseUrl(activeConfig, requestUrl);

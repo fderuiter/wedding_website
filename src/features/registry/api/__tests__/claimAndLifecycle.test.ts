@@ -6,6 +6,7 @@ import { middleware } from '@/middleware';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { getAppConfig } from '@/lib/config';
+import { getActiveContextRequest } from '@/lib/requestContext';
 import { MultiChannelMessagingProvider } from '@/features/broadcast';
 import {
   signContributorActionToken,
@@ -47,6 +48,7 @@ jest.mock('@/lib/config', () => ({
 jest.mock('../../service', () => ({
   registryService: {
     getContributorWithItem: jest.fn(),
+    getClaimHubContributions: jest.fn(),
     confirmContribution: jest.fn(),
     cancelReservedContribution: jest.fn(),
     voidContribution: jest.fn(),
@@ -494,6 +496,269 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
         expect(voidJson.data.item.amountContributed).toBe(0);
       } finally {
         sendEmailSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('Multi-tenant contributor action token isolation', () => {
+    const tenantAConfig = {
+      id: 'site-tenant-a',
+      subdomain: 'tenant-a',
+      partner1Name: 'Alice',
+      partner2Name: 'Aaron',
+      modules: ['registry', 'groupGifting'],
+      emailProvider: 'smtp',
+      smtpHost: 'smtp.tenant-a.test',
+      contactEmail: 'couple@tenant-a.test',
+      baseUrl: 'https://tenant-a.localhost:3000',
+      defaultPaymentHandleType: 'Venmo',
+      defaultPaymentHandle: '@tenant-a-venmo',
+      shippingRecipientName: 'Alice & Aaron',
+      shippingAddressLine1: '100 Tenant A Lane',
+      shippingCity: 'Austin',
+      shippingState: 'TX',
+      shippingZip: '78701',
+      shippingCountry: 'USA',
+      shippingDeliveryNotes: 'Leave on Tenant A porch',
+    };
+
+    const tenantBConfig = {
+      id: 'site-tenant-b',
+      subdomain: 'tenant-b',
+      partner1Name: 'Bob',
+      partner2Name: 'Blair',
+      modules: ['registry', 'groupGifting'],
+      emailProvider: 'smtp',
+      smtpHost: 'smtp.tenant-b.test',
+      contactEmail: 'couple@tenant-b.test',
+      baseUrl: 'https://tenant-b.localhost:3000',
+      defaultPaymentHandleType: 'Zelle',
+      defaultPaymentHandle: 'bob@tenant-b.test',
+      shippingRecipientName: 'Bob & Blair',
+      shippingAddressLine1: '200 Secret Tenant B Blvd',
+      shippingCity: 'Boston',
+      shippingState: 'MA',
+      shippingZip: '02101',
+      shippingCountry: 'USA',
+      shippingDeliveryNotes: 'Secret B gate code 9999',
+    };
+
+    const defaultMockConfig = {
+      id: 'global',
+      subdomain: null,
+      modules: ['registry', 'groupGifting'],
+      emailProvider: 'smtp',
+      smtpHost: 'smtp.wedding.test',
+      contactEmail: 'couple@wedding.test',
+      baseUrl: 'https://couple.wedding.test',
+      defaultPaymentHandleType: 'Venmo',
+      defaultPaymentHandle: '@couple-venmo',
+    };
+
+    it('binds tenant claims and rejects cross-tenant or claimless tokens when MULTISITE_ENABLED=true while preserving single-site mode', async () => {
+      const originalMultisite = process.env.MULTISITE_ENABLED;
+      const originalAllowedHosts = process.env.ALLOWED_HOSTS;
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      try {
+        process.env.MULTISITE_ENABLED = 'true';
+        process.env.ALLOWED_HOSTS = 'localhost,127.0.0.1,*.localhost';
+
+        (getAppConfig as jest.Mock).mockImplementation(async (siteIdOrSubdomain?: string) => {
+          if (siteIdOrSubdomain === 'tenant-a' || siteIdOrSubdomain === 'site-tenant-a') {
+            return tenantAConfig;
+          }
+          if (siteIdOrSubdomain === 'tenant-b' || siteIdOrSubdomain === 'site-tenant-b') {
+            return tenantBConfig;
+          }
+          const activeReq = getActiveContextRequest();
+          const host = activeReq?.headers?.get('host') || activeReq?.nextUrl?.host || '';
+          if (host.startsWith('tenant-a.')) return tenantAConfig;
+          if (host.startsWith('tenant-b.')) return tenantBConfig;
+          return defaultMockConfig;
+        });
+
+        const tenantAReq = new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+          headers: { host: 'tenant-a.localhost:3000' },
+        });
+        const tenantBReq = new NextRequest('http://tenant-b.localhost:3000/api/registry/claim', {
+          headers: { host: 'tenant-b.localhost:3000' },
+        });
+
+        // 1. Direct token signing and verification
+        const tenantAToken = await signContributorActionToken({
+          contributorId: 'c-tenant-a-1',
+          action: 'confirm',
+          req: tenantAReq,
+          explicitConfig: tenantAConfig,
+        });
+
+        const verifiedOnA = await verifyContributorActionToken(
+          tenantAToken,
+          'confirm',
+          tenantAReq
+        );
+        expect(verifiedOnA).toMatchObject({
+          contributorId: 'c-tenant-a-1',
+          action: 'confirm',
+          siteId: 'site-tenant-a',
+          subdomain: 'tenant-a',
+        });
+
+        // Cross-tenant verification rejected
+        expect(await verifyContributorActionToken(tenantAToken, 'confirm', tenantBReq)).toBeNull();
+
+        // Legacy claimless token rejected under MULTISITE_ENABLED=true
+        const claimlessToken = await signCompactToken(
+          {
+            contributorId: 'c-tenant-a-1',
+            action: 'confirm',
+            iat: Date.now(),
+            exp: Date.now() + 60_000,
+          },
+          process.env.GUEST_SESSION_SECRET!
+        );
+        expect(
+          await verifyContributorActionToken(claimlessToken, 'confirm', tenantAReq)
+        ).toBeNull();
+
+        // 2. API endpoint isolation across GET single-token, GET hub mode, and POST mutation mode
+        const sampleRecord = {
+          contributor: {
+            id: 'c-tenant-a-1',
+            name: 'Tenant A Guest',
+            email: 'guest-a@example.test',
+            amount: 50,
+            unitCount: 1,
+            refundedAmount: 0,
+            status: 'RESERVED',
+          },
+          item: {
+            id: 'item-tenant-a-1',
+            name: 'Espresso Machine',
+            itemType: 'PHYSICAL',
+            isGroupGift: false,
+            isSample: false,
+            price: 50,
+            quantity: 1,
+            amountContributed: 50,
+            purchased: false,
+            contributors: [],
+          },
+        };
+        (registryService.getContributorWithItem as jest.Mock).mockResolvedValue(sampleRecord);
+        (registryService.getClaimHubContributions as jest.Mock).mockResolvedValue([sampleRecord]);
+        (registryService.confirmContribution as jest.Mock).mockResolvedValue({
+          changed: true,
+          previousStatus: 'RESERVED',
+          contributor: { ...sampleRecord.contributor, status: 'CONFIRMED' },
+          item: sampleRecord.item,
+        });
+
+        // Single-token GET: tenant-a returns 200, tenant-b returns 401 with zero tenant-b data
+        const getARes = await claimGET(
+          new NextRequest(
+            `http://tenant-a.localhost:3000/api/registry/claim?token=${encodeURIComponent(tenantAToken)}`,
+            { headers: { host: 'tenant-a.localhost:3000' } }
+          )
+        );
+        expect(getARes.status).toBe(200);
+        const getAJson = await getARes.json();
+        expect(getAJson.data.shippingAddress?.addressLine1).toBe('100 Tenant A Lane');
+        expect(getAJson.data.paymentHandle).toBe('@tenant-a-venmo');
+
+        const getBRes = await claimGET(
+          new NextRequest(
+            `http://tenant-b.localhost:3000/api/registry/claim?token=${encodeURIComponent(tenantAToken)}`,
+            { headers: { host: 'tenant-b.localhost:3000' } }
+          )
+        );
+        expect(getBRes.status).toBe(401);
+        const getBText = JSON.stringify(await getBRes.json());
+        expect(getBText).not.toContain('200 Secret Tenant B Blvd');
+        expect(getBText).not.toContain('bob@tenant-b.test');
+        expect(getBText).not.toContain('Secret B gate code 9999');
+
+        // Hub GET: tenant-a returns 200, tenant-b returns 401
+        const hubARes = await claimGET(
+          new NextRequest(
+            `http://tenant-a.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(tenantAToken)}`,
+            { headers: { host: 'tenant-a.localhost:3000' } }
+          )
+        );
+        expect(hubARes.status).toBe(200);
+        const hubAJson = await hubARes.json();
+        expect(hubAJson.data.coupleNames).toBe('Alice & Aaron');
+        expect(hubAJson.data.shippingAddress?.addressLine1).toBe('100 Tenant A Lane');
+
+        const hubBRes = await claimGET(
+          new NextRequest(
+            `http://tenant-b.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(tenantAToken)}`,
+            { headers: { host: 'tenant-b.localhost:3000' } }
+          )
+        );
+        expect(hubBRes.status).toBe(401);
+        const hubBText = JSON.stringify(await hubBRes.json());
+        expect(hubBText).not.toContain('Bob & Blair');
+        expect(hubBText).not.toContain('200 Secret Tenant B Blvd');
+
+        // POST mutation: tenant-b returns 401 without mutating, tenant-a returns 200
+        const postBRes = await claimPOST(
+          new NextRequest('http://tenant-b.localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              host: 'tenant-b.localhost:3000',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ token: tenantAToken }),
+          })
+        );
+        expect(postBRes.status).toBe(401);
+        expect(registryService.confirmContribution).not.toHaveBeenCalled();
+
+        const postARes = await claimPOST(
+          new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              host: 'tenant-a.localhost:3000',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ token: tenantAToken }),
+          })
+        );
+        expect(postARes.status).toBe(200);
+        expect(registryService.confirmContribution).toHaveBeenCalledTimes(1);
+
+        // 3. Single-site mode (MULTISITE_ENABLED=false) remains unchanged
+        process.env.MULTISITE_ENABLED = 'false';
+        expect(
+          await verifyContributorActionToken(claimlessToken, 'confirm', tenantBReq)
+        ).toMatchObject({
+          contributorId: 'c-tenant-a-1',
+          action: 'confirm',
+        });
+        const singleSiteRes = await claimGET(
+          new NextRequest(
+            `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(claimlessToken)}`,
+            { headers: { host: 'localhost:3000' } }
+          )
+        );
+        expect(singleSiteRes.status).toBe(200);
+      } finally {
+        sendEmailSpy.mockRestore();
+        (getAppConfig as jest.Mock).mockResolvedValue(defaultMockConfig);
+        if (originalMultisite === undefined) {
+          delete process.env.MULTISITE_ENABLED;
+        } else {
+          process.env.MULTISITE_ENABLED = originalMultisite;
+        }
+        if (originalAllowedHosts === undefined) {
+          delete process.env.ALLOWED_HOSTS;
+        } else {
+          process.env.ALLOWED_HOSTS = originalAllowedHosts;
+        }
       }
     });
   });
