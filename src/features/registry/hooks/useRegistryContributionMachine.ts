@@ -61,7 +61,8 @@ interface UseRegistryContributionMachineOptions {
     orderDetails?: OrderTrackingDetails,
     addressDetails?: ContributorAddressDetails,
     clientSecret?: string,
-    unitCount?: number
+    unitCount?: number,
+    transferConfirmed?: boolean
   ) => Promise<unknown>;
   isUnitClaimMode?: boolean;
   initialContributorName?: string;
@@ -165,6 +166,7 @@ interface UseRegistryContributionMachineReturn {
       coverFeeOverride?: boolean;
       identityOverride?: Omit<VerifiedSubmissionIdentity, 'ok'>;
       clientSecret?: string;
+      transferConfirmed?: boolean;
     }
   ) => Promise<void>;
   handlePresetClick: (presetValue: number) => void;
@@ -880,6 +882,7 @@ export function useRegistryContributionMachine({
         coverFeeOverride?: boolean;
         identityOverride?: Omit<VerifiedSubmissionIdentity, 'ok'>;
         clientSecret?: string;
+        transferConfirmed?: boolean;
       }
     ) => {
       if (e) {
@@ -978,6 +981,7 @@ export function useRegistryContributionMachine({
         code: isIdentityVerified ? resolvedIdentity.code || undefined : undefined,
         message: message || undefined,
         coverFee: effectiveCoverFee,
+        transferConfirmed: Boolean(options?.transferConfirmed),
         paymentIntentId,
         clientSecret: paymentIntentId ? options?.clientSecret || undefined : undefined,
         retailerOrderNumber: retailerOrderNumber || undefined,
@@ -1064,7 +1068,25 @@ export function useRegistryContributionMachine({
       setPhase('submitting');
       try {
         let contributeResult: unknown;
-        if (
+        if (validData.transferConfirmed) {
+          contributeResult = await onContribute(
+            item.id,
+            validData.name,
+            finalAmount,
+            validData.code || undefined,
+            validData.message || undefined,
+            validData.coverFee,
+            validData.email || undefined,
+            paymentIntentId,
+            orderDetailsPayload,
+            addressDetailsPayload,
+            validData.clientSecret,
+            typeof validData.unitCount === 'number' && validData.unitCount > 0
+              ? validData.unitCount
+              : undefined,
+            true
+          );
+        } else if (
           typeof validData.unitCount === 'number' &&
           validData.unitCount > 0 &&
           onContribute.length >= 12

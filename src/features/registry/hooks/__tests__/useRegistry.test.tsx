@@ -755,5 +755,38 @@ describe('useRegistry', () => {
         clientSecret: 'pi_hook_123_secret_xyz',
       });
     });
+
+    it('filters items by giftTypeFilter (ALL, PHYSICAL, FUND) and resets on handleClearFilters', async () => {
+      const mixedItems: RegistryItem[] = [
+        { ...mockItems[0], id: 'phys-1', name: 'Blender', itemType: 'PHYSICAL', isGroupGift: false },
+        { ...mockItems[1], id: 'cash-1', name: 'Honeymoon Fund', itemType: 'CASH_FUND', isGroupGift: true },
+        { ...mockItems[2], id: 'exp-1', name: 'Dinner Date', itemType: 'EXPERIENCE_FUND', isGroupGift: true },
+      ];
+      server.use(
+        http.get('/api/registry/items', () => HttpResponse.json(mixedItems))
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      expect(result.current.giftTypeFilter).toBe('ALL');
+      expect(result.current.filteredItems).toHaveLength(3);
+
+      act(() => {
+        result.current.setGiftTypeFilter('PHYSICAL');
+      });
+      expect(result.current.filteredItems.map((i) => i.id)).toEqual(['phys-1']);
+
+      act(() => {
+        result.current.setGiftTypeFilter('FUND');
+      });
+      expect(result.current.filteredItems.map((i) => i.id)).toEqual(['cash-1', 'exp-1']);
+
+      act(() => {
+        result.current.handleClearFilters();
+      });
+      expect(result.current.giftTypeFilter).toBe('ALL');
+      expect(result.current.filteredItems).toHaveLength(3);
+    });
   });
 });

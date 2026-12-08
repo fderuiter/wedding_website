@@ -36,6 +36,24 @@ export const PriceRangeFilter: React.FC<PriceRangeFilterProps> = ({ min, max, va
     onChange([minValue, newMax]);
   };
 
+  const clampToBounds = (val: number) => Math.max(min, Math.min(max, val));
+  const presets: Array<{ id: string; label: string; range: [number, number] }> = [
+    { id: 'any', label: 'Any', range: [min, max] },
+    { id: 'under-50', label: 'Under $50', range: [min, clampToBounds(50)] },
+    { id: '50-150', label: '$50-$150', range: [clampToBounds(50), clampToBounds(150)] },
+    { id: '150-plus', label: '$150+', range: [clampToBounds(150), max] },
+  ];
+
+  const activePresetId =
+    minValue === min && maxValue === max
+      ? 'any'
+      : presets.find(
+        (preset) =>
+          preset.id !== 'any' &&
+            preset.range[0] === minValue &&
+            preset.range[1] === maxValue
+      )?.id ?? null;
+
   const formattedMin = formatCurrency(minValue);
   const formattedMax = formatCurrency(maxValue);
   const priceDisplay =
@@ -44,31 +62,65 @@ export const PriceRangeFilter: React.FC<PriceRangeFilterProps> = ({ min, max, va
       : `${formattedMin} – ${formattedMax}`;
 
   return (
-    <FormGroup group className="flex flex-col gap-1.5 mb-4 space-y-0">
+    <FormGroup group className="flex flex-col gap-2.5 mb-0 space-y-0">
       <Label className="text-sm font-medium text-foreground">
         Price range: {priceDisplay}
       </Label>
-      <div className="flex items-center gap-2">
-        <input
-          type="range"
-          min={min}
-          max={max}
-          value={minValue}
-          onChange={handleMinChange}
-          className="accent-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-offset-2"
-          aria-label="Minimum price"
-          aria-valuetext={formattedMin}
-        />
-        <input
-          type="range"
-          min={min}
-          max={max}
-          value={maxValue}
-          onChange={handleMaxChange}
-          className="accent-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-offset-2"
-          aria-label="Maximum price"
-          aria-valuetext={formattedMax}
-        />
+      <div
+        role="group"
+        aria-label="Price presets"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+      >
+        {presets.map((preset) => {
+          const isActive = activePresetId === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => onChange(preset.range)}
+              className={`min-h-9 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                isActive
+                  ? 'bg-primary text-[var(--color-text-on-primary,#ffffff)] border-primary shadow-xs'
+                  : 'bg-white dark:bg-gray-900 text-foreground border-stone-300 dark:border-gray-600 hover:bg-stone-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+        <div className="flex flex-col gap-1">
+          <span className="text-xs font-medium text-muted-text">
+            Min {formattedMin}
+          </span>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            value={minValue}
+            onChange={handleMinChange}
+            className="w-full accent-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-offset-2"
+            aria-label="Minimum price"
+            aria-valuetext={formattedMin}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <span className="text-xs font-medium text-muted-text">
+            Max {formattedMax}
+          </span>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            value={maxValue}
+            onChange={handleMaxChange}
+            className="w-full accent-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-offset-2"
+            aria-label="Maximum price"
+            aria-valuetext={formattedMax}
+          />
+        </div>
       </div>
     </FormGroup>
   );

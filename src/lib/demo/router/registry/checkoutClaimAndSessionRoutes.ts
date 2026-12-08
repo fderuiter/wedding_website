@@ -135,6 +135,7 @@ export async function handleDemoRegistryCheckoutAndSessionRoutes(
       carrier: typeof body.carrier === 'string' ? body.carrier : undefined,
       trackingNumber:
         typeof body.trackingNumber === 'string' ? body.trackingNumber : undefined,
+      transferConfirmed: Boolean(body.transferConfirmed),
       addressLine1: effectiveAddressLine1,
       addressLine2: effectiveAddressLine2,
       city: effectiveCity,
