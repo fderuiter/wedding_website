@@ -2,6 +2,25 @@
 set -euo pipefail
 
 AUTHORIZED_REF_REGEX='^(refs/heads/main|refs/tags/v[0-9][a-zA-Z0-9_.-]*)$'
+SCOPED_DOCKER_CONFIG=""
+
+cleanup_scoped_docker_config() {
+  if [ -n "${SCOPED_DOCKER_CONFIG:-}" ]; then
+    rm -rf "$SCOPED_DOCKER_CONFIG"
+    SCOPED_DOCKER_CONFIG=""
+  fi
+}
+
+trap cleanup_scoped_docker_config EXIT
+
+setup_scoped_docker_config() {
+  if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_ACTOR_LOGIN:-}" ] && command -v docker >/dev/null 2>&1; then
+    SCOPED_DOCKER_CONFIG=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/docker-config-XXXXXX")
+    chmod 700 "$SCOPED_DOCKER_CONFIG"
+    export DOCKER_CONFIG="$SCOPED_DOCKER_CONFIG"
+    printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR_LOGIN" --password-stdin >/dev/null 2>&1 || true
+  fi
+}
 
 verify_subject_provenance() {
   local subject_uri="$1"
@@ -145,14 +164,7 @@ cmd_inspect_preflight() {
   resolved_owner="${REPO_OWNER:-${GITHUB_REPOSITORY%%/*}}"
   resolved_signer="${SIGNER_WORKFLOW:-${GITHUB_REPOSITORY}/.github/workflows/publish-artifact.yml}"
 
-  local scoped_docker_config=""
-  if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_ACTOR_LOGIN:-}" ] && command -v docker >/dev/null 2>&1; then
-    scoped_docker_config=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/docker-config-XXXXXX")
-    chmod 700 "$scoped_docker_config"
-    export DOCKER_CONFIG="$scoped_docker_config"
-    trap 'rm -rf "${scoped_docker_config:-}"' EXIT
-    printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR_LOGIN" --password-stdin >/dev/null 2>&1 || true
-  fi
+  setup_scoped_docker_config
 
   local candidate_tag_uri="${image_repo}:${source_revision}"
   local source_index_digest=""
@@ -370,14 +382,7 @@ cmd_extract_release_sboms() {
   resolved_signer="${SIGNER_WORKFLOW:-${GITHUB_REPOSITORY}/.github/workflows/publish-artifact.yml}"
   script_dir=$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
-  local scoped_docker_config=""
-  if [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_ACTOR_LOGIN:-}" ] && command -v docker >/dev/null 2>&1; then
-    scoped_docker_config=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/docker-config-XXXXXX")
-    chmod 700 "$scoped_docker_config"
-    export DOCKER_CONFIG="$scoped_docker_config"
-    trap 'rm -rf "${scoped_docker_config:-}"' EXIT
-    printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR_LOGIN" --password-stdin >/dev/null 2>&1 || true
-  fi
+  setup_scoped_docker_config
 
   local tag_uri="${image_repo}:${tag_name}"
   local index_digest=""
