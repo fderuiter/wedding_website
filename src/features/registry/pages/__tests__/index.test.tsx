@@ -449,10 +449,31 @@ describe('RegistryPage Dialog integration', () => {
     const { rerender } = render(<RegistryPage />);
 
     const filterNav = screen.getByRole('navigation', { name: 'Registry Filters' });
-    expect(filterNav).toHaveClass('sticky', 'top-[var(--header-h)]');
-    expect(filterNav).toHaveStyle({ top: 'var(--header-h)' });
+    expect(filterNav).toHaveClass(
+      'sticky',
+      'top-[var(--header-h)]',
+      'max-h-[calc(100dvh-var(--header-h,0px))]',
+      'overflow-hidden',
+      'flex',
+      'flex-col'
+    );
+    expect(filterNav).toHaveStyle({
+      top: 'var(--header-h)',
+      maxHeight: 'calc(100dvh - var(--header-h, 0px))',
+    });
     expect(filterNav).not.toHaveClass('top-0', 'top-16');
     expect(screen.queryByTestId('inline-clear-filters-button')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('toggle-filters-button'));
+    const secondaryPanel = screen.getByTestId('secondary-filters-panel');
+    expect(secondaryPanel).toHaveClass('flex', 'flex-col', 'flex-1', 'min-h-0');
+    const scrollBody = screen.getByTestId('secondary-filters-scroll-body');
+    expect(scrollBody).toHaveClass('flex-1', 'min-h-0', 'overflow-y-auto', 'overscroll-contain');
+    const applyBtn = screen.getByTestId('apply-filters-button');
+    expect(applyBtn).toBeInTheDocument();
+    expect(scrollBody).not.toContainElement(applyBtn);
+    fireEvent.click(applyBtn);
+    expect(screen.queryByTestId('secondary-filters-panel')).not.toBeInTheDocument();
 
     (useRegistry as jest.Mock).mockReturnValue({
       ...baseState,
