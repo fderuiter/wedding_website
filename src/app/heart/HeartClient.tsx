@@ -8,7 +8,10 @@ import { useTheme } from '@/components/ThemeProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
+import { Icon } from '@/components/ui/Icon';
 import type { PerformanceTier } from './components/HeartScene';
+
+const HEART_MOVE_STEP_PX = 20;
 
 const HeartScene = dynamic(() => import('./components/HeartScene'), {
   ssr: false,
@@ -67,6 +70,7 @@ function WebGLFallback({
   accentColor,
   isPaused = false,
   statusNotice,
+  controlsBottomClass = 'bottom-16',
 }: {
   partner1Name?: string;
   partner2Name?: string;
@@ -77,6 +81,7 @@ function WebGLFallback({
   accentColor: string;
   isPaused?: boolean;
   statusNotice?: string;
+  controlsBottomClass?: string;
 }) {
   const { glowFilter } = useTheme();
   const p1 = partner1Name || brideName || '';
@@ -128,26 +133,29 @@ function WebGLFallback({
     }
   };
 
+  const moveHeart = (dx: number, dy: number, directionLabel: string) => {
+    setPosition((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+    setAnnouncement(directionLabel);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    const step = 20;
     if (e.key === 'ArrowUp') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, y: prev.y - step }));
-      setAnnouncement('Moved up');
+      moveHeart(0, -HEART_MOVE_STEP_PX, 'Moved up');
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, y: prev.y + step }));
-      setAnnouncement('Moved down');
+      moveHeart(0, HEART_MOVE_STEP_PX, 'Moved down');
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, x: prev.x - step }));
-      setAnnouncement('Moved left');
+      moveHeart(-HEART_MOVE_STEP_PX, 0, 'Moved left');
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      setPosition((prev) => ({ ...prev, x: prev.x + step }));
-      setAnnouncement('Moved right');
+      moveHeart(HEART_MOVE_STEP_PX, 0, 'Moved right');
     }
   };
+
+  const padButtonClassName =
+    'pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg border border-white/40 bg-stone-900/95 text-white shadow-lg transition-colors hover:bg-stone-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black';
 
   return (
     <div className="flex items-center justify-center h-full w-full relative overflow-hidden bg-black text-white">
@@ -159,7 +167,7 @@ function WebGLFallback({
         tabIndex={0}
         role="button"
         aria-label={`Interactive 2D Heart: ${p1} and ${p2}. Use arrow keys to move, or drag with mouse/touch.`}
-        className="absolute cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 select-none"
+        className="absolute cursor-grab active:cursor-grabbing focus:outline-none focus:ring-4 focus:ring-white focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white rounded-full p-4 transition-transform duration-75 motion-reduce:transition-none select-none"
         style={{
           transform: `translate(${position.x}px, ${position.y}px)`,
         }}
@@ -198,6 +206,49 @@ function WebGLFallback({
           <span className="text-base sm:text-lg font-bold tracking-tight leading-tight max-w-[150px] break-words">{p2}</span>
         </div>
       </div>
+      <div
+        role="group"
+        aria-label="Heart movement controls"
+        className={`pointer-events-none absolute right-4 ${controlsBottomClass} z-30 grid grid-cols-3 gap-1`}
+      >
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart up"
+          className={padButtonClassName}
+          onClick={() => moveHeart(0, -HEART_MOVE_STEP_PX, 'Moved up')}
+        >
+          <Icon name="ArrowUp" size={18} />
+        </button>
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart left"
+          className={padButtonClassName}
+          onClick={() => moveHeart(-HEART_MOVE_STEP_PX, 0, 'Moved left')}
+        >
+          <Icon name="ArrowLeft" size={18} />
+        </button>
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart right"
+          className={padButtonClassName}
+          onClick={() => moveHeart(HEART_MOVE_STEP_PX, 0, 'Moved right')}
+        >
+          <Icon name="ArrowRight" size={18} />
+        </button>
+        <div aria-hidden="true" />
+        <button
+          type="button"
+          aria-label="Move heart down"
+          className={padButtonClassName}
+          onClick={() => moveHeart(0, HEART_MOVE_STEP_PX, 'Moved down')}
+        >
+          <Icon name="ArrowDown" size={18} />
+        </button>
+        <div aria-hidden="true" />
+      </div>
     </div>
   );
 }
@@ -235,6 +286,11 @@ export default function HeartClient({
     : hasCollapsedDemoToolbar
       ? 'bottom-16'
       : 'bottom-6';
+  const controlsBottomClass = hasExpandedDemoToolbar
+    ? 'bottom-32'
+    : hasCollapsedDemoToolbar
+      ? 'bottom-28'
+      : 'bottom-16';
   const [interacted, setInteracted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [scale, setScale] = useState(0.6);
@@ -348,6 +404,7 @@ export default function HeartClient({
           secondaryColor={themeSecondary}
           accentColor={themeAccent}
           isPaused={isPaused}
+          controlsBottomClass={controlsBottomClass}
           statusNotice={
             isRuntimeFallback ? 'Switched to 2D heart after 3D graphics reset.' : undefined
           }

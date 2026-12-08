@@ -1023,4 +1023,49 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
       consoleSpy.mockRestore();
     }
   });
+
+  it('moves the 2D WebGLFallback heart by 20px and announces direction via single-pointer buttons even when paused (WCAG 2.5.7)', () => {
+    (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+    const controlsGroup = screen.getByRole('group', { name: 'Heart movement controls' });
+    expect(controlsGroup).toBeInTheDocument();
+
+    const heartEl = screen.getByTestId('webgl-fallback-heart');
+    const liveRegion = screen.getByRole('status');
+    const upButton = screen.getByRole('button', { name: 'Move heart up' });
+    const downButton = screen.getByRole('button', { name: 'Move heart down' });
+    const leftButton = screen.getByRole('button', { name: 'Move heart left' });
+    const rightButton = screen.getByRole('button', { name: 'Move heart right' });
+
+    for (const button of [upButton, downButton, leftButton, rightButton]) {
+      expect(button).toHaveAttribute('type', 'button');
+      expect(button).toHaveClass('h-11', 'w-11');
+    }
+
+    expect(heartEl).toHaveStyle({ transform: 'translate(0px, 0px)' });
+
+    fireEvent.click(upButton);
+    expect(heartEl).toHaveStyle({ transform: 'translate(0px, -20px)' });
+    expect(liveRegion).toHaveTextContent('Moved up');
+
+    fireEvent.click(rightButton);
+    expect(heartEl).toHaveStyle({ transform: 'translate(20px, -20px)' });
+    expect(liveRegion).toHaveTextContent('Moved right');
+
+    // Pause idle animation and verify directional buttons still work
+    fireEvent.click(screen.getByRole('button', { name: 'Pause Animation' }));
+    expect(screen.getByRole('button', { name: 'Resume Animation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    fireEvent.click(downButton);
+    expect(heartEl).toHaveStyle({ transform: 'translate(20px, 0px)' });
+    expect(liveRegion).toHaveTextContent('Moved down');
+
+    fireEvent.click(leftButton);
+    expect(heartEl).toHaveStyle({ transform: 'translate(0px, 0px)' });
+    expect(liveRegion).toHaveTextContent('Moved left');
+  });
 });
