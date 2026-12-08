@@ -1030,7 +1030,9 @@ describe('RegistryItemCard Component', () => {
         name: 'Open Link for Venmo (opens in a new tab)',
       });
       expect(link).toBeInTheDocument();
-      expect(link).toHaveAttribute('href', 'https://venmo.com/u/happy-couple');
+      const href = link.getAttribute('href') || '';
+      expect(href).toContain('https://venmo.com/u/happy-couple');
+      expect(href).toContain('amount=50.00');
       expect(
         await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
       ).toHaveNoViolations();
@@ -1059,7 +1061,7 @@ describe('RegistryItemCard Component', () => {
       const link = screen.getByRole('link', {
         name: 'Open Link for Cash App (opens in a new tab)',
       });
-      expect(link).toHaveAttribute('href', 'https://cash.app/$happycouple');
+      expect(link).toHaveAttribute('href', 'https://cash.app/$happycouple/50.00');
       expect(screen.getByLabelText(/QR code to pay via Cash App/i)).toBeInTheDocument();
     });
 
@@ -1082,8 +1084,72 @@ describe('RegistryItemCard Component', () => {
       const link = screen.getByRole('link', {
         name: 'Open Link for PayPal (opens in a new tab)',
       });
-      expect(link).toHaveAttribute('href', 'https://paypal.me/happycouple');
+      expect(link).toHaveAttribute('href', 'https://paypal.me/happycouple/50.00');
       expect(screen.getByLabelText(/QR code to pay via PayPal/i)).toBeInTheDocument();
+    });
+
+    it('renders Contribution Amount controls above direct transfer Open Link/QR code, gates them on positive amount, and supports single-step transfer confirmation', async () => {
+      const venmoItem: RegistryItem = {
+        ...mockGroupItem,
+        id: 'venmo-order-1',
+        name: 'Honeymoon Fund',
+        itemType: 'CASH_FUND',
+        paymentHandleType: 'Venmo',
+        paymentHandle: '@happy-couple',
+      };
+
+      render(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard item={venmoItem} onClose={mockOnClose} onContribute={mockOnContribute} />
+        </Overlay>
+      );
+
+      // Amount input is preselected to $50 and appears before direct-transfer-instructions in DOM order
+      const amountInput = screen.getByLabelText(/Contribution Amount/i);
+      const instructions = screen.getByTestId('direct-transfer-instructions');
+      expect(amountInput).toHaveValue(50);
+      expect(
+        Boolean(amountInput.compareDocumentPosition(instructions) & Node.DOCUMENT_POSITION_FOLLOWING)
+      ).toBe(true);
+
+      // Clearing amount hides Open Link & QR code and prompts for a positive amount
+      fireEvent.change(amountInput, { target: { value: '' } });
+      expect(screen.queryByRole('link', { name: /Open Link/i })).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/QR code to pay via Venmo/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('direct-transfer-amount-required-notice')).toBeInTheDocument();
+
+      // Entering a positive amount re-enables Open Link & QR code with that exact amount
+      fireEvent.change(amountInput, { target: { value: '65' } });
+      const updatedLink = screen.getByRole('link', { name: /Open Link for Venmo/i });
+      expect(updatedLink.getAttribute('href')).toContain('amount=65.00');
+      expect(screen.getByLabelText(/QR code to pay via Venmo/i)).toBeInTheDocument();
+
+      // Mark transfer as already sent -> submits transferConfirmed: true and renders single-step confirmation
+      fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Jamie Sender' } });
+      fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: 'jamie@example.com' } });
+      fireEvent.click(screen.getByTestId('direct-transfer-sent-checkbox'));
+      fireEvent.click(screen.getByRole('button', { name: 'Record Direct Transfer' }));
+
+      await waitFor(() => {
+        expect(mockOnContribute).toHaveBeenCalledWith(
+          'venmo-order-1',
+          'Jamie Sender',
+          65,
+          undefined,
+          undefined,
+          false,
+          'jamie@example.com',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true
+        );
+      });
+
+      expect(await screen.findByText('Direct Transfer Confirmed!')).toBeInTheDocument();
+      expect(screen.queryByTestId('confirm-claim-action-button')).not.toBeInTheDocument();
     });
 
     it('renders Copy Handle button and bank instructions without mailto:, tel:, or QR code for Zelle email and phone handles', async () => {
@@ -1827,11 +1893,11 @@ describe('RegistryItemCard Component', () => {
         expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining('742 Evergreen Terrace'));
       });
 
-      fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Morgan Guest' } });
-      fireEvent.change(screen.getByLabelText(/Retailer Order Number/i), { target: { value: 'ORD-554433' } });
-      fireEvent.change(screen.getByLabelText(/Shipping Carrier/i), { target: { value: 'UPS' } });
-      fireEvent.change(screen.getByLabelText(/Tracking Number/i), { target: { value: '1Z999AA10123456784' } });
+      // Pre-claim form does not render retailer order/tracking inputs (those appear post-claim)
+      expect(screen.queryByTestId('external-order-tracking-fields')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/Retailer Order Number/i)).not.toBeInTheDocument();
 
+      fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Morgan Guest' } });
       fireEvent.click(screen.getByRole('button', { name: 'Claim Gift' }));
 
       await waitFor(() => {
@@ -1840,15 +1906,7 @@ describe('RegistryItemCard Component', () => {
           'Morgan Guest',
           100,
           'INVITE26',
-          undefined,
-          false,
-          undefined,
-          undefined,
-          {
-            retailerOrderNumber: 'ORD-554433',
-            carrier: 'UPS',
-            trackingNumber: '1Z999AA10123456784',
-          }
+          undefined
         );
       });
     });

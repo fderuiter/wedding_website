@@ -35,6 +35,8 @@ describe('RegistryPage', () => {
     setShowAvailableOnly: jest.fn(),
     searchQuery: '',
     setSearchQuery: jest.fn(),
+    giftTypeFilter: 'ALL' as const,
+    setGiftTypeFilter: jest.fn(),
     sortOption: 'default',
     setSortOption: jest.fn(),
     handleClearFilters: jest.fn(),
@@ -54,14 +56,49 @@ describe('RegistryPage', () => {
     mockUseRegistry.mockReturnValue(defaultMockState as any);
   });
 
-  it('renders the main heading and filter controls without placing static h1 in Tab order', () => {
+  it('renders the main heading and compact collapsed filter bar without placing static h1 in Tab order', () => {
     render(<RegistryPage />);
     const mainHeading = screen.getByRole('heading', { level: 1, name: /wedding registry/i });
     expect(mainHeading).toBeInTheDocument();
     expect(mainHeading).not.toHaveAttribute('tabIndex');
+
+    // Compact row shows search, gift-type pills, and Filters toggle by default
+    expect(screen.getByRole('textbox', { name: /search gifts/i })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: /filter by gift type/i })).toBeInTheDocument();
+
+    const filtersToggle = screen.getByTestId('toggle-filters-button');
+    expect(filtersToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('secondary-filters-panel')).not.toBeInTheDocument();
+
+    // Expanding Filters reveals secondary controls including CategoryFilter
+    fireEvent.click(filtersToggle);
+    expect(filtersToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('secondary-filters-panel')).toBeInTheDocument();
     expect(
       screen.getByRole('group', { name: 'Filter gifts by category' })
     ).toBeInTheDocument();
+  });
+
+  it('calls setGiftTypeFilter when gift-type quick filter pills are clicked and displays active secondary filter count', () => {
+    const mockSetGiftTypeFilter = jest.fn();
+    mockUseRegistry.mockReturnValue({
+      ...defaultMockState,
+      categoryFilter: ['Kitchen'],
+      showAvailableOnly: true,
+      setGiftTypeFilter: mockSetGiftTypeFilter,
+    } as any);
+
+    render(<RegistryPage />);
+
+    const filtersToggle = screen.getByTestId('toggle-filters-button');
+    expect(filtersToggle).toHaveTextContent('Filters');
+    expect(filtersToggle).toHaveTextContent('2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Physical' }));
+    expect(mockSetGiftTypeFilter).toHaveBeenCalledWith('PHYSICAL');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Funds' }));
+    expect(mockSetGiftTypeFilter).toHaveBeenCalledWith('FUND');
   });
 
   it('renders API error state with structured component and retry button', () => {
@@ -146,6 +183,8 @@ describe('RegistryPage', () => {
     } as any);
 
     render(<RegistryPage />);
+
+    fireEvent.click(screen.getByTestId('toggle-filters-button'));
 
     const sortSelect = screen.getByRole('combobox', { name: /sort gifts/i });
     expect(sortSelect).toBeInTheDocument();

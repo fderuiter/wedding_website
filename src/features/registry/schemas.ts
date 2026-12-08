@@ -395,6 +395,7 @@ export const ContributionSchema = z
         .optional()
         .nullable(),
       coverFee: z.boolean().optional().default(false),
+      transferConfirmed: z.boolean().optional().default(false),
       paymentIntentId: z.string().trim().optional(),
       clientSecret: z.string().trim().optional(),
       retailerOrderNumber: optionalNullableTrimmedField(

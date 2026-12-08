@@ -86,6 +86,9 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
             coverFee: false,
             feeAmount: 0,
             date: new Date().toISOString(),
+            thankYouStatus: 'Unsent',
+            thankYouSentAt: null,
+            transactionTimestamp: null,
           },
         ],
       });
@@ -465,10 +468,10 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
         </QueryClientProvider>
       );
 
-      const contributeBtn = await screen.findByRole('button', {
-        name: /Contribute to Espresso Kettle/i,
+      const claimBtn = await screen.findByRole('button', {
+        name: /Claim Espresso Kettle/i,
       });
-      fireEvent.click(contributeBtn);
+      fireEvent.click(claimBtn);
 
       const nameInput = await screen.findByPlaceholderText('Jane Doe');
       fireEvent.change(nameInput, { target: { value: 'Unsaved Guest' } });

@@ -1748,5 +1748,98 @@ describe('POST /api/registry/contribute', () => {
       const sixthBody = await sixthRes.json();
       expect(sixthBody.error).toMatch(/Too many requests/i);
     });
+
+    it('records CONFIRMED without claimActions when transferConfirmed is true for a fund, while keeping physical non-group claims RESERVED', async () => {
+      (registryService.contributeToItem as jest.Mock).mockReset();
+      (registryService.getItemById as jest.Mock).mockResolvedValueOnce({
+        ...mockItem,
+        id: 'fund-direct-1',
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+      });
+      (registryService.contributeToItem as jest.Mock).mockResolvedValueOnce({
+        ...mockItem,
+        id: 'fund-direct-1',
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+        amountContributed: 50,
+        contributors: [
+          {
+            id: 'c-direct-confirmed',
+            name: 'Direct Sender',
+            email: 'direct@example.com',
+            amount: 50,
+            status: 'CONFIRMED',
+          },
+        ],
+      });
+
+      const fundReq = new NextRequest('http://localhost:3000/api/registry/contribute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'fund-direct-1',
+          name: 'Direct Sender',
+          email: 'direct@example.com',
+          amount: 50,
+          transferConfirmed: true,
+        }),
+      });
+      const fundRes = await POST(fundReq);
+      expect(fundRes.status).toBe(200);
+      const fundBody = await fundRes.json();
+      expect(fundBody.data.claimActions).toBeUndefined();
+      expect(registryService.contributeToItem).toHaveBeenCalledWith(
+        'fund-direct-1',
+        expect.objectContaining({
+          name: 'Direct Sender',
+          amount: 50,
+          transferConfirmed: true,
+        })
+      );
+
+      // Non-group physical item ignores transferConfirmed and still returns claimActions (RESERVED)
+      (registryService.getItemById as jest.Mock).mockResolvedValueOnce({
+        ...mockItem,
+        id: 'phys-item-1',
+        itemType: 'PHYSICAL',
+        isGroupGift: false,
+      });
+      (registryService.contributeToItem as jest.Mock).mockResolvedValueOnce({
+        ...mockItem,
+        id: 'phys-item-1',
+        itemType: 'PHYSICAL',
+        isGroupGift: false,
+        purchased: true,
+        contributors: [
+          {
+            id: 'c-phys-reserved',
+            name: 'Physical Claimer',
+            email: 'claimer@example.com',
+            amount: 100,
+            status: 'RESERVED',
+          },
+        ],
+      });
+
+      const physReq = new NextRequest('http://localhost:3000/api/registry/contribute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'phys-item-1',
+          name: 'Physical Claimer',
+          email: 'claimer@example.com',
+          amount: 100,
+          transferConfirmed: true,
+        }),
+      });
+      const physRes = await POST(physReq);
+      expect(physRes.status).toBe(200);
+      const physBody = await physRes.json();
+      expect(physBody.data.claimActions).toEqual({
+        confirmToken: expect.any(String),
+        cancelToken: expect.any(String),
+      });
+    });
   });
 });

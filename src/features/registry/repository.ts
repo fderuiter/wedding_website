@@ -531,6 +531,7 @@ class RegistryRepository implements IRegistryRepository {
       code?: string;
       message?: string | null;
       coverFee?: boolean;
+      transferConfirmed?: boolean;
       stripePaymentIntentId?: string | null;
       stripeChargeId?: string | null;
       transactionTimestamp?: Date | string | null;
@@ -840,9 +841,10 @@ class RegistryRepository implements IRegistryRepository {
           ? `${item.purchaserName}, ${finalName}`
           : finalName
         : item.purchaserName;
-      const initialStatus: ContributorStatus = contribution.stripePaymentIntentId
-        ? 'CONFIRMED'
-        : 'RESERVED';
+      const initialStatus: ContributorStatus =
+        contribution.stripePaymentIntentId || (isGroupGift && contribution.transferConfirmed)
+          ? 'CONFIRMED'
+          : 'RESERVED';
 
       const nextPurchased = !isFund && !isGroupGift && resolvedUnitCount !== null
         ? claimedUnits + resolvedUnitCount >= quantity

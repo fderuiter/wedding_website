@@ -1264,6 +1264,7 @@ export interface DemoContributionInput {
   retailerOrderNumber?: string;
   carrier?: string;
   trackingNumber?: string;
+  transferConfirmed?: boolean;
   addressLine1?: string;
   addressLine2?: string;
   city?: string;
@@ -1285,6 +1286,14 @@ export function recordDemoContribution(
     const nowIso = new Date().toISOString();
     const contributorId = `demo-contrib-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const isCardTx = Boolean(input.paymentIntentId);
+    const isPayableGroupGift = Boolean(
+      targetItem.isGroupGift ||
+        targetItem.itemType === 'CASH_FUND' ||
+        targetItem.itemType === 'EXPERIENCE_FUND'
+    );
+    const isDirectTransferConfirmed = Boolean(
+      isPayableGroupGift && !isCardTx && input.transferConfirmed
+    );
     const effectiveCoverFee = isCardTx ? Boolean(input.coverFee) : false;
     const feeAmount = effectiveCoverFee
       ? Math.round(input.amount * CARD_PROCESSING_FEE_RATE * 100) / 100
@@ -1320,7 +1329,7 @@ export function recordDemoContribution(
       isPlusOne: false,
       amount: input.amount,
       refundedAmount: 0,
-      status: isCardTx ? 'CONFIRMED' : 'RESERVED',
+      status: isCardTx || isDirectTransferConfirmed ? 'CONFIRMED' : 'RESERVED',
       coverFee: effectiveCoverFee,
       feeAmount,
       message: input.message ?? null,
@@ -1390,7 +1399,7 @@ export function recordDemoContribution(
 
     const nextClaimTokens = { ...prev.claimTokens };
     let claimActions: GuestClaimActions | undefined;
-    if (!isCardTx) {
+    if (!isCardTx && !isDirectTransferConfirmed) {
       const confirmToken = `demo_confirm_${contributorId}`;
       const cancelToken = `demo_cancel_${contributorId}`;
       nextClaimTokens[confirmToken] = {
