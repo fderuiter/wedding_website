@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { PrismaClient } from '@prisma/client';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { env } from '@/env';
 import { buildPostgresRuntimeConfig } from '@/lib/postgresPool';
@@ -18,6 +19,136 @@ interface GlobalPrismaState {
 const globalForPrisma = globalThis as unknown as GlobalPrismaState;
 
 const DEFAULT_POSTGRES_QUERY_TIMEOUT_MS = 10_000;
+
+const postgresQueryTimeoutStorage = new AsyncLocalStorage<number>();
+const wrappedPgClients = new WeakSet<object>();
+
+/**
+ * Executes `fn` within an AsyncLocalStorage scope that overrides node-postgres
+ * `query_timeout` on pool and transaction queries without raising the global
+ * default `query_timeout` for normal requests.
+ */
+export function withPostgresQueryTimeout<T>(
+  timeoutMs: number,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return fn();
+  }
+  return postgresQueryTimeoutStorage.run(Math.floor(timeoutMs), fn);
+}
+
+function applyScopedQueryTimeoutToArgs(
+  args: unknown[],
+  scopedTimeoutMs: number
+): unknown[] {
+  if (args.length === 0) {
+    return args;
+  }
+  const [first, ...rest] = args;
+  if (typeof first === 'string') {
+    if (rest.length > 0 && Array.isArray(rest[0])) {
+      return [
+        { text: first, values: rest[0], query_timeout: scopedTimeoutMs },
+        ...rest.slice(1),
+      ];
+    }
+    return [{ text: first, query_timeout: scopedTimeoutMs }, ...rest];
+  }
+  if (first && typeof first === 'object') {
+    const config = first as Record<string, unknown>;
+    if (typeof config.submit === 'function') {
+      return args;
+    }
+    if (config.query_timeout !== undefined) {
+      return args;
+    }
+    return [{ ...config, query_timeout: scopedTimeoutMs }, ...rest];
+  }
+  return args;
+}
+
+function wrapQueryMethod<T extends { query?: (..._args: unknown[]) => unknown }>(
+  target: T
+): void {
+  if (wrappedPgClients.has(target) || typeof target.query !== 'function') {
+    return;
+  }
+  const originalQuery = target.query.bind(target);
+  target.query = ((...args: unknown[]) => {
+    const scopedTimeoutMs = postgresQueryTimeoutStorage.getStore();
+    if (scopedTimeoutMs !== undefined) {
+      return originalQuery(
+        ...applyScopedQueryTimeoutToArgs(args, scopedTimeoutMs)
+      );
+    }
+    return originalQuery(...args);
+  }) as T['query'];
+  wrappedPgClients.add(target);
+}
+
+function attachScopedQueryTimeout(pool: Pool): Pool {
+  const mutablePool = pool as unknown as {
+    query?: (..._args: unknown[]) => unknown;
+    connect?: (..._args: unknown[]) => unknown;
+  };
+  wrapQueryMethod(mutablePool);
+
+  if (typeof mutablePool.connect === 'function') {
+    const originalConnect = mutablePool.connect.bind(pool);
+    mutablePool.connect = ((...args: unknown[]) => {
+      const callback =
+        args.length > 0 && typeof args[args.length - 1] === 'function'
+          ? (args[args.length - 1] as (
+            _err: Error | undefined,
+            _client: PoolClient | undefined,
+            _done: (_release?: unknown) => void
+          ) => void)
+          : null;
+
+      if (callback) {
+        const leadingArgs = args.slice(0, -1);
+        return originalConnect(
+          ...leadingArgs,
+          (
+            err: Error | undefined,
+            client: PoolClient | undefined,
+            done: (_release?: unknown) => void
+          ) => {
+            if (!err && client) {
+              wrapQueryMethod(
+                client as unknown as {
+                  query?: (..._args: unknown[]) => unknown;
+                }
+              );
+            }
+            callback(err, client, done);
+          }
+        );
+      }
+
+      const connectResult = originalConnect(...args);
+      if (
+        connectResult &&
+        typeof (connectResult as Promise<PoolClient>).then === 'function'
+      ) {
+        return (connectResult as Promise<PoolClient>).then((client) => {
+          if (client) {
+            wrapQueryMethod(
+              client as unknown as {
+                query?: (..._args: unknown[]) => unknown;
+              }
+            );
+          }
+          return client;
+        });
+      }
+      return connectResult;
+    }) as typeof mutablePool.connect;
+  }
+
+  return pool;
+}
 
 let lastSnapshotUuidMs = 0;
 let lastSnapshotUuidSeq = 0;
@@ -106,8 +237,10 @@ const createPrismaRuntime = (): { prisma: PrismaClient; pool: Pool } => {
     ...poolConfig,
     query_timeout: poolConfig.query_timeout ?? DEFAULT_POSTGRES_QUERY_TIMEOUT_MS,
   };
-  const pool = new Pool(
-    env.NODE_ENV === 'test' ? { ...resolvedPoolConfig, allowExitOnIdle: true } : resolvedPoolConfig
+  const pool = attachScopedQueryTimeout(
+    new Pool(
+      env.NODE_ENV === 'test' ? { ...resolvedPoolConfig, allowExitOnIdle: true } : resolvedPoolConfig
+    )
   );
   const adapter = new PrismaPg(pool, adapterOptions);
   const client = attachMonotonicSnapshotIds(new PrismaClient({ adapter }));

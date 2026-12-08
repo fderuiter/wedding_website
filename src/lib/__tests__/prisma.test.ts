@@ -211,4 +211,99 @@ describe('prisma singleton behavior', () => {
       jest.dontMock('@prisma/client');
     }
   });
+
+  test('scopes higher query_timeout via withPostgresQueryTimeout on pool and checked-out clients while keeping defaults elsewhere', async () => {
+    const poolQueryCalls: unknown[][] = [];
+    const clientQueryCalls: unknown[][] = [];
+    const mockClient = {
+      query: jest.fn((...args: unknown[]) => {
+        clientQueryCalls.push(args);
+        return Promise.resolve({ rows: [] });
+      }),
+      release: jest.fn(),
+    };
+
+    try {
+      let withTimeout!: <T>(_timeoutMs: number, _fn: () => Promise<T>) => Promise<T>;
+      let poolRef!: {
+        query: (..._args: unknown[]) => Promise<unknown>;
+        connect: (..._args: unknown[]) => unknown;
+      };
+
+      await jest.isolateModulesAsync(async () => {
+        jest.doMock('pg', () => ({
+          Pool: jest.fn().mockImplementation(() => ({
+            query: jest.fn((...args: unknown[]) => {
+              poolQueryCalls.push(args);
+              return Promise.resolve({ rows: [] });
+            }),
+            connect: jest.fn((...args: unknown[]) => {
+              const cb = args[args.length - 1];
+              if (typeof cb === 'function') {
+                cb(undefined, mockClient, jest.fn());
+                return undefined;
+              }
+              return Promise.resolve(mockClient);
+            }),
+            end: jest.fn().mockResolvedValue(undefined),
+          })),
+        }));
+        jest.doMock('@prisma/adapter-pg', () => ({
+          PrismaPg: jest.fn().mockImplementation(() => ({})),
+        }));
+        jest.doMock('@prisma/client', () => ({
+          PrismaClient: jest.fn().mockImplementation(() => ({
+            $disconnect: jest.fn().mockResolvedValue(undefined),
+          })),
+        }));
+
+        const mod = await import('../prisma');
+        withTimeout = mod.withPostgresQueryTimeout;
+        poolRef = mod.getPgPool() as unknown as typeof poolRef;
+      });
+
+      // Outside scope: queries pass through untouched (preserving default 10,000 ms pool timeout)
+      await poolRef.query({ text: 'SELECT 1' });
+      expect(poolQueryCalls[0]).toEqual([{ text: 'SELECT 1' }]);
+
+      // Inside scope: pool.query and promise-based pool.connect() client.query receive scoped query_timeout
+      await withTimeout(30_000, async () => {
+        await poolRef.query({ text: 'SELECT 2' });
+        await poolRef.query('SELECT $1', [42]);
+        const checkedOut = (await poolRef.connect()) as typeof mockClient;
+        await checkedOut.query({ text: 'INSERT INTO t VALUES ($1)', values: ['x'] });
+      });
+
+      expect(poolQueryCalls[1]).toEqual([{ text: 'SELECT 2', query_timeout: 30_000 }]);
+      expect(poolQueryCalls[2]).toEqual([{ text: 'SELECT $1', values: [42], query_timeout: 30_000 }]);
+      expect(clientQueryCalls[0]).toEqual([
+        { text: 'INSERT INTO t VALUES ($1)', values: ['x'], query_timeout: 30_000 },
+      ]);
+
+      // Callback-based pool.connect() also wraps client.query
+      await withTimeout(25_000, async () => {
+        await new Promise<void>((resolve, reject) => {
+          poolRef.connect((err: Error | undefined, client: typeof mockClient | undefined) => {
+            if (err || !client) {
+              reject(err ?? new Error('missing client'));
+              return;
+            }
+            void client.query({ text: 'SELECT 3' }).then(() => resolve(), reject);
+          });
+        });
+      });
+
+      expect(clientQueryCalls[1]).toEqual([{ text: 'SELECT 3', query_timeout: 25_000 }]);
+
+      // After scope exits: default behavior is restored
+      await mockClient.query({ text: 'SELECT 4' });
+      expect(clientQueryCalls[2]).toEqual([{ text: 'SELECT 4' }]);
+    } finally {
+      delete globalForPrisma.pgPool;
+      delete globalForPrisma.prisma;
+      jest.dontMock('pg');
+      jest.dontMock('@prisma/adapter-pg');
+      jest.dontMock('@prisma/client');
+    }
+  });
 });
