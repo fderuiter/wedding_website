@@ -5,7 +5,7 @@ import { useTheme } from '../../../components/ThemeProvider';
 import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3d';
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
-import { ASSET_REGISTRY, type BuiltAssetResult } from '../registry';
+import { ASSET_REGISTRY, type BuiltAssetResult } from '../registry/assets';
 import type { PerformanceTier } from './HeartScene';
 
 export interface Heart3DResources {

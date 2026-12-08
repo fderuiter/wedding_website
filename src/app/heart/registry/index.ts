@@ -1,10 +1,8 @@
 export {
-  ASSET_REGISTRY,
-  ASSET_PRESET_LIST,
-  MAX_ASSET_TRIANGLES,
-  countAssetTriangles,
-  type BuiltAssetResult,
-} from './assets';
+  ASSET_METADATA_REGISTRY,
+  ASSET_METADATA_LIST,
+  type AssetPresetMetadata,
+} from './assetMetadata';
 export {
   ANIMATION_REGISTRY,
   ANIMATION_PRESET_LIST,
