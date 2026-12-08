@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Button } from '@/components/ui/Button';
+import { Checkbox, FormGroup, Input, Select, Textarea } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { validateRegistryItemRow, parseRegistryPrice } from '../utils/csv';
 import { useRegistryCapabilities } from '../hooks/useRegistryCapabilities';
@@ -267,12 +268,13 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                           <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
                             Name *
                           </label>
-                          <input
+                          <Input
                             type="text"
+                            sizeVariant="compact"
                             value={item.name}
                             onChange={(e) => handleFieldChange(item.id, 'name', e.target.value)}
                             placeholder="Product name"
-                            className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2.5 py-1 text-sm text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                            className="mt-0.5 px-2.5 text-sm"
                             aria-label={`Edit name for ${item.name || 'item'}`}
                           />
                         </div>
@@ -280,47 +282,48 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                           <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
                             Vendor URL
                           </label>
-                          <input
+                          <Input
                             type="text"
+                            sizeVariant="compact"
                             value={item.vendorUrl}
                             onChange={(e) => handleFieldChange(item.id, 'vendorUrl', e.target.value)}
                             placeholder="https://retailer.com/product"
-                            className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2.5 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                            className="mt-0.5 px-2.5"
                             aria-label="Edit vendor URL"
                           />
                         </div>
-                        <div>
+                        <FormGroup className="space-y-0.5">
                           <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
                             Description
                           </label>
-                          <textarea
+                          <Textarea
                             value={item.description}
                             onChange={(e) => handleFieldChange(item.id, 'description', e.target.value)}
                             rows={2}
                             placeholder="Item description or notes..."
-                            className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2.5 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                            className="min-h-0 px-2.5 py-1 text-xs"
                             aria-label="Edit description"
                           />
-                        </div>
+                        </FormGroup>
                         <div className="flex items-center gap-4 text-xs">
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.isGroupGift}
-                              onChange={(e) => handleFieldChange(item.id, 'isGroupGift', e.target.checked)}
-                              className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
-                            />
-                            Allow Group Gifting
-                          </label>
-                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.isMostWanted}
-                              onChange={(e) => handleFieldChange(item.id, 'isMostWanted', e.target.checked)}
-                              className="rounded border-stone-300 text-amber-600 focus:ring-amber-500"
-                            />
-                            Most Wanted
-                          </label>
+                          <FormGroup className="space-y-0">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <Checkbox
+                                checked={item.isGroupGift}
+                                onChange={(e) => handleFieldChange(item.id, 'isGroupGift', e.target.checked)}
+                              />
+                              Allow Group Gifting
+                            </label>
+                          </FormGroup>
+                          <FormGroup className="space-y-0">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <Checkbox
+                                checked={item.isMostWanted}
+                                onChange={(e) => handleFieldChange(item.id, 'isMostWanted', e.target.checked)}
+                              />
+                              Most Wanted
+                            </label>
+                          </FormGroup>
                         </div>
                         {item.isGroupGift && (
                           <div className="space-y-1.5 pt-1">
@@ -330,16 +333,16 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                               </p>
                             )}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <div>
+                              <FormGroup className="space-y-0.5">
                                 <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
                                   Payment Service
                                 </label>
-                                <select
+                                <Select
                                   value={item.paymentHandleType || ''}
                                   onChange={(e) =>
                                     handleFieldChange(item.id, 'paymentHandleType', e.target.value)
                                   }
-                                  className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                  className="h-7 px-2 py-1 text-xs"
                                   aria-label="Edit payment service"
                                 >
                                   <option value="">Default / None</option>
@@ -348,20 +351,21 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                                   <option value="Cash App">Cash App</option>
                                   <option value="Zelle">Zelle</option>
                                   <option value="Custom">Custom / Other</option>
-                                </select>
-                              </div>
+                                </Select>
+                              </FormGroup>
                               <div>
                                 <label className="block text-xs font-medium text-stone-600 dark:text-stone-300">
                                   Payment Handle
                                 </label>
-                                <input
+                                <Input
                                   type="text"
+                                  sizeVariant="compact"
                                   value={item.paymentHandle || ''}
                                   onChange={(e) =>
                                     handleFieldChange(item.id, 'paymentHandle', e.target.value)
                                   }
                                   placeholder="@couple-handle"
-                                  className="mt-0.5 w-full rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 px-2.5 py-1 text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                  className="mt-0.5 px-2.5"
                                   aria-label="Edit payment handle"
                                 />
                               </div>
@@ -372,7 +376,7 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                     ) : (
                       <>
                         <div className="font-medium text-stone-900 dark:text-stone-100">
-                          {item.name || <span className="text-rose-500 italic">No name provided</span>}
+                          {item.name || <span className="text-[var(--form-error-text,#b91c1c)] italic">No name provided</span>}
                         </div>
                         {item.description && (
                           <div className="text-xs text-stone-500 dark:text-stone-400 line-clamp-2">
@@ -418,21 +422,22 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                         <span className="absolute inset-y-0 left-0 pl-2 flex items-center text-xs text-muted-text pointer-events-none">
                           $
                         </span>
-                        <input
+                        <Input
                           type="number"
+                          sizeVariant="compact"
                           step="0.01"
                           min="0"
                           value={item.price !== undefined ? item.price : ''}
                           onChange={(e) => handleFieldChange(item.id, 'price', e.target.value)}
                           placeholder="0.00"
-                          className="w-24 pl-5 pr-2 py-1 text-sm rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                          className="w-24 pl-5 pr-2 text-sm"
                           aria-label="Edit price"
                         />
                       </div>
                     ) : (
                       <span className="font-semibold text-stone-900 dark:text-stone-100">
                         {item.price !== undefined ? `$${item.price.toFixed(2)}` : (
-                          <span className="text-rose-500 italic text-xs">Missing price</span>
+                          <span className="text-[var(--form-error-text,#b91c1c)] italic text-xs">Missing price</span>
                         )}
                       </span>
                     )}
@@ -441,12 +446,13 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                   {/* Category */}
                   <td className="px-3 py-3 align-top">
                     {isEditing ? (
-                      <input
+                      <Input
                         type="text"
+                        sizeVariant="compact"
                         value={item.category}
                         onChange={(e) => handleFieldChange(item.id, 'category', e.target.value)}
                         placeholder="Category"
-                        className="w-32 px-2 py-1 text-xs rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                        className="w-32"
                         aria-label="Edit category"
                       />
                     ) : (
@@ -459,12 +465,13 @@ export const RegistryPreviewTable: React.FC<RegistryPreviewTableProps> = ({
                   {/* Quantity */}
                   <td className="px-3 py-3 align-top whitespace-nowrap">
                     {isEditing ? (
-                      <input
+                      <Input
                         type="number"
+                        sizeVariant="compact"
                         min="1"
                         value={item.quantity}
                         onChange={(e) => handleFieldChange(item.id, 'quantity', e.target.value)}
-                        className="w-16 px-2 py-1 text-xs rounded border border-stone-300 dark:border-stone-600 bg-white dark:bg-stone-800 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                        className="w-16"
                         aria-label="Edit quantity"
                       />
                     ) : (

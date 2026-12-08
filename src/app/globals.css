@@ -159,7 +159,7 @@
   --floorplan-seat-dimmed-border: #9ca3af;
   --floorplan-seat-unassigned-hover: #fef2f2;
   --floorplan-status-overcapacity-bg: #fef2f2;
-  --floorplan-status-overcapacity-border: #ef4444;
+  --floorplan-status-overcapacity-border: #dc2626;
 
   --background: var(--color-background);
   --foreground: var(--color-foreground);
@@ -275,11 +275,11 @@ h1, h2, h3, h4, h5, h6 {
 input, textarea, select {
   color: var(--color-foreground);
   background: var(--color-background);
-  border-color: var(--color-border);
+  border-color: var(--input-border);
 }
 input:focus, textarea:focus, select:focus {
-  border-color: var(--color-primary);
-  outline-color: var(--color-primary);
+  border-color: var(--input-focus-ring);
+  outline-color: var(--input-focus-ring);
 }
 
 /* Prevent default visited link colors from ruining contrast */

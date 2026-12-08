@@ -3,6 +3,7 @@
 import React, { useState, useRef, useMemo, useEffect, useLayoutEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 import { EnsureToastProvider, useToast } from '@/components/ui/ToastProvider';
 import type { SeatingTableDTO } from '../schemas';
 import type { AssignSeatOptions } from '../admin.service';
@@ -788,7 +789,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
                     ? 'color-mix(in srgb, var(--floorplan-table-bg, #f8fafc) 92%, #64748b)'
                     : 'var(--floorplan-table-bg, #ffffff)',
                 borderColor: isOverCapacity
-                  ? 'var(--floorplan-status-overcapacity-border, #ef4444)'
+                  ? 'var(--floorplan-status-overcapacity-border, #dc2626)'
                   : isLandmark
                     ? '#64748b'
                     : 'var(--floorplan-table-border, #d1d5db)',
@@ -864,25 +865,25 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
 
           {/* Over capacity / Full capacity warning badges */}
           {!isLandmark && isOverCapacity ? (
-            <span
+            <StatusBadge
+              tone="danger"
+              variant="solid"
+              size="xs"
               data-testid="table-overcapacity-badge"
-              className="absolute -top-2 -right-2 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shadow-md animate-bounce"
-              style={{
-                backgroundColor: 'var(--floorplan-status-overcapacity-border, #dc2626)',
-              }}
+              className="absolute -top-2 -right-2 font-bold px-1.5 rounded-full shadow-md animate-bounce"
             >
               Over capacity!
-            </span>
+            </StatusBadge>
           ) : !isLandmark && isFull ? (
-            <span
+            <StatusBadge
+              tone="danger"
+              variant="solid"
+              size="xs"
               data-testid="table-full-badge"
-              className="absolute -top-2 -right-2 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shadow-md"
-              style={{
-                backgroundColor: 'var(--floorplan-status-overcapacity-border, #dc2626)',
-              }}
+              className="absolute -top-2 -right-2 font-bold px-1.5 rounded-full shadow-md"
             >
               Full
-            </span>
+            </StatusBadge>
           ) : null}
 
           {/* Drop Target Status Pill (non-color cue for WCAG 1.4.1) */}

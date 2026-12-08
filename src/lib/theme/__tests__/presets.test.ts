@@ -297,6 +297,9 @@ describe('Theme Preset Catalog & Token Mapping', () => {
         expect(getContrast(darkTokens['--input-success-border'], surface)).toBeGreaterThanOrEqual(3.0);
         expect(getContrast(darkTokens['--input-warning-border'], surface)).toBeGreaterThanOrEqual(3.0);
       }
+
+      // Floorplan overcapacity badge/border token must achieve >= 4.5:1 against white text in dark mode
+      expect(getContrast(darkTokens['--floorplan-status-overcapacity-border'], '#ffffff')).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -364,6 +367,7 @@ describe('Theme Preset Catalog & Token Mapping', () => {
         '--input-success-border',
         '--input-warning-border',
         '--btn-outline-border',
+        '--floorplan-status-overcapacity-border',
       ] as const) {
         expect(lightTokens[key]).toMatch(hexOrVarHexPattern);
         expect(getPresetTokens(presetKey, 'dark')[key]).toMatch(hexOrVarHexPattern);
@@ -383,6 +387,9 @@ describe('Theme Preset Catalog & Token Mapping', () => {
         expect(getContrast(lightTokens['--input-warning-border'], surface)).toBeGreaterThanOrEqual(3.0);
         expect(getContrast(lightTokens['--btn-outline-border'], surface)).toBeGreaterThanOrEqual(3.0);
       }
+
+      // Floorplan overcapacity badge/border token must achieve >= 4.5:1 against white text in light mode
+      expect(getContrast(lightTokens['--floorplan-status-overcapacity-border'], '#ffffff')).toBeGreaterThanOrEqual(4.5);
 
       const exported = getServerExportTokens(presetKey);
       expect(getContrast(exported.textMuted, exported.canvasBg)).toBeGreaterThanOrEqual(4.5);
