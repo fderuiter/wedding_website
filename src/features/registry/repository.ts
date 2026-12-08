@@ -206,9 +206,11 @@ class RegistryRepository implements IRegistryRepository {
 
   async getActiveCatalogCapabilitiesSummary(): Promise<ActiveCatalogCapabilitiesSummary> {
     if (isStaticExportBuild()) {
-      const seeded = buildArchetypeSeedData('classic').registryItems.filter(
-        (item) => !item.isSample
-      );
+      const seedData = buildArchetypeSeedData('classic');
+      const seeded = seedData.registryItems.filter((item) => !item.isSample);
+      const seededStores = (
+        seedData as { externalRegistries?: ExternalRegistryDTO[] }
+      ).externalRegistries ?? [];
       return {
         hasActivePhysicalItems: seeded.some(
           (item) =>
@@ -224,11 +226,14 @@ class RegistryRepository implements IRegistryRepository {
               Boolean(item.isGroupGift)) &&
             !item.paymentHandle?.trim()
         ),
+        hasActiveExternalRegistries: seededStores.some(
+          (store) => !store.isSample && store.isVisible !== false
+        ),
       };
     }
 
     if (typeof this.client?.registryItem?.findFirst === 'function') {
-      const [activePhysical, activeFundOrGroup] = await Promise.all([
+      const [activePhysical, activeFundOrGroup, activeExternalRegistry] = await Promise.all([
         this.client.registryItem.findFirst({
           where: {
             isSample: false,
@@ -264,17 +269,28 @@ class RegistryRepository implements IRegistryRepository {
           },
           select: { id: true },
         }),
+        typeof this.client?.externalRegistry?.findFirst === 'function'
+          ? this.client.externalRegistry.findFirst({
+            where: {
+              isSample: false,
+              isVisible: true,
+            },
+            select: { id: true },
+          })
+          : Promise.resolve(null),
       ]);
 
       return {
         hasActivePhysicalItems: Boolean(activePhysical),
         hasActiveFundsOrGroupGifts: Boolean(activeFundOrGroup),
+        hasActiveExternalRegistries: Boolean(activeExternalRegistry),
       };
     }
 
     return {
       hasActivePhysicalItems: true,
       hasActiveFundsOrGroupGifts: true,
+      hasActiveExternalRegistries: true,
     };
   }
 
@@ -1853,6 +1869,7 @@ class RegistryRepository implements IRegistryRepository {
     options: GetExternalRegistriesOptions = {}
   ): Promise<ExternalRegistryDTO[]> {
     const includeHidden = Boolean(options.includeHidden);
+    const includeSample = Boolean(options.includeSample);
 
     if (isStaticExportBuild()) {
       const seeded = (
@@ -1861,7 +1878,11 @@ class RegistryRepository implements IRegistryRepository {
         }
       ).externalRegistries ?? [];
       return seeded
-        .filter((store) => includeHidden || store.isVisible)
+        .filter(
+          (store) =>
+            (includeHidden || store.isVisible) &&
+            (includeSample || !store.isSample)
+        )
         .slice()
         .sort((a, b) => a.displayOrder - b.displayOrder);
     }
@@ -1870,8 +1891,16 @@ class RegistryRepository implements IRegistryRepository {
       return [];
     }
 
+    const where: { isVisible?: boolean; isSample?: boolean } = {};
+    if (!includeHidden) {
+      where.isVisible = true;
+    }
+    if (!includeSample) {
+      where.isSample = false;
+    }
+
     const records = await this.client.externalRegistry.findMany({
-      where: includeHidden ? {} : { isVisible: true },
+      where,
       orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
     });
 

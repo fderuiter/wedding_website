@@ -1,10 +1,15 @@
 import {
   cleanOptionalSetupText,
   formatCleanVenueParts,
+  hasCustomHeroSubtitle,
+  hasCustomHeroTitle,
+  hasCustomSeoDescription,
+  hasCustomSeoTitle,
   hasCustomStoryText,
   hasNonPlaceholderVenueDetails,
   isUpcomingWeddingDate,
   resolveSetupCopyField,
+  syncUnmodifiedStarterCopy,
   synthesizeSetupStarterCopy,
 } from '../setupCopy';
 
@@ -223,6 +228,85 @@ describe('setupCopy utilities', () => {
           venueState: 'TX',
         })
       ).toBe(true);
+    });
+
+    it('detects custom vs starter hero and SEO copy fields', () => {
+      const starter = synthesizeSetupStarterCopy({
+        partner1Name: 'Maya',
+        partner2Name: 'Liam',
+        weddingDate: '2028-09-18',
+        venueName: 'The Conservatory',
+        venueCity: 'Seattle',
+        venueState: 'WA',
+      });
+
+      const baseConfig = {
+        partner1Name: 'Maya',
+        partner2Name: 'Liam',
+        weddingDate: '2028-09-18',
+        venueName: 'The Conservatory',
+        venueCity: 'Seattle',
+        venueState: 'WA',
+        heroTitle: starter.heroTitle,
+        heroSubtitle: starter.heroSubtitle,
+        seoTitle: starter.seoTitle,
+        seoDescription: starter.seoDescription,
+      };
+
+      expect(hasCustomHeroTitle(baseConfig)).toBe(false);
+      expect(hasCustomHeroSubtitle(baseConfig)).toBe(false);
+      expect(hasCustomSeoTitle(baseConfig)).toBe(false);
+      expect(hasCustomSeoDescription(baseConfig)).toBe(false);
+
+      expect(hasCustomHeroTitle({ ...baseConfig, heroTitle: 'Maya & Liam Forever' })).toBe(true);
+      expect(hasCustomHeroSubtitle({ ...baseConfig, heroSubtitle: 'Join us by the bay.' })).toBe(true);
+      expect(hasCustomSeoTitle({ ...baseConfig, seoTitle: 'Maya and Liam — Fall 2028' })).toBe(true);
+      expect(hasCustomSeoDescription({ ...baseConfig, seoDescription: 'Custom ceremony details.' })).toBe(true);
+    });
+  });
+
+  describe('syncUnmodifiedStarterCopy', () => {
+    it('auto-refreshes unmodified starter copy when partner names, date, or venue change while preserving custom fields and same-save edits', () => {
+      const oldStarter = synthesizeSetupStarterCopy({
+        partner1Name: 'Maya',
+        partner2Name: 'Liam',
+        weddingDate: '2028-09-18',
+        venueName: 'The Conservatory',
+        venueCity: 'Seattle',
+        venueState: 'WA',
+      });
+
+      const existing = {
+        partner1Name: 'Maya',
+        partner2Name: 'Liam',
+        weddingDate: '2028-09-18',
+        venueName: 'The Conservatory',
+        venueCity: 'Seattle',
+        venueState: 'WA',
+        heroTitle: oldStarter.heroTitle,
+        heroSubtitle: oldStarter.heroSubtitle,
+        storyText: 'Our hand-written love story.',
+        seoTitle: oldStarter.seoTitle,
+        seoDescription: oldStarter.seoDescription,
+      };
+
+      const result = syncUnmodifiedStarterCopy(existing, {
+        ...existing,
+        partner1Name: 'Elena',
+        venueName: 'Rosewood Conservatory',
+        venueCity: 'Austin',
+        venueState: 'TX',
+        // Explicitly customized in the same save:
+        seoTitle: 'Elena & Liam in Austin',
+      });
+
+      expect(result.refreshedFields).toEqual(['heroTitle', 'heroSubtitle', 'seoDescription']);
+      expect(result.heroTitle).toBe('Elena & Liam');
+      expect(result.heroSubtitle).toContain('Rosewood Conservatory in Austin, TX');
+      expect(result.storyText).toBe('Our hand-written love story.');
+      expect(result.seoTitle).toBe('Elena & Liam in Austin');
+      expect(result.seoDescription).toContain('Elena and Liam');
+      expect(result.seoDescription).toContain('Rosewood Conservatory in Austin, TX');
     });
   });
 });

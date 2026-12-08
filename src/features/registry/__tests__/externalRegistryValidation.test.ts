@@ -6,6 +6,7 @@ import {
   EXTERNAL_REGISTRY_PROVIDERS,
   getExternalRegistryPreset,
   isValidExternalRegistryUrl,
+  matchPartnerStoreRegistryUrl,
   sanitizeExternalRegistryHref,
 } from '@/utils/externalRegistryPresets';
 import {
@@ -113,7 +114,48 @@ describe('External Store Registry Validation, Service, API & Backup Contracts', 
       }
     });
 
-    it('strictly rejects javascript:, data:, vbscript:, mailto:, protocol-relative, and relative URLs', () => {
+    it('normalizes bare retailer domains to https:// while rejecting hostnames without a dot', () => {
+      expect(sanitizeExternalRegistryHref('www.amazon.com/wedding/share/couple')).toBe(
+        'https://www.amazon.com/wedding/share/couple',
+      );
+      expect(sanitizeExternalRegistryHref('target.com/gift-registry/gift/couple')).toBe(
+        'https://target.com/gift-registry/gift/couple',
+      );
+      const parsed = ExternalRegistryCreateInputSchema.safeParse({
+        name: 'Amazon Wedding Registry',
+        provider: 'amazon',
+        url: 'www.amazon.com/wedding/share/couple',
+      });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.url).toBe('https://www.amazon.com/wedding/share/couple');
+      }
+    });
+
+    it('detects partner store registry share URLs via matchPartnerStoreRegistryUrl and ignores individual products', () => {
+      expect(matchPartnerStoreRegistryUrl('www.amazon.com/wedding/share/couple')).toMatchObject({
+        provider: 'amazon',
+        defaultTitle: 'Amazon Wedding Registry',
+        normalizedUrl: 'https://www.amazon.com/wedding/share/couple',
+      });
+      expect(
+        matchPartnerStoreRegistryUrl('https://www.target.com/gift-registry/gift/couple'),
+      ).toMatchObject({
+        provider: 'target',
+        defaultTitle: 'Target Registry',
+      });
+      expect(
+        matchPartnerStoreRegistryUrl('https://www.crateandbarrel.com/gift-registry/couple/r123'),
+      ).toMatchObject({
+        provider: 'crate_and_barrel',
+      });
+      expect(matchPartnerStoreRegistryUrl('https://www.amazon.com/dp/B00005IFEF')).toBeNull();
+      expect(
+        matchPartnerStoreRegistryUrl('https://www.target.com/p/stand-mixer/-/A-12345678'),
+      ).toBeNull();
+    });
+
+    it('strictly rejects javascript:, data:, vbscript:, mailto:, protocol-relative, relative, and dotless-host URLs', () => {
       const unsafeUrls = [
         '',
         '   ',
@@ -126,7 +168,9 @@ describe('External Store Registry Validation, Service, API & Backup Contracts', 
         'file:///etc/passwd',
         '//evil.example.com/phish',
         '/registry/local-path',
-        'www.amazon.com/wedding/share/missing-scheme',
+        'localhost/wedding/registry',
+        'https://localhost/registry',
+        'intranet/share/couple',
         'https://example.com/bad\0null',
       ];
 
@@ -291,6 +335,32 @@ describe('External Store Registry Validation, Service, API & Backup Contracts', 
       expect(payload.stores).toHaveLength(1);
       expect(payload.stores[0].name).toBe('Amazon Wedding Registry');
       expect(mockExternalRegistryFindMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { isVisible: true, isSample: false },
+        }),
+      );
+
+      // Non-admin requesting includeSample=true is still filtered to isSample: false
+      mockIsAdminRequest.mockResolvedValueOnce(false);
+      const nonAdminSampleReq = new NextRequest(
+        'http://localhost:3000/api/registry/stores?includeSample=true',
+        { method: 'GET' },
+      );
+      await storesGET(nonAdminSampleReq);
+      expect(mockExternalRegistryFindMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { isVisible: true, isSample: false },
+        }),
+      );
+
+      // Admin requesting includeSample=true includes sample rows
+      mockIsAdminRequest.mockResolvedValueOnce(true);
+      const adminSampleReq = new NextRequest(
+        'http://localhost:3000/api/registry/stores?includeSample=true',
+        { method: 'GET' },
+      );
+      await storesGET(adminSampleReq);
+      expect(mockExternalRegistryFindMany).toHaveBeenLastCalledWith(
         expect.objectContaining({
           where: { isVisible: true },
         }),

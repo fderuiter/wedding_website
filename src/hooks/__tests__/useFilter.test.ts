@@ -107,4 +107,16 @@ describe('useFilter', () => {
     });
     expect(result.current.filteredItems).toBe(sampleItems);
   });
+
+  it('guards against non-array inputs without throwing', () => {
+    const objectInput = { id: '1', name: 'Single', category: 'Food' } as unknown as TestItem[];
+    const { result: objResult } = renderHook(() => useFilter(objectInput, categoryExtractor));
+    expect(objResult.current.categories).toEqual([]);
+    expect(objResult.current.filteredItems).toEqual([]);
+
+    const nullInput = null as unknown as TestItem[];
+    const { result: nullResult } = renderHook(() => useFilter(nullInput, categoryExtractor));
+    expect(nullResult.current.categories).toEqual([]);
+    expect(nullResult.current.filteredItems).toEqual([]);
+  });
 });

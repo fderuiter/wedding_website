@@ -91,8 +91,17 @@ export async function handleDemoRegistryCatalogAndScrapeRoutes(
         url.searchParams.get('includeHidden') === 'true' &&
         (demoState.persona === 'admin' ||
           (demoState.persona === 'setup' && demoState.setupAuthenticated));
+      const excludeSample = url.searchParams.get('includeSample') === 'false';
       const stores = [...(getActiveArchetypeDataset().externalRegistries ?? [])]
-        .filter((s) => includeHidden || s.isVisible)
+        .filter(
+          (s) =>
+            (includeHidden || s.isVisible) &&
+            (!excludeSample || !s.isSample)
+        )
+        .map((s) => ({
+          ...s,
+          isSample: Boolean(s.isSample),
+        }))
         .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
       return jsonResponse({ stores });
     }

@@ -9,28 +9,29 @@ import { useState, useMemo } from 'react';
  */
 export function useFilter<T>(items: T[], categoryExtractor: (item: T) => string) {
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const safeItems = useMemo(() => (Array.isArray(items) ? items : []), [items]);
 
   const categories = useMemo(() => {
     const set = new Set<string>();
-    items.forEach(item => {
+    safeItems.forEach(item => {
       const category = categoryExtractor(item);
       if (category) {
         set.add(category);
       }
     });
     return Array.from(set).sort();
-  }, [items, categoryExtractor]);
+  }, [safeItems, categoryExtractor]);
 
   const filteredItems = useMemo(() => {
     if (selectedCategories.length === 0) {
-      return items;
+      return safeItems;
     }
     const selectedSet = new Set(selectedCategories);
-    return items.filter(item => {
+    return safeItems.filter(item => {
       const category = categoryExtractor(item);
       return category ? selectedSet.has(category) : false;
     });
-  }, [items, selectedCategories, categoryExtractor]);
+  }, [safeItems, selectedCategories, categoryExtractor]);
 
   return {
     categories,

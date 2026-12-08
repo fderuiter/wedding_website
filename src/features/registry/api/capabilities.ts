@@ -60,7 +60,10 @@ export const GET = withApiMiddleware(async (request?: NextRequest) => {
 
   const canViewShippingAddress =
     hasShippingAddress &&
-    (isAdmin || (canViewShippingByTier && catalogSummary.hasActivePhysicalItems));
+    (isAdmin ||
+      (canViewShippingByTier &&
+        (catalogSummary.hasActivePhysicalItems ||
+          Boolean(catalogSummary.hasActiveExternalRegistries))));
 
   const canUseGiftAccessByTier =
     giftAccessTier === 'INVITED_HOUSEHOLDS'

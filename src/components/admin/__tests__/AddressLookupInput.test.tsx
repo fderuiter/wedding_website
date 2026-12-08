@@ -166,4 +166,77 @@ describe('AddressLookupInput', () => {
       }
     }
   });
+
+  it('renders pending badge with Re-verify Now action, unverified badge, and polite live announcements without axe violations', async () => {
+    const handleSelect = jest.fn();
+
+    const { container, rerender } = render(
+      <AddressLookupInput
+        id="badge-transition-lookup"
+        label="Search Venue Address"
+        verifiedCoordinates={{ latitude: 40.7654, longitude: -73.9965 }}
+        coordinateStatus="verified"
+        reverifyQuery="The Glasshouse, New York, NY"
+        debounceMs={10}
+        onSelect={handleSelect}
+      />
+    );
+
+    expect(screen.getByTestId('badge-transition-lookup-verified-badge')).toHaveTextContent(
+      'Verified pin (40.7654, -73.9965)'
+    );
+
+    // Transition to pending state
+    rerender(
+      <AddressLookupInput
+        id="badge-transition-lookup"
+        label="Search Venue Address"
+        verifiedCoordinates={{ latitude: 0, longitude: 0 }}
+        coordinateStatus="pending"
+        reverifyQuery="The Glasshouse, New York, NY"
+        debounceMs={10}
+        onSelect={handleSelect}
+      />
+    );
+
+    expect(screen.getByTestId('badge-transition-lookup-pending-badge')).toHaveTextContent(
+      'Pin updates on save'
+    );
+    expect(
+      screen.getByTestId('badge-transition-lookup-coordinate-live-status')
+    ).toHaveTextContent('Address changed. Map pin will update automatically on save.');
+
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Clicking Re-verify Now populates the query and fetches suggestions
+    const reverifyButton = screen.getByRole('button', { name: 'Re-verify Now' });
+    fireEvent.click(reverifyButton);
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        '/api/admin/geocode?q=The%20Glasshouse%2C%20New%20York%2C%20NY&limit=5',
+        expect.objectContaining({ method: 'GET' })
+      );
+    });
+
+    // Transition to unverified state
+    rerender(
+      <AddressLookupInput
+        id="badge-transition-lookup"
+        label="Search Venue Address"
+        verifiedCoordinates={{ latitude: 0, longitude: 0 }}
+        coordinateStatus="unverified"
+        debounceMs={10}
+        onSelect={handleSelect}
+      />
+    );
+
+    expect(screen.getByTestId('badge-transition-lookup-unverified-badge')).toHaveTextContent(
+      'Unverified pin'
+    );
+    expect(
+      screen.getByTestId('badge-transition-lookup-coordinate-live-status')
+    ).toHaveTextContent('Map pin unverified. Guest directions will use the street address.');
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

@@ -169,6 +169,7 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
         .mockResolvedValue({
           hasActivePhysicalItems: true,
           hasActiveFundsOrGroupGifts: true,
+          hasActiveExternalRegistries: false,
         });
 
       (getAppConfig as jest.Mock).mockResolvedValue({
@@ -248,10 +249,11 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
         deliveryNotes: 'Front porch',
       });
 
-      // 3. Verified guest when catalog has zero active physical items with HTTP vendorUrl and zero fallback-needing funds: both omitted
+      // 3. Verified guest when catalog has zero active physical items with HTTP vendorUrl, zero external stores, and zero fallback-needing funds: both omitted
       catalogSpy.mockResolvedValueOnce({
         hasActivePhysicalItems: false,
         hasActiveFundsOrGroupGifts: false,
+        hasActiveExternalRegistries: false,
       });
       (isAdminRequest as jest.Mock).mockResolvedValueOnce(false);
       (getGuestInviteSession as jest.Mock).mockResolvedValueOnce({
@@ -265,10 +267,29 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
       expect(emptyCatalogBody.data.shippingAddress).toBeUndefined();
       expect(emptyCatalogBody.data.defaultPaymentHandle).toBeUndefined();
 
+      // 3b. Verified guest on store-only registry (hasActiveExternalRegistries=true, hasActivePhysicalItems=false): receives shippingAddress while defaultPaymentHandle stays omitted
+      catalogSpy.mockResolvedValueOnce({
+        hasActivePhysicalItems: false,
+        hasActiveFundsOrGroupGifts: false,
+        hasActiveExternalRegistries: true,
+      });
+      (isAdminRequest as jest.Mock).mockResolvedValueOnce(false);
+      (getGuestInviteSession as jest.Mock).mockResolvedValueOnce({
+        code: 'INVITE26',
+        guestName: 'Invited Household',
+      });
+      const storeOnlyCapRes = await getCapabilities(
+        new NextRequest('http://localhost:3000/api/registry/capabilities')
+      );
+      const storeOnlyCapBody = await storeOnlyCapRes.json();
+      expect(storeOnlyCapBody.data.shippingAddress?.addressLine1).toBe('742 Evergreen Terrace');
+      expect(storeOnlyCapBody.data.defaultPaymentHandle).toBeUndefined();
+
       // 4. Admin request receives configured shippingAddress and defaultPaymentHandle even when catalog has zero active items
       catalogSpy.mockResolvedValueOnce({
         hasActivePhysicalItems: false,
         hasActiveFundsOrGroupGifts: false,
+        hasActiveExternalRegistries: false,
       });
       (isAdminRequest as jest.Mock).mockResolvedValueOnce(true);
       (getGuestInviteSession as jest.Mock).mockResolvedValueOnce(null);

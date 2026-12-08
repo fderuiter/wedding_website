@@ -1,16 +1,26 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { apiClient } from '@/lib/apiClient';
 import { Button } from '@/components/ui/Button';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useFormPersist } from '@/hooks/useFormPersist';
+import {
+  matchPartnerStoreRegistryUrl,
+  type ExternalRegistryProvider,
+  type PartnerStoreRegistryMatch,
+} from '@/utils/externalRegistryPresets';
 import { RegistryPreviewTable, PreviewRegistryItem } from './RegistryPreviewTable';
 import { useRegistryPreviewImport } from '../hooks/useRegistryPreviewImport';
 import { validateRegistryItemRow } from '../utils/csv';
 
 interface BatchUrlScraperProps {
   onSuccess?: () => void;
+  onSwitchToStoreLink?: (_prefill: {
+    url: string;
+    provider: ExternalRegistryProvider;
+    name: string;
+  }) => void;
 }
 
 interface BatchUrlScraperDraft {
@@ -23,7 +33,10 @@ const INITIAL_BATCH_DRAFT: BatchUrlScraperDraft = {
   items: [],
 };
 
-export const BatchUrlScraper: React.FC<BatchUrlScraperProps> = ({ onSuccess }) => {
+export const BatchUrlScraper: React.FC<BatchUrlScraperProps> = ({
+  onSuccess,
+  onSwitchToStoreLink,
+}) => {
   const { addToast } = useToast();
 
   const [draft, setDraft, clearPersistedState] = useFormPersist<BatchUrlScraperDraft>(
@@ -68,10 +81,22 @@ export const BatchUrlScraper: React.FC<BatchUrlScraperProps> = ({ onSuccess }) =
   };
 
   // Extract non-empty lines as candidate URLs
-  const candidateUrls = urlInput
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const candidateUrls = useMemo(
+    () =>
+      urlInput
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean),
+    [urlInput]
+  );
+
+  const matchedStoreRegistries = useMemo(
+    () =>
+      candidateUrls
+        .map((candidate) => matchPartnerStoreRegistryUrl(candidate))
+        .filter((match): match is PartnerStoreRegistryMatch => match !== null),
+    [candidateUrls]
+  );
 
   const urlCount = candidateUrls.length;
 
@@ -210,6 +235,34 @@ export const BatchUrlScraper: React.FC<BatchUrlScraperProps> = ({ onSuccess }) =
             )}
           </div>
         </div>
+
+        {matchedStoreRegistries.length > 0 && onSwitchToStoreLink && (
+          <div
+            data-testid="batch-store-link-handoff-banner"
+            className="p-3 rounded-md bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-100 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+          >
+            <p className="leading-relaxed">
+              Detected a partner store registry link ({matchedStoreRegistries[0].label}). Link entire store registries directly under{' '}
+              <span className="font-semibold">Store Link</span> without scraping individual product pages.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="batch-switch-to-store-link-button"
+              onClick={() =>
+                onSwitchToStoreLink({
+                  url: matchedStoreRegistries[0].normalizedUrl,
+                  provider: matchedStoreRegistries[0].provider,
+                  name: matchedStoreRegistries[0].defaultTitle,
+                })
+              }
+              className="shrink-0"
+            >
+              Switch to Store Link
+            </Button>
+          </div>
+        )}
 
         {errorMessage && (
           <div className="p-3 text-xs rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300">

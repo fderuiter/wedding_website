@@ -233,17 +233,86 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
     expect(mockGet).toHaveBeenCalledWith('/api/admin/versions?page=1&limit=50');
     expect(await axe(container)).toHaveNoViolations();
 
-    const restoreButtons = screen.getAllByRole('button', { name: 'Restore' });
+    const restoreButtons = screen.getAllByRole('button', { name: /^Restore\b/ });
     expect(restoreButtons).toHaveLength(2);
+    expect(restoreButtons[0]).toHaveAccessibleName(/Restore Site Settings/i);
+    expect(restoreButtons[1]).toHaveAccessibleName(/Restore Registry Items/i);
+    expect(restoreButtons[0].getAttribute('aria-label')).toBeNull();
+    expect(restoreButtons[0]).toHaveTextContent(/^Restore/);
 
     mockGet.mockResolvedValueOnce({ items: [], pagination: { total: 0, page: 1, limit: 50, totalPages: 0 } });
     fireEvent.click(restoreButtons[1]);
+
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(confirmDialog).toHaveTextContent('Registry Items');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Restore' }));
 
     await waitFor(() => {
       expect(mockPost).toHaveBeenCalledWith('/api/admin/versions/ver-summary-deleted/restore');
       expect(mockGet).toHaveBeenCalledTimes(2);
       expect(screen.getByText('No history found.')).toBeInTheDocument();
     });
+  });
+
+  it('maps ContentNode:Photo to Photo Gallery, hides Restore on non-restorable batch summaries, and supports canceling the restore Dialog', async () => {
+    const mockPost = apiClient.post as jest.MockedFunction<typeof apiClient.post>;
+    mockGet.mockResolvedValueOnce({
+      items: [
+        {
+          id: 'ver-photo-legacy',
+          entityType: 'ContentNode:Photo',
+          entityId: 'photo-1',
+          author: 'Admin',
+          createdAt: '2026-06-06T12:00:00.000Z',
+          data: {},
+          restorable: true,
+          summaryLabel: 'Sunset Portrait',
+        },
+        {
+          id: 'ver-batch-merge',
+          entityType: 'InvitationCode',
+          entityId: 'merge_duplicates',
+          author: 'Admin',
+          createdAt: '2026-06-06T11:00:00.000Z',
+          data: {},
+          restorable: false,
+          summaryLabel: 'Merged 2 duplicates',
+        },
+      ],
+      pagination: {
+        total: 2,
+        page: 1,
+        limit: 50,
+        totalPages: 1,
+      },
+    });
+
+    const { container } = render(<HistoryTimelinePage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Photo Gallery')).toBeInTheDocument();
+      expect(screen.getByText('Sunset Portrait')).toBeInTheDocument();
+      expect(screen.getByText('Summary only')).toBeInTheDocument();
+      expect(screen.getByText('Merged 2 duplicates')).toBeInTheDocument();
+    });
+
+    const restoreButtons = screen.getAllByRole('button', { name: /^Restore\b/ });
+    expect(restoreButtons).toHaveLength(1);
+    expect(restoreButtons[0]).toHaveAccessibleName(/Restore Photo Gallery: Sunset Portrait/i);
+
+    // Open Dialog and cancel — should not call POST restore
+    fireEvent.click(restoreButtons[0]);
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Photo Gallery');
+    expect(dialog).toHaveTextContent('Sunset Portrait');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(mockPost).not.toHaveBeenCalled();
+
+    expect(await axe(container)).toHaveNoViolations();
   });
 
   it('lazily fetches GET /api/admin/broadcast/[id] on Details click, shows loading state, renders recipients and errors, and refreshes after retry', async () => {

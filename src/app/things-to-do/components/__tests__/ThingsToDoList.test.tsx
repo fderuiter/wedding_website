@@ -165,4 +165,35 @@ describe('ThingsToDoList', () => {
     expect(screen.queryByText('No items found')).not.toBeInTheDocument();
     expect(screen.getByText('Test Museum')).toBeInTheDocument();
   });
+
+  it('ignores non-array DRAFT_UPDATE payloads without crashing and preserves existing attractions', async () => {
+    render(<ThingsToDoList attractions={attractions as any} />);
+    await screen.findByTestId('things-to-do-map');
+
+    expect(screen.getByText('Test Food Place')).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'DRAFT_UPDATE',
+            draftType: 'attractions',
+            draftData: { id: 'solo', name: 'Single Object Snapshot' },
+          },
+        })
+      );
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'DRAFT_UPDATE',
+            draftType: 'attractions',
+            draftData: null,
+          },
+        })
+      );
+    });
+
+    expect(screen.getByText('Test Food Place')).toBeInTheDocument();
+    expect(screen.getByText('Test Park')).toBeInTheDocument();
+  });
 });

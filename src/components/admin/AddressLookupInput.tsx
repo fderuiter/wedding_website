@@ -3,9 +3,12 @@
 import React, { useState, useEffect, useRef, useId, useCallback } from 'react';
 import { FormGroup, Input, Label } from '@/components/ui/forms';
 import { Button } from '@/components/ui/Button';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { cn } from '@/utils/cn';
 import { hasValidCoordinates } from '@/utils/maps';
 import { withBasePath } from '@/lib/basePath';
+
+export type CoordinateBadgeState = 'verified' | 'pending' | 'unverified';
 
 export interface AddressLookupCandidate {
   displayName: string;
@@ -24,10 +27,13 @@ export interface AddressLookupInputProps {
   label?: string;
   placeholder?: string;
   helperText?: string;
+  pendingHelperText?: string;
   verifiedCoordinates?: {
     latitude?: number | null;
     longitude?: number | null;
   } | null;
+  coordinateStatus?: CoordinateBadgeState;
+  reverifyQuery?: string;
   onSelect: (_candidate: AddressLookupCandidate) => void;
   debounceMs?: number;
   className?: string;
@@ -39,7 +45,10 @@ export const AddressLookupInput = React.memo(function AddressLookupInput({
   label = 'Search Address',
   placeholder = 'Search place name or street address...',
   helperText,
+  pendingHelperText = 'Address text changed. Saving resolves new coordinates automatically for guest maps and weather.',
   verifiedCoordinates,
+  coordinateStatus,
+  reverifyQuery,
   onSelect,
   debounceMs = 300,
   className,
@@ -242,6 +251,51 @@ export const AddressLookupInput = React.memo(function AddressLookupInput({
     verifiedCoordinates?.latitude,
     verifiedCoordinates?.longitude
   );
+  const resolvedBadgeState: CoordinateBadgeState | null =
+    coordinateStatus === 'pending'
+      ? 'pending'
+      : hasVerifiedCoords
+        ? 'verified'
+        : coordinateStatus === 'unverified'
+          ? 'unverified'
+          : null;
+
+  const badgeKey =
+    resolvedBadgeState === 'verified'
+      ? `verified:${Number(verifiedCoordinates!.latitude).toFixed(4)},${Number(verifiedCoordinates!.longitude).toFixed(4)}`
+      : (resolvedBadgeState ?? 'none');
+  const [badgeTransitionState, setBadgeTransitionState] = useState<{
+    lastKey: string;
+    announcement: string;
+  }>({
+    lastKey: badgeKey,
+    announcement: '',
+  });
+
+  if (badgeTransitionState.lastKey !== badgeKey) {
+    let nextAnnouncement = '';
+    if (resolvedBadgeState === 'verified') {
+      nextAnnouncement = `Map pin verified at ${Number(verifiedCoordinates!.latitude).toFixed(4)}, ${Number(verifiedCoordinates!.longitude).toFixed(4)}.`;
+    } else if (resolvedBadgeState === 'pending') {
+      nextAnnouncement = 'Address changed. Map pin will update automatically on save.';
+    } else if (resolvedBadgeState === 'unverified') {
+      nextAnnouncement = 'Map pin unverified. Guest directions will use the street address.';
+    }
+    setBadgeTransitionState({
+      lastKey: badgeKey,
+      announcement: nextAnnouncement,
+    });
+  }
+
+  const trimmedReverifyQuery = reverifyQuery?.trim() || '';
+  const showReverifyButton =
+    resolvedBadgeState === 'pending' && trimmedReverifyQuery.length >= 2;
+
+  const handleReverifyNow = () => {
+    if (trimmedReverifyQuery.length < 2) return;
+    setQuery(trimmedReverifyQuery);
+    void runLookup(trimmedReverifyQuery);
+  };
 
   const showListbox = isOpen && candidates.length > 0;
 
@@ -251,16 +305,49 @@ export const AddressLookupInput = React.memo(function AddressLookupInput({
         <Label htmlFor={inputId} className="mb-0">
           {label}
         </Label>
-        {hasVerifiedCoords && (
-          <span
-            data-testid={`${inputId}-verified-badge`}
-            className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
-          >
-            Verified pin ({Number(verifiedCoordinates!.latitude).toFixed(4)},{' '}
-            {Number(verifiedCoordinates!.longitude).toFixed(4)})
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {resolvedBadgeState === 'verified' && (
+            <span
+              data-testid={`${inputId}-verified-badge`}
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-200"
+            >
+              Verified pin ({Number(verifiedCoordinates!.latitude).toFixed(4)},{' '}
+              {Number(verifiedCoordinates!.longitude).toFixed(4)})
+            </span>
+          )}
+          {resolvedBadgeState === 'pending' && (
+            <span
+              data-testid={`${inputId}-pending-badge`}
+              className="inline-flex items-center gap-1 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200"
+            >
+              Pin updates on save
+            </span>
+          )}
+          {resolvedBadgeState === 'unverified' && (
+            <span
+              data-testid={`${inputId}-unverified-badge`}
+              className="inline-flex items-center gap-1 rounded-full bg-gray-100 dark:bg-zinc-800 border border-gray-300 dark:border-zinc-600 px-2.5 py-0.5 text-xs font-medium text-gray-700 dark:text-gray-200"
+            >
+              Unverified pin
+            </span>
+          )}
+          {showReverifyButton && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleReverifyNow}
+              disabled={isSearching}
+              className="h-7 px-2.5 text-xs"
+            >
+              Re-verify Now
+            </Button>
+          )}
+        </div>
       </div>
+      <LiveStatusRegion data-testid={`${inputId}-coordinate-live-status`}>
+        {badgeTransitionState.announcement}
+      </LiveStatusRegion>
 
       <div className="flex items-stretch gap-2">
         <Input
@@ -330,6 +417,8 @@ export const AddressLookupInput = React.memo(function AddressLookupInput({
           <span>Searching matching addresses...</span>
         ) : hasSearched && candidates.length === 0 && query.trim().length >= 2 ? (
           <span>No matching locations found. Try a street address or city, or fill fields below.</span>
+        ) : resolvedBadgeState === 'pending' && pendingHelperText ? (
+          <span>{pendingHelperText}</span>
         ) : helperText ? (
           <span>{helperText}</span>
         ) : null}

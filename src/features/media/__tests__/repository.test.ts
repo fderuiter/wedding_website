@@ -378,6 +378,10 @@ describe('MediaRepository.createGuestPhotosBatch', () => {
     expect(txClient.media.createMany).toHaveBeenCalledTimes(1);
     expect(txClient.contentNode.createMany).toHaveBeenCalledTimes(1);
     expect(txClient.snapshotVersion.createMany).toHaveBeenCalledTimes(2);
+    const secondSnapshotCall = txClient.snapshotVersion.createMany.mock.calls[1][0] as {
+      data: Array<{ entityType: string }>;
+    };
+    expect(secondSnapshotCall.data.every((entry) => entry.entityType === 'ContentNode')).toBe(true);
     expect(created).toHaveLength(2);
     expect((created[0].node.data as Record<string, unknown>).mediaId).toBe(created[0].media.id);
     expect((created[1].node.data as Record<string, unknown>).mediaId).toBe(created[1].media.id);

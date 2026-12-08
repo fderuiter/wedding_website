@@ -722,47 +722,11 @@ describe('Setup API Route (/api/admin/setup)', () => {
       expect(json.error).toBe('Site is already initialized.');
     });
 
-    test('replay setup allows updating configuration when caller is an authenticated admin', async () => {
-      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue(
-        initializedConfig,
-      );
-
-      const mockSavedConfig = {
-        id: 'global',
-        brideName: 'Alice Updated',
-        groomName: 'Bob Updated',
-        weddingDate: new Date('2026-06-20T16:00:00.000Z'),
-        baseUrl: 'https://ourwedding.com',
-        venueName: 'The Glasshouse',
-        venueAddress: '123 Main St',
-        venueCity: 'Seattle',
-        venueState: 'WA',
-        venueZip: '98101',
-        latitude: 47.6,
-        longitude: -122.3,
-        storyText: 'Updated story',
-        venueDescription: 'Venue description...',
-        travelAdvice: 'Fly to SEA',
-        heroTitle: 'We Tied the Knot!',
-        heroSubtitle: 'Welcome!',
-        seoTitle: 'Alice & Bob Wedding',
-        seoDescription: 'Join Alice and Bob',
-        faviconUrl: '/assets/favicon.png',
-        ogImageUrl: '/images/sunset.jpg',
-        seoKeywords: 'wedding, seattle',
-        colorPrimary: '#B91C1C',
-        colorSecondary: '#B45309',
-        timezone: 'America/Los_Angeles',
-        showCountdown: true,
-        showAddToCalendar: true,
-        features: '[]',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      (mockPrisma.appConfig.upsert as jest.Mock).mockResolvedValue(
-        mockSavedConfig,
-      );
+    test('rejects full-config POST once setupCompleted is true even for an authenticated admin', async () => {
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...initializedConfig,
+        setupCompleted: true,
+      });
 
       const token = await signAdminToken({ isAdmin: true, iat: Date.now() });
 
@@ -784,9 +748,126 @@ describe('Setup API Route (/api/admin/setup)', () => {
       });
 
       const res = await POST(req);
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(403);
       const json = await res.json();
-      expect(json.brideName).toBe('Alice Updated');
+      expect(json.error).toContain('Initial setup is already completed');
+      expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+    });
+
+    test('resumed Step 2 setup patches only wizard-owned fields, preserves custom narratives, branding, and secrets, and resets coordinates on geocode miss', async () => {
+      const resumedConfig = {
+        ...initializedConfig,
+        setupCompleted: false,
+        venueName: 'Old Ballroom',
+        venueAddress: '100 Old St',
+        venueCity: 'Portland',
+        venueState: 'OR',
+        venueZip: '97201',
+        latitude: 45.5152,
+        longitude: -122.6784,
+        storyText: 'We met under the northern lights in Iceland.',
+        venueDescription: 'Custom conservatory notes.',
+        travelAdvice: 'Take the light rail from the airport.',
+        heroTitle: 'Custom Hero Headline',
+        heroSubtitle: 'Custom Hero Subtitle',
+        seoTitle: 'Custom SEO Title',
+        seoDescription: 'Custom SEO Description',
+        themeTokens: '{"--radius-card":"12px"}',
+        faviconUrl: '/uploads/custom-favicon.png',
+        ogImageUrl: '/uploads/custom-og.jpg',
+        brandLogoUrl: '/uploads/custom-logo.png',
+        smtpPass: 'stored-smtp-secret',
+        resendApiKey: 're_stored_secret',
+        sendgridApiKey: 'SG.stored_secret',
+        twilioAuthToken: 'twilio-stored-secret',
+      };
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue(
+        resumedConfig,
+      );
+      const mockGeocodeBestMatch = geocodeBestMatch as jest.MockedFunction<
+        typeof geocodeBestMatch
+      >;
+      mockGeocodeBestMatch.mockClear();
+      mockGeocodeBestMatch.mockResolvedValueOnce(null);
+
+      (mockPrisma.appConfig.upsert as jest.Mock).mockImplementation(
+        async ({ update }: { update: Record<string, unknown> }) => ({
+          ...resumedConfig,
+          ...update,
+        }),
+      );
+
+      const token = await signAdminToken({ isAdmin: true, iat: Date.now() });
+
+      const req = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: `admin_auth=${token}`,
+        },
+        body: JSON.stringify({
+          brideName: 'Alice Updated',
+          groomName: 'Bob Updated',
+          weddingDate: '2028-06-20T16:00:00.000Z',
+          baseUrl: 'https://ourwedding.com',
+          venueName: 'The Glasshouse',
+          venueAddress: '999 Unmapped Lane',
+          venueCity: 'Seattle',
+          venueState: 'WA',
+          venueZip: '98101',
+          latitude: 45.5152,
+          longitude: -122.6784,
+          // Wizard Step 2 sends synthesized starter strings and empty venueDescription/travelAdvice
+          storyText: 'Alice Updated and Bob Updated cannot wait to celebrate...',
+          venueDescription: '',
+          travelAdvice: '',
+          heroTitle: 'Alice Updated & Bob Updated',
+          heroSubtitle: 'Join us to celebrate our wedding on June 20, 2028.',
+          seoTitle: "Alice Updated & Bob Updated's Wedding",
+          seoDescription: 'Join Alice Updated and Bob Updated to celebrate.',
+          setupCompleted: false,
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      expect(mockGeocodeBestMatch).toHaveBeenCalledWith([
+        'The Glasshouse',
+        '999 Unmapped Lane',
+        'Seattle',
+        'WA',
+        '98101',
+      ]);
+
+      const upsertCall = (mockPrisma.appConfig.upsert as jest.Mock).mock.calls[0][0];
+      expect(upsertCall.update).toMatchObject({
+        brideName: 'Alice Updated',
+        groomName: 'Bob Updated',
+        venueName: 'The Glasshouse',
+        venueAddress: '999 Unmapped Lane',
+        venueCity: 'Seattle',
+        venueState: 'WA',
+        venueZip: '98101',
+        latitude: 0,
+        longitude: 0,
+      });
+      // Custom narratives, branding, themeTokens, and secrets must not be overwritten
+      expect(upsertCall.update.storyText).toBeUndefined();
+      expect(upsertCall.update.venueDescription).toBeUndefined();
+      expect(upsertCall.update.travelAdvice).toBeUndefined();
+      expect(upsertCall.update.heroTitle).toBeUndefined();
+      expect(upsertCall.update.heroSubtitle).toBeUndefined();
+      expect(upsertCall.update.seoTitle).toBeUndefined();
+      expect(upsertCall.update.seoDescription).toBeUndefined();
+      expect(upsertCall.update.themeTokens).toBeUndefined();
+      expect(upsertCall.update.faviconUrl).toBeUndefined();
+      expect(upsertCall.update.ogImageUrl).toBeUndefined();
+      expect(upsertCall.update.brandLogoUrl).toBeUndefined();
+      expect(upsertCall.update.smtpPass).toBeUndefined();
+      expect(upsertCall.update.resendApiKey).toBeUndefined();
+      expect(upsertCall.update.sendgridApiKey).toBeUndefined();
+      expect(upsertCall.update.twilioAuthToken).toBeUndefined();
+      expect(mockPrisma.snapshotVersion.create).toHaveBeenCalled();
     });
 
     test('uninitialized setup succeeds with empty, whitespace, or omitted venue fields, stores clean empty strings, and synthesizes upcoming copy', async () => {

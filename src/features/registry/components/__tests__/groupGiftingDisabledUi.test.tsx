@@ -1,4 +1,3 @@
-import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import RegistryCard from '../RegistryCard';
 import RegistryItemCard from '../RegistryItemCard';
@@ -31,7 +30,13 @@ const basePhysicalGroupItem: RegistryItem = {
   vendorUrl: 'https://example.com/mixer',
   paymentHandleType: 'Venmo',
   paymentHandle: '@couple-venmo',
-  image: { id: 'img-1', url: '/images/placeholder.png' },
+  image: {
+    id: 'img-1',
+    url: '/images/placeholder.png',
+    altText: 'KitchenAid Stand Mixer',
+    isDecorative: false,
+    isSample: false,
+  },
   contributors: [],
 };
 
@@ -49,7 +54,13 @@ const baseCashFundItem: RegistryItem = {
   category: 'Funds',
   paymentHandleType: 'Venmo',
   paymentHandle: '@couple-venmo',
-  image: { id: 'img-2', url: '/images/placeholder.png' },
+  image: {
+    id: 'img-2',
+    url: '/images/placeholder.png',
+    altText: 'Honeymoon Fund',
+    isDecorative: false,
+    isSample: false,
+  },
   contributors: [],
 };
 
@@ -157,6 +168,7 @@ describe('Group Gifting Disabled UI Projection & Admin Warnings', () => {
     it('shows accessible warning banner with settings link when saving a fund while groupGiftingEnabled is false', () => {
       render(
         <RegistryItemForm
+          mode="add"
           initialValues={{ itemType: 'CASH_FUND', name: 'Honeymoon Fund' }}
           onSubmit={jest.fn()}
           groupGiftingEnabled={false}
@@ -216,7 +228,8 @@ describe('Group Gifting Disabled UI Projection & Admin Warnings', () => {
       render(
         <RegistryPreviewTable
           items={previewItems}
-          onUpdateItems={jest.fn()}
+          onUpdateItem={jest.fn()}
+          onRemoveItem={jest.fn()}
           onImport={jest.fn()}
           isSubmitting={false}
           groupGiftingEnabled={false}
