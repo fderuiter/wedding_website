@@ -18,7 +18,10 @@ import Link from 'next/link';
 import BackToTop from '@/components/BackToTop';
 import { Interactive3DCard } from '@/components/ui/Interactive3DCard';
 import { formatDate } from '@/utils/intl';
-import { formatScheduleEventToCalendarEvent } from '@/utils/calendar';
+import {
+  formatScheduleEventToCalendarEvent,
+  isValidScheduleEventWindow,
+} from '@/utils/calendar';
 import {
   formatVenueWeddingDate,
   normalizeVenueWeddingDate,
@@ -32,6 +35,7 @@ import ThingsToDoCard from '@/app/things-to-do/components/ThingsToDoCard';
 import { GuestHelpTrigger, useGuestHelp } from '@/components/guest/GuestHelpModal';
 import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
+import { SafeLinkifiedText } from '@/components/ui/SafeLinkifiedText';
 import {
   resolveDirectionsUrl,
   formatVenueStreetAddress,
@@ -582,6 +586,7 @@ export default function HomePageClient({
                       latitude: config.latitude,
                       longitude: config.longitude,
                     }}
+                    timezone={config.timezone}
                   />
                 ))}
               </div>
@@ -657,7 +662,9 @@ export default function HomePageClient({
             {travelParagraphs.length > 0 && (
               <div className="space-y-4">
                 {travelParagraphs.map((paragraph, i) => (
-                  <p key={i} className="mx-auto max-w-2xl type-body whitespace-pre-line">{paragraph}</p>
+                  <p key={i} className="mx-auto max-w-2xl type-body whitespace-pre-line">
+                    <SafeLinkifiedText text={paragraph} />
+                  </p>
                 ))}
               </div>
             )}
@@ -667,7 +674,11 @@ export default function HomePageClient({
                   <Interactive3DCard as="article" key={i} className="mt-4">
                     <div className="text-left bg-white dark:bg-gray-800 p-6 rounded-2xl shadow-[var(--shadow-lg)] border border-primary dark:border-primary h-full" style={{ boxShadow: 'var(--shadow-lg)' }}>
                       {node.title && <h3 className="type-h3 mb-2 text-primary [transform:translateZ(10px)]">{node.title}</h3>}
-                      {node.description && <p className="type-body [transform:translateZ(10px)]">{node.description}</p>}
+                      {node.description && (
+                        <p className="type-body [transform:translateZ(10px)]">
+                          <SafeLinkifiedText text={node.description} />
+                        </p>
+                      )}
                     </div>
                   </Interactive3DCard>
                 ))}
@@ -727,6 +738,26 @@ export default function HomePageClient({
         return null;
     }
   };
+
+  const hasExportableSubEvents = useMemo(() => {
+    if (sharedScheduleSession) {
+      return sharedScheduleSession.schedule.events.some((ev) =>
+        isValidScheduleEventWindow(ev.startTime, ev.endTime)
+      );
+    }
+    return contentNodes.some((node) => {
+      const data = node.data as Record<string, unknown> | undefined;
+      const isScheduleLike =
+        node.type === 'Schedule' ||
+        (node.type === 'Logistics' && Boolean(data?.startTime)) ||
+        Boolean(data?.startTime);
+      if (!isScheduleLike) return false;
+      return isValidScheduleEventWindow(
+        typeof data?.startTime === 'string' ? data.startTime : null,
+        typeof data?.endTime === 'string' ? data.endTime : null
+      );
+    });
+  }, [contentNodes, sharedScheduleSession]);
 
   const weddingDateObj =
     normalizeVenueWeddingDate(config.weddingDate, config.timezone) ??
@@ -815,7 +846,10 @@ export default function HomePageClient({
               </motion.nav>
               {calendarEvent && resolvedShowAddToCalendar && (
                 <motion.div className="mt-8" variants={fadeUp} initial="hidden" animate="visible" custom={4}>
-                  <AddToCalendar event={calendarEvent} />
+                  <AddToCalendar
+                    event={calendarEvent}
+                    downloadUrl={hasExportableSubEvents ? '/api/schedule/ics?scope=all' : undefined}
+                  />
                 </motion.div>
               )}
             </div>

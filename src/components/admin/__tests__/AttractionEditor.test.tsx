@@ -103,10 +103,12 @@ describe('AttractionEditorForm', () => {
     });
     expect(handleChange).toHaveBeenCalledWith({ roomRate: '$149/night' });
 
-    fireEvent.change(screen.getByLabelText('Cutoff Date'), {
-      target: { value: 'October 15, 2026' },
+    const cutoffInput = screen.getByLabelText('Cutoff Date');
+    expect(cutoffInput).toHaveAttribute('type', 'date');
+    fireEvent.change(cutoffInput, {
+      target: { value: '2026-10-15' },
     });
-    expect(handleChange).toHaveBeenCalledWith({ cutoffDate: 'October 15, 2026' });
+    expect(handleChange).toHaveBeenCalledWith({ cutoffDate: '2026-10-15' });
 
     fireEvent.change(screen.getByLabelText('Booking Link'), {
       target: { value: 'https://hotel.example.com/book' },

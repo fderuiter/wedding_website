@@ -167,6 +167,10 @@ describe('Home Page', () => {
     mockGetGuestInviteSession.mockResolvedValue(null);
   });
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('renders hero content and navigation after intro finishes', async () => {
     const Component = await HomePage();
     render(Component);
@@ -389,7 +393,54 @@ describe('Home Page', () => {
     expect(guideLink).toHaveAttribute('href', '/things-to-do');
   });
 
+  it('renders clickable URLs, emails, and phone numbers in travel advice and travel logistics nodes', async () => {
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      ...defaultMockConfig,
+      travelAdvice:
+        'Reserve the shuttle at https://shuttle.example.com.\n\nEmail travel@example.com or call (707) 555-0194.',
+    });
+    mockGetHomepageLogistics.mockResolvedValue([
+      {
+        id: 'travel-node-links',
+        type: 'Logistics',
+        tags: ['Homepage', 'Logistics'],
+        data: {
+          title: 'Airport Car Rental',
+          description: 'Book via https://cars.example.com or call 555-234-5678.',
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const Component = await HomePage();
+    const { container } = render(Component);
+
+    const travelSection = container.querySelector('#travel') as HTMLElement;
+    expect(travelSection).toBeInTheDocument();
+
+    const shuttleLink = within(travelSection).getByRole('link', { name: 'https://shuttle.example.com' });
+    expect(shuttleLink).toHaveAttribute('href', 'https://shuttle.example.com');
+    expect(shuttleLink).toHaveAttribute('target', '_blank');
+    expect(shuttleLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    const emailLink = within(travelSection).getByRole('link', { name: 'travel@example.com' });
+    expect(emailLink).toHaveAttribute('href', 'mailto:travel@example.com');
+
+    const phoneLink = within(travelSection).getByRole('link', { name: '(707) 555-0194' });
+    expect(phoneLink).toHaveAttribute('href', 'tel:7075550194');
+
+    const carLink = within(travelSection).getByRole('link', { name: 'https://cars.example.com' });
+    expect(carLink).toHaveAttribute('href', 'https://cars.example.com');
+    expect(carLink).toHaveAttribute('target', '_blank');
+
+    const rentalPhoneLink = within(travelSection).getByRole('link', { name: '555-234-5678' });
+    expect(rentalPhoneLink).toHaveAttribute('href', 'tel:5552345678');
+  });
+
   it('renders interactive hotel block cards instead of coming-soon text and omits non-hotel attractions', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-08-15T12:00:00.000Z'));
+
     const writeTextMock = jest.fn().mockResolvedValue(undefined);
     Object.assign(navigator, {
       clipboard: { writeText: writeTextMock },

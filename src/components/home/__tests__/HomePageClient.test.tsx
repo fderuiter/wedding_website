@@ -1260,6 +1260,99 @@ describe('HomePageClient', () => {
       global.fetch = originalFetch;
     }
   });
+
+  test('exports real scheduled sub-events from /api/schedule/ics?scope=all on homepage hero when structured schedule items exist', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/schedule/ics?scope=all')) {
+        return new Response('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/calendar; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="wedding-schedule.ics"',
+          },
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [
+            {
+              id: 'se-ceremony',
+              title: 'Garden Ceremony',
+              startTime: '2026-06-20T15:00:00.000Z',
+              endTime: '2026-06-20T16:00:00.000Z',
+              locationName: 'Estate Lawn',
+              isPrivate: false,
+            },
+          ],
+          isGuest: false,
+          showAddToCalendar: true,
+        }),
+      } as Response;
+    });
+    global.fetch = fetchMock as typeof global.fetch;
+
+    const createObjectUrlSpy = jest.fn(() => 'blob:mock-schedule');
+    const revokeObjectUrlSpy = jest.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectUrlSpy,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectUrlSpy,
+    });
+
+    try {
+      const scheduleNodes = [
+        {
+          id: 'se-ceremony',
+          type: 'Schedule' as const,
+          tags: ['Homepage', 'Schedule'],
+          data: {
+            title: 'Garden Ceremony',
+            startTime: '2026-06-20T15:00:00.000Z',
+            endTime: '2026-06-20T16:00:00.000Z',
+            locationName: 'Estate Lawn',
+            categoryTags: ['Ceremony'],
+          },
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ];
+
+      render(
+        <ToastProvider>
+          <HomePageClient
+            config={{
+              ...mockConfig,
+              showAddToCalendar: true,
+              modules: { ...mockConfig.modules, addToCalendar: true },
+            }}
+            contentNodes={scheduleNodes}
+          />
+        </ToastProvider>
+      );
+
+      const heroTrigger = screen.getAllByRole('button', { name: /add to calendar/i })[0];
+      fireEvent.click(heroTrigger);
+      const appleOption = await screen.findByRole('menuitem', { name: /^Apple$/i });
+      await act(async () => {
+        fireEvent.click(appleOption);
+      });
+
+      expect(
+        fetchMock.mock.calls.some((call) => String(call[0]).includes('/api/schedule/ics?scope=all'))
+      ).toBe(true);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });
 
 

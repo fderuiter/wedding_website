@@ -4,7 +4,8 @@ import path from 'path';
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
 import HeartScene from '../components/HeartScene';
-import HeartClient, { isWebGLAvailable } from '../HeartClient';
+import { Heart3D } from '../components/Heart3D';
+import HeartClient, { isWebGLAvailable, resolveInitialPerformanceTier } from '../HeartClient';
 import { HEART_FONT_URL, resolveHeartFontUrl } from '../constants';
 
 type DynamicCaptureState = {
@@ -266,6 +267,11 @@ jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
 }));
 
+const mockThreeTracking = {
+  extrudeGeometries: [] as { options: Record<string, unknown>; dispose: jest.Mock }[],
+  materials: [] as { options: Record<string, unknown>; dispose: jest.Mock }[],
+};
+
 jest.mock('three', () => {
   const THREE = jest.requireActual('three');
   return {
@@ -275,11 +281,20 @@ jest.mock('three', () => {
       bezierCurveTo() {}
     },
     ExtrudeGeometry: class {
+      dispose = jest.fn();
+      constructor(_shape: unknown, options: Record<string, unknown> = {}) {
+        mockThreeTracking.extrudeGeometries.push({ options, dispose: this.dispose });
+      }
       center() {}
     },
     Plane: class {},
     Vector3: class {},
-    MeshPhysicalMaterial: class {},
+    MeshPhysicalMaterial: class {
+      dispose = jest.fn();
+      constructor(options: Record<string, unknown> = {}) {
+        mockThreeTracking.materials.push({ options, dispose: this.dispose });
+      }
+    },
     Euler: class {
       setFromQuaternion() {
         return this;
@@ -313,6 +328,9 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     canvasRenderCount = 0;
+    mockThreeTracking.extrudeGeometries.length = 0;
+    mockThreeTracking.materials.length = 0;
+    global.innerWidth = 1024;
     getMockDynamicState().mountCount = 0;
     getMockDynamicState().deferLoad = false;
     pendingPhysicsPromise = null;
@@ -1022,5 +1040,184 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     } finally {
       consoleSpy.mockRestore();
     }
+  });
+
+  it('resolves initial performance tier safely across desktop, mobile, coarse pointer, low memory, and low core counts', () => {
+    const originalMatchMedia = window.matchMedia;
+    const originalDeviceMemoryDesc = Object.getOwnPropertyDescriptor(navigator, 'deviceMemory');
+    const originalHardwareDesc = Object.getOwnPropertyDescriptor(navigator, 'hardwareConcurrency');
+
+    const setCapability = ({
+      innerWidth = 1280,
+      coarsePointer = false,
+      deviceMemory,
+      hardwareConcurrency,
+    }: {
+      innerWidth?: number;
+      coarsePointer?: boolean;
+      deviceMemory?: number;
+      hardwareConcurrency?: number;
+    }) => {
+      global.innerWidth = innerWidth;
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: jest.fn((query: string) => ({
+          matches: query === '(pointer: coarse)' ? coarsePointer : false,
+          media: query,
+          onchange: null,
+          addListener: jest.fn(),
+          removeListener: jest.fn(),
+          addEventListener: jest.fn(),
+          removeEventListener: jest.fn(),
+          dispatchEvent: jest.fn(),
+        })),
+      });
+      Object.defineProperty(navigator, 'deviceMemory', {
+        configurable: true,
+        value: deviceMemory,
+      });
+      Object.defineProperty(navigator, 'hardwareConcurrency', {
+        configurable: true,
+        value: hardwareConcurrency,
+      });
+    };
+
+    try {
+      // Desktop capable defaults
+      setCapability({ innerWidth: 1280, coarsePointer: false, deviceMemory: 8, hardwareConcurrency: 8 });
+      expect(resolveInitialPerformanceTier()).toBe('high');
+
+      // Missing optional browser APIs default safely to high
+      setCapability({ innerWidth: 1024, deviceMemory: undefined, hardwareConcurrency: undefined });
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+      expect(resolveInitialPerformanceTier()).toBe('high');
+
+      // Mobile narrow viewport -> medium
+      setCapability({ innerWidth: 390, coarsePointer: false, deviceMemory: 8, hardwareConcurrency: 8 });
+      expect(resolveInitialPerformanceTier()).toBe('medium');
+
+      // Coarse pointer (touch tablet) -> medium
+      setCapability({ innerWidth: 1024, coarsePointer: true, deviceMemory: 8, hardwareConcurrency: 8 });
+      expect(resolveInitialPerformanceTier()).toBe('medium');
+
+      // Constrained memory (4GB) -> medium; very low memory (2GB) -> low
+      setCapability({ innerWidth: 1280, coarsePointer: false, deviceMemory: 4, hardwareConcurrency: 8 });
+      expect(resolveInitialPerformanceTier()).toBe('medium');
+      setCapability({ innerWidth: 1280, coarsePointer: false, deviceMemory: 2, hardwareConcurrency: 8 });
+      expect(resolveInitialPerformanceTier()).toBe('low');
+
+      // Constrained CPU (3 cores) -> medium; very low CPU (2 cores) -> low
+      setCapability({ innerWidth: 1280, coarsePointer: false, deviceMemory: 8, hardwareConcurrency: 3 });
+      expect(resolveInitialPerformanceTier()).toBe('medium');
+      setCapability({ innerWidth: 1280, coarsePointer: false, deviceMemory: 8, hardwareConcurrency: 2 });
+      expect(resolveInitialPerformanceTier()).toBe('low');
+    } finally {
+      global.innerWidth = 1024;
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+      if (originalDeviceMemoryDesc) {
+        Object.defineProperty(navigator, 'deviceMemory', originalDeviceMemoryDesc);
+      } else {
+        delete (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+      }
+      if (originalHardwareDesc) {
+        Object.defineProperty(navigator, 'hardwareConcurrency', originalHardwareDesc);
+      } else {
+        delete (navigator as { hardwareConcurrency?: number }).hardwareConcurrency;
+      }
+    }
+  });
+
+  it('shares one geometry and two materials across PhysicsHeart shards and disposes replaced resources on prop updates and unmount', () => {
+    const baseProps: React.ComponentProps<typeof HeartScene> = {
+      scale: 0.6,
+      interacted: false,
+      onInteract: jest.fn(),
+      performanceTier: 'high',
+      onTierChange: jest.fn(),
+      resetKey: 0,
+      onReady: jest.fn(),
+      primaryColor: '#ff0000',
+      secondaryColor: '#00ff00',
+      accentColor: '#0000ff',
+      partner1Name: 'Abbi',
+      partner2Name: 'Fred',
+    };
+
+    const { rerender, unmount } = render(<HeartScene {...baseProps} />);
+
+    // PhysicsHeart mounts 3 Heart3D instances (whole, left, right) but allocates only 1 geometry + 2 materials
+    expect(mockThreeTracking.extrudeGeometries).toHaveLength(1);
+    expect(mockThreeTracking.materials).toHaveLength(2);
+    const [initialGeom] = mockThreeTracking.extrudeGeometries;
+    const [initialGold, initialSilver] = mockThreeTracking.materials;
+    expect(initialGeom.dispose).not.toHaveBeenCalled();
+    expect(initialGold.dispose).not.toHaveBeenCalled();
+    expect(initialSilver.dispose).not.toHaveBeenCalled();
+
+    // Changing primaryColor replaces and disposes ONLY gold material
+    rerender(<HeartScene {...baseProps} primaryColor="#aa1122" />);
+    expect(mockThreeTracking.extrudeGeometries).toHaveLength(1);
+    expect(mockThreeTracking.materials).toHaveLength(3);
+    expect(initialGeom.dispose).not.toHaveBeenCalled();
+    expect(initialGold.dispose).toHaveBeenCalledTimes(1);
+    expect(initialSilver.dispose).not.toHaveBeenCalled();
+
+    // Changing performanceTier replaces and disposes ONLY geometry
+    rerender(<HeartScene {...baseProps} primaryColor="#aa1122" performanceTier="medium" />);
+    expect(mockThreeTracking.extrudeGeometries).toHaveLength(2);
+    expect(initialGeom.dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.extrudeGeometries[1].options).toMatchObject({
+      bevelSegments: 2,
+      curveSegments: 8,
+    });
+
+    // Unmounting disposes the active geometry and both active materials once each
+    unmount();
+    expect(mockThreeTracking.extrudeGeometries[1].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.materials[1].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.materials[2].dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('allocates and disposes owned GPU resources when Heart3D is rendered standalone without sharedResources', () => {
+    const { rerender, unmount } = render(
+      <Heart3D
+        scale={1}
+        primaryColor="#B91C1C"
+        secondaryColor="#D4AF37"
+        partner1Name="Alex"
+        partner2Name="Jordan"
+      />,
+    );
+
+    expect(mockThreeTracking.extrudeGeometries).toHaveLength(1);
+    expect(mockThreeTracking.materials).toHaveLength(2);
+
+    rerender(
+      <Heart3D
+        scale={1}
+        primaryColor="#B91C1C"
+        secondaryColor="#2563EB"
+        partner1Name="Alex"
+        partner2Name="Jordan"
+      />,
+    );
+
+    expect(mockThreeTracking.materials).toHaveLength(3);
+    expect(mockThreeTracking.materials[1].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.materials[0].dispose).not.toHaveBeenCalled();
+
+    unmount();
+    expect(mockThreeTracking.extrudeGeometries[0].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.materials[0].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.materials[2].dispose).toHaveBeenCalledTimes(1);
   });
 });

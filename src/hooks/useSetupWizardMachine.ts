@@ -71,6 +71,7 @@ export interface SetupWizardPersistedState {
   themePreset: ThemePreset;
   colorPrimary: string;
   colorSecondary: string;
+  themeTokens?: Record<string, string>;
   enabledFeatures: ModuleConfig;
   sampleArchetype: ArchetypeId;
   selectedModules: string[];
@@ -96,6 +97,7 @@ export const initialSetupWizardState: SetupWizardPersistedState = {
   themePreset: DEFAULT_THEME_PRESET,
   colorPrimary: '#4A5568',
   colorSecondary: '#2D3748',
+  themeTokens: {},
   enabledFeatures: { ...DEFAULT_MODULE_CONFIG },
   sampleArchetype: 'classic',
   selectedModules: ['registry', 'guests', 'seating', 'weddingParty', 'attractions', 'faqs'],

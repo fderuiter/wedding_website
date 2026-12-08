@@ -40,6 +40,7 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
       partyTag: undefined,
       partyGroup: undefined,
       householdName: undefined,
+      includeAllAllowedIds: true,
     });
   });
 
@@ -67,6 +68,33 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
       partyTag: 'VIP',
       partyGroup: undefined,
       householdName: undefined,
+      includeAllAllowedIds: true,
+    });
+  });
+
+  it('GET parses includeAllAllowedIds=false and forwards it to getAccessMatrix', async () => {
+    mockGetAccessMatrix.mockResolvedValue({
+      subEvents: [{ id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: ['inv-1'] }],
+      invitationCodes: [{ id: 'inv-1', code: 'VIP1', guestName: 'Alice', allowedSubEventIds: ['se-1'] }],
+      pagination: { total: 1, page: 1, limit: 25, totalPages: 1 },
+      filterOptions: { partyTags: ['VIP'], partyGroups: [], householdNames: [] },
+    });
+
+    const res = await GET(
+      new NextRequest('http://localhost:3000/api/admin/sub-events/access?page=1&limit=25&includeAllAllowedIds=false'),
+      {}
+    );
+    const json = await res.json();
+
+    expect(json.success).toBe(true);
+    expect(mockGetAccessMatrix).toHaveBeenCalledWith({
+      page: 1,
+      limit: 25,
+      search: undefined,
+      partyTag: undefined,
+      partyGroup: undefined,
+      householdName: undefined,
+      includeAllAllowedIds: false,
     });
   });
 

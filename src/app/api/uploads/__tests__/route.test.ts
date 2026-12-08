@@ -38,7 +38,9 @@ jest.mock('@/lib/prisma', () => ({
 import { GET, HEAD } from '../[...path]/route';
 import { middleware } from '@/middleware';
 import { CSP_NONCE_HEADER } from '@/lib/csp';
-import { resetStorageProvider } from '@/utils/storage';
+import { LocalStorageProvider, resetStorageProvider } from '@/utils/storage';
+import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
+import { ContentRepository } from '@/features/content';
 import { ADMIN_COOKIE, signAdminToken } from '@/core/auth/auth.server';
 import { GUEST_COOKIE, signGuestToken } from '@/core/auth/guest.server';
 import { GUEST_INVITE_COOKIE, signGuestInviteSessionToken } from '@/core/auth/guestInviteToken';
@@ -60,6 +62,7 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
   beforeEach(async () => {
     jest.clearAllMocks();
     resetStorageProvider();
+    clearUploadAccessCache();
     process.env = {
       ...originalEnv,
       GUEST_SESSION_SECRET: 'uploads-route-test-secret-at-least-32-characters',
@@ -648,5 +651,315 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
     );
     expect(rotatedRes.status).toBe(401);
     expect(rotatedRes.headers.get('set-cookie') ?? '').toContain(`${GUEST_PHOTO_COOKIE}=;`);
+  });
+
+  it('returns HTTP 304 on matching If-None-Match or If-Modified-Since with empty body, security headers, and zero read streams (local and S3)', async () => {
+    const payload = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const photoName = createTestPhotoFile('conditional.jpg', payload);
+    const photoUrl = `/uploads/photos/${photoName}`;
+
+    mockFindManyContentNode.mockResolvedValue([
+      { data: { url: photoUrl, status: 'APPROVED', isVisible: true } },
+    ]);
+
+    const initialRes = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: { cookie: guestCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(initialRes.status).toBe(200);
+    const etag = initialRes.headers.get('ETag');
+    const lastModified = initialRes.headers.get('Last-Modified');
+    expect(etag).toBeTruthy();
+    expect(lastModified).toBeTruthy();
+    expect(mockFindManyMedia).not.toHaveBeenCalled();
+
+    const openReadStreamSpy = jest.spyOn(LocalStorageProvider.prototype, 'openReadStream');
+
+    // 1. Matching If-None-Match -> 304 without opening a read stream or re-querying DB
+    const etag304Res = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: {
+          cookie: guestCookieHeader,
+          'if-none-match': etag!,
+        },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(etag304Res.status).toBe(304);
+    expect((await etag304Res.arrayBuffer()).byteLength).toBe(0);
+    expect(etag304Res.headers.get('ETag')).toBe(etag);
+    expect(etag304Res.headers.get('Last-Modified')).toBe(lastModified);
+    expect(etag304Res.headers.get('Cache-Control')).toBe('private, no-cache');
+    expect(etag304Res.headers.get('Vary')).toBe('Cookie');
+    expect(etag304Res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+    expect(etag304Res.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(etag304Res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(openReadStreamSpy).toHaveBeenCalledTimes(1);
+    expect(openReadStreamSpy).toHaveBeenLastCalledWith(`uploads/photos/${photoName}`, {
+      headOnly: true,
+    });
+    expect(mockFindManyContentNode).toHaveBeenCalledTimes(1);
+    expect(mockFindManyMedia).not.toHaveBeenCalled();
+
+    // 2. Matching If-Modified-Since (when If-None-Match is absent) -> 304 at whole-second precision
+    const ims304Res = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: {
+          cookie: guestCookieHeader,
+          'if-modified-since': lastModified!,
+        },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(ims304Res.status).toBe(304);
+    expect((await ims304Res.arrayBuffer()).byteLength).toBe(0);
+    expect(openReadStreamSpy).toHaveBeenCalledTimes(2);
+    expect(openReadStreamSpy).toHaveBeenLastCalledWith(`uploads/photos/${photoName}`, {
+      headOnly: true,
+    });
+
+    // 3. RFC 9110 precedence: non-matching If-None-Match ignores matching If-Modified-Since -> 200
+    const mismatchRes = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: {
+          cookie: guestCookieHeader,
+          'if-none-match': '"stale-etag"',
+          'if-modified-since': lastModified!,
+        },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(mismatchRes.status).toBe(200);
+    expect(Buffer.from(await mismatchRes.arrayBuffer())).toEqual(payload);
+    expect(openReadStreamSpy).toHaveBeenLastCalledWith(`uploads/photos/${photoName}`, {
+      headOnly: false,
+    });
+
+    openReadStreamSpy.mockRestore();
+
+    // 4. S3 conditional revisit uses HeadObjectCommand and never invokes GetObjectCommand
+    process.env.S3_BUCKET = 'wedding-s3-bucket';
+    process.env.S3_REGION = 'us-east-1';
+    process.env.S3_ACCESS_KEY_ID = 's3-key';
+    process.env.S3_SECRET_ACCESS_KEY = 's3-secret';
+    resetStorageProvider();
+
+    const s3SendSpy = jest.spyOn(S3Client.prototype, 'send').mockImplementation(async (cmd) => {
+      expect(cmd).toBeInstanceOf(HeadObjectCommand);
+      return {
+        ContentLength: payload.byteLength,
+        ETag: '"s3-photo-etag"',
+        LastModified: new Date('2026-07-01T12:00:00Z'),
+      } as never;
+    });
+
+    const s3304Res = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: {
+          cookie: guestCookieHeader,
+          'if-none-match': '"s3-photo-etag"',
+        },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(s3304Res.status).toBe(304);
+    expect(s3304Res.headers.get('ETag')).toBe('"s3-photo-etag"');
+    expect((await s3304Res.arrayBuffer()).byteLength).toBe(0);
+    expect(s3SendSpy).toHaveBeenCalledTimes(1);
+    expect(s3SendSpy.mock.calls[0][0]).toBeInstanceOf(HeadObjectCommand);
+    s3SendSpy.mockRestore();
+  });
+
+  it('serves a 20-image conditional gallery revisit with 20 HTTP 304s, zero Media queries, zero ContentNode queries on warm cache, and zero createReadStream calls', async () => {
+    const payload = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const photos = Array.from({ length: 20 }, (_, i) => {
+      const name = createTestPhotoFile(`gallery-${i}.jpg`, payload);
+      return { name, url: `/uploads/photos/${name}` };
+    });
+
+    mockFindManyContentNode.mockImplementation(
+      async (query: { where?: { OR?: Array<{ data?: { equals?: string } }> } }) => {
+        const targetUrl = query?.where?.OR?.[0]?.data?.equals;
+        return [{ data: { url: targetUrl, status: 'APPROVED', isVisible: true } }];
+      }
+    );
+
+    // Cold load populates browser validators and warms the in-process access cache
+    const validators: Array<{ name: string; url: string; etag: string }> = [];
+    for (const photo of photos) {
+      const res = await GET(
+        new NextRequest(`http://localhost:3000${photo.url}`, {
+          headers: { cookie: guestCookieHeader },
+        }),
+        { params: Promise.resolve({ path: ['photos', photo.name] }) }
+      );
+      expect(res.status).toBe(200);
+      validators.push({ ...photo, etag: res.headers.get('ETag')! });
+    }
+
+    expect(mockFindManyMedia).not.toHaveBeenCalled();
+    expect(mockFindManyContentNode).toHaveBeenCalledTimes(20);
+
+    mockFindManyContentNode.mockClear();
+    const openReadStreamSpy = jest.spyOn(LocalStorageProvider.prototype, 'openReadStream');
+
+    // Warm conditional revisit
+    for (const item of validators) {
+      const revisitRes = await GET(
+        new NextRequest(`http://localhost:3000${item.url}`, {
+          headers: {
+            cookie: guestCookieHeader,
+            'if-none-match': item.etag,
+          },
+        }),
+        { params: Promise.resolve({ path: ['photos', item.name] }) }
+      );
+      expect(revisitRes.status).toBe(304);
+      expect((await revisitRes.arrayBuffer()).byteLength).toBe(0);
+    }
+
+    expect(mockFindManyMedia).not.toHaveBeenCalled();
+    expect(mockFindManyContentNode).not.toHaveBeenCalled();
+    expect(openReadStreamSpy).toHaveBeenCalledTimes(20);
+    expect(openReadStreamSpy.mock.calls.every((call) => call[1]?.headOnly === true)).toBe(true);
+    openReadStreamSpy.mockRestore();
+  });
+
+  it('bypasses 304 for admin no-store previews and rejects revoked/missing sessions with 401 even when conditional headers match', async () => {
+    const payload = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const pendingName = createTestPhotoFile('admin-pending-304.jpg', payload);
+    const pendingUrl = `/uploads/photos/${pendingName}`;
+    const approvedName = createTestPhotoFile('revoked-304.jpg', payload);
+    const approvedUrl = `/uploads/photos/${approvedName}`;
+
+    mockFindManyContentNode.mockImplementation(
+      async (query: { where?: { OR?: Array<{ data?: { equals?: string } }> } }) => {
+        const targetUrl = query?.where?.OR?.[0]?.data?.equals;
+        if (targetUrl === pendingUrl) {
+          return [{ data: { url: pendingUrl, status: 'PENDING', isVisible: false } }];
+        }
+        return [{ data: { url: approvedUrl, status: 'APPROVED', isVisible: true } }];
+      }
+    );
+
+    const firstAdminPreview = await GET(
+      new NextRequest(`http://localhost:3000${pendingUrl}`, {
+        headers: { cookie: adminCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['photos', pendingName] }) }
+    );
+    expect(firstAdminPreview.status).toBe(200);
+    expect(firstAdminPreview.headers.get('Cache-Control')).toBe('private, no-store');
+    const pendingEtag = firstAdminPreview.headers.get('ETag')!;
+    const pendingLastMod = firstAdminPreview.headers.get('Last-Modified')!;
+
+    // Admin conditional revisit of PENDING photo must bypass 304 and return 200 with private, no-store
+    const conditionalAdminPreview = await GET(
+      new NextRequest(`http://localhost:3000${pendingUrl}`, {
+        headers: {
+          cookie: adminCookieHeader,
+          'if-none-match': pendingEtag,
+          'if-modified-since': pendingLastMod,
+        },
+      }),
+      { params: Promise.resolve({ path: ['photos', pendingName] }) }
+    );
+    expect(conditionalAdminPreview.status).toBe(200);
+    expect(conditionalAdminPreview.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(conditionalAdminPreview.headers.get('Vary')).toBe('Cookie');
+    expect(Buffer.from(await conditionalAdminPreview.arrayBuffer())).toEqual(payload);
+
+    // Missing session with wildcard If-None-Match still returns 401
+    const unauthRes = await GET(
+      new NextRequest(`http://localhost:3000${approvedUrl}`, {
+        headers: { 'if-none-match': '*' },
+      }),
+      { params: Promise.resolve({ path: ['photos', approvedName] }) }
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // Revoked invite session with matching If-None-Match still returns 401
+    mockFindUniqueInvitation.mockResolvedValueOnce(null);
+    const revokedInviteRes = await GET(
+      new NextRequest(`http://localhost:3000${approvedUrl}`, {
+        headers: {
+          cookie: inviteCookieHeader,
+          'if-none-match': '*',
+        },
+      }),
+      { params: Promise.resolve({ path: ['photos', approvedName] }) }
+    );
+    expect(revokedInviteRes.status).toBe(401);
+  });
+
+  it('invalidates cached upload access immediately when moderation updates hide or reject a photo', async () => {
+    const payload = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const photoName = createTestPhotoFile('moderated-invalidation.jpg', payload);
+    const photoUrl = `/uploads/photos/${photoName}`;
+
+    let currentStatus: 'APPROVED' | 'REJECTED' = 'APPROVED';
+    let currentVisible = true;
+
+    mockFindManyContentNode.mockImplementation(async () => [
+      { data: { url: photoUrl, status: currentStatus, isVisible: currentVisible } },
+    ]);
+
+    // 1. Guest loads approved photo and gets 200 + ETag (warms access cache)
+    const initialRes = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: { cookie: guestCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(initialRes.status).toBe(200);
+    const etag = initialRes.headers.get('ETag')!;
+
+    // 2. Warm revisit returns 304 without querying DB again
+    const cached304Res = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: { cookie: guestCookieHeader, 'if-none-match': etag },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(cached304Res.status).toBe(304);
+    expect(mockFindManyContentNode).toHaveBeenCalledTimes(1);
+
+    // 3. Admin rejects/hides the photo via ContentRepository.updateNode -> cache invalidated immediately
+    currentStatus = 'REJECTED';
+    currentVisible = false;
+    const now = new Date();
+    const mockTxClient = {
+      contentNode: {
+        update: jest.fn().mockResolvedValue({
+          id: 'photo-node-1',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: photoUrl, status: 'REJECTED', isVisible: false },
+          createdAt: now,
+          updatedAt: now,
+        }),
+      },
+      snapshotVersion: {
+        create: jest.fn().mockResolvedValue({ id: 'snap-1' }),
+      },
+    };
+    const contentRepo = new ContentRepository(mockTxClient);
+    await contentRepo.updateNode(
+      'photo-node-1',
+      { data: { url: photoUrl, status: 'REJECTED', isVisible: false } },
+      'Admin'
+    );
+
+    // 4. Subsequent guest conditional request re-queries DB and receives 404 instead of 304
+    const afterModerationRes = await GET(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        headers: { cookie: guestCookieHeader, 'if-none-match': etag },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(afterModerationRes.status).toBe(404);
+    expect(mockFindManyContentNode).toHaveBeenCalledTimes(2);
   });
 });

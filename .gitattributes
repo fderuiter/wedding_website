@@ -1,16 +1,13 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
-# Union-merge append-only single-line manifests and barrels across concurrent branches
+# Union-merge append-only single-line manifests and feature barrels across concurrent branches
 src/lib/readinessManifest.ts merge=union
-src/features/admin/index.ts merge=union
-src/features/attractions/index.ts merge=union
-src/features/broadcast/index.ts merge=union
-src/features/content/index.ts merge=union
-src/features/logistics/index.ts merge=union
-src/features/media/index.ts merge=union
-src/features/registry/index.ts merge=union
-src/features/seating/index.ts merge=union
-src/features/sub-events/index.ts merge=union
-src/features/weather/index.ts merge=union
-src/features/wedding-party/index.ts merge=union
+src/utils/rateLimitStaticPaths.ts merge=union
+src/features/*/index.ts merge=union
+
+# Deterministically generated artifacts (regenerate via `npm run docs:sync` or `npm install` after merges)
+package-lock.json linguist-generated=true
+public/openapi.json linguist-generated=true
+ARCHITECTURE.md linguist-generated=true
+FEATURE_MODULES.md linguist-generated=true

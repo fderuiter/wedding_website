@@ -23,6 +23,7 @@ import { logger } from '@/lib/logger';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import * as prismaModule from '@/lib/prisma';
 import { normalizeSocketIp, readVerifiedSocketIp } from '@/lib/socket-ip-boundary.js';
+import { KNOWN_STATIC_API_PATHS } from './rateLimitStaticPaths';
 
 interface RateLimitInfo {
   count: number;
@@ -79,80 +80,6 @@ let hasWarnedUntrustedProxyHeaders = false;
 let testPoolOverride: Pool | null | undefined = undefined;
 let pendingResetPromise: Promise<void> | null = null;
 let lastDbPruneAt = 0;
-
-const KNOWN_STATIC_API_PATHS = new Set([
-  '/api/admin/broadcast/history',
-  '/api/admin/broadcast/preview',
-  '/api/admin/broadcast/retry',
-  '/api/admin/broadcast/send',
-  '/api/admin/broadcast/test-connection',
-  '/api/admin/broadcast/test-send',
-  '/api/admin/features',
-  '/api/admin/geocode',
-  '/api/admin/invitation-codes/batch',
-  '/api/admin/invitation-codes/batch/validate',
-  '/api/admin/invitation-codes/catalog',
-  '/api/admin/invitation-codes/export',
-  '/api/admin/invitation-codes/merge',
-  '/api/admin/invitation-codes/rsvps',
-  '/api/admin/invitation-codes/validate',
-  '/api/admin/login',
-  '/api/admin/logout',
-  '/api/admin/maintenance/export',
-  '/api/admin/maintenance/import',
-  '/api/admin/me',
-  '/api/admin/onboarding-milestones',
-  '/api/admin/photos/moderation',
-  '/api/admin/photos/moderation/batch',
-  '/api/admin/photos/qr',
-  '/api/admin/sample-data',
-  '/api/admin/seating/assign',
-  '/api/admin/seating/auto-assign',
-  '/api/admin/seating/export',
-  '/api/admin/settings',
-  '/api/admin/setup',
-  '/api/admin/sub-events/access',
-  '/api/admin/sub-events/access/batch',
-  '/api/admin/sub-events/rsvp-summary',
-  '/api/admin/thank-you-notes',
-  '/api/admin/thank-you-notes/batch',
-  '/api/admin/thank-you-notes/export',
-  '/api/admin/thank-you-notes/export-labels',
-  '/api/admin/upload',
-  '/api/admin/versions',
-  '/api/cron/broadcasts',
-  '/api/guest/address',
-  '/api/guest/address/public',
-  '/api/guest/login',
-  '/api/guest/lookup',
-  '/api/guest/photos/upload',
-  '/api/guest/recover',
-  '/api/guest/session',
-  '/api/health',
-  '/api/live',
-  '/api/media',
-  '/api/media/export',
-  '/api/og',
-  '/api/photos',
-  '/api/photos/upload',
-  '/api/ready',
-  '/api/registry/capabilities',
-  '/api/registry/claim',
-  '/api/registry/contribute',
-  '/api/registry/items',
-  '/api/registry/items/batch',
-  '/api/registry/payment-intent',
-  '/api/registry/payment-intent/reconcile',
-  '/api/registry/scrape',
-  '/api/registry/scrape/batch',
-  '/api/registry/session',
-  '/api/registry/validate-code',
-  '/api/registry/webhook/stripe',
-  '/api/rsvp',
-  '/api/rsvp/draft',
-  '/api/schedule',
-  '/api/weather',
-]);
 
 const STATIC_ADMIN_NAMESPACES = new Set([
   'broadcast',

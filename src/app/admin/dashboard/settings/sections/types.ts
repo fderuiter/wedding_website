@@ -129,6 +129,10 @@ export function isPrintTokenKey(key: string): boolean {
   return key.startsWith('--print-');
 }
 
+export function is3DTokenKey(key: string): boolean {
+  return key.startsWith('--3d-');
+}
+
 export function validateThemeOverrideRow(row: ThemeOverrideRow): string {
   const trimmedKey = row.key.trim();
   const trimmedValue = row.value.trim();
