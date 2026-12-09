@@ -4,9 +4,6 @@ export function formatZodError(error: z.ZodError): string {
   return error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
 }
 
-/**
- * @internal
- */
 export const FeatureSchema = z.object({
   id: z.string(),
   type: z.string(),
@@ -32,14 +29,8 @@ export const coordinateSchema = z.union([z.number(), z.string()]).superRefine((v
   return isNaN(parsed) ? 0 : parsed;
 });
 
-/**
- * @internal
- */
 export const MAX_UPLOAD_SIZE = 5 * 1024 * 1024;
 
-/**
- * @internal
- */
 export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/x-icon', 'image/vnd.microsoft.icon'];
 
 export const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.ico'];
@@ -106,9 +97,6 @@ export function getNormalizedExtension(mimeType: string, filename?: string | nul
   return MIME_TO_NORMALIZED_EXT[mimeType] || '.bin';
 }
 
-/**
- * @internal
- */
 export type GuestPhotoValidationCode =
   | 'MISSING_FILE'
   | 'FILE_TOO_LARGE'
@@ -116,9 +104,6 @@ export type GuestPhotoValidationCode =
   | 'UNSUPPORTED_EXTENSION'
   | 'MIME_EXTENSION_MISMATCH';
 
-/**
- * @internal
- */
 export interface GuestPhotoFileValidationFailure {
   ok: false;
   code: GuestPhotoValidationCode;
@@ -128,9 +113,6 @@ export interface GuestPhotoFileValidationFailure {
   recoveryHint: string;
 }
 
-/**
- * @internal
- */
 export type GuestPhotoFileValidationResult =
   | { ok: true; filename: string }
   | GuestPhotoFileValidationFailure;
@@ -254,9 +236,6 @@ export function sanitizeUrl(url?: string | null): string | undefined {
   return undefined;
 }
 
-/**
- * @internal
- */
 export const createLaxUrlSchema = (fieldName = 'URL') =>
   z.string()
     .max(2000, `${fieldName} must be under 2000 characters`)

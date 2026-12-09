@@ -11,10 +11,6 @@ import {
   CustomRsvpQuestionSchema,
   PlusOneNamesSubmissionSchema,
   RealCompanionFullNameSchema,
-  RsvpDraftAddressSchema,
-  RsvpDraftEventItemSchema,
-  RsvpDraftMemberItemSchema,
-  RsvpDraftPartyMemberSchema,
   RsvpDraftPatchSchema,
   isPlaceholderPlusOneName,
   normalizeMealOptions,
@@ -144,9 +140,6 @@ const SubEventBaseSchema = z.object({
   updatedAt: z.union([z.string(), z.date()]).optional(),
 });
 
-/**
- * @internal
- */
 export const SubEventSchema = SubEventBaseSchema.superRefine((val, ctx) => {
   refineSubEventScheduleWindow(val, ctx, { isPartial: false });
 });
@@ -244,10 +237,6 @@ export const SubEventRsvpBatchSubmissionSchema = z.object({
 export type SubEventRsvpSubmissionItem = z.infer<typeof SubEventRsvpSubmissionItemSchema>;
 
 export {
-  RsvpDraftAddressSchema,
-  RsvpDraftEventItemSchema,
-  RsvpDraftMemberItemSchema,
-  RsvpDraftPartyMemberSchema,
   RsvpDraftPatchSchema,
   type RsvpDraftData,
   type RsvpDraftPatchInput,
@@ -317,10 +306,6 @@ export const AdminSubEventMemberRsvpOverrideSchema = z.object({
   mealOptionId: z.string().trim().max(100).nullable().optional(),
   dietaryNotes: z.string().trim().max(500).nullable().optional(),
 });
-
-export type AdminSubEventMemberRsvpOverrideDTO = z.infer<
-  typeof AdminSubEventMemberRsvpOverrideSchema
->;
 
 const AdminSubEventRsvpOverrideItemSchema = z.object({
   subEventId: z.string().trim().min(1, 'subEventId is required.'),

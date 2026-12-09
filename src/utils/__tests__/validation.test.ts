@@ -3,13 +3,13 @@ import {
   AdminLoginSchema,
   AdminSetupSchema,
   GuestLoginSchema,
-  GuestPhotoUploadSchema,
-  HEIC_EXTENSIONS,
+  GuestPhotoBatchEnvelopeSchema,
   ScrapeUrlSchema,
-  isHeicExtension,
   safeUrlSchema,
   sanitizeUrl,
+  validateSingleGuestPhotoFile,
 } from '../validation';
+import { isHeicExtension } from '../validationPrimitives';
 
 test('AdminLoginSchema is defined', () => {
   expect(AdminLoginSchema).toBeDefined();
@@ -58,7 +58,7 @@ describe('safeUrlSchema', () => {
   });
 });
 
-describe('GuestPhotoUploadSchema', () => {
+describe('GuestPhotoBatchEnvelopeSchema & validateSingleGuestPhotoFile', () => {
   it('validates valid 10MB JPEG, PNG, WebP, and HEIC/HEIF files', () => {
     const validPng = { size: 1024, type: 'image/png', name: 'photo.png' };
     const validJpeg = { size: 1024, type: 'image/jpeg', name: 'photo.jpg' };
@@ -68,23 +68,28 @@ describe('GuestPhotoUploadSchema', () => {
     const emptyMimeHeic = { size: 1024, type: '', name: 'IMG_1236.heic' };
     const octetStreamHeic = { size: 1024, type: 'application/octet-stream', name: 'IMG_1237.HEIF' };
 
-    expect(HEIC_EXTENSIONS).toEqual(['.heic', '.heif']);
     expect(isHeicExtension('.heic')).toBe(true);
+    expect(isHeicExtension('.heif')).toBe(true);
     expect(isHeicExtension('.jpg')).toBe(false);
 
-    expect(GuestPhotoUploadSchema.safeParse({ file: validPng }).success).toBe(true);
-    expect(GuestPhotoUploadSchema.safeParse({ file: validJpeg }).success).toBe(true);
-    expect(GuestPhotoUploadSchema.safeParse({ file: validWebp }).success).toBe(true);
-    expect(GuestPhotoUploadSchema.safeParse({ file: validHeic }).success).toBe(true);
-    expect(GuestPhotoUploadSchema.safeParse({ file: validHeif }).success).toBe(true);
-    expect(GuestPhotoUploadSchema.safeParse({ file: emptyMimeHeic }).success).toBe(true);
-    expect(GuestPhotoUploadSchema.safeParse({ file: octetStreamHeic }).success).toBe(true);
+    for (const file of [
+      validPng,
+      validJpeg,
+      validWebp,
+      validHeic,
+      validHeif,
+      emptyMimeHeic,
+      octetStreamHeic,
+    ]) {
+      expect(GuestPhotoBatchEnvelopeSchema.safeParse({ file }).success).toBe(true);
+      expect(validateSingleGuestPhotoFile(file).ok).toBe(true);
+    }
   });
 
   it('trims optional uploaderName and caption and enforces length limits', () => {
     const validJpeg = { size: 1024, type: 'image/jpeg', name: 'photo.jpg' };
 
-    const parsed = GuestPhotoUploadSchema.safeParse({
+    const parsed = GuestPhotoBatchEnvelopeSchema.safeParse({
       file: validJpeg,
       uploaderName: '  Aunt Clara  ',
       caption: '  Sparkler send-off!  ',
@@ -95,7 +100,7 @@ describe('GuestPhotoUploadSchema', () => {
       expect(parsed.data.caption).toBe('Sparkler send-off!');
     }
 
-    const blankOptional = GuestPhotoUploadSchema.safeParse({
+    const blankOptional = GuestPhotoBatchEnvelopeSchema.safeParse({
       file: validJpeg,
       uploaderName: '   ',
       caption: '',
@@ -106,13 +111,13 @@ describe('GuestPhotoUploadSchema', () => {
       expect(blankOptional.data.caption).toBeUndefined();
     }
 
-    const longName = GuestPhotoUploadSchema.safeParse({
+    const longName = GuestPhotoBatchEnvelopeSchema.safeParse({
       file: validJpeg,
       uploaderName: 'a'.repeat(101),
     });
     expect(longName.success).toBe(false);
 
-    const longCaption = GuestPhotoUploadSchema.safeParse({
+    const longCaption = GuestPhotoBatchEnvelopeSchema.safeParse({
       file: validJpeg,
       caption: 'c'.repeat(501),
     });
@@ -123,7 +128,7 @@ describe('GuestPhotoUploadSchema', () => {
     const validPng = { size: 1024, type: 'image/png', name: 'photo.png' };
     const validJpeg = { size: 2048, type: 'image/jpeg', name: 'photo.jpg' };
 
-    const batchResult = GuestPhotoUploadSchema.safeParse({ files: [validPng, validJpeg] });
+    const batchResult = GuestPhotoBatchEnvelopeSchema.safeParse({ files: [validPng, validJpeg] });
     expect(batchResult.success).toBe(true);
     if (batchResult.success) {
       expect(batchResult.data.files).toHaveLength(2);
@@ -134,7 +139,7 @@ describe('GuestPhotoUploadSchema', () => {
     const validPng = { size: 1024, type: 'image/png', name: 'photo.png' };
     const elevenFiles = Array(11).fill(validPng);
 
-    const result = GuestPhotoUploadSchema.safeParse({ files: elevenFiles });
+    const result = GuestPhotoBatchEnvelopeSchema.safeParse({ files: elevenFiles });
     expect(result.success).toBe(false);
     if (!result.success) {
       expect(result.error.issues[0].message).toBe('Maximum 10 photos allowed per upload');
@@ -142,7 +147,7 @@ describe('GuestPhotoUploadSchema', () => {
   });
 
   it('rejects empty file payloads', () => {
-    const result = GuestPhotoUploadSchema.safeParse({ files: [] });
+    const result = GuestPhotoBatchEnvelopeSchema.safeParse({ files: [] });
     expect(result.success).toBe(false);
     if (!result.success) {
       expect(result.error.issues[0].message).toBe('No file provided');
@@ -151,32 +156,30 @@ describe('GuestPhotoUploadSchema', () => {
 
   it('rejects files exceeding 10MB', () => {
     const oversized = { size: 10 * 1024 * 1024 + 1, type: 'image/png', name: 'photo.png' };
-    const result = GuestPhotoUploadSchema.safeParse({ file: oversized });
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0].message).toBe('File size exceeds 10MB limit');
+    const result = validateSingleGuestPhotoFile(oversized);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.canonicalError).toBe('File size exceeds 10MB limit');
     }
   });
 
   it('rejects unsupported file formats', () => {
     const pdfFile = { size: 1024, type: 'application/pdf', name: 'doc.pdf' };
-    const result = GuestPhotoUploadSchema.safeParse({ file: pdfFile });
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0].message).toBe(
+    const result = validateSingleGuestPhotoFile(pdfFile);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.canonicalError).toBe(
         'Invalid file format. Only JPEG, PNG, WebP, and HEIC images are allowed'
       );
     }
   });
 
-  it('rejects batch if any file extension does not match declared MIME type', () => {
-    const validPng = { size: 1024, type: 'image/png', name: 'photo.png' };
+  it('rejects file whose extension does not match declared MIME type', () => {
     const mismatched = { size: 1024, type: 'image/jpeg', name: 'photo.png' };
-
-    const result = GuestPhotoUploadSchema.safeParse({ files: [validPng, mismatched] });
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0].message).toBe('File extension does not match the declared MIME type');
+    const result = validateSingleGuestPhotoFile(mismatched);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.canonicalError).toBe('File extension does not match the declared MIME type');
     }
   });
 });

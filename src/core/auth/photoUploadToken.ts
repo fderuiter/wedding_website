@@ -312,26 +312,6 @@ export async function getSignedPhotoUploadSession(
   return verified ? verified.payload : null;
 }
 
-/**
- * Builds a signed deep-linked photo upload URL for QR codes on slideshows and printed cards.
- */
-export async function buildSignedPhotoUploadUrl(
-  baseUrl: string | null | undefined,
-  tokenVersion?: number,
-  tenantClaims?: TenantTokenClaims
-): Promise<{ token: string; uploadUrl: string }> {
-  const token = await signPhotoQrLinkToken({
-    v: tokenVersion,
-    ...(tenantClaims?.siteId !== undefined ? { siteId: tenantClaims.siteId } : {}),
-    ...(tenantClaims && 'subdomain' in tenantClaims && tenantClaims.subdomain !== undefined
-      ? { subdomain: tenantClaims.subdomain }
-      : {}),
-  });
-  const cleanBaseUrl = (baseUrl ?? '').trim().replace(/\/+$/, '');
-  const uploadUrl = `${cleanBaseUrl}/photos?${PHOTO_QR_QUERY_PARAM}=${encodeURIComponent(token)}`;
-  return { token, uploadUrl };
-}
-
 interface HeaderLike {
   get(name: string): string | null | undefined;
 }

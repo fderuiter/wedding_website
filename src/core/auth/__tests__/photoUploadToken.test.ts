@@ -6,7 +6,7 @@ import {
   GUEST_PHOTO_SESSION_MAX_AGE_SECONDS,
   PHOTO_QR_LINK_TTL_MS,
   PHOTO_QR_QUERY_PARAM,
-  buildSignedPhotoUploadUrl,
+  buildDualOriginPhotoQrUrlsFromHeaders,
   getSignedPhotoUploadSession,
   isPhotoScopedApiRoute,
   isPhotoScopedPagePath,
@@ -50,13 +50,20 @@ describe('Photo Upload Scoped Tokens & Cross-Cookie Non-Replayability', () => {
     });
   });
 
-  it('builds a signed deep-linked photo upload URL and strips trailing slashes from baseUrl', async () => {
-    const { token, uploadUrl } = await buildSignedPhotoUploadUrl('https://wedding.example.com///', 2);
-    expect(uploadUrl).toBe(
-      `https://wedding.example.com/photos?${PHOTO_QR_QUERY_PARAM}=${encodeURIComponent(token)}`
-    );
+  it('builds a signed deep-linked photo upload URL and strips trailing slashes from configuredBaseUrl', async () => {
+    const { uploadUrl, configuredUploadUrl } = await buildDualOriginPhotoQrUrlsFromHeaders({
+      configuredBaseUrl: 'https://wedding.example.com///',
+      version: 2,
+      tenantClaims: {},
+    });
+    expect(configuredUploadUrl).toBe(uploadUrl);
+    const parsedUrl = new URL(uploadUrl);
+    expect(parsedUrl.origin).toBe('https://wedding.example.com');
+    expect(parsedUrl.pathname).toBe('/photos');
+    const token = parsedUrl.searchParams.get(PHOTO_QR_QUERY_PARAM);
+    expect(token).toBeTruthy();
 
-    const payload = await verifyPhotoQrLinkToken(token);
+    const payload = await verifyPhotoQrLinkToken(token!);
     expect(payload?.v).toBe(2);
     expect(payload?.purpose).toBe('photo_qr_link');
   });

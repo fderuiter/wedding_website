@@ -3,7 +3,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import HeartClient from '../HeartClient';
-import { HEART_FONT_URL } from '../constants';
+import { resolveHeartFontUrl } from '../constants';
 import nextConfig from '../../../../next.config';
 import {
   buildContentSecurityPolicy,
@@ -956,13 +956,14 @@ describe('HeartPage', () => {
     });
   });
 
-  it('passes HEART_FONT_URL to all partner Text meshes, enforces nonced + wasm/blob CSP via buildContentSecurityPolicy, and scopes next.config.ts to static security headers', async () => {
+  it('passes resolveHeartFontUrl() to all partner Text meshes, enforces nonced + wasm/blob CSP via buildContentSecurityPolicy, and scopes next.config.ts to static security headers', async () => {
     render(<HeartPage />);
 
+    const expectedFontUrl = resolveHeartFontUrl();
     const textMeshes = screen.getAllByTestId('text');
     expect(textMeshes.length).toBeGreaterThanOrEqual(2);
     for (const mesh of textMeshes) {
-      expect(mesh).toHaveAttribute('data-font', HEART_FONT_URL);
+      expect(mesh).toHaveAttribute('data-font', expectedFontUrl);
     }
 
     expect(typeof nextConfig.headers).toBe('function');

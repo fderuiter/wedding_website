@@ -1,7 +1,6 @@
 export {
   ASSET_METADATA_REGISTRY,
   ASSET_METADATA_LIST,
-  type AssetPresetMetadata,
 } from './assetMetadata';
 export {
   ANIMATION_REGISTRY,
