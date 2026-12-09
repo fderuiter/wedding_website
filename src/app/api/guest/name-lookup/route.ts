@@ -20,6 +20,7 @@ import {
   parseGuestLookupFullName,
 } from '@/utils/guestSignInRecovery';
 import { GuestNameLookupSchema } from '@/utils/validation';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
 const UNIFORM_NOT_FOUND_MESSAGE =
@@ -216,14 +217,14 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   if (matchedInvitations.length > 1) {
     const rawVerifier = schemaResult.data.verifier?.trim() ?? '';
     if (!rawVerifier) {
-      return NextResponse.json(
+      return apiJson(
         {
           success: false,
           status: 'disambiguation_required',
           requiresVerifier: true,
           message: DISAMBIGUATION_REQUIRED_MESSAGE,
         },
-        { status: 200, headers: PRIVATE_SESSION_HEADERS }
+        { status: 200, headers: PRIVATE_SESSION_HEADERS, skipAuthLockout: true }
       );
     }
 
@@ -259,7 +260,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     includeBootstrap,
   });
 
-  const response = NextResponse.json(
+  const response = apiJson(
     {
       success: true,
       status: 'authenticated',

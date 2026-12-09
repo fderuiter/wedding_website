@@ -430,3 +430,181 @@ describe('MediaRepository.createGuestPhotosBatch', () => {
   });
 });
 
+describe('MediaRepository indexed $queryRaw paths and parallel enrichment', () => {
+  it('runs ContentNode mediaId lookup and entity-binding UNION query concurrently via Promise.all in getAllMedia', async () => {
+    const now = new Date('2026-06-20T12:00:00.000Z');
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let resolveFirst!: (_value: unknown) => void;
+    let resolveSecond!: (_value: unknown) => void;
+
+    const queryRaw = jest.fn().mockImplementation((sqlArg: { strings?: string[]; sql?: string }) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const sqlText = Array.isArray(sqlArg?.strings) ? sqlArg.strings.join('') : String(sqlArg?.sql ?? '');
+      if (sqlText.includes('FROM') && sqlText.includes('ContentNode')) {
+        return new Promise((resolve) => {
+          resolveFirst = (val) => {
+            inFlight -= 1;
+            resolve(val);
+          };
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = (val) => {
+          inFlight -= 1;
+          resolve(val);
+        };
+      });
+    });
+
+    const mockClient = {
+      $queryRaw: queryRaw,
+      media: {
+        count: jest.fn().mockResolvedValue(2),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'media-1',
+            url: '/uploads/photos/one.jpg',
+            altText: 'One',
+            isDecorative: false,
+            isSample: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'media-2',
+            url: '/uploads/photos/two.jpg',
+            altText: 'Two',
+            isDecorative: false,
+            isSample: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ]),
+      },
+    };
+
+    const repo = new MediaRepository(mockClient);
+    const pendingResult = repo.getAllMedia({ page: 1, limit: 20 });
+
+    // Wait for media.findMany + count to settle and launch both enrichment queries
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(maxInFlight).toBe(2);
+
+    resolveFirst([
+      {
+        tags: ['gallery'],
+        data: {
+          mediaId: 'media-1',
+          url: '/uploads/photos/one.jpg',
+          status: 'APPROVED',
+          isVisible: true,
+          publishToGallery: true,
+          caption: 'First dance',
+        },
+      },
+    ]);
+    resolveSecond([{ mediaId: 'media-2' }]);
+
+    const result = await pendingResult;
+    expect(result.data).toHaveLength(2);
+    expect(result.data[0].publishToGallery).toBe(true);
+    expect(result.data[0].caption).toBe('First dance');
+    expect(result.data[1].publishToGallery).toBe(false);
+    expect(result.data[1].exportEligible).toBe(false);
+  });
+
+  it('uses indexed ("data"->>\'mediaId\') SQL lookup via tx.$queryRaw in updateMedia and deleteMedia', async () => {
+    const now = new Date('2026-06-20T12:00:00.000Z');
+    const queryRaw = jest.fn().mockResolvedValue([
+      {
+        id: 'photo-node-raw-1',
+        type: 'Photo',
+        tags: ['gallery'],
+        data: {
+          mediaId: 'media-raw-1',
+          url: '/uploads/photos/raw-1.jpg',
+          status: 'APPROVED',
+          isVisible: true,
+        },
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      },
+    ]);
+
+    const txClient = {
+      $queryRaw: queryRaw,
+      media: {
+        update: jest.fn().mockResolvedValue({
+          id: 'media-raw-1',
+          url: '/uploads/photos/raw-1.jpg',
+          altText: 'Updated alt',
+          isDecorative: false,
+          isSample: false,
+          createdAt: now,
+          updatedAt: now,
+        }),
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'media-raw-1',
+          weddingPartyMembers: [],
+          attractions: [],
+          registryItems: [],
+        }),
+        delete: jest.fn().mockResolvedValue({
+          id: 'media-raw-1',
+          url: '/uploads/photos/raw-1.jpg',
+          altText: 'Updated alt',
+          isDecorative: false,
+          isSample: false,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      },
+      contentNode: {
+        findMany: jest.fn(),
+        update: jest.fn().mockResolvedValue({
+          id: 'photo-node-raw-1',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            mediaId: 'media-raw-1',
+            url: '/uploads/photos/raw-1.jpg',
+            altText: 'Updated alt',
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: now,
+          updatedAt: now,
+        }),
+        delete: jest.fn().mockResolvedValue({ id: 'photo-node-raw-1' }),
+      },
+      snapshotVersion: {
+        create: jest.fn().mockResolvedValue({ id: 'snap-1' }),
+      },
+    };
+
+    const mockClient = {
+      $transaction: jest.fn(async (fn: (_tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    };
+
+    const repo = new MediaRepository(mockClient);
+
+    await repo.updateMedia('media-raw-1', { altText: 'Updated alt' }, 'Admin');
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(txClient.contentNode.findMany).not.toHaveBeenCalled();
+    const updateSqlArg = queryRaw.mock.calls[0][0];
+    const updateSqlText = Array.isArray(updateSqlArg?.strings)
+      ? updateSqlArg.strings.join('')
+      : String(updateSqlArg?.sql ?? '');
+    expect(updateSqlText).toContain('("data"->>\'mediaId\') =');
+
+    await repo.deleteMedia('media-raw-1', 'Admin');
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(txClient.contentNode.findMany).not.toHaveBeenCalled();
+    expect(txClient.contentNode.delete).toHaveBeenCalledWith({ where: { id: 'photo-node-raw-1' } });
+  });
+});
+

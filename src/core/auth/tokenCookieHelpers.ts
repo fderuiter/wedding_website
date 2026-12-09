@@ -10,6 +10,7 @@ import {
 import { resolveRequestProtocol } from '@/utils/hostValidation';
 
 const HOST_COOKIE_PREFIX = '__Host-';
+const textEncoder = new TextEncoder();
 
 interface ReadRequestCookieOptions {
   suppressErrors?: boolean;
@@ -187,9 +188,8 @@ export async function verifyCompactToken<T extends object = Record<string, unkno
 
   try {
     const expectedSignature = await hmacSha256(secret, data);
-    const encoder = new TextEncoder();
-    const signatureBuffer = encoder.encode(signature);
-    const expectedSignatureBuffer = encoder.encode(expectedSignature);
+    const signatureBuffer = textEncoder.encode(signature);
+    const expectedSignatureBuffer = textEncoder.encode(expectedSignature);
 
     if (!timingSafeEqualJS(signatureBuffer, expectedSignatureBuffer)) {
       return null;

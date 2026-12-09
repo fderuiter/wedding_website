@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { apiClient } from '@/lib/apiClient';
 import { isValidStripePublishableKey, type StripeCapability } from '@/lib/stripe.client';
 import { isFeatureEnabled } from '@/lib/modules';
@@ -8,6 +8,7 @@ import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import { useGuestSession } from '../context/GuestSessionContext';
 import type {
+  RegistryCapabilitiesData,
   RegistryGiftAccessTier,
   RegistryShippingAddress,
   ShippingDisclosureTier,
@@ -61,6 +62,37 @@ function getClientEnvCapabilityFallback(): NormalizedCapabilities {
   };
 }
 
+function normalizeCapabilitiesPayload(res: RegistryCapabilitiesPayload): NormalizedCapabilities {
+  const resolvedAddress = res.shippingAddress ?? null;
+  return {
+    cardCheckoutEnabled: res.cardCheckoutEnabled,
+    stripePublishableKey: res.stripePublishableKey ?? null,
+    groupGiftingEnabled:
+      typeof res.groupGiftingEnabled === 'boolean' ? res.groupGiftingEnabled : true,
+    giftAccessTier:
+      res.giftAccessTier === 'INVITED_HOUSEHOLDS'
+        ? 'INVITED_HOUSEHOLDS'
+        : 'PASSCODE_GUESTS',
+    shippingDisclosureTier:
+      res.shippingDisclosureTier === 'INVITED_HOUSEHOLDS' ||
+      res.shippingDisclosureTier === 'POST_CLAIM_ONLY'
+        ? res.shippingDisclosureTier
+        : 'PASSCODE_GUESTS',
+    maxPendingReservations:
+      typeof res.maxPendingReservations === 'number' &&
+      Number.isFinite(res.maxPendingReservations)
+        ? Math.min(100, Math.max(1, Math.trunc(res.maxPendingReservations)))
+        : 5,
+    defaultPaymentHandleType: res.defaultPaymentHandleType ?? null,
+    defaultPaymentHandle: res.defaultPaymentHandle ?? null,
+    hasShippingAddress:
+      typeof res.hasShippingAddress === 'boolean'
+        ? res.hasShippingAddress
+        : Boolean(resolvedAddress),
+    shippingAddress: resolvedAddress,
+  };
+}
+
 interface RegistryCapabilitiesState extends NormalizedCapabilities {
   isCapabilitiesLoading: boolean;
 }
@@ -75,20 +107,36 @@ interface InternalCapabilitiesState extends NormalizedCapabilities {
  * site-wide default payment handle fallback, access tiers, and authenticated shipping details.
  */
 export function useRegistryCapabilities(
-  options: { enabled?: boolean } = {}
+  options: { enabled?: boolean; initialCapabilities?: RegistryCapabilitiesData | null } = {}
 ): RegistryCapabilitiesState {
-  const { enabled = true } = options;
+  const { enabled = true, initialCapabilities } = options;
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);
-  const { isVerified, invitationCode, hasPasscodeSession } = useGuestSession();
+  const {
+    isVerified,
+    invitationCode,
+    hasPasscodeSession,
+    isLoading: isSessionLoading,
+  } = useGuestSession();
   const [refreshTick, setRefreshTick] = useState(0);
   const [state, setState] = useState<InternalCapabilitiesState>(() => {
+    if (initialCapabilities) {
+      return {
+        ...normalizeCapabilitiesPayload(initialCapabilities),
+        hasLoaded: true,
+      };
+    }
     const fallback = getClientEnvCapabilityFallback();
     return {
       ...fallback,
       hasLoaded: process.env.NODE_ENV === 'test',
     };
   });
+  const initialSessionSignatureRef = useRef<string | null>(
+    initialCapabilities
+      ? `${isVerified}:${invitationCode}:${hasPasscodeSession}:0`
+      : null
+  );
 
   useEffect(() => {
     if (!enabled || isDemoMode || typeof window === 'undefined') {
@@ -109,8 +157,16 @@ export function useRegistryCapabilities(
   }, [enabled, isDemoMode]);
 
   useEffect(() => {
-    if (!enabled || isDemoMode) {
+    if (!enabled || isDemoMode || isSessionLoading) {
       return;
+    }
+
+    const currentSignature = `${isVerified}:${invitationCode}:${hasPasscodeSession}:${refreshTick}`;
+    if (initialSessionSignatureRef.current !== null) {
+      if (initialSessionSignatureRef.current === currentSignature) {
+        return;
+      }
+      initialSessionSignatureRef.current = null;
     }
 
     let active = true;
@@ -121,34 +177,7 @@ export function useRegistryCapabilities(
       try {
         const res = await apiClient.get<RegistryCapabilitiesPayload>('/api/registry/capabilities');
         if (res && typeof res.cardCheckoutEnabled === 'boolean') {
-          const resolvedAddress = res.shippingAddress ?? null;
-          resolved = {
-            cardCheckoutEnabled: res.cardCheckoutEnabled,
-            stripePublishableKey: res.stripePublishableKey ?? null,
-            groupGiftingEnabled:
-              typeof res.groupGiftingEnabled === 'boolean' ? res.groupGiftingEnabled : true,
-            giftAccessTier:
-              res.giftAccessTier === 'INVITED_HOUSEHOLDS'
-                ? 'INVITED_HOUSEHOLDS'
-                : 'PASSCODE_GUESTS',
-            shippingDisclosureTier:
-              res.shippingDisclosureTier === 'INVITED_HOUSEHOLDS' ||
-              res.shippingDisclosureTier === 'POST_CLAIM_ONLY'
-                ? res.shippingDisclosureTier
-                : 'PASSCODE_GUESTS',
-            maxPendingReservations:
-              typeof res.maxPendingReservations === 'number' &&
-              Number.isFinite(res.maxPendingReservations)
-                ? Math.min(100, Math.max(1, Math.trunc(res.maxPendingReservations)))
-                : 5,
-            defaultPaymentHandleType: res.defaultPaymentHandleType ?? null,
-            defaultPaymentHandle: res.defaultPaymentHandle ?? null,
-            hasShippingAddress:
-              typeof res.hasShippingAddress === 'boolean'
-                ? res.hasShippingAddress
-                : Boolean(resolvedAddress),
-            shippingAddress: resolvedAddress,
-          };
+          resolved = normalizeCapabilitiesPayload(res);
         }
       } catch {
         resolved = fallback;
@@ -183,7 +212,15 @@ export function useRegistryCapabilities(
     return () => {
       active = false;
     };
-  }, [enabled, isDemoMode, isVerified, invitationCode, hasPasscodeSession, refreshTick]);
+  }, [
+    enabled,
+    isDemoMode,
+    isSessionLoading,
+    isVerified,
+    invitationCode,
+    hasPasscodeSession,
+    refreshTick,
+  ]);
 
   if (enabled && isDemoMode && demo) {
     const demoGroupGiftingEnabled = isFeatureEnabled(

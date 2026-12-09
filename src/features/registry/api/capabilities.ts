@@ -1,29 +1,54 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getAppConfig } from '@/lib/config';
-import { isFeatureEnabled } from '@/lib/modules';
+import { isFeatureEnabled, type ModuleConfig } from '@/lib/modules';
 import { ApiError } from '@/utils/ApiError';
 import { getStripeCapability } from '@/lib/stripe';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { registryService } from '../service';
-import type { RegistryGiftAccessTier, ShippingDisclosureTier } from '../types';
+import type {
+  ActiveCatalogCapabilitiesSummary,
+  RegistryCapabilitiesData,
+  RegistryGiftAccessTier,
+  ShippingDisclosureTier,
+} from '../types';
 import { extractShippingAddressFromConfig } from '../utils/paymentUrls';
 
-export const GET = withApiMiddleware(async (request?: NextRequest) => {
-  const [config, isAdmin, isPasscodeGuest, guestSession, catalogSummary] = await Promise.all([
-    getAppConfig(),
-    request ? isAdminRequest(request) : Promise.resolve(false),
-    request ? isGuestRequest(request) : Promise.resolve(false),
-    request ? getGuestInviteSession(request) : Promise.resolve(null),
-    registryService.getActiveCatalogCapabilitiesSummary(),
-  ]);
+interface RegistryCapabilitiesConfigInput {
+  modules?: Partial<ModuleConfig> | null;
+  registryGiftAccessTier?: string | null;
+  shippingDisclosureTier?: string | null;
+  maxPendingReservations?: number | null;
+  defaultPaymentHandle?: string | null;
+  defaultPaymentHandleType?: string | null;
+  shippingRecipientName?: string | null;
+  shippingAddressLine1?: string | null;
+  shippingAddressLine2?: string | null;
+  shippingCity?: string | null;
+  shippingState?: string | null;
+  shippingZip?: string | null;
+  shippingCountry?: string | null;
+  shippingPhone?: string | null;
+  shippingDeliveryNotes?: string | null;
+}
 
-  if (!isFeatureEnabled('registry', config.modules)) {
-    throw new ApiError(404, "Feature 'registry' is disabled");
-  }
+export interface BuildRegistryCapabilitiesParams {
+  config: RegistryCapabilitiesConfigInput;
+  isAdmin: boolean;
+  isPasscodeGuest: boolean;
+  guestSession: { code?: string | null } | null;
+  catalogSummary: ActiveCatalogCapabilitiesSummary;
+}
 
+export function buildRegistryCapabilities({
+  config,
+  isAdmin,
+  isPasscodeGuest,
+  guestSession,
+  catalogSummary,
+}: BuildRegistryCapabilitiesParams): RegistryCapabilitiesData {
   const capability = getStripeCapability();
 
   const giftAccessTier: RegistryGiftAccessTier =
@@ -79,22 +104,44 @@ export const GET = withApiMiddleware(async (request?: NextRequest) => {
         canUseGiftAccessByTier &&
         catalogSummary.hasActiveFundsOrGroupGifts));
 
+  return {
+    ...capability,
+    groupGiftingEnabled,
+    giftAccessTier,
+    shippingDisclosureTier,
+    maxPendingReservations,
+    hasShippingAddress,
+    ...(canViewDefaultPaymentHandle
+      ? {
+        defaultPaymentHandle,
+        defaultPaymentHandleType: defaultPaymentHandleType || null,
+      }
+      : {}),
+    ...(canViewShippingAddress ? { shippingAddress: shippingCandidate } : {}),
+  };
+}
+
+export const GET = withApiMiddleware(async (request?: NextRequest) => {
+  const [config, isAdmin, isPasscodeGuest, guestSession, catalogSummary] = await Promise.all([
+    getAppConfig(),
+    request ? isAdminRequest(request) : Promise.resolve(false),
+    request ? isGuestRequest(request) : Promise.resolve(false),
+    request ? getGuestInviteSession(request) : Promise.resolve(null),
+    registryService.getActiveCatalogCapabilitiesSummary(),
+  ]);
+
+  if (!isFeatureEnabled('registry', config.modules)) {
+    throw new ApiError(404, "Feature 'registry' is disabled");
+  }
+
   return NextResponse.json({
     success: true,
-    data: {
-      ...capability,
-      groupGiftingEnabled,
-      giftAccessTier,
-      shippingDisclosureTier,
-      maxPendingReservations,
-      hasShippingAddress,
-      ...(canViewDefaultPaymentHandle
-        ? {
-          defaultPaymentHandle,
-          defaultPaymentHandleType: defaultPaymentHandleType || null,
-        }
-        : {}),
-      ...(canViewShippingAddress ? { shippingAddress: shippingCandidate } : {}),
-    },
+    data: buildRegistryCapabilities({
+      config,
+      isAdmin,
+      isPasscodeGuest,
+      guestSession,
+      catalogSummary,
+    }),
   });
 });

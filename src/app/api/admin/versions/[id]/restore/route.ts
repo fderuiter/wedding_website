@@ -28,6 +28,7 @@ import {
 import { parseScene3dConfigWithLegacyMigration } from '@/lib/scene3d';
 import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
+import { invalidateAppConfigCache } from '@/lib/appConfigCache';
 
 const BATCH_SUMMARY_IDS = BATCH_SUMMARY_ENTITY_IDS;
 
@@ -594,6 +595,7 @@ export const POST = withApiMiddleware(
             features: parsedFeatures.data as Prisma.InputJsonValue,
           },
         });
+        invalidateAppConfigCache(version.entityId);
       } else {
         validateAppConfigSnapshotFields(snapshotData);
         const translatedConfig = translateAppConfigSnapshot(
@@ -630,6 +632,13 @@ export const POST = withApiMiddleware(
           where: { id: version.entityId },
           update: updatePayload as Prisma.AppConfigUpdateInput,
           create: createPayload as Prisma.AppConfigCreateInput,
+        });
+        invalidateAppConfigCache({
+          id: version.entityId,
+          subdomain:
+            typeof validatedConfig.data.subdomain === 'string'
+              ? validatedConfig.data.subdomain
+              : null,
         });
       }
     } else if (

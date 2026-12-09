@@ -20,10 +20,15 @@ import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useTheme } from '@/components/ThemeProvider';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
+import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
 import { useIsAnyGuestDraftDirty } from '@/utils/guestDraftSync';
 
-function GuestAddressPageInner() {
+interface GuestPortalClientProps {
+  preloadedSession?: HomepageScheduleSessionSnapshot | null;
+}
+
+function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
   const {
     state,
     handleValidateCode,
@@ -40,7 +45,7 @@ function GuestAddressPageInner() {
     isSaving,
     isAuthenticated,
     isAddressDirty,
-  } = useGuestAddressPortal();
+  } = useGuestAddressPortal({ preloadedSession });
   const theme = useTheme();
   const toastContext = useOptionalToast();
   const isOtherDraftDirty = useIsAnyGuestDraftDirty(!isAddressDirty);
@@ -913,13 +918,13 @@ function GuestAddressPageInner() {
   );
 }
 
-export default function GuestAddressPage() {
+export default function GuestAddressPage({ preloadedSession }: GuestPortalClientProps = {}) {
   if (typeof EnsureToastProvider === 'function') {
     return (
       <EnsureToastProvider>
-        <GuestAddressPageInner />
+        <GuestAddressPageInner preloadedSession={preloadedSession} />
       </EnsureToastProvider>
     );
   }
-  return <GuestAddressPageInner />;
+  return <GuestAddressPageInner preloadedSession={preloadedSession} />;
 }

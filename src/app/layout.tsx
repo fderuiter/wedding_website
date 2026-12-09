@@ -27,8 +27,8 @@ import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { verifyGuestInternalHeaders } from '@/core/auth/guestHeaderSignature';
 import {
-  enforceActiveGuestPageSession,
   getGuestInviteSession,
+  resolveEnforcedGuestPageSession,
 } from '@/core/auth/guestInviteSession';
 import { logisticsService } from '@/features/logistics';
 import { isFeatureEnabled } from '@/lib/modules';
@@ -117,14 +117,30 @@ export default async function RootLayout({
   let cspNonce: string | undefined;
   let requestPathname: string | null = null;
   if (!isStaticExport) {
-    await enforceActiveGuestPageSession();
+    const enforcedSession = await resolveEnforcedGuestPageSession();
 
     try {
-      isAdminSession = await isAdminRequest();
-      isAuthenticated =
-        isAdminSession ||
-        (await isGuestRequest()) ||
-        Boolean(await getGuestInviteSession());
+      isAdminSession =
+        enforcedSession.isAdmin !== undefined
+          ? enforcedSession.isAdmin
+          : await isAdminRequest();
+      if (isAdminSession) {
+        isAuthenticated = true;
+      } else {
+        const isGuestSession =
+          enforcedSession.isGuest !== undefined
+            ? enforcedSession.isGuest
+            : await isGuestRequest();
+        if (isGuestSession) {
+          isAuthenticated = true;
+        } else {
+          const inviteSession =
+            enforcedSession.inviteSession !== undefined
+              ? enforcedSession.inviteSession
+              : await getGuestInviteSession();
+          isAuthenticated = Boolean(inviteSession);
+        }
+      }
     } catch {
       isAdminSession = false;
       isAuthenticated = false;
@@ -147,7 +163,10 @@ export default async function RootLayout({
       if (isValidCspNonce(rawNonce)) {
         cspNonce = rawNonce;
       }
-      const verifiedHeaders = await verifyGuestInternalHeaders(headerStore);
+      const verifiedHeaders =
+        enforcedSession.verifiedHeaders != null
+          ? enforcedSession.verifiedHeaders
+          : await verifyGuestInternalHeaders(headerStore);
       if (verifiedHeaders.valid && verifiedHeaders.callbackUrl) {
         const rawPath = verifiedHeaders.callbackUrl.split(/[?#]/)[0] || '/';
         requestPathname = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath;
