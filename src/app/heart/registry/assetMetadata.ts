@@ -1,10 +1,10 @@
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
-import { SCENE_3D_ASSET_METADATA } from '@/lib/theme/scene3dPresets';
+import {
+  SCENE_3D_ASSET_METADATA,
+  type Scene3DAssetPresetMeta,
+} from '@/lib/theme/scene3dPresets';
 
-export interface AssetPresetMetadata {
-  id: Scene3DAssetId;
-  label: string;
-  description: string;
+export interface AssetPresetMetadata extends Scene3DAssetPresetMeta {
   breakable: boolean;
   geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
 }

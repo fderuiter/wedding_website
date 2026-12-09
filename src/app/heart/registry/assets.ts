@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import type { ThemeExtrusion } from '@/components/ThemeProvider';
+import type { PerformanceTier } from '../components/HeartScene';
 import { ASSET_METADATA_REGISTRY, type AssetPresetMetadata } from './assetMetadata';
 
 interface AssetPartSpec {
@@ -25,21 +26,79 @@ export interface BuiltAssetResult {
   disposables: THREE.BufferGeometry[];
 }
 
-type AssetBuildOptions = ThemeExtrusion & {
+type AssetBuildOptions = Partial<ThemeExtrusion> & {
   curveSegments?: number;
+  performanceTier?: PerformanceTier;
 };
 
 interface AssetPresetDefinition extends AssetPresetMetadata {
   build: (extrusion?: AssetBuildOptions) => BuiltAssetResult;
 }
 
+const TIER_BEVEL_SEGMENTS_CAP: Record<PerformanceTier, number> = {
+  high: 4,
+  medium: 2,
+  low: 1,
+};
+
+const TIER_HEART_CURVE_SEGMENTS: Record<PerformanceTier, number> = {
+  high: 12,
+  medium: 8,
+  low: 6,
+};
+
+const TIER_RING_SEGMENTS: Record<
+  PerformanceTier,
+  { tubularSegments: number; radialSegments: number }
+> = {
+  high: { tubularSegments: 40, radialSegments: 12 },
+  medium: { tubularSegments: 28, radialSegments: 8 },
+  low: { tubularSegments: 18, radialSegments: 6 },
+};
+
+const TIER_FLORAL_CURVE_SEGMENTS: Record<PerformanceTier, { outer: number; inner: number }> = {
+  high: { outer: 8, inner: 20 },
+  medium: { outer: 5, inner: 14 },
+  low: { outer: 3, inner: 8 },
+};
+
+const TIER_MEDALLION_CURVE_SEGMENTS: Record<PerformanceTier, number> = {
+  high: 28,
+  medium: 18,
+  low: 12,
+};
+
+const TIER_FLUTE_LATHE_SEGMENTS: Record<PerformanceTier, number> = {
+  high: 20,
+  medium: 14,
+  low: 10,
+};
+
+function resolveTierCurveSegments(
+  tierTarget: number,
+  tier: PerformanceTier,
+  requestedCurveSegments?: number,
+): number {
+  if (requestedCurveSegments === undefined) {
+    return tierTarget;
+  }
+  const tierReference = TIER_HEART_CURVE_SEGMENTS[tier];
+  const scale = Math.min(1, Math.max(0.25, requestedCurveSegments / tierReference));
+  return Math.max(2, Math.round(tierTarget * scale));
+}
+
 function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {
+  const tier: PerformanceTier = extrusion?.performanceTier ?? 'high';
   const depth = extrusion?.depth ?? 1.3;
   const bevelEnabled = extrusion?.bevelEnabled ?? true;
-  const bevelSegments = Math.min(extrusion?.bevelSegments ?? 4, 4);
+  const bevelCap = TIER_BEVEL_SEGMENTS_CAP[tier];
+  const bevelSegments = Math.min(extrusion?.bevelSegments ?? bevelCap, bevelCap);
   const bevelThickness = extrusion?.bevelThickness ?? 0.25;
   const bevelSize = extrusion?.bevelSize ?? 0.18;
-  const curveSegments = extrusion?.curveSegments;
+  const curveSegments = Math.min(
+    extrusion?.curveSegments ?? TIER_HEART_CURVE_SEGMENTS[tier],
+    TIER_HEART_CURVE_SEGMENTS[tier],
+  );
 
   const shape = new THREE.Shape();
   shape.moveTo(0, -1.4);
@@ -52,7 +111,7 @@ function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {
     bevelSegments,
     bevelThickness,
     bevelSize,
-    ...(curveSegments !== undefined ? { curveSegments } : {}),
+    curveSegments,
   });
   geom.center();
 
@@ -70,7 +129,9 @@ function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {
   };
 }
 
-function buildInterlockedRings(): BuiltAssetResult {
+function buildInterlockedRings(options?: AssetBuildOptions): BuiltAssetResult {
+  const tier: PerformanceTier = options?.performanceTier ?? 'high';
+  const { tubularSegments, radialSegments } = TIER_RING_SEGMENTS[tier];
   const radius = 1.65;
   const tubeRadius = 0.24;
   const pointCount = 24;
@@ -80,7 +141,7 @@ function buildInterlockedRings(): BuiltAssetResult {
     circlePoints.push(new THREE.Vector3(Math.cos(angle) * radius, Math.sin(angle) * radius, 0));
   }
   const curve = new THREE.CatmullRomCurve3(circlePoints, true);
-  const ringGeom = new THREE.TubeGeometry(curve, 40, tubeRadius, 12, true);
+  const ringGeom = new THREE.TubeGeometry(curve, tubularSegments, tubeRadius, radialSegments, true);
 
   return {
     parts: [
@@ -108,7 +169,30 @@ function buildInterlockedRings(): BuiltAssetResult {
   };
 }
 
-function buildFloralCrest(extrusion?: ThemeExtrusion): BuiltAssetResult {
+function buildFloralCrest(extrusion?: AssetBuildOptions): BuiltAssetResult {
+  const tier: PerformanceTier = extrusion?.performanceTier ?? 'high';
+  const baseDepth = extrusion?.depth ?? 1.3;
+  const outerDepth = Math.min(Math.max(baseDepth * 0.5, 0.25), 1.5);
+  const centerDepth = outerDepth + 0.25;
+  const bevelEnabled = extrusion?.bevelEnabled ?? true;
+  const bevelCap = TIER_BEVEL_SEGMENTS_CAP[tier];
+  const bevelSegments = Math.min(extrusion?.bevelSegments ?? 2, bevelCap);
+  const outerBevelThickness = Math.min(Math.max((extrusion?.bevelThickness ?? 0.25) * 0.64, 0), 0.4);
+  const centerBevelThickness = outerBevelThickness * 0.75;
+  const outerBevelSize = Math.min(Math.max((extrusion?.bevelSize ?? 0.18) * (2 / 3), 0), 0.34);
+  const centerBevelSize = outerBevelSize * (2 / 3);
+  const floralCurveBudget = TIER_FLORAL_CURVE_SEGMENTS[tier];
+  const outerCurveSegments = resolveTierCurveSegments(
+    floralCurveBudget.outer,
+    tier,
+    extrusion?.curveSegments,
+  );
+  const innerCurveSegments = resolveTierCurveSegments(
+    floralCurveBudget.inner,
+    tier,
+    extrusion?.curveSegments,
+  );
+
   const petals = 8;
   const outerRadius = 2.35;
   const innerRadius = 1.45;
@@ -134,24 +218,24 @@ function buildFloralCrest(extrusion?: ThemeExtrusion): BuiltAssetResult {
   shape.closePath();
 
   const outerGeom = new THREE.ExtrudeGeometry(shape, {
-    depth: Math.min(extrusion?.depth ?? 0.65, 0.8),
-    bevelEnabled: true,
-    bevelSegments: 2,
-    bevelThickness: 0.16,
-    bevelSize: 0.12,
-    curveSegments: 8,
+    depth: outerDepth,
+    bevelEnabled,
+    bevelSegments,
+    bevelThickness: outerBevelThickness,
+    bevelSize: outerBevelSize,
+    curveSegments: outerCurveSegments,
   });
   outerGeom.center();
 
   const innerCircle = new THREE.Shape();
   innerCircle.absarc(0, 0, 1.25, 0, Math.PI * 2, false);
   const centerGeom = new THREE.ExtrudeGeometry(innerCircle, {
-    depth: 0.9,
-    bevelEnabled: true,
-    bevelSegments: 2,
-    bevelThickness: 0.12,
-    bevelSize: 0.08,
-    curveSegments: 20,
+    depth: centerDepth,
+    bevelEnabled,
+    bevelSegments,
+    bevelThickness: centerBevelThickness,
+    bevelSize: centerBevelSize,
+    curveSegments: innerCurveSegments,
   });
   centerGeom.center();
 
@@ -169,17 +253,34 @@ function buildFloralCrest(extrusion?: ThemeExtrusion): BuiltAssetResult {
   };
 }
 
-function buildMonogramMedallion(extrusion?: ThemeExtrusion): BuiltAssetResult {
+function buildMonogramMedallion(extrusion?: AssetBuildOptions): BuiltAssetResult {
+  const tier: PerformanceTier = extrusion?.performanceTier ?? 'high';
+  const baseDepth = extrusion?.depth ?? 1.3;
+  const discDepth = Math.min(Math.max(baseDepth * 0.4, 0.2), 1.2);
+  const rimDepth = discDepth + 0.22;
+  const bevelEnabled = extrusion?.bevelEnabled ?? true;
+  const bevelCap = TIER_BEVEL_SEGMENTS_CAP[tier];
+  const bevelSegments = Math.min(extrusion?.bevelSegments ?? 2, bevelCap);
+  const discBevelThickness = Math.min(Math.max((extrusion?.bevelThickness ?? 0.25) * 0.56, 0), 0.35);
+  const rimBevelThickness = discBevelThickness * 0.57;
+  const discBevelSize = Math.min(Math.max((extrusion?.bevelSize ?? 0.18) * (2 / 3), 0), 0.34);
+  const rimBevelSize = discBevelSize * 0.5;
+  const curveSegments = resolveTierCurveSegments(
+    TIER_MEDALLION_CURVE_SEGMENTS[tier],
+    tier,
+    extrusion?.curveSegments,
+  );
+
   const discShape = new THREE.Shape();
   discShape.absarc(0, 0, 2.2, 0, Math.PI * 2, false);
 
   const discGeom = new THREE.ExtrudeGeometry(discShape, {
-    depth: Math.min(extrusion?.depth ?? 0.5, 0.65),
-    bevelEnabled: true,
-    bevelSegments: 2,
-    bevelThickness: 0.14,
-    bevelSize: 0.12,
-    curveSegments: 28,
+    depth: discDepth,
+    bevelEnabled,
+    bevelSegments,
+    bevelThickness: discBevelThickness,
+    bevelSize: discBevelSize,
+    curveSegments,
   });
   discGeom.center();
 
@@ -190,12 +291,12 @@ function buildMonogramMedallion(extrusion?: ThemeExtrusion): BuiltAssetResult {
   rimShape.holes.push(rimHole);
 
   const rimGeom = new THREE.ExtrudeGeometry(rimShape, {
-    depth: 0.72,
-    bevelEnabled: true,
-    bevelSegments: 2,
-    bevelThickness: 0.08,
-    bevelSize: 0.06,
-    curveSegments: 28,
+    depth: rimDepth,
+    bevelEnabled,
+    bevelSegments,
+    bevelThickness: rimBevelThickness,
+    bevelSize: rimBevelSize,
+    curveSegments,
   });
   rimGeom.center();
 
@@ -213,7 +314,9 @@ function buildMonogramMedallion(extrusion?: ThemeExtrusion): BuiltAssetResult {
   };
 }
 
-function buildChampagneFlutes(): BuiltAssetResult {
+function buildChampagneFlutes(options?: AssetBuildOptions): BuiltAssetResult {
+  const tier: PerformanceTier = options?.performanceTier ?? 'high';
+  const latheSegments = TIER_FLUTE_LATHE_SEGMENTS[tier];
   const profile: THREE.Vector2[] = [
     new THREE.Vector2(0.01, -2.1),
     new THREE.Vector2(0.68, -2.1),
@@ -231,7 +334,7 @@ function buildChampagneFlutes(): BuiltAssetResult {
     new THREE.Vector2(0.01, -0.1),
   ];
 
-  const fluteGeom = new THREE.LatheGeometry(profile, 20);
+  const fluteGeom = new THREE.LatheGeometry(profile, latheSegments);
   fluteGeom.center();
 
   return {

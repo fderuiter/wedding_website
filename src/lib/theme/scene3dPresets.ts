@@ -9,6 +9,8 @@ export interface Scene3DAssetPresetMeta {
   readonly id: Scene3DAssetId;
   readonly label: string;
   readonly description: string;
+  readonly supportsExtrusionDepth: boolean;
+  readonly supportsBevel: boolean;
 }
 
 export interface Scene3DAnimationPresetMeta {
@@ -36,26 +38,36 @@ export const SCENE_3D_ASSET_METADATA: Record<Scene3DAssetId, Scene3DAssetPresetM
     id: 'extruded-heart',
     label: 'Extruded Heart',
     description: 'Sculpted dual-tone heart with break-apart shards.',
+    supportsExtrusionDepth: true,
+    supportsBevel: true,
   },
   'interlocked-rings': {
     id: 'interlocked-rings',
     label: 'Interlocked Rings',
     description: 'Twin metallic bands symbolizing eternal union.',
+    supportsExtrusionDepth: false,
+    supportsBevel: false,
   },
   'floral-crest': {
     id: 'floral-crest',
     label: 'Floral Crest',
     description: 'Scalloped botanical medallion in layered relief.',
+    supportsExtrusionDepth: true,
+    supportsBevel: true,
   },
   'monogram-medallion': {
     id: 'monogram-medallion',
     label: 'Monogram Medallion',
     description: 'Architectural wax-seal disc with framed rim.',
+    supportsExtrusionDepth: true,
+    supportsBevel: true,
   },
   'champagne-flutes': {
     id: 'champagne-flutes',
     label: 'Champagne Flutes',
     description: 'Toasting crystal flutes turned on a procedural lathe.',
+    supportsExtrusionDepth: false,
+    supportsBevel: false,
   },
 };
 

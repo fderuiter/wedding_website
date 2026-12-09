@@ -28,6 +28,24 @@ import {
 
 const MAX_ASSET_TRIANGLES = 6000;
 
+function countGeometryVertices(geometry: THREE.BufferGeometry): number {
+  const pos = geometry.getAttribute('position');
+  return pos ? pos.count : 0;
+}
+
+function countAssetVertices(result: BuiltAssetResult): number {
+  return result.parts.reduce((total, part) => total + countGeometryVertices(part.geometry), 0);
+}
+
+function measureAssetDepthZ(result: BuiltAssetResult): number {
+  return result.parts.reduce((maxDepth, part) => {
+    part.geometry.computeBoundingBox();
+    const box = part.geometry.boundingBox;
+    if (!box) return maxDepth;
+    return Math.max(maxDepth, box.max.z - box.min.z);
+  }, 0);
+}
+
 function countGeometryTriangles(geometry: THREE.BufferGeometry): number {
   const index = geometry.getIndex();
   if (index) {
@@ -65,8 +83,32 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
         const meta: AssetPresetMetadata = ASSET_METADATA_REGISTRY[assetId];
         const builder = ASSET_REGISTRY[assetId];
         expect(meta).toBeDefined();
+        expect(meta).toMatchObject(SCENE_3D_ASSET_METADATA[assetId]);
         expect(builder).toMatchObject(meta);
       }
+    });
+
+    it('declares extrusion depth and bevel capabilities matching each asset geometry type', () => {
+      expect(ASSET_METADATA_REGISTRY['extruded-heart']).toMatchObject({
+        supportsExtrusionDepth: true,
+        supportsBevel: true,
+      });
+      expect(ASSET_METADATA_REGISTRY['floral-crest']).toMatchObject({
+        supportsExtrusionDepth: true,
+        supportsBevel: true,
+      });
+      expect(ASSET_METADATA_REGISTRY['monogram-medallion']).toMatchObject({
+        supportsExtrusionDepth: true,
+        supportsBevel: true,
+      });
+      expect(ASSET_METADATA_REGISTRY['interlocked-rings']).toMatchObject({
+        supportsExtrusionDepth: false,
+        supportsBevel: false,
+      });
+      expect(ASSET_METADATA_REGISTRY['champagne-flutes']).toMatchObject({
+        supportsExtrusionDepth: false,
+        supportsBevel: false,
+      });
     });
 
     it('builds all 5 curated assets within the strict 6,000-triangle budget', () => {
@@ -84,6 +126,57 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
           expect(built.labels).toHaveLength(2);
         } finally {
           built.disposables.forEach((g) => g.dispose());
+        }
+      }
+    });
+
+    it('outputs strictly fewer vertices on medium and low tiers than on high tier for all 5 builders', () => {
+      for (const preset of Object.values(ASSET_REGISTRY)) {
+        const high = preset.build({ performanceTier: 'high' });
+        const medium = preset.build({ performanceTier: 'medium' });
+        const low = preset.build({ performanceTier: 'low' });
+
+        try {
+          const highVertices = countAssetVertices(high);
+          const mediumVertices = countAssetVertices(medium);
+          const lowVertices = countAssetVertices(low);
+
+          expect(mediumVertices).toBeGreaterThan(0);
+          expect(lowVertices).toBeGreaterThan(0);
+          expect(mediumVertices).toBeLessThan(highVertices);
+          expect(lowVertices).toBeLessThan(mediumVertices);
+          expect(lowVertices).toBeLessThan(highVertices);
+
+          expect(countAssetTriangles(high)).toBeLessThanOrEqual(MAX_ASSET_TRIANGLES);
+          expect(countAssetTriangles(medium)).toBeLessThanOrEqual(MAX_ASSET_TRIANGLES);
+          expect(countAssetTriangles(low)).toBeLessThanOrEqual(MAX_ASSET_TRIANGLES);
+        } finally {
+          high.disposables.forEach((g) => g.dispose());
+          medium.disposables.forEach((g) => g.dispose());
+          low.disposables.forEach((g) => g.dispose());
+        }
+      }
+    });
+
+    it('changes geometry output when depth or bevelEnabled changes on extruded assets', () => {
+      const extrudedAssetIds = ['extruded-heart', 'floral-crest', 'monogram-medallion'] as const;
+
+      for (const assetId of extrudedAssetIds) {
+        const preset = ASSET_REGISTRY[assetId];
+        const shallow = preset.build({ depth: 0.6, bevelEnabled: true, performanceTier: 'high' });
+        const deep = preset.build({ depth: 2.2, bevelEnabled: true, performanceTier: 'high' });
+        const flat = preset.build({ depth: 1.3, bevelEnabled: false, performanceTier: 'high' });
+        const beveled = preset.build({ depth: 1.3, bevelEnabled: true, performanceTier: 'high' });
+
+        try {
+          expect(measureAssetDepthZ(deep)).toBeGreaterThan(measureAssetDepthZ(shallow));
+          expect(countAssetVertices(flat)).not.toBe(countAssetVertices(beveled));
+          expect(countAssetVertices(flat)).toBeLessThan(countAssetVertices(beveled));
+        } finally {
+          shallow.disposables.forEach((g) => g.dispose());
+          deep.disposables.forEach((g) => g.dispose());
+          flat.disposables.forEach((g) => g.dispose());
+          beveled.disposables.forEach((g) => g.dispose());
         }
       }
     });

@@ -83,7 +83,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       '--btn-radius': '0.5rem',
       '--3d-metalness': '0.6',
       '--3d-extrusion-bevel-enabled': 'false',
-      '--3d-scene-asset': 'interlocked-rings',
+      '--3d-scene-asset': 'floral-crest',
       '--3d-scene-backdrop': 'blush-velvet',
     };
 
@@ -95,7 +95,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     );
 
     // Scene Presets reflect saved --3d-scene-* presets and link to /heart
-    expect(screen.getByLabelText('Asset')).toHaveValue('interlocked-rings');
+    expect(screen.getByLabelText('Asset')).toHaveValue('floral-crest');
     expect(screen.getByLabelText('Motion')).toHaveValue('classic-spin');
     expect(screen.getByLabelText('Lighting')).toHaveValue('candlelight-studio');
     expect(screen.getByLabelText('Backdrop')).toHaveValue('blush-velvet');
@@ -110,7 +110,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       themeTokens: expect.objectContaining({
         '--btn-radius': '0.5rem',
         '--3d-metalness': '0.6',
-        '--3d-scene-asset': 'interlocked-rings',
+        '--3d-scene-asset': 'floral-crest',
         '--3d-scene-animation': 'gentle-float',
         '--3d-scene-backdrop': 'blush-velvet',
       }),
@@ -124,7 +124,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       themeTokens: expect.objectContaining({
         '--btn-radius': '0.5rem',
         '--3d-light-ambient-intensity': '1.4',
-        '--3d-scene-asset': 'interlocked-rings',
+        '--3d-scene-asset': 'floral-crest',
         '--3d-scene-backdrop': 'blush-velvet',
       }),
     });
@@ -132,6 +132,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     // Bevel toggle
     baseProps.onThemeConfigChange.mockClear();
     const bevelSwitch = screen.getByRole('switch', { name: /Bevel Edges/i });
+    expect(bevelSwitch).toBeEnabled();
     expect(bevelSwitch).toHaveAttribute('aria-checked', 'false');
     fireEvent.click(bevelSwitch);
     // Turning bevel back to 'true' matches classic preset default so it is stripped sparsely
@@ -139,7 +140,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       themeTokens: {
         '--btn-radius': '0.5rem',
         '--3d-metalness': '0.6',
-        '--3d-scene-asset': 'interlocked-rings',
+        '--3d-scene-asset': 'floral-crest',
         '--3d-scene-backdrop': 'blush-velvet',
       },
     });
@@ -154,7 +155,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
       themeTokens: {
         '--btn-radius': '0.5rem',
-        '--3d-scene-asset': 'interlocked-rings',
+        '--3d-scene-asset': 'floral-crest',
         '--3d-scene-backdrop': 'blush-velvet',
       },
     });
@@ -170,6 +171,71 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       },
     });
   });
+
+  it.each([
+    ['interlocked-rings', 'Interlocked Rings'],
+    ['champagne-flutes', 'Champagne Flutes'],
+  ] as const)(
+    'disables Extrusion Depth and Bevel Edges with accessible explanations for %s',
+    async (assetId, assetLabel) => {
+      const { container } = render(
+        <ThemeCustomizationSection
+          {...baseProps}
+          themeTokens={{
+            '--3d-scene-asset': assetId,
+            '--3d-extrusion-depth': '1.5',
+            '--3d-extrusion-bevel-enabled': 'false',
+          }}
+        />,
+      );
+
+      const depthSlider = screen.getByLabelText('Extrusion Depth');
+      expect(depthSlider).toBeDisabled();
+      expect(depthSlider).toHaveAttribute('aria-valuetext', '1.5 depth units');
+      expect(depthSlider).toHaveAttribute('aria-describedby', 'scene3d-extrusion-depth-unsupported-note');
+      expect(
+        screen.getByText(new RegExp(`Not available for ${assetLabel}\\. Extrusion depth`, 'i')),
+      ).toBeInTheDocument();
+
+      const bevelSwitch = screen.getByRole('switch', { name: /Bevel Edges/i });
+      expect(bevelSwitch).toBeDisabled();
+      expect(bevelSwitch).toHaveAttribute('aria-checked', 'false');
+      expect(bevelSwitch).toHaveAttribute(
+        'aria-describedby',
+        'scene3d-bevel-desc scene3d-bevel-unsupported-note',
+      );
+      expect(
+        screen.getByText(new RegExp(`Not available for ${assetLabel}\\. Beveled edges`, 'i')),
+      ).toBeInTheDocument();
+
+      fireEvent.click(bevelSwitch);
+      fireEvent.change(depthSlider, { target: { value: '2.0' } });
+      expect(baseProps.onThemeConfigChange).not.toHaveBeenCalled();
+
+      const axeResults = await axe(container);
+      expect(axeResults).toHaveNoViolations();
+    },
+  );
+
+  it.each(['extruded-heart', 'floral-crest', 'monogram-medallion'] as const)(
+    'keeps Extrusion Depth and Bevel Edges enabled for extruded asset %s',
+    (assetId) => {
+      render(
+        <ThemeCustomizationSection
+          {...baseProps}
+          themeTokens={{ '--3d-scene-asset': assetId }}
+        />,
+      );
+
+      const depthSlider = screen.getByLabelText('Extrusion Depth');
+      expect(depthSlider).toBeEnabled();
+      expect(depthSlider).not.toHaveAttribute('aria-describedby');
+
+      const bevelSwitch = screen.getByRole('switch', { name: /Bevel Edges/i });
+      expect(bevelSwitch).toBeEnabled();
+      expect(bevelSwitch).toHaveAttribute('aria-describedby', 'scene3d-bevel-desc');
+    },
+  );
 
   it('disables Reset Style when only --3d-scene-* presets are customized, and enables Reset Scene Presets', () => {
     render(
