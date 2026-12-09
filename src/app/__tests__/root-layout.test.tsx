@@ -847,5 +847,93 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       expect(logisticsService.hasVisibleFaqs).not.toHaveBeenCalled();
       expect(extractRootLayoutClientProps(adminJsx).hasVisibleFaqs).toBeUndefined();
     });
+
+    it('memoizes verifyGuestInternalHeaders per header store and runs verifyGuestInternalHeaders, isAdminRequest, and isGuestRequest at most once during RootLayout SSR', async () => {
+      const actualAuth = jest.requireActual('@/core/auth/auth.server');
+      const actualGuest = jest.requireActual('@/core/auth/guest.server');
+      const actualHeaderSig = jest.requireActual('@/core/auth/guestHeaderSignature');
+
+      const isAdminSpy = jest.fn((...args: Parameters<typeof actualAuth.isAdminRequest>) =>
+        actualAuth.isAdminRequest(...args)
+      );
+      const isGuestSpy = jest.fn((...args: Parameters<typeof actualGuest.isGuestRequest>) =>
+        actualGuest.isGuestRequest(...args)
+      );
+      const verifyHeadersSpy = jest.fn(
+        (...args: Parameters<typeof actualHeaderSig.verifyGuestInternalHeaders>) =>
+          actualHeaderSig.verifyGuestInternalHeaders(...args)
+      );
+
+      await jest.isolateModulesAsync(async () => {
+        jest.doMock('@/core/auth/auth.server', () => ({
+          ...actualAuth,
+          isAdminRequest: isAdminSpy,
+        }));
+        jest.doMock('@/core/auth/guest.server', () => ({
+          ...actualGuest,
+          isGuestRequest: isGuestSpy,
+        }));
+        jest.doMock('@/core/auth/guestHeaderSignature', () => ({
+          ...actualHeaderSig,
+          verifyGuestInternalHeaders: verifyHeadersSpy,
+        }));
+
+        const { cookies: isolatedCookies, headers: isolatedHeaders } = await import('next/headers');
+        const { prisma: isolatedPrisma } = await import('@/lib/prisma');
+        (
+          isolatedPrisma as unknown as {
+            invitationCode?: { findUnique?: jest.Mock };
+          }
+        ).invitationCode = {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'inv-dedup',
+            code: 'DEDUP2026',
+            guestName: 'Deduplicated Guest',
+            isSample: false,
+          }),
+        };
+
+        const activeInviteToken = await signGuestInviteSessionToken({
+          code: 'DEDUP2026',
+          guestName: 'Deduplicated Guest',
+        });
+        (isolatedCookies as unknown as jest.Mock).mockResolvedValue({
+          get: (name: string) =>
+            name === GUEST_INVITE_COOKIE ? { value: activeInviteToken } : undefined,
+        });
+
+        const validSig = await signGuestInternalHeaders('1', '/photos');
+        const sharedHeaderStore = {
+          get: (name: string) => {
+            if (name === GUEST_GATED_PAGE_HEADER) return '1';
+            if (name === GUEST_CALLBACK_URL_HEADER) return '/photos';
+            if (name === GUEST_HEADER_SIGNATURE_HEADER) return validSig;
+            return null;
+          },
+        };
+        (isolatedHeaders as unknown as jest.Mock).mockResolvedValue(sharedHeaderStore);
+
+        const { default: IsolatedRootLayout } = await import('../layout');
+        const jsx = await IsolatedRootLayout({ children: <div>Photos</div> });
+        expect(jsx.type).toBe('html');
+        expect(verifyHeadersSpy).toHaveBeenCalledTimes(1);
+        expect(isAdminSpy).toHaveBeenCalledTimes(1);
+        expect(isGuestSpy).toHaveBeenCalledTimes(1);
+
+        // Subsequent verifyGuestInternalHeaders call on the same header store hits WeakMap cache (0 new subtle.sign calls)
+        const subtleSignSpy = jest.spyOn(globalThis.crypto.subtle, 'sign');
+        try {
+          const cachedResult = await actualHeaderSig.verifyGuestInternalHeaders(sharedHeaderStore);
+          expect(cachedResult).toEqual({
+            valid: true,
+            gatedPage: '1',
+            callbackUrl: '/photos',
+          });
+          expect(subtleSignSpy).not.toHaveBeenCalled();
+        } finally {
+          subtleSignSpy.mockRestore();
+        }
+      });
+    });
   });
 });

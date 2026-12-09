@@ -635,4 +635,77 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       expect(blankCodeRes.headers.get('location')).toBeNull();
     });
   });
+
+  describe('Edge middleware auth deduplication and API/upload header signing skip', () => {
+    it('verifies admin_auth once, skips signGuestInternalHeaders, and still strips spoofed client x-guest-* headers on protected admin API routes', async () => {
+      const token = await signAdminToken({
+        isAdmin: true,
+        iat: Date.now(),
+        exp: Date.now() + 60_000,
+      });
+
+      const subtleSignSpy = jest.spyOn(globalThis.crypto.subtle, 'sign');
+      try {
+        (NextResponse.next as jest.Mock).mockClear();
+        subtleSignSpy.mockClear();
+
+        const req = new NextRequest('http://localhost:3000/api/admin/settings', {
+          method: 'GET',
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${ADMIN_COOKIE}=${token}`,
+            'x-guest-gated-page': '0',
+            'x-guest-callback-url': '/spoofed',
+            'x-guest-header-signature': 'forged',
+          },
+        });
+
+        const res = await middleware(req);
+        expect(res.status).toBe(200);
+        // Exactly 1 HMAC verification for isAdminRequest and 0 calls to signGuestInternalHeaders
+        expect(subtleSignSpy).toHaveBeenCalledTimes(1);
+
+        const nextInit = (NextResponse.next as jest.Mock).mock.calls.at(-1)?.[0] as
+          | { request?: { headers?: Headers } }
+          | undefined;
+        const forwardedHeaders = nextInit?.request?.headers;
+        expect(forwardedHeaders?.get('x-guest-gated-page')).toBeNull();
+        expect(forwardedHeaders?.get('x-guest-callback-url')).toBeNull();
+        expect(forwardedHeaders?.get('x-guest-header-signature')).toBeNull();
+      } finally {
+        subtleSignSpy.mockRestore();
+      }
+    });
+
+    it('skips signGuestInternalHeaders on /uploads/* routes while stripping spoofed client x-guest-* headers', async () => {
+      const subtleSignSpy = jest.spyOn(globalThis.crypto.subtle, 'sign');
+
+      try {
+        (NextResponse.next as jest.Mock).mockClear();
+        subtleSignSpy.mockClear();
+
+        const req = new NextRequest('http://localhost:3000/uploads/og-banner.png', {
+          method: 'GET',
+          headers: {
+            host: 'localhost:3000',
+            'x-guest-gated-page': '0',
+            'x-guest-custom-spoof': 'forged',
+          },
+        });
+
+        const res = await middleware(req);
+        expect(res.status).toBe(200);
+        expect(subtleSignSpy).not.toHaveBeenCalled();
+
+        const nextInit = (NextResponse.next as jest.Mock).mock.calls.at(-1)?.[0] as
+          | { request?: { headers?: Headers } }
+          | undefined;
+        const forwardedHeaders = nextInit?.request?.headers;
+        expect(forwardedHeaders?.get('x-guest-gated-page')).toBeNull();
+        expect(forwardedHeaders?.get('x-guest-custom-spoof')).toBeNull();
+      } finally {
+        subtleSignSpy.mockRestore();
+      }
+    });
+  });
 });

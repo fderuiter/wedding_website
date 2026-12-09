@@ -77,43 +77,38 @@ export async function signGuestInternalHeaders(
   }
 }
 
-/**
- * Verifies the HMAC stamp over `x-guest-gated-page` and `x-guest-callback-url` using constant-time
- * comparison. Returns `valid: false` whenever headers or signature are missing or forged.
- */
-export async function verifyGuestInternalHeaders(
-  headers: HeadersLookup | null | undefined
-): Promise<{
+interface VerifiedGuestInternalHeaders {
   valid: boolean;
   gatedPage: '0' | '1' | null;
   callbackUrl: string | null;
-}> {
-  if (!headers || typeof headers.get !== 'function') {
-    return { valid: false, gatedPage: null, callbackUrl: null };
-  }
+}
 
-  const rawGatedPage = headers.get(GUEST_GATED_PAGE_HEADER);
-  const rawCallbackUrl = headers.get(GUEST_CALLBACK_URL_HEADER) ?? '';
-  const rawSignature = headers.get(GUEST_HEADER_SIGNATURE_HEADER);
+const INVALID_GUEST_INTERNAL_HEADERS: VerifiedGuestInternalHeaders = {
+  valid: false,
+  gatedPage: null,
+  callbackUrl: null,
+};
 
-  if (
-    (rawGatedPage !== '0' && rawGatedPage !== '1') ||
-    typeof rawSignature !== 'string' ||
-    !rawSignature.trim()
-  ) {
-    return { valid: false, gatedPage: null, callbackUrl: null };
-  }
+const verifiedGuestHeadersCache = new WeakMap<
+  object,
+  Map<string, Promise<VerifiedGuestInternalHeaders>>
+>();
 
+async function verifyGuestInternalHeadersUncached(
+  rawGatedPage: '0' | '1',
+  rawCallbackUrl: string,
+  trimmedSignature: string
+): Promise<VerifiedGuestInternalHeaders> {
   try {
     const expectedSignature = await signGuestInternalHeaders(rawGatedPage, rawCallbackUrl);
     if (!expectedSignature) {
-      return { valid: false, gatedPage: null, callbackUrl: null };
+      return INVALID_GUEST_INTERNAL_HEADERS;
     }
 
-    const actualBytes = base64urlDecodeToBytes(rawSignature.trim());
+    const actualBytes = base64urlDecodeToBytes(trimmedSignature);
     const expectedBytes = base64urlDecodeToBytes(expectedSignature);
     if (!timingSafeEqualJS(actualBytes, expectedBytes)) {
-      return { valid: false, gatedPage: null, callbackUrl: null };
+      return INVALID_GUEST_INTERNAL_HEADERS;
     }
 
     return {
@@ -122,6 +117,63 @@ export async function verifyGuestInternalHeaders(
       callbackUrl: rawCallbackUrl || null,
     };
   } catch {
-    return { valid: false, gatedPage: null, callbackUrl: null };
+    return INVALID_GUEST_INTERNAL_HEADERS;
   }
+}
+
+/**
+ * Verifies the HMAC stamp over `x-guest-gated-page` and `x-guest-callback-url` using constant-time
+ * comparison. Returns `valid: false` whenever headers or signature are missing or forged.
+ * Memoizes verification results per header store object in a WeakMap.
+ */
+export async function verifyGuestInternalHeaders(
+  headers: HeadersLookup | null | undefined
+): Promise<VerifiedGuestInternalHeaders> {
+  if (!headers || typeof headers.get !== 'function') {
+    return INVALID_GUEST_INTERNAL_HEADERS;
+  }
+
+  const rawGatedPage = headers.get(GUEST_GATED_PAGE_HEADER);
+  const rawCallbackUrl = headers.get(GUEST_CALLBACK_URL_HEADER) ?? '';
+  const rawSignature = headers.get(GUEST_HEADER_SIGNATURE_HEADER);
+  const trimmedSignature = typeof rawSignature === 'string' ? rawSignature.trim() : '';
+
+  if ((rawGatedPage !== '0' && rawGatedPage !== '1') || !trimmedSignature) {
+    return INVALID_GUEST_INTERNAL_HEADERS;
+  }
+
+  let secret = '';
+  try {
+    secret = resolveGuestSigningSecret();
+  } catch {
+    return INVALID_GUEST_INTERNAL_HEADERS;
+  }
+  if (!secret) {
+    return INVALID_GUEST_INTERNAL_HEADERS;
+  }
+
+  const cacheKey = `${secret}\0${rawGatedPage}\0${rawCallbackUrl}\0${trimmedSignature}`;
+  let bySignature = verifiedGuestHeadersCache.get(headers);
+  let cached = bySignature?.get(cacheKey);
+  if (!cached) {
+    if (!bySignature) {
+      bySignature = new Map();
+      verifiedGuestHeadersCache.set(headers, bySignature);
+    }
+    const targetMap = bySignature;
+    const pending: Promise<VerifiedGuestInternalHeaders> = verifyGuestInternalHeadersUncached(
+      rawGatedPage,
+      rawCallbackUrl,
+      trimmedSignature
+    ).catch((err) => {
+      if (targetMap.get(cacheKey) === pending) {
+        targetMap.delete(cacheKey);
+      }
+      throw err;
+    });
+    targetMap.set(cacheKey, pending);
+    cached = pending;
+  }
+
+  return cached;
 }
