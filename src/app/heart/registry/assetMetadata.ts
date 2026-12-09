@@ -6,6 +6,8 @@ export interface AssetPresetMetadata {
   description: string;
   breakable: boolean;
   geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
+  supportsExtrusionDepth: boolean;
+  supportsBevel: boolean;
   navLabel: string;
   ctaLabel: string;
   noun: string;
@@ -21,6 +23,8 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Sculpted dual-tone heart with break-apart shards.',
     breakable: true,
     geometryType: 'ExtrudeGeometry',
+    supportsExtrusionDepth: true,
+    supportsBevel: true,
     navLabel: 'Heart 3D',
     ctaLabel: 'Play with the Heart',
     noun: 'heart',
@@ -34,6 +38,8 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Twin metallic bands symbolizing eternal union.',
     breakable: true,
     geometryType: 'TubeGeometry',
+    supportsExtrusionDepth: false,
+    supportsBevel: false,
     navLabel: 'Rings 3D',
     ctaLabel: 'Explore the Rings',
     noun: 'interlocked rings',
@@ -48,6 +54,8 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Scalloped botanical medallion in layered relief.',
     breakable: false,
     geometryType: 'ExtrudeGeometry',
+    supportsExtrusionDepth: true,
+    supportsBevel: true,
     navLabel: 'Floral Crest 3D',
     ctaLabel: 'Explore the Floral Crest',
     noun: 'floral crest',
@@ -61,6 +69,8 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Architectural wax-seal disc with framed rim.',
     breakable: false,
     geometryType: 'ExtrudeGeometry',
+    supportsExtrusionDepth: true,
+    supportsBevel: true,
     navLabel: 'Monogram 3D',
     ctaLabel: 'Explore the Monogram Medallion',
     noun: 'monogram medallion',
@@ -74,6 +84,8 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Toasting crystal flutes turned on a procedural lathe.',
     breakable: true,
     geometryType: 'LatheGeometry',
+    supportsExtrusionDepth: false,
+    supportsBevel: false,
     navLabel: 'Flutes 3D',
     ctaLabel: 'Explore the Champagne Flutes',
     noun: 'champagne flutes',
