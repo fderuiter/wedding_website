@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
@@ -1993,5 +1995,117 @@ describe('PhotoGalleryClient', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  describe('Dynamic split, sticky guest-tab gating, and intent prefetch', () => {
+    it('loads GuestPhotoDropzone behind next/dynamic with ssr: false, type-only static imports, accessible loading status, and idempotent preload helpers', () => {
+      const clientSource = fs.readFileSync(
+        path.join(process.cwd(), 'src/components/photos/PhotoGalleryClient.tsx'),
+        'utf8'
+      );
+
+      expect(clientSource).toContain("import dynamic from 'next/dynamic'");
+      expect(clientSource).toContain("import('./GuestPhotoDropzone')");
+      expect(clientSource).toMatch(/ssr:\s*false/);
+      expect(clientSource).toContain('role="status"');
+      expect(clientSource).toContain('aria-live="polite"');
+
+      const staticRuntimeImportSpecifiers = Array.from(
+        clientSource.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+        (match) => match[1]
+      );
+      for (const specifier of staticRuntimeImportSpecifiers) {
+        expect(specifier).not.toContain('GuestPhotoDropzone');
+        expect(specifier).not.toContain('UploadStatus');
+      }
+
+      expect(clientSource).toContain('function preloadGuestPhotoDropzone()');
+      expect(clientSource).toMatch(
+        /\.catch\(\(\) => \{\s*hasPrefetchedGuestPhotoDropzone = false;\s*\}\)/
+      );
+      expect(clientSource).toContain('onPointerEnter: preloadGuestPhotoDropzone');
+      expect(clientSource).toContain('onMouseEnter: preloadGuestPhotoDropzone');
+      expect(clientSource).toContain('onFocus: preloadGuestPhotoDropzone');
+      expect(clientSource).toContain('onPointerEnter={preloadGuestPhotoDropzone}');
+      expect(clientSource).toContain('onMouseEnter={preloadGuestPhotoDropzone}');
+      expect(clientSource).toContain('onFocus={preloadGuestPhotoDropzone}');
+    });
+
+    it('defers mounting GuestPhotoDropzone and skips localStorage pending receipt reads on default curated tab until Guest Uploads is activated, then keeps it mounted across tab switches', async () => {
+      window.localStorage.setItem(
+        'wedding_guest_pending_uploads_v1',
+        JSON.stringify([
+          {
+            id: 'deferred-receipt-1',
+            nodeId: 'deferred-node-1',
+            mediaId: 'deferred-media-1',
+            filename: 'deferred.jpg',
+            size: 1024,
+            formatLabel: 'JPEG',
+            isHeic: false,
+            createdAt: '2026-06-20T21:00:00.000Z',
+          },
+        ])
+      );
+
+      const getItemSpy = jest.spyOn(Storage.prototype, 'getItem');
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="curated"
+            initialPhotos={[
+              {
+                id: 'curated-1',
+                url: '/uploads/curated-1.jpg',
+                title: 'Curated Shot',
+                category: 'curated',
+              },
+            ]}
+          />
+        );
+
+        // #tabpanel-guest stays in the DOM with hidden attribute for aria-controls integrity
+        const guestPanel = document.getElementById('tabpanel-guest');
+        expect(guestPanel).toBeInTheDocument();
+        expect(guestPanel).toHaveAttribute('role', 'tabpanel');
+        expect(guestPanel).toHaveAttribute('aria-labelledby', 'tab-guest');
+        expect(guestPanel).toHaveAttribute('hidden');
+
+        // GuestPhotoDropzone is NOT mounted and did NOT read pending receipts from localStorage
+        expect(screen.queryByTestId('guest-photo-dropzone')).not.toBeInTheDocument();
+        expect(
+          getItemSpy.mock.calls.some(([key]) => key === 'wedding_guest_pending_uploads_v1')
+        ).toBe(false);
+
+        // Hover/focus preloading does not switch tabs or mount the dropzone prematurely
+        const curatedCta = screen.getByTestId('curated-upload-cta');
+        const guestTab = screen.getByTestId('tab-guest');
+        fireEvent.pointerEnter(curatedCta);
+        fireEvent.mouseEnter(curatedCta);
+        fireEvent.focus(curatedCta);
+        fireEvent.pointerEnter(guestTab);
+        fireEvent.mouseEnter(guestTab);
+        fireEvent.focus(guestTab);
+        expect(screen.getByTestId('tab-curated')).toHaveAttribute('aria-selected', 'true');
+        expect(screen.queryByTestId('guest-photo-dropzone')).not.toBeInTheDocument();
+
+        // Activating Guest Uploads mounts GuestPhotoDropzone and runs its localStorage receipt hydration
+        fireEvent.click(guestTab);
+
+        expect(await screen.findByTestId('guest-photo-dropzone')).toBeInTheDocument();
+        await waitFor(() => {
+          expect(
+            getItemSpy.mock.calls.some(([key]) => key === 'wedding_guest_pending_uploads_v1')
+          ).toBe(true);
+        });
+
+        // Switching back to Curated keeps GuestPhotoDropzone mounted inside hidden #tabpanel-guest
+        fireEvent.click(screen.getByTestId('tab-curated'));
+        expect(guestPanel).toHaveAttribute('hidden');
+        expect(screen.getByTestId('guest-photo-dropzone')).toBeInTheDocument();
+      } finally {
+        getItemSpy.mockRestore();
+      }
+    });
   });
 });

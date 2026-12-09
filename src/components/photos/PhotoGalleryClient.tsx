@@ -1,11 +1,11 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import {
-  GuestPhotoDropzone,
-  type GuestUploadQueueSummary,
-  type UploadedPhoto,
+import type {
+  GuestUploadQueueSummary,
+  UploadedPhoto,
 } from './GuestPhotoDropzone';
 import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
@@ -64,6 +64,44 @@ const EMPTY_UPLOAD_QUEUE_SUMMARY: GuestUploadQueueSummary = {
   progressPercent: 0,
   uploaderName: '',
 };
+
+function GuestPhotoDropzoneLoading() {
+  return (
+    <div
+      className="rounded-2xl border-2 border-dashed border-stone-300 dark:border-stone-700 bg-stone-50/70 dark:bg-stone-900/40 px-6 py-12 min-h-[260px] flex flex-col items-center justify-center gap-3 text-center"
+      role="status"
+      aria-live="polite"
+      data-testid="guest-photo-dropzone-loading"
+    >
+      <Icon
+        name="Loader2"
+        className="animate-spin h-7 w-7 text-[var(--color-primary-text,var(--color-primary,#B91C1C))]"
+        aria-hidden="true"
+      />
+      <p className="text-sm font-medium text-stone-600 dark:text-stone-300">
+        Loading photo uploader...
+      </p>
+    </div>
+  );
+}
+
+const GuestPhotoDropzone = dynamic(
+  () =>
+    import('./GuestPhotoDropzone').then((mod) => mod.GuestPhotoDropzone),
+  {
+    ssr: false,
+    loading: () => <GuestPhotoDropzoneLoading />,
+  }
+);
+
+let hasPrefetchedGuestPhotoDropzone = false;
+function preloadGuestPhotoDropzone() {
+  if (hasPrefetchedGuestPhotoDropzone) return;
+  hasPrefetchedGuestPhotoDropzone = true;
+  void import('./GuestPhotoDropzone').catch(() => {
+    hasPrefetchedGuestPhotoDropzone = false;
+  });
+}
 
 function doesPhotoMatchAnchor(photo: NormalizedPhotoItem, anchor: PhotoSlideAnchor): boolean {
   return anchor.id ? photo.id === anchor.id : photo.url === anchor.url;
@@ -473,6 +511,10 @@ export function PhotoGalleryClient({
     const normalized = normalizeInitialPhotos(initialPhotos);
     return normalized.some((p) => p.category === 'curated') ? 'curated' : 'guest';
   });
+  const [hasActivatedGuestTab, setHasActivatedGuestTab] = useState<boolean>(
+    () => activeTab === 'guest'
+  );
+  const shouldMountGuestDropzone = hasActivatedGuestTab || activeTab === 'guest';
   const [openPhotoAnchor, setOpenPhotoAnchor] = useState<PhotoSlideAnchor | null>(null);
   const [uploadQueueSummary, setUploadQueueSummary] = useState<GuestUploadQueueSummary>(
     EMPTY_UPLOAD_QUEUE_SUMMARY
@@ -744,13 +786,15 @@ export function PhotoGalleryClient({
         const nextPhotos = mapDraftContentNodesToPhotos(event.data.draftData);
         setHasDraftOverride(true);
         setPhotos(nextPhotos);
-        setActiveTab((prevTab) => {
-          const hasCurated = nextPhotos.some((p) => p.category === 'curated');
-          const hasGuest = nextPhotos.some((p) => p.category === 'guest');
-          if (prevTab === 'curated' && !hasCurated && hasGuest) return 'guest';
-          if (prevTab === 'guest' && !hasGuest && hasCurated) return 'curated';
-          return prevTab;
-        });
+        const hasCurated = nextPhotos.some((p) => p.category === 'curated');
+        const hasGuest = nextPhotos.some((p) => p.category === 'guest');
+        const prevTab = activeTabRef.current;
+        if (prevTab === 'curated' && !hasCurated && hasGuest) {
+          setHasActivatedGuestTab(true);
+          setActiveTab('guest');
+        } else if (prevTab === 'guest' && !hasGuest && hasCurated) {
+          setActiveTab('curated');
+        }
       }
     };
 
@@ -860,6 +904,9 @@ export function PhotoGalleryClient({
   };
 
   const handleTabChange = (tab: PhotoCategory) => {
+    if (tab === 'guest') {
+      setHasActivatedGuestTab(true);
+    }
     setActiveTab(tab);
     openPhotoAnchorRef.current = null;
     setOpenPhotoAnchor(null);
@@ -867,10 +914,16 @@ export function PhotoGalleryClient({
 
   const handleActivateGuestUpload = () => {
     handleTabChange('guest');
-    requestFocusHandoff(() => guestDropzoneRef.current);
+    requestFocusHandoff(() => guestDropzoneRef.current, {
+      fallback: () =>
+        guestSectionRef.current ??
+        (typeof document !== 'undefined' ? document.getElementById('tabpanel-guest') : null),
+      timeoutMs: 3000,
+    });
   };
 
   const handleReturnToUploads = useCallback(() => {
+    setHasActivatedGuestTab(true);
     setActiveTab('guest');
     openPhotoAnchorRef.current = null;
     setOpenPhotoAnchor(null);
@@ -885,7 +938,13 @@ export function PhotoGalleryClient({
         }
         return guestDropzoneRef.current;
       },
-      { fallback: () => guestDropzoneRef.current }
+      {
+        fallback: () =>
+          guestDropzoneRef.current ??
+          guestSectionRef.current ??
+          (typeof document !== 'undefined' ? document.getElementById('tabpanel-guest') : null),
+        timeoutMs: 3000,
+      }
     );
   }, [requestFocusHandoff]);
 
@@ -1099,6 +1158,9 @@ export function PhotoGalleryClient({
               icon: <Icon name="Upload" className="w-4 h-4 shrink-0" />,
               label: 'Guest Uploads',
               count: guestPhotos.length,
+              onPointerEnter: preloadGuestPhotoDropzone,
+              onMouseEnter: preloadGuestPhotoDropzone,
+              onFocus: preloadGuestPhotoDropzone,
             },
           ]}
         />
@@ -1243,6 +1305,9 @@ export function PhotoGalleryClient({
             type="button"
             variant="primary"
             size="sm"
+            onPointerEnter={preloadGuestPhotoDropzone}
+            onMouseEnter={preloadGuestPhotoDropzone}
+            onFocus={preloadGuestPhotoDropzone}
             onClick={handleActivateGuestUpload}
             data-testid="curated-upload-cta"
             className="inline-flex items-center gap-2"
@@ -1381,13 +1446,15 @@ export function PhotoGalleryClient({
       >
         {/* Upload Dropzone */}
         <section className="max-w-2xl mx-auto" aria-label="Upload Photos">
-          <GuestPhotoDropzone
-            onUploadSuccess={handleUploadSuccess}
-            onQueueSummaryChange={setUploadQueueSummary}
-            defaultUploaderName={defaultUploaderName}
-            dropzoneRef={guestDropzoneRef}
-            approvedPhotoIds={approvedPhotoIds}
-          />
+          {shouldMountGuestDropzone && (
+            <GuestPhotoDropzone
+              onUploadSuccess={handleUploadSuccess}
+              onQueueSummaryChange={setUploadQueueSummary}
+              defaultUploaderName={defaultUploaderName}
+              dropzoneRef={guestDropzoneRef}
+              approvedPhotoIds={approvedPhotoIds}
+            />
+          )}
         </section>
 
         {/* Guest Uploaded Photos Grid / Gallery Section */}

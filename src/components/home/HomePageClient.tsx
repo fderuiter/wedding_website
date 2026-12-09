@@ -1,10 +1,10 @@
 'use client';
 
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
+import dynamic from 'next/dynamic';
 import { motion } from 'framer-motion';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
-import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { EnsureToastProvider } from '@/components/ui/ToastProvider';
 import type { AttractionDTO } from '@/features/attractions';
@@ -29,11 +29,9 @@ import {
 import Countdown from '@/components/Countdown';
 import AddToCalendar from '@/components/AddToCalendar';
 import InteractiveTimeline from '@/components/schedule/InteractiveTimeline';
-import { HouseholdRsvpWorkspace } from '@/components/guest/HouseholdRsvpWorkspace';
 import FaqAccordion, { type FAQItemInput } from '@/components/faq/FaqAccordion';
 import ThingsToDoCard from '@/app/things-to-do/components/ThingsToDoCard';
-import { GuestHelpTrigger, useGuestHelp } from '@/components/guest/GuestHelpModal';
-import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
+import { useGuestHelp } from '@/components/guest/GuestHelpModal';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { SafeLinkifiedText } from '@/components/ui/SafeLinkifiedText';
 import {
@@ -61,7 +59,6 @@ import { MediaImage } from '@/components/MediaImage';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import { withBasePath } from '@/lib/basePath';
 import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
-import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 import {
   cleanOptionalSetupText,
   formatCleanVenueParts,
@@ -94,125 +91,44 @@ const getAdminPreviewClientSnapshot = () =>
     new URLSearchParams(window.location.search).get('preview') === 'true');
 const getAdminPreviewServerSnapshot = () => false;
 
-function ScheduleRsvpDrawerBody({
-  timezone,
-  preloadedSession,
-  onDirtyChange,
-}: {
-  timezone?: string;
-  preloadedSession?: HomepageScheduleSessionSnapshot | null;
-  onDirtyChange: (_dirty: boolean) => void;
-}) {
-  const {
-    state,
-    handleValidateCode,
-    handleSaveRoster,
-    setCode,
-    isLoading,
-    isValidating,
-    isAuthenticated,
-  } = useGuestAddressPortal({ preloadedSession, enableAddressForm: false });
-
-  useEffect(() => {
-    if (!isAuthenticated) {
-      onDirtyChange(false);
-    }
-  }, [isAuthenticated, onDirtyChange]);
-
-  if (isLoading) {
-    return (
-      <div
-        className="py-12 flex flex-col items-center justify-center gap-3"
-        role="status"
-        aria-live="polite"
-      >
-        <Icon
-          name="Loader2"
-          className="animate-spin h-7 w-7 text-[var(--color-primary-text)] dark:text-red-300"
-        />
-        <p className="text-sm font-medium text-gray-600 dark:text-zinc-300">
-          Checking your household invitation...
-        </p>
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <div className="mx-auto max-w-md py-6 space-y-5" data-testid="schedule-rsvp-drawer-signin">
-        <div className="space-y-1.5 text-center">
-          <h3 className="text-xl font-bold text-[var(--color-primary-text)] dark:text-red-300">
-            Unlock Your Household RSVPs
-          </h3>
-          <p className="text-sm text-gray-600 dark:text-zinc-300">
-            Enter your personal household invitation code to respond to all invited events, select
-            entrées, and share standing allergies in one place.
-          </p>
-        </div>
-
-        {state.codeGuidance && (
-          <div
-            role="status"
-            className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 p-3.5 text-xs sm:text-sm text-amber-950 dark:text-amber-100"
-          >
-            {state.codeGuidance}
-          </div>
-        )}
-
-        <form onSubmit={handleValidateCode} noValidate className="space-y-4">
-          <FormGroup state={state.error ? 'error' : 'default'} busy={isValidating}>
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="guest-invitation-code" className="mb-0">
-                Invitation Code
-              </Label>
-              <GuestHelpTrigger defaultCategory="passcode" label="Need Help?" />
-            </div>
-            <Input
-              id="guest-invitation-code"
-              type="text"
-              value={state.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-              placeholder="e.g. LOVE2026"
-              className="uppercase font-mono tracking-wider"
-              busy={isValidating}
-              required
-            />
-            {state.error && <FormMessage>{state.error}</FormMessage>}
-          </FormGroup>
-
-          <Button type="submit" className="w-full" busy={isValidating}>
-            {isValidating ? 'Verifying Code...' : 'Continue to Household RSVPs'}
-          </Button>
-        </form>
-      </div>
-    );
-  }
-
-  const resolvedDrawerSchedule =
-    state.schedule ??
-    (preloadedSession?.isGuest &&
-    (!state.code ||
-      !preloadedSession.invitationCode ||
-      state.code.toUpperCase() === preloadedSession.invitationCode.toUpperCase())
-      ? preloadedSession.schedule
-      : null);
-
+function ScheduleRsvpDrawerLoading() {
   return (
-    <HouseholdRsvpWorkspace
-      key={state.code || 'session'}
-      invitationCode={state.code}
-      guestName={state.guestName}
-      householdName={state.householdName || undefined}
-      initialMembers={state.members}
-      initialDraft={state.rsvpDraft}
-      initialSchedule={resolvedDrawerSchedule}
-      timezone={timezone}
-      mode="drawer"
-      onDirtyChange={onDirtyChange}
-      onSaveRoster={handleSaveRoster}
-      onSubmitted={notifyGuestSessionChanged}
-    />
+    <div
+      className="py-12 min-h-[220px] flex flex-col items-center justify-center gap-3"
+      role="status"
+      aria-live="polite"
+      data-testid="schedule-rsvp-drawer-loading"
+    >
+      <Icon
+        name="Loader2"
+        className="animate-spin h-7 w-7 text-[var(--color-primary-text)] dark:text-red-300"
+        aria-hidden="true"
+      />
+      <p className="text-sm font-medium text-gray-600 dark:text-zinc-300">
+        Loading your household RSVPs...
+      </p>
+    </div>
   );
+}
+
+const ScheduleRsvpDrawerBody = dynamic(
+  () =>
+    import('./ScheduleRsvpDrawerBody').then(
+      (mod) => mod.ScheduleRsvpDrawerBody
+    ),
+  {
+    ssr: false,
+    loading: () => <ScheduleRsvpDrawerLoading />,
+  }
+);
+
+let hasPrefetchedScheduleRsvpDrawerBody = false;
+function preloadScheduleRsvpDrawerBody() {
+  if (hasPrefetchedScheduleRsvpDrawerBody) return;
+  hasPrefetchedScheduleRsvpDrawerBody = true;
+  void import('./ScheduleRsvpDrawerBody').catch(() => {
+    hasPrefetchedScheduleRsvpDrawerBody = false;
+  });
 }
 
 /**
@@ -545,6 +461,9 @@ export default function HomePageClient({
                         ref={respondToEventsButtonRef}
                         type="button"
                         variant="primary"
+                        onPointerEnter={preloadScheduleRsvpDrawerBody}
+                        onMouseEnter={preloadScheduleRsvpDrawerBody}
+                        onFocus={preloadScheduleRsvpDrawerBody}
                         onClick={() => setIsRsvpDrawerOpen(true)}
                         data-testid="schedule-respond-to-events-button"
                       >
