@@ -118,7 +118,7 @@ describe('docs/ASSET_STORAGE.md Contract & Portal Staging Suite', () => {
       'application/octet-stream',
       '.webp',
       // Upload caps & URL guards
-      'GuestPhotoUploadSchema',
+      'GuestPhotoBatchEnvelopeSchema',
       '10 photos',
       'decodeUrlPathSafely',
       'isSafeLocalPathUrl',

@@ -305,22 +305,6 @@ function parseHostIpCandidate(rawHost: string): CanonicalParsedIp | 'invalid-ip'
 }
 
 /**
- * Checks if a URL resolves to a private IP address to prevent SSRF.
- * @param url The URL to check.
- * @returns True if the URL is private/internal, false otherwise.
- */
-export async function isPrivateUrl(url: string): Promise<boolean> {
-  try {
-    const parsedUrl = new URL(url);
-    await validateAndResolveHost(parsedUrl.hostname);
-    return false;
-  } catch {
-    // If we can't parse or resolve, treat as unsafe
-    return true;
-  }
-}
-
-/**
  * Resolves a hostname to IP addresses and ensures none are private/restricted.
  * Returns the first resolved public IP address (canonicalized) to pin the connection.
  * Throws an error if any address is private or if resolution fails.
@@ -391,14 +375,4 @@ export async function validateAndResolveHost(hostname: string): Promise<Resolved
   }
 
   return validatedAddresses[0];
-}
-
-export function isPrivateIP(ip: string): boolean {
-  const candidate = parseHostIpCandidate(ip);
-  if (candidate === null || candidate === 'invalid-ip') {
-    return true;
-  }
-  return candidate.family === 4
-    ? isPrivateIPv4BigInt(candidate.value)
-    : isPrivateIPv6BigInt(candidate.value);
 }
