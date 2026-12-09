@@ -53,9 +53,13 @@ function extractJobSection(yaml: string, jobId: string): string {
 }
 
 interface ParsedWorkflowStep {
+  id?: string;
+  if?: string;
   name?: string;
+  uses?: string;
   run?: string;
   env?: Record<string, string>;
+  with?: Record<string, unknown>;
 }
 
 interface ParsedWorkflowJob {
@@ -423,6 +427,86 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       "if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'"
     );
     expect(prepareDocsSection).toContain("SKIP_DOC_SYNC: 'true'");
+
+    const prepareDocsSteps = ciJobs['prepare-docs']?.steps ?? [];
+    const fallbackGuard =
+      "steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'";
+
+    const fallbackCacheIdx = prepareDocsSteps.findIndex(
+      (step) => step.id === 'playwright-chromium-cache'
+    );
+    const fallbackAptIdx = prepareDocsSteps.findIndex(
+      (step) => step.run === 'bash scripts/configure-playwright-apt.sh'
+    );
+    const fallbackInstallIdx = prepareDocsSteps.findIndex(
+      (step) => step.run === 'npx playwright install --with-deps chromium'
+    );
+    const fallbackInstallDepsIdx = prepareDocsSteps.findIndex(
+      (step) => step.run === 'npx playwright install-deps chromium'
+    );
+    const alignDemoIdx = prepareDocsSteps.findIndex(
+      (step) => step.name === 'Align demo base path with Pages configuration'
+    );
+    const alignStorybookIdx = prepareDocsSteps.findIndex(
+      (step) => step.name === 'Align Storybook base path with Pages configuration'
+    );
+    const fallbackPagesVerifyIdx = prepareDocsSteps.findIndex(
+      (step) => step.run === 'npm run pages:verify'
+    );
+    const fallbackChecksumsIdx = prepareDocsSteps.findIndex(
+      (step) =>
+        typeof step.run === 'string' &&
+        step.run.includes('bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist')
+    );
+    const uploadPagesArtifactIdx = prepareDocsSteps.findIndex(
+      (step) =>
+        typeof step.uses === 'string' &&
+        step.uses.startsWith('actions/upload-pages-artifact@')
+    );
+
+    expect(fallbackCacheIdx).toBeGreaterThan(-1);
+    expect(prepareDocsSteps[fallbackCacheIdx]?.if).toBe(fallbackGuard);
+    expect(prepareDocsSteps[fallbackCacheIdx]?.uses).toBe(
+      'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+    );
+    expect(prepareDocsSteps[fallbackCacheIdx]?.with?.path).toBe('~/.cache/ms-playwright');
+    expect(prepareDocsSteps[fallbackCacheIdx]?.with?.key).toBe(
+      "${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}"
+    );
+    expect(fallbackAptIdx).toBeGreaterThan(fallbackCacheIdx);
+    expect(prepareDocsSteps[fallbackAptIdx]?.if).toBe(fallbackGuard);
+    expect(fallbackInstallIdx).toBeGreaterThan(fallbackAptIdx);
+    expect(prepareDocsSteps[fallbackInstallIdx]?.if).toBe(
+      `${fallbackGuard} && steps.playwright-chromium-cache.outputs.cache-hit != 'true'`
+    );
+    expect(fallbackInstallDepsIdx).toBeGreaterThan(fallbackInstallIdx);
+    expect(prepareDocsSteps[fallbackInstallDepsIdx]?.if).toBe(
+      `${fallbackGuard} && steps.playwright-chromium-cache.outputs.cache-hit == 'true'`
+    );
+
+    expect(alignDemoIdx).toBeGreaterThan(fallbackInstallDepsIdx);
+    const alignDemoRun = prepareDocsSteps[alignDemoIdx]?.run ?? '';
+    expect(alignDemoRun).toContain('set -o pipefail');
+    expect(alignDemoRun).toContain(
+      'NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export 2>&1 | tee static-export-build.log'
+    );
+    expect(alignDemoRun).toContain('grep -Fq "[PageQueryError]" static-export-build.log');
+    expect(alignDemoRun).toContain('rm -f static-export-build.log');
+    expect(alignDemoRun).not.toContain('configure-playwright-apt.sh');
+    expect(alignDemoRun).not.toContain('npx playwright install');
+
+    expect(alignStorybookIdx).toBeGreaterThan(alignDemoIdx);
+    const alignStorybookRun = prepareDocsSteps[alignStorybookIdx]?.run ?? '';
+    expect(alignStorybookRun).not.toContain('configure-playwright-apt.sh');
+    expect(alignStorybookRun).not.toContain('npx playwright install');
+
+    expect(fallbackPagesVerifyIdx).toBeGreaterThan(alignStorybookIdx);
+    expect(fallbackPagesVerifyIdx).toBeLessThan(fallbackChecksumsIdx);
+    expect(fallbackChecksumsIdx).toBeLessThan(uploadPagesArtifactIdx);
+    expect(prepareDocsSteps[fallbackPagesVerifyIdx]?.if).toBe(fallbackGuard);
+    expect(prepareDocsSteps[fallbackPagesVerifyIdx]?.env?.PAGES_BASE_PATH).toBe(
+      '${{ steps.base-check.outputs.expected_portal_base }}'
+    );
 
     // e2e-test does not depend on static-export-build so static export checks never delay Playwright runs
     expect(ciWorkflow).toMatch(/  e2e-test:\n\s+needs: \[verify, build\]\n/);
