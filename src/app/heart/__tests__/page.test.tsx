@@ -1149,6 +1149,16 @@ describe('HeartPage', () => {
         title: 'Interactive Champagne Flutes',
         description: 'Interactive 3D champagne flutes for our wedding.',
       });
+
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        themePreset: 'classic',
+        themeTokens: { '--3d-scene-asset': 'champagne-flutes' },
+        scene3dConfig: { schemaVersion: 1, asset: 'interlocked-rings' },
+      });
+      await expect(HeartPageModule.generateMetadata()).resolves.toEqual({
+        title: 'Interactive Interlocked Rings',
+        description: 'Interactive 3D interlocked rings for our wedding.',
+      });
     });
   });
 });
