@@ -2788,7 +2788,8 @@ process.exit(0);
     expect(statusCheckScript).not.toContain('${{');
     expect(statusCheckScript).toContain('--require-db');
     expect(offlineSummaryScript).not.toContain('${{');
-    expect(offlineSummaryScript).toContain('node --experimental-strip-types scripts/preflight-migration-summary.ts');
+    expect(offlineSummaryScript).toContain('PREFLIGHT_SUMMARY_SCRIPT=');
+    expect(offlineSummaryScript).toContain('node --experimental-strip-types "$PREFLIGHT_SUMMARY_SCRIPT"');
     expect(offlineSummaryScript).toContain('--offline');
 
     const realTsxBin = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
@@ -4220,5 +4221,366 @@ exit 0
     expect(fs.readFileSync(outputFile, 'utf8')).toContain(`target_sha=${commitASha}`);
     expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('gh attestation verify');
     expect(fs.readFileSync(callLogFile, 'utf8')).not.toContain('docker ');
+  });
+
+  it('stages default-branch migration scripts in RUNNER_TEMP before detaching HEAD in deploy.yml and deploy-provider.yml', () => {
+    type ParsedWorkflowStep = {
+      id?: string;
+      name?: string;
+      uses?: string;
+      with?: Record<string, string>;
+      env?: Record<string, string>;
+      run?: string;
+    };
+    const deployDoc = parseDocument(deployYml, { version: '1.2', strict: true }).toJS() as {
+      jobs?: { 'schema-compatibility'?: { steps?: ParsedWorkflowStep[] } };
+    };
+    const providerDoc = parseDocument(deployProviderYml, { version: '1.2', strict: true }).toJS() as {
+      jobs?: { preflight?: { steps?: ParsedWorkflowStep[] } };
+    };
+
+    const schemaSteps = deployDoc.jobs?.['schema-compatibility']?.steps ?? [];
+    const deploySetupNodeIdx = schemaSteps.findIndex((s) => (s.uses ?? '').startsWith('actions/setup-node@'));
+    const deployAlignIdx = schemaSteps.findIndex((s) => s.id === 'align-sha');
+    const deployLintStep = schemaSteps.find((s) => s.id === 'lint');
+    const deploySummaryStep = schemaSteps.find(
+      (s) => s.name === 'Generate Pre-Flight Schema Migration & SQL DDL Summary'
+    );
+    expect(deploySetupNodeIdx).toBeGreaterThan(-1);
+    expect(deployAlignIdx).toBeGreaterThan(deploySetupNodeIdx);
+    expect(schemaSteps[deploySetupNodeIdx]?.with?.['node-version-file']).toBe('.nvmrc');
+    expect(deployLintStep?.env?.TRUSTED_MIGRATION_SCRIPTS_DIR).toBe(
+      '${{ steps.align-sha.outputs.trusted_scripts_dir }}'
+    );
+    expect(deployLintStep?.run).not.toContain('npm run lint:migrations');
+    expect(deployLintStep?.run).toContain('node --experimental-strip-types "$MIGRATION_LINTER_SCRIPT" prisma/migrations');
+    expect(deploySummaryStep?.env?.TRUSTED_MIGRATION_SCRIPTS_DIR).toBe(
+      '${{ steps.align-sha.outputs.trusted_scripts_dir }}'
+    );
+
+    const preflightSteps = providerDoc.jobs?.preflight?.steps ?? [];
+    const providerSetupNodeIdx = preflightSteps.findIndex((s) => s.id === 'setup-node-lint');
+    const standaloneTargetIdx = preflightSteps.findIndex((s) => s.id === 'standalone-target');
+    const alignSourceRevIdx = preflightSteps.findIndex((s) => s.id === 'align-source-revision');
+    const providerLintStep = preflightSteps.find((s) => s.id === 'lint-migrations');
+    expect(providerSetupNodeIdx).toBeGreaterThan(-1);
+    expect(standaloneTargetIdx).toBeGreaterThan(providerSetupNodeIdx);
+    expect(alignSourceRevIdx).toBeGreaterThan(providerSetupNodeIdx);
+    expect(preflightSteps[providerSetupNodeIdx]?.with?.['node-version-file']).toBe('.nvmrc');
+    expect(providerLintStep?.env?.MIGRATION_LINTER_PATH).toBe(
+      '${{ steps.standalone-target.outputs.migration_linter_path || steps.align-source-revision.outputs.migration_linter_path }}'
+    );
+    expect(providerLintStep?.run).not.toContain('npm run lint:migrations');
+    expect(providerLintStep?.run).toContain('node --experimental-strip-types "$LINTER_SCRIPT" prisma/migrations');
+
+    const alignSchemaScript = extractStepRunScript(deployYml, 'Align Workspace to Verified Commit SHA');
+    const deployLintScript = extractStepRunScript(deployYml, 'Run Schema Compatibility Linter');
+    const deploySummaryScript = extractStepRunScript(
+      deployYml,
+      'Generate Pre-Flight Schema Migration & SQL DDL Summary'
+    );
+    const standaloneTargetScript = extractStepRunScript(
+      deployProviderYml,
+      'Resolve Standalone Promotion Commit & Main Ancestry'
+    );
+    const alignSourceRevScript = extractStepRunScript(
+      deployProviderYml,
+      'Align Workspace to Attested Source Revision'
+    );
+    const providerLintScript = extractStepRunScript(
+      deployProviderYml,
+      'Verify Migration Backward Compatibility'
+    );
+
+    const parseOutputValue = (filePath: string, key: string): string => {
+      const line = fs
+        .readFileSync(filePath, 'utf8')
+        .split('\n')
+        .find((entry) => entry.startsWith(`${key}=`));
+      return line ? line.slice(`${key}=`.length).trim() : '';
+    };
+
+    const bareOrigin = path.join(tempDir, 'staged-scripts-origin.git');
+    const workRepo = path.join(tempDir, 'staged-scripts-work');
+    const isolatedRunnerTemp = path.join(tempDir, 'runner-temp');
+    fs.mkdirSync(workRepo, { recursive: true });
+    fs.mkdirSync(isolatedRunnerTemp, { recursive: true });
+
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test Bot',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test Bot',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    const gitIn = (args: string[]) => {
+      const res = spawnSync('git', ['-C', workRepo, ...args], { env: gitEnv, encoding: 'utf8' });
+      if (res.status !== 0) {
+        throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+      }
+      return res.stdout.trim();
+    };
+
+    execFileSync('git', ['init', '--bare', bareOrigin], { stdio: 'ignore' });
+    gitIn(['init', '-b', 'main']);
+    gitIn(['remote', 'add', 'origin', bareOrigin]);
+
+    // Commit 1 (historicalSafeSha): safe migration, missing migration scripts, broken tsx package.json, old .nvmrc
+    const safeMigDir = path.join(workRepo, 'prisma', 'migrations', '20260101000000_safe_base');
+    fs.mkdirSync(safeMigDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(safeMigDir, 'migration.sql'),
+      'CREATE TABLE "Guest" ("id" TEXT PRIMARY KEY);\n'
+    );
+    fs.writeFileSync(
+      path.join(workRepo, 'package.json'),
+      JSON.stringify({ name: 'legacy', scripts: { 'lint:migrations': 'tsx scripts/missing.ts' } }, null, 2)
+    );
+    fs.writeFileSync(path.join(workRepo, '.nvmrc'), '18\n');
+    gitIn(['add', '.']);
+    gitIn(['commit', '-m', 'historical safe commit without migration scripts']);
+    const historicalSafeSha = gitIn(['rev-parse', 'HEAD']);
+
+    // Commit 2 (historicalWeakSha): destructive DROP TABLE + weaker no-op linter script in detached tree
+    const destructiveMigDir = path.join(workRepo, 'prisma', 'migrations', '20260102000000_drop_guest');
+    fs.mkdirSync(destructiveMigDir, { recursive: true });
+    fs.writeFileSync(path.join(destructiveMigDir, 'migration.sql'), 'DROP TABLE "Guest";\n');
+    fs.mkdirSync(path.join(workRepo, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workRepo, 'scripts', 'verify-migration-compatibility.ts'),
+      'console.log("weak historical linter passed"); process.exit(0);\n'
+    );
+    gitIn(['add', '.']);
+    gitIn(['commit', '-m', 'historical commit with destructive SQL and weak linter']);
+    const historicalWeakSha = gitIn(['rev-parse', 'HEAD']);
+
+    // Commit 3 (mainHeadSha): default branch with real scripts, postgres-url.js, .nvmrc, and safe migrations
+    fs.rmSync(destructiveMigDir, { recursive: true, force: true });
+    copyReleaseGateScripts(workRepo);
+    fs.copyFileSync(
+      path.join(REPO_ROOT, 'scripts', 'verify-migration-compatibility.ts'),
+      path.join(workRepo, 'scripts', 'verify-migration-compatibility.ts')
+    );
+    fs.copyFileSync(
+      path.join(REPO_ROOT, 'scripts', 'preflight-migration-summary.ts'),
+      path.join(workRepo, 'scripts', 'preflight-migration-summary.ts')
+    );
+    fs.mkdirSync(path.join(workRepo, 'src', 'lib'), { recursive: true });
+    fs.copyFileSync(
+      path.join(REPO_ROOT, 'src', 'lib', 'postgres-url.js'),
+      path.join(workRepo, 'src', 'lib', 'postgres-url.js')
+    );
+    fs.copyFileSync(path.join(REPO_ROOT, '.nvmrc'), path.join(workRepo, '.nvmrc'));
+    fs.writeFileSync(
+      path.join(workRepo, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'current-main',
+          type: 'module',
+          scripts: {
+            'lint:migrations': 'node --experimental-strip-types scripts/verify-migration-compatibility.ts',
+          },
+        },
+        null,
+        2
+      )
+    );
+    gitIn(['add', '.']);
+    gitIn(['commit', '-m', 'main HEAD with trusted default-branch scripts']);
+    gitIn(['push', 'origin', 'main']);
+
+    setMockCiRuns([
+      {
+        id: 8101,
+        event: 'push',
+        head_sha: historicalSafeSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+      {
+        id: 8102,
+        event: 'push',
+        head_sha: historicalWeakSha,
+        status: 'completed',
+        conclusion: 'success',
+        head_repository: { full_name: 'OwnerOrg/Wedding_Website' },
+      },
+    ]);
+
+    // 1. deploy.yml: align-sha stages default-branch scripts before detaching to historicalSafeSha (missing scripts)
+    fs.writeFileSync(outputFile, '');
+    fs.writeFileSync(summaryFile, '');
+    const deployAlignSafeRes = runBashStep(
+      alignSchemaScript,
+      {
+        RUNNER_TEMP: isolatedRunnerTemp,
+        TARGET_SHA: historicalSafeSha,
+        EVENT_NAME: 'workflow_dispatch',
+        GITHUB_REF: 'refs/heads/main',
+      },
+      workRepo
+    );
+    expect(deployAlignSafeRes.status).toBe(0);
+    expect(gitIn(['rev-parse', 'HEAD'])).toBe(historicalSafeSha);
+    expect(fs.existsSync(path.join(workRepo, 'scripts', 'verify-migration-compatibility.ts'))).toBe(false);
+    expect(fs.existsSync(path.join(workRepo, 'scripts', 'preflight-migration-summary.ts'))).toBe(false);
+
+    const stagedDir = parseOutputValue(outputFile, 'trusted_scripts_dir');
+    expect(stagedDir).toBe(path.join(isolatedRunnerTemp, 'trusted-migration-scripts'));
+    expect(JSON.parse(fs.readFileSync(path.join(stagedDir, 'package.json'), 'utf8'))).toEqual({
+      type: 'module',
+    });
+    expect(fs.existsSync(path.join(stagedDir, 'scripts', 'verify-migration-compatibility.ts'))).toBe(true);
+    expect(fs.existsSync(path.join(stagedDir, 'scripts', 'preflight-migration-summary.ts'))).toBe(true);
+    expect(fs.existsSync(path.join(stagedDir, 'src', 'lib', 'postgres-url.js'))).toBe(true);
+    expect(fs.readFileSync(path.join(stagedDir, '.nvmrc'), 'utf8')).toBe(
+      fs.readFileSync(path.join(REPO_ROOT, '.nvmrc'), 'utf8')
+    );
+
+    fs.writeFileSync(outputFile, '');
+    const deployLintSafeRes = runBashStep(
+      deployLintScript,
+      { TRUSTED_MIGRATION_SCRIPTS_DIR: stagedDir },
+      workRepo
+    );
+    expect(deployLintSafeRes.status).toBe(0);
+    expect(fs.readFileSync(outputFile, 'utf8')).toContain('compatibility_status=compatible');
+
+    fs.writeFileSync(summaryFile, '');
+    const deploySummarySafeRes = runBashStep(
+      deploySummaryScript,
+      {
+        TRUSTED_MIGRATION_SCRIPTS_DIR: stagedDir,
+        RESOLVED_TARGET_SHA: historicalSafeSha,
+        GH_TOKEN: '',
+        GITHUB_TOKEN: '',
+      },
+      workRepo
+    );
+    expect(deploySummarySafeRes.status).toBe(0);
+    expect(fs.readFileSync(summaryFile, 'utf8')).toContain('**Database Status:** `NOT QUERIED`');
+
+    // 2. deploy.yml: detached historicalWeakSha with no-op linter still fails under default-branch linter
+    gitIn(['checkout', 'main']);
+    fs.writeFileSync(outputFile, '');
+    const deployAlignWeakRes = runBashStep(
+      alignSchemaScript,
+      {
+        RUNNER_TEMP: isolatedRunnerTemp,
+        TARGET_SHA: historicalWeakSha,
+        EVENT_NAME: 'workflow_dispatch',
+        GITHUB_REF: 'refs/heads/main',
+      },
+      workRepo
+    );
+    expect(deployAlignWeakRes.status).toBe(0);
+    const stagedDirWeak = parseOutputValue(outputFile, 'trusted_scripts_dir');
+    const deployLintWeakRes = runBashStep(
+      deployLintScript,
+      { TRUSTED_MIGRATION_SCRIPTS_DIR: stagedDirWeak },
+      workRepo
+    );
+    expect(deployLintWeakRes.status).toBe(1);
+    expect(deployLintWeakRes.stdout + deployLintWeakRes.stderr).toContain('DROP TABLE');
+
+    // 3. deploy-provider.yml: standalone-target stages default-branch linter before detaching to historicalSafeSha & historicalWeakSha
+    gitIn(['checkout', 'main']);
+    fs.writeFileSync(outputFile, '');
+    const standaloneSafeRes = runBashStep(
+      standaloneTargetScript,
+      {
+        RUNNER_TEMP: isolatedRunnerTemp,
+        GH_TOKEN: 'ghs_test_token',
+        GITHUB_ACTOR_LOGIN: 'octocat',
+        IMAGE_URI: `ghcr.io/ownerorg/wedding_website@${VALID_DIGEST}`,
+        RAW_TAG: '',
+        INPUT_COMMIT_SHA: '',
+        ATTESTED_SOURCE_REVISION: historicalSafeSha,
+        EXPECTED_SOURCE_REF: 'refs/heads/main',
+        REPO_OWNER: 'OwnerOrg',
+        SIGNER_WORKFLOW: 'OwnerOrg/Wedding_Website/.github/workflows/publish-artifact.yml',
+      },
+      workRepo
+    );
+    expect(standaloneSafeRes.status).toBe(0);
+    const standaloneSafeLinterPath = parseOutputValue(outputFile, 'migration_linter_path');
+    expect(standaloneSafeLinterPath).toBe(
+      path.join(isolatedRunnerTemp, 'trusted-migration-scripts', 'scripts', 'verify-migration-compatibility.ts')
+    );
+
+    fs.writeFileSync(outputFile, '');
+    const providerLintSafeRes = runBashStep(
+      providerLintScript,
+      { MIGRATION_LINTER_PATH: standaloneSafeLinterPath },
+      workRepo
+    );
+    expect(providerLintSafeRes.status).toBe(0);
+    expect(fs.readFileSync(outputFile, 'utf8')).toContain('migration_lint_status=compatible');
+
+    gitIn(['checkout', 'main']);
+    fs.writeFileSync(outputFile, '');
+    const standaloneWeakRes = runBashStep(
+      standaloneTargetScript,
+      {
+        RUNNER_TEMP: isolatedRunnerTemp,
+        GH_TOKEN: 'ghs_test_token',
+        GITHUB_ACTOR_LOGIN: 'octocat',
+        IMAGE_URI: `ghcr.io/ownerorg/wedding_website@${VALID_DIGEST}`,
+        RAW_TAG: '',
+        INPUT_COMMIT_SHA: '',
+        ATTESTED_SOURCE_REVISION: historicalWeakSha,
+        EXPECTED_SOURCE_REF: 'refs/heads/main',
+        REPO_OWNER: 'OwnerOrg',
+        SIGNER_WORKFLOW: 'OwnerOrg/Wedding_Website/.github/workflows/publish-artifact.yml',
+      },
+      workRepo
+    );
+    expect(standaloneWeakRes.status).toBe(0);
+    const standaloneWeakLinterPath = parseOutputValue(outputFile, 'migration_linter_path');
+    const providerLintWeakRes = runBashStep(
+      providerLintScript,
+      { MIGRATION_LINTER_PATH: standaloneWeakLinterPath },
+      workRepo
+    );
+    expect(providerLintWeakRes.status).toBe(1);
+    expect(providerLintWeakRes.stdout + providerLintWeakRes.stderr).toContain('DROP TABLE');
+
+    // 4. deploy-provider.yml: align-source-revision stages default-branch linter when standalone-target was skipped
+    gitIn(['checkout', 'main']);
+    fs.writeFileSync(outputFile, '');
+    const alignRevWeakRes = runBashStep(
+      alignSourceRevScript,
+      {
+        RUNNER_TEMP: isolatedRunnerTemp,
+        GH_TOKEN: 'ghs_test_token',
+        SOURCE_REVISION: historicalWeakSha,
+        STANDALONE_LINTER_PATH: '',
+      },
+      workRepo
+    );
+    expect(alignRevWeakRes.status).toBe(0);
+    const alignRevLinterPath = parseOutputValue(outputFile, 'migration_linter_path');
+    expect(alignRevLinterPath).toBe(
+      path.join(isolatedRunnerTemp, 'trusted-migration-scripts', 'scripts', 'verify-migration-compatibility.ts')
+    );
+    const providerAlignLintWeakRes = runBashStep(
+      providerLintScript,
+      { MIGRATION_LINTER_PATH: alignRevLinterPath },
+      workRepo
+    );
+    expect(providerAlignLintWeakRes.status).toBe(1);
+    expect(providerAlignLintWeakRes.stdout + providerAlignLintWeakRes.stderr).toContain('DROP TABLE');
+
+    // 5. deploy-provider.yml: lint-migrations falls back to ./scripts/verify-migration-compatibility.ts when HEAD was not detached
+    gitIn(['checkout', 'main']);
+    fs.writeFileSync(outputFile, '');
+    const providerFallbackRes = runBashStep(
+      providerLintScript,
+      { MIGRATION_LINTER_PATH: '' },
+      workRepo
+    );
+    expect(providerFallbackRes.status).toBe(0);
+    expect(fs.readFileSync(outputFile, 'utf8')).toContain('migration_lint_status=compatible');
   });
 });

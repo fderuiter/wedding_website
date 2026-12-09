@@ -504,6 +504,17 @@ jobs:
           echo "attestation_status=verified" >> "$GITHUB_OUTPUT"
           echo "Verified OIDC build provenance attestation (${EXPECTED_SOURCE_REF}) and passing ci.yml run (ID: ${VERIFIED_CI_RUN_ID}) for ${IMAGE_DIGEST} (revision: ${SOURCE_REVISION})."
 
+      - name: Setup Node.js for Migration Linter
+        id: setup-node-lint
+        if: >-
+          always() &&
+          (!cancelled() || steps.validate-sha.outputs.is_rollback_call == 'true') &&
+          steps.resolve.outcome == 'success' &&
+          (steps.provenance.outcome == 'success' || steps.provenance.outcome == 'skipped')
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+
       - name: Resolve Standalone Promotion Commit & Main Ancestry
         id: standalone-target
         if: "github.event_name == 'workflow_dispatch' && !inputs.dry_run"
@@ -590,6 +601,17 @@ jobs:
           cp ./scripts/verify-release-target.sh "$TRUSTED_VERIFY_SCRIPT"
           chmod 755 "$TRUSTED_VERIFY_SCRIPT"
 
+          TRUSTED_MIGRATION_SCRIPTS_DIR="${RUNNER_TEMP:-/tmp}/trusted-migration-scripts"
+          rm -rf "$TRUSTED_MIGRATION_SCRIPTS_DIR"
+          mkdir -p "$TRUSTED_MIGRATION_SCRIPTS_DIR/scripts"
+          printf '{"type":"module"}\n' > "$TRUSTED_MIGRATION_SCRIPTS_DIR/package.json"
+          if [ -f ./scripts/verify-migration-compatibility.ts ]; then
+            cp ./scripts/verify-migration-compatibility.ts "$TRUSTED_MIGRATION_SCRIPTS_DIR/scripts/verify-migration-compatibility.ts"
+          fi
+          if [ -f ./.nvmrc ]; then
+            cp ./.nvmrc "$TRUSTED_MIGRATION_SCRIPTS_DIR/.nvmrc"
+          fi
+
           if ! git rev-parse --verify "${TARGET_SHA_LOWER}^1" >/dev/null 2>&1; then
             if git remote get-url origin >/dev/null 2>&1; then
               GIT_AUTH_ARGS=()
@@ -607,6 +629,7 @@ jobs:
 
           echo "target_sha=${TARGET_SHA_LOWER}" >> "$GITHUB_OUTPUT"
           echo "verify_script_path=${TRUSTED_VERIFY_SCRIPT}" >> "$GITHUB_OUTPUT"
+          echo "migration_linter_path=${TRUSTED_MIGRATION_SCRIPTS_DIR}/scripts/verify-migration-compatibility.ts" >> "$GITHUB_OUTPUT"
           echo "cloud_run_labels=commit-sha=${TARGET_SHA_LOWER}" >> "$GITHUB_OUTPUT"
           echo "Verified standalone promotion commit ${TARGET_SHA_LOWER} (source: ${VERIFICATION_SOURCE}, tag: ${MATCHED_TAG:-none}, CI run: ${VERIFIED_CI_RUN_ID}) and detached HEAD."
 
@@ -622,6 +645,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_REVISION: ${{ steps.provenance.outputs.source_revision }}
+          STANDALONE_LINTER_PATH: ${{ steps.standalone-target.outputs.migration_linter_path }}
         run: |
           if [[ ! "$SOURCE_REVISION" =~ ^[a-fA-F0-9]{40}$ ]]; then
             echo "::error::Invalid attested source_revision '${SOURCE_REVISION}'."
@@ -650,8 +674,23 @@ jobs:
             exit 1
           fi
 
+          TRUSTED_MIGRATION_SCRIPTS_DIR="${RUNNER_TEMP:-/tmp}/trusted-migration-scripts"
           if [ "$CURRENT_HEAD" != "$SOURCE_REV_LOWER" ]; then
+            if [ -z "${STANDALONE_LINTER_PATH:-}" ]; then
+              rm -rf "$TRUSTED_MIGRATION_SCRIPTS_DIR"
+              mkdir -p "$TRUSTED_MIGRATION_SCRIPTS_DIR/scripts"
+              printf '{"type":"module"}\n' > "$TRUSTED_MIGRATION_SCRIPTS_DIR/package.json"
+              if [ -f ./scripts/verify-migration-compatibility.ts ]; then
+                cp ./scripts/verify-migration-compatibility.ts "$TRUSTED_MIGRATION_SCRIPTS_DIR/scripts/verify-migration-compatibility.ts"
+              fi
+              if [ -f ./.nvmrc ]; then
+                cp ./.nvmrc "$TRUSTED_MIGRATION_SCRIPTS_DIR/.nvmrc"
+              fi
+            fi
             git checkout --detach "$SOURCE_REV_LOWER"
+            if [ -n "${GITHUB_OUTPUT:-}" ]; then
+              echo "migration_linter_path=${STANDALONE_LINTER_PATH:-${TRUSTED_MIGRATION_SCRIPTS_DIR}/scripts/verify-migration-compatibility.ts}" >> "$GITHUB_OUTPUT"
+            fi
           fi
           echo "Aligned workspace HEAD to attested source_revision ${SOURCE_REV_LOWER}."
 
@@ -837,28 +876,20 @@ jobs:
               `Verified CI run (ID: ${verifiedCiRunId}) and database migration run #${verifiedMigrateRun.run_number} (${targetEnv}) for commit ${targetSha}.`
             );
 
-      - name: Setup Node.js for Migration Linter
-        id: setup-node-lint
-        if: >-
-          always() &&
-          (!cancelled() || steps.validate-sha.outputs.is_rollback_call == 'true') &&
-          steps.resolve.outcome == 'success' &&
-          (steps.provenance.outcome == 'success' || steps.provenance.outcome == 'skipped') &&
-          (steps.standalone-target.outcome == 'success' || steps.standalone-target.outcome == 'skipped') &&
-          (steps.align-source-revision.outcome == 'success' || steps.align-source-revision.outcome == 'skipped') &&
-          (steps.standalone-gate.outcome == 'success' || steps.standalone-gate.outcome == 'skipped')
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-
       - name: Verify Migration Backward Compatibility
         id: lint-migrations
         if: >-
           always() &&
           (!cancelled() || steps.validate-sha.outputs.is_rollback_call == 'true') &&
-          steps.setup-node-lint.outcome == 'success'
+          steps.setup-node-lint.outcome == 'success' &&
+          (steps.standalone-target.outcome == 'success' || steps.standalone-target.outcome == 'skipped') &&
+          (steps.align-source-revision.outcome == 'success' || steps.align-source-revision.outcome == 'skipped') &&
+          (steps.standalone-gate.outcome == 'success' || steps.standalone-gate.outcome == 'skipped')
+        env:
+          MIGRATION_LINTER_PATH: ${{ steps.standalone-target.outputs.migration_linter_path || steps.align-source-revision.outputs.migration_linter_path }}
         run: |
-          npm run lint:migrations
+          LINTER_SCRIPT="${MIGRATION_LINTER_PATH:-./scripts/verify-migration-compatibility.ts}"
+          node --experimental-strip-types "$LINTER_SCRIPT" prisma/migrations
           echo "migration_lint_status=compatible" >> "$GITHUB_OUTPUT"
 
       - id: checkout
