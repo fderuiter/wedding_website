@@ -34,7 +34,7 @@ const REMEDIATION_STEPS = [
   'Every non-cancelling concurrency block must set "queue: max" with "cancel-in-progress: false" (never combining "queue: max" with "true" or conditional "cancel-in-progress" expressions), or isolate non-cancelling runs via "github.run_id".',
   'Every job invoking actions/deploy-pages must set concurrency: { group: github-pages, cancel-in-progress: false, queue: max }.',
   'Every runs-on job must declare an integer "timeout-minutes" between 1 and 60 (reusable workflow caller jobs with uses: and no runs-on are exempt), and any step "timeout-minutes" must be an integer strictly less than its enclosing job "timeout-minutes".',
-  'Step "run" scripts must bind GitHub Actions expressions via "env:" instead of interpolating "${{ ... }}" directly.',
+  'Step "run" scripts and "actions/github-script" "with.script" blocks must bind GitHub Actions expressions via "env:" (reading "process.env" in github-script) instead of interpolating "${{ ... }}" directly.',
   'Jobs triggered directly or via local workflow_call by untrusted events (pull_request, pull_request_target, workflow_run) must not execute actions/checkout, npm, or repository scripts while holding write permissions.',
   'Reusable workflow callers must pass minimal explicit secret maps instead of "secrets: inherit", and workflow_call.secrets must omit unused secret declarations.',
   'Every "docker login" command and "docker/login-action" step must isolate credentials to a temporary DOCKER_CONFIG directory (mktemp -d) and delete it before later steps run.',
@@ -603,13 +603,30 @@ function evaluateAstPolicies(
         );
       }
 
-      // Rule 2c: steps[].run must never interpolate ${{ ... }} expressions directly into shell scripts
+      // Rule 2c: steps[].run and actions/github-script with.script must never interpolate ${{ ... }} expressions directly
       if (runScript && /\$\{\{/.test(runScript)) {
         addAstViolation(
           runNode ?? stepNode,
           `jobs.${jobId}.steps[${stepIdx}].run`,
           `Job "${jobId}" interpolates "\${{ ... }}" directly inside a step "run" script; bind GitHub Actions expressions via "env:" instead.`
         );
+      }
+
+      const usesLower = usesRaw.toLowerCase();
+      if (
+        (usesLower === 'actions/github-script' ||
+          usesLower.startsWith('actions/github-script@')) &&
+        isMap(withNode)
+      ) {
+        const githubScriptNode: unknown = withNode.get('script', true);
+        const githubScript = getScalarString(githubScriptNode);
+        if (githubScript && /\$\{\{/.test(githubScript)) {
+          addAstViolation(
+            githubScriptNode ?? withNode ?? stepNode,
+            `jobs.${jobId}.steps[${stepIdx}].with.script`,
+            `Job "${jobId}" interpolates "\${{ ... }}" directly inside an actions/github-script "with.script" block; bind GitHub Actions expressions via "env:" and read them from "process.env" instead.`
+          );
+        }
       }
 
       // Rule 3: Every actions/deploy-pages step must execute inside github-pages FIFO concurrency
