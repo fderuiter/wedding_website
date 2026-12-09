@@ -5,28 +5,32 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
 import { ASSET_METADATA_REGISTRY, BACKDROP_REGISTRY } from '@/app/heart/registry';
-import { getPresetTokens, stripPresetDefaultTokens, type ThemePreset } from '@/lib/theme/presets';
+import { type ThemePreset } from '@/lib/theme/presets';
+import { stripAll3DThemeTokens, type Scene3dConfig } from '@/lib/scene3d';
 import {
-  DEFAULT_SCENE_3D,
   SCENE_3D_CONTROL_GROUPS,
   SCENE_3D_PRESETS,
   type Scene3DPresetId,
-  applyScene3DPresetTokens,
+  applyScene3DPresetToConfig,
   clamp3DTokenNumber,
-  clearScene3DAppearanceTokens,
+  clearScene3dAppearanceConfig,
   formatScene3DAriaValueText,
   formatScene3DSliderValue,
-  is3DAppearanceTokenKey,
+  hasCustomScene3dAppearance,
   matchScene3DPreset,
+  resolveActiveScene3D,
   resolveEffective3DTokens,
-  resolveScene3DConfig,
-  serializeScene3DNumericToken,
+  updateScene3dConfigFromTokenKey,
 } from '@/lib/theme/scene3d';
 
 interface Scene3DCustomizationPanelProps {
   themePreset?: ThemePreset | string;
   themeTokens?: Record<string, string>;
-  onChange: (updated: { themeTokens: Record<string, string> }) => void;
+  scene3dConfig?: Scene3dConfig;
+  onChange: (updated: {
+    scene3dConfig?: Scene3dConfig;
+    themeTokens?: Record<string, string>;
+  }) => void;
   onPreview3DScene?: () => void;
   interactive3DEnabled?: boolean;
   mode?: 'full' | 'compact';
@@ -36,6 +40,7 @@ interface Scene3DCustomizationPanelProps {
 export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizationPanel({
   themePreset = 'classic',
   themeTokens,
+  scene3dConfig,
   onChange,
   onPreview3DScene,
   interactive3DEnabled = true,
@@ -57,24 +62,24 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
   }, []);
 
   const effectiveTokens = useMemo(
-    () => resolveEffective3DTokens(themePreset, themeTokens),
-    [themePreset, themeTokens]
+    () => resolveEffective3DTokens(themePreset, themeTokens, scene3dConfig),
+    [themePreset, themeTokens, scene3dConfig],
   );
 
   const active3DPresetId = useMemo(
     () => matchScene3DPreset(effectiveTokens),
-    [effectiveTokens]
+    [effectiveTokens],
   );
 
-  const hasCustom3DOverrides = useMemo(() => {
-    if (!themeTokens) return false;
-    return Object.keys(themeTokens).some((key) => is3DAppearanceTokenKey(key));
-  }, [themeTokens]);
+  const hasCustom3DOverrides = useMemo(
+    () => hasCustomScene3dAppearance(scene3dConfig, themeTokens),
+    [scene3dConfig, themeTokens],
+  );
 
-  const activeScene = useMemo(() => {
-    const presetDefaults = resolveScene3DConfig(getPresetTokens(themePreset), DEFAULT_SCENE_3D);
-    return resolveScene3DConfig(themeTokens, presetDefaults);
-  }, [themePreset, themeTokens]);
+  const activeScene = useMemo(
+    () => resolveActiveScene3D(scene3dConfig, themeTokens, themePreset),
+    [scene3dConfig, themeTokens, themePreset],
+  );
 
   const activeAssetMeta =
     ASSET_METADATA_REGISTRY[activeScene.asset] ?? ASSET_METADATA_REGISTRY['extruded-heart'];
@@ -85,8 +90,16 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
     (effectiveTokens['--3d-extrusion-bevel-enabled'] ?? 'true').trim().toLowerCase() !== 'false';
 
   const handleSelectPreset = (presetId: Scene3DPresetId) => {
-    const nextTokens = applyScene3DPresetTokens(themeTokens, presetId, themePreset);
-    onChange({ themeTokens: nextTokens });
+    const nextScene3dConfig = applyScene3DPresetToConfig(
+      scene3dConfig,
+      presetId,
+      themePreset,
+      themeTokens,
+    );
+    onChange({
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
+    });
   };
 
   const handlePresetKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -109,34 +122,43 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
     presetBtnRefs.current[nextIndex]?.focus();
   };
 
-  const handleSliderChange = (tokenKey: string, rawValue: string, step: number) => {
+  const handleSliderChange = (tokenKey: string, rawValue: string) => {
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
     const clamped = clamp3DTokenNumber(tokenKey, parsed);
-    const serialized = serializeScene3DNumericToken(clamped, step);
-    const merged: Record<string, string> = {
-      ...(themeTokens || {}),
-      [tokenKey]: serialized,
-    };
+    const nextScene3dConfig = updateScene3dConfigFromTokenKey(
+      scene3dConfig,
+      tokenKey,
+      String(clamped),
+      themePreset,
+      themeTokens,
+    );
     onChange({
-      themeTokens: stripPresetDefaultTokens(merged, themePreset),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
   const handleToggleBevel = () => {
     const nextVal = bevelEnabled ? 'false' : 'true';
-    const merged: Record<string, string> = {
-      ...(themeTokens || {}),
-      '--3d-extrusion-bevel-enabled': nextVal,
-    };
+    const nextScene3dConfig = updateScene3dConfigFromTokenKey(
+      scene3dConfig,
+      '--3d-extrusion-bevel-enabled',
+      nextVal,
+      themePreset,
+      themeTokens,
+    );
     onChange({
-      themeTokens: stripPresetDefaultTokens(merged, themePreset),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
   const handleResetDefaults = () => {
+    const nextScene3dConfig = clearScene3dAppearanceConfig(scene3dConfig, themeTokens);
     onChange({
-      themeTokens: clearScene3DAppearanceTokens(themeTokens),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
@@ -356,7 +378,7 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                         value={currentValue}
                         aria-valuetext={ariaValueText}
                         onChange={(e) =>
-                          handleSliderChange(slider.tokenKey, e.target.value, slider.step)
+                          handleSliderChange(slider.tokenKey, e.target.value)
                         }
                         className="w-full min-h-[24px] accent-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
                       />

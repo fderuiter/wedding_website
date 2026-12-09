@@ -222,7 +222,7 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
     );
   });
 
-  it('persists --3d-scene-* overrides to /api/admin/settings when admin clicks Save for Guests', async () => {
+  it('persists canonical scene3dConfig overrides and strips --3d-* tokens on Save for Guests', async () => {
     const mockFetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
       if (!init || init.method !== 'PUT') {
         return Promise.resolve({
@@ -257,12 +257,15 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
     );
     expect(putCall).toBeDefined();
     const sentBody = JSON.parse((putCall![1] as RequestInit).body as string);
-    expect(sentBody.themeTokens).toMatchObject({
+    expect(sentBody.themeTokens).toEqual({
       '--existing-token': '#fff',
-      [SCENE_3D_TOKEN_KEYS.asset]: 'monogram-medallion',
-      [SCENE_3D_TOKEN_KEYS.animation]: 'classic-spin',
-      [SCENE_3D_TOKEN_KEYS.lighting]: 'candlelight-studio',
-      [SCENE_3D_TOKEN_KEYS.backdrop]: 'starlight-noir',
+    });
+    expect(sentBody.scene3dConfig).toEqual({
+      schemaVersion: 1,
+      asset: 'monogram-medallion',
+      animation: 'classic-spin',
+      lightingPreset: 'candlelight-studio',
+      backdrop: 'starlight-noir',
     });
   });
 
@@ -444,7 +447,7 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
       'true',
     );
 
-    // Save for Guests strips --3d-scene-* keys while preserving appearance and non-3D tokens
+    // Save for Guests clears scene presets, preserves appearance in scene3dConfig, and strips --3d-* from themeTokens
     fireEvent.click(screen.getByRole('button', { name: 'Save for Guests' }));
     await waitFor(() => {
       expect(screen.getByText('Scene presets saved for guests.')).toBeInTheDocument();
@@ -457,7 +460,10 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
     const sentBody = JSON.parse((putCall![1] as RequestInit).body as string);
     expect(sentBody.themeTokens).toEqual({
       '--existing-token': '#fff',
-      '--3d-metalness': '0.45',
+    });
+    expect(sentBody.scene3dConfig).toEqual({
+      schemaVersion: 1,
+      material: { metalness: 0.45 },
     });
   });
 });

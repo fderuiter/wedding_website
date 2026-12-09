@@ -107,7 +107,7 @@ describe('HeartClient Theme-Aware 2D WebGL Fallback', () => {
     expect(unnamedHeart).not.toHaveTextContent('&');
   });
 
-  it('prefers valid --3d-* tokens over legacy scene3dConfig while falling back for invalid or omitted tokens in the 2D fallback', () => {
+  it('prefers canonical scene3dConfig over legacy --3d-* tokens while falling back to valid --3d-* tokens for omitted fields in the 2D fallback', () => {
     render(
       <ThemeProvider
         config={{
@@ -115,6 +115,7 @@ describe('HeartClient Theme-Aware 2D WebGL Fallback', () => {
           themeTokens: {
             '--3d-light-ambient-intensity': 'Infinity',
             '--3d-metalness': '0.2',
+            '--3d-roughness': '0.45',
           },
           scene3dConfig: {
             schemaVersion: 1,
@@ -124,7 +125,6 @@ describe('HeartClient Theme-Aware 2D WebGL Fallback', () => {
             },
             material: {
               metalness: 0.72,
-              roughness: 0.34,
             },
           },
         }}
@@ -134,11 +134,11 @@ describe('HeartClient Theme-Aware 2D WebGL Fallback', () => {
     );
 
     const scene = screen.getByTestId('webgl-fallback-scene');
-    // Invalid ('Infinity') and omitted tokens fall back to legacy scene3dConfig
+    // Canonical scene3dConfig wins over --3d-* tokens when present
     expect(scene).toHaveAttribute('data-ambient-intensity', '1.4');
     expect(scene).toHaveAttribute('data-directional-intensity', '2.3');
-    expect(scene).toHaveAttribute('data-roughness', '0.34');
-    // Explicit valid --3d-metalness token overrides legacy scene3dConfig
-    expect(scene).toHaveAttribute('data-metalness', '0.2');
+    expect(scene).toHaveAttribute('data-metalness', '0.72');
+    // Omitted scene3dConfig fields fall back to valid legacy --3d-* tokens
+    expect(scene).toHaveAttribute('data-roughness', '0.45');
   });
 });

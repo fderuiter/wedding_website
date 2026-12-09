@@ -904,5 +904,59 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         }),
       ).toThrow();
     });
+
+    test('migrates legacy --3d-* themeTokens and schemaVersion 1 aliases into canonical scene3dConfig while rejecting unsafe keys', () => {
+      const legacyBackup = {
+        appConfig: [
+          {
+            id: 'global',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            themeTokens: {
+              '--btn-radius': '0.5rem',
+              '--3d-metalness': '0.4',
+              '--3d-scene-backdrop': 'midnight-petals',
+            },
+            scene3dConfig: {
+              schemaVersion: 1,
+              asset: 'rings',
+              animation: 'pulse',
+              lightingPreset: 'warm-sunset',
+              lighting: { directionalIntensity: 4.5 },
+            },
+          },
+        ],
+        registryItem: [],
+      };
+
+      const parsed = DatabaseBackupSchema.parse(legacyBackup);
+      expect(parsed.appConfig?.[0]?.themeTokens).toEqual({ '--btn-radius': '0.5rem' });
+      expect(parsed.appConfig?.[0]?.scene3dConfig).toEqual({
+        schemaVersion: 1,
+        asset: 'interlocked-rings',
+        animation: 'heartbeat-pulse',
+        lightingPreset: 'golden-hour-garden',
+        backdrop: 'midnight-petals',
+        material: { metalness: 0.4 },
+        lighting: { directionalIntensity: 3 },
+      });
+
+      expect(() =>
+        DatabaseBackupSchema.parse({
+          appConfig: [
+            {
+              id: 'global',
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              scene3dConfig: {
+                schemaVersion: 1,
+                meshUrl: 'https://evil.example/model.glb',
+              },
+            },
+          ],
+          registryItem: [],
+        }),
+      ).toThrow();
+    });
   });
 });

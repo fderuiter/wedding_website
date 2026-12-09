@@ -22,9 +22,14 @@ import type {
 } from '@/components/admin/AddressLookupInput';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { formatCleanVenueParts, syncUnmodifiedStarterCopy } from '@/lib/setupCopy';
-import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
+import {
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+  type Scene3dConfig,
+} from '@/lib/scene3d';
 import { stripPresetDefaultTokens } from '@/lib/theme/presets';
-import { is3DAppearanceTokenKey } from '@/lib/theme/scene3d';
 import {
   DEFAULT_CEREMONY_TIME,
   extractVenueDateAndTime,
@@ -455,7 +460,7 @@ export default function AdminSettingsPage() {
         } else if (updated.themeTokens !== undefined) {
           const customUnmanaged: Record<string, string> = {};
           for (const [k, v] of Object.entries(prev?.themeTokens || {})) {
-            if (!isPrintTokenKey(k) && !is3DAppearanceTokenKey(k) && typeof v === 'string') {
+            if (!isPrintTokenKey(k) && !is3DTokenKey(k) && typeof v === 'string') {
               customUnmanaged[k] = v;
             }
           }
@@ -473,9 +478,6 @@ export default function AdminSettingsPage() {
         return {
           ...(prev ?? {}),
           ...updated,
-          ...(updated.themeTokens !== undefined
-            ? { scene3dConfig: { ...DEFAULT_SCENE3D_CONFIG } }
-            : {}),
           themeTokens: nextThemeTokens,
         };
       });
@@ -526,9 +528,12 @@ export default function AdminSettingsPage() {
         localConfig.themeTokens && typeof localConfig.themeTokens === 'object'
           ? localConfig.themeTokens
           : {};
-      const payloadThemeTokens = stripPresetDefaultTokens(
-        rawTokens,
-        localConfig.themePreset
+      const payloadScene3dConfig = mergeScene3dConfigs(
+        normalizeScene3dConfig(localConfig.scene3dConfig),
+        extractScene3dConfigFromTokens(rawTokens),
+      );
+      const payloadThemeTokens = stripAll3DThemeTokens(
+        stripPresetDefaultTokens(rawTokens, localConfig.themePreset),
       );
       const normalizedMaxPendingReservations =
         localConfig.maxPendingReservations !== undefined && localConfig.maxPendingReservations !== ''
@@ -541,6 +546,7 @@ export default function AdminSettingsPage() {
           ? { maxPendingReservations: normalizedMaxPendingReservations }
           : {}),
         themeTokens: payloadThemeTokens,
+        scene3dConfig: payloadScene3dConfig,
       };
       const saved = (await saveSettings(payloadToSave)) as Partial<SettingsDraftConfig> | null;
       const savedDateTime =
@@ -1120,6 +1126,7 @@ export default function AdminSettingsPage() {
                 layoutCardPadding={localConfig.layoutCardPadding}
                 layoutBorderRadius={localConfig.layoutBorderRadius}
                 themeTokens={localConfig.themeTokens}
+                scene3dConfig={localConfig.scene3dConfig as Scene3dConfig | undefined}
                 printBg={localConfig.printBg}
                 printText={localConfig.printText}
                 printBorder={localConfig.printBorder}

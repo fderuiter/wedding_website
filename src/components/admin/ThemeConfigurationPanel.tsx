@@ -4,6 +4,7 @@ import React, { useRef, useState } from 'react';
 import { FormGroup, Label, Input, FormMessage } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { Scene3DCustomizationPanel } from '@/components/admin/Scene3DCustomizationPanel';
+import type { Scene3dConfig } from '@/lib/scene3d';
 import {
   THEME_PRESET_KEYS,
   ThemePreset,
@@ -41,6 +42,7 @@ interface ThemeConfigValues {
   printHeaderBorder?: string;
   printBadgeBg?: string;
   themeTokens?: Record<string, string>;
+  scene3dConfig?: Scene3dConfig;
 }
 
 interface ThemeConfigurationPanelProps {
@@ -368,6 +370,7 @@ export const ThemeConfigurationPanel = React.memo(function ThemeConfigurationPan
             mode="compact"
             themePreset={selectedPreset}
             themeTokens={values.themeTokens}
+            scene3dConfig={values.scene3dConfig}
             onChange={(updated) => onChange(updated)}
           />
           <p className="text-xs text-gray-600 dark:text-gray-300">

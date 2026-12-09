@@ -1,21 +1,45 @@
 import { ThemeTokensSchema } from '@/features/content';
 import {
+  DEFAULT_SCENE3D_CONFIG,
+  SCENE3D_BOUNDS,
+  normalizeScene3dConfig,
+} from '@/lib/scene3d';
+import {
+  SCENE_3D_CONTROL_GROUPS,
   SCENE_3D_PRESETS,
   SCENE_3D_TOKEN_KEYS,
-  applyScene3DPresetTokens,
-  clearScene3DAppearanceTokens,
-  clearScene3DScenePresetTokens,
-  is3DAppearanceTokenKey,
-  is3DScenePresetTokenKey,
+  applyScene3DPresetToConfig,
+  clearScene3dAppearanceConfig,
   is3DTokenKey,
-  mapLegacyScene3dConfigToScene3D,
   matchScene3DPreset,
+  resolveActiveScene3D,
   resolveEffective3DTokens,
   validate3DTokenValue,
 } from '../scene3d';
 import { THEME_PRESET_KEYS, getPresetTokens } from '../presets';
 
 describe('scene3d token bounds, presets, and validation', () => {
+  it('derives SCENE_3D_CONTROL_GROUPS slider bounds directly from canonical SCENE3D_BOUNDS', () => {
+    const allSliders = SCENE_3D_CONTROL_GROUPS.flatMap((g) => g.sliders);
+    const byKey = new Map(allSliders.map((s) => [s.tokenKey, s]));
+    expect(byKey.get('--3d-metalness')).toMatchObject({
+      min: SCENE3D_BOUNDS.material.metalness.min,
+      max: SCENE3D_BOUNDS.material.metalness.max,
+    });
+    expect(byKey.get('--3d-extrusion-depth')).toMatchObject({
+      min: SCENE3D_BOUNDS.extrusion.depth.min,
+      max: SCENE3D_BOUNDS.extrusion.depth.max,
+    });
+    expect(byKey.get('--3d-light-directional-intensity')).toMatchObject({
+      min: SCENE3D_BOUNDS.lighting.directionalIntensity.min,
+      max: SCENE3D_BOUNDS.lighting.directionalIntensity.max,
+    });
+    expect(byKey.get('--3d-physics-idle-rotation-speed')).toMatchObject({
+      min: SCENE3D_BOUNDS.physics.idleRotationSpeed.min,
+      max: SCENE3D_BOUNDS.physics.idleRotationSpeed.max,
+    });
+  });
+
   it('validates all 5 built-in theme presets stay within strict 3D token bounds', () => {
     for (const presetKey of THEME_PRESET_KEYS) {
       const tokens = getPresetTokens(presetKey, 'light') as unknown as Record<string, string>;
@@ -62,40 +86,35 @@ describe('scene3d token bounds, presets, and validation', () => {
     expect(Object.keys(resolveEffective3DTokens('classic', undefined))).toHaveLength(27);
   });
 
-  it('applies curated 3D preset tokens sparsely and matches active preset', () => {
-    const existing = { '--btn-radius': '0.5rem', '--print-bg': '#ffffff' };
-    const updated = applyScene3DPresetTokens(existing, 'soft-rose', 'classic');
+  it('applies curated 3D preset onto canonical scene3dConfig sparsely and matches active preset', () => {
+    const existingConfig = {
+      ...DEFAULT_SCENE3D_CONFIG,
+      asset: 'interlocked-rings' as const,
+      backdrop: 'blush-velvet' as const,
+    };
+    const updated = applyScene3DPresetToConfig(existingConfig, 'soft-rose', 'classic');
 
-    expect(updated['--btn-radius']).toBe('0.5rem');
-    expect(updated['--3d-metalness']).toBe('0.35');
-    expect(updated['--3d-roughness']).toBe('0.45');
-    // Preset default matching classic should be stripped
-    expect(updated['--3d-extrusion-bevel-enabled']).toBeUndefined();
+    expect(updated.asset).toBe('interlocked-rings');
+    expect(updated.backdrop).toBe('blush-velvet');
+    expect(updated.material?.metalness).toBe(0.35);
+    expect(updated.material?.roughness).toBe(0.45);
+    // Preset default matching classic should be omitted
+    expect(updated.extrusion?.bevelEnabled).toBeUndefined();
 
-    const effective = resolveEffective3DTokens('classic', updated);
+    const effective = resolveEffective3DTokens('classic', undefined, updated);
     expect(matchScene3DPreset(effective)).toBe('soft-rose');
 
-    const withScenePresets = {
-      ...updated,
-      [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings',
-      [SCENE_3D_TOKEN_KEYS.backdrop]: 'blush-velvet',
-    };
-
-    const clearedAppearance = clearScene3DAppearanceTokens(withScenePresets);
-    expect(clearedAppearance['--btn-radius']).toBe('0.5rem');
-    expect(clearedAppearance[SCENE_3D_TOKEN_KEYS.asset]).toBe('interlocked-rings');
-    expect(clearedAppearance[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('blush-velvet');
-    expect(Object.keys(clearedAppearance).some((k) => is3DAppearanceTokenKey(k))).toBe(false);
-
-    const clearedScenePresets = clearScene3DScenePresetTokens(withScenePresets);
-    expect(clearedScenePresets['--btn-radius']).toBe('0.5rem');
-    expect(clearedScenePresets['--3d-metalness']).toBe('0.35');
-    expect(Object.keys(clearedScenePresets).some((k) => is3DScenePresetTokenKey(k))).toBe(false);
+    const clearedAppearance = clearScene3dAppearanceConfig(updated);
+    expect(clearedAppearance).toEqual({
+      schemaVersion: 1,
+      asset: 'interlocked-rings',
+      backdrop: 'blush-velvet',
+    });
   });
 
-  it('translates legacy scene3dConfig preset IDs into canonical ThemeScene3D IDs', () => {
+  it('translates legacy scene3dConfig preset IDs into canonical IDs via normalizeScene3dConfig and resolveActiveScene3D', () => {
     expect(
-      mapLegacyScene3dConfigToScene3D({
+      normalizeScene3dConfig({
         schemaVersion: 1,
         asset: 'rings',
         animation: 'pulse',
@@ -103,14 +122,15 @@ describe('scene3d token bounds, presets, and validation', () => {
         environmentPreset: 'sunset-glow',
       }),
     ).toEqual({
+      schemaVersion: 1,
       asset: 'interlocked-rings',
       animation: 'heartbeat-pulse',
-      lighting: 'golden-hour-garden',
+      lightingPreset: 'golden-hour-garden',
       backdrop: 'blush-velvet',
     });
 
     expect(
-      mapLegacyScene3dConfigToScene3D({
+      normalizeScene3dConfig({
         schemaVersion: 1,
         asset: 'monogram',
         animation: 'static',
@@ -118,11 +138,23 @@ describe('scene3d token bounds, presets, and validation', () => {
         environmentPreset: 'none',
       }),
     ).toEqual({
+      schemaVersion: 1,
       asset: 'monogram-medallion',
       animation: 'still-monument',
-      lighting: 'minimal-gallery',
+      lightingPreset: 'minimal-gallery',
     });
 
-    expect(mapLegacyScene3dConfigToScene3D(undefined)).toEqual({});
+    expect(
+      resolveActiveScene3D(
+        { schemaVersion: 1, asset: 'floral-crest' },
+        { [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings', [SCENE_3D_TOKEN_KEYS.backdrop]: 'midnight-petals' },
+        'classic',
+      ),
+    ).toEqual({
+      asset: 'floral-crest',
+      animation: 'classic-spin',
+      lighting: 'candlelight-studio',
+      backdrop: 'midnight-petals',
+    });
   });
 });

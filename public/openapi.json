@@ -18644,40 +18644,39 @@
                       "asset": {
                         "type": "string",
                         "enum": [
-                          "heart",
-                          "rings",
-                          "monogram",
-                          "floral-crest"
+                          "extruded-heart",
+                          "interlocked-rings",
+                          "floral-crest",
+                          "monogram-medallion",
+                          "champagne-flutes"
                         ]
                       },
                       "animation": {
                         "type": "string",
                         "enum": [
+                          "classic-spin",
                           "gentle-float",
-                          "pulse",
-                          "slow-spin",
-                          "interactive-physics",
-                          "static"
+                          "heartbeat-pulse",
+                          "waltz-orbit",
+                          "still-monument"
                         ]
                       },
                       "lightingPreset": {
                         "type": "string",
                         "enum": [
-                          "studio",
-                          "warm-sunset",
-                          "candlelight",
-                          "soft-daylight",
-                          "editorial-contrast"
+                          "candlelight-studio",
+                          "golden-hour-garden",
+                          "moonlit-ballroom",
+                          "minimal-gallery"
                         ]
                       },
-                      "environmentPreset": {
+                      "backdrop": {
                         "type": "string",
                         "enum": [
-                          "warm-studio",
-                          "sunset-glow",
-                          "champagne-hall",
-                          "minimal-softbox",
-                          "none"
+                          "starlight-noir",
+                          "blush-velvet",
+                          "champagne-mist",
+                          "midnight-petals"
                         ]
                       },
                       "material": {
@@ -18706,8 +18705,8 @@
                         "properties": {
                           "depth": {
                             "type": "number",
-                            "minimum": 0.1,
-                            "maximum": 4
+                            "minimum": 0.5,
+                            "maximum": 2.5
                           },
                           "bevelEnabled": {
                             "type": "boolean"
@@ -18715,16 +18714,16 @@
                           "bevelThickness": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 1
+                            "maximum": 0.6
                           },
                           "bevelSize": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 1
+                            "maximum": 0.5
                           },
                           "bevelSegments": {
                             "type": "integer",
-                            "minimum": 0,
+                            "minimum": 1,
                             "maximum": 8
                           }
                         },
@@ -18736,12 +18735,12 @@
                           "ambientIntensity": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 3
+                            "maximum": 2
                           },
                           "directionalIntensity": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 5
+                            "maximum": 3
                           }
                         },
                         "additionalProperties": false
@@ -18751,46 +18750,46 @@
                         "properties": {
                           "accessibilityImpulse": {
                             "type": "number",
-                            "minimum": 0,
+                            "minimum": 5,
                             "maximum": 50
                           },
                           "dragVelocityMultiplier": {
                             "type": "number",
-                            "minimum": 0,
+                            "minimum": 5,
                             "maximum": 50
                           },
                           "bumpImpulseY": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 40
+                            "maximum": 30
                           },
                           "bumpImpulseRandomMultiplier": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 40
+                            "maximum": 30
                           },
                           "breakForceThreshold": {
                             "type": "number",
-                            "minimum": 10,
-                            "maximum": 1000
+                            "minimum": 50,
+                            "maximum": 500
                           },
                           "explosionImpulseLeft": {
                             "type": "object",
                             "properties": {
                               "x": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "y": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "z": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               }
                             },
                             "additionalProperties": false
@@ -18800,18 +18799,18 @@
                             "properties": {
                               "x": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "y": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "z": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               }
                             },
                             "additionalProperties": false
@@ -18823,28 +18822,28 @@
                           },
                           "returnForceMultiplier": {
                             "type": "number",
-                            "minimum": 0,
-                            "maximum": 60
+                            "minimum": 1,
+                            "maximum": 50
                           },
                           "pulseSpeedDragging": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 20
+                            "maximum": 10
                           },
                           "pulseSpeedIdle": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 10
+                            "maximum": 3
                           },
                           "pulseScaleMultiplier": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 0.5
+                            "maximum": 0.2
                           },
                           "idleRotationSpeed": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 0.1
+                            "maximum": 0.02
                           }
                         },
                         "additionalProperties": false
@@ -19468,40 +19467,39 @@
                       "asset": {
                         "type": "string",
                         "enum": [
-                          "heart",
-                          "rings",
-                          "monogram",
-                          "floral-crest"
+                          "extruded-heart",
+                          "interlocked-rings",
+                          "floral-crest",
+                          "monogram-medallion",
+                          "champagne-flutes"
                         ]
                       },
                       "animation": {
                         "type": "string",
                         "enum": [
+                          "classic-spin",
                           "gentle-float",
-                          "pulse",
-                          "slow-spin",
-                          "interactive-physics",
-                          "static"
+                          "heartbeat-pulse",
+                          "waltz-orbit",
+                          "still-monument"
                         ]
                       },
                       "lightingPreset": {
                         "type": "string",
                         "enum": [
-                          "studio",
-                          "warm-sunset",
-                          "candlelight",
-                          "soft-daylight",
-                          "editorial-contrast"
+                          "candlelight-studio",
+                          "golden-hour-garden",
+                          "moonlit-ballroom",
+                          "minimal-gallery"
                         ]
                       },
-                      "environmentPreset": {
+                      "backdrop": {
                         "type": "string",
                         "enum": [
-                          "warm-studio",
-                          "sunset-glow",
-                          "champagne-hall",
-                          "minimal-softbox",
-                          "none"
+                          "starlight-noir",
+                          "blush-velvet",
+                          "champagne-mist",
+                          "midnight-petals"
                         ]
                       },
                       "material": {
@@ -19530,8 +19528,8 @@
                         "properties": {
                           "depth": {
                             "type": "number",
-                            "minimum": 0.1,
-                            "maximum": 4
+                            "minimum": 0.5,
+                            "maximum": 2.5
                           },
                           "bevelEnabled": {
                             "type": "boolean"
@@ -19539,16 +19537,16 @@
                           "bevelThickness": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 1
+                            "maximum": 0.6
                           },
                           "bevelSize": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 1
+                            "maximum": 0.5
                           },
                           "bevelSegments": {
                             "type": "integer",
-                            "minimum": 0,
+                            "minimum": 1,
                             "maximum": 8
                           }
                         },
@@ -19560,12 +19558,12 @@
                           "ambientIntensity": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 3
+                            "maximum": 2
                           },
                           "directionalIntensity": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 5
+                            "maximum": 3
                           }
                         },
                         "additionalProperties": false
@@ -19575,46 +19573,46 @@
                         "properties": {
                           "accessibilityImpulse": {
                             "type": "number",
-                            "minimum": 0,
+                            "minimum": 5,
                             "maximum": 50
                           },
                           "dragVelocityMultiplier": {
                             "type": "number",
-                            "minimum": 0,
+                            "minimum": 5,
                             "maximum": 50
                           },
                           "bumpImpulseY": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 40
+                            "maximum": 30
                           },
                           "bumpImpulseRandomMultiplier": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 40
+                            "maximum": 30
                           },
                           "breakForceThreshold": {
                             "type": "number",
-                            "minimum": 10,
-                            "maximum": 1000
+                            "minimum": 50,
+                            "maximum": 500
                           },
                           "explosionImpulseLeft": {
                             "type": "object",
                             "properties": {
                               "x": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "y": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "z": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               }
                             },
                             "additionalProperties": false
@@ -19624,18 +19622,18 @@
                             "properties": {
                               "x": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "y": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               },
                               "z": {
                                 "type": "number",
-                                "minimum": -60,
-                                "maximum": 60
+                                "minimum": -50,
+                                "maximum": 50
                               }
                             },
                             "additionalProperties": false
@@ -19647,28 +19645,28 @@
                           },
                           "returnForceMultiplier": {
                             "type": "number",
-                            "minimum": 0,
-                            "maximum": 60
+                            "minimum": 1,
+                            "maximum": 50
                           },
                           "pulseSpeedDragging": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 20
+                            "maximum": 10
                           },
                           "pulseSpeedIdle": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 10
+                            "maximum": 3
                           },
                           "pulseScaleMultiplier": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 0.5
+                            "maximum": 0.2
                           },
                           "idleRotationSpeed": {
                             "type": "number",
                             "minimum": 0,
-                            "maximum": 0.1
+                            "maximum": 0.02
                           }
                         },
                         "additionalProperties": false

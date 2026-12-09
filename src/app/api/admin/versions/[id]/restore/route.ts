@@ -25,7 +25,7 @@ import {
   parseOptionalDate,
   stripAppConfigSecrets,
 } from '@/lib/backupPersistence';
-import { Scene3dConfigSchema } from '@/lib/scene3d';
+import { parseScene3dConfigWithLegacyMigration } from '@/lib/scene3d';
 import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 
@@ -500,7 +500,7 @@ function validateAppConfigSnapshotFields(
     ) {
       throw new ApiError(400, 'Invalid scene3dConfig in AppConfig snapshot');
     }
-    const scene3dResult = Scene3dConfigSchema.safeParse(parsedScene3d);
+    const scene3dResult = parseScene3dConfigWithLegacyMigration(parsedScene3d);
     if (!scene3dResult.success) {
       const firstIssue = scene3dResult.error.issues[0];
       const fieldPath = firstIssue?.path?.length ? firstIssue.path.join('.') : 'scene3dConfig';

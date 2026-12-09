@@ -1,5 +1,12 @@
 import { resolveModuleConfig } from './modules';
 import {
+  DEFAULT_SCENE3D_CONFIG,
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+} from './scene3d';
+import {
   qualifyPostgresTable,
   quotePostgresIdentifier,
 } from './postgres-url.js';
@@ -200,6 +207,30 @@ export function sanitizeAppConfigForBackup(
       }
     }
   }
+
+  const rawTokens =
+    sanitized.themeTokens &&
+    typeof sanitized.themeTokens === 'object' &&
+    !Array.isArray(sanitized.themeTokens)
+      ? (sanitized.themeTokens as Record<string, unknown>)
+      : null;
+  const hasLegacy3DTokens = Boolean(
+    rawTokens && Object.keys(rawTokens).some((k) => k.startsWith('--3d-')),
+  );
+  if (hasLegacy3DTokens || 'scene3dConfig' in sanitized) {
+    const normalizedExisting =
+      sanitized.scene3dConfig !== undefined && sanitized.scene3dConfig !== null
+        ? normalizeScene3dConfig(sanitized.scene3dConfig)
+        : { ...DEFAULT_SCENE3D_CONFIG };
+    const fromTokens = rawTokens
+      ? extractScene3dConfigFromTokens(rawTokens)
+      : { ...DEFAULT_SCENE3D_CONFIG };
+    sanitized.scene3dConfig = mergeScene3dConfigs(normalizedExisting, fromTokens);
+    if (rawTokens && hasLegacy3DTokens) {
+      sanitized.themeTokens = stripAll3DThemeTokens(rawTokens);
+    }
+  }
+
   return sanitized;
 }
 

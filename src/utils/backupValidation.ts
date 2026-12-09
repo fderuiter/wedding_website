@@ -8,7 +8,13 @@ import {
   layoutTokenSchema,
 } from '@/features/content';
 import { ModuleConfigSchema, resolveModuleConfig } from '@/lib/modules';
-import { Scene3dConfigSchema } from '@/lib/scene3d';
+import {
+  DEFAULT_SCENE3D_CONFIG,
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  parseScene3dConfigWithLegacyMigration,
+  stripAll3DThemeTokens,
+} from '@/lib/scene3d';
 import { isSafeMediaOrPhotoUrl } from '@/utils/validationPrimitives';
 import { WeddingPartyMemberSchema } from '@/features/wedding-party';
 import { AttractionSchema } from '@/features/attractions';
@@ -207,7 +213,7 @@ export const BackupAppConfigSchema = z.object({
           return z.NEVER;
         }
       }
-      const validated = Scene3dConfigSchema.safeParse(candidate);
+      const validated = parseScene3dConfigWithLegacyMigration(candidate);
       if (!validated.success) {
         for (const issue of validated.error.issues) {
           ctx.addIssue({
@@ -646,7 +652,30 @@ export const DatabaseBackupSchema = z.object({
   version: z.string().optional(),
   schemaVersion: z.string().optional(),
   exportedAt: z.union([z.string(), z.date()]).optional(),
-  appConfig: z.array(BackupAppConfigSchema),
+  appConfig: z.array(
+    BackupAppConfigSchema.transform((record) => {
+      const rawTokens =
+        record.themeTokens && typeof record.themeTokens === 'object'
+          ? record.themeTokens
+          : null;
+      const hasLegacy3DTokens = Boolean(
+        rawTokens && Object.keys(rawTokens).some((k) => k.startsWith('--3d-')),
+      );
+      if (!hasLegacy3DTokens) {
+        return record;
+      }
+      const fromTokens = extractScene3dConfigFromTokens(rawTokens);
+      const mergedScene3d = mergeScene3dConfigs(
+        record.scene3dConfig ?? DEFAULT_SCENE3D_CONFIG,
+        fromTokens,
+      );
+      return {
+        ...record,
+        themeTokens: stripAll3DThemeTokens(rawTokens),
+        scene3dConfig: mergedScene3d,
+      };
+    }),
+  ),
   contentNode: z.array(BackupContentNodeSchema).optional(),
   media: z.array(BackupMediaSchema).optional(),
   seatingTable: z.array(BackupSeatingTableSchema).optional(),
