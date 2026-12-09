@@ -1,6 +1,7 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { contentService } from '@/features/content';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
+import { apiJson } from '@/utils/apiResponse';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { prisma } from '@/lib/prisma';
@@ -147,7 +148,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     .filter(Boolean);
 
   if (!includeQr) {
-    return NextResponse.json({
+    return apiJson({
       success: true,
       photos,
       ...(activeIds !== undefined ? { activeIds } : {}),
@@ -177,7 +178,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     uploadUrl = configuredUploadUrl ?? activeUploadUrl;
   }
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     photos,
     ...(activeIds !== undefined ? { activeIds } : {}),
