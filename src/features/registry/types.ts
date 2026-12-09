@@ -19,6 +19,19 @@ export type ShippingDisclosureTier =
   | 'INVITED_HOUSEHOLDS'
   | 'POST_CLAIM_ONLY';
 
+export interface RegistryCapabilitiesData {
+  cardCheckoutEnabled: boolean;
+  stripePublishableKey: string | null;
+  groupGiftingEnabled: boolean;
+  giftAccessTier: RegistryGiftAccessTier;
+  shippingDisclosureTier: ShippingDisclosureTier;
+  maxPendingReservations: number;
+  hasShippingAddress: boolean;
+  defaultPaymentHandle?: string | null;
+  defaultPaymentHandleType?: string | null;
+  shippingAddress?: RegistryShippingAddress | null;
+}
+
 export interface GuestClaimActions {
   confirmToken: string;
   cancelToken: string;

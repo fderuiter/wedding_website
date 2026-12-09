@@ -86,6 +86,21 @@ export async function signAdminToken(payload: AdminTokenPayload): Promise<string
   return signCompactToken(normalizedPayload, secret);
 }
 
+function isAdminPayloadExpired(payload: AdminTokenPayload, now: number = Date.now()): boolean {
+  if (payload.exp && payload.exp < now) {
+    return true;
+  }
+
+  if (!payload.exp && payload.iat) {
+    const defaultExp = payload.iat + 60 * 60 * 8 * 1000;
+    if (defaultExp < now) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Validate a base64url-signed admin token and return its decoded payload.
  */
@@ -101,22 +116,58 @@ export async function verifyAdminToken(token: string): Promise<AdminTokenPayload
       return null;
     }
 
-    const now = Date.now();
-    if (payload.exp && payload.exp < now) {
+    if (isAdminPayloadExpired(payload)) {
       return null;
-    }
-
-    if (!payload.exp && payload.iat) {
-      const defaultExp = payload.iat + 60 * 60 * 8 * 1000;
-      if (defaultExp < now) {
-        return null;
-      }
     }
 
     return payload;
   } catch {
     return null;
   }
+}
+
+const requestVerifiedAdminTokenCache = new WeakMap<
+  object,
+  Map<string, Promise<AdminTokenPayload | null>>
+>();
+
+/**
+ * Verifies an `admin_auth` cookie candidate with per-`NextRequest` WeakMap memoization
+ * and re-checks token expiration on every read.
+ */
+export async function verifyCachedAdminCookieCandidate(
+  cookieValue: string,
+  req?: NextRequest
+): Promise<AdminTokenPayload | null> {
+  if (req && typeof req === 'object') {
+    const cacheKey = `${process.env.NODE_ENV ?? ''}\0${env.ADMIN_PASSWORD}\0${cookieValue}`;
+    let byCookie = requestVerifiedAdminTokenCache.get(req);
+    let cached = byCookie?.get(cacheKey);
+    if (!cached) {
+      if (!byCookie) {
+        byCookie = new Map();
+        requestVerifiedAdminTokenCache.set(req, byCookie);
+      }
+      const targetMap = byCookie;
+      const pending: Promise<AdminTokenPayload | null> = verifyAdminToken(cookieValue).catch((err) => {
+        if (targetMap.get(cacheKey) === pending) {
+          targetMap.delete(cacheKey);
+        }
+        throw err;
+      });
+      targetMap.set(cacheKey, pending);
+      cached = pending;
+    }
+
+    try {
+      const payload = await cached;
+      return payload && !isAdminPayloadExpired(payload) ? payload : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return verifyAdminToken(cookieValue);
 }
 
 /**
@@ -133,7 +184,7 @@ export async function isAdminRequest(
     ADMIN_COOKIE,
     req,
     async (token) => {
-      const payload = await verifyAdminToken(token);
+      const payload = await verifyCachedAdminCookieCandidate(token, req);
       if (!payload || payload.isAdmin !== true) {
         return null;
       }

@@ -78,6 +78,60 @@ export async function verifyGuestToken(token: string): Promise<GuestTokenPayload
   }
 }
 
+const requestVerifiedGuestTokenCache = new WeakMap<
+  object,
+  Map<string, Promise<GuestTokenPayload | null>>
+>();
+
+/**
+ * Verifies a `guest_auth` cookie candidate with per-`NextRequest` WeakMap memoization
+ * and re-checks token expiration on every read.
+ */
+export async function verifyCachedGuestCookieCandidate(
+  cookieValue: string,
+  req?: NextRequest
+): Promise<GuestTokenPayload | null> {
+  if (req && typeof req === 'object') {
+    let secret = '';
+    try {
+      secret = resolveGuestSigningSecret();
+    } catch {
+      return null;
+    }
+    if (!secret) {
+      return null;
+    }
+
+    const cacheKey = `${secret}\0${cookieValue}`;
+    let byCookie = requestVerifiedGuestTokenCache.get(req);
+    let cached = byCookie?.get(cacheKey);
+    if (!cached) {
+      if (!byCookie) {
+        byCookie = new Map();
+        requestVerifiedGuestTokenCache.set(req, byCookie);
+      }
+      const targetMap = byCookie;
+      const pending: Promise<GuestTokenPayload | null> = verifyGuestToken(cookieValue).catch((err) => {
+        if (targetMap.get(cacheKey) === pending) {
+          targetMap.delete(cacheKey);
+        }
+        throw err;
+      });
+      targetMap.set(cacheKey, pending);
+      cached = pending;
+    }
+
+    try {
+      const payload = await cached;
+      return payload && (!payload.exp || payload.exp >= Date.now()) ? payload : null;
+    } catch {
+      return null;
+    }
+  }
+
+  return verifyGuestToken(cookieValue);
+}
+
 export async function isGuestRequest(
   req?: NextRequest,
   options?: { edgeOnly?: boolean }
@@ -86,7 +140,7 @@ export async function isGuestRequest(
     GUEST_COOKIE,
     req,
     async (token) => {
-      const payload = await verifyGuestToken(token);
+      const payload = await verifyCachedGuestCookieCandidate(token, req);
       if (!payload || payload.guest !== true) {
         return null;
       }

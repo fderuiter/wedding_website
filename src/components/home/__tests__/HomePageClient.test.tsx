@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { render, screen, fireEvent, within, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe } from 'jest-axe';
@@ -1218,9 +1220,9 @@ describe('HomePageClient', () => {
       // Open Respond to Events drawer -> 0 network requests, 0 spinners, immediate workspace render!
       fireEvent.click(screen.getByTestId('schedule-respond-to-events-button'));
 
+      const workspace = await screen.findByTestId('household-rsvp-workspace');
       expect(screen.queryByText(/Checking your household invitation/i)).not.toBeInTheDocument();
       expect(screen.queryByTestId('rsvp-workspace-loading')).not.toBeInTheDocument();
-      const workspace = screen.getByTestId('household-rsvp-workspace');
       expect(within(workspace).getByTestId('rsvp-card-se-ceremony')).toBeInTheDocument();
       expect(within(workspace).getByTestId('rsvp-card-se-rehearsal')).toBeInTheDocument();
       expect(
@@ -1445,6 +1447,70 @@ describe('HomePageClient', () => {
     } finally {
       global.fetch = originalFetch;
     }
+  });
+
+  test('dynamically splits ScheduleRsvpDrawerBody with ssr: false, accessible loading status, zero static RSVP imports, and idempotent hover/focus preload', () => {
+    const clientSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/home/HomePageClient.tsx'),
+      'utf8'
+    );
+
+    expect(clientSource).toContain("import dynamic from 'next/dynamic'");
+    expect(clientSource).toContain("import('./ScheduleRsvpDrawerBody')");
+    expect(clientSource).toMatch(/ssr:\s*false/);
+    expect(clientSource).toContain('role="status"');
+    expect(clientSource).toContain('aria-live="polite"');
+
+    const staticRuntimeImportSpecifiers = Array.from(
+      clientSource.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+      (match) => match[1]
+    );
+    const forbiddenSpecifiers = [
+      'HouseholdRsvpWorkspace',
+      'useGuestAddressPortal',
+      'useScheduleRsvpManager',
+      'rsvp-workspace',
+      'ScheduleRsvpDrawerBody',
+    ];
+    for (const specifier of staticRuntimeImportSpecifiers) {
+      for (const forbidden of forbiddenSpecifiers) {
+        expect(specifier).not.toContain(forbidden);
+      }
+    }
+
+    expect(clientSource).toContain('function preloadScheduleRsvpDrawerBody()');
+    expect(clientSource).toMatch(
+      /\.catch\(\(\) => \{\s*hasPrefetchedScheduleRsvpDrawerBody = false;\s*\}\)/
+    );
+    expect(clientSource).toContain('onPointerEnter={preloadScheduleRsvpDrawerBody}');
+    expect(clientSource).toContain('onMouseEnter={preloadScheduleRsvpDrawerBody}');
+    expect(clientSource).toContain('onFocus={preloadScheduleRsvpDrawerBody}');
+
+    const scheduleNodes = [
+      {
+        id: 'se-pub-prefetch',
+        type: 'Schedule' as const,
+        tags: ['Homepage', 'Schedule'],
+        data: {
+          title: 'Garden Ceremony',
+          startTime: '2026-06-20T15:00:00.000Z',
+          endTime: '2026-06-20T16:00:00.000Z',
+          locationName: 'Estate Lawn',
+          categoryTags: ['Ceremony'],
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ];
+
+    render(<HomePageClient config={mockConfig} contentNodes={scheduleNodes} />);
+    const respondBtn = screen.getByTestId('schedule-respond-to-events-button');
+
+    fireEvent.pointerEnter(respondBtn);
+    fireEvent.mouseEnter(respondBtn);
+    fireEvent.focus(respondBtn);
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
 

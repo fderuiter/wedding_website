@@ -20,6 +20,34 @@ export function base64urlEncodeBytes(bytes: Uint8Array): string {
     .replace(/=+$/, '');
 }
 
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const MAX_CRYPTO_CACHE_ENTRIES = 16;
+
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+const derivedAdminKeyCache = new Map<string, Promise<string>>();
+
+function getLruEntry<T>(cache: Map<string, T>, key: string): T | undefined {
+  const cached = cache.get(key);
+  if (cached !== undefined) {
+    cache.delete(key);
+    cache.set(key, cached);
+  }
+  return cached;
+}
+
+function setLruEntry<T>(cache: Map<string, T>, key: string, value: T): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_CRYPTO_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
+
 /**
  * Encodes a UTF-8 string into a URL-safe base64 string (base64url).
  *
@@ -27,7 +55,7 @@ export function base64urlEncodeBytes(bytes: Uint8Array): string {
  * @returns Base64url encoded string without padding
  */
 export function base64urlEncode(str: string): string {
-  const bytes = new TextEncoder().encode(str);
+  const bytes = textEncoder.encode(str);
   return base64urlEncodeBytes(bytes);
 }
 
@@ -56,7 +84,34 @@ export function base64urlDecodeToBytes(str: string): Uint8Array {
  */
 export function base64urlDecode(str: string): string {
   const bytes = base64urlDecodeToBytes(str);
-  return new TextDecoder().decode(bytes);
+  return textDecoder.decode(bytes);
+}
+
+async function importHmacKey(secret: string): Promise<CryptoKey> {
+  return globalThis.crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+}
+
+function getCachedHmacKey(secret: string): Promise<CryptoKey> {
+  const cached = getLruEntry(hmacKeyCache, secret);
+  if (cached) {
+    return cached;
+  }
+
+  const pending: Promise<CryptoKey> = importHmacKey(secret).catch((err) => {
+    if (hmacKeyCache.get(secret) === pending) {
+      hmacKeyCache.delete(secret);
+    }
+    throw err;
+  });
+
+  setLruEntry(hmacKeyCache, secret, pending);
+  return pending;
 }
 
 /**
@@ -67,17 +122,8 @@ export function base64urlDecode(str: string): string {
  * @returns Promise resolving to the base64url-encoded HMAC signature
  */
 export async function hmacSha256(secret: string, data: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const keyData = encoder.encode(secret);
-  const messageData = encoder.encode(data);
-
-  const cryptoKey = await globalThis.crypto.subtle.importKey(
-    'raw',
-    keyData,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
+  const cryptoKey = await getCachedHmacKey(secret);
+  const messageData = textEncoder.encode(data);
 
   const signature = await globalThis.crypto.subtle.sign(
     'HMAC',
@@ -89,6 +135,7 @@ export async function hmacSha256(secret: string, data: string): Promise<string> 
 }
 
 const ADMIN_COOKIE_SIGNING_DOMAIN = 'wedding-website:admin-cookie-signing-key:v1';
+const ADMIN_COOKIE_SIGNING_DOMAIN_BYTES = textEncoder.encode(ADMIN_COOKIE_SIGNING_DOMAIN);
 const STRICT_BASE64_PATTERN =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -108,6 +155,22 @@ function decodeStandardBase64ToBytes(b64: string): Uint8Array | null {
   }
 }
 
+async function computeDerivedAdminSigningKey(keyMaterial: Uint8Array): Promise<string> {
+  const cryptoKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    keyMaterial as Uint8Array<ArrayBuffer>,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const derived = await globalThis.crypto.subtle.sign(
+    'HMAC',
+    cryptoKey,
+    ADMIN_COOKIE_SIGNING_DOMAIN_BYTES
+  );
+  return base64urlEncodeBytes(new Uint8Array(derived));
+}
+
 /**
  * Derives a domain-separated HMAC-SHA256 signing secret from `ADMIN_PASSWORD`.
  * Decodes the 16-byte salt and 64-byte scrypt key so raw `ADMIN_PASSWORD` strings
@@ -116,6 +179,12 @@ function decodeStandardBase64ToBytes(b64: string): Uint8Array | null {
 export async function deriveAdminSigningKey(adminPassword: string): Promise<string> {
   if (!adminPassword) {
     return '';
+  }
+
+  const cacheKey = `${process.env.NODE_ENV ?? ''}\0${adminPassword}`;
+  const cached = getLruEntry(derivedAdminKeyCache, cacheKey);
+  if (cached) {
+    return cached;
   }
 
   let keyMaterial: Uint8Array;
@@ -134,21 +203,20 @@ export async function deriveAdminSigningKey(adminPassword: string): Promise<stri
     keyMaterial[saltBytes.byteLength] = 0x3a;
     keyMaterial.set(keyBytes, saltBytes.byteLength + 1);
   } else if (process.env.NODE_ENV === 'test') {
-    keyMaterial = new TextEncoder().encode(adminPassword);
+    keyMaterial = textEncoder.encode(adminPassword);
   } else {
     return '';
   }
 
-  const domainBytes = new TextEncoder().encode(ADMIN_COOKIE_SIGNING_DOMAIN);
-  const cryptoKey = await globalThis.crypto.subtle.importKey(
-    'raw',
-    keyMaterial as Uint8Array<ArrayBuffer>,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const derived = await globalThis.crypto.subtle.sign('HMAC', cryptoKey, domainBytes);
-  return base64urlEncodeBytes(new Uint8Array(derived));
+  const pending: Promise<string> = computeDerivedAdminSigningKey(keyMaterial).catch((err) => {
+    if (derivedAdminKeyCache.get(cacheKey) === pending) {
+      derivedAdminKeyCache.delete(cacheKey);
+    }
+    throw err;
+  });
+
+  setLruEntry(derivedAdminKeyCache, cacheKey, pending);
+  return pending;
 }
 
 /**

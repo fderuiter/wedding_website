@@ -1,5 +1,4 @@
-import { NextResponse } from 'next/server';
-import type { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import {
   ADMIN_COOKIE,
   getAdminCookieOptions,
@@ -8,7 +7,14 @@ import {
   signAdminToken,
   verifyAdminToken,
 } from '@/core/auth/auth.server';
+import {
+  GUEST_COOKIE,
+  isGuestRequest,
+  signGuestToken,
+} from '@/core/auth/guest.server';
 import { base64urlEncode, hmacSha256 } from '@/utils/crypto';
+import { resetRateLimitsForTesting } from '@/utils/rateLimit';
+import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
 describe('admin authentication helpers', () => {
   const previousAdminPassword = process.env.ADMIN_PASSWORD;
@@ -184,6 +190,153 @@ describe('admin authentication helpers', () => {
         await expect(isAdminRequest(rawReq)).resolves.toBe(false);
       } finally {
         process.env.ADMIN_PASSWORD = savedPassword;
+      }
+    });
+  });
+
+  describe('per-request WeakMap memoization, expiry re-check, and secret rotation', () => {
+    beforeEach(() => {
+      resetRateLimitsForTesting();
+    });
+
+    it('verifies admin_auth token at most once across rateLimit, withApiMiddleware, and route handler for the same NextRequest', async () => {
+      const token = await signAdminToken({
+        isAdmin: true,
+        iat: Date.now(),
+        exp: Date.now() + 60_000,
+      });
+
+      const subtleSignSpy = jest.spyOn(globalThis.crypto.subtle, 'sign');
+      try {
+        const handler = withApiMiddleware(async (req: NextRequest) => {
+          const stillAdmin = await isAdminRequest(req);
+          return NextResponse.json({ ok: stillAdmin });
+        });
+
+        const req = new NextRequest('http://localhost:3000/api/admin/settings', {
+          method: 'GET',
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${ADMIN_COOKIE}=${token}`,
+          },
+        });
+
+        const res = await handler(req);
+        expect(res.status).toBe(200);
+        await expect(res.json()).resolves.toEqual({ success: true, data: { ok: true } });
+        expect(subtleSignSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        subtleSignSpy.mockRestore();
+      }
+    });
+
+    it('re-checks admin token expiry against Date.now() on cached NextRequest reads', async () => {
+      const now = Date.now();
+      const shortLivedToken = await signAdminToken({
+        isAdmin: true,
+        iat: now,
+        exp: now + 5_000,
+      });
+
+      const req = new NextRequest('http://localhost:3000/api/admin/settings', {
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${ADMIN_COOKIE}=${shortLivedToken}`,
+        },
+      });
+
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now + 1_000);
+      try {
+        await expect(isAdminRequest(req)).resolves.toBe(true);
+
+        // Advance time past exp on the same NextRequest instance
+        nowSpy.mockReturnValue(now + 10_000);
+        await expect(isAdminRequest(req)).resolves.toBe(false);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('invalidates cached admin tokens immediately when ADMIN_PASSWORD rotates at runtime', async () => {
+      const savedPassword = process.env.ADMIN_PASSWORD;
+      try {
+        process.env.ADMIN_PASSWORD = 'rotation-secret-v1';
+        const v1Token = await signAdminToken({
+          isAdmin: true,
+          iat: Date.now(),
+          exp: Date.now() + 60_000,
+        });
+        const req = new NextRequest('http://localhost:3000/api/admin/settings', {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${ADMIN_COOKIE}=${v1Token}`,
+          },
+        });
+
+        await expect(isAdminRequest(req)).resolves.toBe(true);
+
+        // Rotate ADMIN_PASSWORD: same request with v1 token must fail immediately
+        process.env.ADMIN_PASSWORD = 'rotation-secret-v2';
+        await expect(isAdminRequest(req)).resolves.toBe(false);
+
+        const v2Token = await signAdminToken({
+          isAdmin: true,
+          iat: Date.now(),
+          exp: Date.now() + 60_000,
+        });
+        const v2Req = new NextRequest('http://localhost:3000/api/admin/settings', {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${ADMIN_COOKIE}=${v2Token}`,
+          },
+        });
+        await expect(isAdminRequest(v2Req)).resolves.toBe(true);
+      } finally {
+        process.env.ADMIN_PASSWORD = savedPassword;
+      }
+    });
+
+    it('memoizes guest_auth verification per NextRequest, re-checks exp, and reacts to GUEST_SESSION_SECRET rotation', async () => {
+      const savedGuestSecret = process.env.GUEST_SESSION_SECRET;
+      const now = Date.now();
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const subtleSignSpy = jest.spyOn(globalThis.crypto.subtle, 'sign');
+
+      try {
+        process.env.GUEST_SESSION_SECRET = 'guest-secret-rotation-v1-32-chars-min';
+        const guestToken = await signGuestToken({
+          guest: true,
+          iat: now,
+          exp: now + 5_000,
+        });
+        const req = new NextRequest('http://localhost:3000/api/photos', {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${GUEST_COOKIE}=${guestToken}`,
+          },
+        });
+
+        subtleSignSpy.mockClear();
+        await expect(isGuestRequest(req)).resolves.toBe(true);
+        await expect(isGuestRequest(req)).resolves.toBe(true);
+        expect(subtleSignSpy).toHaveBeenCalledTimes(1);
+
+        // Rotate GUEST_SESSION_SECRET -> immediate invalidation on same NextRequest
+        process.env.GUEST_SESSION_SECRET = 'guest-secret-rotation-v2-32-chars-min';
+        await expect(isGuestRequest(req)).resolves.toBe(false);
+
+        // Restore v1 secret and advance time past exp -> rejected by expiry re-check
+        process.env.GUEST_SESSION_SECRET = 'guest-secret-rotation-v1-32-chars-min';
+        nowSpy.mockReturnValue(now + 10_000);
+        await expect(isGuestRequest(req)).resolves.toBe(false);
+      } finally {
+        nowSpy.mockRestore();
+        subtleSignSpy.mockRestore();
+        if (savedGuestSecret === undefined) {
+          delete process.env.GUEST_SESSION_SECRET;
+        } else {
+          process.env.GUEST_SESSION_SECRET = savedGuestSecret;
+        }
       }
     });
   });

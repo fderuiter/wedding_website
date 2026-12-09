@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getAppConfig,
+  invalidateAppConfigCache,
   sanitizeAppConfigForBackup,
   toAdminAppConfig,
   isMultisiteEnabled,
@@ -111,6 +112,13 @@ async function resolveVenueCoordinates<
       ...data,
       latitude: match.latitude,
       longitude: match.longitude,
+    };
+  }
+  if (!addressChanged && existing && hasValidCoordinates(existing.latitude, existing.longitude)) {
+    return {
+      ...data,
+      latitude: existing.latitude as number,
+      longitude: existing.longitude as number,
     };
   }
   return {
@@ -374,6 +382,11 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
   });
 
   const parsedUpdatedConfig = AppConfigSchema.parse(updatedConfig);
+  invalidateAppConfigCache({
+    id: targetId,
+    subdomain: parsedUpdatedConfig.subdomain,
+    previousSubdomain: existing.subdomain,
+  });
 
   await createAuditSnapshot(
     'AppConfig',
@@ -439,6 +452,10 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   });
 
   const parsedCreatedConfig = AppConfigSchema.parse(createdConfig);
+  invalidateAppConfigCache({
+    id: newId,
+    subdomain: parsedCreatedConfig.subdomain,
+  });
 
   await createAuditSnapshot(
     'AppConfig',

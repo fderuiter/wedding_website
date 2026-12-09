@@ -2,8 +2,16 @@ import crypto from 'node:crypto';
 import { isIP } from 'node:net';
 import { NextRequest, NextResponse } from 'next/server';
 import type { Pool, QueryResultRow } from 'pg';
-import { verifyAdminToken, ADMIN_COOKIE } from '@/core/auth/auth.server';
-import { verifyGuestToken, GUEST_COOKIE } from '@/core/auth/guest.server';
+import {
+  verifyAdminToken,
+  verifyCachedAdminCookieCandidate,
+  ADMIN_COOKIE,
+} from '@/core/auth/auth.server';
+import {
+  verifyGuestToken,
+  verifyCachedGuestCookieCandidate,
+  GUEST_COOKIE,
+} from '@/core/auth/guest.server';
 import {
   getSignedGuestInviteSession,
   getSignedGuestInviteSessionWithToken,
@@ -457,15 +465,22 @@ async function resolveSessionPrincipal(req: NextRequest): Promise<string | null>
   const adminCandidates = await readRequestCookieCandidates(adminCookieName, req, {
     suppressErrors: true,
   });
-  if (adminCandidates.length > 0 && typeof verifyAdminToken === 'function') {
-    for (const adminCookie of adminCandidates) {
-      try {
-        const payload = await verifyAdminToken(adminCookie);
-        if (payload && payload.isAdmin === true) {
-          return 'session:admin';
+  if (adminCandidates.length > 0) {
+    const useCachedAdminVerifier =
+      typeof verifyCachedAdminCookieCandidate === 'function' &&
+      !isMockedFunction(verifyAdminToken);
+    if (useCachedAdminVerifier || typeof verifyAdminToken === 'function') {
+      for (const adminCookie of adminCandidates) {
+        try {
+          const payload = useCachedAdminVerifier
+            ? await verifyCachedAdminCookieCandidate(adminCookie, req)
+            : await verifyAdminToken(adminCookie);
+          if (payload && payload.isAdmin === true) {
+            return 'session:admin';
+          }
+        } catch {
+          // Malformed or invalid admin cookie candidate falls through to next entry
         }
-      } catch {
-        // Malformed or invalid admin cookie candidate falls through to next entry
       }
     }
   }
@@ -539,19 +554,26 @@ async function resolveSessionPrincipal(req: NextRequest): Promise<string | null>
   const guestCandidates = await readRequestCookieCandidates(guestCookieName, req, {
     suppressErrors: true,
   });
-  if (guestCandidates.length > 0 && typeof verifyGuestToken === 'function') {
-    for (const guestCookie of guestCandidates) {
-      try {
-        const payload = await verifyGuestToken(guestCookie);
-        if (payload && payload.guest === true) {
-          const tokenId =
-            typeof payload.jti === 'string' && payload.jti.trim().length > 0
-              ? payload.jti.trim()
-              : crypto.createHash('sha256').update(guestCookie).digest('hex');
-          return `session:guest:${tokenId}`;
+  if (guestCandidates.length > 0) {
+    const useCachedGuestVerifier =
+      typeof verifyCachedGuestCookieCandidate === 'function' &&
+      !isMockedFunction(verifyGuestToken);
+    if (useCachedGuestVerifier || typeof verifyGuestToken === 'function') {
+      for (const guestCookie of guestCandidates) {
+        try {
+          const payload = useCachedGuestVerifier
+            ? await verifyCachedGuestCookieCandidate(guestCookie, req)
+            : await verifyGuestToken(guestCookie);
+          if (payload && payload.guest === true) {
+            const tokenId =
+              typeof payload.jti === 'string' && payload.jti.trim().length > 0
+                ? payload.jti.trim()
+                : crypto.createHash('sha256').update(guestCookie).digest('hex');
+            return `session:guest:${tokenId}`;
+          }
+        } catch {
+          // Malformed or invalid guest cookie candidate falls through to next entry
         }
-      } catch {
-        // Malformed or invalid guest cookie candidate falls through to next entry
       }
     }
   }

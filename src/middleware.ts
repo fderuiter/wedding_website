@@ -236,10 +236,11 @@ export async function middleware(request: NextRequest) {
     normalizedPath.startsWith('/_next/image/');
 
   const isProtected = isProtectedRoute(normalizedPath, method);
+  let verifiedAdmin: boolean | undefined;
   if (isProtected) {
-    const isAuth = await isAdminRequest(request, { edgeOnly: true });
+    verifiedAdmin = await isAdminRequest(request, { edgeOnly: true });
 
-    if (!isAuth) {
+    if (!verifiedAdmin) {
       if (normalizedPath.startsWith('/api/')) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
@@ -251,11 +252,11 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  if (!isExcluded) {
+  if (!isExcluded && !verifiedAdmin) {
     const hasGuestPasscode = await isGuestRequest(request, { edgeOnly: true });
     const hasGuestInvite = Boolean(await getSignedGuestInviteSession(request));
     const isGuest = hasGuestPasscode || hasGuestInvite;
-    const isAdmin = await isAdminRequest(request, { edgeOnly: true });
+    const isAdmin = verifiedAdmin ?? (await isAdminRequest(request, { edgeOnly: true }));
     const hasPhotoAccess =
       isPhotoScopedRoute(normalizedPath, method) &&
       Boolean(await getSignedPhotoUploadSession(request));
@@ -332,15 +333,16 @@ export async function middleware(request: NextRequest) {
   stripClientGuestHeaders(requestHeaders);
   requestHeaders.delete(CSP_NONCE_HEADER);
 
-  const gatedPageValue: '0' | '1' =
-    !isExcluded && !isApiRoute && !isUploadAssetRoute && !isProtected ? '1' : '0';
-  const callbackUrlValue = pathname + request.nextUrl.search;
-  requestHeaders.set(GUEST_GATED_PAGE_HEADER, gatedPageValue);
-  requestHeaders.set(GUEST_CALLBACK_URL_HEADER, callbackUrlValue);
+  if (!isApiRoute && !isUploadsRoute) {
+    const gatedPageValue: '0' | '1' = !isExcluded && !isProtected ? '1' : '0';
+    const callbackUrlValue = pathname + request.nextUrl.search;
+    requestHeaders.set(GUEST_GATED_PAGE_HEADER, gatedPageValue);
+    requestHeaders.set(GUEST_CALLBACK_URL_HEADER, callbackUrlValue);
 
-  const headerSignature = await signGuestInternalHeaders(gatedPageValue, callbackUrlValue);
-  if (headerSignature) {
-    requestHeaders.set(GUEST_HEADER_SIGNATURE_HEADER, headerSignature);
+    const headerSignature = await signGuestInternalHeaders(gatedPageValue, callbackUrlValue);
+    if (headerSignature) {
+      requestHeaders.set(GUEST_HEADER_SIGNATURE_HEADER, headerSignature);
+    }
   }
 
   let nonce: string | null = null;

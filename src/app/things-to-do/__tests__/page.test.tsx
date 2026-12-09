@@ -1,8 +1,10 @@
 import { render, screen } from '@testing-library/react';
 import ThingsToDoPage from '../page';
+import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
 import { getAppConfig } from '@/lib/config';
 import { attractionsRepository } from '@/features/attractions';
-import { geocodeBestMatch } from '@/lib/geocoding';
+import { getCachedGeocodeBestMatch } from '@/lib/geocoding';
+import { scheduleVenueCoordinateBackfill } from '@/lib/venueCoordinateBackfill';
 
 jest.mock('@/core/auth/guestInviteSession', () => ({
   enforceActiveGuestPageSession: jest.fn().mockResolvedValue(undefined),
@@ -23,7 +25,11 @@ jest.mock('@/features/attractions', () => ({
 }));
 
 jest.mock('@/lib/geocoding', () => ({
-  geocodeBestMatch: jest.fn(),
+  getCachedGeocodeBestMatch: jest.fn(),
+}));
+
+jest.mock('@/lib/venueCoordinateBackfill', () => ({
+  scheduleVenueCoordinateBackfill: jest.fn(),
 }));
 
 const capturedListProps: any[] = [];
@@ -35,21 +41,84 @@ jest.mock('../components/ThingsToDoList', () => ({
   },
 }));
 
+const mockEnforceActiveGuestPageSession = enforceActiveGuestPageSession as jest.MockedFunction<
+  typeof enforceActiveGuestPageSession
+>;
 const mockGetAppConfig = getAppConfig as jest.MockedFunction<typeof getAppConfig>;
 const mockGetVisibleAttractions = attractionsRepository.getVisibleAttractions as jest.MockedFunction<
   typeof attractionsRepository.getVisibleAttractions
 >;
-const mockGeocodeBestMatch = geocodeBestMatch as jest.MockedFunction<typeof geocodeBestMatch>;
+const mockGetCachedGeocodeBestMatch = getCachedGeocodeBestMatch as jest.MockedFunction<
+  typeof getCachedGeocodeBestMatch
+>;
+const mockScheduleVenueCoordinateBackfill = scheduleVenueCoordinateBackfill as jest.MockedFunction<
+  typeof scheduleVenueCoordinateBackfill
+>;
 
-describe('ThingsToDoPage coordinate filtering and fallback', () => {
+describe('ThingsToDoPage SSR parallelization and non-blocking geocoding', () => {
+  const originalStaticExport = process.env.STATIC_EXPORT;
+
   beforeEach(() => {
     jest.clearAllMocks();
     capturedListProps.length = 0;
+    delete process.env.STATIC_EXPORT;
+    mockEnforceActiveGuestPageSession.mockResolvedValue(undefined);
     mockGetVisibleAttractions.mockResolvedValue([]);
+    mockGetCachedGeocodeBestMatch.mockReturnValue({ hit: false, match: null });
+    mockScheduleVenueCoordinateBackfill.mockReturnValue(null);
   });
 
-  it('filters out (0, 0) coordinates when geocoding finds no match instead of centering on Gulf of Guinea', async () => {
+  afterAll(() => {
+    if (originalStaticExport === undefined) {
+      delete process.env.STATIC_EXPORT;
+    } else {
+      process.env.STATIC_EXPORT = originalStaticExport;
+    }
+  });
+
+  it('calls enforceActiveGuestPageSession and getAppConfig concurrently', async () => {
+    let resolveSession!: () => void;
+    let configStartedWhileSessionPending = false;
+
+    mockEnforceActiveGuestPageSession.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSession = resolve;
+        })
+    );
+    mockGetAppConfig.mockImplementationOnce(async () => {
+      configStartedWhileSessionPending = true;
+      resolveSession();
+      return {
+        id: 'global',
+        venueName: 'Lakeside Pavilion',
+        venueAddress: '100 Lake Dr',
+        venueCity: 'Austin',
+        venueState: 'TX',
+        venueZip: '78701',
+        latitude: 30.2672,
+        longitude: -97.7431,
+        modules: { attractions: true },
+      } as any;
+    });
+
+    const element = await ThingsToDoPage();
+    render(element);
+
+    expect(configStartedWhileSessionPending).toBe(true);
+    expect(capturedListProps[0].defaultCenter).toEqual([30.2672, -97.7431]);
+    expect(capturedListProps[0].venue).toMatchObject({
+      name: 'Lakeside Pavilion',
+      latitude: 30.2672,
+      longitude: -97.7431,
+    });
+    expect(mockGetCachedGeocodeBestMatch).not.toHaveBeenCalled();
+    expect(mockScheduleVenueCoordinateBackfill).not.toHaveBeenCalled();
+  });
+
+  it('filters out (0, 0) coordinates for placeholder venue text without scheduling geocoding', async () => {
     mockGetAppConfig.mockResolvedValue({
+      id: 'global',
       venueName: 'TBD',
       venueAddress: 'TBD',
       venueCity: 'TBD',
@@ -59,7 +128,6 @@ describe('ThingsToDoPage coordinate filtering and fallback', () => {
       longitude: 0,
       modules: { attractions: true },
     } as any);
-    mockGeocodeBestMatch.mockResolvedValue(null);
 
     const element = await ThingsToDoPage();
     render(element);
@@ -67,10 +135,45 @@ describe('ThingsToDoPage coordinate filtering and fallback', () => {
     expect(screen.getByTestId('things-to-do-list-mock')).toBeInTheDocument();
     expect(capturedListProps[0].defaultCenter).toBeUndefined();
     expect(capturedListProps[0].venue).toBeNull();
+    expect(mockGetCachedGeocodeBestMatch).not.toHaveBeenCalled();
+    expect(mockScheduleVenueCoordinateBackfill).not.toHaveBeenCalled();
   });
 
-  it('uses geocoded city coordinates as map defaultCenter when stored coordinates are (0, 0)', async () => {
+  it('renders immediately when coordinates are (0, 0) and cache misses, scheduling background backfill without awaiting it', async () => {
     mockGetAppConfig.mockResolvedValue({
+      id: 'profile-1',
+      venueName: 'Lakeside Pavilion',
+      venueAddress: '100 Lake Dr',
+      venueCity: 'Austin',
+      venueState: 'TX',
+      venueZip: '78701',
+      latitude: 0,
+      longitude: 0,
+      modules: { attractions: true },
+    } as any);
+    mockGetCachedGeocodeBestMatch.mockReturnValue({ hit: false, match: null });
+    // Simulate a stalled background lookup that never resolves during SSR
+    mockScheduleVenueCoordinateBackfill.mockReturnValue(new Promise(() => {}));
+
+    const element = await ThingsToDoPage();
+    render(element);
+
+    expect(screen.getByTestId('things-to-do-list-mock')).toBeInTheDocument();
+    expect(capturedListProps[0].defaultCenter).toBeUndefined();
+    expect(capturedListProps[0].venue).toBeNull();
+    expect(mockScheduleVenueCoordinateBackfill).toHaveBeenCalledWith({
+      configId: 'profile-1',
+      venueName: 'Lakeside Pavilion',
+      venueAddress: '100 Lake Dr',
+      venueCity: 'Austin',
+      venueState: 'TX',
+      venueZip: '78701',
+    });
+  });
+
+  it('uses synchronously cached geocode coordinates as defaultCenter and venue when stored coordinates are (0, 0)', async () => {
+    mockGetAppConfig.mockResolvedValue({
+      id: 'global',
       venueName: 'Lakeside Pavilion',
       venueAddress: 'TBD',
       venueCity: 'Austin',
@@ -80,16 +183,19 @@ describe('ThingsToDoPage coordinate filtering and fallback', () => {
       longitude: 0,
       modules: { attractions: true },
     } as any);
-    mockGeocodeBestMatch.mockResolvedValue({
-      displayName: 'Austin, TX, USA',
-      name: 'Austin',
-      streetAddress: '',
-      city: 'Austin',
-      state: 'TX',
-      zip: '',
-      country: 'USA',
-      latitude: 30.2672,
-      longitude: -97.7431,
+    mockGetCachedGeocodeBestMatch.mockReturnValue({
+      hit: true,
+      match: {
+        displayName: 'Austin, TX, USA',
+        name: 'Austin',
+        streetAddress: '',
+        city: 'Austin',
+        state: 'TX',
+        zip: '',
+        country: 'USA',
+        latitude: 30.2672,
+        longitude: -97.7431,
+      },
     });
 
     const element = await ThingsToDoPage();
@@ -101,5 +207,29 @@ describe('ThingsToDoPage coordinate filtering and fallback', () => {
       latitude: 30.2672,
       longitude: -97.7431,
     });
+    expect(mockScheduleVenueCoordinateBackfill).not.toHaveBeenCalled();
+  });
+
+  it('preserves static export behavior by skipping cache lookup and background backfill', async () => {
+    process.env.STATIC_EXPORT = 'true';
+    mockGetAppConfig.mockResolvedValue({
+      id: 'global',
+      venueName: 'Lakeside Pavilion',
+      venueAddress: '100 Lake Dr',
+      venueCity: 'Austin',
+      venueState: 'TX',
+      venueZip: '78701',
+      latitude: 0,
+      longitude: 0,
+      modules: { attractions: true },
+    } as any);
+
+    const element = await ThingsToDoPage();
+    render(element);
+
+    expect(capturedListProps[0].defaultCenter).toBeUndefined();
+    expect(capturedListProps[0].venue).toBeNull();
+    expect(mockGetCachedGeocodeBestMatch).not.toHaveBeenCalled();
+    expect(mockScheduleVenueCoordinateBackfill).not.toHaveBeenCalled();
   });
 });

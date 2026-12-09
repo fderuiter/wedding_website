@@ -3,6 +3,7 @@ import {
   base64urlEncodeBytes,
   base64urlDecode,
   base64urlDecodeToBytes,
+  deriveAdminSigningKey,
   hmacSha256,
   timingSafeEqualJS,
 } from '../crypto';
@@ -82,6 +83,130 @@ describe('src/utils/crypto', () => {
 
       expect(sig1).not.toBe(sig2);
       expect(sig1).not.toBe(sig3);
+    });
+
+    test('reuses cached CryptoKey for repeated calls with the same secret', async () => {
+      const importKeySpy = jest.spyOn(globalThis.crypto.subtle, 'importKey');
+      try {
+        const secret = 'cache-hit-secret-unique-1';
+        const sig1 = await hmacSha256(secret, 'payload-a');
+        const sig2 = await hmacSha256(secret, 'payload-b');
+
+        expect(sig1).not.toBe(sig2);
+        expect(importKeySpy).toHaveBeenCalledTimes(1);
+      } finally {
+        importKeySpy.mockRestore();
+      }
+    });
+
+    test('evicts least-recently-used CryptoKey entries once bounded LRU capacity (16) is exceeded', async () => {
+      const importKeySpy = jest.spyOn(globalThis.crypto.subtle, 'importKey');
+      try {
+        const baseSecret = 'lru-eviction-secret-0';
+        await hmacSha256(baseSecret, 'msg');
+        expect(importKeySpy).toHaveBeenCalledTimes(1);
+
+        // Insert 15 more distinct secrets to fill the 16-entry cache without evicting baseSecret
+        for (let i = 1; i <= 15; i++) {
+          await hmacSha256(`lru-eviction-secret-${i}`, 'msg');
+        }
+        expect(importKeySpy).toHaveBeenCalledTimes(16);
+
+        // Accessing baseSecret promotes it to MRU and hits cache
+        await hmacSha256(baseSecret, 'msg-2');
+        expect(importKeySpy).toHaveBeenCalledTimes(16);
+
+        // Inserting a 17th secret evicts lru-eviction-secret-1 (now LRU), not baseSecret
+        await hmacSha256('lru-eviction-secret-16', 'msg');
+        expect(importKeySpy).toHaveBeenCalledTimes(17);
+
+        // baseSecret is still cached
+        await hmacSha256(baseSecret, 'msg-3');
+        expect(importKeySpy).toHaveBeenCalledTimes(17);
+
+        // lru-eviction-secret-1 was evicted and must be re-imported
+        await hmacSha256('lru-eviction-secret-1', 'msg-2');
+        expect(importKeySpy).toHaveBeenCalledTimes(18);
+      } finally {
+        importKeySpy.mockRestore();
+      }
+    });
+
+    test('evicts rejected importKey promises so subsequent calls retry cleanly', async () => {
+      const secret = 'retry-after-import-failure-secret';
+      const originalImportKey = globalThis.crypto.subtle.importKey.bind(globalThis.crypto.subtle);
+      const importKeySpy = jest
+        .spyOn(globalThis.crypto.subtle, 'importKey')
+        .mockRejectedValueOnce(new Error('Transient WebCrypto failure'))
+        .mockImplementation((...args) => originalImportKey(...args));
+
+      try {
+        await expect(hmacSha256(secret, 'payload')).rejects.toThrow('Transient WebCrypto failure');
+        const sig = await hmacSha256(secret, 'payload');
+        expect(sig).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(importKeySpy).toHaveBeenCalledTimes(2);
+
+        // Subsequent call hits cache
+        const sig2 = await hmacSha256(secret, 'payload');
+        expect(sig2).toBe(sig);
+        expect(importKeySpy).toHaveBeenCalledTimes(2);
+      } finally {
+        importKeySpy.mockRestore();
+      }
+    });
+  });
+
+  describe('deriveAdminSigningKey', () => {
+    const savedNodeEnv = process.env.NODE_ENV;
+
+    afterEach(() => {
+      (process.env as { NODE_ENV?: string }).NODE_ENV = savedNodeEnv;
+    });
+
+    test('caches derived admin signing keys per (NODE_ENV, adminPassword) and invalidates on secret or env change', async () => {
+      const importKeySpy = jest.spyOn(globalThis.crypto.subtle, 'importKey');
+      try {
+        (process.env as { NODE_ENV?: string }).NODE_ENV = 'test';
+        const derived1 = await deriveAdminSigningKey('derive-cache-password-a');
+        const derived2 = await deriveAdminSigningKey('derive-cache-password-a');
+        expect(derived1).toBe(derived2);
+        expect(derived1).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(importKeySpy).toHaveBeenCalledTimes(1);
+
+        // Secret rotation misses cache and derives a distinct key
+        const derivedRotated = await deriveAdminSigningKey('derive-cache-password-b');
+        expect(derivedRotated).not.toBe(derived1);
+        expect(importKeySpy).toHaveBeenCalledTimes(2);
+
+        // Changing NODE_ENV to production rejects plaintext admin password rather than returning cached test key
+        (process.env as { NODE_ENV?: string }).NODE_ENV = 'production';
+        await expect(deriveAdminSigningKey('derive-cache-password-a')).resolves.toBe('');
+      } finally {
+        importKeySpy.mockRestore();
+      }
+    });
+
+    test('evicts rejected deriveAdminSigningKey promises on WebCrypto failure', async () => {
+      const password = 'derive-retry-failure-password';
+      const originalImportKey = globalThis.crypto.subtle.importKey.bind(globalThis.crypto.subtle);
+      const importKeySpy = jest
+        .spyOn(globalThis.crypto.subtle, 'importKey')
+        .mockRejectedValueOnce(new Error('Derive failure'))
+        .mockImplementation((...args) => originalImportKey(...args));
+
+      try {
+        (process.env as { NODE_ENV?: string }).NODE_ENV = 'test';
+        await expect(deriveAdminSigningKey(password)).rejects.toThrow('Derive failure');
+        const derived = await deriveAdminSigningKey(password);
+        expect(derived).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(importKeySpy).toHaveBeenCalledTimes(2);
+
+        // Cached on retry success
+        await expect(deriveAdminSigningKey(password)).resolves.toBe(derived);
+        expect(importKeySpy).toHaveBeenCalledTimes(2);
+      } finally {
+        importKeySpy.mockRestore();
+      }
     });
   });
 

@@ -2,6 +2,7 @@ import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getAppConfig } from '@/lib/config';
 import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';
 import {
   buildHydratedGuestInvitation,
@@ -84,20 +85,6 @@ interface InvitationCodeLookupDelegate {
   findFirst?: (args: {
     where: { code: { equals: string; mode: 'insensitive' }; isSample: boolean };
   }) => Promise<InvitationLookupRecord | null | undefined>;
-}
-
-interface AppConfigTokenVersionRecord {
-  guestPhotoQrTokenVersion?: number | null;
-}
-
-interface AppConfigTokenVersionLookupDelegate {
-  findUnique?: (args: {
-    where: { id: string };
-    select: { guestPhotoQrTokenVersion: boolean };
-  }) => Promise<AppConfigTokenVersionRecord | null | undefined>;
-  findFirst?: (args: {
-    select: { guestPhotoQrTokenVersion: boolean };
-  }) => Promise<AppConfigTokenVersionRecord | null | undefined>;
 }
 
 async function resolveActiveInvitationSession(
@@ -457,28 +444,9 @@ async function resolveActivePhotoTokenVersion(
   }
 
   try {
-    const delegate = (
-      prisma as unknown as { appConfig?: AppConfigTokenVersionLookupDelegate }
-    )?.appConfig;
-    if (!delegate) {
-      return 1;
-    }
-
-    const targetConfigId = siteId && siteId.trim() ? siteId.trim() : 'global';
-    let record: AppConfigTokenVersionRecord | null | undefined;
-    if (typeof delegate.findUnique === 'function') {
-      record = await delegate.findUnique({
-        where: { id: targetConfigId },
-        select: { guestPhotoQrTokenVersion: true },
-      });
-    }
-    if (record === undefined && typeof delegate.findFirst === 'function') {
-      record = await delegate.findFirst({
-        select: { guestPhotoQrTokenVersion: true },
-      });
-    }
-
-    const version = record?.guestPhotoQrTokenVersion;
+    const targetConfigId = siteId && siteId.trim() ? siteId.trim() : undefined;
+    const config = await getAppConfig(targetConfigId);
+    const version = config?.guestPhotoQrTokenVersion;
     if (typeof version === 'number' && Number.isInteger(version) && version >= 1) {
       return version;
     }
@@ -623,32 +591,41 @@ export async function getActivePhotoUploadSession(
   return null;
 }
 
+interface EnforcedGuestPageSession {
+  isAdmin?: boolean;
+  isGuest?: boolean;
+  inviteSession?: GuestInviteSessionPayload | null;
+  verifiedHeaders?: {
+    valid: boolean;
+    gatedPage: '0' | '1' | null;
+    callbackUrl: string | null;
+  } | null;
+}
+
 /**
- * Server-side rendering guard for guest-gated pages and layouts.
- * Requires a valid HMAC stamp on internal `x-guest-gated-page` and `x-guest-callback-url`
- * headers before skipping database revocation verification or trusting `callbackUrl`.
- * Redirects callers holding a revoked, rotated, sample, or cross-tenant `guest_invite_session`
- * cookie or a rotated/out-of-scope `guest_photo_session` cookie (without a valid `guest_auth`
- * or `admin_auth` cookie) to `/guest/login` with HTTP 303.
+ * Server-side rendering guard for guest-gated pages and layouts that also returns any
+ * already-verified session and internal header results so callers like `RootLayout` can
+ * reuse them without repeating HMAC or cookie checks.
  */
-export async function enforceActiveGuestPageSession(): Promise<void> {
+export async function resolveEnforcedGuestPageSession(): Promise<EnforcedGuestPageSession> {
   if (isStaticExportBuild()) {
-    return;
+    return {};
   }
 
   const rawVerifiedInvite = await getCachedServerRawVerifiedInviteToken();
   const signedPhoto = await resolveServerSignedPhotoUploadSession();
   if (!rawVerifiedInvite && !signedPhoto) {
-    return;
+    return { inviteSession: null };
   }
 
+  let verifiedHeaders: EnforcedGuestPageSession['verifiedHeaders'] = null;
   let verifiedGatedPage: '0' | '1' | null = null;
   let verifiedCallbackUrl: string | null = null;
   try {
     if (typeof headers === 'function') {
       const headerStore = await headers();
       if (headerStore && typeof headerStore.get === 'function') {
-        const verifiedHeaders = await verifyGuestInternalHeaders(headerStore);
+        verifiedHeaders = await verifyGuestInternalHeaders(headerStore);
         if (verifiedHeaders.valid) {
           verifiedGatedPage = verifiedHeaders.gatedPage;
           verifiedCallbackUrl = verifiedHeaders.callbackUrl;
@@ -671,8 +648,13 @@ export async function enforceActiveGuestPageSession(): Promise<void> {
     signedPhoto &&
     !rawVerifiedInvite
   ) {
-    if ((await isAdminRequest()) || (await isGuestRequest())) {
-      return;
+    const isAdmin = await isAdminRequest();
+    if (isAdmin) {
+      return { isAdmin: true, inviteSession: null, verifiedHeaders };
+    }
+    const isGuest = await isGuestRequest();
+    if (isGuest) {
+      return { isAdmin: false, isGuest: true, inviteSession: null, verifiedHeaders };
     }
     const activePhotoSession = await getActivePhotoUploadSession();
     if (!activePhotoSession) {
@@ -683,25 +665,30 @@ export async function enforceActiveGuestPageSession(): Promise<void> {
         clearPhotoSession: !activePhotoSession,
       })
     );
-    return;
+    return { isAdmin: false, isGuest: false, inviteSession: null, verifiedHeaders };
   }
 
   if (verifiedGatedPage === '0') {
-    return;
+    return { verifiedHeaders };
   }
 
   if (verifiedCallbackUrl && isExcludedGuestCallbackRoute(verifiedCallbackUrl)) {
-    return;
+    return { verifiedHeaders };
   }
 
-  if ((await isAdminRequest()) || (await isGuestRequest())) {
-    return;
+  const isAdmin = await isAdminRequest();
+  if (isAdmin) {
+    return { isAdmin: true, verifiedHeaders };
+  }
+  const isGuest = await isGuestRequest();
+  if (isGuest) {
+    return { isAdmin: false, isGuest: true, verifiedHeaders };
   }
 
   if (rawVerifiedInvite) {
     const activeSession = await getGuestInviteSession();
     if (activeSession) {
-      return;
+      return { isAdmin: false, isGuest: false, inviteSession: activeSession, verifiedHeaders };
     }
   }
 
@@ -713,7 +700,7 @@ export async function enforceActiveGuestPageSession(): Promise<void> {
       normalizedCallbackPath &&
       isPhotoScopedPagePath(normalizedCallbackPath)
     ) {
-      return;
+      return { isAdmin: false, isGuest: false, inviteSession: null, verifiedHeaders };
     }
     if (!activePhotoSession) {
       shouldClearPhotoSession = true;
@@ -726,4 +713,17 @@ export async function enforceActiveGuestPageSession(): Promise<void> {
       clearPhotoSession: shouldClearPhotoSession,
     })
   );
+  return { isAdmin: false, isGuest: false, inviteSession: null, verifiedHeaders };
+}
+
+/**
+ * Server-side rendering guard for guest-gated pages and layouts.
+ * Requires a valid HMAC stamp on internal `x-guest-gated-page` and `x-guest-callback-url`
+ * headers before skipping database revocation verification or trusting `callbackUrl`.
+ * Redirects callers holding a revoked, rotated, sample, or cross-tenant `guest_invite_session`
+ * cookie or a rotated/out-of-scope `guest_photo_session` cookie (without a valid `guest_auth`
+ * or `admin_auth` cookie) to `/guest/login` with HTTP 303.
+ */
+export async function enforceActiveGuestPageSession(): Promise<void> {
+  await resolveEnforcedGuestPageSession();
 }
