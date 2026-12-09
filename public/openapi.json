@@ -3340,10 +3340,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
                   "properties": {
                     "success": {
                       "type": "boolean",
@@ -3376,7 +3372,11 @@
                         }
                       ]
                     }
-                  }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
                 }
               }
             }
@@ -5116,10 +5116,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
                   "properties": {
                     "success": {
                       "type": "boolean",
@@ -5152,7 +5148,11 @@
                         }
                       ]
                     }
-                  }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
                 }
               }
             }
@@ -9827,10 +9827,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
                   "properties": {
                     "success": {
                       "type": "boolean",
@@ -9869,7 +9865,11 @@
                         "totalPages"
                       ]
                     }
-                  }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
                 }
               }
             }
@@ -26258,10 +26258,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
                   "properties": {
                     "success": {
                       "type": "boolean",
@@ -26300,7 +26296,11 @@
                         "totalPages"
                       ]
                     }
-                  }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
                 }
               }
             }
@@ -26415,10 +26415,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "success",
-                    "data"
-                  ],
                   "properties": {
                     "success": {
                       "type": "boolean",
@@ -26541,7 +26537,11 @@
                         "isSample"
                       ]
                     }
-                  }
+                  },
+                  "required": [
+                    "success",
+                    "data"
+                  ]
                 }
               }
             }
