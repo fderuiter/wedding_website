@@ -7,7 +7,8 @@ import { withPageQuery } from '@/lib/query-wrapper';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
-import { geocodeBestMatch } from '@/lib/geocoding';
+import { getCachedGeocodeBestMatch } from '@/lib/geocoding';
+import { scheduleVenueCoordinateBackfill } from '@/lib/venueCoordinateBackfill';
 import {
   hasValidCoordinates,
   isNonPlaceholderVenueText,
@@ -31,8 +32,10 @@ export const metadata: Metadata = {
  * @returns {JSX.Element} The rendered "Things to Do" page.
  */
 export default async function ThingsToDoPage() {
-  await enforceActiveGuestPageSession();
-  const config = await getAppConfig();
+  const [, config] = await Promise.all([
+    enforceActiveGuestPageSession(),
+    getAppConfig(),
+  ]);
   if (!isFeatureEnabled('attractions', config.modules)) {
     notFound();
   }
@@ -52,16 +55,32 @@ export default async function ThingsToDoPage() {
     resolvedCenter = [config.latitude, config.longitude];
     hasExactVenuePin = true;
   } else if (process.env.STATIC_EXPORT !== 'true') {
-    const geocoded = await geocodeBestMatch([
+    const venueAddressParts = [
       config.venueName,
       config.venueAddress,
       config.venueCity,
       config.venueState,
       config.venueZip,
-    ]);
-    if (geocoded && hasValidCoordinates(geocoded.latitude, geocoded.longitude)) {
-      resolvedCenter = [geocoded.latitude, geocoded.longitude];
-      hasExactVenuePin = isNonPlaceholderVenueText(config.venueAddress) || isNonPlaceholderVenueText(config.venueName);
+    ];
+    if (venueAddressParts.some((part) => isNonPlaceholderVenueText(part))) {
+      const cached = getCachedGeocodeBestMatch(venueAddressParts);
+      if (cached.hit) {
+        if (cached.match && hasValidCoordinates(cached.match.latitude, cached.match.longitude)) {
+          resolvedCenter = [cached.match.latitude, cached.match.longitude];
+          hasExactVenuePin =
+            isNonPlaceholderVenueText(config.venueAddress) ||
+            isNonPlaceholderVenueText(config.venueName);
+        }
+      } else {
+        void scheduleVenueCoordinateBackfill({
+          configId: config.id || 'global',
+          venueName: config.venueName,
+          venueAddress: config.venueAddress,
+          venueCity: config.venueCity,
+          venueState: config.venueState,
+          venueZip: config.venueZip,
+        });
+      }
     }
   }
 

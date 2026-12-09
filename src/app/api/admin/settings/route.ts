@@ -114,6 +114,13 @@ async function resolveVenueCoordinates<
       longitude: match.longitude,
     };
   }
+  if (!addressChanged && existing && hasValidCoordinates(existing.latitude, existing.longitude)) {
+    return {
+      ...data,
+      latitude: existing.latitude as number,
+      longitude: existing.longitude as number,
+    };
+  }
   return {
     ...data,
     latitude: 0,
