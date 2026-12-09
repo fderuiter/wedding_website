@@ -16,6 +16,9 @@ export interface SegmentedTabItem<T extends string = string> {
   panelId?: string;
   content?: React.ReactNode;
   className?: string;
+  onPointerEnter?: React.PointerEventHandler<HTMLButtonElement>;
+  onMouseEnter?: React.MouseEventHandler<HTMLButtonElement>;
+  onFocus?: React.FocusEventHandler<HTMLButtonElement>;
 }
 
 type TablistAccessibleLabel =
@@ -213,6 +216,9 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
                 onChange(tab.value);
               }
             }}
+            onPointerEnter={tab.onPointerEnter}
+            onMouseEnter={tab.onMouseEnter}
+            onFocus={tab.onFocus}
             onKeyDown={(e) => handleKeyDown(e, index)}
             className={cn(
               'inline-flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary,#B91C1C))] focus-visible:forced-colors:outline focus-visible:forced-colors:outline-2 disabled:opacity-50 disabled:cursor-not-allowed',
