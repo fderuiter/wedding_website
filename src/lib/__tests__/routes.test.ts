@@ -48,6 +48,33 @@ describe('routes', () => {
       expect(disabledAdminHrefs).not.toContain('/heart');
       expect(isProtectedRoute('/heart', 'GET')).toBe(false);
     });
+
+    it('derives the /heart nav label from scene3dAsset and falls back to Heart 3D for unknown assets', () => {
+      expect(getNavLinks('public', { interactive3D: true }, 'floral-crest')).toContainEqual({
+        href: '/heart',
+        label: 'Floral Crest 3D',
+      });
+      expect(getNavLinks('public', { interactive3D: true }, 'interlocked-rings')).toContainEqual({
+        href: '/heart',
+        label: 'Rings 3D',
+      });
+      expect(getNavLinks('public', { interactive3D: true }, 'monogram-medallion')).toContainEqual({
+        href: '/heart',
+        label: 'Monogram 3D',
+      });
+      expect(getNavLinks('public', { interactive3D: true }, 'champagne-flutes')).toContainEqual({
+        href: '/heart',
+        label: 'Flutes 3D',
+      });
+      expect(getNavLinks('public', { interactive3D: true }, 'unknown-asset')).toContainEqual({
+        href: '/heart',
+        label: 'Heart 3D',
+      });
+      expect(getNavLinks('public', { interactive3D: true }, null)).toContainEqual({
+        href: '/heart',
+        label: 'Heart 3D',
+      });
+    });
   });
 
   describe('isProtectedRoute', () => {

@@ -30,7 +30,7 @@ import {
 import { getPresetTokens, type ThemePreset } from '@/lib/theme/presets';
 import type { PerformanceTier } from './components/HeartScene';
 import { AssetFallbackSvg } from './components/AssetFallbackSvg';
-import { ASSET_METADATA_REGISTRY, BACKDROP_REGISTRY } from './registry';
+import { BACKDROP_REGISTRY, formatAssetTitle, getAssetMetadata } from './registry';
 
 const HEART_MOVE_STEP_PX = 20;
 
@@ -189,13 +189,15 @@ function WebGLFallback({
   controlsRightClass?: string;
 }) {
   const theme = useTheme();
+  const asset = getAssetMetadata(assetPreset);
+  const assetTitle = formatAssetTitle(asset);
   const backdrop = BACKDROP_REGISTRY[backdropPreset] ?? BACKDROP_REGISTRY['starlight-noir'];
   const p1 = (partner1Name || brideName || '').trim();
   const p2 = (partner2Name || groomName || '').trim();
   const namesLabel = p1 && p2 ? `${p1} and ${p2}` : p1 || p2;
   const heartAriaLabel = namesLabel
-    ? `Interactive 2D Heart: ${namesLabel}. Use arrow keys to move, or drag with mouse/touch.`
-    : 'Interactive 2D Heart. Use arrow keys to move, or drag with mouse/touch.';
+    ? `Interactive 2D ${assetTitle}: ${namesLabel}. Use arrow keys to move, or drag with mouse/touch.`
+    : `Interactive 2D ${assetTitle}. Use arrow keys to move, or drag with mouse/touch.`;
 
   const sceneStyle = resolveHeart2DSceneStyle({
     themePreset: themePreset ?? theme.themePreset,
@@ -350,13 +352,13 @@ function WebGLFallback({
       </div>
       <div
         role="group"
-        aria-label="Heart movement controls"
+        aria-label={`${assetTitle} movement controls`}
         className={`pointer-events-none absolute ${controlsRightClass} ${controlsBottomClass} z-30 grid grid-cols-3 gap-1 transition-all duration-300 motion-reduce:transition-none`}
       >
         <div aria-hidden="true" />
         <button
           type="button"
-          aria-label="Move heart up"
+          aria-label={`Move ${asset.noun} up`}
           className={padButtonClassName}
           onClick={() => moveHeart(0, -HEART_MOVE_STEP_PX, 'Moved up')}
         >
@@ -365,7 +367,7 @@ function WebGLFallback({
         <div aria-hidden="true" />
         <button
           type="button"
-          aria-label="Move heart left"
+          aria-label={`Move ${asset.noun} left`}
           className={padButtonClassName}
           onClick={() => moveHeart(-HEART_MOVE_STEP_PX, 0, 'Moved left')}
         >
@@ -374,7 +376,7 @@ function WebGLFallback({
         <div aria-hidden="true" />
         <button
           type="button"
-          aria-label="Move heart right"
+          aria-label={`Move ${asset.noun} right`}
           className={padButtonClassName}
           onClick={() => moveHeart(HEART_MOVE_STEP_PX, 0, 'Moved right')}
         >
@@ -383,7 +385,7 @@ function WebGLFallback({
         <div aria-hidden="true" />
         <button
           type="button"
-          aria-label="Move heart down"
+          aria-label={`Move ${asset.noun} down`}
           className={padButtonClassName}
           onClick={() => moveHeart(0, HEART_MOVE_STEP_PX, 'Moved down')}
         >
@@ -491,8 +493,8 @@ export default function HeartClient({
   );
   const activeBackdrop =
     BACKDROP_REGISTRY[activeScene3d.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
-  const activeAsset =
-    ASSET_METADATA_REGISTRY[activeScene3d.asset] ?? ASSET_METADATA_REGISTRY['extruded-heart'];
+  const activeAsset = getAssetMetadata(activeScene3d.asset);
+  const activeAssetTitle = formatAssetTitle(activeAsset);
 
   useEffect(() => {
     if (isAdminProp !== undefined || demo?.isDemoMode || typeof fetch !== 'function') {
@@ -656,7 +658,9 @@ export default function HeartClient({
   }, []);
 
   const pageHeading =
-    p1 && p2 ? `Interactive 3D Heart — ${p1} & ${p2}` : 'Interactive 3D Heart';
+    p1 && p2
+      ? `Interactive 3D ${activeAssetTitle} — ${p1} & ${p2}`
+      : `Interactive 3D ${activeAssetTitle}`;
   const isRuntimeFallback = isContextLost || hasSceneError;
   const isFallbackActive = webglSupported === false || isRuntimeFallback;
 
@@ -687,7 +691,7 @@ export default function HeartClient({
           variant="inverse"
           size="sm"
           onClick={handleReset}
-          aria-label="Reset heart"
+          aria-label={`Reset ${activeAsset.noun}`}
         >
           Reset
         </Button>
@@ -739,7 +743,9 @@ export default function HeartClient({
           controlsBottomClass={controlsBottomClass}
           controlsRightClass={isDrawerOpen ? 'right-4 sm:right-[376px]' : 'right-4'}
           statusNotice={
-            isRuntimeFallback ? 'Switched to 2D heart after 3D graphics reset.' : undefined
+            isRuntimeFallback
+              ? `Switched to 2D ${activeAsset.noun} after 3D graphics reset.`
+              : undefined
           }
         />
       )}
@@ -798,12 +804,12 @@ export default function HeartClient({
         className={`pointer-events-none absolute ${hintBottomClass} left-1/2 z-20 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-white/15 bg-stone-900/90 px-4 py-1.5 text-center text-xs tracking-wide text-stone-100 shadow-lg backdrop-blur-md`}
       >
         {isRuntimeFallback
-          ? 'Switched to 2D heart after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D'
+          ? `Switched to 2D ${activeAsset.noun} after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D`
           : webglSupported === false
-            ? 'Use arrow keys to move the heart'
+            ? `Use arrow keys to move the ${activeAsset.noun}`
             : activeAsset.breakable
-              ? 'Use arrow keys to move the heart, Space or Enter to break it'
-              : 'Use arrow keys to move the centerpiece, or drag to explore'}
+              ? `Use arrow keys to move the ${activeAsset.noun}, Space or Enter to break ${activeAsset.isPlural ? 'them' : 'it'}`
+              : `Use arrow keys to move the ${activeAsset.noun}, or drag to explore`}
       </div>
     </div>
   );

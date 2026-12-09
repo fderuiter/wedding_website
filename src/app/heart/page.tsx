@@ -1,14 +1,36 @@
+import type { Metadata } from 'next';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
+import { getPresetTokens } from '@/lib/theme/presets';
+import {
+  DEFAULT_SCENE_3D,
+  mapLegacyScene3dConfigToScene3D,
+  resolveScene3DConfig,
+} from '@/lib/theme/scene3d';
 import { notFound } from 'next/navigation';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
+import { getAssetMetadata } from './registry';
 import HeartClient from './HeartClient';
 
-export const metadata = {
-  title: 'Interactive Heart',
-  description: 'A 3D interactive heart for our wedding.',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const config = await getAppConfig();
+  const basePresetTokens = getPresetTokens(config?.themePreset, 'light');
+  const presetDefaults = resolveScene3DConfig(basePresetTokens, DEFAULT_SCENE_3D);
+  const legacyFallbacks = mapLegacyScene3dConfigToScene3D(config?.scene3dConfig);
+  const resolvedScene3d = resolveScene3DConfig(config?.themeTokens, {
+    ...presetDefaults,
+    ...legacyFallbacks,
+  });
+  const asset = getAssetMetadata(resolvedScene3d.asset);
+
+  return {
+    title: asset.pageTitle,
+    description: asset.isPlural
+      ? `Interactive 3D ${asset.noun} for our wedding.`
+      : `A 3D interactive ${asset.noun} for our wedding.`,
+  };
+}
 
 interface HeartPageProps {
   searchParams?: Promise<{ preview?: string | string[] }>;

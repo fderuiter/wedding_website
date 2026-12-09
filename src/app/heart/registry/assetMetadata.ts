@@ -1,38 +1,39 @@
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import {
-  SCENE_3D_ASSET_METADATA,
-  type Scene3DAssetPresetMeta,
-} from '@/lib/theme/scene3dPresets';
+  ASSET_CAPABILITY_REGISTRY,
+  type AssetCapabilityMetadata,
+} from './assetCapabilities';
+import {
+  ASSET_BRANDING_REGISTRY,
+  type AssetBrandingMetadata,
+} from './assetBranding';
 
-export interface AssetPresetMetadata extends Scene3DAssetPresetMeta {
-  breakable: boolean;
-  geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
+export type AssetPresetMetadata = AssetCapabilityMetadata & AssetBrandingMetadata;
+
+const ASSET_IDS = Object.keys(ASSET_CAPABILITY_REGISTRY) as Scene3DAssetId[];
+
+export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata> =
+  ASSET_IDS.reduce(
+    (acc, id) => {
+      acc[id] = {
+        ...ASSET_CAPABILITY_REGISTRY[id],
+        ...ASSET_BRANDING_REGISTRY[id],
+      };
+      return acc;
+    },
+    {} as Record<Scene3DAssetId, AssetPresetMetadata>,
+  );
+
+export function getAssetMetadata(assetId?: Scene3DAssetId | string | null): AssetPresetMetadata {
+  if (
+    typeof assetId === 'string' &&
+    Object.prototype.hasOwnProperty.call(ASSET_METADATA_REGISTRY, assetId)
+  ) {
+    return ASSET_METADATA_REGISTRY[assetId as Scene3DAssetId];
+  }
+  return ASSET_METADATA_REGISTRY['extruded-heart'];
 }
 
-export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata> = {
-  'extruded-heart': {
-    ...SCENE_3D_ASSET_METADATA['extruded-heart'],
-    breakable: true,
-    geometryType: 'ExtrudeGeometry',
-  },
-  'interlocked-rings': {
-    ...SCENE_3D_ASSET_METADATA['interlocked-rings'],
-    breakable: true,
-    geometryType: 'TubeGeometry',
-  },
-  'floral-crest': {
-    ...SCENE_3D_ASSET_METADATA['floral-crest'],
-    breakable: false,
-    geometryType: 'ExtrudeGeometry',
-  },
-  'monogram-medallion': {
-    ...SCENE_3D_ASSET_METADATA['monogram-medallion'],
-    breakable: false,
-    geometryType: 'ExtrudeGeometry',
-  },
-  'champagne-flutes': {
-    ...SCENE_3D_ASSET_METADATA['champagne-flutes'],
-    breakable: true,
-    geometryType: 'LatheGeometry',
-  },
-};
+export function formatAssetTitle(asset: Pick<AssetPresetMetadata, 'noun'>): string {
+  return asset.noun.replace(/\b\w/g, (char) => char.toUpperCase());
+}

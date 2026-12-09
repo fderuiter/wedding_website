@@ -1,6 +1,7 @@
 import { render, screen, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import HomePageClient from '../HomePageClient';
+import { HomeFooterContent } from '../HomeFooterContent';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { BACKDROP_REGISTRY } from '@/app/heart/registry';
 import type { PublicAppConfig } from '@/lib/config';
@@ -109,6 +110,15 @@ describe('HomePageClient 3D keepsake showcase sync', () => {
       expect(
         showcaseCard.querySelector('svg[data-asset-preset="interlocked-rings"]')
       ).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          'Explore our interactive interlocked rings in 3D, with a matching themed 2D keepsake mode on every device.'
+        )
+      ).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Explore the Rings' })).toHaveAttribute(
+        'href',
+        '/heart'
+      );
 
       // Admin draft preview updates scene3d live via DRAFT_UPDATE
       act(() => {
@@ -138,8 +148,31 @@ describe('HomePageClient 3D keepsake showcase sync', () => {
       expect(
         showcaseCard.querySelector('svg[data-asset-preset="champagne-flutes"]')
       ).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          'Explore our interactive champagne flutes in 3D, with a matching themed 2D keepsake mode on every device.'
+        )
+      ).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Explore the Champagne Flutes' })).toHaveAttribute(
+        'href',
+        '/heart'
+      );
     } finally {
       Object.defineProperty(window, 'parent', { writable: true, value: originalParent });
     }
+  });
+
+  it('derives HomeFooterContent CTA label from the active ThemeProvider 3D asset preset', () => {
+    render(
+      <ThemeProvider config={{ themePreset: 'romantic' }}>
+        <HomeFooterContent config={baseConfig} />
+      </ThemeProvider>
+    );
+
+    expect(screen.getByRole('link', { name: 'Explore the Floral Crest' })).toHaveAttribute(
+      'href',
+      '/heart'
+    );
+    expect(screen.queryByRole('link', { name: 'Play with the Heart' })).not.toBeInTheDocument();
   });
 });

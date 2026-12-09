@@ -1,4 +1,7 @@
-export { ASSET_METADATA_REGISTRY } from './assetMetadata';
+export {
+  getAssetMetadata,
+  formatAssetTitle,
+} from './assetMetadata';
 export { ANIMATION_REGISTRY } from './animations';
 export { LIGHTING_REGISTRY } from './lighting';
 export {

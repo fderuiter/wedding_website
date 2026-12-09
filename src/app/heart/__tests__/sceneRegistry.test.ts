@@ -15,12 +15,14 @@ import {
 import { ThemeTokensSchema } from '@/features/content';
 import {
   ANIMATION_REGISTRY,
-  ASSET_METADATA_REGISTRY,
   BACKDROP_REGISTRY,
   LIGHTING_REGISTRY,
   MAX_PARTICLE_COUNT,
 } from '../registry';
-import type { AssetPresetMetadata } from '../registry/assetMetadata';
+import {
+  ASSET_METADATA_REGISTRY,
+  type AssetPresetMetadata,
+} from '../registry/assetMetadata';
 import {
   ASSET_REGISTRY,
   type BuiltAssetResult,
