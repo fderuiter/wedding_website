@@ -47,7 +47,7 @@ import { isFeatureEnabled } from '@/lib/modules';
 import { useTheme } from '@/components/ThemeProvider';
 import { DEFAULT_SCENE_3D } from '@/lib/theme/scene3d';
 import { AssetFallbackSvg } from '@/app/heart/components/AssetFallbackSvg';
-import { BACKDROP_REGISTRY } from '@/app/heart/registry';
+import { BACKDROP_REGISTRY, getAssetMetadata } from '@/app/heart/registry';
 import {
   resolveHeart2DSceneStyle,
   SculptedHeartSvg,
@@ -329,6 +329,7 @@ export default function HomePageClient({
     scene3d: themeScene3d,
   } = useTheme();
   const activeScene3d = themeScene3d ?? DEFAULT_SCENE_3D;
+  const activeAsset = getAssetMetadata(activeScene3d.asset);
   const activeShowcaseBackdrop =
     BACKDROP_REGISTRY[activeScene3d.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
   const heartShowcaseSceneStyle = useMemo(
@@ -932,7 +933,11 @@ export default function HomePageClient({
                             />
                           )}
                           {(partner1Display || partner2Display) && (
-                            <span className="absolute inset-0 flex items-center justify-center pb-3 px-6 text-center font-serif text-lg sm:text-xl font-semibold text-white tracking-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
+                            <span
+                              className={`absolute inset-0 flex items-center justify-center ${
+                                activeScene3d.asset === 'extruded-heart' ? 'pb-3' : 'pb-0'
+                              } px-6 text-center font-serif text-lg sm:text-xl font-semibold text-white tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.75)]`}
+                            >
                               {partner1Display && partner2Display
                                 ? `${partner1Display} & ${partner2Display}`
                                 : partner1Display || partner2Display}
@@ -946,14 +951,14 @@ export default function HomePageClient({
                         Interactive 3D Keepsake
                       </h2>
                       <p className="mt-3 type-body text-[var(--color-muted-text)] max-w-md">
-                        Explore our interactive wedding heart in 3D, with a matching themed 2D keepsake mode on every device.
+                        {activeAsset.cardDescription}
                       </p>
                       <div className="mt-7">
                         <Link
                           href="/heart"
                           className="inline-flex items-center justify-center px-7 py-3 rounded-full bg-primary bg-gradient-to-r from-primary to-secondary text-white visited:text-white font-semibold shadow-lg transition hover:shadow-xl hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))] focus-visible:ring-offset-2"
                         >
-                          Play with the Heart
+                          {activeAsset.ctaLabel}
                         </Link>
                       </div>
                     </div>

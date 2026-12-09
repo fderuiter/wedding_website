@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { axe } from 'jest-axe';
 import Navbar from '../Navbar';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import React from 'react';
 
 let currentPathname = '/';
@@ -899,5 +900,53 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
 
     expect(within(desktopNav).queryByRole('link', { name: 'Heart 3D' })).not.toBeInTheDocument();
     expect(within(mobileNav).queryByRole('link', { name: 'Heart 3D' })).not.toBeInTheDocument();
+  });
+
+  it('derives the /heart nav link label from the active ThemeProvider 3D asset preset', () => {
+    const { rerender } = render(
+      <ThemeProvider config={{ themePreset: 'romantic' }}>
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={{ ...mockConfig, modules: { interactive3D: true } }}
+        />
+      </ThemeProvider>
+    );
+
+    const desktopNav = screen.getByRole('navigation', { name: 'Global Navigation' });
+    expect(within(desktopNav).getByRole('link', { name: 'Floral Crest 3D' })).toHaveAttribute(
+      'href',
+      '/heart'
+    );
+    expect(within(desktopNav).queryByRole('link', { name: 'Heart 3D' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /open main menu/i }));
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile Navigation' });
+    expect(within(mobileNav).getByRole('link', { name: 'Floral Crest 3D' })).toHaveAttribute(
+      'href',
+      '/heart'
+    );
+
+    rerender(
+      <ThemeProvider
+        config={{
+          themePreset: 'classic',
+          themeTokens: { '--3d-scene-asset': 'champagne-flutes' },
+        }}
+      >
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={{ ...mockConfig, modules: { interactive3D: true } }}
+        />
+      </ThemeProvider>
+    );
+
+    expect(within(desktopNav).getByRole('link', { name: 'Flutes 3D' })).toHaveAttribute(
+      'href',
+      '/heart'
+    );
   });
 });

@@ -63,10 +63,11 @@ jest.mock('framer-motion', () => {
 });
 
 // Mock ThemeProvider
+const mockUseTheme = jest.fn<Record<string, unknown>, []>(() => ({
+  themePreset: 'classic',
+}));
 jest.mock('@/components/ThemeProvider', () => ({
-  useTheme: () => ({
-    themePreset: 'classic',
-  }),
+  useTheme: () => mockUseTheme(),
 }));
 
 const mockConfig: PublicAppConfig = {
@@ -1313,6 +1314,44 @@ describe('HomePageClient', () => {
     );
 
     expect(screen.queryByTestId('home-heart-showcase-card')).not.toBeInTheDocument();
+  });
+
+  test('renders non-heart asset artwork and copy in the Interactive 3D Keepsake card for floral-crest preset', () => {
+    mockUseTheme.mockReturnValueOnce({
+      themePreset: 'romantic',
+      themePrimary: '#8a4853',
+      themeSecondary: '#745a27',
+      scene3d: {
+        asset: 'floral-crest',
+        animation: 'heartbeat-pulse',
+        lighting: 'golden-hour-garden',
+        backdrop: 'blush-velvet',
+      },
+    });
+
+    render(
+      <HomePageClient
+        config={{
+          ...mockConfig,
+          modules: { ...mockConfig.modules, interactive3D: true },
+        }}
+      />
+    );
+
+    const showcaseCard = screen.getByTestId('home-heart-showcase-card');
+    expect(showcaseCard).toHaveAttribute('data-scene-asset', 'floral-crest');
+    expect(
+      showcaseCard.querySelector('svg[data-asset-preset="floral-crest"]')
+    ).toBeInTheDocument();
+    expect(
+      within(showcaseCard).getByText(
+        'Explore our interactive floral crest in 3D, with a matching themed 2D keepsake mode on every device.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(showcaseCard).getByRole('link', { name: 'Explore the Floral Crest' })
+    ).toHaveAttribute('href', '/heart');
+    expect(within(showcaseCard).getByText('Alice & Bob')).toBeInTheDocument();
   });
 
   test('exports real scheduled sub-events from /api/schedule/ics?scope=all on homepage hero when structured schedule items exist', async () => {

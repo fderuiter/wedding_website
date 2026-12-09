@@ -6,6 +6,12 @@ export interface AssetPresetMetadata {
   description: string;
   breakable: boolean;
   geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
+  navLabel: string;
+  ctaLabel: string;
+  noun: string;
+  pageTitle: string;
+  cardDescription: string;
+  isPlural?: boolean;
 }
 
 export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata> = {
@@ -15,6 +21,12 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Sculpted dual-tone heart with break-apart shards.',
     breakable: true,
     geometryType: 'ExtrudeGeometry',
+    navLabel: 'Heart 3D',
+    ctaLabel: 'Play with the Heart',
+    noun: 'heart',
+    pageTitle: 'Interactive Heart',
+    cardDescription:
+      'Explore our interactive wedding heart in 3D, with a matching themed 2D keepsake mode on every device.',
   },
   'interlocked-rings': {
     id: 'interlocked-rings',
@@ -22,6 +34,13 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Twin metallic bands symbolizing eternal union.',
     breakable: true,
     geometryType: 'TubeGeometry',
+    navLabel: 'Rings 3D',
+    ctaLabel: 'Explore the Rings',
+    noun: 'interlocked rings',
+    pageTitle: 'Interactive Interlocked Rings',
+    cardDescription:
+      'Explore our interactive interlocked rings in 3D, with a matching themed 2D keepsake mode on every device.',
+    isPlural: true,
   },
   'floral-crest': {
     id: 'floral-crest',
@@ -29,6 +48,12 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Scalloped botanical medallion in layered relief.',
     breakable: false,
     geometryType: 'ExtrudeGeometry',
+    navLabel: 'Floral Crest 3D',
+    ctaLabel: 'Explore the Floral Crest',
+    noun: 'floral crest',
+    pageTitle: 'Interactive Floral Crest',
+    cardDescription:
+      'Explore our interactive floral crest in 3D, with a matching themed 2D keepsake mode on every device.',
   },
   'monogram-medallion': {
     id: 'monogram-medallion',
@@ -36,6 +61,12 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Architectural wax-seal disc with framed rim.',
     breakable: false,
     geometryType: 'ExtrudeGeometry',
+    navLabel: 'Monogram 3D',
+    ctaLabel: 'Explore the Monogram Medallion',
+    noun: 'monogram medallion',
+    pageTitle: 'Interactive Monogram Medallion',
+    cardDescription:
+      'Explore our interactive monogram medallion in 3D, with a matching themed 2D keepsake mode on every device.',
   },
   'champagne-flutes': {
     id: 'champagne-flutes',
@@ -43,7 +74,28 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     description: 'Toasting crystal flutes turned on a procedural lathe.',
     breakable: true,
     geometryType: 'LatheGeometry',
+    navLabel: 'Flutes 3D',
+    ctaLabel: 'Explore the Champagne Flutes',
+    noun: 'champagne flutes',
+    pageTitle: 'Interactive Champagne Flutes',
+    cardDescription:
+      'Explore our interactive champagne flutes in 3D, with a matching themed 2D keepsake mode on every device.',
+    isPlural: true,
   },
 };
 
 export const ASSET_METADATA_LIST: AssetPresetMetadata[] = Object.values(ASSET_METADATA_REGISTRY);
+
+export function getAssetMetadata(assetId?: Scene3DAssetId | string | null): AssetPresetMetadata {
+  if (
+    typeof assetId === 'string' &&
+    Object.prototype.hasOwnProperty.call(ASSET_METADATA_REGISTRY, assetId)
+  ) {
+    return ASSET_METADATA_REGISTRY[assetId as Scene3DAssetId];
+  }
+  return ASSET_METADATA_REGISTRY['extruded-heart'];
+}
+
+export function formatAssetTitle(asset: Pick<AssetPresetMetadata, 'noun'>): string {
+  return asset.noun.replace(/\b\w/g, (char) => char.toUpperCase());
+}

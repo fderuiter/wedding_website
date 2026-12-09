@@ -14,7 +14,12 @@ import { useUnified3DInput } from '@/hooks/useUnified3DInput';
 import type { Scene3DAnimationId, Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
 import { useHeartPhysics } from '../hooks/useHeartPhysics';
-import { ASSET_METADATA_REGISTRY, BACKDROP_REGISTRY, LIGHTING_REGISTRY } from '../registry';
+import {
+  BACKDROP_REGISTRY,
+  LIGHTING_REGISTRY,
+  formatAssetTitle,
+  getAssetMetadata,
+} from '../registry';
 import { Heart3D, useHeart3DResources } from './Heart3D';
 import { ScreenBounds } from './ScreenBounds';
 import { Sparkles } from './Sparkles';
@@ -112,7 +117,11 @@ function PhysicsHeart({
   brideName?: string;
   groomName?: string;
 }) {
-  const isBreakable = ASSET_METADATA_REGISTRY[assetPreset]?.breakable ?? true;
+  const asset = getAssetMetadata(assetPreset);
+  const assetTitle = formatAssetTitle(asset);
+  const isBreakable = asset.breakable;
+  const verbBe = asset.isPlural ? 'are' : 'is';
+  const pronoun = asset.isPlural ? 'them' : 'it';
   const sharedHeartResources = useHeart3DResources({
     primaryColor,
     secondaryColor,
@@ -123,11 +132,11 @@ function PhysicsHeart({
   const p2 = partner2Name || groomName || '';
   const namesText = [p1, p2].filter(Boolean).join(' and ');
   const leftShardLabel = p1
-    ? `Broken heart left segment: ${p1}.`
-    : 'Broken heart left segment.';
+    ? `Broken ${asset.noun} left segment: ${p1}.`
+    : `Broken ${asset.noun} left segment.`;
   const rightShardLabel = p2
-    ? `Broken heart right segment: ${p2}.`
-    : 'Broken heart right segment.';
+    ? `Broken ${asset.noun} right segment: ${p2}.`
+    : `Broken ${asset.noun} right segment.`;
   const { physics } = useTheme();
   const heartRef = useRef<RapierRigidBody>(null!);
   const brokenHeartLeftRef = useRef<RapierRigidBody>(null!);
@@ -139,8 +148,8 @@ function PhysicsHeart({
   const [isKeyboardControlled, setIsKeyboardControlled] = useState(false);
   const keyboardPositionRef = useRef<{ x: number; y: number; z: number } | null>(null);
   const baseWholeHeartLabel = namesText
-    ? `Interactive 3D Heart: ${namesText}. Status: Whole.`
-    : 'Interactive 3D Heart. Status: Whole.';
+    ? `Interactive 3D ${assetTitle}: ${namesText}. Status: Whole.`
+    : `Interactive 3D ${assetTitle}. Status: Whole.`;
   const wholeHeartLabel = showEasterEgg
     ? `${baseWholeHeartLabel} Secret message revealed: I love you!`
     : baseWholeHeartLabel;
@@ -219,13 +228,15 @@ function PhysicsHeart({
     r3f: { size, viewport },
     reconstructTimeout: 3000,
     accessibility: {
-      instructions: 'Use arrow keys to move the heart, Space or Enter to break it.',
+      instructions: isBreakable
+        ? `Use arrow keys to move the ${asset.noun}, Space or Enter to break ${pronoun}.`
+        : `Use arrow keys to move the ${asset.noun}.`,
       labels: {
         up: 'Moved up',
         down: 'Moved down',
         left: 'Moved left',
         right: 'Moved right',
-        action: 'Heart broken',
+        ...(isBreakable ? { action: `${assetTitle} broken` } : {}),
       },
       onUp: () => {
         stepHeartByKeyboard(0, 1);
@@ -239,11 +250,15 @@ function PhysicsHeart({
       onRight: () => {
         stepHeartByKeyboard(1, 0);
       },
-      onAction: (e) => {
-        if (!heartRef.current || !isBreakable) return;
-        e.preventDefault();
-        breakHeart();
-      },
+      ...(isBreakable
+        ? {
+          onAction: (e: React.KeyboardEvent<HTMLElement> | React.MouseEvent<HTMLElement>) => {
+            if (!heartRef.current) return;
+            e.preventDefault();
+            breakHeart();
+          },
+        }
+        : {}),
     },
     onDragStart: () => {
       setIsKeyboardControlled(false);
@@ -297,8 +312,8 @@ function PhysicsHeart({
     AccessibleElements: LeftAccessibleElements,
   } = useUnified3DInput({
     accessibility: {
-      instructions: 'Press Space or Enter to reconstruct the heart.',
-      labels: { action: 'Heart reconstructed' },
+      instructions: `Press Space or Enter to reconstruct the ${asset.noun}.`,
+      labels: { action: `${assetTitle} reconstructed` },
       onAction: (e) => {
         e.preventDefault();
         reconstructHeart();
@@ -311,8 +326,8 @@ function PhysicsHeart({
     AccessibleElements: RightAccessibleElements,
   } = useUnified3DInput({
     accessibility: {
-      instructions: 'Press Space or Enter to reconstruct the heart.',
-      labels: { action: 'Heart reconstructed' },
+      instructions: `Press Space or Enter to reconstruct the ${asset.noun}.`,
+      labels: { action: `${assetTitle} reconstructed` },
       onAction: (e) => {
         e.preventDefault();
         reconstructHeart();
@@ -351,7 +366,7 @@ function PhysicsHeart({
             leftButtonRef.current.focus();
           } else {
             const btn = document.querySelector<HTMLElement>(
-              '[aria-label^="Broken heart left segment"]',
+              '[data-focus-target="left-shard"]',
             );
             if (btn) {
               btn.focus();
@@ -370,7 +385,7 @@ function PhysicsHeart({
             wholeButtonRef.current.focus();
           } else {
             const btn = document.querySelector<HTMLElement>(
-              '[aria-label^="Interactive 3D Heart"]',
+              '[data-focus-target="whole-asset"]',
             );
             if (btn) {
               btn.focus();
@@ -396,7 +411,11 @@ function PhysicsHeart({
       <Html zIndexRange={[100, 0]} prepend center>
         {MainAccessibleElements}
         <div className="sr-only" role="status" aria-live="polite">
-          {isBroken ? 'Heart is broken.' : showEasterEgg ? 'I love you!' : 'Heart is whole.'}
+          {isBroken
+            ? `${assetTitle} ${verbBe} broken.`
+            : showEasterEgg
+              ? 'I love you!'
+              : `${assetTitle} ${verbBe} whole.`}
         </div>
         {showEasterEgg && (
           <div className="sr-only">I love you!</div>
@@ -405,6 +424,7 @@ function PhysicsHeart({
           <button
             type="button"
             ref={wholeButtonRef}
+            data-focus-target="whole-asset"
             onFocus={() => handleFocus('whole')}
             onBlur={() => handleBlur('whole')}
             className="opacity-0 focus:opacity-100 focus:outline-none focus:ring-4 focus:ring-white w-32 h-32 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
@@ -463,6 +483,7 @@ function PhysicsHeart({
             <button
               type="button"
               ref={leftButtonRef}
+              data-focus-target="left-shard"
               onFocus={() => handleFocus('left')}
               onBlur={() => handleBlur('left')}
               className="opacity-0 focus:opacity-100 focus:outline-none focus:ring-4 focus:ring-white w-16 h-32 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
@@ -493,6 +514,7 @@ function PhysicsHeart({
             <button
               type="button"
               ref={rightButtonRef}
+              data-focus-target="right-shard"
               onFocus={() => handleFocus('right')}
               onBlur={() => handleBlur('right')}
               className="opacity-0 focus:opacity-100 focus:outline-none focus:ring-4 focus:ring-white w-16 h-32 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"

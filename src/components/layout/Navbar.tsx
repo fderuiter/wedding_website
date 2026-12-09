@@ -40,6 +40,7 @@ import {
 } from '@/utils/guestSessionEvents';
 import { withBasePath } from '@/lib/basePath';
 import { MediaImage } from '@/components/MediaImage';
+import { useTheme } from '@/components/ThemeProvider';
 
 /**
  * @interface NavbarProps
@@ -417,8 +418,12 @@ function NavbarInner({
     if (!isLinkActive(href)) return undefined;
     return href.includes('#') ? 'location' : 'page';
   };
+  const { scene3d } = useTheme();
   const role = isAdmin ? 'admin' : 'public';
-  const baseLinks = useMemo(() => getNavLinks(role, config.modules), [role, config.modules]);
+  const baseLinks = useMemo(
+    () => getNavLinks(role, config.modules, scene3d?.asset),
+    [role, config.modules, scene3d?.asset]
+  );
   const isScopedPhotoQrMode = !isAdmin && !isPreview && isPhotoQrSession;
 
   const adminLinks = useMemo(

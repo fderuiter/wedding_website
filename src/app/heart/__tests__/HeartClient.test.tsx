@@ -7,6 +7,7 @@ import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { Heart3D } from '../components/Heart3D';
 import HeartClient, { isWebGLAvailable, resolveInitialPerformanceTier } from '../HeartClient';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import { resolveHeartFontUrl } from '../constants';
 
 type DynamicCaptureState = {
@@ -303,7 +304,11 @@ jest.mock('three', () => {
     ...THREE,
     Shape: class {
       moveTo() {}
+      lineTo() {}
       bezierCurveTo() {}
+      quadraticCurveTo() {}
+      absarc() {}
+      closePath() {}
     },
     ExtrudeGeometry: class {
       dispose = jest.fn();
@@ -313,7 +318,6 @@ jest.mock('three', () => {
       center() {}
     },
     Plane: class {},
-    Vector3: class {},
     MeshPhysicalMaterial: class {
       dispose = jest.fn();
       constructor(options: Record<string, unknown> = {}) {
@@ -1397,5 +1401,68 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(mockThreeTracking.extrudeGeometries[0].dispose).toHaveBeenCalledTimes(1);
     expect(mockThreeTracking.materials[0].dispose).toHaveBeenCalledTimes(1);
     expect(mockThreeTracking.materials[2].dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('derives headings, Reset label, keyboard hints, and non-breakable ARIA instructions for floral-crest preset', () => {
+    render(
+      <ThemeProvider config={{ themePreset: 'romantic' }}>
+        <HeartClient partner1Name="Abbi" partner2Name="Fred" />
+      </ThemeProvider>,
+    );
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Interactive 3D Floral Crest — Abbi & Fred' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reset floral crest' })).toBeInTheDocument();
+
+    const wholeBtn = screen.getByRole('button', {
+      name: 'Interactive 3D Floral Crest: Abbi and Fred. Status: Whole.',
+    });
+    expect(wholeBtn).toHaveAttribute('data-focus-target', 'whole-asset');
+
+    const describedById = wholeBtn.getAttribute('aria-describedby');
+    expect(describedById).toBeTruthy();
+    const instructionsEl = document.getElementById(describedById!);
+    expect(instructionsEl).toHaveTextContent('Use arrow keys to move the floral crest.');
+    expect(instructionsEl?.textContent).not.toMatch(/Space or Enter to break/i);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Floral Crest is whole.');
+    expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
+      'Use arrow keys to move the floral crest, or drag to explore',
+    );
+
+    // Pressing Enter or clicking a non-breakable asset must not break it
+    fireEvent.keyDown(wholeBtn, { key: 'Enter' });
+    expect(screen.getByRole('status')).toHaveTextContent('Floral Crest is whole.');
+    expect(screen.queryByRole('button', { name: /Broken floral crest/i })).not.toBeInTheDocument();
+  });
+
+  it('derives 2D WebGL fallback ARIA labels and movement controls from the active non-heart preset', () => {
+    (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    try {
+      render(
+        <ThemeProvider config={{ themePreset: 'romantic' }}>
+          <HeartClient partner1Name="Abbi" partner2Name="Fred" />
+        </ThemeProvider>,
+      );
+
+      expect(
+        screen.getByRole('button', {
+          name: 'Interactive 2D Floral Crest: Abbi and Fred. Use arrow keys to move, or drag with mouse/touch.',
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('group', { name: 'Floral Crest movement controls' }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Move floral crest up' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Move floral crest down' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Move floral crest left' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Move floral crest right' })).toBeInTheDocument();
+      expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
+        'Use arrow keys to move the floral crest',
+      );
+    } finally {
+      delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
+    }
   });
 });

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import HeartClient from '../HeartClient';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import { resolveHeartFontUrl } from '../constants';
 import nextConfig from '../../../../next.config';
 import {
@@ -246,7 +247,11 @@ jest.mock('three', () => {
     ...THREE,
     Shape: class {
       moveTo() {}
+      lineTo() {}
       bezierCurveTo() {}
+      quadraticCurveTo() {}
+      absarc() {}
+      closePath() {}
     },
     ExtrudeGeometry: class {
       dispose = jest.fn();
@@ -256,7 +261,6 @@ jest.mock('three', () => {
       center() {}
     },
     Plane: class {},
-    Vector3: class {},
     MeshPhysicalMaterial: class {
       dispose = jest.fn();
       constructor(options: Record<string, unknown> = {}) {
@@ -795,6 +799,7 @@ describe('HeartPage', () => {
       const cancelSpy = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
 
       const externalShard = document.createElement('button');
+      externalShard.setAttribute('data-focus-target', 'left-shard');
       externalShard.setAttribute('aria-label', 'Broken heart left segment: Abbi.');
 
       try {
@@ -834,6 +839,44 @@ describe('HeartPage', () => {
         externalShard.remove();
         cancelSpy.mockRestore();
       }
+    });
+
+    it('restores focus cleanly across shatter and reconstruction for breakable non-heart presets via data-focus-target', () => {
+      render(
+        <ThemeProvider
+          config={{
+            themePreset: 'classic',
+            themeTokens: { '--3d-scene-asset': 'interlocked-rings' },
+          }}
+        >
+          <HeartPage />
+        </ThemeProvider>,
+      );
+
+      const wholeRingsBtn = screen.getByLabelText(
+        'Interactive 3D Interlocked Rings: Abbi and Fred. Status: Whole.',
+      );
+      expect(wholeRingsBtn).toHaveAttribute('data-focus-target', 'whole-asset');
+
+      act(() => {
+        wholeRingsBtn.focus();
+        fireEvent.click(wholeRingsBtn);
+      });
+
+      const leftShardBtn = screen.getByLabelText('Broken interlocked rings left segment: Abbi.');
+      expect(leftShardBtn).toHaveAttribute('data-focus-target', 'left-shard');
+      expect(document.activeElement).toBe(leftShardBtn);
+      expect(screen.getByRole('status')).toHaveTextContent('Interlocked Rings are broken.');
+
+      act(() => {
+        fireEvent.click(leftShardBtn);
+      });
+
+      const reconstructedBtn = screen.getByLabelText(
+        'Interactive 3D Interlocked Rings: Abbi and Fred. Status: Whole.',
+      );
+      expect(document.activeElement).toBe(reconstructedBtn);
+      expect(screen.getByRole('status')).toHaveTextContent('Interlocked Rings are whole.');
     });
   });
 
@@ -1076,5 +1119,36 @@ describe('HeartPage', () => {
     });
     expect(devCsp).toMatch(/script-src[^;]*'unsafe-eval'/);
     expect(devCsp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+  });
+
+  describe('generateMetadata', () => {
+    it('returns default heart metadata for classic preset and derives title/description for non-heart presets', async () => {
+      const HeartPageModule = await import('../page');
+
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        themePreset: 'classic',
+      });
+      await expect(HeartPageModule.generateMetadata()).resolves.toEqual({
+        title: 'Interactive Heart',
+        description: 'A 3D interactive heart for our wedding.',
+      });
+
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        themePreset: 'romantic',
+      });
+      await expect(HeartPageModule.generateMetadata()).resolves.toEqual({
+        title: 'Interactive Floral Crest',
+        description: 'A 3D interactive floral crest for our wedding.',
+      });
+
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        themePreset: 'classic',
+        themeTokens: { '--3d-scene-asset': 'champagne-flutes' },
+      });
+      await expect(HeartPageModule.generateMetadata()).resolves.toEqual({
+        title: 'Interactive Champagne Flutes',
+        description: 'Interactive 3D champagne flutes for our wedding.',
+      });
+    });
   });
 });

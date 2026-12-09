@@ -1,6 +1,8 @@
 'use client';
 
 import Link from 'next/link';
+import { getAssetMetadata } from '@/app/heart/registry';
+import { useTheme } from '@/components/ThemeProvider';
 import type { PublicAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { cleanOptionalSetupText } from '@/lib/setupCopy';
@@ -10,6 +12,8 @@ export interface HomeFooterContentProps {
 }
 
 export function HomeFooterContent({ config }: HomeFooterContentProps) {
+  const { scene3d } = useTheme();
+  const activeAsset = getAssetMetadata(scene3d?.asset);
   const partner1Display = (config.partner1Name || config.brideName || '').trim();
   const partner2Display = (config.partner2Name || config.groomName || '').trim();
   const cleanVenueState = cleanOptionalSetupText(config.venueState);
@@ -43,7 +47,7 @@ export function HomeFooterContent({ config }: HomeFooterContentProps) {
           href="/heart"
           className="inline-block rounded-full bg-secondary bg-gradient-to-r from-secondary to-primary px-10 py-4 font-medium text-white visited:text-white shadow-lg transition hover:scale-105 hover:shadow-xl"
         >
-          Play with the Heart
+          {activeAsset.ctaLabel}
         </Link>
       )}
     </>

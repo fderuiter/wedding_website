@@ -1,4 +1,6 @@
+import { getAssetMetadata } from '@/app/heart/registry/assetMetadata';
 import { FeatureId, isFeatureEnabled } from './modules';
+import type { Scene3DAssetId } from './theme/scene3d';
 
 /**
  * @internal
@@ -68,7 +70,11 @@ function normalizePath(p: string): string {
   return stripped === '' ? '/' : stripped;
 }
 
-export function getNavLinks(role: RouteRole, moduleConfig?: unknown) {
+export function getNavLinks(
+  role: RouteRole,
+  moduleConfig?: unknown,
+  scene3dAsset?: Scene3DAssetId | string | null,
+) {
   return APP_ROUTES.filter(route => {
     if (!route.showInNav || !route.roles.includes(role)) {
       return false;
@@ -79,7 +85,7 @@ export function getNavLinks(role: RouteRole, moduleConfig?: unknown) {
     return true;
   }).map(route => ({
     href: route.path,
-    label: route.label!
+    label: route.path === '/heart' ? getAssetMetadata(scene3dAsset).navLabel : route.label!,
   }));
 }
 
