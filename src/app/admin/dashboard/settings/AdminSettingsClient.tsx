@@ -22,7 +22,9 @@ import type {
 } from '@/components/admin/AddressLookupInput';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { formatCleanVenueParts, syncUnmodifiedStarterCopy } from '@/lib/setupCopy';
+import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
 import { stripPresetDefaultTokens } from '@/lib/theme/presets';
+import { is3DAppearanceTokenKey } from '@/lib/theme/scene3d';
 import {
   DEFAULT_CEREMONY_TIME,
   extractVenueDateAndTime,
@@ -452,7 +454,7 @@ export default function AdminSettingsPage() {
         } else if (updated.themeTokens !== undefined) {
           const customUnmanaged: Record<string, string> = {};
           for (const [k, v] of Object.entries(prev?.themeTokens || {})) {
-            if (!isPrintTokenKey(k) && !is3DTokenKey(k) && typeof v === 'string') {
+            if (!isPrintTokenKey(k) && !is3DAppearanceTokenKey(k) && typeof v === 'string') {
               customUnmanaged[k] = v;
             }
           }
@@ -470,6 +472,9 @@ export default function AdminSettingsPage() {
         return {
           ...(prev ?? {}),
           ...updated,
+          ...(updated.themeTokens !== undefined
+            ? { scene3dConfig: { ...DEFAULT_SCENE3D_CONFIG } }
+            : {}),
           themeTokens: nextThemeTokens,
         };
       });

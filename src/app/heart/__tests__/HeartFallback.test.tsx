@@ -107,7 +107,7 @@ describe('HeartClient Theme-Aware 2D WebGL Fallback', () => {
     expect(unnamedHeart).not.toHaveTextContent('&');
   });
 
-  it('prefers validated scene3dConfig values over legacy --3d-* tokens in the 2D fallback', () => {
+  it('prefers valid --3d-* tokens over legacy scene3dConfig while falling back for invalid or omitted tokens in the 2D fallback', () => {
     render(
       <ThemeProvider
         config={{
@@ -134,9 +134,11 @@ describe('HeartClient Theme-Aware 2D WebGL Fallback', () => {
     );
 
     const scene = screen.getByTestId('webgl-fallback-scene');
+    // Invalid ('Infinity') and omitted tokens fall back to legacy scene3dConfig
     expect(scene).toHaveAttribute('data-ambient-intensity', '1.4');
     expect(scene).toHaveAttribute('data-directional-intensity', '2.3');
-    expect(scene).toHaveAttribute('data-metalness', '0.72');
     expect(scene).toHaveAttribute('data-roughness', '0.34');
+    // Explicit valid --3d-metalness token overrides legacy scene3dConfig
+    expect(scene).toHaveAttribute('data-metalness', '0.2');
   });
 });

@@ -71,11 +71,13 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     });
   });
 
-  it('updates individual 3D sliders, toggles bevel edges, previews 3D scene, and resets to defaults', () => {
+  it('updates individual 3D sliders, toggles bevel edges, previews 3D scene, and resets only look defaults', () => {
     const customTokens = {
       '--btn-radius': '0.5rem',
       '--3d-metalness': '0.6',
       '--3d-extrusion-bevel-enabled': 'false',
+      '--3d-scene-asset': 'interlocked-rings',
+      '--3d-scene-backdrop': 'blush-velvet',
     };
 
     render(
@@ -85,6 +87,21 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       />
     );
 
+    // Active Heart Scene summary strip reflects saved --3d-scene-* presets and links to /heart
+    const summaryStrip = screen.getByTestId('active-heart-scene-summary');
+    expect(summaryStrip).toHaveTextContent('Active Heart Scene');
+    expect(summaryStrip).toHaveTextContent('Interlocked Rings');
+    expect(summaryStrip).toHaveTextContent('Blush Velvet');
+    expect(screen.getByRole('link', { name: /Edit in 3D Studio/i })).toHaveAttribute(
+      'href',
+      '/heart',
+    );
+    expect(
+      screen.getByText(
+        /Resets finish, lighting, shape, and motion only\. Saved heart scene presets stay intact\./i,
+      ),
+    ).toBeInTheDocument();
+
     // Slider update
     const ambientSlider = screen.getByLabelText('Ambient Light');
     fireEvent.change(ambientSlider, { target: { value: '1.4' } });
@@ -92,6 +109,8 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       themeTokens: expect.objectContaining({
         '--btn-radius': '0.5rem',
         '--3d-light-ambient-intensity': '1.4',
+        '--3d-scene-asset': 'interlocked-rings',
+        '--3d-scene-backdrop': 'blush-velvet',
       }),
     });
 
@@ -105,6 +124,8 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       themeTokens: {
         '--btn-radius': '0.5rem',
         '--3d-metalness': '0.6',
+        '--3d-scene-asset': 'interlocked-rings',
+        '--3d-scene-backdrop': 'blush-velvet',
       },
     });
 
@@ -112,14 +133,30 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /Preview 3D Scene/i }));
     expect(baseProps.onPreview3DScene).toHaveBeenCalledTimes(1);
 
-    // Reset to Theme Defaults clears --3d-* tokens while preserving other overrides
+    // Reset Look Defaults clears only appearance tokens while preserving --3d-scene-* and other overrides
     baseProps.onThemeConfigChange.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: /Reset to Theme Defaults/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Reset Look Defaults/i }));
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
       themeTokens: {
         '--btn-radius': '0.5rem',
+        '--3d-scene-asset': 'interlocked-rings',
+        '--3d-scene-backdrop': 'blush-velvet',
       },
     });
+  });
+
+  it('keeps Reset Look Defaults disabled when only --3d-scene-* presets are customized', () => {
+    render(
+      <ThemeCustomizationSection
+        {...baseProps}
+        themeTokens={{
+          '--3d-scene-asset': 'interlocked-rings',
+          '--3d-scene-backdrop': 'blush-velvet',
+        }}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /Reset Look Defaults/i })).toBeDisabled();
   });
 
   it('shows an informative note when interactive3D module is disabled', () => {

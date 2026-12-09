@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Scene3dConfig } from '../scene3d';
 import { getPresetTokens, stripPresetDefaultTokens } from './presets';
 
 const SCENE_3D_ASSET_IDS = [
@@ -423,8 +424,88 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
   },
 ];
 
+const SCENE_3D_PRESET_TOKEN_KEY_SET = new Set<string>(Object.values(SCENE_3D_TOKEN_KEYS));
+
+const LEGACY_ASSET_MAP: Record<NonNullable<Scene3dConfig['asset']>, Scene3DAssetId> = {
+  heart: 'extruded-heart',
+  rings: 'interlocked-rings',
+  monogram: 'monogram-medallion',
+  'floral-crest': 'floral-crest',
+};
+
+const LEGACY_ANIMATION_MAP: Record<NonNullable<Scene3dConfig['animation']>, Scene3DAnimationId> = {
+  'gentle-float': 'gentle-float',
+  pulse: 'heartbeat-pulse',
+  'slow-spin': 'classic-spin',
+  'interactive-physics': 'classic-spin',
+  static: 'still-monument',
+};
+
+const LEGACY_LIGHTING_MAP: Record<
+  NonNullable<Scene3dConfig['lightingPreset']>,
+  Scene3DLightingId
+> = {
+  studio: 'candlelight-studio',
+  'warm-sunset': 'golden-hour-garden',
+  candlelight: 'candlelight-studio',
+  'soft-daylight': 'minimal-gallery',
+  'editorial-contrast': 'moonlit-ballroom',
+};
+
+const LEGACY_ENVIRONMENT_MAP: Partial<
+  Record<NonNullable<Scene3dConfig['environmentPreset']>, Scene3DBackdropId>
+> = {
+  'warm-studio': 'starlight-noir',
+  'sunset-glow': 'blush-velvet',
+  'champagne-hall': 'champagne-mist',
+  'minimal-softbox': 'starlight-noir',
+};
+
+/**
+ * One-way adapter translating legacy `Scene3dConfig` preset IDs into canonical
+ * `ThemeScene3D` IDs. Used strictly as a fallback when no corresponding
+ * `--3d-scene-*` token exists in `themeTokens`.
+ */
+export function mapLegacyScene3dConfigToScene3D(
+  legacy: Scene3dConfig | null | undefined,
+): Partial<ThemeScene3D> {
+  if (!legacy || typeof legacy !== 'object') {
+    return {};
+  }
+  const asset =
+    legacy.asset && legacy.asset in LEGACY_ASSET_MAP
+      ? LEGACY_ASSET_MAP[legacy.asset]
+      : undefined;
+  const animation =
+    legacy.animation && legacy.animation in LEGACY_ANIMATION_MAP
+      ? LEGACY_ANIMATION_MAP[legacy.animation]
+      : undefined;
+  const lighting =
+    legacy.lightingPreset && legacy.lightingPreset in LEGACY_LIGHTING_MAP
+      ? LEGACY_LIGHTING_MAP[legacy.lightingPreset]
+      : undefined;
+  const backdrop = legacy.environmentPreset
+    ? LEGACY_ENVIRONMENT_MAP[legacy.environmentPreset]
+    : undefined;
+
+  return {
+    ...(asset ? { asset } : {}),
+    ...(animation ? { animation } : {}),
+    ...(lighting ? { lighting } : {}),
+    ...(backdrop ? { backdrop } : {}),
+  };
+}
+
 export function is3DTokenKey(key: string): boolean {
   return key.startsWith('--3d-');
+}
+
+export function is3DAppearanceTokenKey(key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(SCENE_3D_TOKEN_BOUNDS, key);
+}
+
+export function is3DScenePresetTokenKey(key: string): boolean {
+  return SCENE_3D_PRESET_TOKEN_KEY_SET.has(key);
 }
 
 export function validate3DTokenValue(key: string, value: string): string | null {
@@ -563,13 +644,26 @@ export function applyScene3DPresetTokens(
   return stripPresetDefaultTokens(merged, activeThemePreset);
 }
 
-export function clearScene3DTokens(
+export function clearScene3DAppearanceTokens(
   currentTokens: Record<string, string> | undefined
 ): Record<string, string> {
   const next: Record<string, string> = {};
   if (!currentTokens) return next;
   for (const [k, v] of Object.entries(currentTokens)) {
-    if (!is3DTokenKey(k)) {
+    if (!is3DAppearanceTokenKey(k)) {
+      next[k] = v;
+    }
+  }
+  return next;
+}
+
+export function clearScene3DScenePresetTokens(
+  currentTokens: Record<string, string> | undefined
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  if (!currentTokens) return next;
+  for (const [k, v] of Object.entries(currentTokens)) {
+    if (!is3DScenePresetTokenKey(k)) {
       next[k] = v;
     }
   }

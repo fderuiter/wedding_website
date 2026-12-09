@@ -18,7 +18,9 @@ import {
   toAppConfigDbPayload,
 } from '@/features/content';
 import { resolveModuleConfig } from '@/lib/modules';
+import { DEFAULT_SCENE3D_CONFIG, normalizeScene3dConfig } from '@/lib/scene3d';
 import { stripPresetDefaultTokens } from '@/lib/theme/presets';
+import { is3DTokenKey } from '@/lib/theme/scene3d';
 import { formatZodError } from '@/utils/validation';
 import { geocodeBestMatch } from '@/lib/geocoding';
 import { hasValidCoordinates } from '@/utils/maps';
@@ -155,6 +157,22 @@ function resolveSecretField(
   return existingValue ?? '';
 }
 
+function hasScene3DTokenDiff(
+  existingTokens: Record<string, string>,
+  nextTokens: Record<string, string>,
+): boolean {
+  const keys = new Set([
+    ...Object.keys(existingTokens).filter(is3DTokenKey),
+    ...Object.keys(nextTokens).filter(is3DTokenKey),
+  ]);
+  for (const key of keys) {
+    if (existingTokens[key] !== nextTokens[key]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const GET = withApiMiddleware(async (req: NextRequest) => {
   const url = new URL(req.url);
   const list = url.searchParams.get('list');
@@ -285,10 +303,39 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     existing.themePreset,
   );
 
+  const existingThemeTokens =
+    existing.themeTokens &&
+    typeof existing.themeTokens === 'object' &&
+    !Array.isArray(existing.themeTokens)
+      ? (existing.themeTokens as Record<string, string>)
+      : {};
+  const existingScene3d = normalizeScene3dConfig(existing.scene3dConfig);
+  const hasStaleScene3d = Object.keys(existingScene3d).some(
+    (key) => key !== 'schemaVersion',
+  );
+  const has3DTokenChange = hasScene3DTokenDiff(
+    existingThemeTokens,
+    cleanedThemeTokens,
+  );
+  const hasIncoming3DTokens = Object.keys(cleanedThemeTokens).some(
+    is3DTokenKey,
+  );
+  const isExplicitNewScene3d =
+    validData.scene3dConfig !== undefined &&
+    JSON.stringify(validData.scene3dConfig) !== JSON.stringify(existingScene3d);
+  const shouldClearStaleScene3d =
+    (has3DTokenChange ||
+      hasIncoming3DTokens ||
+      (validData.themeTokens !== undefined && !isExplicitNewScene3d)) &&
+    (hasStaleScene3d || validData.scene3dConfig !== undefined);
+
   const dbPayload = {
     ...toAppConfigDbPayload({
       ...validData,
       themeTokens: cleanedThemeTokens,
+      ...(shouldClearStaleScene3d
+        ? { scene3dConfig: { ...DEFAULT_SCENE3D_CONFIG } }
+        : {}),
     }),
     autoApproveGuestPhotos:
       typeof validData.autoApproveGuestPhotos === 'boolean'
