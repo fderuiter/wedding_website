@@ -3900,11 +3900,1456 @@ export class SubEventService {
   }
 
   /**
+   * Executes bounded PostgreSQL CTE aggregate queries for `getRsvpSummary()` so
+   * full invitation, member, access, and RSVP tables are never hydrated into Node memory.
+   */
+  private async getRsvpSummaryFromPostgres(): Promise<RsvpSummaryResponse> {
+    const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
+    const householdMemberTable = Prisma.raw(qualifyPostgresTable('HouseholdMember'));
+    const subEventTable = Prisma.raw(qualifyPostgresTable('SubEvent'));
+    const subEventAccessTable = Prisma.raw(qualifyPostgresTable('SubEventAccess'));
+    const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+    const subEventMemberRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventMemberRsvp'));
+
+    const filteredInvitesCte = Prisma.sql`
+      filtered_invites AS MATERIALIZED (
+        SELECT
+          ic."id",
+          ic."guestName",
+          ic."used",
+          ic."plusOneAllocations",
+          ic."plusOneFirstName",
+          ic."plusOneLastName",
+          ic."dietaryNotes",
+          COALESCE(ic."partyTags", ARRAY[]::text[]) AS "partyTags",
+          CASE
+            WHEN jsonb_typeof(ic."extraFields") = 'object' THEN ic."extraFields"
+            ELSE NULL
+          END AS extra
+        FROM ${invitationCodeTable} ic
+        WHERE ic."isSample" = false
+          AND NOT EXISTS (
+            SELECT 1
+            FROM unnest(COALESCE(ic."partyTags", ARRAY[]::text[])) AS tag
+            WHERE LOWER(BTRIM(tag)) = 'address-collection'
+          )
+      )
+    `;
+
+    const subEventMealOptionsCte = Prisma.sql`
+      sub_event_meal_options AS MATERIALIZED (
+        SELECT DISTINCT ON (se."id", BTRIM(m.elem ->> 'id'))
+          se."id" AS "subEventId",
+          BTRIM(m.elem ->> 'id') AS option_id,
+          COALESCE(
+            ARRAY(
+              SELECT DISTINCT LOWER(BTRIM(t #>> '{}'))
+              FROM jsonb_array_elements(
+                CASE
+                  WHEN jsonb_typeof(m.elem -> 'dietaryTags') = 'array' THEN m.elem -> 'dietaryTags'
+                  ELSE '[]'::jsonb
+                END
+              ) AS t
+              WHERE jsonb_typeof(t) = 'string'
+                AND BTRIM(t #>> '{}') <> ''
+            ),
+            ARRAY[]::text[]
+          ) AS dietary_tags
+        FROM ${subEventTable} se
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE
+            WHEN jsonb_typeof(se."mealOptions") = 'array' THEN se."mealOptions"
+            ELSE '[]'::jsonb
+          END
+        ) WITH ORDINALITY AS m(elem, ord)
+        WHERE jsonb_typeof(m.elem) = 'object'
+          AND jsonb_typeof(m.elem -> 'id') = 'string'
+          AND BTRIM(m.elem ->> 'id') <> ''
+          AND jsonb_typeof(m.elem -> 'label') = 'string'
+          AND BTRIM(m.elem ->> 'label') <> ''
+        ORDER BY se."id", BTRIM(m.elem ->> 'id'), m.ord
+      )
+    `;
+
+    const [globalRows, subEventRows, mealCountRows, questionRows] = (await Promise.all([
+      // Query 1: Global household counts, headcounts, and global dietary breakdown (1 row)
+      this.client.$queryRaw(Prisma.sql`
+        WITH ${filteredInvitesCte},
+        ${subEventMealOptionsCte},
+        member_counts AS MATERIALIZED (
+          SELECT
+            hm."invitationCodeId",
+            COUNT(*)::bigint AS member_count
+          FROM ${householdMemberTable} hm
+          INNER JOIN filtered_invites fi ON fi."id" = hm."invitationCodeId"
+          GROUP BY hm."invitationCodeId"
+        ),
+        rsvp_member_agg AS MATERIALIZED (
+          SELECT
+            r."id" AS rsvp_id,
+            r."invitationCodeId",
+            r."subEventId",
+            r."status",
+            r."plusOneCount",
+            r."dietaryNotes",
+            r."mealSelections",
+            COUNT(mr."id")::bigint AS member_rsvp_total,
+            COUNT(mr."id") FILTER (WHERE mr."status" = 'attending')::bigint AS member_rsvp_attending,
+            COUNT(mr."id") FILTER (
+              WHERE mr."status" = 'attending'
+                AND (
+                  hm."role" = 'CHILD'
+                  OR EXISTS (
+                    SELECT 1
+                    FROM unnest(COALESCE(hm."tags", ARRAY[]::text[])) AS mt
+                    WHERE LOWER(BTRIM(mt)) = 'kids'
+                  )
+                  OR ('kids' = ANY(COALESCE(smo.dietary_tags, ARRAY[]::text[])))
+                )
+            )::bigint AS relational_event_kids
+          FROM ${subEventRsvpTable} r
+          INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+          LEFT JOIN ${subEventMemberRsvpTable} mr ON mr."subEventRsvpId" = r."id"
+          LEFT JOIN ${householdMemberTable} hm
+            ON hm."id" = mr."householdMemberId"
+           AND hm."invitationCodeId" = r."invitationCodeId"
+          LEFT JOIN sub_event_meal_options smo
+            ON smo."subEventId" = r."subEventId"
+           AND smo.option_id = mr."mealOptionId"
+          GROUP BY
+            r."id",
+            r."invitationCodeId",
+            r."subEventId",
+            r."status",
+            r."plusOneCount",
+            r."dietaryNotes",
+            r."mealSelections"
+        ),
+        legacy_rsvp_kids_per_event AS MATERIALIZED (
+          SELECT
+            rma.rsvp_id,
+            rma."invitationCodeId",
+            COUNT(*) FILTER (WHERE 'kids' = ANY(smo.dietary_tags))::bigint AS legacy_event_kids
+          FROM rsvp_member_agg rma
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE
+              WHEN rma."status" = 'attending' AND jsonb_typeof(rma."mealSelections") = 'array'
+                THEN rma."mealSelections"
+              ELSE '[]'::jsonb
+            END
+          ) AS sel
+          INNER JOIN sub_event_meal_options smo
+            ON smo."subEventId" = rma."subEventId"
+           AND jsonb_typeof(sel) = 'string'
+           AND smo.option_id = BTRIM(sel #>> '{}')
+          GROUP BY rma.rsvp_id, rma."invitationCodeId"
+        ),
+        rsvp_summary AS MATERIALIZED (
+          SELECT
+            rma."invitationCodeId",
+            COUNT(*)::bigint AS rsvp_count,
+            BOOL_OR(rma."status" = 'attending') AS has_attending,
+            BOOL_OR(rma."status" = 'pending') AS has_pending,
+            BOOL_OR(rma.member_rsvp_total > 0) AS has_relational_rsvps,
+            COUNT(*) FILTER (
+              WHERE (rma.member_rsvp_total > 0 AND rma.member_rsvp_attending > 0)
+                 OR (rma.member_rsvp_total = 0 AND rma."status" = 'attending')
+            )::bigint AS attending_event_rsvp_count,
+            COALESCE(
+              MAX(
+                CASE
+                  WHEN rma.member_rsvp_total > 0 THEN GREATEST(0, rma.member_rsvp_attending - 1)
+                  ELSE GREATEST(0, COALESCE(rma."plusOneCount", 0)::bigint)
+                END
+              ) FILTER (
+                WHERE (rma.member_rsvp_total > 0 AND rma.member_rsvp_attending > 0)
+                   OR (rma.member_rsvp_total = 0 AND rma."status" = 'attending')
+              ),
+              0
+            )::bigint AS max_rsvp_plus_ones,
+            COALESCE(MAX(rma.relational_event_kids), 0)::bigint AS max_relational_kids,
+            COALESCE(MAX(COALESCE(lk.legacy_event_kids, 0)), 0)::bigint AS max_legacy_rsvp_kids,
+            STRING_AGG(BTRIM(rma."dietaryNotes"), '; ') FILTER (
+              WHERE rma."status" <> 'declined'
+                AND BTRIM(COALESCE(rma."dietaryNotes", '')) <> ''
+            ) AS non_declined_rsvp_notes
+          FROM rsvp_member_agg rma
+          LEFT JOIN legacy_rsvp_kids_per_event lk ON lk.rsvp_id = rma.rsvp_id
+          GROUP BY rma."invitationCodeId"
+        ),
+        relational_dietary_by_invite AS MATERIALIZED (
+          SELECT
+            r."invitationCodeId",
+            ARRAY_REMOVE(
+              ARRAY_AGG(DISTINCT tag_val) FILTER (WHERE tag_val IS NOT NULL),
+              NULL
+            ) AS rel_tags,
+            CONCAT_WS(
+              '; ',
+              STRING_AGG(DISTINCT BTRIM(hm."dietaryNotes"), '; ') FILTER (
+                WHERE BTRIM(COALESCE(hm."dietaryNotes", '')) <> ''
+              ),
+              STRING_AGG(BTRIM(mr."dietaryNotes"), '; ') FILTER (
+                WHERE BTRIM(COALESCE(mr."dietaryNotes", '')) <> ''
+              )
+            ) AS rel_member_notes
+          FROM ${subEventRsvpTable} r
+          INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+          INNER JOIN ${subEventMemberRsvpTable} mr
+            ON mr."subEventRsvpId" = r."id"
+           AND mr."status" = 'attending'
+          LEFT JOIN ${householdMemberTable} hm
+            ON hm."id" = mr."householdMemberId"
+           AND hm."invitationCodeId" = r."invitationCodeId"
+          LEFT JOIN sub_event_meal_options smo
+            ON smo."subEventId" = r."subEventId"
+           AND smo.option_id = mr."mealOptionId"
+          LEFT JOIN LATERAL unnest(COALESCE(smo.dietary_tags, ARRAY[]::text[])) AS tag_val ON true
+          GROUP BY r."invitationCodeId"
+        ),
+        legacy_rsvp_tags_by_invite AS MATERIALIZED (
+          SELECT
+            rma."invitationCodeId",
+            ARRAY_AGG(DISTINCT tag_val) AS legacy_rsvp_tags
+          FROM rsvp_member_agg rma
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE
+              WHEN rma."status" = 'attending' AND jsonb_typeof(rma."mealSelections") = 'array'
+                THEN rma."mealSelections"
+              ELSE '[]'::jsonb
+            END
+          ) AS sel
+          INNER JOIN sub_event_meal_options smo
+            ON smo."subEventId" = rma."subEventId"
+           AND jsonb_typeof(sel) = 'string'
+           AND smo.option_id = BTRIM(sel #>> '{}')
+          CROSS JOIN LATERAL unnest(smo.dietary_tags) AS tag_val
+          GROUP BY rma."invitationCodeId"
+        ),
+        invite_raw_status AS MATERIALIZED (
+          SELECT
+            fi."id",
+            fi."used",
+            fi."plusOneAllocations",
+            fi."plusOneFirstName",
+            fi."plusOneLastName",
+            fi."dietaryNotes",
+            fi."partyTags",
+            fi.extra,
+            COALESCE(mc.member_count, 0)::bigint AS member_count,
+            COALESCE(rs.rsvp_count, 0)::bigint AS rsvp_count,
+            COALESCE(rs.has_attending, false) AS has_attending,
+            COALESCE(rs.has_pending, false) AS has_pending,
+            COALESCE(rs.has_relational_rsvps, false) AS has_relational_rsvps,
+            COALESCE(rs.attending_event_rsvp_count, 0)::bigint AS attending_event_rsvp_count,
+            COALESCE(rs.max_rsvp_plus_ones, 0)::bigint AS max_rsvp_plus_ones,
+            COALESCE(rs.max_relational_kids, 0)::bigint AS max_relational_kids,
+            COALESCE(rs.max_legacy_rsvp_kids, 0)::bigint AS max_legacy_rsvp_kids,
+            rs.non_declined_rsvp_notes,
+            rd.rel_tags,
+            rd.rel_member_notes,
+            lrt.legacy_rsvp_tags,
+            COALESCE(
+              NULLIF(fi.extra -> 'attendanceStatus', 'null'::jsonb),
+              NULLIF(fi.extra -> 'rsvpStatus', 'null'::jsonb),
+              NULLIF(fi.extra -> 'attendance', 'null'::jsonb),
+              NULLIF(fi.extra -> 'rsvp', 'null'::jsonb),
+              NULLIF(fi.extra -> 'attending', 'null'::jsonb),
+              NULLIF(fi.extra -> 'status', 'null'::jsonb)
+            ) AS raw_attendance_val
+          FROM filtered_invites fi
+          LEFT JOIN member_counts mc ON mc."invitationCodeId" = fi."id"
+          LEFT JOIN rsvp_summary rs ON rs."invitationCodeId" = fi."id"
+          LEFT JOIN relational_dietary_by_invite rd ON rd."invitationCodeId" = fi."id"
+          LEFT JOIN legacy_rsvp_tags_by_invite lrt ON lrt."invitationCodeId" = fi."id"
+        ),
+        per_invite AS MATERIALIZED (
+          SELECT
+            irs."id",
+            irs."partyTags",
+            irs.extra,
+            (irs.has_relational_rsvps AND irs.member_count > 0) AS use_relational_dietary,
+            irs.max_relational_kids,
+            irs.max_legacy_rsvp_kids,
+            CASE
+              WHEN irs.rsvp_count > 0 THEN
+                CASE
+                  WHEN irs.has_attending THEN 'attending'
+                  WHEN irs.has_pending THEN 'pending'
+                  ELSE 'declined'
+                END
+              WHEN jsonb_typeof(irs.raw_attendance_val) = 'boolean' THEN
+                CASE WHEN irs.raw_attendance_val = 'true'::jsonb THEN 'attending' ELSE 'declined' END
+              WHEN jsonb_typeof(irs.raw_attendance_val) = 'string'
+                AND LOWER(BTRIM(irs.raw_attendance_val #>> '{}')) IN ('attending', 'accepted', 'yes', 'confirmed', 'true')
+                THEN 'attending'
+              WHEN jsonb_typeof(irs.raw_attendance_val) = 'string'
+                AND LOWER(BTRIM(irs.raw_attendance_val #>> '{}')) IN ('declined', 'no', 'rejected', 'false')
+                THEN 'declined'
+              WHEN jsonb_typeof(irs.raw_attendance_val) = 'string'
+                AND LOWER(BTRIM(irs.raw_attendance_val #>> '{}')) = 'pending'
+                THEN 'pending'
+              WHEN irs."used" IS TRUE THEN 'attending'
+              ELSE 'pending'
+            END AS status,
+            GREATEST(0, irs.member_count - 1, COALESCE(irs."plusOneAllocations", 0)::bigint) AS allocated_plus_ones,
+            CASE
+              WHEN irs.attending_event_rsvp_count > 0 THEN irs.max_rsvp_plus_ones
+              WHEN jsonb_typeof(irs.extra -> 'plusOneCount') = 'number'
+                AND (irs.extra ->> 'plusOneCount')::numeric >= 0
+                THEN FLOOR((irs.extra ->> 'plusOneCount')::numeric)::bigint
+              WHEN jsonb_typeof(irs.extra -> 'attendingPlusOneCount') = 'number'
+                AND (irs.extra ->> 'attendingPlusOneCount')::numeric >= 0
+                THEN FLOOR((irs.extra ->> 'attendingPlusOneCount')::numeric)::bigint
+              WHEN jsonb_typeof(irs.extra -> 'plusOneNames') = 'array' THEN
+                COALESCE(
+                  (
+                    SELECT COUNT(*)::bigint
+                    FROM jsonb_array_elements(irs.extra -> 'plusOneNames') AS elem
+                    WHERE jsonb_typeof(elem) = 'string'
+                      AND BTRIM(elem #>> '{}') <> ''
+                  ),
+                  0
+                )
+              WHEN BTRIM(COALESCE(irs."plusOneFirstName", '')) <> ''
+                OR BTRIM(COALESCE(irs."plusOneLastName", '')) <> ''
+                THEN 1::bigint
+              ELSE 0::bigint
+            END AS attending_plus_ones,
+            CASE
+              WHEN irs.has_relational_rsvps AND irs.member_count > 0 THEN
+                LOWER(BTRIM(CONCAT_WS('; ', NULLIF(irs.rel_member_notes, ''), NULLIF(irs.non_declined_rsvp_notes, ''))))
+              ELSE
+                LOWER(BTRIM(CONCAT_WS('; ', NULLIF(BTRIM(COALESCE(irs."dietaryNotes", '')), ''), NULLIF(irs.non_declined_rsvp_notes, ''))))
+            END AS lower_notes,
+            CASE
+              WHEN irs.has_relational_rsvps AND irs.member_count > 0 THEN
+                COALESCE(
+                  ARRAY(
+                    SELECT DISTINCT LOWER(BTRIM(t))
+                    FROM unnest(COALESCE(irs.rel_tags, ARRAY[]::text[])) AS t
+                    WHERE BTRIM(t) <> ''
+                  ),
+                  ARRAY[]::text[]
+                )
+              ELSE
+                COALESCE(
+                  ARRAY(
+                    SELECT DISTINCT tag_norm
+                    FROM (
+                      SELECT LOWER(BTRIM(t)) AS tag_norm
+                      FROM unnest(COALESCE(irs.legacy_rsvp_tags, ARRAY[]::text[])) AS t
+                      UNION ALL
+                      SELECT LOWER(BTRIM(e #>> '{}')) AS tag_norm
+                      FROM jsonb_array_elements(
+                        CASE
+                          WHEN jsonb_typeof(irs.extra -> 'dietaryTags') = 'array' THEN irs.extra -> 'dietaryTags'
+                          ELSE '[]'::jsonb
+                        END
+                      ) AS e
+                      WHERE jsonb_typeof(e) = 'string'
+                      UNION ALL
+                      SELECT LOWER(BTRIM(dt #>> '{}')) AS tag_norm
+                      FROM jsonb_array_elements(
+                        CASE
+                          WHEN jsonb_typeof(irs.extra -> 'mealSelections') = 'array' THEN irs.extra -> 'mealSelections'
+                          ELSE '[]'::jsonb
+                        END
+                      ) AS entry
+                      CROSS JOIN LATERAL jsonb_array_elements(
+                        CASE
+                          WHEN jsonb_typeof(entry) = 'object' AND jsonb_typeof(entry -> 'dietaryTags') = 'array'
+                            THEN entry -> 'dietaryTags'
+                          ELSE '[]'::jsonb
+                        END
+                      ) AS dt
+                      WHERE jsonb_typeof(dt) = 'string'
+                      UNION ALL
+                      SELECT LOWER(BTRIM(sdt #>> '{}')) AS tag_norm
+                      FROM jsonb_array_elements(
+                        CASE
+                          WHEN jsonb_typeof(irs.extra -> 'mealSelections') = 'array' THEN irs.extra -> 'mealSelections'
+                          ELSE '[]'::jsonb
+                        END
+                      ) AS entry
+                      CROSS JOIN LATERAL jsonb_array_elements(
+                        CASE
+                          WHEN jsonb_typeof(entry) = 'object' AND jsonb_typeof(entry -> 'selections') = 'array'
+                            THEN entry -> 'selections'
+                          ELSE '[]'::jsonb
+                        END
+                      ) AS sel
+                      CROSS JOIN LATERAL jsonb_array_elements(
+                        CASE
+                          WHEN jsonb_typeof(sel) = 'object' AND jsonb_typeof(sel -> 'dietaryTags') = 'array'
+                            THEN sel -> 'dietaryTags'
+                          ELSE '[]'::jsonb
+                        END
+                      ) AS sdt
+                      WHERE jsonb_typeof(sdt) = 'string'
+                    ) all_tags
+                    WHERE tag_norm IS NOT NULL AND tag_norm <> ''
+                  ),
+                  ARRAY[]::text[]
+                )
+            END AS norm_tags,
+            COALESCE(
+              ARRAY(
+                SELECT DISTINCT LOWER(BTRIM(pt))
+                FROM unnest(irs."partyTags") AS pt
+                WHERE BTRIM(pt) <> ''
+              ),
+              ARRAY[]::text[]
+            ) AS norm_party_tags,
+            CASE
+              WHEN NOT (irs.has_relational_rsvps AND irs.member_count > 0)
+                AND irs.max_legacy_rsvp_kids = 0
+                AND jsonb_typeof(irs.extra -> 'mealSelections') = 'array' THEN
+                COALESCE(
+                  (
+                    SELECT MAX(entry_kids)::bigint
+                    FROM (
+                      SELECT
+                        (
+                          SELECT COUNT(*)::bigint
+                          FROM jsonb_array_elements(
+                            CASE
+                              WHEN jsonb_typeof(entry) = 'object' AND jsonb_typeof(entry -> 'selections') = 'array'
+                                THEN entry -> 'selections'
+                              ELSE '[]'::jsonb
+                            END
+                          ) AS sel
+                          WHERE jsonb_typeof(sel) = 'object'
+                            AND jsonb_typeof(sel -> 'dietaryTags') = 'array'
+                            AND EXISTS (
+                              SELECT 1
+                              FROM jsonb_array_elements(sel -> 'dietaryTags') AS dt
+                              WHERE jsonb_typeof(dt) = 'string'
+                                AND LOWER(BTRIM(dt #>> '{}')) = 'kids'
+                            )
+                        ) AS entry_kids
+                      FROM jsonb_array_elements(irs.extra -> 'mealSelections') AS entry
+                      WHERE jsonb_typeof(entry) = 'object'
+                    ) sub
+                  ),
+                  0
+                )
+              ELSE 0::bigint
+            END AS extra_meal_kids
+          FROM invite_raw_status irs
+        ),
+        per_invite_dietary_prep AS MATERIALIZED (
+          SELECT
+            pi.*,
+            ARRAY(SELECT t FROM unnest(pi.norm_tags) AS t WHERE t <> 'kids') AS restriction_tags,
+            (
+              'kids' = ANY(pi.norm_tags)
+              OR 'kids' = ANY(pi.norm_party_tags)
+              OR pi.lower_notes ~* '\\m(kid|kids|child|children)\\M'
+            ) AS has_kids_signal,
+            (
+              BTRIM(
+                REGEXP_REPLACE(
+                  REGEXP_REPLACE(
+                    pi.lower_notes,
+                    '\\m(kid|kids|child|children)(\\s+(meal|meals|menu|option|options))?\\M',
+                    '',
+                    'gi'
+                  ),
+                  '[,;|]+',
+                  ' ',
+                  'g'
+                )
+              ) <> ''
+            ) AS has_restriction_notes
+          FROM per_invite pi
+        ),
+        per_invite_flags AS MATERIALIZED (
+          SELECT
+            p.status,
+            p.allocated_plus_ones,
+            p.attending_plus_ones,
+            p.use_relational_dietary,
+            p.max_relational_kids,
+            GREATEST(p.max_legacy_rsvp_kids, p.extra_meal_kids) AS legacy_kids_meals,
+            p.has_kids_signal,
+            p.has_restriction_notes,
+            (p.has_restriction_notes OR COALESCE(array_length(p.restriction_tags, 1), 0) > 0) AS has_restriction,
+            (
+              'gluten-free' = ANY(p.restriction_tags)
+              OR 'gf' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(gf|gluten[- ]free|gluten)\\M')
+            ) AS gluten_free,
+            (
+              'vegan' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(vegan)\\M')
+            ) AS vegan,
+            (
+              'vegetarian' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(vegetarian|veg)\\M')
+            ) AS raw_vegetarian,
+            (
+              'dairy-free' = ANY(p.restriction_tags)
+              OR 'df' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(df|dairy[- ]free|dairy|lactose)\\M')
+            ) AS dairy_free,
+            (
+              'nut-free' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(nut[- ]free|nut|nuts|peanut|allergy|allergies)\\M')
+            ) AS nut_free,
+            (
+              'halal' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(halal)\\M')
+            ) AS halal,
+            (
+              'kosher' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(kosher)\\M')
+            ) AS kosher,
+            EXISTS (
+              SELECT 1
+              FROM unnest(p.restriction_tags) AS t
+              WHERE t NOT IN ('gluten-free', 'gf', 'vegetarian', 'vegan', 'dairy-free', 'df', 'nut-free')
+            ) AS tag_other
+          FROM per_invite_dietary_prep p
+        ),
+        per_invite_eval AS (
+          SELECT
+            f.status,
+            f.allocated_plus_ones,
+            f.attending_plus_ones,
+            f.use_relational_dietary,
+            f.max_relational_kids,
+            f.legacy_kids_meals,
+            f.has_kids_signal,
+            f.has_restriction,
+            f.gluten_free,
+            f.vegan,
+            (NOT f.vegan AND f.raw_vegetarian) AS vegetarian,
+            f.dairy_free,
+            f.nut_free,
+            f.halal,
+            f.kosher,
+            (
+              f.tag_other
+              OR (
+                f.has_restriction_notes
+                AND NOT f.gluten_free
+                AND NOT f.vegan
+                AND NOT f.raw_vegetarian
+                AND NOT f.dairy_free
+                AND NOT f.nut_free
+              )
+            ) AS other
+          FROM per_invite_flags f
+        )
+        SELECT
+          COUNT(*)::int AS "totalInvitations",
+          COUNT(*) FILTER (WHERE status = 'attending')::int AS "attendingHouseholds",
+          COUNT(*) FILTER (WHERE status = 'declined')::int AS "declinedHouseholds",
+          COUNT(*) FILTER (WHERE status = 'pending')::int AS "pendingHouseholds",
+          COALESCE(SUM(1 + attending_plus_ones) FILTER (WHERE status = 'attending'), 0)::int AS "attendingHeadcount",
+          COALESCE(SUM(attending_plus_ones) FILTER (WHERE status = 'attending'), 0)::int AS "attendingPlusOnes",
+          COALESCE(SUM(1 + allocated_plus_ones) FILTER (WHERE status = 'declined'), 0)::int AS "declinedHeadcount",
+          COALESCE(SUM(1 + allocated_plus_ones) FILTER (WHERE status = 'pending'), 0)::int AS "pendingHeadcount",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND has_restriction)::int AS "totalWithRestrictions",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND gluten_free)::int AS "glutenFree",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND vegetarian)::int AS "vegetarian",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND vegan)::int AS "vegan",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND dairy_free)::int AS "dairyFree",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND nut_free)::int AS "nutFree",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND halal)::int AS "halal",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND kosher)::int AS "kosher",
+          COUNT(*) FILTER (WHERE status <> 'declined' AND other)::int AS "other",
+          COALESCE(
+            SUM(
+              CASE
+                WHEN use_relational_dietary THEN max_relational_kids
+                WHEN legacy_kids_meals > 0 THEN legacy_kids_meals
+                WHEN has_kids_signal THEN 1
+                ELSE 0
+              END
+            ) FILTER (WHERE status <> 'declined'),
+            0
+          )::int AS "kids"
+        FROM per_invite_eval
+      `),
+
+      // Query 2: Per-sub-event metadata, attendance, kids, and dietary breakdown (1 row per SubEvent)
+      this.client.$queryRaw(Prisma.sql`
+        WITH ${filteredInvitesCte},
+        ${subEventMealOptionsCte},
+        total_invites AS (
+          SELECT COUNT(*)::int AS cnt FROM filtered_invites
+        ),
+        private_invited AS (
+          SELECT
+            sub_id AS "subEventId",
+            COUNT(DISTINCT inv_id)::int AS invited_count
+          FROM (
+            SELECT a."subEventId" AS sub_id, a."invitationCodeId" AS inv_id
+            FROM ${subEventAccessTable} a
+            INNER JOIN filtered_invites fi ON fi."id" = a."invitationCodeId"
+            UNION
+            SELECT r."subEventId" AS sub_id, r."invitationCodeId" AS inv_id
+            FROM ${subEventRsvpTable} r
+            INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+          ) u
+          GROUP BY sub_id
+        ),
+        rsvp_member_stats AS MATERIALIZED (
+          SELECT
+            r."id" AS rsvp_id,
+            r."subEventId",
+            r."invitationCodeId",
+            r."status",
+            r."plusOneCount",
+            r."dietaryNotes",
+            r."mealSelections",
+            fi."dietaryNotes" AS inv_dietary_notes,
+            fi."partyTags" AS inv_party_tags,
+            COUNT(mr."id")::bigint AS member_rsvp_total,
+            COUNT(mr."id") FILTER (WHERE mr."status" = 'attending')::bigint AS member_rsvp_attending,
+            COUNT(mr."id") FILTER (WHERE mr."status" = 'declined')::bigint AS member_rsvp_declined,
+            COUNT(mr."id") FILTER (
+              WHERE mr."status" = 'attending'
+                AND (
+                  hm."role" = 'CHILD'
+                  OR EXISTS (
+                    SELECT 1
+                    FROM unnest(COALESCE(hm."tags", ARRAY[]::text[])) AS mt
+                    WHERE LOWER(BTRIM(mt)) = 'kids'
+                  )
+                  OR ('kids' = ANY(COALESCE(smo.dietary_tags, ARRAY[]::text[])))
+                )
+            )::bigint AS rel_kids_count,
+            CONCAT_WS(
+              '; ',
+              STRING_AGG(BTRIM(hm."dietaryNotes"), '; ') FILTER (
+                WHERE mr."status" = 'attending'
+                  AND BTRIM(COALESCE(hm."dietaryNotes", '')) <> ''
+              ),
+              STRING_AGG(BTRIM(mr."dietaryNotes"), '; ') FILTER (
+                WHERE mr."status" = 'attending'
+                  AND BTRIM(COALESCE(mr."dietaryNotes", '')) <> ''
+              ),
+              NULLIF(BTRIM(COALESCE(r."dietaryNotes", '')), '')
+            ) AS rel_notes
+          FROM ${subEventRsvpTable} r
+          INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+          LEFT JOIN ${subEventMemberRsvpTable} mr ON mr."subEventRsvpId" = r."id"
+          LEFT JOIN ${householdMemberTable} hm
+            ON hm."id" = mr."householdMemberId"
+           AND hm."invitationCodeId" = r."invitationCodeId"
+          LEFT JOIN sub_event_meal_options smo
+            ON smo."subEventId" = r."subEventId"
+           AND smo.option_id = mr."mealOptionId"
+          GROUP BY
+            r."id",
+            r."subEventId",
+            r."invitationCodeId",
+            r."status",
+            r."plusOneCount",
+            r."dietaryNotes",
+            r."mealSelections",
+            fi."dietaryNotes",
+            fi."partyTags"
+        ),
+        rel_rsvp_tags AS (
+          SELECT
+            mr."subEventRsvpId" AS rsvp_id,
+            ARRAY_AGG(DISTINCT tag_val) AS tags
+          FROM ${subEventMemberRsvpTable} mr
+          INNER JOIN ${subEventRsvpTable} r ON r."id" = mr."subEventRsvpId"
+          INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+          INNER JOIN sub_event_meal_options smo
+            ON smo."subEventId" = r."subEventId"
+           AND smo.option_id = mr."mealOptionId"
+          CROSS JOIN LATERAL unnest(smo.dietary_tags) AS tag_val
+          WHERE mr."status" = 'attending'
+          GROUP BY mr."subEventRsvpId"
+        ),
+        legacy_rsvp_meal_stats AS (
+          SELECT
+            rms.rsvp_id,
+            COUNT(*) FILTER (WHERE 'kids' = ANY(smo.dietary_tags))::bigint AS legacy_kids_meals
+          FROM rsvp_member_stats rms
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE
+              WHEN rms.member_rsvp_total = 0
+                AND rms."status" = 'attending'
+                AND jsonb_typeof(rms."mealSelections") = 'array'
+                THEN rms."mealSelections"
+              ELSE '[]'::jsonb
+            END
+          ) AS sel
+          INNER JOIN sub_event_meal_options smo
+            ON smo."subEventId" = rms."subEventId"
+           AND jsonb_typeof(sel) = 'string'
+           AND smo.option_id = BTRIM(sel #>> '{}')
+          GROUP BY rms.rsvp_id
+        ),
+        legacy_rsvp_tags AS (
+          SELECT
+            rms.rsvp_id,
+            ARRAY_AGG(DISTINCT tag_val) AS tags
+          FROM rsvp_member_stats rms
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE
+              WHEN rms.member_rsvp_total = 0
+                AND rms."status" = 'attending'
+                AND jsonb_typeof(rms."mealSelections") = 'array'
+                THEN rms."mealSelections"
+              ELSE '[]'::jsonb
+            END
+          ) AS sel
+          INNER JOIN sub_event_meal_options smo
+            ON smo."subEventId" = rms."subEventId"
+           AND jsonb_typeof(sel) = 'string'
+           AND smo.option_id = BTRIM(sel #>> '{}')
+          CROSS JOIN LATERAL unnest(smo.dietary_tags) AS tag_val
+          GROUP BY rms.rsvp_id
+        ),
+        per_rsvp_prep AS MATERIALIZED (
+          SELECT
+            rms."subEventId",
+            CASE
+              WHEN rms.member_rsvp_total > 0 AND rms.member_rsvp_attending > 0 THEN 'attending'
+              WHEN rms.member_rsvp_total > 0
+                AND (rms.member_rsvp_declined = rms.member_rsvp_total OR rms."status" = 'declined')
+                THEN 'declined'
+              WHEN rms.member_rsvp_total = 0 AND rms."status" = 'attending' THEN 'attending'
+              WHEN rms.member_rsvp_total = 0 AND rms."status" = 'declined' THEN 'declined'
+              ELSE 'pending'
+            END AS effective_status,
+            (rms.member_rsvp_total > 0) AS is_relational,
+            CASE
+              WHEN rms.member_rsvp_total > 0 AND rms.member_rsvp_attending > 0
+                THEN GREATEST(0, rms.member_rsvp_attending - 1)
+              WHEN rms.member_rsvp_total = 0 AND rms."status" = 'attending'
+                THEN GREATEST(0, COALESCE(rms."plusOneCount", 0)::bigint)
+              ELSE 0::bigint
+            END AS plus_ones,
+            rms.rel_kids_count,
+            COALESCE(lms.legacy_kids_meals, 0)::bigint AS legacy_kids_meals,
+            CASE
+              WHEN rms.member_rsvp_total > 0 THEN LOWER(BTRIM(COALESCE(rms.rel_notes, '')))
+              ELSE LOWER(BTRIM(CONCAT_WS(
+                '; ',
+                NULLIF(BTRIM(COALESCE(rms."dietaryNotes", '')), ''),
+                NULLIF(BTRIM(COALESCE(rms.inv_dietary_notes, '')), '')
+              )))
+            END AS lower_notes,
+            CASE
+              WHEN rms.member_rsvp_total > 0 THEN COALESCE(rt.tags, ARRAY[]::text[])
+              ELSE COALESCE(lt.tags, ARRAY[]::text[])
+            END AS norm_tags,
+            COALESCE(
+              ARRAY(
+                SELECT DISTINCT LOWER(BTRIM(pt))
+                FROM unnest(rms.inv_party_tags) AS pt
+                WHERE BTRIM(pt) <> ''
+              ),
+              ARRAY[]::text[]
+            ) AS norm_party_tags
+          FROM rsvp_member_stats rms
+          LEFT JOIN rel_rsvp_tags rt ON rt.rsvp_id = rms.rsvp_id
+          LEFT JOIN legacy_rsvp_meal_stats lms ON lms.rsvp_id = rms.rsvp_id
+          LEFT JOIN legacy_rsvp_tags lt ON lt.rsvp_id = rms.rsvp_id
+        ),
+        per_rsvp_dietary_prep AS MATERIALIZED (
+          SELECT
+            pr.*,
+            ARRAY(SELECT t FROM unnest(pr.norm_tags) AS t WHERE t <> 'kids') AS restriction_tags,
+            (
+              'kids' = ANY(pr.norm_tags)
+              OR 'kids' = ANY(pr.norm_party_tags)
+              OR pr.lower_notes ~* '\\m(kid|kids|child|children)\\M'
+            ) AS has_kids_signal,
+            (
+              BTRIM(
+                REGEXP_REPLACE(
+                  REGEXP_REPLACE(
+                    pr.lower_notes,
+                    '\\m(kid|kids|child|children)(\\s+(meal|meals|menu|option|options))?\\M',
+                    '',
+                    'gi'
+                  ),
+                  '[,;|]+',
+                  ' ',
+                  'g'
+                )
+              ) <> ''
+            ) AS has_restriction_notes
+          FROM per_rsvp_prep pr
+        ),
+        per_rsvp_flags AS MATERIALIZED (
+          SELECT
+            p."subEventId",
+            p.effective_status,
+            p.plus_ones,
+            p.has_restriction_notes,
+            CASE
+              WHEN p.effective_status <> 'attending' THEN 0::bigint
+              WHEN p.is_relational THEN p.rel_kids_count
+              WHEN p.legacy_kids_meals > 0 THEN p.legacy_kids_meals
+              WHEN p.has_kids_signal THEN 1::bigint
+              ELSE 0::bigint
+            END AS rsvp_kids,
+            (p.has_restriction_notes OR COALESCE(array_length(p.restriction_tags, 1), 0) > 0) AS has_restriction,
+            (
+              'gluten-free' = ANY(p.restriction_tags)
+              OR 'gf' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(gf|gluten[- ]free|gluten)\\M')
+            ) AS gluten_free,
+            (
+              'vegan' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(vegan)\\M')
+            ) AS vegan,
+            (
+              'vegetarian' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(vegetarian|veg)\\M')
+            ) AS raw_vegetarian,
+            (
+              'dairy-free' = ANY(p.restriction_tags)
+              OR 'df' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(df|dairy[- ]free|dairy|lactose)\\M')
+            ) AS dairy_free,
+            (
+              'nut-free' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(nut[- ]free|nut|nuts|peanut|allergy|allergies)\\M')
+            ) AS nut_free,
+            (
+              'halal' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(halal)\\M')
+            ) AS halal,
+            (
+              'kosher' = ANY(p.restriction_tags)
+              OR (p.has_restriction_notes AND p.lower_notes ~* '\\m(kosher)\\M')
+            ) AS kosher,
+            EXISTS (
+              SELECT 1
+              FROM unnest(p.restriction_tags) AS t
+              WHERE t NOT IN ('gluten-free', 'gf', 'vegetarian', 'vegan', 'dairy-free', 'df', 'nut-free')
+            ) AS tag_other
+          FROM per_rsvp_dietary_prep p
+        ),
+        per_rsvp_eval AS (
+          SELECT
+            f."subEventId",
+            f.effective_status,
+            f.plus_ones,
+            f.rsvp_kids,
+            f.has_restriction,
+            f.gluten_free,
+            f.vegan,
+            (NOT f.vegan AND f.raw_vegetarian) AS vegetarian,
+            f.dairy_free,
+            f.nut_free,
+            f.halal,
+            f.kosher,
+            (
+              f.tag_other
+              OR (
+                f.has_restriction_notes
+                AND NOT f.gluten_free
+                AND NOT f.vegan
+                AND NOT f.raw_vegetarian
+                AND NOT f.dairy_free
+                AND NOT f.nut_free
+              )
+            ) AS other
+          FROM per_rsvp_flags f
+        ),
+        sub_event_agg AS (
+          SELECT
+            "subEventId",
+            COUNT(*) FILTER (WHERE effective_status = 'attending')::int AS attending_count,
+            COALESCE(SUM(plus_ones) FILTER (WHERE effective_status = 'attending'), 0)::int AS attending_plus_ones,
+            COUNT(*) FILTER (WHERE effective_status = 'declined')::int AS declined_count,
+            COALESCE(SUM(rsvp_kids), 0)::int AS kids_count,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND has_restriction)::int AS total_with_restrictions,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND gluten_free)::int AS gluten_free,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND vegetarian)::int AS vegetarian,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND vegan)::int AS vegan,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND dairy_free)::int AS dairy_free,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND nut_free)::int AS nut_free,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND halal)::int AS halal,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND kosher)::int AS kosher,
+            COUNT(*) FILTER (WHERE effective_status = 'attending' AND other)::int AS other
+          FROM per_rsvp_eval
+          GROUP BY "subEventId"
+        )
+        SELECT
+          se."id" AS "subEventId",
+          se."title",
+          se."isPrivate",
+          se."mealOptions",
+          se."customQuestions",
+          CASE
+            WHEN se."isPrivate" THEN COALESCE(pi.invited_count, 0)
+            ELSE (SELECT cnt FROM total_invites)
+          END::int AS "invitedCount",
+          COALESCE(sa.attending_count, 0)::int AS "attendingCount",
+          COALESCE(sa.attending_plus_ones, 0)::int AS "attendingPlusOnes",
+          COALESCE(sa.declined_count, 0)::int AS "declinedCount",
+          COALESCE(sa.kids_count, 0)::int AS "kidsCount",
+          COALESCE(sa.total_with_restrictions, 0)::int AS "totalWithRestrictions",
+          COALESCE(sa.gluten_free, 0)::int AS "glutenFree",
+          COALESCE(sa.vegetarian, 0)::int AS "vegetarian",
+          COALESCE(sa.vegan, 0)::int AS "vegan",
+          COALESCE(sa.dairy_free, 0)::int AS "dairyFree",
+          COALESCE(sa.nut_free, 0)::int AS "nutFree",
+          COALESCE(sa.halal, 0)::int AS "halal",
+          COALESCE(sa.kosher, 0)::int AS "kosher",
+          COALESCE(sa.other, 0)::int AS "other"
+        FROM ${subEventTable} se
+        LEFT JOIN private_invited pi ON pi."subEventId" = se."id"
+        LEFT JOIN sub_event_agg sa ON sa."subEventId" = se."id"
+        ORDER BY se."startTime" ASC NULLS LAST, se."createdAt" ASC, se."id" ASC
+      `),
+
+      // Query 3: Aggregated meal option counts across relational and legacy RSVPs
+      this.client.$queryRaw(Prisma.sql`
+        WITH ${filteredInvitesCte},
+        rsvp_with_member_flag AS (
+          SELECT
+            r."id",
+            r."subEventId",
+            r."status",
+            r."mealSelections",
+            r."createdAt",
+            EXISTS (
+              SELECT 1
+              FROM ${subEventMemberRsvpTable} mr
+              WHERE mr."subEventRsvpId" = r."id"
+            ) AS has_member_rsvps
+          FROM ${subEventRsvpTable} r
+          INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+        ),
+        meal_selections_union AS (
+          SELECT
+            r."subEventId",
+            mr."mealOptionId" AS option_id,
+            r."createdAt",
+            r."id" AS rsvp_id
+          FROM rsvp_with_member_flag r
+          INNER JOIN ${subEventMemberRsvpTable} mr
+            ON mr."subEventRsvpId" = r."id"
+           AND mr."status" = 'attending'
+          WHERE r.has_member_rsvps
+            AND mr."mealOptionId" IS NOT NULL
+            AND mr."mealOptionId" <> ''
+          UNION ALL
+          SELECT
+            r."subEventId",
+            BTRIM(sel #>> '{}') AS option_id,
+            r."createdAt",
+            r."id" AS rsvp_id
+          FROM rsvp_with_member_flag r
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(r."mealSelections") = 'array' THEN r."mealSelections"
+              ELSE '[]'::jsonb
+            END
+          ) AS sel
+          WHERE NOT r.has_member_rsvps
+            AND r."status" = 'attending'
+            AND jsonb_typeof(sel) = 'string'
+            AND BTRIM(sel #>> '{}') <> ''
+        )
+        SELECT
+          "subEventId",
+          option_id AS "optionId",
+          COUNT(*)::int AS "count"
+        FROM meal_selections_union
+        GROUP BY "subEventId", option_id
+        ORDER BY "subEventId", MIN("createdAt"), MIN(rsvp_id), option_id
+      `),
+
+      // Query 4: Aggregated custom question counts & top-50 text responses per question
+      this.client.$queryRaw(Prisma.sql`
+        WITH ${filteredInvitesCte},
+        sub_event_questions AS (
+          SELECT DISTINCT ON (se."id", BTRIM(q.elem ->> 'id'))
+            se."id" AS "subEventId",
+            BTRIM(q.elem ->> 'id') AS question_id,
+            CASE
+              WHEN q.elem ->> 'type' = 'choice'
+                AND jsonb_typeof(q.elem -> 'options') = 'array'
+                AND EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(q.elem -> 'options') AS opt
+                  WHERE jsonb_typeof(opt) = 'string'
+                    AND BTRIM(opt #>> '{}') <> ''
+                )
+                THEN 'choice'
+              ELSE 'text'
+            END AS question_type
+          FROM ${subEventTable} se
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(se."customQuestions") = 'array' THEN se."customQuestions"
+              ELSE '[]'::jsonb
+            END
+          ) WITH ORDINALITY AS q(elem, ord)
+          WHERE jsonb_typeof(q.elem) = 'object'
+            AND jsonb_typeof(q.elem -> 'id') = 'string'
+            AND BTRIM(q.elem ->> 'id') <> ''
+            AND jsonb_typeof(q.elem -> 'prompt') = 'string'
+            AND BTRIM(q.elem ->> 'prompt') <> ''
+          ORDER BY se."id", BTRIM(q.elem ->> 'id'), q.ord
+        ),
+        expanded_answers AS (
+          SELECT
+            r."subEventId",
+            r."id" AS rsvp_id,
+            r."createdAt",
+            r."invitationCodeId",
+            COALESCE(NULLIF(fi."guestName", ''), 'Guest') AS guest_name,
+            BTRIM(kv.key) AS question_id,
+            BTRIM(kv.val #>> '{}') AS answer,
+            COALESCE(sq.question_type, 'text') AS question_type
+          FROM ${subEventRsvpTable} r
+          INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
+          CROSS JOIN LATERAL jsonb_each(
+            CASE
+              WHEN jsonb_typeof(r."customAnswers") = 'object' THEN r."customAnswers"
+              ELSE '{}'::jsonb
+            END
+          ) AS kv(key, val)
+          LEFT JOIN sub_event_questions sq
+            ON sq."subEventId" = r."subEventId"
+           AND sq.question_id = BTRIM(kv.key)
+          WHERE r."status" <> 'declined'
+            AND BTRIM(kv.key) <> ''
+            AND jsonb_typeof(kv.val) = 'string'
+            AND BTRIM(kv.val #>> '{}') <> ''
+        ),
+        choice_agg AS (
+          SELECT
+            'choice'::text AS row_type,
+            "subEventId",
+            question_id AS "questionId",
+            answer AS "choiceOption",
+            COUNT(*)::int AS "count",
+            NULL::jsonb AS "textResponses",
+            MIN("createdAt") AS first_seen_at,
+            MIN(rsvp_id) AS first_seen_id
+          FROM expanded_answers
+          WHERE question_type = 'choice'
+          GROUP BY "subEventId", question_id, answer
+        ),
+        ranked_text AS (
+          SELECT
+            "subEventId",
+            question_id,
+            "invitationCodeId",
+            guest_name,
+            answer,
+            "createdAt",
+            rsvp_id,
+            ROW_NUMBER() OVER (
+              PARTITION BY "subEventId", question_id
+              ORDER BY "createdAt" ASC, rsvp_id ASC
+            ) AS rn
+          FROM expanded_answers
+          WHERE question_type = 'text'
+        ),
+        text_agg AS (
+          SELECT
+            'text'::text AS row_type,
+            "subEventId",
+            question_id AS "questionId",
+            NULL::text AS "choiceOption",
+            COUNT(*)::int AS "count",
+            COALESCE(
+              JSONB_AGG(
+                JSONB_BUILD_OBJECT(
+                  'invitationCodeId', "invitationCodeId",
+                  'guestName', guest_name,
+                  'answer', answer
+                )
+                ORDER BY "createdAt" ASC, rsvp_id ASC
+              ) FILTER (WHERE rn <= 50),
+              '[]'::jsonb
+            ) AS "textResponses",
+            MIN("createdAt") AS first_seen_at,
+            MIN(rsvp_id) AS first_seen_id
+          FROM ranked_text
+          GROUP BY "subEventId", question_id
+        )
+        SELECT
+          row_type AS "rowType",
+          "subEventId",
+          "questionId",
+          "choiceOption",
+          "count",
+          "textResponses"
+        FROM (
+          SELECT * FROM choice_agg
+          UNION ALL
+          SELECT * FROM text_agg
+        ) combined
+        ORDER BY "subEventId", first_seen_at ASC, first_seen_id ASC, "questionId" ASC
+      `),
+    ])) as [
+      Array<Record<string, unknown>>,
+      Array<Record<string, unknown>>,
+      Array<Record<string, unknown>>,
+      Array<Record<string, unknown>>,
+    ];
+
+    const gRow = globalRows[0] ?? {};
+    const globalDietary: RsvpDietaryBreakdown = {
+      totalWithRestrictions: Number(gRow.totalWithRestrictions ?? 0),
+      glutenFree: Number(gRow.glutenFree ?? 0),
+      vegetarian: Number(gRow.vegetarian ?? 0),
+      vegan: Number(gRow.vegan ?? 0),
+      dairyFree: Number(gRow.dairyFree ?? 0),
+      nutFree: Number(gRow.nutFree ?? 0),
+      halal: Number(gRow.halal ?? 0),
+      kosher: Number(gRow.kosher ?? 0),
+      other: Number(gRow.other ?? 0),
+      kids: Number(gRow.kids ?? 0),
+    };
+
+    const mealCountsBySubEvent = new Map<string, Array<{ optionId: string; count: number }>>();
+    for (const row of mealCountRows) {
+      const seId = String(row.subEventId ?? '');
+      const optionId = String(row.optionId ?? '');
+      const count = Number(row.count ?? 0);
+      if (!seId || !optionId || count <= 0) continue;
+      const list = mealCountsBySubEvent.get(seId) ?? [];
+      list.push({ optionId, count });
+      mealCountsBySubEvent.set(seId, list);
+    }
+
+    const questionRowsBySubEvent = new Map<string, Array<Record<string, unknown>>>();
+    for (const row of questionRows) {
+      const seId = String(row.subEventId ?? '');
+      if (!seId) continue;
+      const list = questionRowsBySubEvent.get(seId) ?? [];
+      list.push(row);
+      questionRowsBySubEvent.set(seId, list);
+    }
+
+    const globalMealTotals: GlobalRsvpMealTotal[] = [];
+    const globalQuestionBreakdowns: RsvpQuestionBreakdown[] = [];
+    const subEventSummaries: SubEventRsvpSummaryItem[] = [];
+
+    for (const seRow of subEventRows) {
+      const seId = String(seRow.subEventId ?? '');
+      const seTitle = String(seRow.title ?? '');
+      const isPrivate = Boolean(seRow.isPrivate);
+      const mealOpts = normalizeMealOptions(seRow.mealOptions);
+      const customQuestions = normalizeCustomQuestions(seRow.customQuestions);
+
+      const mealCountMap = new Map<string, RsvpMealOptionCount>();
+      for (const opt of mealOpts) {
+        mealCountMap.set(opt.id, {
+          optionId: opt.id,
+          label: opt.label,
+          dietaryTags: opt.dietaryTags,
+          count: 0,
+        });
+      }
+      for (const mc of mealCountsBySubEvent.get(seId) ?? []) {
+        const existing = mealCountMap.get(mc.optionId);
+        if (existing) {
+          existing.count += mc.count;
+        } else {
+          mealCountMap.set(mc.optionId, {
+            optionId: mc.optionId,
+            label: mc.optionId,
+            dietaryTags: [],
+            count: mc.count,
+          });
+        }
+      }
+
+      const questionBreakdownMap = new Map<string, RsvpQuestionBreakdown>();
+      for (const q of customQuestions) {
+        questionBreakdownMap.set(q.id, {
+          subEventId: seId,
+          subEventTitle: seTitle,
+          questionId: q.id,
+          prompt: q.prompt,
+          type: q.type,
+          totalResponses: 0,
+          optionCounts: q.type === 'choice' ? q.options.map((opt) => ({ option: opt, count: 0 })) : [],
+          textResponses: [],
+        });
+      }
+
+      for (const qRow of questionRowsBySubEvent.get(seId) ?? []) {
+        const qId = String(qRow.questionId ?? '');
+        const count = Number(qRow.count ?? 0);
+        if (!qId || count <= 0) continue;
+
+        let qEntry = questionBreakdownMap.get(qId);
+        if (!qEntry) {
+          qEntry = {
+            subEventId: seId,
+            subEventTitle: seTitle,
+            questionId: qId,
+            prompt: qId,
+            type: 'text',
+            totalResponses: 0,
+            optionCounts: [],
+            textResponses: [],
+          };
+          questionBreakdownMap.set(qId, qEntry);
+        }
+
+        if (qRow.rowType === 'choice' && qEntry.type === 'choice') {
+          const choiceOption = String(qRow.choiceOption ?? '');
+          qEntry.totalResponses += count;
+          const existingChoice = qEntry.optionCounts.find((c) => c.option === choiceOption);
+          if (existingChoice) {
+            existingChoice.count += count;
+          } else {
+            qEntry.optionCounts.push({ option: choiceOption, count });
+          }
+        } else {
+          qEntry.totalResponses += count;
+          const rawTextResponses = Array.isArray(qRow.textResponses) ? qRow.textResponses : [];
+          for (const item of rawTextResponses) {
+            if (!item || typeof item !== 'object') continue;
+            const obj = item as Record<string, unknown>;
+            if (qEntry.textResponses.length < 50) {
+              qEntry.textResponses.push({
+                invitationCodeId: String(obj.invitationCodeId ?? ''),
+                guestName: String(obj.guestName ?? 'Guest'),
+                answer: String(obj.answer ?? ''),
+              });
+            }
+          }
+        }
+      }
+
+      const invitedCount = Number(seRow.invitedCount ?? 0);
+      const attendingCount = Number(seRow.attendingCount ?? 0);
+      const attendingPlusOnes = Number(seRow.attendingPlusOnes ?? 0);
+      const declinedCount = Number(seRow.declinedCount ?? 0);
+      const kidsCount = Number(seRow.kidsCount ?? 0);
+      const pendingCount = Math.max(0, invitedCount - attendingCount - declinedCount);
+      const attendingHeadcount = attendingCount + attendingPlusOnes;
+      const mealCounts = Array.from(mealCountMap.values());
+      const questionBreakdowns = Array.from(questionBreakdownMap.values());
+
+      for (const mc of mealCounts) {
+        if (mc.count > 0) {
+          globalMealTotals.push({
+            ...mc,
+            subEventId: seId,
+            subEventTitle: seTitle,
+          });
+        }
+      }
+
+      for (const qb of questionBreakdowns) {
+        if (qb.totalResponses > 0) {
+          globalQuestionBreakdowns.push(qb);
+        }
+      }
+
+      subEventSummaries.push({
+        subEventId: seId,
+        title: seTitle,
+        isPrivate,
+        invitedCount,
+        attendingCount,
+        attendingPlusOnes,
+        attendingHeadcount,
+        declinedCount,
+        pendingCount,
+        kidsCount,
+        mealCounts,
+        dietaryCounts: {
+          totalWithRestrictions: Number(seRow.totalWithRestrictions ?? 0),
+          glutenFree: Number(seRow.glutenFree ?? 0),
+          vegetarian: Number(seRow.vegetarian ?? 0),
+          vegan: Number(seRow.vegan ?? 0),
+          dairyFree: Number(seRow.dairyFree ?? 0),
+          nutFree: Number(seRow.nutFree ?? 0),
+          halal: Number(seRow.halal ?? 0),
+          kosher: Number(seRow.kosher ?? 0),
+          other: Number(seRow.other ?? 0),
+          kids: kidsCount,
+        },
+        questionBreakdowns,
+      });
+    }
+
+    // Fallback: if no SubEventRsvp meal totals exist, aggregate legacy extraFields.mealSelections in SQL
+    if (globalMealTotals.length === 0) {
+      const legacyMealRows = (await this.client.$queryRaw(Prisma.sql`
+        WITH ${filteredInvitesCte},
+        eligible_invites AS (
+          SELECT
+            fi."id",
+            fi."used",
+            fi.extra,
+            COALESCE(
+              NULLIF(fi.extra -> 'attendanceStatus', 'null'::jsonb),
+              NULLIF(fi.extra -> 'rsvpStatus', 'null'::jsonb),
+              NULLIF(fi.extra -> 'attendance', 'null'::jsonb),
+              NULLIF(fi.extra -> 'rsvp', 'null'::jsonb),
+              NULLIF(fi.extra -> 'attending', 'null'::jsonb),
+              NULLIF(fi.extra -> 'status', 'null'::jsonb)
+            ) AS raw_attendance_val
+          FROM filtered_invites fi
+          WHERE jsonb_typeof(fi.extra -> 'mealSelections') = 'array'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ${subEventRsvpTable} r
+              WHERE r."invitationCodeId" = fi."id"
+            )
+        ),
+        non_declined_invites AS (
+          SELECT "id", extra
+          FROM eligible_invites
+          WHERE NOT (
+            (jsonb_typeof(raw_attendance_val) = 'boolean' AND raw_attendance_val = 'false'::jsonb)
+            OR (
+              jsonb_typeof(raw_attendance_val) = 'string'
+              AND LOWER(BTRIM(raw_attendance_val #>> '{}')) IN ('declined', 'no', 'rejected', 'false')
+            )
+          )
+        ),
+        expanded_legacy_meals AS (
+          SELECT
+            ndi."id" AS invite_id,
+            e.ord AS entry_ord,
+            s.ord AS sel_ord,
+            CASE
+              WHEN jsonb_typeof(e.entry -> 'subEventId') = 'string' THEN e.entry ->> 'subEventId'
+              ELSE 'general'
+            END AS sub_event_id,
+            CASE
+              WHEN jsonb_typeof(e.entry -> 'subEventTitle') = 'string' THEN e.entry ->> 'subEventTitle'
+              ELSE 'Reception'
+            END AS sub_event_title,
+            CASE
+              WHEN jsonb_typeof(s.sel -> 'optionId') = 'string' THEN s.sel ->> 'optionId'
+              ELSE ''
+            END AS raw_option_id,
+            CASE
+              WHEN jsonb_typeof(s.sel -> 'label') = 'string' THEN s.sel ->> 'label'
+              WHEN jsonb_typeof(s.sel -> 'optionId') = 'string' THEN s.sel ->> 'optionId'
+              ELSE ''
+            END AS label,
+            COALESCE(
+              ARRAY(
+                SELECT dt #>> '{}'
+                FROM jsonb_array_elements(
+                  CASE
+                    WHEN jsonb_typeof(s.sel -> 'dietaryTags') = 'array' THEN s.sel -> 'dietaryTags'
+                    ELSE '[]'::jsonb
+                  END
+                ) WITH ORDINALITY AS t(dt, t_ord)
+                WHERE jsonb_typeof(dt) = 'string'
+                ORDER BY t.t_ord
+              ),
+              ARRAY[]::text[]
+            ) AS dietary_tags
+          FROM non_declined_invites ndi
+          CROSS JOIN LATERAL jsonb_array_elements(ndi.extra -> 'mealSelections') WITH ORDINALITY AS e(entry, ord)
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE
+              WHEN jsonb_typeof(e.entry) = 'object' AND jsonb_typeof(e.entry -> 'selections') = 'array'
+                THEN e.entry -> 'selections'
+              ELSE '[]'::jsonb
+            END
+          ) WITH ORDINALITY AS s(sel, ord)
+          WHERE jsonb_typeof(e.entry) = 'object'
+            AND jsonb_typeof(s.sel) = 'object'
+        ),
+        keyed_legacy_meals AS (
+          SELECT
+            invite_id,
+            entry_ord,
+            sel_ord,
+            sub_event_id,
+            sub_event_title,
+            COALESCE(NULLIF(raw_option_id, ''), label) AS option_id,
+            label,
+            dietary_tags
+          FROM expanded_legacy_meals
+          WHERE label <> ''
+        ),
+        ranked_legacy_meals AS (
+          SELECT
+            sub_event_id,
+            option_id,
+            sub_event_title,
+            label,
+            dietary_tags,
+            COUNT(*) OVER (PARTITION BY sub_event_id, option_id)::int AS meal_count,
+            ROW_NUMBER() OVER (
+              PARTITION BY sub_event_id, option_id
+              ORDER BY invite_id ASC, entry_ord ASC, sel_ord ASC
+            ) AS rn,
+            MIN(invite_id) OVER (PARTITION BY sub_event_id, option_id) AS first_invite_id,
+            MIN(entry_ord) OVER (PARTITION BY sub_event_id, option_id) AS first_entry_ord,
+            MIN(sel_ord) OVER (PARTITION BY sub_event_id, option_id) AS first_sel_ord
+          FROM keyed_legacy_meals
+        )
+        SELECT
+          sub_event_id AS "subEventId",
+          sub_event_title AS "subEventTitle",
+          option_id AS "optionId",
+          label AS "label",
+          dietary_tags AS "dietaryTags",
+          meal_count AS "count"
+        FROM ranked_legacy_meals
+        WHERE rn = 1
+        ORDER BY first_invite_id ASC, first_entry_ord ASC, first_sel_ord ASC
+      `)) as Array<Record<string, unknown>>;
+
+      for (const row of legacyMealRows) {
+        globalMealTotals.push({
+          subEventId: String(row.subEventId ?? 'general'),
+          subEventTitle: String(row.subEventTitle ?? 'Reception'),
+          optionId: String(row.optionId ?? ''),
+          label: String(row.label ?? ''),
+          dietaryTags: Array.isArray(row.dietaryTags)
+            ? row.dietaryTags.filter((t): t is string => typeof t === 'string')
+            : [],
+          count: Number(row.count ?? 0),
+        });
+      }
+    }
+
+    return {
+      global: {
+        totalInvitations: Number(gRow.totalInvitations ?? 0),
+        attendingHouseholds: Number(gRow.attendingHouseholds ?? 0),
+        declinedHouseholds: Number(gRow.declinedHouseholds ?? 0),
+        pendingHouseholds: Number(gRow.pendingHouseholds ?? 0),
+        attendingHeadcount: Number(gRow.attendingHeadcount ?? 0),
+        attendingPlusOnes: Number(gRow.attendingPlusOnes ?? 0),
+        declinedHeadcount: Number(gRow.declinedHeadcount ?? 0),
+        pendingHeadcount: Number(gRow.pendingHeadcount ?? 0),
+        dietary: globalDietary,
+        mealTotals: globalMealTotals,
+        questionBreakdowns: globalQuestionBreakdowns,
+      },
+      subEvents: subEventSummaries,
+    };
+  }
+
+  /**
    * Aggregates global and per-sub-event RSVP headcounts, meal option counts,
    * dietary & kids totals (skipping declined rows), and custom question breakdowns.
    */
   async getRsvpSummary(): Promise<RsvpSummaryResponse> {
     const isStatic = isStaticExportBuild();
+
+    if (!isStatic && typeof this.client?.$queryRaw === 'function') {
+      return this.getRsvpSummaryFromPostgres();
+    }
+
     const hasRelationalDelegate = typeof this.client?.householdMember?.findMany === 'function';
     const [invitations, subEvents] = isStatic
       ? (() => {
@@ -3926,23 +5371,40 @@ export class SubEventService {
             partyTags: true,
             extraFields: true,
             ...(hasRelationalDelegate
-              ? { members: { orderBy: { displayOrder: 'asc' } } }
+              ? {
+                members: {
+                  orderBy: { displayOrder: 'asc' },
+                  select: {
+                    id: true,
+                    role: true,
+                    dietaryNotes: true,
+                    tags: true,
+                  },
+                },
+              }
               : {}),
           },
         }),
         this.client.subEvent.findMany({
-          orderBy: [{ startTime: 'asc' }, { createdAt: 'asc' }],
-          include: {
+          orderBy: [{ startTime: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            title: true,
+            isPrivate: true,
+            mealOptions: true,
+            customQuestions: true,
             accesses: {
+              where: { invitationCode: { isSample: false } },
               select: { invitationCodeId: true },
             },
             rsvps: {
+              where: { invitationCode: { isSample: false } },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
               select: {
                 id: true,
                 invitationCodeId: true,
                 status: true,
                 plusOneCount: true,
-                plusOneNames: true,
                 mealSelections: true,
                 dietaryNotes: true,
                 customAnswers: true,

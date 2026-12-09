@@ -727,7 +727,10 @@ jest.mock('@prisma/client', () => {
 
   if (
     /\.integration\.test\.[jt]sx?$/.test(testPath) ||
-    /(?:^|[\\/])sampleData\.test\.[jt]sx?$/.test(testPath)
+    /(?:^|[\\/])sampleData\.test\.[jt]sx?$/.test(testPath) ||
+    /(?:^|[\\/])(?:subEventsRsvpSummaryRoute|invitationCodesCatalogRoute|invitationCodesRsvpsRoute)\.test\.[jt]sx?$/.test(
+      testPath
+    )
   ) {
     return actual;
   }
