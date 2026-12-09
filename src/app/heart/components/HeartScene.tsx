@@ -683,7 +683,11 @@ export default function HeartScene({
                 />
               )}
               {performanceTier !== 'low' && (
-                <Environment frames={1} resolution={TIER_ENVIRONMENT_RESOLUTION[performanceTier]}>
+                <Environment
+                  key={`${lightingPreset.id}-${performanceTier}`}
+                  frames={1}
+                  resolution={TIER_ENVIRONMENT_RESOLUTION[performanceTier]}
+                >
                   {lightingPreset.lightformers.map((lf, idx) => (
                     <Lightformer
                       key={`${lightingPreset.id}-${idx}`}

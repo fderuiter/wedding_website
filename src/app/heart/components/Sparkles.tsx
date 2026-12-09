@@ -1,4 +1,4 @@
-import { useRef, useMemo } from 'react';
+import { useEffect, useRef, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Points, PointMaterial } from '@react-three/drei';
 import * as THREE from 'three';
@@ -29,6 +29,25 @@ export function Sparkles({
     () => inSphere(new Float32Array(clampedCount * 3), { radius: 10 }) as Float32Array,
     [clampedCount],
   );
+
+  useEffect(() => {
+    const points = pointsRef.current;
+    return () => {
+      if (!points) return;
+      if (typeof points.geometry?.dispose === 'function') {
+        points.geometry.dispose();
+      }
+      if (Array.isArray(points.material)) {
+        for (const mat of points.material) {
+          if (typeof mat?.dispose === 'function') {
+            mat.dispose();
+          }
+        }
+      } else if (typeof points.material?.dispose === 'function') {
+        points.material.dispose();
+      }
+    };
+  }, [clampedCount, particleStyle]);
 
   useFrame((state, delta) => {
     if (!pointsRef.current || reduceMotion || isPaused || particleStyle === 'none') {
@@ -80,7 +99,13 @@ export function Sparkles({
   }
 
   return (
-    <Points ref={pointsRef} positions={positions} stride={3} frustumCulled={false}>
+    <Points
+      key={clampedCount}
+      ref={pointsRef}
+      positions={positions}
+      stride={3}
+      frustumCulled={false}
+    >
       <PointMaterial
         transparent
         color={activeColor}
