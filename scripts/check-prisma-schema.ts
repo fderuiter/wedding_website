@@ -36,6 +36,54 @@ const { PGLiteSocketServer } = require('@electric-sql/pglite-socket') as PGLiteS
 const PLACEHOLDER_PRIMARY_URL =
   'postgresql://placeholder:placeholder@127.0.0.1:5432/placeholder?sslmode=disable';
 
+/**
+ * Partial expression indexes on ContentNode managed via SQL migrations that
+ * Prisma Schema Language cannot natively represent.
+ */
+export const ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES: ReadonlySet<string> = new Set([
+  'ContentNode_photo_mediaId_idx',
+  'ContentNode_photo_url_idx',
+  'ContentNode_public_photos_createdAt_idx',
+]);
+
+const DROP_INDEX_STATEMENT_PATTERN =
+  /^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(?:"[^"]+"\.)?"([^"]+)"\s*$/i;
+
+/**
+ * Filters out `DROP INDEX` DDL statements emitted by `prisma migrate diff` for
+ * explicitly allowlisted partial expression indexes while preserving any real
+ * schema drift statements.
+ */
+export function filterAllowlistedDriftSql(
+  driftSql: string,
+  allowlistedIndexes: ReadonlySet<string> = ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES
+): string {
+  const statements = driftSql
+    .split(';')
+    .map((chunk) =>
+      chunk
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('--'))
+        .join('\n')
+        .trim()
+    )
+    .filter((stmt) => stmt.length > 0);
+
+  const remaining = statements.filter((stmt) => {
+    const match = DROP_INDEX_STATEMENT_PATTERN.exec(stmt);
+    if (!match) {
+      return true;
+    }
+    return !allowlistedIndexes.has(match[1]);
+  });
+
+  if (remaining.length === 0) {
+    return '';
+  }
+
+  return `${remaining.join(';\n')};`;
+}
+
 export interface PrismaCheckOptions {
   cwd?: string;
   schemaPath?: string;
@@ -412,7 +460,13 @@ export async function checkPrismaSchema(
           ],
           { cwd, env: diffEnv }
         );
-        driftSql = scriptRes.stdout.trim();
+        driftSql = filterAllowlistedDriftSql(scriptRes.stdout.trim());
+        if (driftSql === '') {
+          return {
+            diffCheckRes: { ...diffCheckRes, exitCode: 0 },
+            driftSql: '',
+          };
+        }
       }
 
       return { diffCheckRes, driftSql };

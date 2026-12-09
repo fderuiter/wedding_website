@@ -1,18 +1,8 @@
-export {
-  ASSET_METADATA_REGISTRY,
-  ASSET_METADATA_LIST,
-} from './assetMetadata';
-export {
-  ANIMATION_REGISTRY,
-  ANIMATION_PRESET_LIST,
-} from './animations';
-export {
-  LIGHTING_REGISTRY,
-  LIGHTING_PRESET_LIST,
-} from './lighting';
+export { ASSET_METADATA_REGISTRY } from './assetMetadata';
+export { ANIMATION_REGISTRY } from './animations';
+export { LIGHTING_REGISTRY } from './lighting';
 export {
   BACKDROP_REGISTRY,
-  BACKDROP_PRESET_LIST,
   MAX_PARTICLE_COUNT,
   type ParticleStyle,
 } from './backdrops';
