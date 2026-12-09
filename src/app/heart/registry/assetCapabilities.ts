@@ -1,59 +1,38 @@
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
+import {
+  SCENE_3D_ASSET_METADATA,
+  type Scene3DAssetPresetMeta,
+} from '@/lib/theme/scene3dPresets';
 
-export interface AssetCapabilityMetadata {
-  id: Scene3DAssetId;
-  label: string;
-  description: string;
+export interface AssetCapabilityMetadata extends Scene3DAssetPresetMeta {
   breakable: boolean;
   geometryType: 'ExtrudeGeometry' | 'TubeGeometry' | 'LatheGeometry';
-  supportsExtrusionDepth: boolean;
-  supportsBevel: boolean;
 }
 
 export const ASSET_CAPABILITY_REGISTRY: Record<Scene3DAssetId, AssetCapabilityMetadata> = {
   'extruded-heart': {
-    id: 'extruded-heart',
-    label: 'Extruded Heart',
-    description: 'Sculpted dual-tone heart with break-apart shards.',
+    ...SCENE_3D_ASSET_METADATA['extruded-heart'],
     breakable: true,
     geometryType: 'ExtrudeGeometry',
-    supportsExtrusionDepth: true,
-    supportsBevel: true,
   },
   'interlocked-rings': {
-    id: 'interlocked-rings',
-    label: 'Interlocked Rings',
-    description: 'Twin metallic bands symbolizing eternal union.',
+    ...SCENE_3D_ASSET_METADATA['interlocked-rings'],
     breakable: true,
     geometryType: 'TubeGeometry',
-    supportsExtrusionDepth: false,
-    supportsBevel: false,
   },
   'floral-crest': {
-    id: 'floral-crest',
-    label: 'Floral Crest',
-    description: 'Scalloped botanical medallion in layered relief.',
+    ...SCENE_3D_ASSET_METADATA['floral-crest'],
     breakable: false,
     geometryType: 'ExtrudeGeometry',
-    supportsExtrusionDepth: true,
-    supportsBevel: true,
   },
   'monogram-medallion': {
-    id: 'monogram-medallion',
-    label: 'Monogram Medallion',
-    description: 'Architectural wax-seal disc with framed rim.',
+    ...SCENE_3D_ASSET_METADATA['monogram-medallion'],
     breakable: false,
     geometryType: 'ExtrudeGeometry',
-    supportsExtrusionDepth: true,
-    supportsBevel: true,
   },
   'champagne-flutes': {
-    id: 'champagne-flutes',
-    label: 'Champagne Flutes',
-    description: 'Toasting crystal flutes turned on a procedural lathe.',
+    ...SCENE_3D_ASSET_METADATA['champagne-flutes'],
     breakable: true,
     geometryType: 'LatheGeometry',
-    supportsExtrusionDepth: false,
-    supportsBevel: false,
   },
 };

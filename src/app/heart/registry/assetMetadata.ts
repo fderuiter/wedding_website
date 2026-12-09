@@ -24,8 +24,6 @@ export const ASSET_METADATA_REGISTRY: Record<Scene3DAssetId, AssetPresetMetadata
     {} as Record<Scene3DAssetId, AssetPresetMetadata>,
   );
 
-export const ASSET_METADATA_LIST: AssetPresetMetadata[] = Object.values(ASSET_METADATA_REGISTRY);
-
 export function getAssetMetadata(assetId?: Scene3DAssetId | string | null): AssetPresetMetadata {
   if (
     typeof assetId === 'string' &&

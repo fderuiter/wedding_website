@@ -14,11 +14,12 @@ import {
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Icon } from '@/components/ui/Icon';
+import { withBasePath } from '@/lib/basePath';
 import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
 import {
   DEFAULT_SCENE_3D,
   SCENE_3D_TOKEN_KEYS,
-  clearScene3DScenePresetTokens,
+  clearScene3DPresetTokens,
   resolveScene3DConfig,
   type Scene3DAnimationId,
   type Scene3DAssetId,
@@ -500,7 +501,7 @@ export default function HeartClient({
       return;
     }
     const controller = new AbortController();
-    fetch('/api/admin/me', { signal: controller.signal })
+    fetch(withBasePath('/api/admin/me'), { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && typeof data === 'object' && data.isAdmin === true) {
@@ -569,7 +570,7 @@ export default function HeartClient({
     setIsSavingScene(true);
     setSaveStatus({ type: 'idle', message: '' });
     try {
-      const settingsUrl = '/api/admin/settings';
+      const settingsUrl = withBasePath('/api/admin/settings');
       const getRes = await fetch(settingsUrl);
       if (!getRes.ok) {
         throw new Error('Could not load current site settings.');
@@ -590,7 +591,7 @@ export default function HeartClient({
         activeScene3d.backdrop === themePresetDefaults.backdrop;
       const nextThemeTokens: Record<string, string> =
         pendingSceneReset && isAtThemeDefaults
-          ? clearScene3DScenePresetTokens(existingTokens)
+          ? clearScene3DPresetTokens(existingTokens)
           : {
             ...existingTokens,
             [SCENE_3D_TOKEN_KEYS.asset]: activeScene3d.asset,
