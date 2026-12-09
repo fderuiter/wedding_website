@@ -10,10 +10,14 @@ import {
   SCENE_3D_TOKEN_KEYS,
   applyScene3DPresetToConfig,
   clearScene3dAppearanceConfig,
+  clearScene3dPresetsConfig,
+  hasCustomScene3dAppearance,
+  hasCustomScene3dPresets,
   is3DTokenKey,
   matchScene3DPreset,
   resolveActiveScene3D,
   resolveEffective3DTokens,
+  updateScene3dConfigFromTokenKey,
   validate3DTokenValue,
 } from '../scene3d';
 import { THEME_PRESET_KEYS, getPresetTokens } from '../presets';
@@ -82,8 +86,29 @@ describe('scene3d token bounds, presets, and validation', () => {
     expect(goodParse.success).toBe(true);
   });
 
-  it('resolves all 27 bounded --3d-* tokens for the classic preset', () => {
-    expect(Object.keys(resolveEffective3DTokens('classic', undefined))).toHaveLength(27);
+  it('resolves all 27 bounded style tokens plus 4 --3d-scene-* preset tokens', () => {
+    const classicEffective = resolveEffective3DTokens('classic', undefined);
+    expect(Object.keys(classicEffective)).toHaveLength(31);
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.asset]).toBe('extruded-heart');
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.animation]).toBe('classic-spin');
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.lighting]).toBe('candlelight-studio');
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('starlight-noir');
+
+    const romanticEffective = resolveEffective3DTokens('romantic', {
+      [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings',
+    });
+    expect(romanticEffective[SCENE_3D_TOKEN_KEYS.asset]).toBe('interlocked-rings');
+    expect(romanticEffective[SCENE_3D_TOKEN_KEYS.animation]).toBe('heartbeat-pulse');
+    expect(romanticEffective[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('blush-velvet');
+
+    // Canonical scene3dConfig takes precedence over legacy customTokens in resolveEffective3DTokens
+    const canonicalEffective = resolveEffective3DTokens(
+      'romantic',
+      { [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings' },
+      { schemaVersion: 1, asset: 'floral-crest', backdrop: 'midnight-petals' },
+    );
+    expect(canonicalEffective[SCENE_3D_TOKEN_KEYS.asset]).toBe('floral-crest');
+    expect(canonicalEffective[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('midnight-petals');
   });
 
   it('applies curated 3D preset onto canonical scene3dConfig sparsely and matches active preset', () => {
@@ -104,12 +129,38 @@ describe('scene3d token bounds, presets, and validation', () => {
     const effective = resolveEffective3DTokens('classic', undefined, updated);
     expect(matchScene3DPreset(effective)).toBe('soft-rose');
 
-    const clearedAppearance = clearScene3dAppearanceConfig(updated);
-    expect(clearedAppearance).toEqual({
+    const clearedStyle = clearScene3dAppearanceConfig(updated);
+    expect(clearedStyle).toEqual({
       schemaVersion: 1,
       asset: 'interlocked-rings',
       backdrop: 'blush-velvet',
     });
+    expect(hasCustomScene3dAppearance(clearedStyle)).toBe(false);
+    expect(hasCustomScene3dPresets(clearedStyle)).toBe(true);
+
+    const clearedScenePresets = clearScene3dPresetsConfig(updated);
+    expect(clearedScenePresets.asset).toBeUndefined();
+    expect(clearedScenePresets.backdrop).toBeUndefined();
+    expect(clearedScenePresets.material?.metalness).toBe(0.35);
+    expect(hasCustomScene3dAppearance(clearedScenePresets)).toBe(true);
+    expect(hasCustomScene3dPresets(clearedScenePresets)).toBe(false);
+
+    // Updating a scene preset to match the active theme preset default omits it sparsely
+    const updatedMotion = updateScene3dConfigFromTokenKey(
+      clearedStyle,
+      SCENE_3D_TOKEN_KEYS.animation,
+      'gentle-float',
+      'classic',
+    );
+    expect(updatedMotion.animation).toBe('gentle-float');
+    const resetMotionToDefault = updateScene3dConfigFromTokenKey(
+      updatedMotion,
+      SCENE_3D_TOKEN_KEYS.animation,
+      'classic-spin',
+      'classic',
+    );
+    expect(resetMotionToDefault.animation).toBeUndefined();
+    expect('animation' in resetMotionToDefault).toBe(false);
   });
 
   it('translates legacy scene3dConfig preset IDs into canonical IDs via normalizeScene3dConfig and resolveActiveScene3D', () => {

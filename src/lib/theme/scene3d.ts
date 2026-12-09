@@ -455,6 +455,10 @@ export function is3DAppearanceTokenKey(key: string): boolean {
   return Object.prototype.hasOwnProperty.call(SCENE_3D_TOKEN_BOUNDS, key);
 }
 
+function is3DScenePresetTokenKey(key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(SCENE_3D_ENUM_VALIDATORS, key);
+}
+
 export function validate3DTokenValue(key: string, value: string): string | null {
   if (!is3DTokenKey(key)) return null;
 
@@ -733,6 +737,22 @@ export function hasCustomScene3dAppearance(
   return Object.keys(legacyTokens).some((key) => is3DAppearanceTokenKey(key));
 }
 
+export function hasCustomScene3dPresets(
+  scene3dConfig: Scene3dConfig | null | undefined,
+  legacyTokens?: Record<string, string>,
+): boolean {
+  const normalized = normalizeScene3dConfig(scene3dConfig);
+  const hasConfigPresets = Boolean(
+    normalized.asset !== undefined ||
+      normalized.animation !== undefined ||
+      normalized.lightingPreset !== undefined ||
+      normalized.backdrop !== undefined,
+  );
+  if (hasConfigPresets) return true;
+  if (!legacyTokens) return false;
+  return Object.keys(legacyTokens).some((key) => is3DScenePresetTokenKey(key));
+}
+
 export function applyScene3DPresetToConfig(
   currentConfig: Scene3dConfig | null | undefined,
   presetId: Scene3DPresetId,
@@ -765,7 +785,34 @@ export function updateScene3dConfigFromTokenKey(
   );
   const patch = extractScene3dConfigFromTokens({ [tokenKey]: tokenValue });
   const merged = mergeScene3dConfigs(patch, baseConfig);
-  return stripPresetDefaultAppearanceFromConfig(merged, activeThemePreset);
+  const stripped = stripPresetDefaultAppearanceFromConfig(merged, activeThemePreset);
+
+  if (!is3DScenePresetTokenKey(tokenKey)) {
+    return stripped;
+  }
+
+  const presetSceneDefaults = resolveScene3DConfig(
+    getPresetTokens(activeThemePreset, 'light'),
+    DEFAULT_SCENE_3D,
+  );
+  const {
+    asset,
+    animation,
+    lightingPreset,
+    backdrop,
+    ...rest
+  } = stripped;
+  return {
+    ...rest,
+    ...(asset !== undefined && asset !== presetSceneDefaults.asset ? { asset } : {}),
+    ...(animation !== undefined && animation !== presetSceneDefaults.animation
+      ? { animation }
+      : {}),
+    ...(lightingPreset !== undefined && lightingPreset !== presetSceneDefaults.lighting
+      ? { lightingPreset }
+      : {}),
+    ...(backdrop !== undefined && backdrop !== presetSceneDefaults.backdrop ? { backdrop } : {}),
+  };
 }
 
 export function clearScene3dAppearanceConfig(
@@ -784,6 +831,23 @@ export function clearScene3dAppearanceConfig(
       ? { lightingPreset: baseConfig.lightingPreset }
       : {}),
     ...(baseConfig.backdrop !== undefined ? { backdrop: baseConfig.backdrop } : {}),
+  };
+}
+
+export function clearScene3dPresetsConfig(
+  currentConfig: Scene3dConfig | null | undefined,
+  legacyTokens?: Record<string, string>,
+): Scene3dConfig {
+  const baseConfig = mergeScene3dConfigs(
+    normalizeScene3dConfig(currentConfig),
+    extractScene3dConfigFromTokens(legacyTokens),
+  );
+  return {
+    ...DEFAULT_SCENE3D_CONFIG,
+    ...(baseConfig.material ? { material: baseConfig.material } : {}),
+    ...(baseConfig.extrusion ? { extrusion: baseConfig.extrusion } : {}),
+    ...(baseConfig.lighting ? { lighting: baseConfig.lighting } : {}),
+    ...(baseConfig.physics ? { physics: baseConfig.physics } : {}),
   };
 }
 
@@ -809,5 +873,10 @@ export function resolveEffective3DTokens(
       resolved[key] = presetDefaults[key] as string;
     }
   }
+  const effectiveScene = resolveActiveScene3D(scene3dConfig, customTokens, activeThemePreset);
+  resolved[SCENE_3D_TOKEN_KEYS.asset] = effectiveScene.asset;
+  resolved[SCENE_3D_TOKEN_KEYS.animation] = effectiveScene.animation;
+  resolved[SCENE_3D_TOKEN_KEYS.lighting] = effectiveScene.lighting;
+  resolved[SCENE_3D_TOKEN_KEYS.backdrop] = effectiveScene.backdrop;
   return resolved;
 }

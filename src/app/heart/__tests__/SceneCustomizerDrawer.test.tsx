@@ -466,4 +466,72 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
       material: { metalness: 0.45 },
     });
   });
+
+  it('prefixes /api/admin/me and /api/admin/settings with NEXT_PUBLIC_BASE_PATH on subpath deployments', async () => {
+    const previousBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+    process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+
+    const mockFetch = jest.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/wedding_website/demo/api/admin/me') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ isAdmin: true }),
+        });
+      }
+      if (url === '/wedding_website/demo/api/admin/settings' && (!init || init.method !== 'PUT')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              id: 'global',
+              themePreset: 'classic',
+              themeTokens: {},
+            }),
+        });
+      }
+      if (url === '/wedding_website/demo/api/admin/settings' && init?.method === 'PUT') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ id: 'global' }),
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+    });
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      render(<HeartClient partner1Name="Clara" partner2Name="Daniel" />);
+
+      await waitFor(() => {
+        expect(mockFetch).toHaveBeenCalledWith(
+          '/wedding_website/demo/api/admin/me',
+          expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        );
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Save for Guests' })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Interlocked Rings' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Save for Guests' }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Scene presets saved for guests.')).toBeInTheDocument();
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith('/wedding_website/demo/api/admin/settings');
+      expect(mockFetch).toHaveBeenCalledWith(
+        '/wedding_website/demo/api/admin/settings',
+        expect.objectContaining({ method: 'PUT' }),
+      );
+    } finally {
+      if (previousBasePath === undefined) {
+        delete process.env.NEXT_PUBLIC_BASE_PATH;
+      } else {
+        process.env.NEXT_PUBLIC_BASE_PATH = previousBasePath;
+      }
+    }
+  });
 });

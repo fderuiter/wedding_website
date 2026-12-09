@@ -14,6 +14,7 @@ import {
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Icon } from '@/components/ui/Icon';
+import { withBasePath } from '@/lib/basePath';
 import {
   extractScene3dConfigFromTokens,
   mergeScene3dConfigs,
@@ -502,7 +503,7 @@ export default function HeartClient({
       return;
     }
     const controller = new AbortController();
-    fetch('/api/admin/me', { signal: controller.signal })
+    fetch(withBasePath('/api/admin/me'), { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && typeof data === 'object' && data.isAdmin === true) {
@@ -571,7 +572,7 @@ export default function HeartClient({
     setIsSavingScene(true);
     setSaveStatus({ type: 'idle', message: '' });
     try {
-      const settingsUrl = '/api/admin/settings';
+      const settingsUrl = withBasePath('/api/admin/settings');
       const getRes = await fetch(settingsUrl);
       if (!getRes.ok) {
         throw new Error('Could not load current site settings.');
