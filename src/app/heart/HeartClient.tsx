@@ -14,15 +14,19 @@ import {
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Icon } from '@/components/ui/Icon';
+import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
 import {
+  DEFAULT_SCENE_3D,
   SCENE_3D_TOKEN_KEYS,
+  clearScene3DScenePresetTokens,
+  resolveScene3DConfig,
   type Scene3DAnimationId,
   type Scene3DAssetId,
   type Scene3DBackdropId,
   type Scene3DLightingId,
   type ThemeScene3D,
 } from '@/lib/theme/scene3d';
-import type { ThemePreset } from '@/lib/theme/presets';
+import { getPresetTokens, type ThemePreset } from '@/lib/theme/presets';
 import type { PerformanceTier } from './components/HeartScene';
 import { AssetFallbackSvg } from './components/AssetFallbackSvg';
 import { ASSET_METADATA_REGISTRY, BACKDROP_REGISTRY } from './registry';
@@ -451,6 +455,7 @@ export default function HeartClient({
   const [hasSceneError, setHasSceneError] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [sceneOverrides, setSceneOverrides] = useState<Partial<ThemeScene3D>>({});
+  const [pendingSceneReset, setPendingSceneReset] = useState(false);
   const [detectedAdmin, setDetectedAdmin] = useState(false);
   const [isSavingScene, setIsSavingScene] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{
@@ -468,6 +473,11 @@ export default function HeartClient({
   );
 
   const isAdmin = isAdminProp ?? (Boolean(demo?.isDemoMode) || detectedAdmin);
+
+  const themePresetDefaults = useMemo<ThemeScene3D>(
+    () => resolveScene3DConfig(getPresetTokens(themePreset), DEFAULT_SCENE_3D),
+    [themePreset],
+  );
 
   const activeScene3d = useMemo<ThemeScene3D>(
     () => ({
@@ -528,24 +538,29 @@ export default function HeartClient({
   }, []);
   const handleSelectAsset = useCallback((asset: Scene3DAssetId) => {
     setSceneOverrides((prev) => ({ ...prev, asset }));
+    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleSelectAnimation = useCallback((animation: Scene3DAnimationId) => {
     setSceneOverrides((prev) => ({ ...prev, animation }));
+    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleSelectLighting = useCallback((lightingId: Scene3DLightingId) => {
     setSceneOverrides((prev) => ({ ...prev, lighting: lightingId }));
+    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleSelectBackdrop = useCallback((backdrop: Scene3DBackdropId) => {
     setSceneOverrides((prev) => ({ ...prev, backdrop }));
+    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleResetSceneDefaults = useCallback(() => {
-    setSceneOverrides({});
+    setSceneOverrides(themePresetDefaults);
+    setPendingSceneReset(true);
     setSaveStatus({ type: 'success', message: 'Reset to theme defaults.' });
-  }, []);
+  }, [themePresetDefaults]);
 
   const handleSaveForGuests = useCallback(async () => {
     if (!isAdmin || isSavingScene || typeof fetch !== 'function') return;
@@ -566,13 +581,21 @@ export default function HeartClient({
         currentSettings?.themeTokens && typeof currentSettings.themeTokens === 'object'
           ? (currentSettings.themeTokens as Record<string, string>)
           : {};
-      const nextThemeTokens: Record<string, string> = {
-        ...existingTokens,
-        [SCENE_3D_TOKEN_KEYS.asset]: activeScene3d.asset,
-        [SCENE_3D_TOKEN_KEYS.animation]: activeScene3d.animation,
-        [SCENE_3D_TOKEN_KEYS.lighting]: activeScene3d.lighting,
-        [SCENE_3D_TOKEN_KEYS.backdrop]: activeScene3d.backdrop,
-      };
+      const isAtThemeDefaults =
+        activeScene3d.asset === themePresetDefaults.asset &&
+        activeScene3d.animation === themePresetDefaults.animation &&
+        activeScene3d.lighting === themePresetDefaults.lighting &&
+        activeScene3d.backdrop === themePresetDefaults.backdrop;
+      const nextThemeTokens: Record<string, string> =
+        pendingSceneReset && isAtThemeDefaults
+          ? clearScene3DScenePresetTokens(existingTokens)
+          : {
+            ...existingTokens,
+            [SCENE_3D_TOKEN_KEYS.asset]: activeScene3d.asset,
+            [SCENE_3D_TOKEN_KEYS.animation]: activeScene3d.animation,
+            [SCENE_3D_TOKEN_KEYS.lighting]: activeScene3d.lighting,
+            [SCENE_3D_TOKEN_KEYS.backdrop]: activeScene3d.backdrop,
+          };
       const putRes = await fetch(settingsUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -584,8 +607,12 @@ export default function HeartClient({
       if (!putRes.ok) {
         throw new Error('Failed to save 3D scene presets.');
       }
-      setPreviewConfig?.({ themeTokens: nextThemeTokens });
+      setPreviewConfig?.({
+        themeTokens: nextThemeTokens,
+        scene3dConfig: { ...DEFAULT_SCENE3D_CONFIG },
+      });
       setSceneOverrides({});
+      setPendingSceneReset(false);
       setSaveStatus({ type: 'success', message: 'Scene presets saved for guests.' });
     } catch (error) {
       setSaveStatus({
@@ -595,7 +622,14 @@ export default function HeartClient({
     } finally {
       setIsSavingScene(false);
     }
-  }, [isAdmin, isSavingScene, activeScene3d, setPreviewConfig]);
+  }, [
+    isAdmin,
+    isSavingScene,
+    activeScene3d,
+    themePresetDefaults,
+    pendingSceneReset,
+    setPreviewConfig,
+  ]);
 
   const handleReset = () => {
     const recoveringFromFailure = isContextLost || hasSceneError;

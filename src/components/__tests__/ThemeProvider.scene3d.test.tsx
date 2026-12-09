@@ -109,13 +109,17 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
     expect(el.getAttribute('data-break-threshold')).toBe('1000');
   });
 
-  it('prefers scene3dConfig over legacy --3d-* tokens while falling back for omitted fields', () => {
+  it('prefers explicit --3d-* tokens over legacy scene3dConfig while falling back for omitted fields and translating legacy preset IDs', () => {
     function PrecedenceProbe() {
-      const { metalness, roughness, extrusion, lighting, scene3dConfig } = useTheme();
+      const { metalness, roughness, extrusion, lighting, scene3d, scene3dConfig } = useTheme();
       return (
         <div
           data-testid="scene3d-precedence-probe"
-          data-asset={scene3dConfig.asset ?? ''}
+          data-legacy-asset={scene3dConfig.asset ?? ''}
+          data-scene-asset={scene3d.asset}
+          data-scene-animation={scene3d.animation}
+          data-scene-lighting={scene3d.lighting}
+          data-scene-backdrop={scene3d.backdrop}
           data-metalness={metalness}
           data-roughness={roughness}
           data-bevel-segments={extrusion.bevelSegments}
@@ -134,11 +138,15 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
             '--3d-roughness': '0.4',
             '--3d-extrusion-depth': '2.2',
             '--3d-extrusion-bevel-segments': '2',
+            '--3d-scene-backdrop': 'midnight-petals',
           },
           scene3dConfig: {
             schemaVersion: 1,
             asset: 'rings',
-            material: { metalness: 0.75 },
+            animation: 'pulse',
+            lightingPreset: 'warm-sunset',
+            environmentPreset: 'sunset-glow',
+            material: { metalness: 0.75, envMapIntensity: 2.1 },
             extrusion: { bevelSegments: 7 },
             lighting: { ambientIntensity: 1.25 },
           },
@@ -149,12 +157,18 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
     );
 
     const el = getByTestId('scene3d-precedence-probe');
-    expect(el.getAttribute('data-asset')).toBe('rings');
-    expect(el.getAttribute('data-metalness')).toBe('0.75');
+    expect(el.getAttribute('data-legacy-asset')).toBe('rings');
+    // Explicit --3d-* tokens override legacy scene3dConfig
+    expect(el.getAttribute('data-metalness')).toBe('0.3');
     expect(el.getAttribute('data-roughness')).toBe('0.4');
-    expect(el.getAttribute('data-bevel-segments')).toBe('7');
+    expect(el.getAttribute('data-bevel-segments')).toBe('2');
     expect(el.getAttribute('data-depth')).toBe('2.2');
+    expect(el.getAttribute('data-scene-backdrop')).toBe('midnight-petals');
+    // Omitted --3d-* tokens fall back to legacy scene3dConfig (and one-way preset translation)
     expect(el.getAttribute('data-ambient')).toBe('1.25');
+    expect(el.getAttribute('data-scene-asset')).toBe('interlocked-rings');
+    expect(el.getAttribute('data-scene-animation')).toBe('heartbeat-pulse');
+    expect(el.getAttribute('data-scene-lighting')).toBe('golden-hour-garden');
   });
 
   it('updates 3D tokens in real time via DRAFT_UPDATE messages and restores defaults when cleared', () => {

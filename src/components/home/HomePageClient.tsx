@@ -45,6 +45,9 @@ import {
 
 import { isFeatureEnabled } from '@/lib/modules';
 import { useTheme } from '@/components/ThemeProvider';
+import { DEFAULT_SCENE_3D } from '@/lib/theme/scene3d';
+import { AssetFallbackSvg } from '@/app/heart/components/AssetFallbackSvg';
+import { BACKDROP_REGISTRY } from '@/app/heart/registry';
 import {
   resolveHeart2DSceneStyle,
   SculptedHeartSvg,
@@ -323,7 +326,11 @@ export default function HomePageClient({
     metalness,
     roughness,
     glowFilter,
+    scene3d: themeScene3d,
   } = useTheme();
+  const activeScene3d = themeScene3d ?? DEFAULT_SCENE_3D;
+  const activeShowcaseBackdrop =
+    BACKDROP_REGISTRY[activeScene3d.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
   const heartShowcaseSceneStyle = useMemo(
     () =>
       resolveHeart2DSceneStyle({
@@ -884,6 +891,8 @@ export default function HomePageClient({
                 <motion.div
                   data-testid="home-heart-showcase-card"
                   data-theme-preset={heartShowcaseSceneStyle.preset}
+                  data-scene-asset={activeScene3d.asset}
+                  data-scene-backdrop={activeScene3d.backdrop}
                   className="w-full max-w-[920px] mx-auto mt-12 sm:mt-14"
                   variants={fadeUp}
                   initial="hidden"
@@ -894,21 +903,34 @@ export default function HomePageClient({
                     <div className="md:col-span-5">
                       <div
                         aria-hidden="true"
+                        data-testid="home-heart-showcase-artwork"
                         className="relative aspect-square w-full max-w-[280px] mx-auto md:max-w-none rounded-2xl overflow-hidden flex items-center justify-center shadow-inner"
-                        style={{ background: heartShowcaseSceneStyle.backdropBackground }}
+                        style={{ background: activeShowcaseBackdrop.backgroundStyle }}
                       >
                         <ThemedHeartBackdrop
                           sceneStyle={heartShowcaseSceneStyle}
                           variant="card"
                         />
                         <div className="relative z-10 w-44 h-44 sm:w-48 sm:h-48 flex items-center justify-center">
-                          <SculptedHeartSvg
-                            sceneStyle={heartShowcaseSceneStyle}
-                            animated={false}
-                            className="w-full h-full"
-                            width={192}
-                            height={182}
-                          />
+                          {activeScene3d.asset === 'extruded-heart' ? (
+                            <SculptedHeartSvg
+                              sceneStyle={heartShowcaseSceneStyle}
+                              animated={false}
+                              className="w-full h-full"
+                              width={192}
+                              height={182}
+                            />
+                          ) : (
+                            <AssetFallbackSvg
+                              assetPreset={activeScene3d.asset}
+                              primaryColor={themePrimary}
+                              secondaryColor={themeSecondary}
+                              className="w-full h-full"
+                              width={192}
+                              height={182}
+                              style={{ filter: heartShowcaseSceneStyle.svgFilter }}
+                            />
+                          )}
                           {(partner1Display || partner2Display) && (
                             <span className="absolute inset-0 flex items-center justify-center pb-3 px-6 text-center font-serif text-lg sm:text-xl font-semibold text-white tracking-tight drop-shadow-[0_1px_2px_rgba(0,0,0,0.55)]">
                               {partner1Display && partner2Display

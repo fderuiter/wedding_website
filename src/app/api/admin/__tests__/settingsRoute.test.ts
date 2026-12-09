@@ -1578,6 +1578,42 @@ describe('toAppConfigDbPayload mapper', () => {
     expect(snapshotCall.data.data.scene3dConfig).toEqual(customScene3d);
   });
 
+  it('clears stale scene3dConfig overrides on PUT when saving 3D appearance tokens', async () => {
+    jest.clearAllMocks();
+    mockIsAdminRequest.mockResolvedValue(true);
+    const staleScene3d = {
+      schemaVersion: 1 as const,
+      asset: 'rings' as const,
+      material: { metalness: 0.7 },
+    };
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      scene3dConfig: staleScene3d,
+    });
+    (mockPrisma.appConfig.update as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      themeTokens: { '--3d-metalness': '0.35' },
+      scene3dConfig: { schemaVersion: 1 },
+    });
+
+    const req = makeAuthReq({
+      ...validConfigData,
+      themeTokens: { '--3d-metalness': '0.35' },
+      scene3dConfig: staleScene3d,
+    });
+    const res = await PUT(req);
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.appConfig.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          themeTokens: { '--3d-metalness': '0.35' },
+          scene3dConfig: { schemaVersion: 1 },
+        }),
+      }),
+    );
+  });
+
   it('returns 400 on PUT when scene3dConfig violates budgets or includes unsafe keys', async () => {
     jest.clearAllMocks();
     mockIsAdminRequest.mockResolvedValue(true);

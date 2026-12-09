@@ -9,6 +9,7 @@ import {
 } from '@/lib/theme/presets';
 import {
   DEFAULT_SCENE_3D,
+  mapLegacyScene3dConfigToScene3D,
   resolveScene3DConfig,
   type ThemeScene3D,
 } from '@/lib/theme/scene3d';
@@ -358,16 +359,23 @@ function parseTokenNum(
 }
 
 function resolveScene3dNum(
-  configVal: number | undefined,
   tokenVal: string | undefined,
+  configVal: number | undefined,
+  presetTokenVal: string | undefined,
   fallback: number,
   range: NumericRange,
   options?: { integer?: boolean },
 ): number {
-  if (configVal !== undefined) {
+  if (typeof tokenVal === 'string' && tokenVal.trim() !== '') {
+    const parsed = parseFloat(tokenVal);
+    if (Number.isFinite(parsed)) {
+      return clampScene3dNumber(parsed, range, fallback, options);
+    }
+  }
+  if (configVal !== undefined && Number.isFinite(configVal)) {
     return clampScene3dNumber(configVal, range, fallback, options);
   }
-  return parseTokenNum(tokenVal, fallback, range, options);
+  return parseTokenNum(presetTokenVal, fallback, range, options);
 }
 
 function parseTokenBool(val: string | undefined, fallback: boolean): boolean {
@@ -376,6 +384,23 @@ function parseTokenBool(val: string | undefined, fallback: boolean): boolean {
   if (clean === 'true') return true;
   if (clean === 'false') return false;
   return fallback;
+}
+
+function resolveScene3dBool(
+  tokenVal: string | undefined,
+  configVal: boolean | undefined,
+  presetTokenVal: string | undefined,
+  fallback: boolean,
+): boolean {
+  if (typeof tokenVal === 'string') {
+    const clean = tokenVal.trim().toLowerCase();
+    if (clean === 'true') return true;
+    if (clean === 'false') return false;
+  }
+  if (configVal !== undefined) {
+    return configVal;
+  }
+  return parseTokenBool(presetTokenVal, fallback);
 }
 
 export function ThemeProvider({ 
@@ -596,13 +621,14 @@ export function ThemeProvider({
   const themePreset = config?.themePreset;
   const themeTokens = config?.themeTokens;
 
+  const basePresetTokens = useMemo(() => getPresetTokens(themePreset), [themePreset]);
+
   const activePresetTokens = useMemo(() => {
-    const base = getPresetTokens(themePreset);
     if (themeTokens && typeof themeTokens === 'object') {
-      return { ...base, ...themeTokens };
+      return { ...basePresetTokens, ...themeTokens };
     }
-    return base;
-  }, [themePreset, themeTokens]);
+    return basePresetTokens;
+  }, [basePresetTokens, themeTokens]);
 
   const fontHeading = sanitizeFontToken(config?.fontHeading, activePresetTokens['--font-heading']);
   const fontBody = sanitizeFontToken(config?.fontBody, activePresetTokens['--font-body']);
@@ -614,20 +640,23 @@ export function ThemeProvider({
   );
 
   const metalness = resolveScene3dNum(
+    themeTokens?.['--3d-metalness'],
     scene3dConfig.material?.metalness,
-    activePresetTokens['--3d-metalness'],
+    basePresetTokens['--3d-metalness'],
     1,
     SCENE3D_BOUNDS.material.metalness,
   );
   const roughness = resolveScene3dNum(
+    themeTokens?.['--3d-roughness'],
     scene3dConfig.material?.roughness,
-    activePresetTokens['--3d-roughness'],
+    basePresetTokens['--3d-roughness'],
     0.2,
     SCENE3D_BOUNDS.material.roughness,
   );
   const envMapIntensity = resolveScene3dNum(
+    themeTokens?.['--3d-env-map-intensity'],
     scene3dConfig.material?.envMapIntensity,
-    activePresetTokens['--3d-env-map-intensity'],
+    basePresetTokens['--3d-env-map-intensity'],
     1.2,
     SCENE3D_BOUNDS.material.envMapIntensity,
   );
@@ -654,163 +683,193 @@ export function ThemeProvider({
 
   const physics = useMemo<ThemePhysics>(() => ({
     accessibilityImpulse: resolveScene3dNum(
+      themeTokens?.['--3d-physics-accessibility-impulse'],
       scene3dConfig.physics?.accessibilityImpulse,
-      activePresetTokens['--3d-physics-accessibility-impulse'],
+      basePresetTokens['--3d-physics-accessibility-impulse'],
       PHYSICS_CONSTANTS.ACCESSIBILITY_IMPULSE,
       SCENE3D_BOUNDS.physics.accessibilityImpulse,
     ),
     dragVelocityMultiplier: resolveScene3dNum(
+      themeTokens?.['--3d-physics-drag-velocity-multiplier'],
       scene3dConfig.physics?.dragVelocityMultiplier,
-      activePresetTokens['--3d-physics-drag-velocity-multiplier'],
+      basePresetTokens['--3d-physics-drag-velocity-multiplier'],
       PHYSICS_CONSTANTS.DRAG_VELOCITY_MULTIPLIER,
       SCENE3D_BOUNDS.physics.dragVelocityMultiplier,
     ),
     bumpImpulseY: resolveScene3dNum(
+      themeTokens?.['--3d-physics-bump-impulse-y'],
       scene3dConfig.physics?.bumpImpulseY,
-      activePresetTokens['--3d-physics-bump-impulse-y'],
+      basePresetTokens['--3d-physics-bump-impulse-y'],
       PHYSICS_CONSTANTS.BUMP_IMPULSE_Y,
       SCENE3D_BOUNDS.physics.bumpImpulseY,
     ),
     bumpImpulseRandomMultiplier: resolveScene3dNum(
+      themeTokens?.['--3d-physics-bump-impulse-random-multiplier'],
       scene3dConfig.physics?.bumpImpulseRandomMultiplier,
-      activePresetTokens['--3d-physics-bump-impulse-random-multiplier'],
+      basePresetTokens['--3d-physics-bump-impulse-random-multiplier'],
       PHYSICS_CONSTANTS.BUMP_IMPULSE_RANDOM_MULTIPLIER,
       SCENE3D_BOUNDS.physics.bumpImpulseRandomMultiplier,
     ),
     breakForceThreshold: resolveScene3dNum(
+      themeTokens?.['--3d-physics-break-force-threshold'],
       scene3dConfig.physics?.breakForceThreshold,
-      activePresetTokens['--3d-physics-break-force-threshold'],
+      basePresetTokens['--3d-physics-break-force-threshold'],
       PHYSICS_CONSTANTS.BREAK_FORCE_THRESHOLD,
       SCENE3D_BOUNDS.physics.breakForceThreshold,
     ),
     explosionImpulseLeft: {
       x: resolveScene3dNum(
+        themeTokens?.['--3d-physics-explosion-impulse-left-x'],
         scene3dConfig.physics?.explosionImpulseLeft?.x,
-        activePresetTokens['--3d-physics-explosion-impulse-left-x'],
+        basePresetTokens['--3d-physics-explosion-impulse-left-x'],
         PHYSICS_CONSTANTS.EXPLOSION_IMPULSE_LEFT.x,
         SCENE3D_BOUNDS.physics.explosionImpulseAxis,
       ),
       y: resolveScene3dNum(
+        themeTokens?.['--3d-physics-explosion-impulse-left-y'],
         scene3dConfig.physics?.explosionImpulseLeft?.y,
-        activePresetTokens['--3d-physics-explosion-impulse-left-y'],
+        basePresetTokens['--3d-physics-explosion-impulse-left-y'],
         PHYSICS_CONSTANTS.EXPLOSION_IMPULSE_LEFT.y,
         SCENE3D_BOUNDS.physics.explosionImpulseAxis,
       ),
       z: resolveScene3dNum(
+        themeTokens?.['--3d-physics-explosion-impulse-left-z'],
         scene3dConfig.physics?.explosionImpulseLeft?.z,
-        activePresetTokens['--3d-physics-explosion-impulse-left-z'],
+        basePresetTokens['--3d-physics-explosion-impulse-left-z'],
         PHYSICS_CONSTANTS.EXPLOSION_IMPULSE_LEFT.z,
         SCENE3D_BOUNDS.physics.explosionImpulseAxis,
       ),
     },
     explosionImpulseRight: {
       x: resolveScene3dNum(
+        themeTokens?.['--3d-physics-explosion-impulse-right-x'],
         scene3dConfig.physics?.explosionImpulseRight?.x,
-        activePresetTokens['--3d-physics-explosion-impulse-right-x'],
+        basePresetTokens['--3d-physics-explosion-impulse-right-x'],
         PHYSICS_CONSTANTS.EXPLOSION_IMPULSE_RIGHT.x,
         SCENE3D_BOUNDS.physics.explosionImpulseAxis,
       ),
       y: resolveScene3dNum(
+        themeTokens?.['--3d-physics-explosion-impulse-right-y'],
         scene3dConfig.physics?.explosionImpulseRight?.y,
-        activePresetTokens['--3d-physics-explosion-impulse-right-y'],
+        basePresetTokens['--3d-physics-explosion-impulse-right-y'],
         PHYSICS_CONSTANTS.EXPLOSION_IMPULSE_RIGHT.y,
         SCENE3D_BOUNDS.physics.explosionImpulseAxis,
       ),
       z: resolveScene3dNum(
+        themeTokens?.['--3d-physics-explosion-impulse-right-z'],
         scene3dConfig.physics?.explosionImpulseRight?.z,
-        activePresetTokens['--3d-physics-explosion-impulse-right-z'],
+        basePresetTokens['--3d-physics-explosion-impulse-right-z'],
         PHYSICS_CONSTANTS.EXPLOSION_IMPULSE_RIGHT.z,
         SCENE3D_BOUNDS.physics.explosionImpulseAxis,
       ),
     },
     explosionTorqueStrength: resolveScene3dNum(
+      themeTokens?.['--3d-physics-explosion-torque-strength'],
       scene3dConfig.physics?.explosionTorqueStrength,
-      activePresetTokens['--3d-physics-explosion-torque-strength'],
+      basePresetTokens['--3d-physics-explosion-torque-strength'],
       PHYSICS_CONSTANTS.EXPLOSION_TORQUE_STRENGTH,
       SCENE3D_BOUNDS.physics.explosionTorqueStrength,
     ),
     returnForceMultiplier: resolveScene3dNum(
+      themeTokens?.['--3d-physics-return-force-multiplier'],
       scene3dConfig.physics?.returnForceMultiplier,
-      activePresetTokens['--3d-physics-return-force-multiplier'],
+      basePresetTokens['--3d-physics-return-force-multiplier'],
       PHYSICS_CONSTANTS.RETURN_FORCE_MULTIPLIER,
       SCENE3D_BOUNDS.physics.returnForceMultiplier,
     ),
     pulseSpeedDragging: resolveScene3dNum(
+      themeTokens?.['--3d-physics-pulse-speed-dragging'],
       scene3dConfig.physics?.pulseSpeedDragging,
-      activePresetTokens['--3d-physics-pulse-speed-dragging'],
+      basePresetTokens['--3d-physics-pulse-speed-dragging'],
       PHYSICS_CONSTANTS.PULSE_SPEED_DRAGGING,
       SCENE3D_BOUNDS.physics.pulseSpeedDragging,
     ),
     pulseSpeedIdle: resolveScene3dNum(
+      themeTokens?.['--3d-physics-pulse-speed-idle'],
       scene3dConfig.physics?.pulseSpeedIdle,
-      activePresetTokens['--3d-physics-pulse-speed-idle'],
+      basePresetTokens['--3d-physics-pulse-speed-idle'],
       PHYSICS_CONSTANTS.PULSE_SPEED_IDLE,
       SCENE3D_BOUNDS.physics.pulseSpeedIdle,
     ),
     pulseScaleMultiplier: resolveScene3dNum(
+      themeTokens?.['--3d-physics-pulse-scale-multiplier'],
       scene3dConfig.physics?.pulseScaleMultiplier,
-      activePresetTokens['--3d-physics-pulse-scale-multiplier'],
+      basePresetTokens['--3d-physics-pulse-scale-multiplier'],
       PHYSICS_CONSTANTS.PULSE_SCALE_MULTIPLIER,
       SCENE3D_BOUNDS.physics.pulseScaleMultiplier,
     ),
     idleRotationSpeed: resolveScene3dNum(
+      themeTokens?.['--3d-physics-idle-rotation-speed'],
       scene3dConfig.physics?.idleRotationSpeed,
-      activePresetTokens['--3d-physics-idle-rotation-speed'],
+      basePresetTokens['--3d-physics-idle-rotation-speed'],
       PHYSICS_CONSTANTS.IDLE_ROTATION_SPEED,
       SCENE3D_BOUNDS.physics.idleRotationSpeed,
     ),
-  }), [activePresetTokens, scene3dConfig]);
+  }), [basePresetTokens, themeTokens, scene3dConfig]);
 
   const extrusion = useMemo<ThemeExtrusion>(() => ({
     depth: resolveScene3dNum(
+      themeTokens?.['--3d-extrusion-depth'],
       scene3dConfig.extrusion?.depth,
-      activePresetTokens['--3d-extrusion-depth'],
+      basePresetTokens['--3d-extrusion-depth'],
       1.3,
       SCENE3D_BOUNDS.extrusion.depth,
     ),
-    bevelEnabled:
-      scene3dConfig.extrusion?.bevelEnabled ??
-      parseTokenBool(activePresetTokens['--3d-extrusion-bevel-enabled'], true),
+    bevelEnabled: resolveScene3dBool(
+      themeTokens?.['--3d-extrusion-bevel-enabled'],
+      scene3dConfig.extrusion?.bevelEnabled,
+      basePresetTokens['--3d-extrusion-bevel-enabled'],
+      true,
+    ),
     bevelThickness: resolveScene3dNum(
+      themeTokens?.['--3d-extrusion-bevel-thickness'],
       scene3dConfig.extrusion?.bevelThickness,
-      activePresetTokens['--3d-extrusion-bevel-thickness'],
+      basePresetTokens['--3d-extrusion-bevel-thickness'],
       0.25,
       SCENE3D_BOUNDS.extrusion.bevelThickness,
     ),
     bevelSize: resolveScene3dNum(
+      themeTokens?.['--3d-extrusion-bevel-size'],
       scene3dConfig.extrusion?.bevelSize,
-      activePresetTokens['--3d-extrusion-bevel-size'],
+      basePresetTokens['--3d-extrusion-bevel-size'],
       0.18,
       SCENE3D_BOUNDS.extrusion.bevelSize,
     ),
     bevelSegments: resolveScene3dNum(
+      themeTokens?.['--3d-extrusion-bevel-segments'],
       scene3dConfig.extrusion?.bevelSegments,
-      activePresetTokens['--3d-extrusion-bevel-segments'],
+      basePresetTokens['--3d-extrusion-bevel-segments'],
       4,
       SCENE3D_BOUNDS.extrusion.bevelSegments,
       { integer: true },
     ),
-  }), [activePresetTokens, scene3dConfig]);
+  }), [basePresetTokens, themeTokens, scene3dConfig]);
 
   const lighting = useMemo<ThemeLighting>(() => ({
     ambientIntensity: resolveScene3dNum(
+      themeTokens?.['--3d-light-ambient-intensity'],
       scene3dConfig.lighting?.ambientIntensity,
-      activePresetTokens['--3d-light-ambient-intensity'],
+      basePresetTokens['--3d-light-ambient-intensity'],
       0.8,
       SCENE3D_BOUNDS.lighting.ambientIntensity,
     ),
     directionalIntensity: resolveScene3dNum(
+      themeTokens?.['--3d-light-directional-intensity'],
       scene3dConfig.lighting?.directionalIntensity,
-      activePresetTokens['--3d-light-directional-intensity'],
+      basePresetTokens['--3d-light-directional-intensity'],
       1.6,
       SCENE3D_BOUNDS.lighting.directionalIntensity,
     ),
-  }), [activePresetTokens, scene3dConfig]);
+  }), [basePresetTokens, themeTokens, scene3dConfig]);
 
   const scene3d = useMemo<ThemeScene3D>(() => {
-    const presetDefaults = resolveScene3DConfig(getPresetTokens(themePreset), DEFAULT_SCENE_3D);
-    return resolveScene3DConfig(activePresetTokens, presetDefaults);
-  }, [activePresetTokens, themePreset]);
+    const presetDefaults = resolveScene3DConfig(basePresetTokens, DEFAULT_SCENE_3D);
+    const legacyFallbacks = mapLegacyScene3dConfigToScene3D(scene3dConfig);
+    return resolveScene3DConfig(themeTokens, {
+      ...presetDefaults,
+      ...legacyFallbacks,
+    });
+  }, [basePresetTokens, themeTokens, scene3dConfig]);
 
   const glowFilter = useMemo<string>(() => {
     return sanitizeTokenValue(activePresetTokens['--glow-filter']) || 'drop-shadow(0 0 10px var(--color-accent, #D4AF37))';

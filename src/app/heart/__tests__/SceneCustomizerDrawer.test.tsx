@@ -377,4 +377,87 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
       });
     }
   });
+
+  it('previews theme defaults on Reset Defaults and strips persisted --3d-scene-* overrides on Save for Guests', async () => {
+    (window as { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+
+    const persistedTokens = {
+      '--existing-token': '#fff',
+      '--3d-metalness': '0.45',
+      [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings',
+      [SCENE_3D_TOKEN_KEYS.animation]: 'gentle-float',
+      [SCENE_3D_TOKEN_KEYS.lighting]: 'moonlit-ballroom',
+      [SCENE_3D_TOKEN_KEYS.backdrop]: 'blush-velvet',
+    };
+
+    const mockFetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (!init || init.method !== 'PUT') {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              id: 'global',
+              themePreset: 'classic',
+              themeTokens: persistedTokens,
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ id: 'global' }),
+      });
+    });
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    render(
+      <ThemeProvider
+        config={{
+          themePreset: 'classic',
+          themeTokens: persistedTokens,
+        }}
+      >
+        <HeartClient partner1Name="Clara" partner2Name="Daniel" isAdmin={true} />
+      </ThemeProvider>,
+    );
+
+    // Initially renders persisted overrides
+    expect(screen.getByTestId('webgl-fallback-heart').querySelector('svg')).toHaveAttribute(
+      'data-asset-preset',
+      'interlocked-rings',
+    );
+    expect(screen.getByTestId('webgl-fallback-container')).toHaveAttribute(
+      'data-backdrop-preset',
+      'blush-velvet',
+    );
+
+    // Open drawer and click Reset Defaults -> immediately previews classic defaults
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Defaults' }));
+
+    expect(screen.getByText('Reset to theme defaults.')).toBeInTheDocument();
+    expect(screen.getByTestId('webgl-fallback-container')).toHaveAttribute(
+      'data-backdrop-preset',
+      'starlight-noir',
+    );
+    expect(screen.getByRole('button', { name: 'Extruded Heart' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Save for Guests strips --3d-scene-* keys while preserving appearance and non-3D tokens
+    fireEvent.click(screen.getByRole('button', { name: 'Save for Guests' }));
+    await waitFor(() => {
+      expect(screen.getByText('Scene presets saved for guests.')).toBeInTheDocument();
+    });
+
+    const putCall = mockFetch.mock.calls.find(
+      (call) => call[1] && (call[1] as RequestInit).method === 'PUT',
+    );
+    expect(putCall).toBeDefined();
+    const sentBody = JSON.parse((putCall![1] as RequestInit).body as string);
+    expect(sentBody.themeTokens).toEqual({
+      '--existing-token': '#fff',
+      '--3d-metalness': '0.45',
+    });
+  });
 });
