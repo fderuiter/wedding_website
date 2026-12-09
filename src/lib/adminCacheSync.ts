@@ -10,6 +10,7 @@ interface AdminCacheSyncDetail {
 
 export const ADMIN_ONBOARDING_MILESTONES_QUERY_KEY = ['admin-onboarding-milestones'] as const;
 export const ADMIN_OVERVIEW_SUMMARY_QUERY_KEY = ['admin-overview-summary'] as const;
+export const ADMIN_RSVP_SUMMARY_QUERY_KEY = ['admin-rsvp-summary'] as const;
 export const ADMIN_SAMPLE_DATA_QUERY_KEY = ['admin-sample-data'] as const;
 export const ADMIN_SEATING_QUERY_KEY = ['admin-seating'] as const;
 export const ADMIN_SETTINGS_QUERY_KEY = ['admin-settings'] as const;
@@ -21,7 +22,7 @@ const SAMPLE_DATA_AFFECTED_QUERY_KEYS: readonly QueryKey[] = [
   ['registry-items'],
   ['admin-registry-item'],
   ['admin-invitation-codes'],
-  ['admin-rsvp-summary'],
+  ADMIN_RSVP_SUMMARY_QUERY_KEY,
   ['admin-wedding-party'],
   ['admin-attractions'],
   ['admin-content-nodes'],

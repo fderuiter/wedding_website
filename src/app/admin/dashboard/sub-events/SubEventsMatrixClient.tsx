@@ -1,7 +1,14 @@
 'use client';
 
 import { useState, useEffect, useMemo, useCallback, useContext, useRef } from 'react';
-import { QueryClient, QueryClientProvider, QueryClientContext } from '@tanstack/react-query';
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryClientContext,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { ADMIN_RSVP_SUMMARY_QUERY_KEY } from '@/lib/adminCacheSync';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { Button } from '@/components/ui/Button';
@@ -177,20 +184,13 @@ function sortSubEventsBySchedule(events: SubEvent[]): SubEvent[] {
   });
 }
 
-async function requestSubEventsRsvpSummary(): Promise<Record<string, SubEventRsvpSummaryItem> | null> {
+async function fetchRsvpSummaryResponse(): Promise<RsvpSummaryResponse | null> {
+  if (typeof fetch !== 'function') return null;
   try {
     const res = await fetch(withBasePath('/api/admin/sub-events/rsvp-summary'));
     if (!res || !res.ok) return null;
     const json = await res.json();
-    const payload: RsvpSummaryResponse | undefined = json?.data ?? json;
-    if (!payload || !Array.isArray(payload.subEvents)) return null;
-    const byId: Record<string, SubEventRsvpSummaryItem> = {};
-    for (const item of payload.subEvents) {
-      if (item && item.subEventId) {
-        byId[item.subEventId] = item;
-      }
-    }
-    return byId;
+    return (json?.data ?? json ?? null) as RsvpSummaryResponse | null;
   } catch {
     return null;
   }
@@ -199,24 +199,15 @@ async function requestSubEventsRsvpSummary(): Promise<Record<string, SubEventRsv
 async function executeAccessMatrixFetch(params: {
   query: AccessMatrixQuery;
   setters: AccessMatrixSetters;
-  setRsvpSummaryByEvent: React.Dispatch<
-    React.SetStateAction<Record<string, SubEventRsvpSummaryItem>>
-  >;
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   addToast: ReturnType<typeof useToast>['addToast'];
   isCancelled?: () => boolean;
 }): Promise<void> {
-  const { query, setters, setRsvpSummaryByEvent, setIsLoading, addToast, isCancelled } = params;
+  const { query, setters, setIsLoading, addToast, isCancelled } = params;
   try {
-    const [snapshot, summaryMap] = await Promise.all([
-      requestAccessMatrix(query),
-      requestSubEventsRsvpSummary(),
-    ]);
+    const snapshot = await requestAccessMatrix(query);
     if (isCancelled?.()) return;
     applyAccessMatrixSnapshot(snapshot, setters);
-    if (summaryMap) {
-      setRsvpSummaryByEvent(summaryMap);
-    }
   } catch (err: unknown) {
     if (!isCancelled?.()) {
       notifyAccessMatrixError(err, addToast);
@@ -239,11 +230,30 @@ function SubEventsMatrixPageContent() {
     update: updateSubEvent,
     remove: removeSubEvent,
   } = useAdminSubEvents({ enabled: false });
+  const queryClient = useQueryClient();
   const [subEvents, setSubEvents] = useState<SubEvent[]>([]);
   const [invitationCodes, setInvitationCodes] = useState<InvitationCode[]>([]);
   const [accessMatrix, setAccessMatrix] = useState<Record<string, string[]>>({});
-  const [rsvpSummaryByEvent, setRsvpSummaryByEvent] = useState<Record<string, SubEventRsvpSummaryItem>>({});
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const { data: rsvpSummaryData } = useQuery<RsvpSummaryResponse | null>({
+    queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY,
+    queryFn: fetchRsvpSummaryResponse,
+    staleTime: 15_000,
+  });
+
+  const rsvpSummaryByEvent = useMemo<Record<string, SubEventRsvpSummaryItem>>(() => {
+    if (!rsvpSummaryData || !Array.isArray(rsvpSummaryData.subEvents)) {
+      return {};
+    }
+    const byId: Record<string, SubEventRsvpSummaryItem> = {};
+    for (const item of rsvpSummaryData.subEvents) {
+      if (item && item.subEventId) {
+        byId[item.subEventId] = item;
+      }
+    }
+    return byId;
+  }, [rsvpSummaryData]);
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -275,12 +285,9 @@ function SubEventsMatrixPageContent() {
 
   const latestRequestIdRef = useRef<number>(0);
 
-  const refreshRsvpSummary = useCallback(async () => {
-    const summaryMap = await requestSubEventsRsvpSummary();
-    if (summaryMap) {
-      setRsvpSummaryByEvent(summaryMap);
-    }
-  }, []);
+  const invalidateRsvpSummary = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
+  }, [queryClient]);
 
   useEffect(() => {
     if (searchQuery === debouncedSearchQuery) {
@@ -323,7 +330,6 @@ function SubEventsMatrixPageContent() {
           selectedHouseholdFilter: overrides?.selectedHouseholdFilter ?? selectedHouseholdFilter,
         },
         setters: matrixSetters,
-        setRsvpSummaryByEvent,
         setIsLoading,
         addToast,
         isCancelled: () => latestRequestIdRef.current !== requestId,
@@ -354,7 +360,6 @@ function SubEventsMatrixPageContent() {
         selectedHouseholdFilter,
       },
       setters: matrixSetters,
-      setRsvpSummaryByEvent,
       setIsLoading,
       addToast,
       isCancelled: () => latestRequestIdRef.current !== requestId,
@@ -430,7 +435,7 @@ function SubEventsMatrixPageContent() {
         throw new Error(errJson.error || 'Failed to update access');
       }
       addToast('Sub-event access updated.', 'success');
-      void refreshRsvpSummary();
+      invalidateRsvpSummary();
     } catch (e: unknown) {
       setAccessMatrix(previousMatrix);
       addToast(getErrorMessage(e, 'Failed to update access. Reverted changes.'), 'error');
@@ -464,6 +469,7 @@ function SubEventsMatrixPageContent() {
         `Access ${action === 'grant' ? 'granted' : 'revoked'} for column across matching guests.`,
         'success'
       );
+      invalidateRsvpSummary();
       if (debouncedSearchQuery !== searchQuery) {
         setIsLoading(true);
         setDebouncedSearchQuery(searchQuery);
@@ -509,6 +515,7 @@ function SubEventsMatrixPageContent() {
         throw new Error(errJson.error || 'Batch row update failed');
       }
       addToast(`Row permissions ${action === 'grant' ? 'granted' : 'revoked'}.`, 'success');
+      invalidateRsvpSummary();
     } catch (e: unknown) {
       setAccessMatrix(previousMatrix);
       addToast(getErrorMessage(e, 'Failed to update row access. Reverted changes.'), 'error');
@@ -551,6 +558,7 @@ function SubEventsMatrixPageContent() {
       }
 
       addToast(`Batch ${action} completed for ${selectedRowIds.length} selected guests.`, 'success');
+      invalidateRsvpSummary();
     } catch (e: unknown) {
       setAccessMatrix(previousMatrix);
       addToast(getErrorMessage(e, 'Batch update failed. Reverted changes.'), 'error');
@@ -562,6 +570,7 @@ function SubEventsMatrixPageContent() {
     try {
       if (editingId) {
         const updated = await updateSubEvent(editingId, payload);
+        invalidateRsvpSummary();
         await fetchMatrix();
         setSubEvents((prev) =>
           sortSubEventsBySchedule(
@@ -580,6 +589,7 @@ function SubEventsMatrixPageContent() {
         addToast('Sub-event updated successfully.', 'success');
       } else {
         const created = await createSubEvent(payload);
+        invalidateRsvpSummary();
         addToast('Sub-event created successfully!', 'success');
         await fetchMatrix();
         if (created && created.id) {
@@ -614,6 +624,7 @@ function SubEventsMatrixPageContent() {
   const handleConfirmDeleteSubEvent = async (target: SubEvent) => {
     try {
       await removeSubEvent(target.id);
+      invalidateRsvpSummary();
       await fetchMatrix();
       setSubEvents((prev) => prev.filter((evt) => evt.id !== target.id));
       setAccessMatrix((prev) => {

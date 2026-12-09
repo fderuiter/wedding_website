@@ -901,4 +901,285 @@ describe('SubEventsMatrixPage', () => {
     unmount();
     resolveFetch({ ok: false });
   });
+
+  test('does not refetch /api/admin/sub-events/rsvp-summary when paginating, changing page size, searching, or changing filters', async () => {
+    const baseFetch = global.fetch;
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url === '/api/admin/sub-events/rsvp-summary') {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                global: {
+                  totalInvitations: 40,
+                  attendingHouseholds: 20,
+                  declinedHouseholds: 5,
+                  pendingHouseholds: 15,
+                  attendingHeadcount: 35,
+                  attendingPlusOnes: 15,
+                  declinedHeadcount: 5,
+                  pendingHeadcount: 15,
+                  dietary: {
+                    totalWithRestrictions: 0,
+                    glutenFree: 0,
+                    vegetarian: 0,
+                    vegan: 0,
+                    dairyFree: 0,
+                    nutFree: 0,
+                    halal: 0,
+                    kosher: 0,
+                    other: 0,
+                    kids: 0,
+                  },
+                  mealTotals: [],
+                  questionBreakdowns: [],
+                },
+                subEvents: [
+                  {
+                    subEventId: 'se-rehearsal',
+                    title: 'Rehearsal Dinner',
+                    isPrivate: true,
+                    invitedCount: 20,
+                    attendingCount: 10,
+                    attendingHeadcount: 15,
+                    attendingPlusOnes: 5,
+                    declinedCount: 2,
+                    pendingCount: 8,
+                    kidsCount: 0,
+                    mealCounts: [],
+                    dietaryCounts: {},
+                    questionBreakdowns: [],
+                  },
+                ],
+              },
+            }),
+        });
+      }
+      if (
+        typeof url === 'string' &&
+        url.startsWith('/api/admin/sub-events/access?') &&
+        (!options || !options.method || options.method === 'GET')
+      ) {
+        const parsed = new URL(url, 'http://localhost:3000');
+        const page = Number(parsed.searchParams.get('page') || '1');
+        const limit = Number(parsed.searchParams.get('limit') || '25');
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: mockMatrixData.subEvents,
+                invitationCodes: mockMatrixData.invitationCodes,
+                pagination: { total: 50, page, limit, totalPages: 2 },
+                filterOptions: {
+                  partyTags: ['Bridal Party', 'VIP', 'Friends'],
+                  partyGroups: ['Bridal Party', 'Friends'],
+                  householdNames: ['Smith Family', 'Jones Household'],
+                },
+              },
+            }),
+        });
+      }
+      return (baseFetch as any)(url, options);
+    }) as any;
+
+    const countSummaryCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(
+        ([url]) => url === '/api/admin/sub-events/rsvp-summary'
+      ).length;
+
+    const countAccessCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) =>
+          typeof url === 'string' &&
+          url.startsWith('/api/admin/sub-events/access?') &&
+          (!opts || !opts.method || opts.method === 'GET')
+      ).length;
+
+    render(<SubEventsMatrixPage />);
+
+    await screen.findByTestId('sub-event-rsvp-badges-se-rehearsal');
+    expect(countSummaryCalls()).toBe(1);
+    expect(countAccessCalls()).toBe(1);
+
+    // 1. Paginate to Page 2
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(countAccessCalls()).toBe(2);
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // 2. Change page size
+    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '50' } });
+    await waitFor(() => {
+      expect(countAccessCalls()).toBe(3);
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // 3. Filter by Party Tag
+    fireEvent.change(screen.getByLabelText('Filter by Party Tag'), {
+      target: { value: 'Bridal Party' },
+    });
+    await waitFor(() => {
+      expect(countAccessCalls()).toBe(4);
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // 4. Filter by Party Group
+    fireEvent.change(screen.getByLabelText('Filter by Party Group'), {
+      target: { value: 'Friends' },
+    });
+    await waitFor(() => {
+      expect(countAccessCalls()).toBe(5);
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // 5. Filter by Household
+    fireEvent.change(screen.getByLabelText('Filter by Household'), {
+      target: { value: 'Smith Family' },
+    });
+    await waitFor(() => {
+      expect(countAccessCalls()).toBe(6);
+    });
+    expect(countSummaryCalls()).toBe(1);
+
+    // 6. Search text (wait past 250ms debounce)
+    fireEvent.change(screen.getByPlaceholderText(/Search guest, code, household/i), {
+      target: { value: 'Alice' },
+    });
+    await waitFor(
+      () => {
+        expect(countAccessCalls()).toBe(7);
+      },
+      { timeout: 2000 }
+    );
+    expect(countSummaryCalls()).toBe(1);
+  });
+
+  test('invalidates and refetches /api/admin/sub-events/rsvp-summary after single-cell, column, row, batch, and sub-event mutations', async () => {
+    let summaryCallCount = 0;
+    const baseFetch = global.fetch;
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url === '/api/admin/sub-events/rsvp-summary') {
+        summaryCallCount += 1;
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                global: {
+                  totalInvitations: 2,
+                  attendingHouseholds: 1,
+                  declinedHouseholds: 0,
+                  pendingHouseholds: 1,
+                  attendingHeadcount: summaryCallCount,
+                  attendingPlusOnes: 0,
+                  declinedHeadcount: 0,
+                  pendingHeadcount: 1,
+                  dietary: {
+                    totalWithRestrictions: 0,
+                    glutenFree: 0,
+                    vegetarian: 0,
+                    vegan: 0,
+                    dairyFree: 0,
+                    nutFree: 0,
+                    halal: 0,
+                    kosher: 0,
+                    other: 0,
+                    kids: 0,
+                  },
+                  mealTotals: [],
+                  questionBreakdowns: [],
+                },
+                subEvents: [
+                  {
+                    subEventId: 'se-rehearsal',
+                    title: 'Rehearsal Dinner',
+                    isPrivate: true,
+                    invitedCount: 2,
+                    attendingCount: 1,
+                    attendingHeadcount: summaryCallCount,
+                    attendingPlusOnes: 0,
+                    declinedCount: 0,
+                    pendingCount: 1,
+                    kidsCount: 0,
+                    mealCounts: [],
+                    dietaryCounts: {},
+                    questionBreakdowns: [],
+                  },
+                ],
+              },
+            }),
+        });
+      }
+      if (url === '/api/admin/sub-events/se-rehearsal' && options?.method === 'PUT') {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: { id: 'se-rehearsal', title: 'Updated Rehearsal', isPrivate: true },
+            }),
+        });
+      }
+      if (url === '/api/admin/sub-events/se-rehearsal' && options?.method === 'DELETE') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true }),
+        });
+      }
+      return (baseFetch as any)(url, options);
+    }) as any;
+
+    render(<SubEventsMatrixPage />);
+
+    await screen.findByTestId('sub-event-rsvp-badges-se-rehearsal');
+    expect(summaryCallCount).toBe(1);
+
+    // 1. Single-cell toggle
+    fireEvent.click(screen.getByLabelText('Toggle access for Rehearsal Dinner on Bob Jones'));
+    await waitFor(() => expect(summaryCallCount).toBe(2));
+
+    // 2. Bulk column toggle
+    fireEvent.click(screen.getByTitle(/Grant Rehearsal Dinner access to all 2 matching guests/i));
+    await waitFor(() => expect(summaryCallCount).toBe(3));
+
+    // 3. Bulk row toggle
+    const aliceRow = screen.getByText('Alice Smith').closest('tr')!;
+    fireEvent.click(within(aliceRow).getByRole('button', { name: 'Revoke All' }));
+    await waitFor(() => expect(summaryCallCount).toBe(4));
+
+    // 4. Batch selected-row action
+    fireEvent.click(screen.getByLabelText('Select row for Alice Smith'));
+    fireEvent.click(screen.getByRole('button', { name: 'Grant All Private Events' }));
+    await waitFor(() => expect(summaryCallCount).toBe(5));
+
+    // 5. Create sub-event
+    fireEvent.click(screen.getByRole('button', { name: /\+ Create New Sub-Event/i }));
+    const createDialog = screen.getByRole('dialog', { name: 'Create New Sub-Event' });
+    fireEvent.change(within(createDialog).getByLabelText(/^Title/i), {
+      target: { value: 'After Party' },
+    });
+    fireEvent.click(within(createDialog).getByRole('button', { name: /Create Sub-Event/i }));
+    await waitFor(() => expect(summaryCallCount).toBe(6));
+
+    // 6. Edit sub-event
+    fireEvent.click(screen.getByRole('button', { name: 'Edit sub-event Rehearsal Dinner' }));
+    const editDialog = screen.getByRole('dialog', { name: /Edit Sub-Event/i });
+    fireEvent.change(within(editDialog).getByLabelText(/^Title/i), {
+      target: { value: 'Updated Rehearsal' },
+    });
+    fireEvent.click(within(editDialog).getByRole('button', { name: /Save Changes/i }));
+    await waitFor(() => expect(summaryCallCount).toBe(7));
+
+    // 7. Delete sub-event
+    fireEvent.click(screen.getByRole('button', { name: /Delete sub-event (Updated Rehearsal|Rehearsal Dinner)/i }));
+    const deleteDialog = screen.getByRole('alertdialog', { name: /Delete Sub-Event/i });
+    fireEvent.click(within(deleteDialog).getByRole('button', { name: /Delete Sub-Event/i }));
+    await waitFor(() => expect(summaryCallCount).toBe(8));
+  });
 });
