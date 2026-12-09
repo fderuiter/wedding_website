@@ -12,6 +12,7 @@ import {
   extractAssetUrlFromNodeData,
   invalidateUploadAccessCacheForUrls,
 } from '@/lib/uploadAccessCache';
+import { invalidateAppConfigCache } from '@/lib/appConfigCache';
 import {
   buildApprovedPhotoNodeData,
   formatGuestPhotoFallbackLabel,
@@ -154,7 +155,7 @@ export class ContentRepository implements IContentRepository {
 
   async updateFeatures(features: any[], author: string = 'System', configIdOrSubdomain: string = 'global'): Promise<AppConfigDTO> {
     const targetKey = isMultisiteEnabled() ? configIdOrSubdomain : 'global';
-    return executeInTransaction(this.client, async (tx) => {
+    const updatedConfig = await executeInTransaction(this.client, async (tx) => {
       let config = await tx.appConfig.findUnique({ where: { id: targetKey } });
       if (!config && isMultisiteEnabled()) {
         config = await tx.appConfig.findUnique({ where: { subdomain: targetKey } });
@@ -168,6 +169,12 @@ export class ContentRepository implements IContentRepository {
       await createAuditSnapshot('AppConfig', targetId, { previous: previous?.features || [], current: updated.features }, author, tx);
       return AppConfigSchema.parse(updated);
     });
+    invalidateAppConfigCache({
+      id: updatedConfig.id,
+      subdomain: updatedConfig.subdomain,
+      previousSubdomain: targetKey !== updatedConfig.id ? targetKey : null,
+    });
+    return updatedConfig;
   }
 
   async getNodesByType(type: string, options?: GetNodesByTypeOptions): Promise<ContentNodeDTO[]> {
@@ -244,6 +251,67 @@ export class ContentRepository implements IContentRepository {
         photos = photos.slice(0, take);
       }
       return photos;
+    }
+
+    if (typeof this.client?.$queryRaw === 'function') {
+      const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+      const weddingPartyMemberTable = Prisma.raw(qualifyPostgresTable('WeddingPartyMember'));
+      const attractionTable = Prisma.raw(qualifyPostgresTable('Attraction'));
+      const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+
+      let sinceDate: Date | undefined;
+      if (options?.since) {
+        const parsedSince = options.since instanceof Date ? options.since : new Date(options.since);
+        if (!isNaN(parsedSince.getTime())) {
+          sinceDate = parsedSince;
+        }
+      }
+
+      const sinceClause = sinceDate
+        ? Prisma.sql`AND cn."updatedAt" > ${sinceDate}`
+        : Prisma.empty;
+      const limitClause = take !== undefined
+        ? Prisma.sql`LIMIT ${take}`
+        : Prisma.empty;
+
+      const rows = await this.client.$queryRaw(Prisma.sql`
+        SELECT cn."id", cn."type", COALESCE(cn."tags", ARRAY[]::text[]) AS "tags", cn."data", cn."createdAt", cn."updatedAt"
+        FROM ${contentNodeTable} AS cn
+        WHERE cn."type" = 'Photo'
+          AND jsonb_typeof(cn."data") = 'object'
+          AND (cn."data"->>'status') = 'APPROVED'
+          AND (cn."data"->>'isVisible') = 'true'
+          AND cn."data"->'status' = '"APPROVED"'::jsonb
+          AND cn."data"->'isVisible' = 'true'::jsonb
+          ${sinceClause}
+          AND (
+            COALESCE(jsonb_typeof(cn."data"->'mediaId') <> 'string', true)
+            OR (cn."data"->>'mediaId') = ''
+            OR COALESCE(cn."data"->'publishToGallery' = 'true'::jsonb, false)
+            OR COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)
+            OR (
+              NOT EXISTS (
+                SELECT 1
+                FROM ${weddingPartyMemberTable} AS wpm
+                WHERE wpm."photoId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${attractionTable} AS a
+                WHERE a."imageId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${registryItemTable} AS ri
+                WHERE ri."imageId" = (cn."data"->>'mediaId')
+              )
+            )
+          )
+        ORDER BY cn."createdAt" DESC
+        ${limitClause}
+      `);
+
+      return Array.isArray(rows) ? rows.map((n: any) => parseStoredPhotoNode(n)) : [];
     }
 
     const andFilters: any[] = [
@@ -360,6 +428,8 @@ export class ContentRepository implements IContentRepository {
         FROM ${contentNodeTable} AS cn
         WHERE cn."type" = 'Photo'
           AND jsonb_typeof(cn."data") = 'object'
+          AND (cn."data"->>'status') = 'APPROVED'
+          AND (cn."data"->>'isVisible') = 'true'
           AND cn."data"->'status' = '"APPROVED"'::jsonb
           AND cn."data"->'isVisible' = 'true'::jsonb
           AND (

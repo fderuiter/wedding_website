@@ -1,4 +1,5 @@
 import { withApiMiddleware } from '../withApiMiddleware';
+import { apiJson } from '../apiResponse';
 import { ApiError } from '../ApiError';
 import { NextRequest } from 'next/server';
 import { logger } from '@/lib/logger';
@@ -869,6 +870,241 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
         })
       );
       for (let i = 0; i < 5; i += 1) {
+        const res = await notFoundMiddleware(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: clientHeaders,
+          }),
+          {}
+        );
+        expect(res.status).toBe(404);
+      }
+
+      const lockedRes = await notFoundMiddleware(
+        new NextRequest('http://localhost/api/guest/name-lookup', {
+          method: 'POST',
+          headers: clientHeaders,
+        }),
+        {}
+      );
+      expect(lockedRes.status).toBe(429);
+    });
+  });
+
+  describe('apiJson Direct Passthrough', () => {
+    const prismaWithInvite = prisma as unknown as {
+      invitationCode?: {
+        findUnique?: jest.Mock;
+      };
+    };
+    let originalInvitationCode: typeof prismaWithInvite.invitationCode;
+    let mockFindUnique: jest.Mock;
+
+    beforeEach(() => {
+      resetRateLimitsForTesting();
+      originalInvitationCode = prismaWithInvite.invitationCode;
+      mockFindUnique = jest.fn();
+      prismaWithInvite.invitationCode = {
+        findUnique: mockFindUnique,
+      };
+    });
+
+    afterEach(() => {
+      prismaWithInvite.invitationCode = originalInvitationCode;
+    });
+
+    test('skips response.json(), preserves custom headers and Set-Cookie, and sets x-api-version: v2 on tagged 2xx responses', async () => {
+      let jsonSpy: jest.SpyInstance | undefined;
+      const middleware = withApiMiddleware(async () => {
+        const res = apiJson(
+          { success: true, data: [{ id: '1', name: 'Row 1' }] },
+          {
+            status: 201,
+            headers: {
+              'X-Total-Count': '42',
+              'Cache-Control': 'private, max-age=300',
+            },
+          }
+        );
+        res.cookies.set('custom_session', 'abc123');
+        jsonSpy = jest.spyOn(res, 'json');
+        return res;
+      });
+
+      const req = new NextRequest('http://localhost/api/photos');
+      const res = await middleware(req, {});
+
+      expect(res.status).toBe(201);
+      expect(jsonSpy).not.toHaveBeenCalled();
+      expect(res.headers.get('x-api-version')).toBe('v2');
+      expect(res.headers.get('X-Total-Count')).toBe('42');
+      expect(res.headers.get('Cache-Control')).toBe('private, max-age=300');
+      expect(res.headers.get('set-cookie') || '').toContain('custom_session=abc123');
+
+      const body = await res.json();
+      expect(body).toEqual({
+        success: true,
+        data: [{ id: '1', name: 'Row 1' }],
+      });
+    });
+
+    test('expires revoked guest invite cookies on tagged 2xx apiJson responses when fallback auth is active', async () => {
+      mockFindUnique.mockResolvedValue(null);
+      let jsonSpy: jest.SpyInstance | undefined;
+
+      const middleware = withApiMiddleware(async () => {
+        const res = apiJson({ success: true, photos: [] });
+        jsonSpy = jest.spyOn(res, 'json');
+        return res;
+      });
+
+      const revokedToken = await signGuestInviteSessionToken({
+        code: 'REVOKED_TAGGED',
+        guestName: 'Former Guest',
+      });
+      const guestToken = await signGuestToken({
+        guest: true,
+        exp: Date.now() + 60_000,
+      });
+
+      const req = new NextRequest('http://localhost/api/photos', {
+        headers: {
+          cookie: `${GUEST_INVITE_COOKIE}=${revokedToken}; ${GUEST_COOKIE}=${guestToken}`,
+        },
+      });
+
+      const res = await middleware(req, {});
+      expect(res.status).toBe(200);
+      expect(jsonSpy).not.toHaveBeenCalled();
+      expect(res.headers.get('x-api-version')).toBe('v2');
+      const setCookie = res.headers.get('set-cookie') || '';
+      expect(setCookie).toContain(`${GUEST_INVITE_COOKIE}=`);
+      expect(setCookie).toContain('Max-Age=0');
+    });
+
+    test('wraps untagged 2xx responses without a success field into { success: true, data }', async () => {
+      const middleware = withApiMiddleware(async () =>
+        new Response(JSON.stringify([{ id: 'item-1' }]), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'X-Custom-Header': 'kept',
+          },
+        })
+      );
+
+      const req = new NextRequest('http://localhost/api/photos');
+      const res = await middleware(req, {});
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('x-api-version')).toBe('v2');
+      expect(res.headers.get('X-Custom-Header')).toBe('kept');
+      const body = await res.json();
+      expect(body).toEqual({
+        success: true,
+        data: [{ id: 'item-1' }],
+      });
+    });
+
+    test('still normalizes 4xx and sanitizes 5xx tagged apiJson responses in production', async () => {
+      const originalEnv = process.env.NODE_ENV;
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      try {
+        const error500Middleware = withApiMiddleware(async () =>
+          apiJson(
+            { success: false, error: 'Sensitive SQL stack trace' },
+            { status: 500 }
+          )
+        );
+        const res500 = await error500Middleware(
+          new NextRequest('http://localhost/api/photos'),
+          {}
+        );
+        expect(res500.status).toBe(500);
+        const body500 = await res500.json();
+        expect(body500.success).toBe(false);
+        expect(body500.error).toBe('An unexpected error occurred. Please try again later.');
+        expect(typeof body500.referenceId).toBe('string');
+        expect(body500.error).not.toContain('Sensitive SQL');
+
+        const error400Middleware = withApiMiddleware(async () =>
+          apiJson(
+            { success: false, message: 'Bad request input', extraInternalField: 'stripped' },
+            { status: 400 }
+          )
+        );
+        const res400 = await error400Middleware(
+          new NextRequest('http://localhost/api/photos'),
+          {}
+        );
+        expect(res400.status).toBe(400);
+        const body400 = await res400.json();
+        expect(body400).toEqual({
+          success: false,
+          error: 'Bad request input',
+        });
+      } finally {
+        (process.env as Record<string, string | undefined>).NODE_ENV = originalEnv;
+      }
+    });
+
+    test('honors skipAuthLockout metadata on tagged POST /api/guest/name-lookup disambiguation without calling response.json(), while counting tagged 200 logins and 404 failures', async () => {
+      const clientHeaders = createVerifiedSocketIpHeaders('203.0.113.215');
+      let jsonCallCount = 0;
+
+      const disambigMiddleware = withApiMiddleware(async () => {
+        const res = apiJson(
+          {
+            success: false,
+            status: 'disambiguation_required',
+            requiresVerifier: true,
+          },
+          { status: 200, skipAuthLockout: true }
+        );
+        const origJson = res.json.bind(res);
+        res.json = () => {
+          jsonCallCount += 1;
+          return origJson();
+        };
+        return res;
+      });
+
+      for (let i = 0; i < 6; i += 1) {
+        const res = await disambigMiddleware(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: clientHeaders,
+          }),
+          {}
+        );
+        expect(res.status).toBe(200);
+        expect(res.headers.get('x-api-version')).toBe('v2');
+      }
+      expect(jsonCallCount).toBe(0);
+
+      // Tagged 200 authenticated responses without skipAuthLockout still count toward AuthLockout
+      const authMiddleware = withApiMiddleware(async () =>
+        apiJson({ success: true, status: 'authenticated', valid: true }, { status: 200 })
+      );
+      for (let i = 0; i < 3; i += 1) {
+        const res = await authMiddleware(
+          new NextRequest('http://localhost/api/guest/name-lookup', {
+            method: 'POST',
+            headers: clientHeaders,
+          }),
+          {}
+        );
+        expect(res.status).toBe(200);
+      }
+
+      // Two 404 failures exhaust the remaining 2 attempts of the 5-attempt lockout
+      const notFoundMiddleware = withApiMiddleware(async () =>
+        new Response(JSON.stringify({ success: false, error: 'Not found' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+      for (let i = 0; i < 2; i += 1) {
         const res = await notFoundMiddleware(
           new NextRequest('http://localhost/api/guest/name-lookup', {
             method: 'POST',

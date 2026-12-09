@@ -320,6 +320,13 @@ export function getOrLoadRequestAppConfig<T>(
   return pending;
 }
 
+export function clearRequestAppConfigCache(): void {
+  const activeStore = requestAsyncLocalStorage.getStore();
+  if (activeStore) {
+    activeStore.appConfigByKey.clear();
+  }
+}
+
 export function getOrLoadRequestData<T>(
   cacheKey: string,
   loader: () => Promise<T>,
