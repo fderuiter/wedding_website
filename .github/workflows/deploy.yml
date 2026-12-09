@@ -423,6 +423,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+
       - name: Align Workspace to Verified Commit SHA
         id: align-sha
         timeout-minutes: 3
@@ -457,25 +461,47 @@ jobs:
 
           VERIFIED_ROW=$(bash ./scripts/verify-release-target.sh "${VERIFY_ARGS[@]}")
           IFS='|' read -r RESOLVED_TARGET_SHA _ _ _ <<< "$VERIFIED_ROW"
+
+          TRUSTED_MIGRATION_SCRIPTS_DIR="${RUNNER_TEMP:-/tmp}/trusted-migration-scripts"
+          rm -rf "$TRUSTED_MIGRATION_SCRIPTS_DIR"
+          mkdir -p "$TRUSTED_MIGRATION_SCRIPTS_DIR/scripts" "$TRUSTED_MIGRATION_SCRIPTS_DIR/src/lib"
+          printf '{"type":"module"}\n' > "$TRUSTED_MIGRATION_SCRIPTS_DIR/package.json"
+          if [ -f ./scripts/verify-migration-compatibility.ts ]; then
+            cp ./scripts/verify-migration-compatibility.ts "$TRUSTED_MIGRATION_SCRIPTS_DIR/scripts/verify-migration-compatibility.ts"
+          fi
+          if [ -f ./scripts/preflight-migration-summary.ts ]; then
+            cp ./scripts/preflight-migration-summary.ts "$TRUSTED_MIGRATION_SCRIPTS_DIR/scripts/preflight-migration-summary.ts"
+          fi
+          if [ -f ./src/lib/postgres-url.js ]; then
+            cp ./src/lib/postgres-url.js "$TRUSTED_MIGRATION_SCRIPTS_DIR/src/lib/postgres-url.js"
+          fi
+          if [ -f ./.nvmrc ]; then
+            cp ./.nvmrc "$TRUSTED_MIGRATION_SCRIPTS_DIR/.nvmrc"
+          fi
+
           git checkout --detach "$RESOLVED_TARGET_SHA"
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             echo "resolved_target_sha=${RESOLVED_TARGET_SHA}" >> "$GITHUB_OUTPUT"
+            echo "trusted_scripts_dir=${TRUSTED_MIGRATION_SCRIPTS_DIR}" >> "$GITHUB_OUTPUT"
           fi
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
 
       - name: Run Schema Compatibility Linter
         id: lint
+        env:
+          TRUSTED_MIGRATION_SCRIPTS_DIR: ${{ steps.align-sha.outputs.trusted_scripts_dir }}
         run: |
           echo "Executing pre-deployment schema compatibility verification..."
-          npm run lint:migrations
-          echo "compatibility_status=compatible" >> $GITHUB_OUTPUT
-          echo "### 🟢 Pre-Deployment Schema Compatibility Gate" >> $GITHUB_STEP_SUMMARY
-          echo "- **Linter Check:** \`PASSED\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Status:** \`COMPATIBLE\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **N-1 Container Compatibility:** \`VERIFIED\`" >> $GITHUB_STEP_SUMMARY
+          if [ -n "${TRUSTED_MIGRATION_SCRIPTS_DIR:-}" ]; then
+            MIGRATION_LINTER_SCRIPT="${TRUSTED_MIGRATION_SCRIPTS_DIR}/scripts/verify-migration-compatibility.ts"
+          else
+            MIGRATION_LINTER_SCRIPT="scripts/verify-migration-compatibility.ts"
+          fi
+          node --experimental-strip-types "$MIGRATION_LINTER_SCRIPT" prisma/migrations
+          echo "compatibility_status=compatible" >> "$GITHUB_OUTPUT"
+          echo "### 🟢 Pre-Deployment Schema Compatibility Gate" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Linter Check:** \`PASSED\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Status:** \`COMPATIBLE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **N-1 Container Compatibility:** \`VERIFIED\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate Pre-Flight Schema Migration & SQL DDL Summary
         env:
@@ -483,6 +509,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           INPUT_ENVIRONMENT: ${{ inputs.environment }}
           RESOLVED_TARGET_SHA: ${{ steps.align-sha.outputs.resolved_target_sha }}
+          TRUSTED_MIGRATION_SCRIPTS_DIR: ${{ steps.align-sha.outputs.trusted_scripts_dir }}
         run: |
           echo "Generating pre-flight schema migration and SQL DDL summary for release review..."
           if [ "${INPUT_ENVIRONMENT:-}" = "staging" ]; then
@@ -581,11 +608,17 @@ jobs:
             fi
           fi
 
+          if [ -n "${TRUSTED_MIGRATION_SCRIPTS_DIR:-}" ]; then
+            PREFLIGHT_SUMMARY_SCRIPT="${TRUSTED_MIGRATION_SCRIPTS_DIR}/scripts/preflight-migration-summary.ts"
+          else
+            PREFLIGHT_SUMMARY_SCRIPT="scripts/preflight-migration-summary.ts"
+          fi
+
           if [[ "${BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]] && [[ ! "${BASE_SHA}" =~ ^0+$ ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo "Resolved offline migration diff base commit ${BASE_SHA} (source: ${BASE_SOURCE:-resolved})."
-            TARGET_ENVIRONMENT="$SUMMARY_ENV" node --experimental-strip-types scripts/preflight-migration-summary.ts --offline --base-ref "$BASE_SHA"
+            TARGET_ENVIRONMENT="$SUMMARY_ENV" node --experimental-strip-types "$PREFLIGHT_SUMMARY_SCRIPT" --offline --base-ref "$BASE_SHA"
           else
-            TARGET_ENVIRONMENT="$SUMMARY_ENV" node --experimental-strip-types scripts/preflight-migration-summary.ts --offline
+            TARGET_ENVIRONMENT="$SUMMARY_ENV" node --experimental-strip-types "$PREFLIGHT_SUMMARY_SCRIPT" --offline
           fi
 
   publish-artifact:
