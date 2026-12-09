@@ -5,10 +5,16 @@ import {
   SCENE_3D_TOKEN_KEYS,
   resolveScene3DConfig,
 } from '@/lib/theme/scene3d';
+import {
+  SCENE_3D_ANIMATION_METADATA,
+  SCENE_3D_ASSET_METADATA,
+  SCENE_3D_ASSET_METADATA_LIST,
+  SCENE_3D_BACKDROP_METADATA,
+  SCENE_3D_LIGHTING_METADATA,
+} from '@/lib/theme/scene3dPresets';
 import { ThemeTokensSchema } from '@/features/content';
 import {
   ANIMATION_REGISTRY,
-  ASSET_METADATA_LIST,
   ASSET_METADATA_REGISTRY,
   BACKDROP_REGISTRY,
   LIGHTING_REGISTRY,
@@ -60,7 +66,16 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
       const metadataKeys = Object.keys(ASSET_METADATA_REGISTRY).sort();
       const builderKeys = Object.keys(ASSET_REGISTRY).sort();
       expect(metadataKeys).toEqual(builderKeys);
-      expect(ASSET_METADATA_LIST).toEqual(Object.values(ASSET_METADATA_REGISTRY));
+      expect(SCENE_3D_ASSET_METADATA_LIST).toEqual(Object.values(SCENE_3D_ASSET_METADATA));
+      expect(Object.keys(SCENE_3D_ANIMATION_METADATA).sort()).toEqual(
+        Object.keys(ANIMATION_REGISTRY).sort(),
+      );
+      expect(Object.keys(SCENE_3D_LIGHTING_METADATA).sort()).toEqual(
+        Object.keys(LIGHTING_REGISTRY).sort(),
+      );
+      expect(Object.keys(SCENE_3D_BACKDROP_METADATA).sort()).toEqual(
+        Object.keys(BACKDROP_REGISTRY).sort(),
+      );
 
       for (const assetId of Object.keys(ASSET_METADATA_REGISTRY) as Array<
         keyof typeof ASSET_METADATA_REGISTRY
@@ -68,6 +83,7 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
         const meta: AssetPresetMetadata = ASSET_METADATA_REGISTRY[assetId];
         const builder = ASSET_REGISTRY[assetId];
         expect(meta).toBeDefined();
+        expect(meta).toMatchObject(SCENE_3D_ASSET_METADATA[assetId]);
         expect(builder).toMatchObject(meta);
       }
     });

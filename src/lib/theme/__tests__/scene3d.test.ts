@@ -3,8 +3,8 @@ import {
   SCENE_3D_PRESETS,
   SCENE_3D_TOKEN_KEYS,
   applyScene3DPresetTokens,
-  clearScene3DAppearanceTokens,
-  clearScene3DScenePresetTokens,
+  clearScene3DPresetTokens,
+  clearScene3DStyleTokens,
   is3DAppearanceTokenKey,
   is3DScenePresetTokenKey,
   is3DTokenKey,
@@ -58,8 +58,20 @@ describe('scene3d token bounds, presets, and validation', () => {
     expect(goodParse.success).toBe(true);
   });
 
-  it('resolves all 27 bounded --3d-* tokens for the classic preset', () => {
-    expect(Object.keys(resolveEffective3DTokens('classic', undefined))).toHaveLength(27);
+  it('resolves all 27 bounded style tokens plus 4 --3d-scene-* preset tokens', () => {
+    const classicEffective = resolveEffective3DTokens('classic', undefined);
+    expect(Object.keys(classicEffective)).toHaveLength(31);
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.asset]).toBe('extruded-heart');
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.animation]).toBe('classic-spin');
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.lighting]).toBe('candlelight-studio');
+    expect(classicEffective[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('starlight-noir');
+
+    const romanticEffective = resolveEffective3DTokens('romantic', {
+      [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings',
+    });
+    expect(romanticEffective[SCENE_3D_TOKEN_KEYS.asset]).toBe('interlocked-rings');
+    expect(romanticEffective[SCENE_3D_TOKEN_KEYS.animation]).toBe('heartbeat-pulse');
+    expect(romanticEffective[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('blush-velvet');
   });
 
   it('applies curated 3D preset tokens sparsely and matches active preset', () => {
@@ -81,13 +93,13 @@ describe('scene3d token bounds, presets, and validation', () => {
       [SCENE_3D_TOKEN_KEYS.backdrop]: 'blush-velvet',
     };
 
-    const clearedAppearance = clearScene3DAppearanceTokens(withScenePresets);
-    expect(clearedAppearance['--btn-radius']).toBe('0.5rem');
-    expect(clearedAppearance[SCENE_3D_TOKEN_KEYS.asset]).toBe('interlocked-rings');
-    expect(clearedAppearance[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('blush-velvet');
-    expect(Object.keys(clearedAppearance).some((k) => is3DAppearanceTokenKey(k))).toBe(false);
+    const clearedStyle = clearScene3DStyleTokens(withScenePresets);
+    expect(clearedStyle['--btn-radius']).toBe('0.5rem');
+    expect(clearedStyle[SCENE_3D_TOKEN_KEYS.asset]).toBe('interlocked-rings');
+    expect(clearedStyle[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('blush-velvet');
+    expect(Object.keys(clearedStyle).some((k) => is3DAppearanceTokenKey(k))).toBe(false);
 
-    const clearedScenePresets = clearScene3DScenePresetTokens(withScenePresets);
+    const clearedScenePresets = clearScene3DPresetTokens(withScenePresets);
     expect(clearedScenePresets['--btn-radius']).toBe('0.5rem');
     expect(clearedScenePresets['--3d-metalness']).toBe('0.35');
     expect(Object.keys(clearedScenePresets).some((k) => is3DScenePresetTokenKey(k))).toBe(false);
