@@ -9,6 +9,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { Icon, type IconName } from '@/components/ui/Icon';
@@ -173,6 +174,22 @@ const HELP_TABS: readonly {
   },
 ];
 
+const GUEST_HELP_FAQS_QUERY_KEY = ['guest-help-faqs'] as const;
+
+async function fetchGuestHelpFaqs(): Promise<GuestHelpFaqItem[]> {
+  const res = await fetch(withBasePath('/api/faqs'));
+  if (!res || !res.ok || typeof res.json !== 'function') {
+    return [];
+  }
+  const payload = await res.json();
+  const items = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.data)
+      ? payload.data
+      : [];
+  return items as GuestHelpFaqItem[];
+}
+
 interface GuestHelpModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -182,14 +199,19 @@ interface GuestHelpModalProps {
   ref?: React.Ref<HTMLDivElement>;
 }
 
-function GuestHelpModal({
+interface GuestHelpModalViewProps extends GuestHelpModalProps {
+  fetchedFaqs?: GuestHelpFaqItem[];
+}
+
+function GuestHelpModalView({
   isOpen,
   onClose,
   initialCategory = 'passcode',
   config,
+  fetchedFaqs,
   className,
   ref,
-}: GuestHelpModalProps) {
+}: GuestHelpModalViewProps) {
   const baseId = useId();
   const titleId = `help-title-${baseId}`;
   const descId = `help-desc-${baseId}`;
@@ -220,36 +242,48 @@ function GuestHelpModal({
   const p2 = sanitizeConfigText(config?.partner2Name || config?.groomName, 60);
   const couple = p1 && p2 ? `${p1} & ${p2}` : p1 || p2;
 
-  const rawFaqs = config?.faqs;
+  const rawFaqs = Array.isArray(config?.faqs) ? config.faqs : fetchedFaqs;
   const visibleCoupleFaqs = useMemo(() => {
-    if (!Array.isArray(rawFaqs)) return [];
-    return rawFaqs
-      .filter((item) => {
-        if (!item || item.isVisible === false || item.isVisible === 'false') return false;
-        const question = sanitizeConfigText(item.question, 300);
-        const answerTokens = tokenizeSafeLinks(item.answer);
-        const hasAnswer = answerTokens.some((token) =>
-          token.type === 'link' ? Boolean(token.label.trim()) : Boolean(token.value.trim())
-        );
-        return Boolean(question && hasAnswer);
-      })
-      .map((item, idx) => ({
+    if (!isOpen || !Array.isArray(rawFaqs)) return [];
+    const parsed: Array<{
+      id: string;
+      question: string;
+      answerTokens: ReturnType<typeof tokenizeSafeLinks>;
+      category: string;
+      displayOrder: number;
+      originalIndex: number;
+    }> = [];
+
+    for (let idx = 0; idx < rawFaqs.length; idx += 1) {
+      const item = rawFaqs[idx];
+      if (!item || item.isVisible === false || item.isVisible === 'false') continue;
+      const question = sanitizeConfigText(item.question, 300);
+      if (!question) continue;
+      const answerTokens = tokenizeSafeLinks(item.answer);
+      const hasAnswer = answerTokens.some((token) =>
+        token.type === 'link' ? Boolean(token.label.trim()) : Boolean(token.value.trim())
+      );
+      if (!hasAnswer) continue;
+
+      parsed.push({
         id: item.id || `couple-faq-${idx}`,
-        question: sanitizeConfigText(item.question, 300),
-        answerTokens: tokenizeSafeLinks(item.answer),
+        question,
+        answerTokens,
         category: sanitizeConfigText(item.category, 60),
         displayOrder:
           typeof item.displayOrder === 'number' && Number.isFinite(item.displayOrder)
             ? item.displayOrder
             : Number.MAX_SAFE_INTEGER,
         originalIndex: idx,
-      }))
-      .sort((a, b) =>
-        a.displayOrder !== b.displayOrder
-          ? a.displayOrder - b.displayOrder
-          : a.originalIndex - b.originalIndex
-      );
-  }, [rawFaqs]);
+      });
+    }
+
+    return parsed.sort((a, b) =>
+      a.displayOrder !== b.displayOrder
+        ? a.displayOrder - b.displayOrder
+        : a.originalIndex - b.originalIndex
+    );
+  }, [isOpen, rawFaqs]);
 
   const emailContact = useMemo(
     () => getSafeHostEmailLink(config?.contactEmail ?? theme.contactEmail),
@@ -613,6 +647,27 @@ function GuestHelpModal({
   );
 }
 
+function GuestHelpModalWithQuery(props: GuestHelpModalProps) {
+  const hasInlineFaqs = Array.isArray(props.config?.faqs);
+  const { data: fetchedFaqs } = useQuery({
+    queryKey: GUEST_HELP_FAQS_QUERY_KEY,
+    queryFn: fetchGuestHelpFaqs,
+    enabled: props.isOpen && !hasInlineFaqs,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+
+  return <GuestHelpModalView {...props} fetchedFaqs={fetchedFaqs} />;
+}
+
+function GuestHelpModal(props: GuestHelpModalProps) {
+  const queryClient = useContext(QueryClientContext);
+  if (queryClient) {
+    return <GuestHelpModalWithQuery {...props} />;
+  }
+  return <GuestHelpModalView {...props} />;
+}
+
 interface GuestHelpContextValue {
   hasProvider: boolean;
   isOpen: boolean;
@@ -684,12 +739,14 @@ export function GuestHelpProvider({ children, config, pathname }: GuestHelpProvi
   return (
     <GuestHelpContext.Provider value={value}>
       {children}
-      <GuestHelpModal
-        isOpen={isOpen}
-        onClose={closeHelp}
-        initialCategory={activeCategory}
-        config={mergedConfig}
-      />
+      {isOpen && (
+        <GuestHelpModal
+          isOpen={isOpen}
+          onClose={closeHelp}
+          initialCategory={activeCategory}
+          config={mergedConfig}
+        />
+      )}
     </GuestHelpContext.Provider>
   );
 }
@@ -744,7 +801,7 @@ export function GuestHelpTrigger({
         <Icon name="HelpCircle" className="h-4 w-4 shrink-0" />
         <span>{label}</span>
       </button>
-      {!context.hasProvider && (
+      {!context.hasProvider && localOpen && (
         <GuestHelpModal
           isOpen={localOpen}
           onClose={() => setLocalOpen(false)}

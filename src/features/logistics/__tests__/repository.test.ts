@@ -682,4 +682,109 @@ describe('LogisticsRepository Chronological Sorting', () => {
 
     expect(contentFindManyMock).toHaveBeenCalledTimes(2);
   });
+
+  it('hasVisibleFaqs selects only id and data and evaluates isFaqNodeVisible', async () => {
+    const mockFindMany = jest
+      .fn()
+      .mockResolvedValueOnce([
+        { id: 'faq-hidden', data: { question: 'Hidden', answer: 'Secret', isVisible: false } },
+        { id: 'faq-private', data: { question: 'Private', answer: 'VIP', isPrivate: true } },
+      ])
+      .mockResolvedValueOnce([
+        { id: 'faq-hidden', data: { question: 'Hidden', answer: 'Secret', isVisible: false } },
+        { id: 'faq-visible', data: { question: 'Visible', answer: 'Public', isVisible: true } },
+      ]);
+
+    const customRepo = new LogisticsRepository({
+      contentNode: { findMany: mockFindMany },
+    });
+    const customService = new LogisticsService(customRepo);
+
+    await expect(customService.hasVisibleFaqs()).resolves.toBe(false);
+    await expect(customService.hasVisibleFaqs()).resolves.toBe(true);
+
+    expect(mockFindMany).toHaveBeenNthCalledWith(1, {
+      where: { type: 'FAQ' },
+      select: { id: true, data: true },
+    });
+    expect(mockFindMany).toHaveBeenNthCalledWith(2, {
+      where: { type: 'FAQ' },
+      select: { id: true, data: true },
+    });
+  });
+
+  it('getVisibleGuestHelpFaqs selects minimal columns, filters hidden/private rows, sorts by displayOrder/createdAt, and projects only 6 fields', async () => {
+    const mockFindMany = jest.fn().mockResolvedValue([
+      {
+        id: 'faq-2',
+        data: {
+          question: 'Second FAQ',
+          answer: 'Answer two',
+          category: 'Travel',
+          displayOrder: 2,
+          isVisible: true,
+          internalNotes: 'Should not leak',
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+      {
+        id: 'faq-hidden',
+        data: {
+          question: 'Hidden FAQ',
+          answer: 'Draft',
+          displayOrder: 0,
+          isVisible: false,
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+      {
+        id: 'faq-1',
+        data: {
+          question: 'First FAQ',
+          answer: 'Answer one',
+          displayOrder: 1,
+          isVisible: true,
+        },
+        createdAt: new Date('2026-01-03T00:00:00.000Z'),
+      },
+    ]);
+
+    const customRepo = new LogisticsRepository({
+      contentNode: { findMany: mockFindMany },
+    });
+    const customService = new LogisticsService(customRepo);
+
+    const faqs = await customService.getVisibleGuestHelpFaqs();
+
+    expect(mockFindMany).toHaveBeenCalledWith({
+      where: { type: 'FAQ' },
+      select: { id: true, data: true, createdAt: true },
+    });
+    expect(faqs).toEqual([
+      {
+        id: 'faq-1',
+        question: 'First FAQ',
+        answer: 'Answer one',
+        category: null,
+        isVisible: true,
+        displayOrder: 1,
+      },
+      {
+        id: 'faq-2',
+        question: 'Second FAQ',
+        answer: 'Answer two',
+        category: 'Travel',
+        isVisible: true,
+        displayOrder: 2,
+      },
+    ]);
+    expect(Object.keys(faqs[0]).sort()).toEqual([
+      'answer',
+      'category',
+      'displayOrder',
+      'id',
+      'isVisible',
+      'question',
+    ]);
+  });
 });

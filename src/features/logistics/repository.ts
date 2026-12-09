@@ -1,6 +1,10 @@
 import { prisma } from '@/lib/prisma';
 import { getOrLoadRequestData, peekRequestData } from '@/lib/requestContext';
-import type { GetLogisticsNodesOptions, ILogisticsRepository } from './types';
+import type {
+  GetLogisticsNodesOptions,
+  GuestHelpFaqItem,
+  ILogisticsRepository,
+} from './types';
 import {
   ContentNodeSchema,
   compareFaqNodesByOrder,
@@ -12,6 +16,37 @@ import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/bu
 
 const HOMEPAGE_CONTENT_NODES_CACHE_KEY = 'logistics:homepageContentNodes';
 const VISIBLE_FAQS_CACHE_KEY = 'logistics:visibleFaqs';
+const HAS_VISIBLE_FAQS_CACHE_KEY = 'logistics:hasVisibleFaqs';
+const VISIBLE_GUEST_HELP_FAQS_CACHE_KEY = 'logistics:visibleGuestHelpFaqs';
+
+function projectGuestHelpFaqItem(
+  row: { id: string; data?: unknown },
+  index: number
+): GuestHelpFaqItem {
+  const data =
+    row.data && typeof row.data === 'object' && !Array.isArray(row.data)
+      ? (row.data as Record<string, unknown>)
+      : {};
+  const rawOrder = data.displayOrder;
+  let displayOrder = index;
+  if (typeof rawOrder === 'number' && Number.isFinite(rawOrder)) {
+    displayOrder = rawOrder;
+  } else if (typeof rawOrder === 'string' && rawOrder.trim() !== '') {
+    const parsed = Number(rawOrder);
+    if (Number.isFinite(parsed)) {
+      displayOrder = parsed;
+    }
+  }
+
+  return {
+    id: String(row.id),
+    question: typeof data.question === 'string' ? data.question : '',
+    answer: typeof data.answer === 'string' ? data.answer : '',
+    category: typeof data.category === 'string' ? data.category : null,
+    isVisible: true,
+    displayOrder,
+  };
+}
 
 function buildStaticLogisticsNodes(): ContentNodeDTO[] {
   const seed = buildArchetypeSeedData('classic');
@@ -219,6 +254,120 @@ export class LogisticsRepository implements ILogisticsRepository {
       }
 
       return queryAndParseVisibleFaqs();
+    });
+  }
+
+  async hasVisibleFaqs(): Promise<boolean> {
+    if (isStaticExportBuild()) {
+      return buildStaticLogisticsNodes().some(
+        (n) => n.type === 'FAQ' && isFaqNodeVisible(n)
+      );
+    }
+
+    if (!this.client?.contentNode?.findMany) {
+      return false;
+    }
+
+    const queryHasVisibleFaqs = async (): Promise<boolean> => {
+      const rawNodes = await this.client.contentNode.findMany({
+        where: { type: 'FAQ' },
+        select: { id: true, data: true },
+      });
+
+      return Array.isArray(rawNodes) && rawNodes.some((node) => isFaqNodeVisible(node));
+    };
+
+    if (this.client !== prisma) {
+      return queryHasVisibleFaqs();
+    }
+
+    return getOrLoadRequestData(HAS_VISIBLE_FAQS_CACHE_KEY, async () => {
+      const inFlightVisibleFaqs = peekRequestData<Extract<ContentNodeDTO, { type: 'FAQ' }>[]>(
+        VISIBLE_FAQS_CACHE_KEY
+      );
+      if (inFlightVisibleFaqs) {
+        return (await inFlightVisibleFaqs).length > 0;
+      }
+
+      const inFlightGuestHelpFaqs = peekRequestData<GuestHelpFaqItem[]>(
+        VISIBLE_GUEST_HELP_FAQS_CACHE_KEY
+      );
+      if (inFlightGuestHelpFaqs) {
+        return (await inFlightGuestHelpFaqs).length > 0;
+      }
+
+      const inFlightHomepageNodes = peekRequestData<ContentNodeDTO[]>(
+        HOMEPAGE_CONTENT_NODES_CACHE_KEY
+      );
+      if (inFlightHomepageNodes) {
+        const nodes = await inFlightHomepageNodes;
+        return nodes.some((n) => n.type === 'FAQ' && isFaqNodeVisible(n));
+      }
+
+      return queryHasVisibleFaqs();
+    });
+  }
+
+  async getVisibleGuestHelpFaqs(): Promise<GuestHelpFaqItem[]> {
+    if (isStaticExportBuild()) {
+      return buildStaticLogisticsNodes()
+        .filter(
+          (n): n is Extract<ContentNodeDTO, { type: 'FAQ' }> =>
+            n.type === 'FAQ' && isFaqNodeVisible(n)
+        )
+        .sort(compareFaqNodesByOrder)
+        .map((node, index) => projectGuestHelpFaqItem(node, index));
+    }
+
+    if (!this.client?.contentNode?.findMany) {
+      return [];
+    }
+
+    const queryAndProjectVisibleFaqs = async (): Promise<GuestHelpFaqItem[]> => {
+      const rawNodes = await this.client.contentNode.findMany({
+        where: { type: 'FAQ' },
+        select: { id: true, data: true, createdAt: true },
+      });
+
+      if (!Array.isArray(rawNodes)) {
+        return [];
+      }
+
+      return rawNodes
+        .filter((node) => isFaqNodeVisible(node))
+        .sort(compareFaqNodesByOrder)
+        .map((node, index) => projectGuestHelpFaqItem(node, index));
+    };
+
+    if (this.client !== prisma) {
+      return queryAndProjectVisibleFaqs();
+    }
+
+    return getOrLoadRequestData(VISIBLE_GUEST_HELP_FAQS_CACHE_KEY, async () => {
+      const inFlightVisibleFaqs = peekRequestData<Extract<ContentNodeDTO, { type: 'FAQ' }>[]>(
+        VISIBLE_FAQS_CACHE_KEY
+      );
+      if (inFlightVisibleFaqs) {
+        return (await inFlightVisibleFaqs).map((node, index) =>
+          projectGuestHelpFaqItem(node, index)
+        );
+      }
+
+      const inFlightHomepageNodes = peekRequestData<ContentNodeDTO[]>(
+        HOMEPAGE_CONTENT_NODES_CACHE_KEY
+      );
+      if (inFlightHomepageNodes) {
+        const nodes = await inFlightHomepageNodes;
+        return nodes
+          .filter(
+            (n): n is Extract<ContentNodeDTO, { type: 'FAQ' }> =>
+              n.type === 'FAQ' && isFaqNodeVisible(n)
+          )
+          .sort(compareFaqNodesByOrder)
+          .map((node, index) => projectGuestHelpFaqItem(node, index));
+      }
+
+      return queryAndProjectVisibleFaqs();
     });
   }
 

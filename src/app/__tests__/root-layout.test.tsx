@@ -17,6 +17,7 @@ import { logisticsService } from '@/features/logistics';
 jest.mock('@/features/logistics', () => ({
   logisticsService: {
     getVisibleFaqs: jest.fn(),
+    hasVisibleFaqs: jest.fn(),
   },
 }));
 
@@ -48,16 +49,19 @@ jest.mock('@/components/layout/RootLayoutClient', () => {
     children,
     config,
     faqs,
+    hasVisibleFaqs,
   }: {
     children: React.ReactNode;
     config?: unknown;
     faqs?: unknown;
+    hasVisibleFaqs?: boolean;
   }) {
     return (
       <div
         data-testid="root-layout-client"
         data-config={JSON.stringify(config)}
         data-faqs={JSON.stringify(faqs)}
+        data-has-visible-faqs={String(hasVisibleFaqs)}
       >
         {children}
       </div>
@@ -567,7 +571,8 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       }>;
       const clientEl = toastProviderEl.props.children as React.ReactElement<{
         config: Record<string, any>;
-        faqs: unknown[];
+        faqs?: unknown[];
+        hasVisibleFaqs?: boolean;
       }>;
       return clientEl.props;
     }
@@ -588,6 +593,7 @@ describe('RootLayout Server Component Cookie Hydration', () => {
           isVisible: true,
         },
       ]);
+      (logisticsService.hasVisibleFaqs as jest.Mock).mockResolvedValue(true);
       const configMod = await import('@/lib/config');
       (configMod.getAppConfig as jest.Mock).mockResolvedValue(fullRawConfig);
       const validLoginHeaderSig = await signGuestInternalHeaders('0', '/guest/login');
@@ -651,8 +657,10 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       expect(serialized).not.toContain('RSVPs are closed.');
 
       expect(logisticsService.getVisibleFaqs).not.toHaveBeenCalled();
+      expect(logisticsService.hasVisibleFaqs).not.toHaveBeenCalled();
       const clientProps = extractRootLayoutClientProps(jsx);
-      expect(clientProps.faqs).toEqual([]);
+      expect(clientProps.faqs).toBeUndefined();
+      expect(clientProps.hasVisibleFaqs).toBeUndefined();
     });
 
     it('withholds gated config on /guest/login when caller holds a revoked or sample guest_invite_session cookie', async () => {
@@ -690,7 +698,8 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       expect(sampleConfig.venueAddress).toBe('');
       expect(sampleConfig.features).toEqual([]);
       expect(logisticsService.getVisibleFaqs).not.toHaveBeenCalled();
-      expect(extractRootLayoutClientProps(sampleJsx).faqs).toEqual([]);
+      expect(logisticsService.hasVisibleFaqs).not.toHaveBeenCalled();
+      expect(extractRootLayoutClientProps(sampleJsx).faqs).toBeUndefined();
     });
 
     it('passes toPublicAppConfig (with hidden sections still redacted) when authenticated via active guest_invite_session, guest_auth, or admin_auth', async () => {
@@ -764,8 +773,79 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       const adminConfig = extractThemeProviderConfig(adminJsx);
       expect(adminConfig.venueAddress).toBe('99 Secret Garden Way');
       expect(adminConfig.photoAlbumUrl).toBe('https://photos.example.invalid/album-secret');
-      expect(logisticsService.getVisibleFaqs).toHaveBeenCalledTimes(3);
-      expect(extractRootLayoutClientProps(adminJsx).faqs).toHaveLength(1);
+      expect(logisticsService.getVisibleFaqs).not.toHaveBeenCalled();
+      expect(logisticsService.hasVisibleFaqs).not.toHaveBeenCalled();
+      expect(extractRootLayoutClientProps(adminJsx).faqs).toBeUndefined();
+      expect(extractRootLayoutClientProps(adminJsx).hasVisibleFaqs).toBeUndefined();
+    });
+
+    it('runs lightweight hasVisibleFaqs only for non-admin authenticated requests on non-standalone routes with a visible faq section', async () => {
+      const configMod = await import('@/lib/config');
+      const configWithVisibleFaq = {
+        ...fullRawConfig,
+        features: [
+          ...fullRawConfig.features,
+          {
+            id: 'faq',
+            type: 'faq',
+            title: 'FAQ',
+            content: '',
+            visible: true,
+          },
+        ],
+      };
+      (configMod.getAppConfig as jest.Mock).mockResolvedValue(configWithVisibleFaq);
+
+      const guestToken = await signGuestToken({
+        guest: true,
+        exp: Date.now() + 60_000,
+      });
+      mockCookies.mockResolvedValue({
+        get: (name: string) => (name === GUEST_COOKIE ? { value: guestToken } : undefined),
+      });
+
+      const setHeaderRoute = async (pathname: string) => {
+        const sig = await signGuestInternalHeaders('1', pathname);
+        mockHeaders.mockResolvedValue({
+          get: (name: string) => {
+            if (name === GUEST_GATED_PAGE_HEADER) return '1';
+            if (name === GUEST_CALLBACK_URL_HEADER) return pathname;
+            if (name === GUEST_HEADER_SIGNATURE_HEADER) return sig;
+            return null;
+          },
+        });
+      };
+
+      // Non-standalone guest route with visible faq feature -> calls hasVisibleFaqs once
+      await setHeaderRoute('/registry');
+      const registryJsx = await RootLayout({ children: <div>Registry</div> });
+      expect(logisticsService.getVisibleFaqs).not.toHaveBeenCalled();
+      expect(logisticsService.hasVisibleFaqs).toHaveBeenCalledTimes(1);
+      expect(extractRootLayoutClientProps(registryJsx).faqs).toBeUndefined();
+      expect(extractRootLayoutClientProps(registryJsx).hasVisibleFaqs).toBe(true);
+
+      // Standalone routes skip hasVisibleFaqs completely
+      (logisticsService.hasVisibleFaqs as jest.Mock).mockClear();
+      for (const standaloneRoute of ['/heart', '/admin/setup', '/photos/slideshow']) {
+        await setHeaderRoute(standaloneRoute);
+        const standaloneJsx = await RootLayout({ children: <div>Standalone</div> });
+        expect(extractRootLayoutClientProps(standaloneJsx).hasVisibleFaqs).toBeUndefined();
+      }
+      expect(logisticsService.hasVisibleFaqs).not.toHaveBeenCalled();
+
+      // Admin session skips hasVisibleFaqs completely even on non-standalone routes
+      const adminToken = await signAdminToken({
+        isAdmin: true,
+        iat: Date.now(),
+        exp: Date.now() + 60_000,
+      });
+      mockCookies.mockResolvedValue({
+        get: (name: string) => (name === ADMIN_COOKIE ? { value: adminToken } : undefined),
+      });
+      await setHeaderRoute('/admin/dashboard');
+      const adminJsx = await RootLayout({ children: <div>Admin</div> });
+      expect(logisticsService.hasVisibleFaqs).not.toHaveBeenCalled();
+      expect(extractRootLayoutClientProps(adminJsx).hasVisibleFaqs).toBeUndefined();
     });
   });
 });

@@ -96,6 +96,7 @@ interface RootLayoutClientProps {
   children: React.ReactNode;
   config: PublicAppConfig;
   faqs?: ContentNodeDTO[];
+  hasVisibleFaqs?: boolean;
   isStaticExport?: boolean;
   isPreview?: boolean;
 }
@@ -125,6 +126,7 @@ function RootLayoutInner({
   children,
   config: baseConfig,
   faqs: baseFaqs,
+  hasVisibleFaqs: baseHasVisibleFaqs,
   isStaticExport = false,
   isPreview: isPreviewProp,
   queryClient,
@@ -366,7 +368,7 @@ function RootLayoutInner({
                 isAdmin={isAdmin}
                 handleLogout={handleLogout}
                 config={effectiveConfig}
-                hasVisibleFaqs={effectiveFaqs ? effectiveFaqs.length > 0 : undefined}
+                hasVisibleFaqs={effectiveFaqs ? effectiveFaqs.length > 0 : baseHasVisibleFaqs}
                 isPreview={isPreview}
               />
             )}
@@ -446,6 +448,7 @@ export default function RootLayoutClient({
   children,
   config,
   faqs,
+  hasVisibleFaqs,
   isStaticExport = false,
   isPreview,
 }: RootLayoutClientProps) {
@@ -500,6 +503,7 @@ export default function RootLayoutClient({
       <RootLayoutInner
         config={config}
         faqs={faqs}
+        hasVisibleFaqs={hasVisibleFaqs}
         isStaticExport={isStaticExport}
         isPreview={isPreview}
         queryClient={queryClient}
