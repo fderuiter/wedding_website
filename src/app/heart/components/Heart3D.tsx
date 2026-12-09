@@ -79,18 +79,35 @@ export function useHeart3DResources({
     0.18,
   );
 
+  const preset = ASSET_REGISTRY[assetPreset] ?? ASSET_REGISTRY['extruded-heart'];
+  const effectiveDepth = preset.supportsExtrusionDepth ? depth : undefined;
+  const effectiveBevelEnabled = preset.supportsBevel ? bevelEnabled : undefined;
+  const effectiveBevelSegments = preset.supportsBevel ? bevelSegments : undefined;
+  const effectiveBevelThickness = preset.supportsBevel ? bevelThickness : undefined;
+  const effectiveBevelSize = preset.supportsBevel ? bevelSize : undefined;
+
   const builtAsset = useMemo(() => {
     if (!enabled) return null;
-    const preset = ASSET_REGISTRY[assetPreset] ?? ASSET_REGISTRY['extruded-heart'];
     return preset.build({
-      depth,
-      bevelEnabled,
-      bevelSegments,
-      bevelThickness,
-      bevelSize,
+      ...(effectiveDepth !== undefined ? { depth: effectiveDepth } : {}),
+      ...(effectiveBevelEnabled !== undefined ? { bevelEnabled: effectiveBevelEnabled } : {}),
+      ...(effectiveBevelSegments !== undefined ? { bevelSegments: effectiveBevelSegments } : {}),
+      ...(effectiveBevelThickness !== undefined ? { bevelThickness: effectiveBevelThickness } : {}),
+      ...(effectiveBevelSize !== undefined ? { bevelSize: effectiveBevelSize } : {}),
       curveSegments,
+      performanceTier,
     });
-  }, [enabled, assetPreset, depth, bevelEnabled, bevelSegments, bevelThickness, bevelSize, curveSegments]);
+  }, [
+    enabled,
+    preset,
+    effectiveDepth,
+    effectiveBevelEnabled,
+    effectiveBevelSegments,
+    effectiveBevelThickness,
+    effectiveBevelSize,
+    curveSegments,
+    performanceTier,
+  ]);
 
   const usesClipping = Boolean(builtAsset?.parts.some((part) => part.clipSide !== undefined));
   const planeLeft = useMemo(() => new THREE.Plane(new THREE.Vector3(1, 0, 0), 0), []);

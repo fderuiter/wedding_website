@@ -123,6 +123,9 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
   };
 
   const handleSliderChange = (tokenKey: string, rawValue: string) => {
+    if (tokenKey === '--3d-extrusion-depth' && !activeAssetMeta.supportsExtrusionDepth) {
+      return;
+    }
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
     const clamped = clamp3DTokenNumber(tokenKey, parsed);
@@ -140,6 +143,9 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
   };
 
   const handleToggleBevel = () => {
+    if (!activeAssetMeta.supportsBevel) {
+      return;
+    }
     const nextVal = bevelEnabled ? 'false' : 'true';
     const nextScene3dConfig = updateScene3dConfigFromTokenKey(
       scene3dConfig,
@@ -353,6 +359,11 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                     slider.unitLabel
                   );
 
+                  const isSliderDisabled =
+                    slider.tokenKey === '--3d-extrusion-depth' &&
+                    !activeAssetMeta.supportsExtrusionDepth;
+                  const sliderUnsupportedNoteId = `${slider.id}-unsupported-note`;
+
                   return (
                     <div key={slider.tokenKey} className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
@@ -376,12 +387,23 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                         max={slider.max}
                         step={slider.step}
                         value={currentValue}
+                        disabled={isSliderDisabled}
                         aria-valuetext={ariaValueText}
+                        aria-describedby={isSliderDisabled ? sliderUnsupportedNoteId : undefined}
                         onChange={(e) =>
                           handleSliderChange(slider.tokenKey, e.target.value)
                         }
-                        className="w-full min-h-[24px] accent-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                        className="w-full min-h-[24px] accent-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
                       />
+                      {isSliderDisabled && (
+                        <p
+                          id={sliderUnsupportedNoteId}
+                          className="text-xs text-gray-600 dark:text-gray-300"
+                        >
+                          Not available for {activeAssetMeta.label}. Extrusion depth only applies to
+                          extruded 3D shapes.
+                        </p>
+                      )}
                     </div>
                   );
                 })}
@@ -391,7 +413,9 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                     <div>
                       <label
                         htmlFor="scene3d-bevel-toggle"
-                        className="block text-sm font-medium text-gray-900 dark:text-zinc-100 cursor-pointer"
+                        className={`block text-sm font-medium text-gray-900 dark:text-zinc-100 ${
+                          activeAssetMeta.supportsBevel ? 'cursor-pointer' : 'cursor-not-allowed'
+                        }`}
                       >
                         Bevel Edges
                       </label>
@@ -401,15 +425,31 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                       >
                         Smooth chamfered highlights on 3D geometry
                       </p>
+                      {!activeAssetMeta.supportsBevel && (
+                        <p
+                          id="scene3d-bevel-unsupported-note"
+                          className="text-xs text-gray-600 dark:text-gray-300 mt-0.5"
+                        >
+                          Not available for {activeAssetMeta.label}. Beveled edges only apply to
+                          extruded 3D shapes.
+                        </p>
+                      )}
                     </div>
                     <button
                       id="scene3d-bevel-toggle"
                       type="button"
                       role="switch"
+                      disabled={!activeAssetMeta.supportsBevel}
                       aria-checked={bevelEnabled}
-                      aria-describedby="scene3d-bevel-desc"
+                      aria-describedby={
+                        activeAssetMeta.supportsBevel
+                          ? 'scene3d-bevel-desc'
+                          : 'scene3d-bevel-desc scene3d-bevel-unsupported-note'
+                      }
                       onClick={handleToggleBevel}
-                      className={`relative inline-flex h-6 w-11 min-h-[24px] min-w-[44px] shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
+                      className={`relative inline-flex h-6 w-11 min-h-[24px] min-w-[44px] shrink-0 items-center rounded-full border-2 border-transparent transition-colors disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
+                        activeAssetMeta.supportsBevel ? 'cursor-pointer' : ''
+                      } ${
                         bevelEnabled
                           ? 'bg-primary'
                           : 'bg-gray-300 dark:bg-zinc-600'
