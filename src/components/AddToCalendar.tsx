@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useId } from 'react';
+import { Icon } from '@/components/ui/Icon';
 import { createGoogleCalendarLink, createYahooCalendarLink, createOutlookCalendarLink, type CalendarEvent } from '@/utils/calendar';
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
@@ -14,12 +15,14 @@ import { downloadExportBlob } from '@/utils/exportDownload';
  * @property {string} [className] - Optional CSS class names to apply to the component.
  * @property {string} [downloadUrl] - Optional direct server-side download endpoint for the .ics file.
  * @property {string} [eventId] - Optional event identifier used to construct the .ics download endpoint.
+ * @property {'primary' | 'compact'} [variant] - Visual style variant for the trigger button and menu alignment.
  */
 export interface AddToCalendarProps {
   event: CalendarEvent
   className?: string
   downloadUrl?: string
   eventId?: string
+  variant?: 'primary' | 'compact'
 }
 
 /**
@@ -33,9 +36,16 @@ export interface AddToCalendarProps {
  * @param className - Optional additional CSS classes applied to the root container
  * @param downloadUrl - Optional direct server-side download endpoint for the .ics file
  * @param eventId - Optional event identifier used to construct the .ics download endpoint
+ * @param variant - Visual style variant ('primary' default pill or 'compact' bordered card control)
  * @returns The component's JSX element
  */
-export default function AddToCalendar({ event, className, downloadUrl, eventId }: AddToCalendarProps) {
+export default function AddToCalendar({
+  event,
+  className,
+  downloadUrl,
+  eventId,
+  variant = 'primary',
+}: AddToCalendarProps) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const toast = useOptionalToast();
@@ -121,13 +131,19 @@ export default function AddToCalendar({ event, className, downloadUrl, eventId }
     triggerRef.current?.focus();
   };
 
+  const isCompact = variant === 'compact';
+
   return (
     <div className={`relative inline-block text-left ${className ?? ''}`}>
       <div>
         <button
           ref={triggerRef}
           type="button"
-          className="btn-primary w-full rounded-full px-8 py-3"
+          className={
+            isCompact
+              ? 'inline-flex items-center gap-1.5 min-h-11 px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-gray-300 dark:border-zinc-600 text-xs sm:text-sm font-medium text-gray-800 dark:text-zinc-100 hover:bg-gray-50 dark:hover:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 transition-colors'
+              : 'btn-primary w-full rounded-full px-8 py-3'
+          }
           id={triggerId}
           aria-label={event.name.trim() ? `Add to Calendar: ${event.name.trim()}` : undefined}
           aria-haspopup="true"
@@ -136,14 +152,29 @@ export default function AddToCalendar({ event, className, downloadUrl, eventId }
           onClick={handleToggle}
           onKeyDown={handleTriggerKeyDown}
         >
-          Add to Calendar
+          {isCompact ? (
+            <>
+              <Icon name="Calendar" className="w-4 h-4 shrink-0 text-gray-600 dark:text-zinc-300" />
+              <span>Add to Calendar</span>
+              <Icon
+                name="ChevronDown"
+                className={`w-4 h-4 shrink-0 text-gray-600 dark:text-zinc-300 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+              />
+            </>
+          ) : (
+            'Add to Calendar'
+          )}
         </button>
       </div>
 
       {isOpen && (
         <div
           ref={overlayRef}
-          className="origin-top-right absolute right-0 mt-2 w-56 rounded-md shadow-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 ring-1 ring-black/5 z-10"
+          className={
+            isCompact
+              ? 'origin-top-left absolute left-0 mt-2 w-56 rounded-md shadow-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 ring-1 ring-black/5 z-20'
+              : 'origin-top-right absolute right-0 mt-2 w-56 rounded-md shadow-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 ring-1 ring-black/5 z-10'
+          }
         >
           <div
             id={menuId}

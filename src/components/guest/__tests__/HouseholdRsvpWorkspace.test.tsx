@@ -9,6 +9,7 @@ import {
   formatRoleLabel,
 } from '../rsvp-workspace/helpers';
 import GuestPortalClient from '@/app/guest/GuestPortalClient';
+import { ThemeProvider } from '@/components/ThemeProvider';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { clearAllGuestSurfaceDirty } from '@/utils/guestDraftSync';
 
@@ -2115,6 +2116,392 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
         writable: true,
         value: origMatchMedia,
       });
+    }
+  });
+
+  it('shows Export Schedule on initial load and when RSVPs are closed, gating My Attending Events (.ics) on saved attending responses', async () => {
+    // 1) Initial load with no saved attending RSVPs -> Full Schedule (.ics) only
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+    });
+
+    const { unmount } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="RETURN26" guestName="Alex Rivera" />
+      </ToastProvider>
+    );
+
+    expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+    const trigger1 = screen.getByTestId('export-schedule-trigger');
+    expect(trigger1).toBeInTheDocument();
+    fireEvent.click(trigger1);
+    expect(screen.getByTestId('export-schedule-all-option')).toHaveTextContent('Full Schedule (.ics)');
+    expect(screen.queryByTestId('export-schedule-attending-option')).not.toBeInTheDocument();
+    unmount();
+
+    // 2) Closed RSVPs with a saved attending response -> Export Schedule remains visible with both options
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+        rsvpOpen: false,
+        data: [
+          {
+            ...BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0],
+            userRsvp: {
+              id: 'rsvp-1',
+              status: 'attending',
+              plusOneCount: 0,
+              plusOneNames: [],
+              mealSelections: [],
+              dietaryNotes: '',
+              customAnswers: {},
+              memberRsvps: [
+                {
+                  householdMemberId: 'm-primary',
+                  status: 'attending',
+                  mealOptionId: null,
+                  dietaryNotes: null,
+                },
+              ],
+            },
+          },
+          BASE_RELATIONAL_SCHEDULE_RESPONSE.data[1],
+        ],
+      }),
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="CLOSEDEXPORT26" guestName="Alex Rivera" />
+      </ToastProvider>
+    );
+
+    expect(await screen.findByTestId('rsvp-readonly-se-welcome')).toBeInTheDocument();
+    expect(screen.queryByTestId('rsvp-workspace-submit-all')).not.toBeInTheDocument();
+
+    const closedTrigger = screen.getByTestId('export-schedule-trigger');
+    fireEvent.click(closedTrigger);
+    expect(screen.getByTestId('export-schedule-all-option')).toHaveTextContent('Full Schedule (.ics)');
+    expect(screen.getByTestId('export-schedule-attending-option')).toHaveTextContent(
+      'My Attending Events (.ics)'
+    );
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('renders Get Directions and Add to Calendar across all four WorkspaceEventCard modes, omits directions for placeholder locations, and re-renders when showAddToCalendar toggles', async () => {
+    const mockOpen = jest.fn();
+    const origOpen = window.open;
+    window.open = mockOpen;
+
+    const baseEvent = {
+      id: 'ev-modes',
+      title: 'Harbor Dinner',
+      startTime: '2026-10-16T22:00:00.000Z',
+      endTime: '2026-10-17T00:00:00.000Z',
+      category: 'Dinner',
+      locationName: 'Harbor Patio',
+      location: '100 Pier Way, Seattle, WA',
+      attireRules: 'Smart Casual',
+      description: 'Waterfront dinner.',
+      isPrivate: true,
+      isReadOnly: false,
+      mealOptions: [],
+      customQuestions: [],
+      userRsvp: null,
+    };
+
+    const baseItemState = {
+      id: 'ev-modes',
+      current: {
+        status: 'attending' as const,
+        plusOneCount: 0,
+        plusOneNames: [],
+        mealSelections: [],
+        dietaryNotes: '',
+        customAnswers: {},
+        memberRsvps: [
+          {
+            householdMemberId: 'm-1',
+            status: 'attending' as const,
+            mealOptionId: '',
+            dietaryNotes: '',
+          },
+        ],
+      },
+      baseline: {
+        status: 'attending' as const,
+        plusOneCount: 0,
+        plusOneNames: [],
+        mealSelections: [],
+        dietaryNotes: '',
+        customAnswers: {},
+        memberRsvps: [
+          {
+            householdMemberId: 'm-1',
+            status: 'attending' as const,
+            mealOptionId: '',
+            dietaryNotes: '',
+          },
+        ],
+      },
+      isDirty: false,
+      isSubmitting: false,
+      state: 'idle' as const,
+      error: null,
+      message: null,
+      fieldErrors: {},
+    };
+
+    const partyDrafts = [
+      {
+        id: 'm-1',
+        role: 'PRIMARY' as const,
+        fullName: 'Alex Rivera',
+        baselineFullName: 'Alex Rivera',
+        email: 'alex@example.com',
+        baselineEmail: 'alex@example.com',
+        phone: '',
+        baselinePhone: '',
+        dietaryNotes: '',
+        baselineDietaryNotes: '',
+        tags: [],
+        displayOrder: 0,
+      },
+    ];
+
+    const noopUpdateRsvp = jest.fn();
+    const noopUpdateMemberRsvp = jest.fn();
+
+    try {
+      // Mode 1: Info-only
+      const { rerender, container } = render(
+        <ToastProvider>
+          <WorkspaceEventCard
+            surfaceId="s1"
+            event={{ ...baseEvent, isReadOnly: true }}
+            itemState={undefined}
+            partyDrafts={partyDrafts}
+            isRelationalMode={true}
+            effectiveRsvpOpen={true}
+            effectiveTimezone="America/Los_Angeles"
+            showAddToCalendar={true}
+            resolvedGuestName="Alex Rivera"
+            resolvedMaxPlusOnes={0}
+            isControlDisabled={false}
+            hasWorkspaceAlert={false}
+            onUpdateRsvp={noopUpdateRsvp}
+            onUpdateMemberRsvp={noopUpdateMemberRsvp}
+          />
+        </ToastProvider>
+      );
+
+      const infoDirLink = screen.getByTestId('rsvp-event-directions-ev-modes');
+      expect(infoDirLink).toHaveAttribute(
+        'href',
+        expect.stringContaining('https://www.google.com/maps/dir/?api=1&destination=')
+      );
+      expect(screen.getByTestId('rsvp-event-calendar-ev-modes')).toBeInTheDocument();
+
+      // Mode 2: Closed read-only
+      rerender(
+        <ToastProvider>
+          <WorkspaceEventCard
+            surfaceId="s1"
+            event={baseEvent}
+            itemState={baseItemState}
+            partyDrafts={partyDrafts}
+            isRelationalMode={true}
+            effectiveRsvpOpen={false}
+            effectiveTimezone="America/Los_Angeles"
+            showAddToCalendar={true}
+            resolvedGuestName="Alex Rivera"
+            resolvedMaxPlusOnes={0}
+            isControlDisabled={false}
+            hasWorkspaceAlert={false}
+            onUpdateRsvp={noopUpdateRsvp}
+            onUpdateMemberRsvp={noopUpdateMemberRsvp}
+          />
+        </ToastProvider>
+      );
+      expect(screen.getByTestId('rsvp-readonly-ev-modes')).toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-directions-ev-modes')).toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-calendar-ev-modes')).toBeInTheDocument();
+
+      // Mode 3: Relational active + toggle showAddToCalendar to verify memo comparator
+      rerender(
+        <ToastProvider>
+          <WorkspaceEventCard
+            surfaceId="s1"
+            event={baseEvent}
+            itemState={baseItemState}
+            partyDrafts={partyDrafts}
+            isRelationalMode={true}
+            effectiveRsvpOpen={true}
+            effectiveTimezone="America/Los_Angeles"
+            showAddToCalendar={true}
+            resolvedGuestName="Alex Rivera"
+            resolvedMaxPlusOnes={0}
+            isControlDisabled={false}
+            hasWorkspaceAlert={false}
+            onUpdateRsvp={noopUpdateRsvp}
+            onUpdateMemberRsvp={noopUpdateMemberRsvp}
+          />
+        </ToastProvider>
+      );
+      expect(screen.getByTestId('rsvp-card-ev-modes')).toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-directions-ev-modes')).toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-calendar-ev-modes')).toBeInTheDocument();
+
+      // Open AddToCalendar menu and verify Google Calendar opens cleanly
+      fireEvent.click(
+        within(screen.getByTestId('rsvp-event-calendar-ev-modes')).getByRole('button', {
+          name: /Add to Calendar: Harbor Dinner/i,
+        })
+      );
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Google' }));
+      expect(mockOpen).toHaveBeenCalledWith(
+        expect.stringContaining('https://calendar.google.com/calendar/render'),
+        '_blank',
+        'noopener,noreferrer'
+      );
+
+      // Toggle showAddToCalendar to false -> hides AddToCalendar while keeping Get Directions
+      rerender(
+        <ToastProvider>
+          <WorkspaceEventCard
+            surfaceId="s1"
+            event={baseEvent}
+            itemState={baseItemState}
+            partyDrafts={partyDrafts}
+            isRelationalMode={true}
+            effectiveRsvpOpen={true}
+            effectiveTimezone="America/Los_Angeles"
+            showAddToCalendar={false}
+            resolvedGuestName="Alex Rivera"
+            resolvedMaxPlusOnes={0}
+            isControlDisabled={false}
+            hasWorkspaceAlert={false}
+            onUpdateRsvp={noopUpdateRsvp}
+            onUpdateMemberRsvp={noopUpdateMemberRsvp}
+          />
+        </ToastProvider>
+      );
+      expect(screen.queryByTestId('rsvp-event-calendar-ev-modes')).not.toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-directions-ev-modes')).toBeInTheDocument();
+
+      // Mode 4: Legacy active + placeholder location omits Get Directions
+      rerender(
+        <ToastProvider>
+          <WorkspaceEventCard
+            surfaceId="s1"
+            event={{ ...baseEvent, locationName: 'TBD', location: '' }}
+            itemState={baseItemState}
+            partyDrafts={[]}
+            isRelationalMode={false}
+            effectiveRsvpOpen={true}
+            effectiveTimezone="America/Los_Angeles"
+            showAddToCalendar={true}
+            resolvedGuestName="Alex Rivera"
+            resolvedMaxPlusOnes={0}
+            isControlDisabled={false}
+            hasWorkspaceAlert={false}
+            onUpdateRsvp={noopUpdateRsvp}
+            onUpdateMemberRsvp={noopUpdateMemberRsvp}
+          />
+        </ToastProvider>
+      );
+      expect(screen.queryByTestId('rsvp-event-directions-ev-modes')).not.toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-calendar-ev-modes')).toBeInTheDocument();
+
+      expect(await axe(container)).toHaveNoViolations();
+    } finally {
+      window.open = origOpen;
+    }
+  });
+
+  it('renders multi-day Jump to wedding day navigation that scrolls to and focuses the target day heading, and respects theme/API showAddToCalendar flags', async () => {
+    const scrollIntoViewMock = jest.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      // Multi-day schedule with theme.showAddToCalendar = false
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+          showAddToCalendar: true,
+        }),
+      });
+
+      const { container, unmount } = render(
+        <ThemeProvider config={{ showAddToCalendar: false }}>
+          <ToastProvider>
+            <HouseholdRsvpWorkspace invitationCode="MULTIDAY26" guestName="Alex Rivera" />
+          </ToastProvider>
+        </ThemeProvider>
+      );
+
+      expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
+
+      // Theme flag disables both Export Schedule and per-event Add to Calendar, while Get Directions stays visible
+      expect(screen.queryByTestId('export-schedule-trigger')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('rsvp-event-calendar-se-welcome')).not.toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-directions-se-welcome')).toBeInTheDocument();
+
+      // Multi-day jump nav renders for events spanning Oct 16 and Oct 17
+      const jumpNav = screen.getByTestId('workspace-day-jump-nav');
+      const jumpLinks = within(jumpNav).getAllByRole('link');
+      expect(jumpLinks).toHaveLength(2);
+      expect(jumpLinks[0]).toHaveTextContent('Fri, Oct 16');
+      expect(jumpLinks[1]).toHaveTextContent('Sat, Oct 17');
+
+      // Clicking second day pill scrolls to day group and focuses its heading
+      fireEvent.click(jumpLinks[1]);
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: 'smooth',
+        block: 'start',
+      });
+      const secondDayGroup = screen.getByTestId('workspace-day-group-2026-10-17');
+      const secondDayHeading = within(secondDayGroup).getByRole('heading', {
+        level: 3,
+        name: /Saturday, October 17, 2026/i,
+      });
+      expect(secondDayHeading).toHaveFocus();
+
+      expect(await axe(container)).toHaveNoViolations();
+      unmount();
+
+      // Single-day schedule omits Jump to wedding day strip, and API showAddToCalendar=false hides calendar controls
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+          showAddToCalendar: false,
+          data: [BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0]],
+        }),
+      });
+
+      render(
+        <ToastProvider>
+          <HouseholdRsvpWorkspace invitationCode="SINGLEDAY26" guestName="Alex Rivera" />
+        </ToastProvider>
+      );
+
+      expect(await screen.findByTestId('rsvp-card-se-welcome')).toBeInTheDocument();
+      expect(screen.queryByTestId('workspace-day-jump-nav')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('export-schedule-trigger')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('rsvp-event-calendar-se-welcome')).not.toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-event-directions-se-welcome')).toBeInTheDocument();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
     }
   });
 });
