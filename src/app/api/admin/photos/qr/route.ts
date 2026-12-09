@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { createAuditSnapshot } from '@/lib/audit';
-import { getAppConfig } from '@/lib/config';
+import { getAppConfig, invalidateAppConfigCache } from '@/lib/config';
 import { sanitizeAppConfigForBackup } from '@/lib/backupPersistence';
 import { DEFAULT_MODULE_CONFIG, isFeatureEnabled } from '@/lib/modules';
 import { buildDualOriginPhotoQrUrls } from '@/core/auth/photoUploadToken';
@@ -110,6 +110,11 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       rsvpClosedMessage: config.rsvpClosedMessage || '',
       setupCompleted: config.setupCompleted ?? true,
     },
+  });
+
+  invalidateAppConfigCache({
+    id: updatedRow.id || targetConfigId,
+    subdomain: updatedRow.subdomain ?? config.subdomain,
   });
 
   if (prisma.snapshotVersion && typeof prisma.snapshotVersion.create === 'function') {

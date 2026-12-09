@@ -963,4 +963,125 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
     expect(afterModerationRes.status).toBe(404);
     expect(mockFindManyContentNode).toHaveBeenCalledTimes(2);
   });
+
+  it('runs exact-match lookup first without suffix query when matched, and falls back to suffix matching for legacy full-URL Photo and Media rows', async () => {
+    const payload = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const exactPhotoName = createTestPhotoFile('exact-hit.jpg', payload);
+    const exactPhotoUrl = `/uploads/photos/${exactPhotoName}`;
+    const legacyApprovedName = createTestPhotoFile('legacy-approved.jpg', payload);
+    const legacyApprovedUrl = `/uploads/photos/${legacyApprovedName}`;
+    const legacyPendingName = createTestPhotoFile('legacy-pending.jpg', payload);
+    const legacyPendingUrl = `/uploads/photos/${legacyPendingName}`;
+    const legacyMediaName = 'legacy-media-asset.png';
+    fs.writeFileSync(path.join(testSubdirPath, legacyMediaName), payload);
+    const legacyMediaUrl = `/uploads/${testSubdirName}/${legacyMediaName}`;
+
+    // 1. Exact-match Photo hit -> only 1 contentNode query (no suffix fallback)
+    mockFindManyContentNode.mockResolvedValueOnce([
+      { data: { url: exactPhotoUrl, status: 'APPROVED', isVisible: true } },
+    ]);
+
+    const exactRes = await GET(
+      new NextRequest(`http://localhost:3000${exactPhotoUrl}`, {
+        headers: { cookie: guestCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['photos', exactPhotoName] }) }
+    );
+    expect(exactRes.status).toBe(200);
+    expect(mockFindManyContentNode).toHaveBeenCalledTimes(1);
+    expect(mockFindManyContentNode).toHaveBeenCalledWith({
+      where: {
+        type: 'Photo',
+        OR: [
+          { data: { path: ['url'], equals: exactPhotoUrl } },
+          { data: { path: ['url'], equals: `uploads/photos/${exactPhotoName}` } },
+        ],
+      },
+      select: { data: true },
+    });
+
+    // 2. Legacy full-URL approved Photo -> exact returns [], suffix returns full-URL row -> 200
+    mockFindManyContentNode.mockClear();
+    mockFindManyContentNode
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          data: {
+            url: `https://cdn.example.com${legacyApprovedUrl}`,
+            status: 'APPROVED',
+            isVisible: true,
+          },
+        },
+      ]);
+
+    const legacyApprovedRes = await GET(
+      new NextRequest(`http://localhost:3000${legacyApprovedUrl}`, {
+        headers: { cookie: guestCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['photos', legacyApprovedName] }) }
+    );
+    expect(legacyApprovedRes.status).toBe(200);
+    expect(mockFindManyContentNode).toHaveBeenCalledTimes(2);
+    expect(mockFindManyContentNode).toHaveBeenNthCalledWith(2, {
+      where: {
+        type: 'Photo',
+        data: { path: ['url'], string_ends_with: legacyApprovedUrl },
+      },
+      select: { data: true },
+    });
+
+    // 3. Legacy full-URL PENDING Photo -> suffix fallback still blocks non-admin guests with 404
+    mockFindManyContentNode.mockClear();
+    mockFindManyContentNode
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          data: {
+            url: `https://cdn.example.com${legacyPendingUrl}`,
+            status: 'PENDING',
+            isVisible: false,
+          },
+        },
+      ]);
+
+    const legacyPendingRes = await GET(
+      new NextRequest(`http://localhost:3000${legacyPendingUrl}`, {
+        headers: { cookie: guestCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['photos', legacyPendingName] }) }
+    );
+    expect(legacyPendingRes.status).toBe(404);
+    expect(mockFindManyContentNode).toHaveBeenCalledTimes(2);
+
+    // 4. Legacy full-URL Media row -> exact returns [], suffix returns full-URL row -> 200
+    mockFindManyContentNode.mockReset();
+    mockFindManyContentNode.mockResolvedValue([]);
+    mockFindManyMedia.mockClear();
+    mockFindManyMedia
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'media-legacy-1', url: `https://cdn.example.com${legacyMediaUrl}` },
+      ]);
+
+    const legacyMediaRes = await GET(
+      new NextRequest(`http://localhost:3000${legacyMediaUrl}`, {
+        headers: { cookie: guestCookieHeader },
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, legacyMediaName] }) }
+    );
+    expect(legacyMediaRes.status).toBe(200);
+    expect(mockFindManyMedia).toHaveBeenCalledTimes(2);
+    expect(mockFindManyMedia).toHaveBeenNthCalledWith(1, {
+      where: {
+        url: { in: [legacyMediaUrl, `uploads/${testSubdirName}/${legacyMediaName}`] },
+      },
+      select: { id: true, url: true },
+    });
+    expect(mockFindManyMedia).toHaveBeenNthCalledWith(2, {
+      where: {
+        url: { endsWith: legacyMediaUrl },
+      },
+      select: { id: true, url: true },
+    });
+  });
 });

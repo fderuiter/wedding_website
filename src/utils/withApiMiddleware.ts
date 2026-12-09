@@ -25,6 +25,7 @@ import {
   type RateLimitScope,
 } from './rateLimit';
 import { ApiError } from './ApiError';
+import { getApiResponseMeta } from './apiResponse';
 import { isProtectedRoute } from '@/lib/routes';
 import { logger } from '@/lib/logger';
 import { runWithRequestContext } from '@/lib/requestContext';
@@ -337,7 +338,10 @@ export function withApiMiddleware(
       // 3. Execute Handler
       const response = await handler(req as NextRequest, context);
 
-      const recordLockoutIfNeeded = async (responseData?: unknown) => {
+      const recordLockoutIfNeeded = async (responseData?: unknown, skipAuthLockout?: boolean) => {
+        if (skipAuthLockout) {
+          return;
+        }
         if (
           shouldTrackAuthFailures &&
           !isHealthPath &&
@@ -395,6 +399,14 @@ export function withApiMiddleware(
           }
           return response as NextResponse;
         }
+        return response as NextResponse;
+      }
+
+      const apiResponseMeta = getApiResponseMeta(response);
+      if (apiResponseMeta && response.status < 400) {
+        await recordLockoutIfNeeded(undefined, apiResponseMeta.skipAuthLockout);
+        response.headers.set('x-api-version', 'v2');
+        expireRevokedInviteCookie(response as NextResponse);
         return response as NextResponse;
       }
 

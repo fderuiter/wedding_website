@@ -1,6 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
+import { apiJson } from '@/utils/apiResponse';
 import { ApiError } from '@/utils/ApiError';
 import {
   INVITATION_MAX_CATALOG_LIMIT,
@@ -124,12 +125,15 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   });
 
   const totalPages = limit > 0 ? Math.max(1, Math.ceil(total / limit)) : 1;
-  const response = NextResponse.json({
-    items,
-    total,
-    page,
-    limit,
-    totalPages,
+  const response = apiJson({
+    success: true,
+    data: {
+      items,
+      total,
+      page,
+      limit,
+      totalPages,
+    },
   });
 
   response.headers.set('X-Total-Count', String(total));

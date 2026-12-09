@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getAppConfig,
+  invalidateAppConfigCache,
   sanitizeAppConfigForBackup,
   toAdminAppConfig,
   isMultisiteEnabled,
@@ -374,6 +375,11 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
   });
 
   const parsedUpdatedConfig = AppConfigSchema.parse(updatedConfig);
+  invalidateAppConfigCache({
+    id: targetId,
+    subdomain: parsedUpdatedConfig.subdomain,
+    previousSubdomain: existing.subdomain,
+  });
 
   await createAuditSnapshot(
     'AppConfig',
@@ -439,6 +445,10 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   });
 
   const parsedCreatedConfig = AppConfigSchema.parse(createdConfig);
+  invalidateAppConfigCache({
+    id: newId,
+    subdomain: parsedCreatedConfig.subdomain,
+  });
 
   await createAuditSnapshot(
     'AppConfig',
