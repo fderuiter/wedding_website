@@ -15,11 +15,15 @@ import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/u
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Icon } from '@/components/ui/Icon';
 import { withBasePath } from '@/lib/basePath';
-import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
+import {
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+  type Scene3dConfig,
+} from '@/lib/scene3d';
 import {
   DEFAULT_SCENE_3D,
-  SCENE_3D_TOKEN_KEYS,
-  clearScene3DPresetTokens,
   resolveScene3DConfig,
   type Scene3DAnimationId,
   type Scene3DAssetId,
@@ -584,27 +588,46 @@ export default function HeartClient({
         currentSettings?.themeTokens && typeof currentSettings.themeTokens === 'object'
           ? (currentSettings.themeTokens as Record<string, string>)
           : {};
+      const existingScene3dConfig = mergeScene3dConfigs(
+        normalizeScene3dConfig(currentSettings?.scene3dConfig),
+        extractScene3dConfigFromTokens(existingTokens),
+      );
       const isAtThemeDefaults =
         activeScene3d.asset === themePresetDefaults.asset &&
         activeScene3d.animation === themePresetDefaults.animation &&
         activeScene3d.lighting === themePresetDefaults.lighting &&
         activeScene3d.backdrop === themePresetDefaults.backdrop;
-      const nextThemeTokens: Record<string, string> =
-        pendingSceneReset && isAtThemeDefaults
-          ? clearScene3DPresetTokens(existingTokens)
-          : {
-            ...existingTokens,
-            [SCENE_3D_TOKEN_KEYS.asset]: activeScene3d.asset,
-            [SCENE_3D_TOKEN_KEYS.animation]: activeScene3d.animation,
-            [SCENE_3D_TOKEN_KEYS.lighting]: activeScene3d.lighting,
-            [SCENE_3D_TOKEN_KEYS.backdrop]: activeScene3d.backdrop,
-          };
+      const nextThemeTokens = stripAll3DThemeTokens(existingTokens);
+      let nextScene3dConfig: Scene3dConfig;
+      if (pendingSceneReset && isAtThemeDefaults) {
+        const {
+          asset: _asset,
+          animation: _animation,
+          lightingPreset: _lightingPreset,
+          backdrop: _backdrop,
+          ...appearanceOnly
+        } = existingScene3dConfig;
+        nextScene3dConfig = {
+          ...appearanceOnly,
+          schemaVersion: 1,
+        };
+      } else {
+        nextScene3dConfig = {
+          ...existingScene3dConfig,
+          schemaVersion: 1,
+          asset: activeScene3d.asset,
+          animation: activeScene3d.animation,
+          lightingPreset: activeScene3d.lighting,
+          backdrop: activeScene3d.backdrop,
+        };
+      }
       const putRes = await fetch(settingsUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...currentSettings,
           themeTokens: nextThemeTokens,
+          scene3dConfig: nextScene3dConfig,
         }),
       });
       if (!putRes.ok) {
@@ -612,7 +635,7 @@ export default function HeartClient({
       }
       setPreviewConfig?.({
         themeTokens: nextThemeTokens,
-        scene3dConfig: { ...DEFAULT_SCENE3D_CONFIG },
+        scene3dConfig: nextScene3dConfig,
       });
       setSceneOverrides({});
       setPendingSceneReset(false);

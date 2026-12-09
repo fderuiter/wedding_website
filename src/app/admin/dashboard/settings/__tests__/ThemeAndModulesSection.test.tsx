@@ -61,9 +61,13 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
 
     fireEvent.click(softRoseBtn);
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
-      themeTokens: expect.objectContaining({
-        '--3d-metalness': '0.35',
-        '--3d-roughness': '0.45',
+      themeTokens: {},
+      scene3dConfig: expect.objectContaining({
+        schemaVersion: 1,
+        material: expect.objectContaining({
+          metalness: 0.35,
+          roughness: 0.45,
+        }),
       }),
     });
 
@@ -72,8 +76,12 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     fireEvent.keyDown(classicGoldBtn, { key: 'ArrowRight' });
     expect(softRoseBtn).toHaveFocus();
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
-      themeTokens: expect.objectContaining({
-        '--3d-metalness': '0.35',
+      themeTokens: {},
+      scene3dConfig: expect.objectContaining({
+        schemaVersion: 1,
+        material: expect.objectContaining({
+          metalness: 0.35,
+        }),
       }),
     });
   });
@@ -94,7 +102,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       />
     );
 
-    // Scene Presets reflect saved --3d-scene-* presets and link to /heart
+    // Scene Presets reflect saved 3D scene presets and link to /heart
     expect(screen.getByLabelText('Asset')).toHaveValue('floral-crest');
     expect(screen.getByLabelText('Motion')).toHaveValue('classic-spin');
     expect(screen.getByLabelText('Lighting')).toHaveValue('candlelight-studio');
@@ -104,28 +112,41 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       '/heart',
     );
 
-    // Changing a scene preset updates only that --3d-scene-* token while preserving style tokens
+    // Changing a scene preset updates canonical scene3dConfig and strips --3d-* from themeTokens
     fireEvent.change(screen.getByLabelText('Motion'), { target: { value: 'gentle-float' } });
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
-      themeTokens: expect.objectContaining({
+      themeTokens: {
         '--btn-radius': '0.5rem',
-        '--3d-metalness': '0.6',
-        '--3d-scene-asset': 'floral-crest',
-        '--3d-scene-animation': 'gentle-float',
-        '--3d-scene-backdrop': 'blush-velvet',
-      }),
+      },
+      scene3dConfig: {
+        schemaVersion: 1,
+        asset: 'floral-crest',
+        animation: 'gentle-float',
+        backdrop: 'blush-velvet',
+        material: {
+          metalness: 0.6,
+        },
+        extrusion: {
+          bevelEnabled: false,
+        },
+      },
     });
 
-    // Slider update
+    // Slider update writes canonical scene3dConfig and strips --3d-* from themeTokens
     baseProps.onThemeConfigChange.mockClear();
     const ambientSlider = screen.getByLabelText('Ambient Light');
     fireEvent.change(ambientSlider, { target: { value: '1.4' } });
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
-      themeTokens: expect.objectContaining({
+      themeTokens: {
         '--btn-radius': '0.5rem',
-        '--3d-light-ambient-intensity': '1.4',
-        '--3d-scene-asset': 'floral-crest',
-        '--3d-scene-backdrop': 'blush-velvet',
+      },
+      scene3dConfig: expect.objectContaining({
+        schemaVersion: 1,
+        asset: 'floral-crest',
+        backdrop: 'blush-velvet',
+        lighting: expect.objectContaining({
+          ambientIntensity: 1.4,
+        }),
       }),
     });
 
@@ -135,13 +156,18 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     expect(bevelSwitch).toBeEnabled();
     expect(bevelSwitch).toHaveAttribute('aria-checked', 'false');
     fireEvent.click(bevelSwitch);
-    // Turning bevel back to 'true' matches classic preset default so it is stripped sparsely
+    // Turning bevel back to 'true' matches classic preset default so it is omitted sparsely
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
       themeTokens: {
         '--btn-radius': '0.5rem',
-        '--3d-metalness': '0.6',
-        '--3d-scene-asset': 'floral-crest',
-        '--3d-scene-backdrop': 'blush-velvet',
+      },
+      scene3dConfig: {
+        schemaVersion: 1,
+        asset: 'floral-crest',
+        backdrop: 'blush-velvet',
+        material: {
+          metalness: 0.6,
+        },
       },
     });
 
@@ -149,25 +175,35 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /Preview 3D Scene/i }));
     expect(baseProps.onPreview3DScene).toHaveBeenCalledTimes(1);
 
-    // Reset Style clears only style/appearance tokens while preserving --3d-scene-* and other overrides
+    // Reset Style clears only appearance fields while preserving scene presets and non-3D tokens
     baseProps.onThemeConfigChange.mockClear();
     fireEvent.click(screen.getByRole('button', { name: /Reset Style/i }));
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
       themeTokens: {
         '--btn-radius': '0.5rem',
-        '--3d-scene-asset': 'floral-crest',
-        '--3d-scene-backdrop': 'blush-velvet',
+      },
+      scene3dConfig: {
+        schemaVersion: 1,
+        asset: 'floral-crest',
+        backdrop: 'blush-velvet',
       },
     });
 
-    // Reset Scene Presets clears only --3d-scene-* tokens while preserving custom style sliders
+    // Reset Scene Presets clears only scene preset fields while preserving custom style sliders
     baseProps.onThemeConfigChange.mockClear();
     fireEvent.click(screen.getByRole('button', { name: /Reset Scene Presets/i }));
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
       themeTokens: {
         '--btn-radius': '0.5rem',
-        '--3d-metalness': '0.6',
-        '--3d-extrusion-bevel-enabled': 'false',
+      },
+      scene3dConfig: {
+        schemaVersion: 1,
+        material: {
+          metalness: 0.6,
+        },
+        extrusion: {
+          bevelEnabled: false,
+        },
       },
     });
   });
@@ -181,10 +217,13 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       const { container } = render(
         <ThemeCustomizationSection
           {...baseProps}
-          themeTokens={{
-            '--3d-scene-asset': assetId,
-            '--3d-extrusion-depth': '1.5',
-            '--3d-extrusion-bevel-enabled': 'false',
+          scene3dConfig={{
+            schemaVersion: 1,
+            asset: assetId,
+            extrusion: {
+              depth: 1.5,
+              bevelEnabled: false,
+            },
           }}
         />,
       );
@@ -223,7 +262,10 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       render(
         <ThemeCustomizationSection
           {...baseProps}
-          themeTokens={{ '--3d-scene-asset': assetId }}
+          scene3dConfig={{
+            schemaVersion: 1,
+            asset: assetId,
+          }}
         />,
       );
 
@@ -237,13 +279,14 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     },
   );
 
-  it('disables Reset Style when only --3d-scene-* presets are customized, and enables Reset Scene Presets', () => {
+  it('disables Reset Style when only scene presets are customized, and enables Reset Scene Presets', () => {
     render(
       <ThemeCustomizationSection
         {...baseProps}
-        themeTokens={{
-          '--3d-scene-asset': 'interlocked-rings',
-          '--3d-scene-backdrop': 'blush-velvet',
+        scene3dConfig={{
+          schemaVersion: 1,
+          asset: 'interlocked-rings',
+          backdrop: 'blush-velvet',
         }}
       />
     );
@@ -273,8 +316,10 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
 
     fireEvent.click(resetStyleBtn);
     expect(onChange).toHaveBeenCalledWith({
-      themeTokens: {
-        '--3d-scene-asset': 'interlocked-rings',
+      themeTokens: {},
+      scene3dConfig: {
+        schemaVersion: 1,
+        asset: 'interlocked-rings',
       },
     });
   });

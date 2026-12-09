@@ -9,7 +9,6 @@ import {
 } from '@/lib/theme/presets';
 import {
   DEFAULT_SCENE_3D,
-  mapLegacyScene3dConfigToScene3D,
   resolveScene3DConfig,
   type ThemeScene3D,
 } from '@/lib/theme/scene3d';
@@ -366,14 +365,14 @@ function resolveScene3dNum(
   range: NumericRange,
   options?: { integer?: boolean },
 ): number {
+  if (configVal !== undefined && Number.isFinite(configVal)) {
+    return clampScene3dNumber(configVal, range, fallback, options);
+  }
   if (typeof tokenVal === 'string' && tokenVal.trim() !== '') {
     const parsed = parseFloat(tokenVal);
     if (Number.isFinite(parsed)) {
       return clampScene3dNumber(parsed, range, fallback, options);
     }
-  }
-  if (configVal !== undefined && Number.isFinite(configVal)) {
-    return clampScene3dNumber(configVal, range, fallback, options);
   }
   return parseTokenNum(presetTokenVal, fallback, range, options);
 }
@@ -392,13 +391,13 @@ function resolveScene3dBool(
   presetTokenVal: string | undefined,
   fallback: boolean,
 ): boolean {
+  if (configVal !== undefined) {
+    return configVal;
+  }
   if (typeof tokenVal === 'string') {
     const clean = tokenVal.trim().toLowerCase();
     if (clean === 'true') return true;
     if (clean === 'false') return false;
-  }
-  if (configVal !== undefined) {
-    return configVal;
   }
   return parseTokenBool(presetTokenVal, fallback);
 }
@@ -864,11 +863,13 @@ export function ThemeProvider({
 
   const scene3d = useMemo<ThemeScene3D>(() => {
     const presetDefaults = resolveScene3DConfig(basePresetTokens, DEFAULT_SCENE_3D);
-    const legacyFallbacks = mapLegacyScene3dConfigToScene3D(scene3dConfig);
-    return resolveScene3DConfig(themeTokens, {
-      ...presetDefaults,
-      ...legacyFallbacks,
-    });
+    const legacyTokenScene = resolveScene3DConfig(themeTokens, presetDefaults);
+    return {
+      asset: scene3dConfig.asset ?? legacyTokenScene.asset,
+      animation: scene3dConfig.animation ?? legacyTokenScene.animation,
+      lighting: scene3dConfig.lightingPreset ?? legacyTokenScene.lighting,
+      backdrop: scene3dConfig.backdrop ?? legacyTokenScene.backdrop,
+    };
   }, [basePresetTokens, themeTokens, scene3dConfig]);
 
   const glowFilter = useMemo<string>(() => {

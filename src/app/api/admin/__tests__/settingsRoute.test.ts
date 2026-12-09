@@ -1601,8 +1601,9 @@ describe('toAppConfigDbPayload mapper', () => {
     (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce(updatedConfig);
     const customScene3d = {
       schemaVersion: 1 as const,
-      asset: 'rings' as const,
-      lightingPreset: 'warm-sunset' as const,
+      asset: 'interlocked-rings' as const,
+      lightingPreset: 'golden-hour-garden' as const,
+      backdrop: 'blush-velvet' as const,
       material: { metalness: 0.7, roughness: 0.25, envMapIntensity: 1.4 },
       extrusion: { depth: 1.5, bevelEnabled: true, bevelSegments: 6 },
     };
@@ -1629,28 +1630,32 @@ describe('toAppConfigDbPayload mapper', () => {
     expect(snapshotCall.data.data.scene3dConfig).toEqual(customScene3d);
   });
 
-  it('clears stale scene3dConfig overrides on PUT when saving 3D appearance tokens', async () => {
+  it('migrates incoming legacy --3d-* tokens into canonical scene3dConfig and strips --3d-* from themeTokens on PUT', async () => {
     jest.clearAllMocks();
     mockIsAdminRequest.mockResolvedValue(true);
-    const staleScene3d = {
+    const existingScene3d = {
       schemaVersion: 1 as const,
-      asset: 'rings' as const,
+      asset: 'interlocked-rings' as const,
       material: { metalness: 0.7 },
+    };
+    const expectedMerged = {
+      schemaVersion: 1 as const,
+      asset: 'interlocked-rings' as const,
+      material: { metalness: 0.35 },
     };
     (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
       ...updatedConfig,
-      scene3dConfig: staleScene3d,
+      scene3dConfig: existingScene3d,
     });
     (mockPrisma.appConfig.update as jest.Mock).mockResolvedValueOnce({
       ...updatedConfig,
-      themeTokens: { '--3d-metalness': '0.35' },
-      scene3dConfig: { schemaVersion: 1 },
+      themeTokens: { '--btn-radius': '0.5rem' },
+      scene3dConfig: expectedMerged,
     });
 
     const req = makeAuthReq({
       ...validConfigData,
-      themeTokens: { '--3d-metalness': '0.35' },
-      scene3dConfig: staleScene3d,
+      themeTokens: { '--btn-radius': '0.5rem', '--3d-metalness': '0.35' },
     });
     const res = await PUT(req);
 
@@ -1658,8 +1663,8 @@ describe('toAppConfigDbPayload mapper', () => {
     expect(mockPrisma.appConfig.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          themeTokens: { '--3d-metalness': '0.35' },
-          scene3dConfig: { schemaVersion: 1 },
+          themeTokens: { '--btn-radius': '0.5rem' },
+          scene3dConfig: expectedMerged,
         }),
       }),
     );
@@ -1709,8 +1714,8 @@ describe('toAppConfigDbPayload mapper', () => {
 
       const validScene3d = {
         schemaVersion: 1 as const,
-        asset: 'monogram' as const,
-        environmentPreset: 'champagne-hall' as const,
+        asset: 'monogram-medallion' as const,
+        backdrop: 'champagne-mist' as const,
         extrusion: { bevelSegments: 4, depth: 1.2 },
       };
       (mockPrisma.appConfig.create as jest.Mock).mockResolvedValueOnce({

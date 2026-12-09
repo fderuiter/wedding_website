@@ -2030,4 +2030,56 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(authPrivateIcsRes?.headers.get('Content-Type')).toContain('text/calendar');
     expect(await authPrivateIcsRes!.text()).toContain(privateEventTitle);
   });
+
+  it('validates and persists canonical scene3dConfig on PUT /api/admin/settings and strips legacy --3d-* tokens', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    // Rejects out-of-bounds and unsafe scene3dConfig with 400
+    for (const badScene3d of [
+      { schemaVersion: 1, extrusion: { bevelSegments: 42 } },
+      { schemaVersion: 1, meshUrl: 'https://evil.example/model.glb' },
+    ]) {
+      const badRes = await router('http://localhost:3000/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          partner1Name: 'Clara',
+          partner2Name: 'Daniel',
+          scene3dConfig: badScene3d,
+        }),
+      });
+      expect(badRes?.status).toBe(400);
+    }
+
+    // Persists canonical scene3dConfig, migrates legacy --3d-* tokens, and strips --3d-* from themeTokens
+    const validRes = await router('http://localhost:3000/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        partner1Name: 'Clara',
+        partner2Name: 'Daniel',
+        themeTokens: {
+          '--btn-radius': '0.5rem',
+          '--3d-roughness': '0.35',
+        },
+        scene3dConfig: {
+          schemaVersion: 1,
+          asset: 'interlocked-rings',
+          backdrop: 'blush-velvet',
+          material: { metalness: 0.75 },
+        },
+      }),
+    });
+    expect(validRes?.status).toBe(200);
+    const body = await validRes!.json();
+    const saved = body.data ?? body;
+    expect(saved.themeTokens).toEqual({ '--btn-radius': '0.5rem' });
+    expect(saved.scene3dConfig).toEqual({
+      schemaVersion: 1,
+      asset: 'interlocked-rings',
+      backdrop: 'blush-velvet',
+      material: { metalness: 0.75, roughness: 0.35 },
+    });
+  });
 });

@@ -4,9 +4,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
-import { stripPresetDefaultTokens, type ThemePreset } from '@/lib/theme/presets';
+import { type ThemePreset } from '@/lib/theme/presets';
+import { stripAll3DThemeTokens, type Scene3dConfig } from '@/lib/scene3d';
 import {
-  DEFAULT_SCENE_3D,
   SCENE_3D_CONTROL_GROUPS,
   SCENE_3D_PRESETS,
   SCENE_3D_TOKEN_KEYS,
@@ -15,18 +15,18 @@ import {
   type Scene3DBackdropId,
   type Scene3DLightingId,
   type Scene3DPresetId,
-  applyScene3DPresetTokens,
+  applyScene3DPresetToConfig,
   clamp3DTokenNumber,
-  clearScene3DPresetTokens,
-  clearScene3DStyleTokens,
+  clearScene3dAppearanceConfig,
+  clearScene3dPresetsConfig,
   formatScene3DAriaValueText,
   formatScene3DSliderValue,
-  is3DAppearanceTokenKey,
-  is3DScenePresetTokenKey,
+  hasCustomScene3dAppearance,
+  hasCustomScene3dPresets,
   matchScene3DPreset,
+  resolveActiveScene3D,
   resolveEffective3DTokens,
-  resolveScene3DConfig,
-  serializeScene3DNumericToken,
+  updateScene3dConfigFromTokenKey,
 } from '@/lib/theme/scene3d';
 import {
   SCENE_3D_ANIMATION_METADATA_LIST,
@@ -41,7 +41,11 @@ import {
 interface Scene3DCustomizationPanelProps {
   themePreset?: ThemePreset | string;
   themeTokens?: Record<string, string>;
-  onChange: (updated: { themeTokens: Record<string, string> }) => void;
+  scene3dConfig?: Scene3dConfig;
+  onChange: (updated: {
+    scene3dConfig?: Scene3dConfig;
+    themeTokens?: Record<string, string>;
+  }) => void;
   onPreview3DScene?: () => void;
   interactive3DEnabled?: boolean;
   mode?: 'full' | 'compact';
@@ -51,6 +55,7 @@ interface Scene3DCustomizationPanelProps {
 export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizationPanel({
   themePreset = 'classic',
   themeTokens,
+  scene3dConfig,
   onChange,
   onPreview3DScene,
   interactive3DEnabled = true,
@@ -72,28 +77,28 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
   }, []);
 
   const effectiveTokens = useMemo(
-    () => resolveEffective3DTokens(themePreset, themeTokens),
-    [themePreset, themeTokens]
+    () => resolveEffective3DTokens(themePreset, themeTokens, scene3dConfig),
+    [themePreset, themeTokens, scene3dConfig],
   );
 
   const active3DPresetId = useMemo(
     () => matchScene3DPreset(effectiveTokens),
-    [effectiveTokens]
+    [effectiveTokens],
   );
 
-  const hasCustomStyleOverrides = useMemo(() => {
-    if (!themeTokens) return false;
-    return Object.keys(themeTokens).some((key) => is3DAppearanceTokenKey(key));
-  }, [themeTokens]);
+  const hasCustomStyleOverrides = useMemo(
+    () => hasCustomScene3dAppearance(scene3dConfig, themeTokens),
+    [scene3dConfig, themeTokens],
+  );
 
-  const hasCustomScenePresetOverrides = useMemo(() => {
-    if (!themeTokens) return false;
-    return Object.keys(themeTokens).some((key) => is3DScenePresetTokenKey(key));
-  }, [themeTokens]);
+  const hasCustomScenePresetOverrides = useMemo(
+    () => hasCustomScene3dPresets(scene3dConfig, themeTokens),
+    [scene3dConfig, themeTokens],
+  );
 
   const activeScene = useMemo(
-    () => resolveScene3DConfig(effectiveTokens, DEFAULT_SCENE_3D),
-    [effectiveTokens]
+    () => resolveActiveScene3D(scene3dConfig, themeTokens, themePreset),
+    [scene3dConfig, themeTokens, themePreset],
   );
 
   const activeAssetMeta =
@@ -111,20 +116,32 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
 
   const handleSelectScenePreset = (
     tokenKey: (typeof SCENE_3D_TOKEN_KEYS)[keyof typeof SCENE_3D_TOKEN_KEYS],
-    value: Scene3DAssetId | Scene3DAnimationId | Scene3DLightingId | Scene3DBackdropId
+    value: Scene3DAssetId | Scene3DAnimationId | Scene3DLightingId | Scene3DBackdropId,
   ) => {
-    const merged: Record<string, string> = {
-      ...(themeTokens || {}),
-      [tokenKey]: value,
-    };
+    const nextScene3dConfig = updateScene3dConfigFromTokenKey(
+      scene3dConfig,
+      tokenKey,
+      value,
+      themePreset,
+      themeTokens,
+    );
     onChange({
-      themeTokens: stripPresetDefaultTokens(merged, themePreset),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
   const handleSelectPreset = (presetId: Scene3DPresetId) => {
-    const nextTokens = applyScene3DPresetTokens(themeTokens, presetId, themePreset);
-    onChange({ themeTokens: nextTokens });
+    const nextScene3dConfig = applyScene3DPresetToConfig(
+      scene3dConfig,
+      presetId,
+      themePreset,
+      themeTokens,
+    );
+    onChange({
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
+    });
   };
 
   const handlePresetKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -147,20 +164,23 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
     presetBtnRefs.current[nextIndex]?.focus();
   };
 
-  const handleSliderChange = (tokenKey: string, rawValue: string, step: number) => {
+  const handleSliderChange = (tokenKey: string, rawValue: string) => {
     if (tokenKey === '--3d-extrusion-depth' && !activeAssetMeta.supportsExtrusionDepth) {
       return;
     }
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed)) return;
     const clamped = clamp3DTokenNumber(tokenKey, parsed);
-    const serialized = serializeScene3DNumericToken(clamped, step);
-    const merged: Record<string, string> = {
-      ...(themeTokens || {}),
-      [tokenKey]: serialized,
-    };
+    const nextScene3dConfig = updateScene3dConfigFromTokenKey(
+      scene3dConfig,
+      tokenKey,
+      String(clamped),
+      themePreset,
+      themeTokens,
+    );
     onChange({
-      themeTokens: stripPresetDefaultTokens(merged, themePreset),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
@@ -169,24 +189,32 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
       return;
     }
     const nextVal = bevelEnabled ? 'false' : 'true';
-    const merged: Record<string, string> = {
-      ...(themeTokens || {}),
-      '--3d-extrusion-bevel-enabled': nextVal,
-    };
+    const nextScene3dConfig = updateScene3dConfigFromTokenKey(
+      scene3dConfig,
+      '--3d-extrusion-bevel-enabled',
+      nextVal,
+      themePreset,
+      themeTokens,
+    );
     onChange({
-      themeTokens: stripPresetDefaultTokens(merged, themePreset),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
   const handleResetScenePresets = () => {
+    const nextScene3dConfig = clearScene3dPresetsConfig(scene3dConfig, themeTokens);
     onChange({
-      themeTokens: clearScene3DPresetTokens(themeTokens),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
   const handleResetStyle = () => {
+    const nextScene3dConfig = clearScene3dAppearanceConfig(scene3dConfig, themeTokens);
     onChange({
-      themeTokens: clearScene3DStyleTokens(themeTokens),
+      scene3dConfig: nextScene3dConfig,
+      themeTokens: stripAll3DThemeTokens(themeTokens),
     });
   };
 
@@ -604,7 +632,7 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                         aria-valuetext={ariaValueText}
                         aria-describedby={isSliderDisabled ? sliderUnsupportedNoteId : undefined}
                         onChange={(e) =>
-                          handleSliderChange(slider.tokenKey, e.target.value, slider.step)
+                          handleSliderChange(slider.tokenKey, e.target.value)
                         }
                         className="w-full min-h-[24px] accent-primary cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
                       />

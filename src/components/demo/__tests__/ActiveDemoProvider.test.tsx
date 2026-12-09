@@ -103,4 +103,68 @@ describe('ActiveDemoProvider themeTokens persistence and reset', () => {
       expect(screen.getByTestId('scene-metalness')).toHaveTextContent('1');
     });
   });
+
+  it('forwards persisted configOverrides.scene3dConfig into ThemeProvider across remount and clears on resetDemo', async () => {
+    updateDemoConfigOverrides({
+      scene3dConfig: {
+        schemaVersion: 1,
+        asset: 'floral-crest',
+        backdrop: 'midnight-petals',
+        material: { metalness: 0.35 },
+      },
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scene-asset')).toHaveTextContent('floral-crest');
+      expect(screen.getByTestId('scene-backdrop')).toHaveTextContent('midnight-petals');
+      expect(screen.getByTestId('scene-metalness')).toHaveTextContent('0.35');
+    });
+
+    unmount();
+
+    const freshQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={freshQueryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('scene-asset')).toHaveTextContent('floral-crest');
+      expect(screen.getByTestId('scene-backdrop')).toHaveTextContent('midnight-petals');
+      expect(screen.getByTestId('scene-metalness')).toHaveTextContent('0.35');
+    });
+
+    act(() => {
+      screen.getByRole('button', { name: 'Reset Demo' }).click();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('theme-preset')).toHaveTextContent('classic');
+      expect(screen.getByTestId('scene-asset')).toHaveTextContent('extruded-heart');
+      expect(screen.getByTestId('scene-backdrop')).toHaveTextContent('starlight-noir');
+      expect(screen.getByTestId('scene-metalness')).toHaveTextContent('1');
+    });
+  });
 });

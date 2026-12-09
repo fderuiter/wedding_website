@@ -12,6 +12,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useTheme } from '@/components/ThemeProvider';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
 import { getServerExportTokens, type ThemePreset } from '@/lib/theme/presets';
+import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
 import type { PublicAppConfig } from '@/lib/config';
 import {
@@ -115,6 +116,7 @@ export default function ActiveDemoProvider({
         storeState.configOverrides.contactEmail ?? dataset.siteConfig.contactEmail,
       isMessagingActive: storeState.configOverrides.isMessagingActive !== false,
       themeTokens: storeState.configOverrides.themeTokens ?? {},
+      scene3dConfig: storeState.configOverrides.scene3dConfig ?? DEFAULT_SCENE3D_CONFIG,
     });
   }, [
     setPreviewConfig,
@@ -125,6 +127,7 @@ export default function ActiveDemoProvider({
     storeState.configOverrides.contactEmail,
     storeState.configOverrides.isMessagingActive,
     storeState.configOverrides.themeTokens,
+    storeState.configOverrides.scene3dConfig,
     storeState.resetCounter,
   ]);
 
@@ -246,6 +249,7 @@ export default function ActiveDemoProvider({
         fontHeading: classicTokens.fontHeading,
         fontBody: classicTokens.fontBody,
         themeTokens: {},
+        scene3dConfig: DEFAULT_SCENE3D_CONFIG,
       });
     }
     if (pathname?.startsWith('/admin')) {

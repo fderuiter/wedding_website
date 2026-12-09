@@ -15,7 +15,10 @@ import {
 import {
   Scene3dConfigSchema,
   DEFAULT_SCENE3D_CONFIG,
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
   normalizeScene3dConfig,
+  stripAll3DThemeTokens,
 } from '@/lib/scene3d';
 import { APP_CONFIG_SECRET_KEYS, hasNonEmptySecret } from '@/lib/backupPersistence';
 import {
@@ -1934,6 +1937,7 @@ export function translateAppConfigSnapshot(
     update.themePreset = themePreset;
   }
 
+  let legacy3dFromTokens: ReturnType<typeof extractScene3dConfigFromTokens> | null = null;
   if (snapshotData.themeTokens !== undefined) {
     let resolvedTokens: Record<string, string> | null = {};
     if (snapshotData.themeTokens === null) {
@@ -1962,7 +1966,13 @@ export function translateAppConfigSnapshot(
             filteredTokens[tokenKey] = tokenVal;
           }
         }
-        resolvedTokens = filteredTokens;
+        const hasLegacy3d = Object.keys(filteredTokens).some((k) => k.startsWith('--3d-'));
+        if (hasLegacy3d) {
+          legacy3dFromTokens = extractScene3dConfigFromTokens(filteredTokens);
+          resolvedTokens = stripAll3DThemeTokens(filteredTokens);
+        } else {
+          resolvedTokens = filteredTokens;
+        }
       }
     }
     update.themeTokens = resolvedTokens;
@@ -1971,11 +1981,14 @@ export function translateAppConfigSnapshot(
     create.themeTokens = {};
   }
 
-  if (snapshotData.scene3dConfig !== undefined) {
-    const resolvedScene3dConfig =
-      snapshotData.scene3dConfig === null
+  if (snapshotData.scene3dConfig !== undefined || legacy3dFromTokens !== null) {
+    const baseScene3d =
+      snapshotData.scene3dConfig === undefined || snapshotData.scene3dConfig === null
         ? { ...DEFAULT_SCENE3D_CONFIG }
         : normalizeScene3dConfig(snapshotData.scene3dConfig);
+    const resolvedScene3dConfig = legacy3dFromTokens
+      ? mergeScene3dConfigs(baseScene3d, legacy3dFromTokens)
+      : baseScene3d;
     update.scene3dConfig = resolvedScene3dConfig;
     create.scene3dConfig = resolvedScene3dConfig;
   } else {

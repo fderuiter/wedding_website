@@ -1,5 +1,14 @@
 import { isFeatureEnabled, resolveModuleConfig } from '@/lib/modules';
 import {
+  Scene3dConfigSchema,
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+  type Scene3dConfig,
+} from '@/lib/scene3d';
+import { is3DTokenKey, validate3DTokenValue } from '@/lib/theme/scene3d';
+import {
   cleanOptionalSetupText,
   hasCustomStoryText,
   hasNonPlaceholderVenueDetails,
@@ -877,6 +886,43 @@ export async function handleSetupAndSettingsWorkflowRoutes(
 
     if (method === 'PUT' || method === 'POST') {
       const body = await readJsonBody(request);
+      let validatedScene3d: Scene3dConfig | undefined;
+      if (body.scene3dConfig !== undefined) {
+        const parsedScene3d = Scene3dConfigSchema.safeParse(body.scene3dConfig);
+        if (!parsedScene3d.success) {
+          const firstIssue = parsedScene3d.error.issues[0];
+          const issuePath = firstIssue?.path?.length ? `${firstIssue.path.join('.')}: ` : '';
+          return errorJson(
+            400,
+            `Validation Error: ${issuePath}${firstIssue?.message || 'Invalid 3D scene configuration'}`,
+          );
+        }
+        validatedScene3d = parsedScene3d.data;
+      }
+      let incoming3dFromTokens: Scene3dConfig | undefined;
+      let hasIncoming3DTokens = false;
+      let cleanedIncomingThemeTokens: Record<string, string> | undefined;
+      if (
+        body.themeTokens &&
+        typeof body.themeTokens === 'object' &&
+        !Array.isArray(body.themeTokens)
+      ) {
+        const rawTokens: Record<string, string> = {};
+        for (const [k, v] of Object.entries(body.themeTokens as Record<string, unknown>)) {
+          if (typeof v === 'string') {
+            if (is3DTokenKey(k)) {
+              const tokenErr = validate3DTokenValue(k, v);
+              if (tokenErr) {
+                return errorJson(400, `Validation Error: ${tokenErr}`);
+              }
+              hasIncoming3DTokens = true;
+            }
+            rawTokens[k] = v;
+          }
+        }
+        incoming3dFromTokens = extractScene3dConfigFromTokens(rawTokens);
+        cleanedIncomingThemeTokens = stripAll3DThemeTokens(rawTokens);
+      }
       const updated = store.mutate((draft) => {
         const config = getActiveAppConfig(draft);
         const previousSnapshot = { ...config };
@@ -986,13 +1032,15 @@ export async function handleSetupAndSettingsWorkflowRoutes(
         if (typeof body.maxPendingReservations === 'number' && Number.isFinite(body.maxPendingReservations)) {
           config.maxPendingReservations = Math.min(100, Math.max(1, Math.trunc(body.maxPendingReservations)));
         }
-        if (
-          body.themeTokens &&
-          typeof body.themeTokens === 'object' &&
-          !Array.isArray(body.themeTokens)
-        ) {
-          config.themeTokens = body.themeTokens as Record<string, unknown>;
-          config.scene3dConfig = { schemaVersion: 1 };
+        if (cleanedIncomingThemeTokens !== undefined) {
+          config.themeTokens = cleanedIncomingThemeTokens;
+        }
+        if (validatedScene3d !== undefined || hasIncoming3DTokens) {
+          const existingScene3d = normalizeScene3dConfig(config.scene3dConfig);
+          config.scene3dConfig =
+            validatedScene3d !== undefined
+              ? mergeScene3dConfigs(validatedScene3d, incoming3dFromTokens)
+              : mergeScene3dConfigs(incoming3dFromTokens, existingScene3d);
         }
         if (Array.isArray(body.features)) {
           config.features = body.features as typeof config.features;

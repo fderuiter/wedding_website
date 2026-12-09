@@ -105,17 +105,17 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
     expect(el.getAttribute('data-depth')).toBe('1.3');
     expect(el.getAttribute('data-bevel-segments')).toBe('8');
     expect(el.getAttribute('data-ambient')).toBe('0');
-    expect(el.getAttribute('data-directional')).toBe('5');
-    expect(el.getAttribute('data-break-threshold')).toBe('1000');
+    expect(el.getAttribute('data-directional')).toBe('3');
+    expect(el.getAttribute('data-break-threshold')).toBe('500');
   });
 
-  it('prefers explicit --3d-* tokens over legacy scene3dConfig while falling back for omitted fields and translating legacy preset IDs', () => {
+  it('prefers canonical scene3dConfig over legacy --3d-* tokens while falling back to --3d-* tokens for absent fields', () => {
     function PrecedenceProbe() {
       const { metalness, roughness, extrusion, lighting, scene3d, scene3dConfig } = useTheme();
       return (
         <div
           data-testid="scene3d-precedence-probe"
-          data-legacy-asset={scene3dConfig.asset ?? ''}
+          data-canonical-asset={scene3dConfig.asset ?? ''}
           data-scene-asset={scene3d.asset}
           data-scene-animation={scene3d.animation}
           data-scene-lighting={scene3d.lighting}
@@ -142,10 +142,9 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
           },
           scene3dConfig: {
             schemaVersion: 1,
-            asset: 'rings',
-            animation: 'pulse',
-            lightingPreset: 'warm-sunset',
-            environmentPreset: 'sunset-glow',
+            asset: 'interlocked-rings',
+            animation: 'heartbeat-pulse',
+            lightingPreset: 'golden-hour-garden',
             material: { metalness: 0.75, envMapIntensity: 2.1 },
             extrusion: { bevelSegments: 7 },
             lighting: { ambientIntensity: 1.25 },
@@ -157,18 +156,18 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
     );
 
     const el = getByTestId('scene3d-precedence-probe');
-    expect(el.getAttribute('data-legacy-asset')).toBe('rings');
-    // Explicit --3d-* tokens override legacy scene3dConfig
-    expect(el.getAttribute('data-metalness')).toBe('0.3');
-    expect(el.getAttribute('data-roughness')).toBe('0.4');
-    expect(el.getAttribute('data-bevel-segments')).toBe('2');
-    expect(el.getAttribute('data-depth')).toBe('2.2');
-    expect(el.getAttribute('data-scene-backdrop')).toBe('midnight-petals');
-    // Omitted --3d-* tokens fall back to legacy scene3dConfig (and one-way preset translation)
+    expect(el.getAttribute('data-canonical-asset')).toBe('interlocked-rings');
+    // Canonical scene3dConfig wins over legacy --3d-* tokens when both are present
+    expect(el.getAttribute('data-metalness')).toBe('0.75');
+    expect(el.getAttribute('data-bevel-segments')).toBe('7');
     expect(el.getAttribute('data-ambient')).toBe('1.25');
     expect(el.getAttribute('data-scene-asset')).toBe('interlocked-rings');
     expect(el.getAttribute('data-scene-animation')).toBe('heartbeat-pulse');
     expect(el.getAttribute('data-scene-lighting')).toBe('golden-hour-garden');
+    // Legacy --3d-* tokens still fill absent fields in scene3dConfig
+    expect(el.getAttribute('data-roughness')).toBe('0.4');
+    expect(el.getAttribute('data-depth')).toBe('2.2');
+    expect(el.getAttribute('data-scene-backdrop')).toBe('midnight-petals');
   });
 
   it('updates 3D tokens in real time via DRAFT_UPDATE messages and restores defaults when cleared', () => {

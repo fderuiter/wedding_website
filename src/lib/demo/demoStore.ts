@@ -24,6 +24,7 @@ import type { ContentNodeDTO } from '@/features/content';
 import type { MediaDTO } from '@/features/media';
 import type { SubEventDTO } from '@/features/sub-events';
 import { resolveModuleConfig, type ModuleConfig } from '@/lib/modules';
+import { DEFAULT_SCENE3D_CONFIG } from '@/lib/scene3d';
 import { CARD_PROCESSING_FEE_RATE } from '@/lib/stripe.client';
 import { withBasePath } from '@/lib/basePath';
 import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
@@ -521,6 +522,12 @@ function syncStaticDemoConfigOverrides(overrides: Partial<PublicAppConfig>): voi
     }
     if (typeof overrides.colorSecondary === 'string' && overrides.colorSecondary.trim()) {
       cfg.colorSecondary = overrides.colorSecondary.trim();
+    }
+    if (overrides.themeTokens && typeof overrides.themeTokens === 'object') {
+      cfg.themeTokens = overrides.themeTokens;
+    }
+    if (overrides.scene3dConfig && typeof overrides.scene3dConfig === 'object') {
+      cfg.scene3dConfig = overrides.scene3dConfig;
     }
     if (Array.isArray(overrides.features)) {
       cfg.features = overrides.features;
@@ -1646,6 +1653,8 @@ export function getEffectiveDemoSettings(
     colorPrimary: ov.colorPrimary ?? cfg.colorPrimary,
     colorSecondary: ov.colorSecondary ?? cfg.colorSecondary,
     themePreset: targetState.themePreset || cfg.themePreset,
+    themeTokens: ov.themeTokens ?? {},
+    scene3dConfig: ov.scene3dConfig ?? { ...DEFAULT_SCENE3D_CONFIG },
     timezone: ov.timezone ?? cfg.timezone,
     autoApproveGuestPhotos: cfg.autoApproveGuestPhotos,
     guestPhotoQrTokenVersion: cfg.guestPhotoQrTokenVersion,

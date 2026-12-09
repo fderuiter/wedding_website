@@ -1,46 +1,34 @@
 import { z } from 'zod';
-import type { Scene3dConfig } from '../scene3d';
-import { getPresetTokens, stripPresetDefaultTokens } from './presets';
+import {
+  DEFAULT_SCENE3D_CONFIG,
+  SCENE3D_ANIMATION_IDS,
+  SCENE3D_ASSET_IDS,
+  SCENE3D_BACKDROP_IDS,
+  SCENE3D_BOUNDS,
+  SCENE3D_LIGHTING_IDS,
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  type NumericRange,
+  type Scene3DAnimationId,
+  type Scene3DAssetId,
+  type Scene3DBackdropId,
+  type Scene3DLightingId,
+  type Scene3dConfig,
+} from '../scene3d';
+import { getPresetTokens } from './presets';
 
-const SCENE_3D_ASSET_IDS = [
-  'extruded-heart',
-  'interlocked-rings',
-  'floral-crest',
-  'monogram-medallion',
-  'champagne-flutes',
-] as const;
+export type {
+  Scene3DAssetId,
+  Scene3DAnimationId,
+  Scene3DLightingId,
+  Scene3DBackdropId,
+};
 
-const SCENE_3D_ANIMATION_IDS = [
-  'classic-spin',
-  'gentle-float',
-  'heartbeat-pulse',
-  'waltz-orbit',
-  'still-monument',
-] as const;
-
-const SCENE_3D_LIGHTING_IDS = [
-  'candlelight-studio',
-  'golden-hour-garden',
-  'moonlit-ballroom',
-  'minimal-gallery',
-] as const;
-
-const SCENE_3D_BACKDROP_IDS = [
-  'starlight-noir',
-  'blush-velvet',
-  'champagne-mist',
-  'midnight-petals',
-] as const;
-
-export type Scene3DAssetId = (typeof SCENE_3D_ASSET_IDS)[number];
-export type Scene3DAnimationId = (typeof SCENE_3D_ANIMATION_IDS)[number];
-export type Scene3DLightingId = (typeof SCENE_3D_LIGHTING_IDS)[number];
-export type Scene3DBackdropId = (typeof SCENE_3D_BACKDROP_IDS)[number];
-
-const Scene3DAssetSchema = z.enum(SCENE_3D_ASSET_IDS);
-const Scene3DAnimationSchema = z.enum(SCENE_3D_ANIMATION_IDS);
-const Scene3DLightingSchema = z.enum(SCENE_3D_LIGHTING_IDS);
-const Scene3DBackdropSchema = z.enum(SCENE_3D_BACKDROP_IDS);
+const Scene3DAssetSchema = z.enum(SCENE3D_ASSET_IDS);
+const Scene3DAnimationSchema = z.enum(SCENE3D_ANIMATION_IDS);
+const Scene3DLightingSchema = z.enum(SCENE3D_LIGHTING_IDS);
+const Scene3DBackdropSchema = z.enum(SCENE3D_BACKDROP_IDS);
 
 export const SCENE_3D_TOKEN_KEYS = {
   asset: '--3d-scene-asset',
@@ -116,6 +104,30 @@ export function resolveScene3DConfig(
   };
 }
 
+/**
+ * Resolves the active `ThemeScene3D` preset selection with canonical
+ * `scene3dConfig` taking precedence over legacy `--3d-scene-*` tokens,
+ * falling back to the active theme preset and `DEFAULT_SCENE_3D`.
+ */
+export function resolveActiveScene3D(
+  scene3dConfig: Scene3dConfig | null | undefined,
+  legacyTokens: Scene3DTokenSource | null | undefined,
+  activeThemePreset?: string | null,
+): ThemeScene3D {
+  const normalized = normalizeScene3dConfig(scene3dConfig);
+  const presetDefaults = resolveScene3DConfig(
+    getPresetTokens(activeThemePreset),
+    DEFAULT_SCENE_3D,
+  );
+  const tokenFallback = resolveScene3DConfig(legacyTokens, presetDefaults);
+  return {
+    asset: normalized.asset ?? tokenFallback.asset,
+    animation: normalized.animation ?? tokenFallback.animation,
+    lighting: normalized.lightingPreset ?? tokenFallback.lighting,
+    backdrop: normalized.backdrop ?? tokenFallback.backdrop,
+  };
+}
+
 export type Scene3DPresetId =
   | 'classic-gold'
   | 'soft-rose'
@@ -136,46 +148,57 @@ interface Scene3DBooleanBound {
 
 type Scene3DTokenBound = Scene3DNumericBound | Scene3DBooleanBound;
 
+function numericBound(range: NumericRange): Scene3DNumericBound {
+  return {
+    type: 'number',
+    min: range.min,
+    max: range.max,
+    step: range.step ?? 1,
+    ...(range.integer ? { integer: true } : {}),
+  };
+}
+
 /**
- * Strict numeric and boolean bounds for all 27 `--3d-*` CSS theme tokens.
- * Enforced in both the Settings UI and server-side Zod validation to protect
- * mobile GPU/physics frame rates and visual cohesion.
+ * Strict numeric and boolean bounds for all 27 legacy `--3d-*` CSS theme tokens,
+ * derived directly from the single canonical `SCENE3D_BOUNDS` table in `src/lib/scene3d.ts`.
  */
 const SCENE_3D_TOKEN_BOUNDS: Record<string, Scene3DTokenBound> = {
   // Finish / Material
-  '--3d-metalness': { type: 'number', min: 0, max: 1, step: 0.05 },
-  '--3d-roughness': { type: 'number', min: 0, max: 1, step: 0.05 },
-  '--3d-env-map-intensity': { type: 'number', min: 0, max: 3, step: 0.1 },
+  '--3d-metalness': numericBound(SCENE3D_BOUNDS.material.metalness),
+  '--3d-roughness': numericBound(SCENE3D_BOUNDS.material.roughness),
+  '--3d-env-map-intensity': numericBound(SCENE3D_BOUNDS.material.envMapIntensity),
 
   // Lighting
-  '--3d-light-ambient-intensity': { type: 'number', min: 0, max: 2, step: 0.1 },
-  '--3d-light-directional-intensity': { type: 'number', min: 0, max: 3, step: 0.1 },
+  '--3d-light-ambient-intensity': numericBound(SCENE3D_BOUNDS.lighting.ambientIntensity),
+  '--3d-light-directional-intensity': numericBound(SCENE3D_BOUNDS.lighting.directionalIntensity),
 
   // Shape / Extrusion
-  '--3d-extrusion-depth': { type: 'number', min: 0.5, max: 2.5, step: 0.1 },
+  '--3d-extrusion-depth': numericBound(SCENE3D_BOUNDS.extrusion.depth),
   '--3d-extrusion-bevel-enabled': { type: 'boolean' },
-  '--3d-extrusion-bevel-thickness': { type: 'number', min: 0, max: 0.6, step: 0.05 },
-  '--3d-extrusion-bevel-size': { type: 'number', min: 0, max: 0.5, step: 0.02 },
-  '--3d-extrusion-bevel-segments': { type: 'number', min: 1, max: 8, step: 1, integer: true },
+  '--3d-extrusion-bevel-thickness': numericBound(SCENE3D_BOUNDS.extrusion.bevelThickness),
+  '--3d-extrusion-bevel-size': numericBound(SCENE3D_BOUNDS.extrusion.bevelSize),
+  '--3d-extrusion-bevel-segments': numericBound(SCENE3D_BOUNDS.extrusion.bevelSegments),
 
   // Motion / Physics
-  '--3d-physics-idle-rotation-speed': { type: 'number', min: 0, max: 0.02, step: 0.001 },
-  '--3d-physics-pulse-speed-idle': { type: 'number', min: 0, max: 3, step: 0.1 },
-  '--3d-physics-pulse-speed-dragging': { type: 'number', min: 0, max: 10, step: 0.5 },
-  '--3d-physics-pulse-scale-multiplier': { type: 'number', min: 0, max: 0.2, step: 0.01 },
-  '--3d-physics-break-force-threshold': { type: 'number', min: 50, max: 500, step: 10 },
-  '--3d-physics-accessibility-impulse': { type: 'number', min: 5, max: 50, step: 1 },
-  '--3d-physics-drag-velocity-multiplier': { type: 'number', min: 5, max: 50, step: 1 },
-  '--3d-physics-bump-impulse-y': { type: 'number', min: 0, max: 30, step: 1 },
-  '--3d-physics-bump-impulse-random-multiplier': { type: 'number', min: 0, max: 30, step: 1 },
-  '--3d-physics-explosion-impulse-left-x': { type: 'number', min: -50, max: 50, step: 1 },
-  '--3d-physics-explosion-impulse-left-y': { type: 'number', min: -50, max: 50, step: 1 },
-  '--3d-physics-explosion-impulse-left-z': { type: 'number', min: -50, max: 50, step: 1 },
-  '--3d-physics-explosion-impulse-right-x': { type: 'number', min: -50, max: 50, step: 1 },
-  '--3d-physics-explosion-impulse-right-y': { type: 'number', min: -50, max: 50, step: 1 },
-  '--3d-physics-explosion-impulse-right-z': { type: 'number', min: -50, max: 50, step: 1 },
-  '--3d-physics-explosion-torque-strength': { type: 'number', min: 0, max: 100, step: 5 },
-  '--3d-physics-return-force-multiplier': { type: 'number', min: 1, max: 50, step: 1 },
+  '--3d-physics-idle-rotation-speed': numericBound(SCENE3D_BOUNDS.physics.idleRotationSpeed),
+  '--3d-physics-pulse-speed-idle': numericBound(SCENE3D_BOUNDS.physics.pulseSpeedIdle),
+  '--3d-physics-pulse-speed-dragging': numericBound(SCENE3D_BOUNDS.physics.pulseSpeedDragging),
+  '--3d-physics-pulse-scale-multiplier': numericBound(SCENE3D_BOUNDS.physics.pulseScaleMultiplier),
+  '--3d-physics-break-force-threshold': numericBound(SCENE3D_BOUNDS.physics.breakForceThreshold),
+  '--3d-physics-accessibility-impulse': numericBound(SCENE3D_BOUNDS.physics.accessibilityImpulse),
+  '--3d-physics-drag-velocity-multiplier': numericBound(SCENE3D_BOUNDS.physics.dragVelocityMultiplier),
+  '--3d-physics-bump-impulse-y': numericBound(SCENE3D_BOUNDS.physics.bumpImpulseY),
+  '--3d-physics-bump-impulse-random-multiplier': numericBound(
+    SCENE3D_BOUNDS.physics.bumpImpulseRandomMultiplier,
+  ),
+  '--3d-physics-explosion-impulse-left-x': numericBound(SCENE3D_BOUNDS.physics.explosionImpulseAxis),
+  '--3d-physics-explosion-impulse-left-y': numericBound(SCENE3D_BOUNDS.physics.explosionImpulseAxis),
+  '--3d-physics-explosion-impulse-left-z': numericBound(SCENE3D_BOUNDS.physics.explosionImpulseAxis),
+  '--3d-physics-explosion-impulse-right-x': numericBound(SCENE3D_BOUNDS.physics.explosionImpulseAxis),
+  '--3d-physics-explosion-impulse-right-y': numericBound(SCENE3D_BOUNDS.physics.explosionImpulseAxis),
+  '--3d-physics-explosion-impulse-right-z': numericBound(SCENE3D_BOUNDS.physics.explosionImpulseAxis),
+  '--3d-physics-explosion-torque-strength': numericBound(SCENE3D_BOUNDS.physics.explosionTorqueStrength),
+  '--3d-physics-return-force-multiplier': numericBound(SCENE3D_BOUNDS.physics.returnForceMultiplier),
 };
 
 export interface Scene3DPreset {
@@ -316,9 +339,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-metalness',
         id: 'scene3d-metalness',
         label: 'Metalness',
-        min: 0,
-        max: 1,
-        step: 0.05,
+        min: SCENE3D_BOUNDS.material.metalness.min,
+        max: SCENE3D_BOUNDS.material.metalness.max,
+        step: SCENE3D_BOUNDS.material.metalness.step,
         format: 'percent',
         unitLabel: 'percent',
       },
@@ -326,9 +349,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-roughness',
         id: 'scene3d-roughness',
         label: 'Roughness',
-        min: 0,
-        max: 1,
-        step: 0.05,
+        min: SCENE3D_BOUNDS.material.roughness.min,
+        max: SCENE3D_BOUNDS.material.roughness.max,
+        step: SCENE3D_BOUNDS.material.roughness.step,
         format: 'percent',
         unitLabel: 'percent',
       },
@@ -336,9 +359,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-env-map-intensity',
         id: 'scene3d-env-reflection',
         label: 'Environment Reflection',
-        min: 0,
-        max: 3,
-        step: 0.1,
+        min: SCENE3D_BOUNDS.material.envMapIntensity.min,
+        max: SCENE3D_BOUNDS.material.envMapIntensity.max,
+        step: SCENE3D_BOUNDS.material.envMapIntensity.step,
         format: 'decimal1',
         unitLabel: 'reflection intensity',
       },
@@ -352,9 +375,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-light-ambient-intensity',
         id: 'scene3d-ambient-light',
         label: 'Ambient Light',
-        min: 0,
-        max: 2,
-        step: 0.1,
+        min: SCENE3D_BOUNDS.lighting.ambientIntensity.min,
+        max: SCENE3D_BOUNDS.lighting.ambientIntensity.max,
+        step: SCENE3D_BOUNDS.lighting.ambientIntensity.step,
         format: 'decimal1',
         unitLabel: 'ambient intensity',
       },
@@ -362,9 +385,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-light-directional-intensity',
         id: 'scene3d-spotlight',
         label: 'Directional Spotlight',
-        min: 0,
-        max: 3,
-        step: 0.1,
+        min: SCENE3D_BOUNDS.lighting.directionalIntensity.min,
+        max: SCENE3D_BOUNDS.lighting.directionalIntensity.max,
+        step: SCENE3D_BOUNDS.lighting.directionalIntensity.step,
         format: 'decimal1',
         unitLabel: 'spotlight intensity',
       },
@@ -378,9 +401,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-extrusion-depth',
         id: 'scene3d-extrusion-depth',
         label: 'Extrusion Depth',
-        min: 0.5,
-        max: 2.5,
-        step: 0.1,
+        min: SCENE3D_BOUNDS.extrusion.depth.min,
+        max: SCENE3D_BOUNDS.extrusion.depth.max,
+        step: SCENE3D_BOUNDS.extrusion.depth.step,
         format: 'decimal1',
         unitLabel: 'depth units',
       },
@@ -394,9 +417,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-physics-idle-rotation-speed',
         id: 'scene3d-idle-spin',
         label: 'Idle Spin',
-        min: 0,
-        max: 0.02,
-        step: 0.001,
+        min: SCENE3D_BOUNDS.physics.idleRotationSpeed.min,
+        max: SCENE3D_BOUNDS.physics.idleRotationSpeed.max,
+        step: SCENE3D_BOUNDS.physics.idleRotationSpeed.step,
         format: 'decimal3',
         unitLabel: 'radians per frame',
       },
@@ -404,9 +427,9 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-physics-pulse-speed-idle',
         id: 'scene3d-pulse-speed',
         label: 'Pulse Speed',
-        min: 0,
-        max: 3,
-        step: 0.1,
+        min: SCENE3D_BOUNDS.physics.pulseSpeedIdle.min,
+        max: SCENE3D_BOUNDS.physics.pulseSpeedIdle.max,
+        step: SCENE3D_BOUNDS.physics.pulseSpeedIdle.step,
         format: 'decimal1',
         unitLabel: 'pulse speed',
       },
@@ -414,87 +437,15 @@ export const SCENE_3D_CONTROL_GROUPS: Scene3DControlGroup[] = [
         tokenKey: '--3d-physics-break-force-threshold',
         id: 'scene3d-break-sensitivity',
         label: 'Break Sensitivity',
-        min: 50,
-        max: 500,
-        step: 10,
+        min: SCENE3D_BOUNDS.physics.breakForceThreshold.min,
+        max: SCENE3D_BOUNDS.physics.breakForceThreshold.max,
+        step: SCENE3D_BOUNDS.physics.breakForceThreshold.step,
         format: 'integer',
         unitLabel: 'break force threshold',
       },
     ],
   },
 ];
-
-const SCENE_3D_PRESET_TOKEN_KEY_SET = new Set<string>(Object.values(SCENE_3D_TOKEN_KEYS));
-
-const LEGACY_ASSET_MAP: Record<NonNullable<Scene3dConfig['asset']>, Scene3DAssetId> = {
-  heart: 'extruded-heart',
-  rings: 'interlocked-rings',
-  monogram: 'monogram-medallion',
-  'floral-crest': 'floral-crest',
-};
-
-const LEGACY_ANIMATION_MAP: Record<NonNullable<Scene3dConfig['animation']>, Scene3DAnimationId> = {
-  'gentle-float': 'gentle-float',
-  pulse: 'heartbeat-pulse',
-  'slow-spin': 'classic-spin',
-  'interactive-physics': 'classic-spin',
-  static: 'still-monument',
-};
-
-const LEGACY_LIGHTING_MAP: Record<
-  NonNullable<Scene3dConfig['lightingPreset']>,
-  Scene3DLightingId
-> = {
-  studio: 'candlelight-studio',
-  'warm-sunset': 'golden-hour-garden',
-  candlelight: 'candlelight-studio',
-  'soft-daylight': 'minimal-gallery',
-  'editorial-contrast': 'moonlit-ballroom',
-};
-
-const LEGACY_ENVIRONMENT_MAP: Partial<
-  Record<NonNullable<Scene3dConfig['environmentPreset']>, Scene3DBackdropId>
-> = {
-  'warm-studio': 'starlight-noir',
-  'sunset-glow': 'blush-velvet',
-  'champagne-hall': 'champagne-mist',
-  'minimal-softbox': 'starlight-noir',
-};
-
-/**
- * One-way adapter translating legacy `Scene3dConfig` preset IDs into canonical
- * `ThemeScene3D` IDs. Used strictly as a fallback when no corresponding
- * `--3d-scene-*` token exists in `themeTokens`.
- */
-export function mapLegacyScene3dConfigToScene3D(
-  legacy: Scene3dConfig | null | undefined,
-): Partial<ThemeScene3D> {
-  if (!legacy || typeof legacy !== 'object') {
-    return {};
-  }
-  const asset =
-    legacy.asset && legacy.asset in LEGACY_ASSET_MAP
-      ? LEGACY_ASSET_MAP[legacy.asset]
-      : undefined;
-  const animation =
-    legacy.animation && legacy.animation in LEGACY_ANIMATION_MAP
-      ? LEGACY_ANIMATION_MAP[legacy.animation]
-      : undefined;
-  const lighting =
-    legacy.lightingPreset && legacy.lightingPreset in LEGACY_LIGHTING_MAP
-      ? LEGACY_LIGHTING_MAP[legacy.lightingPreset]
-      : undefined;
-  const backdrop = legacy.environmentPreset
-    ? LEGACY_ENVIRONMENT_MAP[legacy.environmentPreset]
-    : undefined;
-
-  return {
-    ...(asset ? { asset } : {}),
-    ...(animation ? { animation } : {}),
-    ...(lighting ? { lighting } : {}),
-    ...(backdrop ? { backdrop } : {}),
-  };
-}
 
 export function is3DTokenKey(key: string): boolean {
   return key.startsWith('--3d-');
@@ -504,8 +455,8 @@ export function is3DAppearanceTokenKey(key: string): boolean {
   return Object.prototype.hasOwnProperty.call(SCENE_3D_TOKEN_BOUNDS, key);
 }
 
-export function is3DScenePresetTokenKey(key: string): boolean {
-  return SCENE_3D_PRESET_TOKEN_KEY_SET.has(key);
+function is3DScenePresetTokenKey(key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(SCENE_3D_ENUM_VALIDATORS, key);
 }
 
 export function validate3DTokenValue(key: string, value: string): string | null {
@@ -579,7 +530,7 @@ export function formatScene3DSliderValue(value: number, format: Scene3DSliderFor
 export function formatScene3DAriaValueText(
   value: number,
   format: Scene3DSliderFormat,
-  unitLabel: string
+  unitLabel: string,
 ): string {
   switch (format) {
     case 'percent':
@@ -593,14 +544,88 @@ export function formatScene3DAriaValueText(
   }
 }
 
-export function serializeScene3DNumericToken(value: number, step: number): string {
+function serializeScene3DNumericToken(value: number, step: number): string {
   const decimals = step < 1 ? Math.max(0, String(step).split('.')[1]?.length ?? 0) : 0;
   const fixed = decimals > 0 ? value.toFixed(decimals) : String(Math.round(value));
   return decimals > 0 ? fixed.replace(/\.?0+$/, '') || '0' : fixed;
 }
 
+function readScene3dConfigValueAsToken(
+  config: Scene3dConfig,
+  tokenKey: string,
+): string | undefined {
+  const bound = SCENE_3D_TOKEN_BOUNDS[tokenKey];
+  if (!bound) return undefined;
+
+  const formatNum = (val: number | undefined): string | undefined => {
+    if (val === undefined || !Number.isFinite(val)) return undefined;
+    return bound.type === 'number' ? serializeScene3DNumericToken(val, bound.step) : undefined;
+  };
+
+  switch (tokenKey) {
+    case '--3d-metalness':
+      return formatNum(config.material?.metalness);
+    case '--3d-roughness':
+      return formatNum(config.material?.roughness);
+    case '--3d-env-map-intensity':
+      return formatNum(config.material?.envMapIntensity);
+    case '--3d-light-ambient-intensity':
+      return formatNum(config.lighting?.ambientIntensity);
+    case '--3d-light-directional-intensity':
+      return formatNum(config.lighting?.directionalIntensity);
+    case '--3d-extrusion-depth':
+      return formatNum(config.extrusion?.depth);
+    case '--3d-extrusion-bevel-enabled':
+      return config.extrusion?.bevelEnabled !== undefined
+        ? String(config.extrusion.bevelEnabled)
+        : undefined;
+    case '--3d-extrusion-bevel-thickness':
+      return formatNum(config.extrusion?.bevelThickness);
+    case '--3d-extrusion-bevel-size':
+      return formatNum(config.extrusion?.bevelSize);
+    case '--3d-extrusion-bevel-segments':
+      return formatNum(config.extrusion?.bevelSegments);
+    case '--3d-physics-idle-rotation-speed':
+      return formatNum(config.physics?.idleRotationSpeed);
+    case '--3d-physics-pulse-speed-idle':
+      return formatNum(config.physics?.pulseSpeedIdle);
+    case '--3d-physics-pulse-speed-dragging':
+      return formatNum(config.physics?.pulseSpeedDragging);
+    case '--3d-physics-pulse-scale-multiplier':
+      return formatNum(config.physics?.pulseScaleMultiplier);
+    case '--3d-physics-break-force-threshold':
+      return formatNum(config.physics?.breakForceThreshold);
+    case '--3d-physics-accessibility-impulse':
+      return formatNum(config.physics?.accessibilityImpulse);
+    case '--3d-physics-drag-velocity-multiplier':
+      return formatNum(config.physics?.dragVelocityMultiplier);
+    case '--3d-physics-bump-impulse-y':
+      return formatNum(config.physics?.bumpImpulseY);
+    case '--3d-physics-bump-impulse-random-multiplier':
+      return formatNum(config.physics?.bumpImpulseRandomMultiplier);
+    case '--3d-physics-explosion-impulse-left-x':
+      return formatNum(config.physics?.explosionImpulseLeft?.x);
+    case '--3d-physics-explosion-impulse-left-y':
+      return formatNum(config.physics?.explosionImpulseLeft?.y);
+    case '--3d-physics-explosion-impulse-left-z':
+      return formatNum(config.physics?.explosionImpulseLeft?.z);
+    case '--3d-physics-explosion-impulse-right-x':
+      return formatNum(config.physics?.explosionImpulseRight?.x);
+    case '--3d-physics-explosion-impulse-right-y':
+      return formatNum(config.physics?.explosionImpulseRight?.y);
+    case '--3d-physics-explosion-impulse-right-z':
+      return formatNum(config.physics?.explosionImpulseRight?.z);
+    case '--3d-physics-explosion-torque-strength':
+      return formatNum(config.physics?.explosionTorqueStrength);
+    case '--3d-physics-return-force-multiplier':
+      return formatNum(config.physics?.returnForceMultiplier);
+    default:
+      return undefined;
+  }
+}
+
 export function matchScene3DPreset(
-  effectiveTokens: Record<string, string | undefined>
+  effectiveTokens: Record<string, string | undefined>,
 ): Scene3DPresetId | null {
   for (const preset of SCENE_3D_PRESETS) {
     let allMatch = true;
@@ -628,67 +653,227 @@ export function matchScene3DPreset(
   return null;
 }
 
-export function applyScene3DPresetTokens(
-  currentTokens: Record<string, string> | undefined,
+function stripPresetDefaultAppearanceFromConfig(
+  config: Scene3dConfig,
+  activeThemePreset?: string | null,
+): Scene3dConfig {
+  const presetTokens = getPresetTokens(activeThemePreset, 'light') as unknown as Record<
+    string,
+    unknown
+  >;
+  const presetConfig = extractScene3dConfigFromTokens(presetTokens);
+
+  const filterSection = <T extends Record<string, unknown>>(
+    section: T | undefined,
+    presetSection: T | undefined,
+  ): T | undefined => {
+    if (!section) return undefined;
+    const next: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(section)) {
+      if (val === undefined) continue;
+      const defaultVal = presetSection?.[key];
+      if (typeof val === 'number' && typeof defaultVal === 'number') {
+        if (Math.abs(val - defaultVal) > 0.00001) {
+          next[key] = val;
+        }
+      } else if (val !== defaultVal) {
+        next[key] = val;
+      }
+    }
+    return Object.keys(next).length > 0 ? (next as T) : undefined;
+  };
+
+  const material = filterSection(config.material, presetConfig.material);
+  const extrusion = filterSection(config.extrusion, presetConfig.extrusion);
+  const lighting = filterSection(config.lighting, presetConfig.lighting);
+
+  let physics: Scene3dConfig['physics'];
+  if (config.physics) {
+    const { explosionImpulseLeft, explosionImpulseRight, ...scalarPhysics } = config.physics;
+    const {
+      explosionImpulseLeft: presetLeft,
+      explosionImpulseRight: presetRight,
+      ...presetScalarPhysics
+    } = presetConfig.physics ?? {};
+    const filteredScalar = filterSection(scalarPhysics, presetScalarPhysics);
+    const filteredLeft = filterSection(explosionImpulseLeft, presetLeft);
+    const filteredRight = filterSection(explosionImpulseRight, presetRight);
+    const combined = {
+      ...(filteredScalar ?? {}),
+      ...(filteredLeft ? { explosionImpulseLeft: filteredLeft } : {}),
+      ...(filteredRight ? { explosionImpulseRight: filteredRight } : {}),
+    };
+    if (Object.keys(combined).length > 0) {
+      physics = combined;
+    }
+  }
+
+  return {
+    schemaVersion: 1,
+    ...(config.asset !== undefined ? { asset: config.asset } : {}),
+    ...(config.animation !== undefined ? { animation: config.animation } : {}),
+    ...(config.lightingPreset !== undefined ? { lightingPreset: config.lightingPreset } : {}),
+    ...(config.backdrop !== undefined ? { backdrop: config.backdrop } : {}),
+    ...(material ? { material } : {}),
+    ...(extrusion ? { extrusion } : {}),
+    ...(lighting ? { lighting } : {}),
+    ...(physics ? { physics } : {}),
+  };
+}
+
+export function hasCustomScene3dAppearance(
+  scene3dConfig: Scene3dConfig | null | undefined,
+  legacyTokens?: Record<string, string>,
+): boolean {
+  const normalized = normalizeScene3dConfig(scene3dConfig);
+  const hasConfigAppearance = Boolean(
+    (normalized.material && Object.keys(normalized.material).length > 0) ||
+      (normalized.extrusion && Object.keys(normalized.extrusion).length > 0) ||
+      (normalized.lighting && Object.keys(normalized.lighting).length > 0) ||
+      (normalized.physics && Object.keys(normalized.physics).length > 0),
+  );
+  if (hasConfigAppearance) return true;
+  if (!legacyTokens) return false;
+  return Object.keys(legacyTokens).some((key) => is3DAppearanceTokenKey(key));
+}
+
+export function hasCustomScene3dPresets(
+  scene3dConfig: Scene3dConfig | null | undefined,
+  legacyTokens?: Record<string, string>,
+): boolean {
+  const normalized = normalizeScene3dConfig(scene3dConfig);
+  const hasConfigPresets = Boolean(
+    normalized.asset !== undefined ||
+      normalized.animation !== undefined ||
+      normalized.lightingPreset !== undefined ||
+      normalized.backdrop !== undefined,
+  );
+  if (hasConfigPresets) return true;
+  if (!legacyTokens) return false;
+  return Object.keys(legacyTokens).some((key) => is3DScenePresetTokenKey(key));
+}
+
+export function applyScene3DPresetToConfig(
+  currentConfig: Scene3dConfig | null | undefined,
   presetId: Scene3DPresetId,
-  activeThemePreset?: string | null
-): Record<string, string> {
+  activeThemePreset?: string | null,
+  legacyTokens?: Record<string, string>,
+): Scene3dConfig {
+  const baseConfig = mergeScene3dConfigs(
+    normalizeScene3dConfig(currentConfig),
+    extractScene3dConfigFromTokens(legacyTokens),
+  );
   const preset = SCENE_3D_PRESETS.find((p) => p.id === presetId);
   if (!preset) {
-    return currentTokens ? { ...currentTokens } : {};
+    return baseConfig;
   }
-  const merged: Record<string, string> = {
-    ...(currentTokens || {}),
-    ...preset.tokens,
+  const presetPatch = extractScene3dConfigFromTokens(preset.tokens);
+  const merged = mergeScene3dConfigs(presetPatch, baseConfig);
+  return stripPresetDefaultAppearanceFromConfig(merged, activeThemePreset);
+}
+
+export function updateScene3dConfigFromTokenKey(
+  currentConfig: Scene3dConfig | null | undefined,
+  tokenKey: string,
+  tokenValue: string,
+  activeThemePreset?: string | null,
+  legacyTokens?: Record<string, string>,
+): Scene3dConfig {
+  const baseConfig = mergeScene3dConfigs(
+    normalizeScene3dConfig(currentConfig),
+    extractScene3dConfigFromTokens(legacyTokens),
+  );
+  const patch = extractScene3dConfigFromTokens({ [tokenKey]: tokenValue });
+  const merged = mergeScene3dConfigs(patch, baseConfig);
+  const stripped = stripPresetDefaultAppearanceFromConfig(merged, activeThemePreset);
+
+  if (!is3DScenePresetTokenKey(tokenKey)) {
+    return stripped;
+  }
+
+  const presetSceneDefaults = resolveScene3DConfig(
+    getPresetTokens(activeThemePreset, 'light'),
+    DEFAULT_SCENE_3D,
+  );
+  const {
+    asset,
+    animation,
+    lightingPreset,
+    backdrop,
+    ...rest
+  } = stripped;
+  return {
+    ...rest,
+    ...(asset !== undefined && asset !== presetSceneDefaults.asset ? { asset } : {}),
+    ...(animation !== undefined && animation !== presetSceneDefaults.animation
+      ? { animation }
+      : {}),
+    ...(lightingPreset !== undefined && lightingPreset !== presetSceneDefaults.lighting
+      ? { lightingPreset }
+      : {}),
+    ...(backdrop !== undefined && backdrop !== presetSceneDefaults.backdrop ? { backdrop } : {}),
   };
-  return stripPresetDefaultTokens(merged, activeThemePreset);
 }
 
-export function clearScene3DStyleTokens(
-  currentTokens: Record<string, string> | undefined
-): Record<string, string> {
-  const next: Record<string, string> = {};
-  if (!currentTokens) return next;
-  for (const [k, v] of Object.entries(currentTokens)) {
-    if (!is3DAppearanceTokenKey(k)) {
-      next[k] = v;
-    }
-  }
-  return next;
+export function clearScene3dAppearanceConfig(
+  currentConfig: Scene3dConfig | null | undefined,
+  legacyTokens?: Record<string, string>,
+): Scene3dConfig {
+  const baseConfig = mergeScene3dConfigs(
+    normalizeScene3dConfig(currentConfig),
+    extractScene3dConfigFromTokens(legacyTokens),
+  );
+  return {
+    ...DEFAULT_SCENE3D_CONFIG,
+    ...(baseConfig.asset !== undefined ? { asset: baseConfig.asset } : {}),
+    ...(baseConfig.animation !== undefined ? { animation: baseConfig.animation } : {}),
+    ...(baseConfig.lightingPreset !== undefined
+      ? { lightingPreset: baseConfig.lightingPreset }
+      : {}),
+    ...(baseConfig.backdrop !== undefined ? { backdrop: baseConfig.backdrop } : {}),
+  };
 }
 
-export function clearScene3DPresetTokens(
-  currentTokens: Record<string, string> | undefined
-): Record<string, string> {
-  const next: Record<string, string> = {};
-  if (!currentTokens) return next;
-  for (const [k, v] of Object.entries(currentTokens)) {
-    if (!is3DScenePresetTokenKey(k)) {
-      next[k] = v;
-    }
-  }
-  return next;
+export function clearScene3dPresetsConfig(
+  currentConfig: Scene3dConfig | null | undefined,
+  legacyTokens?: Record<string, string>,
+): Scene3dConfig {
+  const baseConfig = mergeScene3dConfigs(
+    normalizeScene3dConfig(currentConfig),
+    extractScene3dConfigFromTokens(legacyTokens),
+  );
+  return {
+    ...DEFAULT_SCENE3D_CONFIG,
+    ...(baseConfig.material ? { material: baseConfig.material } : {}),
+    ...(baseConfig.extrusion ? { extrusion: baseConfig.extrusion } : {}),
+    ...(baseConfig.lighting ? { lighting: baseConfig.lighting } : {}),
+    ...(baseConfig.physics ? { physics: baseConfig.physics } : {}),
+  };
 }
 
 export function resolveEffective3DTokens(
   activeThemePreset: string | null | undefined,
-  customTokens: Record<string, string> | undefined
+  customTokens: Record<string, string> | undefined,
+  scene3dConfig?: Scene3dConfig | null,
 ): Record<string, string> {
+  const normalizedConfig = normalizeScene3dConfig(scene3dConfig);
   const presetDefaults = getPresetTokens(activeThemePreset, 'light') as unknown as Record<
     string,
     unknown
   >;
   const resolved: Record<string, string> = {};
   for (const key of Object.keys(SCENE_3D_TOKEN_BOUNDS)) {
+    const configVal = readScene3dConfigValueAsToken(normalizedConfig, key);
     const customVal = customTokens?.[key];
-    if (typeof customVal === 'string' && customVal.trim() !== '') {
+    if (configVal !== undefined) {
+      resolved[key] = configVal;
+    } else if (typeof customVal === 'string' && customVal.trim() !== '') {
       resolved[key] = customVal;
     } else if (typeof presetDefaults[key] === 'string') {
       resolved[key] = presetDefaults[key] as string;
     }
   }
-  const sceneDefaults = resolveScene3DConfig(presetDefaults, DEFAULT_SCENE_3D);
-  const effectiveScene = resolveScene3DConfig(customTokens, sceneDefaults);
+  const effectiveScene = resolveActiveScene3D(scene3dConfig, customTokens, activeThemePreset);
   resolved[SCENE_3D_TOKEN_KEYS.asset] = effectiveScene.asset;
   resolved[SCENE_3D_TOKEN_KEYS.animation] = effectiveScene.animation;
   resolved[SCENE_3D_TOKEN_KEYS.lighting] = effectiveScene.lighting;

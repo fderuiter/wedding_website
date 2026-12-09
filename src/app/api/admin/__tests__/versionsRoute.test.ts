@@ -2099,12 +2099,20 @@ describe('POST /api/admin/versions/[id]/restore', () => {
     expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
   });
 
-  it('restores valid AppConfig snapshot scene3dConfig payloads', async () => {
+  it('restores valid AppConfig snapshot scene3dConfig payloads and migrates legacy aliases and --3d-* tokens', async () => {
     mockIsAdminRequest.mockResolvedValue(true);
-    const validScene3d = {
+    const legacyScene3d = {
       schemaVersion: 1 as const,
       asset: 'heart' as const,
       lightingPreset: 'studio' as const,
+      material: { metalness: 0.9, roughness: 0.2 },
+      extrusion: { bevelSegments: 5, depth: 1.3 },
+    };
+    const expectedCanonical = {
+      schemaVersion: 1 as const,
+      asset: 'extruded-heart' as const,
+      lightingPreset: 'candlelight-studio' as const,
+      backdrop: 'blush-velvet' as const,
       material: { metalness: 0.9, roughness: 0.2 },
       extrusion: { bevelSegments: 5, depth: 1.3 },
     };
@@ -2115,12 +2123,16 @@ describe('POST /api/admin/versions/[id]/restore', () => {
       data: {
         partner1Name: 'Alice',
         partner2Name: 'Bob',
-        scene3dConfig: validScene3d,
+        themeTokens: {
+          '--btn-radius': '0.5rem',
+          '--3d-scene-backdrop': 'blush-velvet',
+        },
+        scene3dConfig: legacyScene3d,
       },
     });
     (mockPrisma.appConfig.upsert as jest.Mock).mockResolvedValueOnce({
       id: 'global',
-      scene3dConfig: validScene3d,
+      scene3dConfig: expectedCanonical,
     });
 
     const res = await restoreVersion(
@@ -2135,10 +2147,12 @@ describe('POST /api/admin/versions/[id]/restore', () => {
       expect.objectContaining({
         where: { id: 'global' },
         update: expect.objectContaining({
-          scene3dConfig: validScene3d,
+          themeTokens: { '--btn-radius': '0.5rem' },
+          scene3dConfig: expectedCanonical,
         }),
         create: expect.objectContaining({
-          scene3dConfig: validScene3d,
+          themeTokens: { '--btn-radius': '0.5rem' },
+          scene3dConfig: expectedCanonical,
         }),
       }),
     );

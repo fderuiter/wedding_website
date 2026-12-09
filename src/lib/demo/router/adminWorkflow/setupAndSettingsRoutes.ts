@@ -6,7 +6,16 @@ import {
   hasCustomStoryText,
   hasNonPlaceholderVenueDetails,
 } from '@/lib/setupCopy';
+import {
+  Scene3dConfigSchema,
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+  type Scene3dConfig,
+} from '@/lib/scene3d';
 import { THEME_PRESET_KEYS, type ThemePreset } from '@/lib/theme/presets';
+import { is3DTokenKey, validate3DTokenValue } from '@/lib/theme/scene3d';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
 import type { DemoFeatureItem } from '../../demoSeed';
 import {
@@ -645,6 +654,25 @@ export async function handleDemoSetupAndSettingsRoutes(
       ) {
         overrides.themePreset = body.themePreset as ThemePreset;
       }
+      let validatedScene3d: Scene3dConfig | undefined;
+      if (body.scene3dConfig !== undefined) {
+        const parsedScene3d = Scene3dConfigSchema.safeParse(body.scene3dConfig);
+        if (!parsedScene3d.success) {
+          const firstIssue = parsedScene3d.error.issues[0];
+          const issuePath = firstIssue?.path?.length ? `${firstIssue.path.join('.')}: ` : '';
+          return jsonResponse(
+            {
+              success: false,
+              error: `Validation Error: ${issuePath}${firstIssue?.message || 'Invalid 3D scene configuration'}`,
+            },
+            400,
+          );
+        }
+        validatedScene3d = parsedScene3d.data;
+      }
+
+      let incoming3dFromTokens: Scene3dConfig | undefined;
+      let hasIncoming3DTokens = false;
       if (
         body.themeTokens &&
         typeof body.themeTokens === 'object' &&
@@ -653,10 +681,31 @@ export async function handleDemoSetupAndSettingsRoutes(
         const sanitizedTokens: Record<string, string> = {};
         for (const [k, v] of Object.entries(body.themeTokens as Record<string, unknown>)) {
           if (k.startsWith('--') && typeof v === 'string') {
+            if (is3DTokenKey(k)) {
+              const tokenErr = validate3DTokenValue(k, v);
+              if (tokenErr) {
+                return jsonResponse(
+                  { success: false, error: `Validation Error: ${tokenErr}` },
+                  400,
+                );
+              }
+              hasIncoming3DTokens = true;
+            }
             sanitizedTokens[k] = v;
           }
         }
-        overrides.themeTokens = sanitizedTokens;
+        incoming3dFromTokens = extractScene3dConfigFromTokens(sanitizedTokens);
+        overrides.themeTokens = stripAll3DThemeTokens(sanitizedTokens);
+      }
+
+      if (validatedScene3d !== undefined || hasIncoming3DTokens) {
+        const existingScene3d = normalizeScene3dConfig(
+          getEffectiveDemoSettings().scene3dConfig,
+        );
+        overrides.scene3dConfig =
+          validatedScene3d !== undefined
+            ? mergeScene3dConfigs(validatedScene3d, incoming3dFromTokens)
+            : mergeScene3dConfigs(incoming3dFromTokens, existingScene3d);
       }
       if (Array.isArray(body.features)) {
         overrides.features = body.features as DemoFeatureItem[];

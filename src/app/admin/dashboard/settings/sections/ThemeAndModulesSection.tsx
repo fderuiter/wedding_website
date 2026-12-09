@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { ThemeConfigurationPanel } from '@/components/admin/ThemeConfigurationPanel';
 import { Scene3DCustomizationPanel } from '@/components/admin/Scene3DCustomizationPanel';
 import { FEATURE_METADATA, FeatureId, resolveModuleConfig } from '@/lib/modules';
+import type { Scene3dConfig } from '@/lib/scene3d';
 import type { ThemePreset } from '@/lib/theme/presets';
 import { validateThemeOverrideRow, type ThemeOverrideRow } from './types';
 
@@ -18,6 +19,7 @@ interface ThemeCustomizationSectionProps {
   layoutCardPadding?: string;
   layoutBorderRadius?: string;
   themeTokens?: Record<string, string>;
+  scene3dConfig?: Scene3dConfig;
   printBg?: string;
   printText?: string;
   printBorder?: string;
@@ -42,6 +44,7 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
   layoutCardPadding,
   layoutBorderRadius,
   themeTokens,
+  scene3dConfig,
   printBg,
   printText,
   printBorder,
@@ -66,6 +69,7 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
       layoutCardPadding,
       layoutBorderRadius,
       themeTokens,
+      scene3dConfig,
       printBg: printBg || themeTokens?.['--print-bg'],
       printText: printText || themeTokens?.['--print-text'],
       printBorder: printBorder || themeTokens?.['--print-border'],
@@ -81,6 +85,7 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
       layoutCardPadding,
       layoutBorderRadius,
       themeTokens,
+      scene3dConfig,
       printBg,
       printText,
       printBorder,
@@ -96,6 +101,7 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
       <Scene3DCustomizationPanel
         themePreset={themePreset}
         themeTokens={themeTokens}
+        scene3dConfig={scene3dConfig}
         interactive3DEnabled={interactive3DEnabled}
         onPreview3DScene={onPreview3DScene}
         onChange={onThemeConfigChange}
