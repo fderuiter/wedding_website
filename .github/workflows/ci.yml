@@ -1397,6 +1397,25 @@ jobs:
         env:
           SKIP_NEXT_TYPEGEN: 'true'
         run: npm ci
+      - name: Cache Playwright Chromium browser for fallback Pages rebuild
+        id: playwright-chromium-cache
+        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
+      - name: Configure APT resilience for fallback Playwright OS dependencies
+        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        timeout-minutes: 2
+        run: bash scripts/configure-playwright-apt.sh
+      - name: Install Playwright Chromium Browser for fallback Pages rebuild
+        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true' && steps.playwright-chromium-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        run: npx playwright install --with-deps chromium
+      - name: Install Playwright Chromium OS Dependencies for fallback Pages rebuild
+        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true' && steps.playwright-chromium-cache.outputs.cache-hit == 'true'
+        timeout-minutes: 5
+        run: npx playwright install-deps chromium
       - name: Build documentation portal for custom base path
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         env:
@@ -1418,9 +1437,14 @@ jobs:
         run: |
           if [ "$BUILT_DEMO_BASE" != "$EXPECTED_DEMO_BASE" ]; then
             echo "Rebuilding static demo for Pages base path: ${EXPECTED_DEMO_BASE}"
-            NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export
-            bash scripts/configure-playwright-apt.sh
-            npx playwright install --with-deps chromium
+            set -o pipefail
+            NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export 2>&1 | tee static-export-build.log
+            if grep -Fq "[PageQueryError]" static-export-build.log; then
+              echo "Error: Static export emitted [PageQueryError] diagnostics during prerendering!"
+              rm -f static-export-build.log
+              exit 1
+            fi
+            rm -f static-export-build.log
             NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run test:e2e:static
             rm -rf docs-portal/.vitepress/dist/demo
             mkdir -p docs-portal/.vitepress/dist/demo
@@ -1446,8 +1470,6 @@ jobs:
           if [ "$BUILT_STORYBOOK_BASE" != "$EXPECTED_STORYBOOK_BASE" ]; then
             echo "Rebuilding static Storybook for Pages base path: ${EXPECTED_STORYBOOK_BASE}"
             NEXT_PUBLIC_BASE_PATH="$EXPECTED_STORYBOOK_BASE" npm run build-storybook
-            bash scripts/configure-playwright-apt.sh
-            npx playwright install --with-deps chromium
             NEXT_PUBLIC_BASE_PATH="$EXPECTED_STORYBOOK_BASE" npm run test:e2e:storybook
             bash scripts/release-integrity.sh generate-tree-sums storybook-static
             bash scripts/release-integrity.sh verify-tree-sums storybook-static
@@ -1456,6 +1478,12 @@ jobs:
             cp -R storybook-static/. docs-portal/.vitepress/dist/storybook/
             rm -rf storybook-static
           fi
+      - name: Verify fallback unified GitHub Pages showcase bundle
+        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        timeout-minutes: 10
+        env:
+          PAGES_BASE_PATH: ${{ steps.base-check.outputs.expected_portal_base }}
+        run: npm run pages:verify
       - name: Verify Fallback Storybook Checksums & Generate Pages Bundle Checksums
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         run: |
