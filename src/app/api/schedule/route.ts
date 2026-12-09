@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
+import { apiJson } from '@/utils/apiResponse';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { subEventService } from '@/features/sub-events';
 import { getAppConfig } from '@/lib/config';
@@ -46,7 +47,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     (appConfig?.showAddToCalendar !== false) &&
     isFeatureEnabled('addToCalendar', appConfig?.modules);
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: schedule,
     isGuest: Boolean(session),

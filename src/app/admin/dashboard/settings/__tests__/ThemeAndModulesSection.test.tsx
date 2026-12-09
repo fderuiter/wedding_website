@@ -2,6 +2,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { ThemeCustomizationSection } from '../sections/ThemeAndModulesSection';
+import { Scene3DCustomizationPanel } from '@/components/admin/Scene3DCustomizationPanel';
 
 expect.extend(toHaveNoViolations);
 
@@ -25,10 +26,16 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     jest.clearAllMocks();
   });
 
-  it('renders curated 3D look cards, bounded sliders, bevel toggle, and passes axe', async () => {
+  it('renders Scene Presets selectors, curated 3D look cards, bounded sliders, bevel toggle, and passes axe', async () => {
     const { container } = render(<ThemeCustomizationSection {...baseProps} />);
 
     expect(screen.getByRole('heading', { name: /Interactive 3D Scene/i })).toBeInTheDocument();
+    expect(screen.getByTestId('scene-presets-section')).toBeInTheDocument();
+    expect(screen.getByLabelText('Asset')).toHaveValue('extruded-heart');
+    expect(screen.getByLabelText('Motion')).toHaveValue('classic-spin');
+    expect(screen.getByLabelText('Lighting')).toHaveValue('candlelight-studio');
+    expect(screen.getByLabelText('Backdrop')).toHaveValue('starlight-noir');
+
     expect(screen.getByRole('button', { name: /Classic Gold/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Soft Rose/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Crystal Minimal/i })).toBeInTheDocument();
@@ -71,7 +78,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     });
   });
 
-  it('updates individual 3D sliders, toggles bevel edges, previews 3D scene, and resets only look defaults', () => {
+  it('updates Scene Presets selectors and keeps scoped Reset Style and Reset Scene Presets independent', () => {
     const customTokens = {
       '--btn-radius': '0.5rem',
       '--3d-metalness': '0.6',
@@ -87,22 +94,30 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       />
     );
 
-    // Active Heart Scene summary strip reflects saved --3d-scene-* presets and links to /heart
-    const summaryStrip = screen.getByTestId('active-heart-scene-summary');
-    expect(summaryStrip).toHaveTextContent('Active Heart Scene');
-    expect(summaryStrip).toHaveTextContent('Floral Crest');
-    expect(summaryStrip).toHaveTextContent('Blush Velvet');
+    // Scene Presets reflect saved --3d-scene-* presets and link to /heart
+    expect(screen.getByLabelText('Asset')).toHaveValue('floral-crest');
+    expect(screen.getByLabelText('Motion')).toHaveValue('classic-spin');
+    expect(screen.getByLabelText('Lighting')).toHaveValue('candlelight-studio');
+    expect(screen.getByLabelText('Backdrop')).toHaveValue('blush-velvet');
     expect(screen.getByRole('link', { name: /Edit in 3D Studio/i })).toHaveAttribute(
       'href',
       '/heart',
     );
-    expect(
-      screen.getByText(
-        /Resets finish, lighting, shape, and motion only\. Saved heart scene presets stay intact\./i,
-      ),
-    ).toBeInTheDocument();
+
+    // Changing a scene preset updates only that --3d-scene-* token while preserving style tokens
+    fireEvent.change(screen.getByLabelText('Motion'), { target: { value: 'gentle-float' } });
+    expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
+      themeTokens: expect.objectContaining({
+        '--btn-radius': '0.5rem',
+        '--3d-metalness': '0.6',
+        '--3d-scene-asset': 'floral-crest',
+        '--3d-scene-animation': 'gentle-float',
+        '--3d-scene-backdrop': 'blush-velvet',
+      }),
+    });
 
     // Slider update
+    baseProps.onThemeConfigChange.mockClear();
     const ambientSlider = screen.getByLabelText('Ambient Light');
     fireEvent.change(ambientSlider, { target: { value: '1.4' } });
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
@@ -134,14 +149,25 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: /Preview 3D Scene/i }));
     expect(baseProps.onPreview3DScene).toHaveBeenCalledTimes(1);
 
-    // Reset Look Defaults clears only appearance tokens while preserving --3d-scene-* and other overrides
+    // Reset Style clears only style/appearance tokens while preserving --3d-scene-* and other overrides
     baseProps.onThemeConfigChange.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: /Reset Look Defaults/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Reset Style/i }));
     expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
       themeTokens: {
         '--btn-radius': '0.5rem',
         '--3d-scene-asset': 'floral-crest',
         '--3d-scene-backdrop': 'blush-velvet',
+      },
+    });
+
+    // Reset Scene Presets clears only --3d-scene-* tokens while preserving custom style sliders
+    baseProps.onThemeConfigChange.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Reset Scene Presets/i }));
+    expect(baseProps.onThemeConfigChange).toHaveBeenCalledWith({
+      themeTokens: {
+        '--btn-radius': '0.5rem',
+        '--3d-metalness': '0.6',
+        '--3d-extrusion-bevel-enabled': 'false',
       },
     });
   });
@@ -211,7 +237,7 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     },
   );
 
-  it('keeps Reset Look Defaults disabled when only --3d-scene-* presets are customized', () => {
+  it('disables Reset Style when only --3d-scene-* presets are customized, and enables Reset Scene Presets', () => {
     render(
       <ThemeCustomizationSection
         {...baseProps}
@@ -222,7 +248,35 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
       />
     );
 
-    expect(screen.getByRole('button', { name: /Reset Look Defaults/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Reset Style/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Reset Scene Presets/i })).toBeEnabled();
+  });
+
+  it('keeps compact Setup Wizard mode concise with Reset Style only and no Scene Presets strip', () => {
+    const onChange = jest.fn();
+    render(
+      <Scene3DCustomizationPanel
+        mode="compact"
+        themePreset="classic"
+        themeTokens={{
+          '--3d-metalness': '0.5',
+          '--3d-scene-asset': 'interlocked-rings',
+        }}
+        onChange={onChange}
+      />
+    );
+
+    expect(screen.queryByTestId('scene-presets-section')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Reset Scene Presets/i })).not.toBeInTheDocument();
+    const resetStyleBtn = screen.getByRole('button', { name: /Reset Style/i });
+    expect(resetStyleBtn).toBeEnabled();
+
+    fireEvent.click(resetStyleBtn);
+    expect(onChange).toHaveBeenCalledWith({
+      themeTokens: {
+        '--3d-scene-asset': 'interlocked-rings',
+      },
+    });
   });
 
   it('shows an informative note when interactive3D module is disabled', () => {

@@ -4,7 +4,9 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import {
+  ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES,
   checkPrismaSchema,
+  filterAllowlistedDriftSql,
   formatPrismaCheckFailure,
   parsePrismaCheckArgs,
   verifyReadinessManifestParity,
@@ -236,5 +238,44 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
     expect(verifyReadinessManifestParity({ cwd: tempDir })).toEqual([
       expect.stringContaining('Readiness manifest file not found'),
     ]);
+  });
+
+  it('filters allowlisted partial expression index DROP INDEX statements while preserving real schema drift', () => {
+    expect(ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES.has('ContentNode_photo_mediaId_idx')).toBe(
+      true,
+    );
+    expect(ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES.has('ContentNode_photo_url_idx')).toBe(true);
+    expect(
+      ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES.has('ContentNode_public_photos_createdAt_idx'),
+    ).toBe(true);
+
+    const onlyAllowlistedDrift = [
+      '-- DropIndex',
+      'DROP INDEX "ContentNode_photo_mediaId_idx";',
+      '',
+      '-- DropIndex',
+      'DROP INDEX "public"."ContentNode_photo_url_idx";',
+      '',
+      '-- DropIndex',
+      'DROP INDEX IF EXISTS "ContentNode_public_photos_createdAt_idx";',
+    ].join('\n');
+
+    expect(filterAllowlistedDriftSql(onlyAllowlistedDrift)).toBe('');
+
+    const mixedDrift = [
+      '-- DropIndex',
+      'DROP INDEX "ContentNode_photo_mediaId_idx";',
+      '',
+      '-- DropIndex',
+      'DROP INDEX "Media_url_idx";',
+      '',
+      '-- AlterTable',
+      'ALTER TABLE "ContentNode" ADD COLUMN "extra" TEXT;',
+    ].join('\n');
+
+    const remaining = filterAllowlistedDriftSql(mixedDrift);
+    expect(remaining).not.toContain('ContentNode_photo_mediaId_idx');
+    expect(remaining).toContain('DROP INDEX "Media_url_idx";');
+    expect(remaining).toContain('ALTER TABLE "ContentNode" ADD COLUMN "extra" TEXT;');
   });
 });

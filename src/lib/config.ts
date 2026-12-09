@@ -31,6 +31,19 @@ import {
 } from './backupPersistence';
 import { stripPresetDefaultTokens } from './theme/presets';
 import { buildArchetypeSeedData } from './sampleData/builder';
+import {
+  clearAppConfigCache,
+  clearInFlightAppConfigLoad,
+  getAppConfigCacheEpoch,
+  getCachedAppConfig,
+  getCachedPublicProjections,
+  getInFlightAppConfigLoad,
+  invalidateAppConfigCache,
+  setCachedAppConfig,
+  setInFlightAppConfigLoad,
+} from './appConfigCache';
+
+export { clearAppConfigCache, invalidateAppConfigCache };
 
 export function isMultisiteEnabled(): boolean {
   return (
@@ -444,22 +457,9 @@ function resolveRawFeatures(
   return parsed.success ? parsed.data : fallback;
 }
 
-/**
- * Produce a public-safe view of the application configuration by parsing
- * through the strict `PublicAppConfigSchema` allowlist plus `multisiteEnabled`.
- * Hidden sections (`visible === false`) retain placeholder entries with cleared
- * `title` and `content` so hidden copy is withheld without restoring defaults.
- *
- * @param config - The full `AppConfig` object or raw config payload
- * @returns The allowlisted public configuration payload
- */
-export function toPublicAppConfig<T extends AppConfigDTO | Record<string, any>>(
+function computePublicAppConfigUncached<T extends AppConfigDTO | Record<string, any>>(
   config: T,
 ): PublicAppConfig {
-  if (!config || typeof config !== 'object') {
-    return config as PublicAppConfig;
-  }
-
   const picked: Record<string, unknown> = {};
   for (const key of PUBLIC_APP_CONFIG_KEYS) {
     if (
@@ -518,28 +518,7 @@ export function toPublicAppConfig<T extends AppConfigDTO | Record<string, any>>(
   return partialSanitized as PublicAppConfig;
 }
 
-/**
- * Produce a layout-safe configuration view for unauthenticated requests by
- * clearing couple names, `weddingDate`, SEO strings (`seoTitle`, `seoDescription`,
- * `seoKeywords`), host `contactEmail`, `brandMonogram`, descriptive image alt text
- * (`brandLogoAlt`, `heroImageAlt`, `brandWatermarkAlt`, `badgeGraphicAlt`), RSVP
- * deadline copy (`rsvpDeadlineDate`, `rsvpClosedMessage`), and gated event details
- * (`photoAlbumUrl`, venue location fields, `storyText`, `travelAdvice`, hero text,
- * and `features`) while preserving theme tokens, `modules`, `timezone`, and boolean
- * RSVP state.
- *
- * @param config - The full `AppConfig` object or raw config payload
- * @returns The redacted configuration payload safe for unauthenticated layouts
- */
-export function toUnauthenticatedAppConfig<T extends AppConfigDTO | Record<string, any>>(
-  config: T,
-): PublicAppConfig {
-  if (!config || typeof config !== 'object') {
-    return config as PublicAppConfig;
-  }
-
-  const publicConfig = toPublicAppConfig(config);
-
+function buildUnauthenticatedProjection(publicConfig: PublicAppConfig): PublicAppConfig {
   return {
     ...publicConfig,
     partner1Name: '',
@@ -573,6 +552,69 @@ export function toUnauthenticatedAppConfig<T extends AppConfigDTO | Record<strin
     heroSubtitle: '',
     features: [],
   };
+}
+
+/**
+ * Produce a public-safe view of the application configuration by parsing
+ * through the strict `PublicAppConfigSchema` allowlist plus `multisiteEnabled`.
+ * Hidden sections (`visible === false`) retain placeholder entries with cleared
+ * `title` and `content` so hidden copy is withheld without restoring defaults.
+ *
+ * @param config - The full `AppConfig` object or raw config payload
+ * @returns The allowlisted public configuration payload
+ */
+export function toPublicAppConfig<T extends AppConfigDTO | Record<string, any>>(
+  config: T,
+): PublicAppConfig {
+  if (!config || typeof config !== 'object') {
+    return config as PublicAppConfig;
+  }
+
+  const cachedProjections = getCachedPublicProjections(config);
+  if (cachedProjections) {
+    const rsvpEvaluation = evaluateRsvpCutoff(config as Record<string, any>);
+    return {
+      ...cachedProjections.publicBase,
+      multisiteEnabled: isMultisiteEnabled(),
+      isRsvpOpen: rsvpEvaluation.isOpen,
+    };
+  }
+
+  return computePublicAppConfigUncached(config);
+}
+
+/**
+ * Produce a layout-safe configuration view for unauthenticated requests by
+ * clearing couple names, `weddingDate`, SEO strings (`seoTitle`, `seoDescription`,
+ * `seoKeywords`), host `contactEmail`, `brandMonogram`, descriptive image alt text
+ * (`brandLogoAlt`, `heroImageAlt`, `brandWatermarkAlt`, `badgeGraphicAlt`), RSVP
+ * deadline copy (`rsvpDeadlineDate`, `rsvpClosedMessage`), and gated event details
+ * (`photoAlbumUrl`, venue location fields, `storyText`, `travelAdvice`, hero text,
+ * and `features`) while preserving theme tokens, `modules`, `timezone`, and boolean
+ * RSVP state.
+ *
+ * @param config - The full `AppConfig` object or raw config payload
+ * @returns The redacted configuration payload safe for unauthenticated layouts
+ */
+export function toUnauthenticatedAppConfig<T extends AppConfigDTO | Record<string, any>>(
+  config: T,
+): PublicAppConfig {
+  if (!config || typeof config !== 'object') {
+    return config as PublicAppConfig;
+  }
+
+  const cachedProjections = getCachedPublicProjections(config);
+  if (cachedProjections) {
+    const rsvpEvaluation = evaluateRsvpCutoff(config as Record<string, any>);
+    return {
+      ...cachedProjections.unauthenticatedBase,
+      multisiteEnabled: isMultisiteEnabled(),
+      isRsvpOpen: rsvpEvaluation.isOpen,
+    };
+  }
+
+  const publicConfig = toPublicAppConfig(config);
+  return buildUnauthenticatedProjection(publicConfig);
 }
 
 export { sanitizeAppConfigForBackup };
@@ -837,13 +879,37 @@ function normalizeRawDbConfig(raw: Record<string, unknown>): Record<string, unkn
   };
 }
 
-async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
-  const isStaticExport =
+function isStaticExportBuild(): boolean {
+  return (
     process.env.STATIC_EXPORT === 'true' ||
     process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export';
+    process.env.npm_lifecycle_event === 'build:export'
+  );
+}
+
+function isAppConfigCacheEnabled(): boolean {
+  if (isStaticExportBuild()) {
+    return false;
+  }
+  if (process.env.NODE_ENV === 'test' || Boolean(process.env.JEST_WORKER_ID)) {
+    return false;
+  }
+  return true;
+}
+
+interface ResolvedAppConfigResult {
+  config: AppConfigDTO;
+  cacheable: boolean;
+}
+
+async function resolveAppConfigInternal(
+  idOrSubdomain?: string,
+  preResolvedSubdomain?: string | null,
+): Promise<ResolvedAppConfigResult> {
+  const isStaticExport = isStaticExportBuild();
 
   let dbConfig: Record<string, unknown> | null = null;
+  let dbLoadFailed = false;
   const multisite = isMultisiteEnabled();
 
   if (isStaticExport) {
@@ -851,28 +917,38 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
   } else {
     try {
       let rawDbConfig = null;
+      const appConfigDelegate = prisma?.appConfig;
       if (multisite && idOrSubdomain && idOrSubdomain !== 'global') {
-        rawDbConfig = await prisma.appConfig.findUnique({
-          where: { id: idOrSubdomain },
-        });
-        if (!rawDbConfig) {
-          rawDbConfig = await prisma.appConfig.findFirst({
+        if (typeof appConfigDelegate?.findUnique === 'function') {
+          rawDbConfig = await appConfigDelegate.findUnique({
+            where: { id: idOrSubdomain },
+          });
+        }
+        if (!rawDbConfig && typeof appConfigDelegate?.findFirst === 'function') {
+          rawDbConfig = await appConfigDelegate.findFirst({
             where: { subdomain: idOrSubdomain },
           });
         }
       } else if (multisite) {
-        const subdomain = await getSubdomainFromHeaders();
-        if (subdomain) {
-          rawDbConfig = await prisma.appConfig.findFirst({
+        const subdomain =
+          preResolvedSubdomain !== undefined
+            ? preResolvedSubdomain
+            : await getSubdomainFromHeaders();
+        if (subdomain && typeof appConfigDelegate?.findFirst === 'function') {
+          rawDbConfig = await appConfigDelegate.findFirst({
             where: { subdomain },
           });
         }
       }
 
       if (!rawDbConfig) {
-        rawDbConfig = await prisma.appConfig.findUnique({
-          where: { id: 'global' },
-        });
+        if (typeof appConfigDelegate?.findUnique === 'function') {
+          rawDbConfig = await appConfigDelegate.findUnique({
+            where: { id: 'global' },
+          });
+        } else if (typeof appConfigDelegate?.findFirst === 'function') {
+          rawDbConfig = await appConfigDelegate.findFirst();
+        }
       }
 
       if (!rawDbConfig) {
@@ -916,6 +992,7 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
             rsvpAccessMode: 'PASSCODE_AND_NAME',
           },
         });
+        invalidateAppConfigCache('global');
         dbConfig =
           upsertedConfig && typeof upsertedConfig === 'object'
             ? normalizeRawDbConfig(upsertedConfig as unknown as Record<string, unknown>)
@@ -924,6 +1001,7 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
         dbConfig = normalizeRawDbConfig(rawDbConfig as unknown as Record<string, unknown>);
       }
     } catch (error) {
+      dbLoadFailed = true;
       if (process.env.NODE_ENV === 'production') {
         console.error(
           'Database connection failed during configuration load:',
@@ -1018,7 +1096,7 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
     '';
 
   try {
-    return AppConfigSchema.parse({
+    const parsedConfig = AppConfigSchema.parse({
       ...mergedConfig,
       weddingDate: resolvedWeddingDate,
       partner1Name,
@@ -1028,6 +1106,10 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
       latitude: coordinateSchema.parse(mergedConfig.latitude),
       longitude: coordinateSchema.parse(mergedConfig.longitude),
     });
+    return {
+      config: parsedConfig,
+      cacheable: !isStaticExport && !dbLoadFailed,
+    };
   } catch (err: any) {
     if (process.env.NODE_ENV === 'production') {
       console.error(
@@ -1042,7 +1124,61 @@ async function resolveAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
   }
 }
 
-const getReactCachedAppConfig = cache(resolveAppConfig);
+async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfigDTO> {
+  if (!isAppConfigCacheEnabled()) {
+    const { config } = await resolveAppConfigInternal(idOrSubdomain);
+    return config;
+  }
+
+  const multisite = isMultisiteEnabled();
+  let resolvedSubdomain: string | null | undefined;
+  let canonicalKey = 'global';
+
+  if (multisite) {
+    const explicitKey = typeof idOrSubdomain === 'string' ? idOrSubdomain.trim() : '';
+    if (explicitKey && explicitKey !== 'global') {
+      canonicalKey = explicitKey;
+    } else if (!explicitKey) {
+      resolvedSubdomain = await getSubdomainFromHeaders();
+      canonicalKey = resolvedSubdomain ? resolvedSubdomain.trim().toLowerCase() : 'global';
+    }
+  }
+
+  const cached = getCachedAppConfig(canonicalKey);
+  if (cached) {
+    return cached;
+  }
+
+  const inFlight = getInFlightAppConfigLoad(canonicalKey);
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const loadEpoch = getAppConfigCacheEpoch();
+  const pending = (async () => {
+    const { config, cacheable } = await resolveAppConfigInternal(
+      idOrSubdomain,
+      resolvedSubdomain,
+    );
+    if (cacheable && loadEpoch === getAppConfigCacheEpoch()) {
+      const publicBase = computePublicAppConfigUncached(config);
+      const unauthenticatedBase = buildUnauthenticatedProjection(publicBase);
+      setCachedAppConfig(canonicalKey, {
+        config,
+        publicBase,
+        unauthenticatedBase,
+      });
+    }
+    return config;
+  })().finally(() => {
+    clearInFlightAppConfigLoad(canonicalKey, pending);
+  });
+
+  setInFlightAppConfigLoad(canonicalKey, pending);
+  return pending;
+}
+
+const getReactCachedAppConfig = cache(loadAppConfigWithCache);
 
 /**
  * Load the application configuration following deterministic precedence:
@@ -1055,9 +1191,14 @@ const getReactCachedAppConfig = cache(resolveAppConfig);
  */
 export async function getAppConfig(idOrSubdomain?: string): Promise<AppConfigDTO> {
   const cacheKey = idOrSubdomain ?? '__default__';
-  const requestScoped = getOrLoadRequestAppConfig(cacheKey, () => resolveAppConfig(idOrSubdomain));
+  const requestScoped = getOrLoadRequestAppConfig(cacheKey, () =>
+    loadAppConfigWithCache(idOrSubdomain),
+  );
   if (requestScoped) {
     return requestScoped;
+  }
+  if (isAppConfigCacheEnabled()) {
+    return loadAppConfigWithCache(idOrSubdomain);
   }
   return getReactCachedAppConfig(idOrSubdomain);
 }

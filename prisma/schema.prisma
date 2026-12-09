@@ -114,6 +114,9 @@ model Media {
   weddingPartyMembers WeddingPartyMember[]
   attractions         Attraction[]
   registryItems       RegistryItem[]
+
+  @@index([url])
+  @@index([createdAt(sort: Desc)])
 }
 
 enum WeddingPartySide {

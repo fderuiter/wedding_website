@@ -10,11 +10,11 @@ import type {
   ThemeScene3D,
 } from '@/lib/theme/scene3d';
 import {
-  ANIMATION_PRESET_LIST,
-  ASSET_METADATA_LIST,
-  BACKDROP_PRESET_LIST,
-  LIGHTING_PRESET_LIST,
-} from '../registry';
+  SCENE_3D_ANIMATION_METADATA_LIST,
+  SCENE_3D_ASSET_METADATA_LIST,
+  SCENE_3D_BACKDROP_METADATA_LIST,
+  SCENE_3D_LIGHTING_METADATA_LIST,
+} from '@/lib/theme/scene3dPresets';
 import { AssetFallbackSvg } from './AssetFallbackSvg';
 
 type CustomizerTab = 'asset' | 'motion' | 'lighting' | 'backdrop';
@@ -340,7 +340,7 @@ export function SceneCustomizerDrawer({
         {activeTab === 'asset' && (
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
-              {ASSET_METADATA_LIST.map((preset) => {
+              {SCENE_3D_ASSET_METADATA_LIST.map((preset) => {
                 const isSelected = activeScene.asset === preset.id;
                 return (
                   <button
@@ -389,7 +389,7 @@ export function SceneCustomizerDrawer({
         {activeTab === 'motion' && (
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
-              {ANIMATION_PRESET_LIST.map((preset) => {
+              {SCENE_3D_ANIMATION_METADATA_LIST.map((preset) => {
                 const isSelected = activeScene.animation === preset.id;
                 return (
                   <button
@@ -432,7 +432,7 @@ export function SceneCustomizerDrawer({
         {activeTab === 'lighting' && (
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
-              {LIGHTING_PRESET_LIST.map((preset) => {
+              {SCENE_3D_LIGHTING_METADATA_LIST.map((preset) => {
                 const isSelected = activeScene.lighting === preset.id;
                 return (
                   <button
@@ -476,7 +476,7 @@ export function SceneCustomizerDrawer({
         {activeTab === 'backdrop' && (
           <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
-              {BACKDROP_PRESET_LIST.map((preset) => {
+              {SCENE_3D_BACKDROP_METADATA_LIST.map((preset) => {
                 const isSelected = activeScene.backdrop === preset.id;
                 return (
                   <button

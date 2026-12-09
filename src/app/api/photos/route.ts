@@ -1,56 +1,12 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { contentService } from '@/features/content';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
+import { apiJson } from '@/utils/apiResponse';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
-import { prisma } from '@/lib/prisma';
 import { ApiError } from '@/utils/ApiError';
 import { buildDualOriginPhotoQrUrls } from '@/core/auth/photoUploadToken';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
-
-interface AppConfigTokenVersionLookup {
-  findUnique?: (args: {
-    where: { id: string };
-    select: { guestPhotoQrTokenVersion: true };
-  }) => Promise<{ guestPhotoQrTokenVersion?: number | null } | null>;
-  findFirst?: (args: {
-    select: { guestPhotoQrTokenVersion: true };
-  }) => Promise<{ guestPhotoQrTokenVersion?: number | null } | null>;
-}
-
-async function resolveLivePhotoQrTokenVersion(
-  siteId: string | undefined,
-  fallbackVersion: number | undefined
-): Promise<number> {
-  const defaultVersion =
-    typeof fallbackVersion === 'number' && fallbackVersion >= 1 ? fallbackVersion : 1;
-  try {
-    const delegate = (prisma as unknown as { appConfig?: AppConfigTokenVersionLookup })?.appConfig;
-    if (!delegate) {
-      return defaultVersion;
-    }
-    const targetId = siteId && siteId.trim() ? siteId.trim() : 'global';
-    let row: { guestPhotoQrTokenVersion?: number | null } | null | undefined;
-    if (typeof delegate.findUnique === 'function') {
-      row = await delegate.findUnique({
-        where: { id: targetId },
-        select: { guestPhotoQrTokenVersion: true },
-      });
-    }
-    if ((row === undefined || row === null) && typeof delegate.findFirst === 'function') {
-      row = await delegate.findFirst({
-        select: { guestPhotoQrTokenVersion: true },
-      });
-    }
-    const liveVersion = row?.guestPhotoQrTokenVersion;
-    if (typeof liveVersion === 'number' && Number.isInteger(liveVersion) && liveVersion >= 1) {
-      return liveVersion;
-    }
-  } catch {
-    // Fall back to cached config version when prisma lookup is unavailable
-  }
-  return defaultVersion;
-}
 
 /**
  * @function GET
@@ -81,7 +37,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     sinceDate = parsed;
   }
 
-  const [nodes, activeIds, tokenVersion] = await Promise.all([
+  const [nodes, activeIds] = await Promise.all([
     sinceDate
       ? contentService.getPublicPhotos({ since: sinceDate })
       : contentService.getPublicPhotos(),
@@ -99,10 +55,15 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
             : []
         )
       : Promise.resolve(undefined),
-    includeQr
-      ? resolveLivePhotoQrTokenVersion(config.id, config.guestPhotoQrTokenVersion)
-      : Promise.resolve(undefined),
   ]);
+
+  const tokenVersion = includeQr
+    ? typeof config.guestPhotoQrTokenVersion === 'number' &&
+      Number.isInteger(config.guestPhotoQrTokenVersion) &&
+      config.guestPhotoQrTokenVersion >= 1
+      ? config.guestPhotoQrTokenVersion
+      : 1
+    : undefined;
 
   const photos = nodes
     .map((node) => {
@@ -147,7 +108,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     .filter(Boolean);
 
   if (!includeQr) {
-    return NextResponse.json({
+    return apiJson({
       success: true,
       photos,
       ...(activeIds !== undefined ? { activeIds } : {}),
@@ -177,7 +138,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     uploadUrl = configuredUploadUrl ?? activeUploadUrl;
   }
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     photos,
     ...(activeIds !== undefined ? { activeIds } : {}),

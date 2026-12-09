@@ -3,6 +3,7 @@
 import { NextRequest } from 'next/server';
 
 const mockGetAppConfig = jest.fn();
+const mockInvalidateAppConfigCache = jest.fn();
 const mockSanitizeAppConfigForBackup = jest.fn((cfg: unknown) => cfg);
 const mockUpsertAppConfig = jest.fn();
 const mockCreateSnapshotVersion = jest.fn();
@@ -16,6 +17,7 @@ jest.mock('next/cache', () => ({
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: (...args: unknown[]) => mockGetAppConfig(...args),
+  invalidateAppConfigCache: (...args: unknown[]) => mockInvalidateAppConfigCache(...args),
 }));
 
 jest.mock('@/lib/backupPersistence', () => ({
@@ -151,6 +153,10 @@ describe('/api/admin/photos/qr Route', () => {
     await Promise.resolve();
     expect(mockExecuteRaw).toHaveBeenCalled();
     expect(mockRevalidatePath).toHaveBeenCalledWith('/photos/slideshow');
+    expect(mockInvalidateAppConfigCache).toHaveBeenCalledWith({
+      id: 'global',
+      subdomain: undefined,
+    });
     expect(json.tokenVersion).toBe(3);
 
     const verified = await verifyPhotoQrLinkToken(new URL(json.uploadUrl).searchParams.get('qr'));
@@ -174,6 +180,10 @@ describe('/api/admin/photos/qr Route', () => {
         update: { autoApproveGuestPhotos: true },
       })
     );
+    expect(mockInvalidateAppConfigCache).toHaveBeenCalledWith({
+      id: 'global',
+      subdomain: undefined,
+    });
     expect(json.autoApproveGuestPhotos).toBe(true);
     expect(json.tokenVersion).toBe(2);
   });

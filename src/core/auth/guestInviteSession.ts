@@ -2,6 +2,7 @@ import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { getAppConfig } from '@/lib/config';
 import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';
 import {
   buildHydratedGuestInvitation,
@@ -84,20 +85,6 @@ interface InvitationCodeLookupDelegate {
   findFirst?: (args: {
     where: { code: { equals: string; mode: 'insensitive' }; isSample: boolean };
   }) => Promise<InvitationLookupRecord | null | undefined>;
-}
-
-interface AppConfigTokenVersionRecord {
-  guestPhotoQrTokenVersion?: number | null;
-}
-
-interface AppConfigTokenVersionLookupDelegate {
-  findUnique?: (args: {
-    where: { id: string };
-    select: { guestPhotoQrTokenVersion: boolean };
-  }) => Promise<AppConfigTokenVersionRecord | null | undefined>;
-  findFirst?: (args: {
-    select: { guestPhotoQrTokenVersion: boolean };
-  }) => Promise<AppConfigTokenVersionRecord | null | undefined>;
 }
 
 async function resolveActiveInvitationSession(
@@ -457,28 +444,9 @@ async function resolveActivePhotoTokenVersion(
   }
 
   try {
-    const delegate = (
-      prisma as unknown as { appConfig?: AppConfigTokenVersionLookupDelegate }
-    )?.appConfig;
-    if (!delegate) {
-      return 1;
-    }
-
-    const targetConfigId = siteId && siteId.trim() ? siteId.trim() : 'global';
-    let record: AppConfigTokenVersionRecord | null | undefined;
-    if (typeof delegate.findUnique === 'function') {
-      record = await delegate.findUnique({
-        where: { id: targetConfigId },
-        select: { guestPhotoQrTokenVersion: true },
-      });
-    }
-    if (record === undefined && typeof delegate.findFirst === 'function') {
-      record = await delegate.findFirst({
-        select: { guestPhotoQrTokenVersion: true },
-      });
-    }
-
-    const version = record?.guestPhotoQrTokenVersion;
+    const targetConfigId = siteId && siteId.trim() ? siteId.trim() : undefined;
+    const config = await getAppConfig(targetConfigId);
+    const version = config?.guestPhotoQrTokenVersion;
     if (typeof version === 'number' && Number.isInteger(version) && version >= 1) {
       return version;
     }
