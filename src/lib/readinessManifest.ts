@@ -98,4 +98,9 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261208001000_add_sub_event_is_private_start_time_index',
   '20261208001100_add_registry_item_is_sample_index',
   '20261208001200_normalize_contributor_status_uppercase',
+  '20261209000000_add_media_url_index',
+  '20261209000100_add_media_created_at_index',
+  '20261209000200_add_content_node_photo_media_id_idx',
+  '20261209000300_add_content_node_photo_url_idx',
+  '20261209000400_add_content_node_public_photos_created_at_idx',
 ] as const;

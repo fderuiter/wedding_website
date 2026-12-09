@@ -1,4 +1,5 @@
 import type { Scene3DAnimationId } from '@/lib/theme/scene3d';
+import { SCENE_3D_ANIMATION_METADATA } from '@/lib/theme/scene3dPresets';
 
 interface AnimationFrameContext {
   elapsedTime: number;
@@ -25,9 +26,7 @@ interface AnimationPresetDefinition {
 
 export const ANIMATION_REGISTRY: Record<Scene3DAnimationId, AnimationPresetDefinition> = {
   'classic-spin': {
-    id: 'classic-spin',
-    label: 'Classic Spin',
-    description: 'Steady showcase rotation with a gentle rhythmic pulse.',
+    ...SCENE_3D_ANIMATION_METADATA['classic-spin'],
     supportsBreakInteraction: true,
     computeFrame: ({ elapsedTime, pulseSpeed, pulseScaleMultiplier, idleRotationSpeed }) => ({
       deltaEulerX: 0,
@@ -38,9 +37,7 @@ export const ANIMATION_REGISTRY: Record<Scene3DAnimationId, AnimationPresetDefin
     }),
   },
   'gentle-float': {
-    id: 'gentle-float',
-    label: 'Gentle Float',
-    description: 'Weightless vertical hover with slow contemplative drift.',
+    ...SCENE_3D_ANIMATION_METADATA['gentle-float'],
     supportsBreakInteraction: true,
     computeFrame: ({ elapsedTime, pulseScaleMultiplier, idleRotationSpeed }) => ({
       deltaEulerX: 0,
@@ -51,9 +48,7 @@ export const ANIMATION_REGISTRY: Record<Scene3DAnimationId, AnimationPresetDefin
     }),
   },
   'heartbeat-pulse': {
-    id: 'heartbeat-pulse',
-    label: 'Heartbeat Pulse',
-    description: 'Double-beat romantic cadence with subtle shimmer tilt.',
+    ...SCENE_3D_ANIMATION_METADATA['heartbeat-pulse'],
     supportsBreakInteraction: true,
     computeFrame: ({ elapsedTime, pulseSpeed, pulseScaleMultiplier, idleRotationSpeed }) => {
       const phase = (elapsedTime * Math.max(pulseSpeed, 1) * 0.85) % (Math.PI * 2);
@@ -70,9 +65,7 @@ export const ANIMATION_REGISTRY: Record<Scene3DAnimationId, AnimationPresetDefin
     },
   },
   'waltz-orbit': {
-    id: 'waltz-orbit',
-    label: 'Waltz Orbit',
-    description: 'Graceful three-axis dance sway with orbital elevation.',
+    ...SCENE_3D_ANIMATION_METADATA['waltz-orbit'],
     supportsBreakInteraction: true,
     computeFrame: ({ elapsedTime, pulseScaleMultiplier, idleRotationSpeed }) => ({
       deltaEulerX: Math.cos(elapsedTime * 0.85) * 0.0018,
@@ -83,9 +76,7 @@ export const ANIMATION_REGISTRY: Record<Scene3DAnimationId, AnimationPresetDefin
     }),
   },
   'still-monument': {
-    id: 'still-monument',
-    label: 'Still Monument',
-    description: 'Serene gallery poise that moves only when you interact.',
+    ...SCENE_3D_ANIMATION_METADATA['still-monument'],
     supportsBreakInteraction: true,
     computeFrame: () => ({
       deltaEulerX: 0,
@@ -96,5 +87,3 @@ export const ANIMATION_REGISTRY: Record<Scene3DAnimationId, AnimationPresetDefin
     }),
   },
 };
-
-export const ANIMATION_PRESET_LIST: AnimationPresetDefinition[] = Object.values(ANIMATION_REGISTRY);

@@ -382,6 +382,58 @@ describe('ContentRepository.getPublicPhotos', () => {
     });
     expect(result.map((n) => n.id)).toEqual(['legacy-approved', 'bound-published']);
   });
+
+  it('uses SQL NOT EXISTS with partial index predicates, since cursor, and bounded limit when $queryRaw is available', async () => {
+    const now = new Date('2026-06-20T18:05:00.000Z');
+    const queryRaw = jest.fn().mockResolvedValueOnce([
+      {
+        id: 'raw-pub-1',
+        type: 'Photo',
+        tags: ['gallery'],
+        data: {
+          url: '/uploads/photos/raw-pub-1.jpg',
+          status: 'APPROVED',
+          isVisible: true,
+        },
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      },
+    ]);
+    const findMany = jest.fn();
+    const mediaFindMany = jest.fn();
+
+    const rawRepo = new ContentRepository({
+      $queryRaw: queryRaw,
+      contentNode: { findMany },
+      media: { findMany: mediaFindMany },
+    });
+
+    const result = await rawRepo.getPublicPhotos({
+      since: '2026-06-20T18:00:00.000Z',
+      limit: 250,
+    });
+
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('raw-pub-1');
+    expect(result[0].createdAt).toBeInstanceOf(Date);
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(findMany).not.toHaveBeenCalled();
+    expect(mediaFindMany).not.toHaveBeenCalled();
+
+    const sqlArg = queryRaw.mock.calls[0][0];
+    const sqlText = Array.isArray(sqlArg?.strings)
+      ? sqlArg.strings.join('')
+      : String(sqlArg?.sql ?? '');
+    expect(sqlText).toContain('(cn."data"->>\'status\') = \'APPROVED\'');
+    expect(sqlText).toContain('(cn."data"->>\'isVisible\') = \'true\'');
+    expect(sqlText).toContain('NOT EXISTS');
+    expect(sqlText).toContain('WeddingPartyMember');
+    expect(sqlText).toContain('Attraction');
+    expect(sqlText).toContain('RegistryItem');
+    expect(sqlText).toContain('ORDER BY cn."createdAt" DESC');
+    expect(sqlText).toContain('LIMIT');
+    expect(sqlArg?.values).toContain(100);
+  });
 });
 
 describe('ContentRepository.getActivePublicPhotoIds', () => {
