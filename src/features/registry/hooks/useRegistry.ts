@@ -9,6 +9,7 @@ import {
   RegistryItem,
   ExternalRegistry,
   PaginatedRegistryItems,
+  RegistryCapabilitiesData,
   OrderTrackingDetails,
   ContributorAddressDetails,
   GuestClaimActions,
@@ -42,6 +43,15 @@ const REGISTRY_QUERY_KEY = ['registry-items', 1, REGISTRY_MAX_CATALOG_LIMIT] as 
 const REGISTRY_ITEMS_ENDPOINT = `/api/registry/items?page=1&limit=${REGISTRY_MAX_CATALOG_LIMIT}`;
 const EXTERNAL_STORES_QUERY_KEY = ['external-registries'] as const;
 const EXTERNAL_STORES_ENDPOINT = '/api/registry/stores';
+const SSR_INITIAL_DATA_STALE_TIME_MS = 60_000;
+
+export interface UseRegistryOptions {
+  initialItems?: PaginatedRegistryItems | RegistryItem[];
+  initialStores?: ExternalRegistry[];
+  initialCapabilities?: RegistryCapabilitiesData;
+  initialIsAdmin?: boolean;
+  initialDataUpdatedAt?: number;
+}
 
 type RegistryQueryData = PaginatedRegistryItems | RegistryItem[];
 type ExternalStoresQueryData =
@@ -135,8 +145,9 @@ function mapRegistryQueryData(
   return data;
 }
 
-export function useRegistry() {
+export function useRegistry(options?: UseRegistryOptions) {
   const demo = useOptionalDemo();
+  const isDemoMode = Boolean(demo?.isDemoMode);
   const queryClient = useQueryClient();
   const { confirm } = useToast();
   const {
@@ -151,7 +162,9 @@ export function useRegistry() {
     shippingDisclosureTier: detectedShippingDisclosureTier,
     maxPendingReservations: detectedMaxPendingReservations,
     isCapabilitiesLoading,
-  } = useRegistryCapabilities();
+  } = useRegistryCapabilities({
+    initialCapabilities: options?.initialCapabilities,
+  });
   const groupGiftingEnabled = detectedGroupGiftingEnabled;
   const cardCheckoutEnabled = isCapabilitiesLoading ? undefined : detectedCardCheckoutEnabled;
   const defaultPaymentHandleType = isCapabilitiesLoading ? null : detectedDefaultPaymentHandleType;
@@ -172,7 +185,10 @@ export function useRegistry() {
     message: string;
   } | null>(null);
   const [visibleItemsCount, setVisibleItemsCount] = useState(REGISTRY_INITIAL_VISIBLE_ITEMS);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const hasInitialIsAdmin = typeof options?.initialIsAdmin === 'boolean';
+  const [isAdmin, setIsAdmin] = useState<boolean>(options?.initialIsAdmin ?? false);
+  const [isAdminResolved, setIsAdminResolved] = useState<boolean>(hasInitialIsAdmin);
+  const [initialDataUpdatedAt] = useState<number>(() => options?.initialDataUpdatedAt ?? Date.now());
   const [priceRange, setPriceRange] = useState<[number, number]>([0, 1000]);
   const [giftTypeFilter, setGiftTypeFilterState] = useState<GiftTypeFilter>('ALL');
   const [showGroupGiftsOnly, setShowGroupGiftsOnlyState] = useState(false);
@@ -185,19 +201,31 @@ export function useRegistry() {
   const router = useRouter();
 
   useEffect(() => {
+    if (hasInitialIsAdmin && !isDemoMode) {
+      return;
+    }
+
     let active = true;
     const checkAdminStatus = async () => {
-      const admin = await checkAdminClient();
-      if (active) {
-        setIsAdmin(admin);
+      try {
+        const admin = await checkAdminClient();
+        if (active) {
+          setIsAdmin(admin);
+          setIsAdminResolved(true);
+        }
+      } catch {
+        if (active) {
+          setIsAdminResolved(true);
+        }
       }
     };
     void checkAdminStatus();
     return () => {
       active = false;
     };
-  }, [demo?.persona]);
+  }, [demo?.persona, hasInitialIsAdmin, isDemoMode]);
 
+  const hasInitialItems = options?.initialItems !== undefined;
   const {
     data: queryResult,
     isLoading,
@@ -207,6 +235,13 @@ export function useRegistry() {
     queryKey: REGISTRY_QUERY_KEY,
     queryFn: async () => apiClient.get<RegistryQueryData>(REGISTRY_ITEMS_ENDPOINT),
     placeholderData: (previousData) => previousData,
+    ...(hasInitialItems
+      ? {
+        initialData: options.initialItems,
+        initialDataUpdatedAt,
+        staleTime: SSR_INITIAL_DATA_STALE_TIME_MS,
+      }
+      : {}),
   });
 
   const { remove: deleteItem } = useEntityOrchestration<RegistryItem>({
@@ -218,10 +253,10 @@ export function useRegistry() {
     enabled: false,
   });
 
-  const isDemoMode = Boolean(demo?.isDemoMode);
   const demoRegistryItems = demo?.activeDataset.registryItems;
   const demoExternalRegistries = demo?.activeDataset.externalRegistries;
 
+  const hasInitialStores = options?.initialStores !== undefined;
   const { data: storesQueryResult, isLoading: isLoadingStores } = useQuery<
     ExternalStoresQueryData,
     Error
@@ -235,8 +270,15 @@ export function useRegistry() {
           ? `${EXTERNAL_STORES_ENDPOINT}?includeSample=true`
           : EXTERNAL_STORES_ENDPOINT
       ),
-    enabled: !isDemoMode,
+    enabled: !isDemoMode && isAdminResolved,
     placeholderData: (previousData) => previousData,
+    ...(hasInitialStores
+      ? {
+        initialData: options.initialStores,
+        initialDataUpdatedAt,
+        staleTime: SSR_INITIAL_DATA_STALE_TIME_MS,
+      }
+      : {}),
   });
 
   const externalStores = useMemo<ExternalRegistry[]>(() => {

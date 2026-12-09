@@ -775,7 +775,7 @@ export default function HomePageClient({
   };
 
   const hasExportableSubEvents = useMemo(() => {
-    if (sharedScheduleSession) {
+    if (sharedScheduleSession?.schedule) {
       return sharedScheduleSession.schedule.events.some((ev) =>
         isValidScheduleEventWindow(ev.startTime, ev.endTime)
       );

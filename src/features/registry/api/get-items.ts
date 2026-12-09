@@ -5,9 +5,52 @@ import { isAdminRequest } from '@/core/auth/auth.server';
 import { maskRegistryItem, sanitizeRegistryItems } from '../lib/masking';
 import { projectGuestRegistryItems } from '../lib/groupGiftingProjection';
 import { RegistryQuerySchema, type RegistryQueryParams } from '../schemas';
+import type { PaginatedRegistryItems, RegistryItem } from '../types';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { ApiError } from '@/utils/ApiError';
+
+export function formatRegistryItemsForViewer(
+  result: PaginatedRegistryItems,
+  options: {
+    isAdmin: boolean;
+    groupGiftingEnabled: boolean;
+    fallbackLimit: number;
+  }
+): PaginatedRegistryItems | RegistryItem[] {
+  const { isAdmin, groupGiftingEnabled, fallbackLimit } = options;
+
+  if (isAdmin) {
+    return {
+      ...result,
+      items: sanitizeRegistryItems(result.items),
+    };
+  }
+
+  if (result && Array.isArray(result.items)) {
+    const projectedItems = projectGuestRegistryItems(result.items, groupGiftingEnabled);
+    const removedCount = result.items.length - projectedItems.length;
+    const adjustedTotal =
+      typeof result.total === 'number'
+        ? Math.max(projectedItems.length, result.total - removedCount)
+        : projectedItems.length;
+    const effectiveLimit =
+      typeof result.limit === 'number' && result.limit > 0 ? result.limit : fallbackLimit;
+    return {
+      ...result,
+      items: projectedItems.map(maskRegistryItem),
+      total: adjustedTotal,
+      totalPages: Math.ceil(adjustedTotal / effectiveLimit),
+    };
+  }
+
+  const rawResult: unknown = result;
+  if (Array.isArray(rawResult)) {
+    return projectGuestRegistryItems(rawResult, groupGiftingEnabled).map(maskRegistryItem);
+  }
+
+  return result;
+}
 
 export const GET = withApiMiddleware(async (req?: NextRequest) => {
   const config = await getAppConfig();
@@ -64,32 +107,12 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
     includeContributors: isAdmin,
   });
 
-  if (isAdmin) {
-    result.items = sanitizeRegistryItems(result.items);
-  } else if (result && Array.isArray(result.items)) {
-    const projectedItems = projectGuestRegistryItems(result.items, groupGiftingEnabled);
-    const removedCount = result.items.length - projectedItems.length;
-    const adjustedTotal =
-      typeof result.total === 'number'
-        ? Math.max(projectedItems.length, result.total - removedCount)
-        : projectedItems.length;
-    const effectiveLimit =
-      typeof result.limit === 'number' && result.limit > 0 ? result.limit : limit;
-    return NextResponse.json({
-      ...result,
-      items: projectedItems.map(maskRegistryItem),
-      total: adjustedTotal,
-      totalPages: Math.ceil(adjustedTotal / effectiveLimit),
-    });
-  } else {
-    const rawResult: unknown = result;
-    if (Array.isArray(rawResult)) {
-      return NextResponse.json(
-        projectGuestRegistryItems(rawResult, groupGiftingEnabled).map(maskRegistryItem)
-      );
-    }
-  }
-
-  return NextResponse.json(result);
+  return NextResponse.json(
+    formatRegistryItemsForViewer(result, {
+      isAdmin,
+      groupGiftingEnabled,
+      fallbackLimit: limit,
+    })
+  );
 });
 

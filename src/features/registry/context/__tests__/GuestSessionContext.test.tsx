@@ -362,4 +362,46 @@ describe('GuestSessionContext', () => {
       expect(screen.queryByRole('dialog', { name: 'Verify Invitation Code' })).not.toBeInTheDocument();
     });
   });
+
+  it('hydrates synchronously from initialSession without fetching /api/registry/session on mount', async () => {
+    render(
+      <GuestSessionProvider
+        initialSession={{
+          isVerified: true,
+          invitationCode: 'SSR2026',
+          guestName: 'SSR Guest',
+          email: 'ssr@example.com',
+          hasPasscodeSession: true,
+        }}
+      >
+        <TestComponent />
+      </GuestSessionProvider>
+    );
+
+    expect(screen.getByTestId('loading')).toHaveTextContent('ready');
+    expect(screen.getByTestId('verified')).toHaveTextContent('yes');
+    expect(screen.getByTestId('code')).toHaveTextContent('SSR2026');
+    expect(screen.getByTestId('name')).toHaveTextContent('SSR Guest');
+    expect(screen.getByTestId('status')).toHaveTextContent('authenticated');
+    expect(apiClient.get).not.toHaveBeenCalled();
+
+    // Still responds to external session change notifications
+    (apiClient.get as jest.Mock).mockResolvedValueOnce({
+      isVerified: false,
+      invitationCode: null,
+      guestName: null,
+      hasPasscodeSession: false,
+    });
+
+    await act(async () => {
+      notifyGuestSessionChanged();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('status')).toHaveTextContent('unauthenticated');
+      expect(screen.getByTestId('verified')).toHaveTextContent('no');
+    });
+    expect(apiClient.get).toHaveBeenCalledTimes(1);
+    expect(apiClient.get).toHaveBeenCalledWith('/api/registry/session');
+  });
 });
