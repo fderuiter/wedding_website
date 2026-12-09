@@ -10,7 +10,9 @@ import {
   type BuildContentSecurityPolicyOptions,
 } from '@/lib/csp';
 import { RigidBodyType } from '@dimforge/rapier3d-compat';
+import { notFound } from 'next/navigation';
 import { getAppConfig } from '@/lib/config';
+import { isAdminRequest } from '@/core/auth/auth.server';
 
 let dynamicMountCount = 0;
 
@@ -227,6 +229,16 @@ jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
 }));
 
+jest.mock('@/core/auth/auth.server', () => ({
+  isAdminRequest: jest.fn(),
+}));
+
+jest.mock('next/navigation', () => ({
+  notFound: jest.fn(() => {
+    throw new Error('NEXT_NOT_FOUND');
+  }),
+}));
+
 // Mock three.js because JSDOM doesn't have a canvas
 jest.mock('three', () => {
   const THREE = jest.requireActual('three');
@@ -392,6 +404,63 @@ describe('HeartPage', () => {
     // Verify sentinel names are rendered (which means they were passed to HeartClient)
     expect(screen.getAllByText('SentinelA').length).toBeGreaterThan(0);
     expect(screen.getAllByText('SentinelB').length).toBeGreaterThan(0);
+  });
+
+  it('allows authenticated admin draft preview (?preview=true) when interactive3D is disabled in saved config', async () => {
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      partner1Name: 'Clara',
+      partner2Name: 'Daniel',
+      modules: { interactive3D: false },
+    });
+    (isAdminRequest as jest.Mock).mockResolvedValue(true);
+
+    const HeartPageModule = await import('../page');
+    const ServerHeartPage = HeartPageModule.default;
+
+    render(await ServerHeartPage({ searchParams: Promise.resolve({ preview: 'true' }) }));
+
+    expect(isAdminRequest).toHaveBeenCalledTimes(1);
+    expect(notFound).not.toHaveBeenCalled();
+    expect(screen.getAllByText('Clara').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Daniel').length).toBeGreaterThan(0);
+  });
+
+  it('calls notFound for unauthenticated guests on /heart?preview=true when interactive3D is disabled', async () => {
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      partner1Name: 'Clara',
+      partner2Name: 'Daniel',
+      modules: { interactive3D: false },
+    });
+    (isAdminRequest as jest.Mock).mockResolvedValue(false);
+
+    const HeartPageModule = await import('../page');
+    const ServerHeartPage = HeartPageModule.default;
+
+    await expect(
+      ServerHeartPage({ searchParams: Promise.resolve({ preview: 'true' }) }),
+    ).rejects.toThrow('NEXT_NOT_FOUND');
+
+    expect(isAdminRequest).toHaveBeenCalledTimes(1);
+    expect(notFound).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls notFound on non-preview /heart visits when interactive3D is disabled even for admins', async () => {
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      partner1Name: 'Clara',
+      partner2Name: 'Daniel',
+      modules: { interactive3D: false },
+    });
+    (isAdminRequest as jest.Mock).mockResolvedValue(true);
+
+    const HeartPageModule = await import('../page');
+    const ServerHeartPage = HeartPageModule.default;
+
+    await expect(
+      ServerHeartPage({ searchParams: Promise.resolve({}) }),
+    ).rejects.toThrow('NEXT_NOT_FOUND');
+
+    expect(isAdminRequest).not.toHaveBeenCalled();
+    expect(notFound).toHaveBeenCalledTimes(1);
   });
 
   it('renders 2D vector fallback when WebGL support is missing/disabled with accessible markup', async () => {

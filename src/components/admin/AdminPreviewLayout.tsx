@@ -28,6 +28,8 @@ interface AdminPreviewLayoutProps {
   previewRoutes?: AdminPreviewRoute[];
   activePreviewRoute?: string;
   onPreviewRouteChange?: (url: string) => void;
+  mobilePane?: 'editor' | 'preview';
+  onMobilePaneChange?: (pane: 'editor' | 'preview') => void;
   draftData: any; // The current form state
   draftType: 'config' | 'content' | 'wedding-party' | 'attractions';
   entityId?: string; // e.g. 'global' or content node id
@@ -165,6 +167,8 @@ export default function AdminPreviewLayout({
   previewRoutes,
   activePreviewRoute,
   onPreviewRouteChange,
+  mobilePane,
+  onMobilePaneChange,
   draftData, 
   draftType,
   entityId,
@@ -173,7 +177,12 @@ export default function AdminPreviewLayout({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [viewState, setViewState] = useState<'Live' | 'Draft' | 'Historical'>('Live');
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
-  const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
+  const [internalMobilePane, setInternalMobilePane] = useState<'editor' | 'preview'>('editor');
+  const activeMobilePane = mobilePane ?? internalMobilePane;
+  const selectMobilePane = (nextPane: 'editor' | 'preview') => {
+    setInternalMobilePane(nextPane);
+    onMobilePaneChange?.(nextPane);
+  };
   const [internalPreviewRoute, setInternalPreviewRoute] = useState<string>(previewUrl);
   const desktopBtnRef = useRef<HTMLButtonElement>(null);
   const mobileBtnRef = useRef<HTMLButtonElement>(null);
@@ -362,12 +371,12 @@ export default function AdminPreviewLayout({
           id="studio-mobile-tab-editor"
           type="button"
           role="tab"
-          aria-selected={mobilePane === 'editor'}
+          aria-selected={activeMobilePane === 'editor'}
           aria-controls="studio-left-pane"
           data-testid="studio-mobile-tab-editor"
-          onClick={() => setMobilePane('editor')}
+          onClick={() => selectMobilePane('editor')}
           className={`flex-1 py-3 px-4 text-sm font-semibold border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-            mobilePane === 'editor'
+            activeMobilePane === 'editor'
               ? 'border-primary text-primary bg-gray-50 dark:bg-gray-900/50'
               : 'border-transparent text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'
           }`}
@@ -378,12 +387,12 @@ export default function AdminPreviewLayout({
           id="studio-mobile-tab-preview"
           type="button"
           role="tab"
-          aria-selected={mobilePane === 'preview'}
+          aria-selected={activeMobilePane === 'preview'}
           aria-controls="studio-right-pane"
           data-testid="studio-mobile-tab-preview"
-          onClick={() => setMobilePane('preview')}
+          onClick={() => selectMobilePane('preview')}
           className={`flex-1 py-3 px-4 text-sm font-semibold border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-            mobilePane === 'preview'
+            activeMobilePane === 'preview'
               ? 'border-primary text-primary bg-gray-50 dark:bg-gray-900/50'
               : 'border-transparent text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'
           }`}
@@ -398,7 +407,7 @@ export default function AdminPreviewLayout({
         data-testid="studio-left-pane"
         data-scroll-region=""
         className={`${
-          mobilePane === 'editor' ? 'flex' : 'hidden'
+          activeMobilePane === 'editor' ? 'flex' : 'hidden'
         } md:flex flex-col w-full md:w-1/2 flex-1 min-w-0 min-h-0 md:h-full overflow-y-auto md:border-r border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-xl z-10 relative`}
       >
         <div className="flex items-center justify-end px-4 sm:px-6 pt-3 pb-2 border-b border-gray-100 dark:border-gray-700/60 shrink-0">
@@ -528,7 +537,7 @@ export default function AdminPreviewLayout({
                         setPreviewingVersionId(v.id);
                         setViewState('Historical');
                         postDraftToIframe(previewPayload);
-                        setMobilePane('preview');
+                        selectMobilePane('preview');
                       }}
                       className={`px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
                         isPreviewing
@@ -567,7 +576,7 @@ export default function AdminPreviewLayout({
         id="studio-right-pane"
         data-testid="studio-right-pane"
         className={`${
-          mobilePane === 'preview' ? 'flex' : 'hidden'
+          activeMobilePane === 'preview' ? 'flex' : 'hidden'
         } md:flex flex-col w-full md:w-1/2 flex-1 min-w-0 min-h-0 md:h-full bg-gray-100 dark:bg-gray-950`}
       >
         {/* Viewport Toggle, Route Switcher & Status Toolbar */}

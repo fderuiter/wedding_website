@@ -740,6 +740,7 @@ export default function HeartClient({
         <SceneCustomizerDrawer
           isOpen={isDrawerOpen}
           onClose={handleCloseDrawer}
+          triggerRef={customizeButtonRef}
           activeScene={activeScene3d}
           primaryColor={themePrimary}
           secondaryColor={themeSecondary}

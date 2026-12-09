@@ -156,6 +156,7 @@ export default function AdminSettingsPage() {
   const { addToast, confirm } = useToast();
   const [selectedProfileId, setSelectedProfileId] = useState<string>('global');
   const [activePreviewRoute, setActivePreviewRoute] = useState<string>('/');
+  const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
   const [fallbackPreviewIso] = useState<string>(() => new Date().toISOString());
 
   const {
@@ -761,6 +762,7 @@ export default function AdminSettingsPage() {
 
   const handlePreview3DScene = useCallback(() => {
     setActivePreviewRoute('/heart');
+    setMobilePane('preview');
   }, []);
 
   const previewRoutes = useMemo<AdminPreviewRoute[]>(
@@ -936,6 +938,8 @@ export default function AdminSettingsPage() {
           previewRoutes={previewRoutes}
           activePreviewRoute={activePreviewRoute}
           onPreviewRouteChange={setActivePreviewRoute}
+          mobilePane={mobilePane}
+          onMobilePaneChange={setMobilePane}
           draftType="config"
           draftData={previewDraftData}
           entityId={selectedProfileId}

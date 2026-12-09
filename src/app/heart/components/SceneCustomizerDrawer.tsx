@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Overlay } from '@/components/ui/Overlay';
 import type {
   Scene3DAnimationId,
   Scene3DAssetId,
@@ -25,9 +26,29 @@ const TABS: Array<{ id: CustomizerTab; label: string }> = [
   { id: 'backdrop', label: 'Backdrop' },
 ];
 
+const MOBILE_MODAL_BREAKPOINT = 640;
+
+function isMobileDrawerViewport(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  if (typeof window.innerWidth === 'number' && window.innerWidth > 0) {
+    return window.innerWidth < MOBILE_MODAL_BREAKPOINT;
+  }
+  if (typeof window.matchMedia === 'function') {
+    try {
+      return !window.matchMedia(`(min-width: ${MOBILE_MODAL_BREAKPOINT}px)`).matches;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export interface SceneCustomizerDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  triggerRef?: RefObject<HTMLElement | null>;
   activeScene: ThemeScene3D;
   primaryColor: string;
   secondaryColor: string;
@@ -147,6 +168,7 @@ function MotionBadgeIcon({ animationId }: { animationId: Scene3DAnimationId }) {
 export function SceneCustomizerDrawer({
   isOpen,
   onClose,
+  triggerRef,
   activeScene,
   primaryColor,
   secondaryColor,
@@ -162,6 +184,7 @@ export function SceneCustomizerDrawer({
   bottomPaddingClass = 'pb-6',
 }: SceneCustomizerDrawerProps) {
   const [activeTab, setActiveTab] = useState<CustomizerTab>('asset');
+  const [isMobileModal, setIsMobileModal] = useState<boolean>(() => isMobileDrawerViewport());
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const tabRefs = useRef<Record<CustomizerTab, HTMLButtonElement | null>>({
     asset: null,
@@ -171,7 +194,25 @@ export function SceneCustomizerDrawer({
   });
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (typeof window === 'undefined') return;
+    const updateViewport = () => {
+      setIsMobileModal(isMobileDrawerViewport());
+    };
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    const mediaQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia(`(min-width: ${MOBILE_MODAL_BREAKPOINT}px)`)
+        : null;
+    mediaQuery?.addEventListener?.('change', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      mediaQuery?.removeEventListener?.('change', updateViewport);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || isMobileModal) return;
     closeButtonRef.current?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -182,7 +223,7 @@ export function SceneCustomizerDrawer({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isMobileModal, onClose]);
 
   const handleTabKeyDown = (event: React.KeyboardEvent, currentIndex: number) => {
     let nextIndex: number | null = null;
@@ -208,28 +249,34 @@ export function SceneCustomizerDrawer({
     return null;
   }
 
-  return (
-    <aside
-      id="scene-customizer-drawer"
-      aria-label="Customize Scene"
-      data-testid="scene-customizer-drawer"
-      className={`fixed right-0 top-0 z-[70] flex h-full w-full max-w-[360px] flex-col justify-between rounded-l-xl border-l border-white/15 bg-[#201f22]/90 px-6 pt-6 ${bottomPaddingClass} text-[#e6e1e5] shadow-2xl backdrop-blur-xl`}
-    >
+  const drawerContent = (
+    <>
       {/* Top Header & Tabs */}
       <div className="flex flex-col gap-4">
-        <div className="flex items-start justify-between">
+        <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="font-serif text-xl font-medium tracking-tight text-[#e6e1e5]">
+            <h2
+              id="scene-customizer-title"
+              className="font-serif text-xl font-medium tracking-tight text-[#e6e1e5]"
+            >
               Customize Scene
             </h2>
             <p className="mt-1 text-xs text-[#d0c5af]">3D Centerpiece Studio</p>
+            {isMobileModal && (
+              <p
+                id="scene-customizer-dismiss-hint"
+                className="mt-1 text-[11px] leading-snug text-[#b8afa0]"
+              >
+                Press Escape or tap outside to return to the 3D scene
+              </p>
+            )}
           </div>
           <button
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
             aria-label="Close customize scene drawer"
-            className="rounded-full p-1.5 text-[#d0c5af] transition-colors hover:bg-white/10 hover:text-[#e6e1e5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f2ca50]"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#d0c5af] transition-colors hover:bg-white/10 hover:text-[#e6e1e5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f2ca50] focus-visible:ring-offset-2 focus-visible:ring-offset-[#201f22]"
           >
             <svg
               width="20"
@@ -520,6 +567,40 @@ export function SceneCustomizerDrawer({
           )}
         </div>
       </div>
+    </>
+  );
+
+  if (isMobileModal) {
+    return (
+      <Overlay
+        isOpen={isOpen}
+        onClose={onClose}
+        id="scene-customizer-drawer"
+        modal
+        role="dialog"
+        aria-modal={true}
+        aria-labelledby="scene-customizer-title"
+        aria-describedby="scene-customizer-dismiss-hint"
+        triggerRef={triggerRef}
+        animationType="fade"
+        layoutClassName="fixed inset-0 z-[70] flex justify-end"
+        className={`flex h-full w-[calc(100%-30px)] max-w-[360px] flex-col justify-between rounded-l-xl border-l border-white/15 bg-[#201f22]/95 px-5 pt-6 ${bottomPaddingClass} text-[#e6e1e5] shadow-[-16px_0_40px_rgba(0,0,0,0.65)] backdrop-blur-xl`}
+      >
+        <div data-testid="scene-customizer-drawer" className="flex h-full flex-col justify-between">
+          {drawerContent}
+        </div>
+      </Overlay>
+    );
+  }
+
+  return (
+    <aside
+      id="scene-customizer-drawer"
+      aria-labelledby="scene-customizer-title"
+      data-testid="scene-customizer-drawer"
+      className={`fixed right-0 top-0 z-[70] flex h-full w-full max-w-[360px] flex-col justify-between rounded-l-xl border-l border-white/15 bg-[#201f22]/90 px-6 pt-6 ${bottomPaddingClass} text-[#e6e1e5] shadow-2xl backdrop-blur-xl`}
+    >
+      {drawerContent}
     </aside>
   );
 }
