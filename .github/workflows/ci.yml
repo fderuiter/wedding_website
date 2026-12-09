@@ -535,6 +535,10 @@ jobs:
               --output type=cacheonly \
               -f - "$CTX_DIR"
 
+      - name: Compute Daily Runner APT Cache Epoch
+        id: runner-apt-epoch
+        run: echo "epoch=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       - name: Build OCI Container Image (amd64)
         timeout-minutes: 20
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -543,6 +547,8 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: wedding-website:latest
+          build-args: |
+            RUNNER_APT_EPOCH=${{ steps.runner-apt-epoch.outputs.epoch }}
           cache-from: type=gha,scope=app-amd64
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=app-amd64,mode=max' || '' }}
 
@@ -699,6 +705,10 @@ jobs:
               --output type=cacheonly \
               -f - "$CTX_DIR"
 
+      - name: Compute Daily Runner APT Cache Epoch
+        id: runner-apt-epoch
+        run: echo "epoch=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       - name: Build Native ARM64 OCI Container Image
         timeout-minutes: 20
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -707,6 +717,8 @@ jobs:
           platforms: linux/arm64
           load: true
           tags: wedding-website:latest
+          build-args: |
+            RUNNER_APT_EPOCH=${{ steps.runner-apt-epoch.outputs.epoch }}
           cache-from: type=gha,scope=app-arm64
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=app-arm64,mode=max' || '' }}
 

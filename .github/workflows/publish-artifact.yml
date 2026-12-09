@@ -590,6 +590,10 @@ jobs:
               --output type=cacheonly \
               -f - "$CTX_DIR"
 
+      - name: Compute Daily Runner APT Cache Epoch
+        id: runner-apt-epoch
+        run: echo "epoch=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
       - name: Build Native Container Image
         id: build_image
         timeout-minutes: 20
@@ -599,6 +603,8 @@ jobs:
           platforms: ${{ matrix.platform }}
           provenance: false
           sbom: false
+          build-args: |
+            RUNNER_APT_EPOCH=${{ steps.runner-apt-epoch.outputs.epoch }}
           labels: |
             org.opencontainers.image.revision=${{ needs.preflight.outputs.revision }}
           annotations: |
