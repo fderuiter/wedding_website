@@ -578,6 +578,7 @@ export async function runSigtermDrainProbe({
   guestPasscode = '',
   drainTitleMarker = 'SIGTERM Drain Verified',
   holdMs = 5000,
+  cacheExpiryWaitMs = 0,
   lockPollAttempts = 50,
   lockPollIntervalMs = 100,
   dbDriver,
@@ -653,6 +654,13 @@ export async function runSigtermDrainProbe({
   console.log(
     `✅ [${label}] Unauthenticated GET /guest/login rendered 'Guest Sign-In | Wedding Website' with seoTitle redacted`
   );
+
+  if (cacheExpiryWaitMs > 0) {
+    console.log(
+      `[${label}] Waiting ${cacheExpiryWaitMs}ms for in-process AppConfig TTL cache to expire before lock probe...`
+    );
+    await sleep(cacheExpiryWaitMs);
+  }
 
   console.log(
     `[${label}] Testing authenticated in-flight SSR request completion during SIGTERM graceful shutdown...`

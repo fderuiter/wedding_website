@@ -891,7 +891,11 @@ function isAppConfigCacheEnabled(): boolean {
   if (isStaticExportBuild()) {
     return false;
   }
-  if (process.env.NODE_ENV === 'test' || Boolean(process.env.JEST_WORKER_ID)) {
+  if (
+    process.env.NODE_ENV === 'test' ||
+    Boolean(process.env.JEST_WORKER_ID) ||
+    process.env.E2E_TEST === 'true'
+  ) {
     return false;
   }
   return true;

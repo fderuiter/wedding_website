@@ -514,6 +514,7 @@ async function main() {
       guestPasscode: ephemeralGuestPasscode,
       drainTitleMarker: 'Standalone SIGTERM Drain Verified',
       holdMs: 5000,
+      cacheExpiryWaitMs: 15500,
       dbDriver: standaloneDbDriver,
       label: 'standalone',
       async triggerStop() {
