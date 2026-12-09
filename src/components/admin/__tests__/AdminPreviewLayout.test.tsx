@@ -570,4 +570,68 @@ describe('AdminPreviewLayout studio draft preservation & accessibility', () => {
     const axeResults = await axe(container);
     expect(axeResults).toHaveNoViolations();
   });
+
+  it('switches mobile pane to Live Preview when controlled mobilePane prop changes', () => {
+    const onMobilePaneChange = jest.fn();
+
+    function ControlledPreviewHarness() {
+      const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
+      const [activeRoute, setActiveRoute] = useState('/');
+      return (
+        <ToastProvider>
+          <AdminPreviewLayout
+            previewUrl="/"
+            activePreviewRoute={activeRoute}
+            onPreviewRouteChange={setActiveRoute}
+            mobilePane={mobilePane}
+            onMobilePaneChange={(pane) => {
+              setMobilePane(pane);
+              onMobilePaneChange(pane);
+            }}
+            previewRoutes={[
+              { id: 'homepage', label: 'Homepage', url: '/' },
+              { id: 'interactive-3d', label: 'Interactive 3D', url: '/heart' },
+            ]}
+            draftType="config"
+            draftData={{ themePreset: 'classic' }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setActiveRoute('/heart');
+                setMobilePane('preview');
+              }}
+            >
+              Preview 3D Scene
+            </button>
+          </AdminPreviewLayout>
+        </ToastProvider>
+      );
+    }
+
+    render(<ControlledPreviewHarness />);
+
+    const editorTab = screen.getByTestId('studio-mobile-tab-editor');
+    const previewTab = screen.getByTestId('studio-mobile-tab-preview');
+    const rightPane = screen.getByTestId('studio-right-pane');
+
+    expect(editorTab).toHaveAttribute('aria-selected', 'true');
+    expect(previewTab).toHaveAttribute('aria-selected', 'false');
+    expect(rightPane).toHaveClass('hidden');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview 3D Scene' }));
+
+    expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    expect(editorTab).toHaveAttribute('aria-selected', 'false');
+    expect(rightPane).toHaveClass('flex');
+    expect((screen.getByTitle('Live Preview') as HTMLIFrameElement).getAttribute('src')).toBe(
+      '/heart?preview=true'
+    );
+
+    // Clicking Editor tab calls onMobilePaneChange('editor')
+    fireEvent.click(editorTab);
+    expect(onMobilePaneChange).toHaveBeenCalledWith('editor');
+    expect(editorTab).toHaveAttribute('aria-selected', 'true');
+    expect(rightPane).toHaveClass('hidden');
+  });
 });

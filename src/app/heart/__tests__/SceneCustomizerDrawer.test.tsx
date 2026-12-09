@@ -266,6 +266,118 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
     });
   });
 
+  it('renders a modal dialog with inert isolation, Tab trap, and focus restoration on mobile (<640px)', async () => {
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+    (window as { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+
+    try {
+      const { container } = render(
+        <HeartClient partner1Name="Clara" partner2Name="Daniel" isAdmin={true} />,
+      );
+
+      const trigger = screen.getByRole('button', { name: 'Customize Scene' });
+      trigger.focus();
+      fireEvent.click(trigger);
+
+      // Modal dialog attributes & dismissal hint
+      const dialog = screen.getByRole('dialog', { name: 'Customize Scene' });
+      expect(dialog).toHaveAttribute('aria-modal', 'true');
+      expect(
+        screen.getByText('Press Escape or tap outside to return to the 3D scene'),
+      ).toBeInTheDocument();
+
+      // Background container is marked inert so toolbar & fallback controls cannot be focused
+      expect(container).toHaveAttribute('inert');
+
+      // Initial focus moves to the close button inside the dialog
+      const closeBtn = screen.getByRole('button', { name: 'Close customize scene drawer' });
+      expect(closeBtn).toHaveFocus();
+
+      // Shift+Tab on first focusable element wraps to last focusable element (Save for Guests)
+      const saveBtn = screen.getByRole('button', { name: 'Save for Guests' });
+      fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+      expect(saveBtn).toHaveFocus();
+
+      // Tab on last focusable element wraps back to first focusable element (Close button)
+      fireEvent.keyDown(document, { key: 'Tab' });
+      expect(closeBtn).toHaveFocus();
+
+      // Escape dismisses modal, clears inert, and restores focus to Customize Scene
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Customize Scene' })).not.toBeInTheDocument();
+      expect(container).not.toHaveAttribute('inert');
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Customize Scene' })).toHaveFocus();
+      });
+
+      // Re-open and verify backdrop click dismissal restores focus
+      fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+      const reopenedDialog = screen.getByRole('dialog', { name: 'Customize Scene' });
+      expect(container).toHaveAttribute('inert');
+      fireEvent.mouseDown(reopenedDialog);
+      fireEvent.click(reopenedDialog);
+      expect(screen.queryByRole('dialog', { name: 'Customize Scene' })).not.toBeInTheDocument();
+      expect(container).not.toHaveAttribute('inert');
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Customize Scene' })).toHaveFocus();
+      });
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: prevWidth,
+      });
+    }
+  });
+
+  it('cleans up inert and switches to non-modal docked aside when resizing across 640px while open', () => {
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+
+    try {
+      const { container } = render(
+        <HeartClient partner1Name="Clara" partner2Name="Daniel" isAdmin={false} />,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+      expect(screen.getByRole('dialog', { name: 'Customize Scene' })).toHaveAttribute(
+        'aria-modal',
+        'true',
+      );
+      expect(container).toHaveAttribute('inert');
+
+      // Resize across 640px to desktop width while open
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: 1280,
+      });
+      fireEvent(window, new Event('resize'));
+
+      expect(screen.queryByRole('dialog', { name: 'Customize Scene' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('scene-customizer-drawer').tagName).toBe('ASIDE');
+      expect(container).not.toHaveAttribute('inert');
+      expect(
+        screen.queryByText('Press Escape or tap outside to return to the 3D scene'),
+      ).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: prevWidth,
+      });
+    }
+  });
+
   it('previews theme defaults on Reset Defaults and strips persisted --3d-scene-* overrides on Save for Guests', async () => {
     (window as { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
 
