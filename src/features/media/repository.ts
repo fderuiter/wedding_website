@@ -327,8 +327,10 @@ export class MediaRepository {
     if (mediaList.length > 0) {
       const mediaIds = mediaList.map((m: { id: string }) => m.id);
 
-      if (hasContentNodeLookup) {
-        let linkedNodes: Array<{ tags?: unknown; data: unknown }> = [];
+      const fetchLinkedNodes = async (): Promise<Array<{ tags?: unknown; data: unknown }>> => {
+        if (!hasContentNodeLookup) {
+          return [];
+        }
         if (hasQueryRaw) {
           const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
           const rawNodes = await this.client.$queryRaw(Prisma.sql`
@@ -337,8 +339,9 @@ export class MediaRepository {
             WHERE "type" = ${'Photo'}
               AND ("data"->>'mediaId') = ANY(${mediaIds}::text[])
           `);
-          linkedNodes = Array.isArray(rawNodes) ? rawNodes : [];
-        } else if (hasContentNodeFindMany) {
+          return Array.isArray(rawNodes) ? rawNodes : [];
+        }
+        if (hasContentNodeFindMany) {
           const foundNodes = await this.client.contentNode.findMany({
             where: {
               type: 'Photo',
@@ -351,9 +354,86 @@ export class MediaRepository {
             },
             select: { tags: true, data: true },
           });
-          linkedNodes = Array.isArray(foundNodes) ? foundNodes : [];
+          return Array.isArray(foundNodes) ? foundNodes : [];
         }
+        return [];
+      };
 
+      const fetchEntityBoundIds = async (): Promise<string[]> => {
+        try {
+          const boundIds: string[] = [];
+          if (hasQueryRaw) {
+            const wpmTable = Prisma.raw(qualifyPostgresTable('WeddingPartyMember'));
+            const attractionTable = Prisma.raw(qualifyPostgresTable('Attraction'));
+            const registryTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+            const boundRows = await this.client.$queryRaw(Prisma.sql`
+              SELECT "photoId" AS "mediaId" FROM ${wpmTable} WHERE "photoId" = ANY(${mediaIds}::text[])
+              UNION
+              SELECT "imageId" AS "mediaId" FROM ${attractionTable} WHERE "imageId" = ANY(${mediaIds}::text[])
+              UNION
+              SELECT "imageId" AS "mediaId" FROM ${registryTable} WHERE "imageId" = ANY(${mediaIds}::text[])
+            `);
+            if (Array.isArray(boundRows)) {
+              for (const row of boundRows as Array<{ mediaId?: unknown }>) {
+                if (typeof row?.mediaId === 'string' && row.mediaId) {
+                  boundIds.push(row.mediaId);
+                }
+              }
+            }
+          } else {
+            const [wpmRows, attractionRows, registryRows] = await Promise.all([
+              typeof this.client.weddingPartyMember?.findMany === 'function'
+                ? this.client.weddingPartyMember.findMany({
+                  where: { photoId: { in: mediaIds } },
+                  select: { photoId: true },
+                })
+                : Promise.resolve([]),
+              typeof this.client.attraction?.findMany === 'function'
+                ? this.client.attraction.findMany({
+                  where: { imageId: { in: mediaIds } },
+                  select: { imageId: true },
+                })
+                : Promise.resolve([]),
+              typeof this.client.registryItem?.findMany === 'function'
+                ? this.client.registryItem.findMany({
+                  where: { imageId: { in: mediaIds } },
+                  select: { imageId: true },
+                })
+                : Promise.resolve([]),
+            ]);
+            for (const row of Array.isArray(wpmRows) ? wpmRows : []) {
+              if (typeof row?.photoId === 'string' && row.photoId) {
+                boundIds.push(row.photoId);
+              }
+            }
+            for (const row of Array.isArray(attractionRows) ? attractionRows : []) {
+              if (typeof row?.imageId === 'string' && row.imageId) {
+                boundIds.push(row.imageId);
+              }
+            }
+            for (const row of Array.isArray(registryRows) ? registryRows : []) {
+              if (typeof row?.imageId === 'string' && row.imageId) {
+                boundIds.push(row.imageId);
+              }
+            }
+          }
+          return boundIds;
+        } catch {
+          // Ignore optional entity-bound lookup failures in isolated unit mocks
+          return [];
+        }
+      };
+
+      const [linkedNodes, boundIds] = await Promise.all([
+        fetchLinkedNodes(),
+        fetchEntityBoundIds(),
+      ]);
+
+      for (const boundId of boundIds) {
+        entityBoundMediaIds.add(boundId);
+      }
+
+      if (hasContentNodeLookup) {
         for (const node of linkedNodes) {
           const nodeData = node.data as Record<string, any> | null;
           if (nodeData?.mediaId) {
@@ -395,66 +475,6 @@ export class MediaRepository {
             });
           }
         }
-      }
-
-      try {
-        if (hasQueryRaw) {
-          const wpmTable = Prisma.raw(qualifyPostgresTable('WeddingPartyMember'));
-          const attractionTable = Prisma.raw(qualifyPostgresTable('Attraction'));
-          const registryTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
-          const boundRows = await this.client.$queryRaw(Prisma.sql`
-            SELECT "photoId" AS "mediaId" FROM ${wpmTable} WHERE "photoId" = ANY(${mediaIds}::text[])
-            UNION
-            SELECT "imageId" AS "mediaId" FROM ${attractionTable} WHERE "imageId" = ANY(${mediaIds}::text[])
-            UNION
-            SELECT "imageId" AS "mediaId" FROM ${registryTable} WHERE "imageId" = ANY(${mediaIds}::text[])
-          `);
-          if (Array.isArray(boundRows)) {
-            for (const row of boundRows as Array<{ mediaId?: unknown }>) {
-              if (typeof row?.mediaId === 'string' && row.mediaId) {
-                entityBoundMediaIds.add(row.mediaId);
-              }
-            }
-          }
-        } else {
-          const [wpmRows, attractionRows, registryRows] = await Promise.all([
-            typeof this.client.weddingPartyMember?.findMany === 'function'
-              ? this.client.weddingPartyMember.findMany({
-                where: { photoId: { in: mediaIds } },
-                select: { photoId: true },
-              })
-              : Promise.resolve([]),
-            typeof this.client.attraction?.findMany === 'function'
-              ? this.client.attraction.findMany({
-                where: { imageId: { in: mediaIds } },
-                select: { imageId: true },
-              })
-              : Promise.resolve([]),
-            typeof this.client.registryItem?.findMany === 'function'
-              ? this.client.registryItem.findMany({
-                where: { imageId: { in: mediaIds } },
-                select: { imageId: true },
-              })
-              : Promise.resolve([]),
-          ]);
-          for (const row of Array.isArray(wpmRows) ? wpmRows : []) {
-            if (typeof row?.photoId === 'string' && row.photoId) {
-              entityBoundMediaIds.add(row.photoId);
-            }
-          }
-          for (const row of Array.isArray(attractionRows) ? attractionRows : []) {
-            if (typeof row?.imageId === 'string' && row.imageId) {
-              entityBoundMediaIds.add(row.imageId);
-            }
-          }
-          for (const row of Array.isArray(registryRows) ? registryRows : []) {
-            if (typeof row?.imageId === 'string' && row.imageId) {
-              entityBoundMediaIds.add(row.imageId);
-            }
-          }
-        }
-      } catch {
-        // Ignore optional entity-bound lookup failures in isolated unit mocks
       }
     }
 
@@ -560,16 +580,31 @@ export class MediaRepository {
       let resolvedCaption: string | undefined = caption?.trim() || undefined;
       let resolvedUploaderName: string | undefined = uploaderName?.trim() || undefined;
 
-      if (tx.contentNode?.findMany) {
-        const linkedNodes = await tx.contentNode.findMany({
-          where: {
-            type: 'Photo',
-            data: {
-              path: ['mediaId'],
-              equals: id,
+      const hasTxQueryRaw = typeof tx.$queryRaw === 'function';
+      if (hasTxQueryRaw || tx.contentNode?.findMany) {
+        let linkedNodes: any[] = [];
+        if (hasTxQueryRaw) {
+          const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+          const rawNodes = await tx.$queryRaw(Prisma.sql`
+            SELECT "id", "type", COALESCE("tags", ARRAY[]::text[]) AS "tags", "data", "createdAt", "updatedAt"
+            FROM ${contentNodeTable}
+            WHERE "type" = 'Photo'
+              AND ("data"->>'mediaId') = ${id}
+          `);
+          linkedNodes = Array.isArray(rawNodes)
+            ? rawNodes.map((node) => normalizeRawRecordDates(node))
+            : [];
+        } else {
+          linkedNodes = await tx.contentNode.findMany({
+            where: {
+              type: 'Photo',
+              data: {
+                path: ['mediaId'],
+                equals: id,
+              },
             },
-          },
-        });
+          });
+        }
 
         for (const node of linkedNodes) {
           affectedUrls.push(extractAssetUrlFromNodeData(node.data));
@@ -661,16 +696,31 @@ export class MediaRepository {
         }
       }
 
-      if (tx.contentNode?.findMany) {
-        const linkedNodes = await tx.contentNode.findMany({
-          where: {
-            type: 'Photo',
-            data: {
-              path: ['mediaId'],
-              equals: id,
+      const hasTxQueryRaw = typeof tx.$queryRaw === 'function';
+      if (hasTxQueryRaw || tx.contentNode?.findMany) {
+        let linkedNodes: any[] = [];
+        if (hasTxQueryRaw) {
+          const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+          const rawNodes = await tx.$queryRaw(Prisma.sql`
+            SELECT "id", "type", COALESCE("tags", ARRAY[]::text[]) AS "tags", "data", "createdAt", "updatedAt"
+            FROM ${contentNodeTable}
+            WHERE "type" = 'Photo'
+              AND ("data"->>'mediaId') = ${id}
+          `);
+          linkedNodes = Array.isArray(rawNodes)
+            ? rawNodes.map((node) => normalizeRawRecordDates(node))
+            : [];
+        } else {
+          linkedNodes = await tx.contentNode.findMany({
+            where: {
+              type: 'Photo',
+              data: {
+                path: ['mediaId'],
+                equals: id,
+              },
             },
-          },
-        });
+          });
+        }
         for (const node of linkedNodes) {
           await tx.contentNode.delete({ where: { id: node.id } });
           deletedNodeIds.push(node.id);
