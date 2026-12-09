@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { getStorageProvider, type LocalUploadStreamResult } from '@/utils/storage';
 import { PathContainmentError } from '@/utils/pathContainment';
 import { isAdminRequest } from '@/core/auth/auth.server';
@@ -14,6 +15,7 @@ import {
 import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import { getAppConfig } from '@/lib/config';
 import { prisma } from '@/lib/prisma';
+import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import {
   getCachedUploadAccess,
   normalizeCandidateAssetPath,
@@ -228,32 +230,65 @@ async function resolveUploadAccessAndCachePolicy(options: {
   let hasMatchingMediaRow = cached?.hasMatchingMediaRow;
 
   if (needsPhotoQuery || needsMediaQuery) {
-    const [photoNodes, mediaRows] = await Promise.all([
-      needsPhotoQuery
-        ? prisma.contentNode.findMany({
+    const fetchPhotoNodes = async (): Promise<Array<{ data: unknown }>> => {
+      if (typeof prisma.$queryRaw === 'function') {
+        const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+        const exactRows = await prisma.$queryRaw<Array<{ data: unknown }>>(Prisma.sql`
+          SELECT "data"
+          FROM ${contentNodeTable}
+          WHERE "type" = 'Photo'
+            AND ("data"->>'url') IN (${normalizedUploadUrl}, ${storageKey})
+        `);
+        if (Array.isArray(exactRows) && exactRows.length > 0) {
+          return exactRows;
+        }
+      } else {
+        const exactNodes = await prisma.contentNode.findMany({
           where: {
             type: 'Photo',
             OR: [
               { data: { path: ['url'], equals: normalizedUploadUrl } },
               { data: { path: ['url'], equals: storageKey } },
-              { data: { path: ['url'], string_ends_with: normalizedUploadUrl } },
             ],
           },
           select: { data: true },
-        })
-        : Promise.resolve(null),
-      needsMediaQuery
-        ? prisma.media.findMany({
-          where: {
-            OR: [
-              { url: normalizedUploadUrl },
-              { url: storageKey },
-              { url: { endsWith: normalizedUploadUrl } },
-            ],
-          },
-          select: { id: true, url: true },
-        })
-        : Promise.resolve(null),
+        });
+        if (exactNodes.length > 0) {
+          return exactNodes;
+        }
+      }
+
+      return prisma.contentNode.findMany({
+        where: {
+          type: 'Photo',
+          data: { path: ['url'], string_ends_with: normalizedUploadUrl },
+        },
+        select: { data: true },
+      });
+    };
+
+    const fetchMediaRows = async (): Promise<Array<{ id: string; url: string }>> => {
+      const exactRows = await prisma.media.findMany({
+        where: {
+          url: { in: [normalizedUploadUrl, storageKey] },
+        },
+        select: { id: true, url: true },
+      });
+      if (exactRows.length > 0) {
+        return exactRows;
+      }
+
+      return prisma.media.findMany({
+        where: {
+          url: { endsWith: normalizedUploadUrl },
+        },
+        select: { id: true, url: true },
+      });
+    };
+
+    const [photoNodes, mediaRows] = await Promise.all([
+      needsPhotoQuery ? fetchPhotoNodes() : Promise.resolve(null),
+      needsMediaQuery ? fetchMediaRows() : Promise.resolve(null),
     ]);
 
     if (photoNodes !== null) {

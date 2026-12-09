@@ -9,6 +9,14 @@ import { SessionRecoveryModal } from '../components/SessionRecoveryModal';
 type GuestSessionStatus = 'authenticated' | 'unauthenticated' | 'expired' | 'error';
 export type RecoveryModalMode = 'verify' | 'expired';
 
+export interface InitialGuestSession {
+  isVerified: boolean;
+  invitationCode?: string | null;
+  guestName?: string | null;
+  email?: string | null;
+  hasPasscodeSession?: boolean;
+}
+
 interface GuestSessionState {
   invitationCode: string;
   guestName: string;
@@ -59,22 +67,56 @@ const defaultContextValue: GuestSessionContextType = {
 
 export const GuestSessionContext = createContext<GuestSessionContextType>(defaultContextValue);
 
-export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const toast = useOptionalToast();
+function buildInitialSessionState(initialSession?: InitialGuestSession): GuestSessionState {
+  if (initialSession === undefined) {
+    return {
+      invitationCode: '',
+      guestName: '',
+      email: null,
+      isVerified: false,
+      hasPasscodeSession: false,
+      isLoading: true,
+      status: 'unauthenticated',
+      lastErrorCode: null,
+      draftInvitationCode: '',
+      isRecoveryModalOpen: false,
+      recoveryModalMode: 'expired',
+    };
+  }
 
-  const [sessionState, setSessionState] = useState<GuestSessionState>({
-    invitationCode: '',
-    guestName: '',
-    email: null,
-    isVerified: false,
-    hasPasscodeSession: false,
-    isLoading: true,
-    status: 'unauthenticated',
+  const isVerified = Boolean(initialSession.isVerified || initialSession.invitationCode);
+  const code = isVerified ? (initialSession.invitationCode || '') : '';
+  const guestName = isVerified ? (initialSession.guestName || '') : '';
+  const email =
+    isVerified && typeof initialSession.email === 'string' && initialSession.email.trim().length > 0
+      ? initialSession.email.trim()
+      : null;
+
+  return {
+    invitationCode: code,
+    guestName,
+    email,
+    isVerified,
+    hasPasscodeSession: Boolean(initialSession.hasPasscodeSession),
+    isLoading: false,
+    status: isVerified ? 'authenticated' : 'unauthenticated',
     lastErrorCode: null,
-    draftInvitationCode: '',
+    draftInvitationCode: code,
     isRecoveryModalOpen: false,
     recoveryModalMode: 'expired',
-  });
+  };
+}
+
+export const GuestSessionProvider: React.FC<{
+  children: React.ReactNode;
+  initialSession?: InitialGuestSession;
+}> = ({ children, initialSession }) => {
+  const toast = useOptionalToast();
+
+  const [sessionState, setSessionState] = useState<GuestSessionState>(() =>
+    buildInitialSessionState(initialSession)
+  );
+  const hasInitialSessionRef = useRef(initialSession !== undefined);
 
   const isInternalSessionEmitRef = useRef(false);
   const emitSessionChanged = useCallback(() => {
@@ -220,6 +262,9 @@ export const GuestSessionProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [fetchAndApplySession]);
 
   useEffect(() => {
+    if (hasInitialSessionRef.current) {
+      return;
+    }
     refreshSession();
   }, [refreshSession]);
 

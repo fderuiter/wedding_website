@@ -18,7 +18,12 @@ import { CategoryFilter } from '@/components/ui/CategoryFilter';
 import { PriceRangeFilter } from '../components/PriceRangeFilter';
 import RegistryCardSkeleton from '../components/RegistryCardSkeleton';
 import EmptyState from '@/components/EmptyState';
-import { useRegistry, type GiftTypeFilter, type SortOption } from '../hooks/useRegistry';
+import {
+  useRegistry,
+  type GiftTypeFilter,
+  type SortOption,
+  type UseRegistryOptions,
+} from '../hooks/useRegistry';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Checkbox, Label, Input, Select } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
@@ -29,7 +34,11 @@ import {
   REGISTRY_LOAD_MORE_INCREMENT,
 } from '@/utils/registryPagination';
 
-import { GuestSessionProvider, useGuestSession } from '../context/GuestSessionContext';
+import {
+  GuestSessionProvider,
+  useGuestSession,
+  type InitialGuestSession,
+} from '../context/GuestSessionContext';
 import { formatRegistryShippingAddress } from '../utils/paymentUrls';
 import { sanitizeExternalRegistryHref } from '@/utils/externalRegistryPresets';
 
@@ -162,6 +171,10 @@ function preloadClaimFulfillmentHub() {
   });
 }
 
+export interface RegistryPageProps extends UseRegistryOptions {
+  initialSession?: InitialGuestSession;
+}
+
 /**
  * @page RegistryPage
  * @description The main page component for the wedding registry.
@@ -173,15 +186,34 @@ function preloadClaimFulfillmentHub() {
  *
  * @returns {JSX.Element} The rendered registry page.
  */
-export default function RegistryPage() {
+export default function RegistryPage({
+  initialSession,
+  initialItems,
+  initialStores,
+  initialCapabilities,
+  initialIsAdmin,
+  initialDataUpdatedAt,
+}: RegistryPageProps = {}) {
   return (
-    <GuestSessionProvider>
-      <RegistryPageContent />
+    <GuestSessionProvider initialSession={initialSession}>
+      <RegistryPageContent
+        initialItems={initialItems}
+        initialStores={initialStores}
+        initialCapabilities={initialCapabilities}
+        initialIsAdmin={initialIsAdmin}
+        initialDataUpdatedAt={initialDataUpdatedAt}
+      />
     </GuestSessionProvider>
   );
 }
 
-function RegistryPageContent() {
+function RegistryPageContent({
+  initialItems,
+  initialStores,
+  initialCapabilities,
+  initialIsAdmin,
+  initialDataUpdatedAt,
+}: UseRegistryOptions) {
   const {
     items,
     externalStores = [],
@@ -230,7 +262,13 @@ function RegistryPageContent() {
     handleDelete,
     handleContribute,
     syncItemInCache,
-  } = useRegistry();
+  } = useRegistry({
+    initialItems,
+    initialStores,
+    initialCapabilities,
+    initialIsAdmin,
+    initialDataUpdatedAt,
+  });
 
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);

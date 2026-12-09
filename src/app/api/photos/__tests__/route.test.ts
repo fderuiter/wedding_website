@@ -210,7 +210,12 @@ describe('GET /api/photos', () => {
       },
     }));
     mockGetPublicPhotos.mockResolvedValue(sixtyFiveNodes as any);
-    mockFindFirstPrismaAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 1 });
+    mockGetAppConfig.mockResolvedValueOnce({
+      id: 'global',
+      modules: { gallery: true },
+      baseUrl: 'https://wedding.example.com',
+      guestPhotoQrTokenVersion: 1,
+    } as any);
 
     const resV1 = await GET(new NextRequest('http://localhost:3000/api/photos'));
     const jsonV1 = await resV1.json();
@@ -221,13 +226,19 @@ describe('GET /api/photos', () => {
     expect(jsonV1.activeUploadUrl).toContain('http://localhost:3000/photos?qr=');
     expect(jsonV1.configuredUploadUrl).toContain('https://wedding.example.com/photos?qr=');
 
-    // Rotate guestPhotoQrTokenVersion to 2 -> poll returns updated signed QR URLs
-    mockFindFirstPrismaAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 2 });
+    // Rotate guestPhotoQrTokenVersion to 2 -> invalidated getAppConfig returns updated signed QR URLs without extra prisma.appConfig queries
+    mockGetAppConfig.mockResolvedValueOnce({
+      id: 'global',
+      modules: { gallery: true },
+      baseUrl: 'https://wedding.example.com',
+      guestPhotoQrTokenVersion: 2,
+    } as any);
     const resV2 = await GET(new NextRequest('http://localhost:3000/api/photos'));
     const jsonV2 = await resV2.json();
     expect(jsonV2.tokenVersion).toBe(2);
     expect(jsonV2.activeUploadUrl).not.toBe(jsonV1.activeUploadUrl);
     expect(jsonV2.uploadUrl).toBe(jsonV2.configuredUploadUrl);
+    expect(mockFindFirstPrismaAppConfig).not.toHaveBeenCalled();
   });
 
   it('skips AppConfig token lookup and omits signed QR URLs when includeQr=false is requested', async () => {

@@ -1477,6 +1477,57 @@ describe('toAppConfigDbPayload mapper', () => {
     );
   });
 
+  it('preserves existing valid coordinates on PUT when venue address is unchanged and geocoding fails', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    const mockGeocode = geocodeBestMatch as jest.MockedFunction<
+      typeof geocodeBestMatch
+    >;
+    mockGeocode.mockClear();
+
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      id: 'global',
+      venueName: 'Lakeside Pavilion',
+      venueAddress: '100 Lake Dr',
+      venueCity: 'Austin',
+      venueState: 'TX',
+      venueZip: '78701',
+      latitude: 30.2672,
+      longitude: -97.7431,
+    });
+    (mockPrisma.appConfig.update as jest.Mock).mockImplementationOnce(
+      async ({ data }) => ({
+        ...updatedConfig,
+        ...data,
+      }),
+    );
+    mockGeocode.mockResolvedValueOnce(null);
+
+    const res = await PUT(
+      makeAuthReq({
+        ...validConfigData,
+        venueName: 'Lakeside Pavilion',
+        venueAddress: '100 Lake Dr',
+        venueCity: 'Austin',
+        venueState: 'TX',
+        venueZip: '78701',
+        latitude: 0,
+        longitude: 0,
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockGeocode).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.appConfig.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          latitude: 30.2672,
+          longitude: -97.7431,
+        }),
+      }),
+    );
+  });
+
   it('auto-refreshes unmodified starter hero and SEO copy on PUT while preserving custom storyText', async () => {
     mockIsAdminRequest.mockResolvedValue(true);
     const mockGeocode = geocodeBestMatch as jest.MockedFunction<

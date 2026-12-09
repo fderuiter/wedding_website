@@ -819,4 +819,121 @@ describe('useRegistry', () => {
       expect(result.current.filteredItems.map((i) => i.id)).toEqual(['phys-1']);
     });
   });
+
+  describe('SSR hydration and query deduplication', () => {
+    it('hydrates items, stores, capabilities, and admin state with zero mount fetches', async () => {
+      let itemsCalls = 0;
+      let storesCalls = 0;
+      let capabilitiesCalls = 0;
+
+      server.use(
+        http.get('/api/registry/items', () => {
+          itemsCalls += 1;
+          return HttpResponse.json({ success: true, data: mockItems });
+        }),
+        http.get('/api/registry/stores', () => {
+          storesCalls += 1;
+          return HttpResponse.json({ success: true, data: { stores: [] } });
+        }),
+        http.get('/api/registry/capabilities', () => {
+          capabilitiesCalls += 1;
+          return HttpResponse.json({
+            success: true,
+            data: { cardCheckoutEnabled: false, stripePublishableKey: null },
+          });
+        })
+      );
+
+      const initialStores = [
+        {
+          id: 'store-ssr-1',
+          name: 'Williams Sonoma',
+          provider: 'williams_sonoma' as const,
+          url: 'https://www.williams-sonoma.com/registry/example',
+          note: '',
+          isVisible: true,
+          isSample: false,
+          displayOrder: 0,
+        },
+      ];
+
+      const { result } = renderHook(
+        () =>
+          useRegistry({
+            initialItems: {
+              items: mockItems,
+              total: mockItems.length,
+              page: 1,
+              limit: 1000,
+              totalPages: 1,
+            },
+            initialStores,
+            initialCapabilities: {
+              cardCheckoutEnabled: true,
+              stripePublishableKey: 'pk_test_12345678901234567890',
+              groupGiftingEnabled: true,
+              giftAccessTier: 'PASSCODE_GUESTS',
+              shippingDisclosureTier: 'PASSCODE_GUESTS',
+              maxPendingReservations: 5,
+              hasShippingAddress: false,
+            },
+            initialIsAdmin: true,
+            initialDataUpdatedAt: Date.now(),
+          }),
+        { wrapper: wrapper(queryClient) }
+      );
+
+      expect(result.current.isLoading).toBe(false);
+      expect(result.current.isAdmin).toBe(true);
+      expect(result.current.items).toEqual(mockItems);
+      expect(result.current.externalStores).toHaveLength(1);
+      expect(result.current.cardCheckoutEnabled).toBe(true);
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+
+      expect(mockedCheckAdminClient).not.toHaveBeenCalled();
+      expect(itemsCalls).toBe(0);
+      expect(storesCalls).toBe(0);
+      expect(capabilitiesCalls).toBe(0);
+    });
+
+    it('fetches /api/registry/stores at most once for admins on client-only mounts', async () => {
+      mockedCheckAdminClient.mockResolvedValue(true);
+      const storeRequestUrls: string[] = [];
+
+      server.use(
+        http.get('/api/registry/stores', ({ request }) => {
+          storeRequestUrls.push(request.url);
+          return HttpResponse.json({
+            success: true,
+            data: {
+              stores: [
+                {
+                  id: 'store-admin-1',
+                  name: 'Sample Store',
+                  provider: 'TARGET',
+                  url: 'https://www.target.com/gift-registry/example',
+                  isVisible: true,
+                  isSample: true,
+                  displayOrder: 0,
+                },
+              ],
+            },
+          });
+        })
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+
+      await waitFor(() => {
+        expect(result.current.isAdmin).toBe(true);
+        expect(result.current.externalStores).toHaveLength(1);
+      });
+
+      expect(storeRequestUrls).toHaveLength(1);
+      expect(storeRequestUrls[0]).toContain('includeSample=true');
+    });
+  });
 });

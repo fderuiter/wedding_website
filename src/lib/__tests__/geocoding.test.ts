@@ -7,6 +7,7 @@ jest.mock('@/utils/safeFetch', () => ({
 
 let geocodeSearch: typeof import('../geocoding').geocodeSearch;
 let geocodeBestMatch: typeof import('../geocoding').geocodeBestMatch;
+let getCachedGeocodeBestMatch: typeof import('../geocoding').getCachedGeocodeBestMatch;
 let mockSafeFetch: jest.MockedFunction<typeof safeFetchType>;
 
 describe('src/lib/geocoding', () => {
@@ -16,6 +17,7 @@ describe('src/lib/geocoding', () => {
     const geocodingModule = require('../geocoding') as typeof import('../geocoding');
     geocodeSearch = geocodingModule.geocodeSearch;
     geocodeBestMatch = geocodingModule.geocodeBestMatch;
+    getCachedGeocodeBestMatch = geocodingModule.getCachedGeocodeBestMatch;
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const safeFetchModule = require('@/utils/safeFetch') as { safeFetch: jest.MockedFunction<typeof safeFetchType> };
     mockSafeFetch = safeFetchModule.safeFetch;
@@ -173,5 +175,151 @@ describe('src/lib/geocoding', () => {
     expect(match).not.toBeNull();
     expect(match?.latitude).toBe(38.2975);
     expect(match?.longitude).toBe(-122.2869);
+  });
+
+  it('deduplicates concurrent in-flight geocodeSearch requests for the same normalized cache key', async () => {
+    let resolveFetch!: (value: Response) => void;
+    mockSafeFetch.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      })
+    );
+
+    const firstPromise = geocodeSearch('  Austin,   TX ', 5);
+    const secondPromise = geocodeSearch('austin, tx', 5);
+
+    expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+
+    resolveFetch(
+      new Response(
+        JSON.stringify([
+          {
+            name: 'Austin',
+            display_name: 'Austin, Travis County, Texas, United States',
+            lat: '30.2672',
+            lon: '-97.7431',
+            address: {
+              city: 'Austin',
+              state: 'Texas',
+              country: 'United States',
+            },
+          },
+        ]),
+        { status: 200 }
+      )
+    );
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+    expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+    expect(first).toHaveLength(1);
+    expect(second).toEqual(first);
+    expect(second[0]).not.toBe(first[0]);
+  });
+
+  it('caches empty results with a short negative TTL for HTTP 429, HTTP 500, invalid payload, and timeout failures', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const dateNowSpy = jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    try {
+      // HTTP 429
+      mockSafeFetch.mockResolvedValueOnce(new Response('Too Many Requests', { status: 429 }));
+      expect(await geocodeSearch('Rate Limited Venue', 5)).toEqual([]);
+      expect(await geocodeSearch('rate limited venue', 5)).toEqual([]);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+
+      // HTTP 500
+      mockSafeFetch.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
+      expect(await geocodeSearch('Server Error Venue', 5)).toEqual([]);
+      expect(await geocodeSearch('server error venue', 5)).toEqual([]);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(2);
+
+      // Non-array invalid payload
+      mockSafeFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'Unable to geocode' }), { status: 200 })
+      );
+      expect(await geocodeSearch('Invalid Payload Venue', 5)).toEqual([]);
+      expect(await geocodeSearch('invalid payload venue', 5)).toEqual([]);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(3);
+
+      // Timeout / network failure
+      mockSafeFetch.mockRejectedValueOnce(new Error('TimeoutError: The operation was aborted'));
+      expect(await geocodeSearch('Timed Out Venue', 5)).toEqual([]);
+      expect(await geocodeSearch('timed out venue', 5)).toEqual([]);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(4);
+
+      // Still within 120s negative TTL -> no new outbound call
+      fakeNow += 119_000;
+      expect(await geocodeSearch('Rate Limited Venue', 5)).toEqual([]);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(4);
+
+      // Past 120s negative TTL -> retries and caches positive result
+      fakeNow += 2_000;
+      mockSafeFetch.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              name: 'Rate Limited Venue',
+              display_name: 'Rate Limited Venue, Chicago, IL',
+              lat: '41.8781',
+              lon: '-87.6298',
+              address: { city: 'Chicago', state: 'IL', country: 'USA' },
+            },
+          ]),
+          { status: 200 }
+        )
+      );
+      const recovered = await geocodeSearch('Rate Limited Venue', 5);
+      expect(mockSafeFetch).toHaveBeenCalledTimes(5);
+      expect(recovered).toHaveLength(1);
+      expect(recovered[0].latitude).toBe(41.8781);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
+  it('getCachedGeocodeBestMatch reports cache misses, positive hits, and negative hits synchronously', async () => {
+    const parts = ['Lakeside Pavilion', '100 Lake Dr', 'Austin', 'TX'];
+
+    expect(getCachedGeocodeBestMatch(parts)).toEqual({ hit: false, match: null });
+    expect(mockSafeFetch).not.toHaveBeenCalled();
+
+    mockSafeFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify([
+          {
+            name: 'Lakeside Pavilion',
+            display_name: 'Lakeside Pavilion, 100 Lake Dr, Austin, TX, USA',
+            lat: '30.2672',
+            lon: '-97.7431',
+            address: {
+              house_number: '100',
+              road: 'Lake Dr',
+              city: 'Austin',
+              state: 'TX',
+              country: 'USA',
+            },
+          },
+        ]),
+        { status: 200 }
+      )
+    );
+
+    await geocodeBestMatch(parts);
+
+    const positiveHit = getCachedGeocodeBestMatch(parts);
+    expect(positiveHit.hit).toBe(true);
+    expect(positiveHit.match?.latitude).toBe(30.2672);
+    expect(positiveHit.match?.longitude).toBe(-97.7431);
+    expect(mockSafeFetch).toHaveBeenCalledTimes(1);
+
+    // Negative cache hit for a failing address
+    const failingParts = ['Missing Venue', 'Nowhere', 'MT'];
+    mockSafeFetch
+      .mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }))
+      .mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
+
+    expect(await geocodeBestMatch(failingParts)).toBeNull();
+    expect(getCachedGeocodeBestMatch(failingParts)).toEqual({ hit: true, match: null });
   });
 });

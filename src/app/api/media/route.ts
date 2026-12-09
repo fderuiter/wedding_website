@@ -2,6 +2,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { mediaRepository } from '@/features/media';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
+import { apiJson } from '@/utils/apiResponse';
 import { MediaCreateSchema } from '@/features/media';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
@@ -25,7 +26,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const limit = limitParam !== null && limitParam !== undefined ? parseInt(limitParam, 10) : undefined;
 
   const result = await mediaRepository.getAllMedia({ page, limit });
-  return NextResponse.json(result);
+  return apiJson({ success: true, data: result });
 });
 
 export const POST = withApiMiddleware(async (request: NextRequest) => {
@@ -44,5 +45,5 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const newMedia = await mediaRepository.createMedia(parsed.data);
-  return NextResponse.json(newMedia, { status: 201 });
+  return apiJson({ success: true, data: newMedia }, { status: 201 });
 });

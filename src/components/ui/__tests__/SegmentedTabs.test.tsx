@@ -239,4 +239,40 @@ describe('SegmentedTabs', () => {
 
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('forwards optional onPointerEnter, onMouseEnter, and onFocus intent handlers on individual tabs', () => {
+    const onPointerEnter = jest.fn();
+    const onMouseEnter = jest.fn();
+    const onFocus = jest.fn();
+    const onChange = jest.fn();
+
+    render(
+      <SegmentedTabs
+        aria-label="Gallery views"
+        value="curated"
+        onChange={onChange}
+        tabs={[
+          { value: 'curated', label: 'Curated Album', 'data-testid': 'tab-curated' },
+          {
+            value: 'guest',
+            label: 'Guest Uploads',
+            'data-testid': 'tab-guest',
+            onPointerEnter,
+            onMouseEnter,
+            onFocus,
+          },
+        ]}
+      />
+    );
+
+    const guestTab = screen.getByTestId('tab-guest');
+    fireEvent.pointerEnter(guestTab);
+    fireEvent.mouseEnter(guestTab);
+    fireEvent.focus(guestTab);
+
+    expect(onPointerEnter).toHaveBeenCalledTimes(1);
+    expect(onMouseEnter).toHaveBeenCalledTimes(1);
+    expect(onFocus).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,6 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
+import { getGuestAddressStorageKey } from '@/utils/guestDraftSync';
 import { useGuestAddressPortal } from '../useGuestAddressPortal';
 
 const mockAddToast = jest.fn();
@@ -1076,5 +1077,155 @@ describe('useGuestAddressPortal hook', () => {
 
     codeInput.remove();
     submitTrigger.remove();
+  });
+
+  it('hydrates baseline and form from preloadedSession address with zero mount fetches', () => {
+    const preloadedSession = {
+      isGuest: true,
+      invitationCode: 'SSRHOUSE',
+      guestName: 'Alex Morgan',
+      householdName: 'The Morgan Household',
+      members: [],
+      rsvpDraft: null,
+      schedule: null,
+      address: {
+        addressLine1: '42 Maple Ave',
+        addressLine2: 'Apt 3B',
+        city: 'Portland',
+        state: 'OR',
+        zipCode: '97205',
+        country: 'United States',
+      },
+      hasPasscodeSession: true,
+    };
+
+    const { result } = renderHook(() => useGuestAddressPortal({ preloadedSession }));
+
+    expect(result.current.state.isInitialLoading).toBe(false);
+    expect(result.current.state.status).toBe('authenticated');
+    expect(result.current.state.sessionActive).toBe(true);
+    expect(result.current.state.sessionType).toBe('invitation');
+    expect(result.current.state.hasPasscodeSession).toBe(true);
+    expect(result.current.state.baseline.addressLine1).toBe('42 Maple Ave');
+    expect(result.current.state.form.addressLine1).toBe('42 Maple Ave');
+    expect(result.current.state.form.city).toBe('Portland');
+    expect(result.current.isAddressDirty).toBe(false);
+    expect(globalFetch).not.toHaveBeenCalled();
+  });
+
+  it('preserves sessionType passcode for preloaded passcode visitors without mount fetches', () => {
+    const preloadedSession = {
+      isGuest: false,
+      invitationCode: null,
+      guestName: null,
+      householdName: null,
+      members: [],
+      rsvpDraft: null,
+      schedule: null,
+      hasPasscodeSession: true,
+    };
+
+    const { result } = renderHook(() => useGuestAddressPortal({ preloadedSession }));
+
+    expect(result.current.state.isInitialLoading).toBe(false);
+    expect(result.current.state.status).toBe('idle');
+    expect(result.current.state.sessionActive).toBe(false);
+    expect(result.current.state.sessionType).toBe('passcode');
+    expect(result.current.state.hasPasscodeSession).toBe(true);
+    expect(globalFetch).not.toHaveBeenCalled();
+  });
+
+  it('still auto-validates ?code= query parameter when preloadedSession is present', async () => {
+    window.history.pushState({}, '', '/guest?code=URLCODE99');
+    globalFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          valid: true,
+          guestName: 'URL Guest',
+          code: 'URLCODE99',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            guestName: 'URL Guest',
+            code: 'URLCODE99',
+            addressLine1: '100 Link Way',
+          },
+        }),
+      });
+
+    const preloadedSession = {
+      isGuest: false,
+      invitationCode: null,
+      guestName: null,
+      householdName: null,
+      members: [],
+      rsvpDraft: null,
+      schedule: null,
+      hasPasscodeSession: false,
+    };
+
+    const { result } = renderHook(() => useGuestAddressPortal({ preloadedSession }));
+
+    await waitFor(() => {
+      expect(result.current.state.status).toBe('authenticated');
+      expect(result.current.state.code).toBe('URLCODE99');
+    });
+    expect(result.current.state.form.addressLine1).toBe('100 Link Way');
+  });
+
+  it('reconciles newer sessionStorage local address draft after hydration while preserving preloaded baseline', async () => {
+    const storageKey = getGuestAddressStorageKey('DRAFTSSR');
+    window.sessionStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        updatedAt: '2026-12-09T12:00:00.000Z',
+        address: {
+          addressLine1: '99 Local Draft Blvd',
+          addressLine2: '',
+          city: 'Seattle',
+          state: 'WA',
+          zipCode: '98101',
+          country: 'United States',
+        },
+      })
+    );
+
+    const preloadedSession = {
+      isGuest: true,
+      invitationCode: 'DRAFTSSR',
+      guestName: 'Draft Guest',
+      householdName: 'Draft Household',
+      members: [],
+      rsvpDraft: null,
+      schedule: null,
+      address: {
+        addressLine1: '10 Saved Server St',
+        addressLine2: '',
+        city: 'Portland',
+        state: 'OR',
+        zipCode: '97205',
+        country: 'United States',
+      },
+      hasPasscodeSession: false,
+    };
+
+    try {
+      const { result } = renderHook(() => useGuestAddressPortal({ preloadedSession }));
+
+      await waitFor(() => {
+        expect(result.current.state.form.addressLine1).toBe('99 Local Draft Blvd');
+      });
+      expect(result.current.state.baseline.addressLine1).toBe('10 Saved Server St');
+      expect(result.current.isAddressDirty).toBe(true);
+    } finally {
+      window.sessionStorage.removeItem(storageKey);
+    }
   });
 });
