@@ -1,5 +1,6 @@
 import { execSync, spawn } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -7,6 +8,7 @@ import {
   resolvePoolConcurrency,
   runBoundedPool,
   spawnBufferedCommand,
+  terminateChildTree,
 } from './quality/parallel-pool.mjs';
 import { ensurePrismaClientReady } from './quality/worktree-cache.mjs';
 
@@ -30,12 +32,24 @@ export interface QualityRunOptions {
   skipDocSync?: boolean;
   skipActionPins?: boolean;
   concurrency?: number;
+  signal?: AbortSignal;
   execCommand?: (command: string, cwd: string) => void;
   execAsyncCommand?: (
     command: string,
     cwd: string,
     signal: AbortSignal
   ) => Promise<AsyncCommandOutput | void>;
+}
+
+const HANDLED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+type HandledSignal = (typeof HANDLED_SIGNALS)[number];
+
+function resolveSignalExitCode(sig: HandledSignal | null): number {
+  if (!sig) {
+    return 1;
+  }
+  const signalNumber = os.constants.signals[sig];
+  return typeof signalNumber === 'number' && signalNumber > 0 ? 128 + signalNumber : 1;
 }
 
 const SERIAL_HEAVY_STEP_TOKENS = [
@@ -297,17 +311,46 @@ ${remediationText}
 `);
 }
 
-function spawnInheritedSerialCommand(command: string, cwd: string): Promise<void> {
+function spawnInheritedSerialCommand(
+  command: string,
+  cwd: string,
+  signal: AbortSignal
+): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+
+    let settled = false;
     const child = spawn(command, {
       cwd,
       shell: true,
       env: process.env,
+      detached: process.platform !== 'win32',
       stdio: 'inherit',
     });
-    child.on('error', (err) => reject(err));
+
+    const onAbort = () => {
+      terminateChildTree(child);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    child.on('error', (err) => {
+      signal.removeEventListener('abort', onAbort);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(err);
+    });
     child.on('close', (code) => {
-      if (code === 0) {
+      signal.removeEventListener('abort', onAbort);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (signal.aborted || code === 0) {
         resolve();
       } else {
         reject(new Error(`Command exited with code ${code ?? 1}`));
@@ -353,134 +396,239 @@ export async function runQualityChecks(options: QualityRunOptions = {}): Promise
       : 'local quality';
   console.log(`🚀 Running all ${suiteLabel} checks...\n`);
 
-  const total = activeSteps.length;
-  let passed = 0;
-
-  const indexedPrerequisiteSteps: Array<{ step: Step; index: number }> = [];
-  const indexedParallelSteps: Array<{ step: Step; index: number }> = [];
-  const indexedSerialSteps: Array<{ step: Step; index: number }> = [];
-
-  for (let i = 0; i < activeSteps.length; i++) {
-    const step = activeSteps[i];
-    if (isSerialHeavyStep(step)) {
-      indexedSerialSteps.push({ step, index: i });
-    } else if (
-      step.script === 'check:prisma' ||
-      step.command.includes('check-prisma-schema.ts')
-    ) {
-      indexedPrerequisiteSteps.push({ step, index: i });
+  const runAbortController = new AbortController();
+  const runSignal = runAbortController.signal;
+  const externalSignal = options.signal;
+  const onExternalAbort = () => {
+    runAbortController.abort();
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      runAbortController.abort();
     } else {
-      indexedParallelSteps.push({ step, index: i });
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
   }
 
-  const runStep = options.execAsyncCommand ?? runDefaultParallelStep;
-
-  for (const { step, index } of indexedPrerequisiteSteps) {
-    console.log(`[${index + 1}/${total}] ⏳ ${step.name}...`);
-    try {
-      const prereqAbort = new AbortController();
-      const result = await runStep(step.command, cwd, prereqAbort.signal);
-      flushBufferedOutput(result);
-      console.log(`[${index + 1}/${total}] ✅ ${step.name} passed!\n`);
-      passed++;
-    } catch (err: unknown) {
-      const errWithIo = err as { stdout?: string; stderr?: string } | undefined;
-      flushBufferedOutput({ stdout: errWithIo?.stdout, stderr: errWithIo?.stderr });
-      cleanupStepArtifactsOnFailure(step, cwd);
-      reportStepFailure(step, index, total);
-      process.exit(1);
-    }
+  let handlingSignal = false;
+  let receivedSignal: HandledSignal | null = null;
+  const signalListeners = new Map<HandledSignal, () => void>();
+  for (const sig of HANDLED_SIGNALS) {
+    const listener = () => {
+      if (handlingSignal) {
+        return;
+      }
+      handlingSignal = true;
+      receivedSignal = sig;
+      runAbortController.abort();
+    };
+    signalListeners.set(sig, listener);
+    process.on(sig, listener);
   }
 
-  if (!options.stepsToRun && indexedParallelSteps.length > 1) {
-    const priorityScripts = new Set([
-      'check:doc-sync',
-      'typecheck',
-      'lint',
-      'lint:unused',
-    ]);
-    indexedParallelSteps.sort((a, b) => {
-      const aPriority = a.step.script && priorityScripts.has(a.step.script) ? 0 : 1;
-      const bPriority = b.step.script && priorityScripts.has(b.step.script) ? 0 : 1;
-      return aPriority !== bPriority ? aPriority - bPriority : a.index - b.index;
-    });
-  }
+  let exitCode = 0;
 
-  if (indexedParallelSteps.length > 0) {
-    const needsPrismaPrep =
-      !options.execAsyncCommand &&
-      !options.execCommand &&
-      activeSteps.some(
-        (step) =>
+  try {
+    if (runSignal.aborted) {
+      exitCode = resolveSignalExitCode(receivedSignal);
+    } else {
+      const total = activeSteps.length;
+      let passed = 0;
+
+      const indexedPrerequisiteSteps: Array<{ step: Step; index: number }> = [];
+      const indexedParallelSteps: Array<{ step: Step; index: number }> = [];
+      const indexedSerialSteps: Array<{ step: Step; index: number }> = [];
+
+      for (let i = 0; i < activeSteps.length; i++) {
+        const step = activeSteps[i];
+        if (isSerialHeavyStep(step)) {
+          indexedSerialSteps.push({ step, index: i });
+        } else if (
           step.script === 'check:prisma' ||
-          step.script === 'typecheck' ||
-          step.script === 'lint' ||
-          step.script === 'lint:unused' ||
-          step.script === 'check:doc-sync'
-      );
-    if (needsPrismaPrep) {
-      const prismaPrep = await ensurePrismaClientReady(cwd, { env: process.env });
-      if (!prismaPrep.ok) {
-        flushBufferedOutput({ stdout: prismaPrep.stdout, stderr: prismaPrep.stderr });
-        console.error('\n❌ Prisma Client pre-generation failed before parallel quality checks.');
-        process.exit(prismaPrep.status || 1);
+          step.command.includes('check-prisma-schema.ts')
+        ) {
+          indexedPrerequisiteSteps.push({ step, index: i });
+        } else {
+          indexedParallelSteps.push({ step, index: i });
+        }
       }
-    }
 
-    const concurrency = resolvePoolConcurrency({
-      explicitConcurrency: options.concurrency,
-      envValue: process.env.QUALITY_CONCURRENCY,
-      taskCount: indexedParallelSteps.length,
-      defaultConcurrency: DEFAULT_QUALITY_CONCURRENCY,
-    });
+      const runStep = options.execAsyncCommand ?? runDefaultParallelStep;
+      let abortedOrFailed = false;
 
-    const { failed } = await runBoundedPool({
-      items: indexedParallelSteps,
-      concurrency,
-      runItem: async ({ step, index }, _queueIdx, signal) => {
+      for (const { step, index } of indexedPrerequisiteSteps) {
+        if (runSignal.aborted) {
+          exitCode = resolveSignalExitCode(receivedSignal);
+          abortedOrFailed = true;
+          break;
+        }
         console.log(`[${index + 1}/${total}] ⏳ ${step.name}...`);
-        return runStep(step.command, cwd, signal);
-      },
-      onSuccess: ({ step, index }, result) => {
-        flushBufferedOutput(result);
-        console.log(`[${index + 1}/${total}] ✅ ${step.name} passed!\n`);
-        passed++;
-      },
-    });
-
-    if (failed !== null) {
-      const errWithIo = failed.error as { stdout?: string; stderr?: string } | undefined;
-      flushBufferedOutput({ stdout: errWithIo?.stdout, stderr: errWithIo?.stderr });
-      cleanupStepArtifactsOnFailure(failed.item.step, cwd);
-      reportStepFailure(failed.item.step, failed.item.index, total);
-      process.exit(1);
-    }
-  }
-
-  for (const { step, index } of indexedSerialSteps) {
-    console.log(`[${index + 1}/${total}] ⏳ ${step.name}...`);
-    try {
-      if (options.execAsyncCommand) {
-        const serialAbort = new AbortController();
-        const result = await options.execAsyncCommand(step.command, cwd, serialAbort.signal);
-        flushBufferedOutput(result);
-      } else {
-        await spawnInheritedSerialCommand(step.command, cwd);
+        try {
+          const result = await runStep(step.command, cwd, runSignal);
+          if (runSignal.aborted) {
+            exitCode = resolveSignalExitCode(receivedSignal);
+            abortedOrFailed = true;
+            break;
+          }
+          flushBufferedOutput(result);
+          console.log(`[${index + 1}/${total}] ✅ ${step.name} passed!\n`);
+          passed++;
+        } catch (err: unknown) {
+          if (runSignal.aborted) {
+            exitCode = resolveSignalExitCode(receivedSignal);
+            abortedOrFailed = true;
+            break;
+          }
+          const errWithIo = err as { stdout?: string; stderr?: string } | undefined;
+          flushBufferedOutput({ stdout: errWithIo?.stdout, stderr: errWithIo?.stderr });
+          cleanupStepArtifactsOnFailure(step, cwd);
+          reportStepFailure(step, index, total);
+          exitCode = 1;
+          abortedOrFailed = true;
+          break;
+        }
       }
-      console.log(`[${index + 1}/${total}] ✅ ${step.name} passed!\n`);
-      passed++;
-    } catch (err: unknown) {
-      const errWithIo = err as { stdout?: string; stderr?: string } | undefined;
-      flushBufferedOutput({ stdout: errWithIo?.stdout, stderr: errWithIo?.stderr });
-      cleanupStepArtifactsOnFailure(step, cwd);
-      reportStepFailure(step, index, total);
-      process.exit(1);
+
+      if (!abortedOrFailed && !options.stepsToRun && indexedParallelSteps.length > 1) {
+        const priorityScripts = new Set([
+          'check:doc-sync',
+          'typecheck',
+          'lint',
+          'lint:unused',
+        ]);
+        indexedParallelSteps.sort((a, b) => {
+          const aPriority = a.step.script && priorityScripts.has(a.step.script) ? 0 : 1;
+          const bPriority = b.step.script && priorityScripts.has(b.step.script) ? 0 : 1;
+          return aPriority !== bPriority ? aPriority - bPriority : a.index - b.index;
+        });
+      }
+
+      if (!abortedOrFailed && indexedParallelSteps.length > 0) {
+        if (runSignal.aborted) {
+          exitCode = resolveSignalExitCode(receivedSignal);
+          abortedOrFailed = true;
+        } else {
+          const needsPrismaPrep =
+            !options.execAsyncCommand &&
+            !options.execCommand &&
+            activeSteps.some(
+              (step) =>
+                step.script === 'check:prisma' ||
+                step.script === 'typecheck' ||
+                step.script === 'lint' ||
+                step.script === 'lint:unused' ||
+                step.script === 'check:doc-sync'
+            );
+          if (needsPrismaPrep) {
+            const prismaPrep = await ensurePrismaClientReady(cwd, { env: process.env });
+            if (runSignal.aborted) {
+              exitCode = resolveSignalExitCode(receivedSignal);
+              abortedOrFailed = true;
+            } else if (!prismaPrep.ok) {
+              flushBufferedOutput({ stdout: prismaPrep.stdout, stderr: prismaPrep.stderr });
+              console.error('\n❌ Prisma Client pre-generation failed before parallel quality checks.');
+              exitCode = prismaPrep.status || 1;
+              abortedOrFailed = true;
+            }
+          }
+        }
+
+        if (!abortedOrFailed) {
+          const concurrency = resolvePoolConcurrency({
+            explicitConcurrency: options.concurrency,
+            envValue: process.env.QUALITY_CONCURRENCY,
+            taskCount: indexedParallelSteps.length,
+            defaultConcurrency: DEFAULT_QUALITY_CONCURRENCY,
+          });
+
+          const { failed } = await runBoundedPool({
+            items: indexedParallelSteps,
+            concurrency,
+            signal: runSignal,
+            runItem: async ({ step, index }, _queueIdx, signal) => {
+              console.log(`[${index + 1}/${total}] ⏳ ${step.name}...`);
+              return runStep(step.command, cwd, signal);
+            },
+            onSuccess: ({ step, index }, result) => {
+              flushBufferedOutput(result);
+              console.log(`[${index + 1}/${total}] ✅ ${step.name} passed!\n`);
+              passed++;
+            },
+          });
+
+          if (runSignal.aborted) {
+            exitCode = resolveSignalExitCode(receivedSignal);
+            abortedOrFailed = true;
+          } else if (failed !== null) {
+            const errWithIo = failed.error as { stdout?: string; stderr?: string } | undefined;
+            flushBufferedOutput({ stdout: errWithIo?.stdout, stderr: errWithIo?.stderr });
+            cleanupStepArtifactsOnFailure(failed.item.step, cwd);
+            reportStepFailure(failed.item.step, failed.item.index, total);
+            exitCode = 1;
+            abortedOrFailed = true;
+          }
+        }
+      }
+
+      if (!abortedOrFailed) {
+        for (const { step, index } of indexedSerialSteps) {
+          if (runSignal.aborted) {
+            exitCode = resolveSignalExitCode(receivedSignal);
+            abortedOrFailed = true;
+            break;
+          }
+          console.log(`[${index + 1}/${total}] ⏳ ${step.name}...`);
+          try {
+            if (options.execAsyncCommand) {
+              const result = await options.execAsyncCommand(step.command, cwd, runSignal);
+              if (runSignal.aborted) {
+                exitCode = resolveSignalExitCode(receivedSignal);
+                abortedOrFailed = true;
+                break;
+              }
+              flushBufferedOutput(result);
+            } else {
+              await spawnInheritedSerialCommand(step.command, cwd, runSignal);
+              if (runSignal.aborted) {
+                exitCode = resolveSignalExitCode(receivedSignal);
+                abortedOrFailed = true;
+                break;
+              }
+            }
+            console.log(`[${index + 1}/${total}] ✅ ${step.name} passed!\n`);
+            passed++;
+          } catch (err: unknown) {
+            if (runSignal.aborted) {
+              exitCode = resolveSignalExitCode(receivedSignal);
+              abortedOrFailed = true;
+              break;
+            }
+            const errWithIo = err as { stdout?: string; stderr?: string } | undefined;
+            flushBufferedOutput({ stdout: errWithIo?.stdout, stderr: errWithIo?.stderr });
+            cleanupStepArtifactsOnFailure(step, cwd);
+            reportStepFailure(step, index, total);
+            exitCode = 1;
+            abortedOrFailed = true;
+            break;
+          }
+        }
+      }
+
+      if (!abortedOrFailed) {
+        console.log(`\n🎉 All ${passed}/${total} quality check gates passed successfully!`);
+        exitCode = 0;
+      }
+    }
+  } finally {
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+    for (const [sig, listener] of signalListeners) {
+      process.off(sig, listener);
     }
   }
 
-  console.log(`\n🎉 All ${passed}/${total} quality check gates passed successfully!`);
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 const isDirectCall =

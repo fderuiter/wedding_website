@@ -1,11 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "entry": [
-    "src/app/**/page.tsx",
-    "src/app/**/layout.tsx",
-    "src/app/**/route.ts",
-    "src/app/**/error.tsx",
-    "src/app/**/not-found.tsx",
+    "src/app/**/page.tsx!",
+    "src/app/**/layout.tsx!",
+    "src/app/**/route.ts!",
+    "src/app/**/error.tsx!",
+    "src/app/**/not-found.tsx!",
     "e2e/**/*.spec.ts",
     "e2e/**/*.audit.ts",
     "eslint-rules/**/*.mjs",
@@ -21,12 +21,20 @@
     "scripts/*.js"
   ],
   "project": [
-    "src/**/*.{ts,tsx,css,mdx}",
+    "src/**/*.{ts,tsx,css,mdx}!",
+    "!src/**/__tests__/**!",
+    "!src/**/*.test.{ts,tsx}!",
+    "!src/**/*.stories.{ts,tsx}!",
+    "!src/testing/**!",
+    "!src/mocks/**!",
+    "!src/a11y-config.ts!",
+    "!src/utils/adminEntitySchemas.ts!",
     "prisma/**/*.prisma",
     "scripts/**/*.{ts,mjs}",
     "e2e/**/*.ts",
     "eslint-rules/**/*.mjs"
   ],
+  "ignoreExportsUsedInFile": true,
   "github-actions": true,
   "ignoreDependencies": [
     "lint-staged",

@@ -1,7 +1,5 @@
 
 import {
-  isPrivateUrl,
-  isPrivateIP,
   parseIPv4ToBigInt,
   parseIPv6ToBigInt,
   validateAndResolveHost,
@@ -46,133 +44,124 @@ describe('parseIPv4ToBigInt & parseIPv6ToBigInt', () => {
   });
 });
 
-describe('isPrivateUrl', () => {
+describe('validateAndResolveHost CIDR & DNS boundary coverage', () => {
   const mockLookup = dns.promises.lookup as jest.Mock;
+  const blockedMessage = 'Blocked: URL resolves to a private or restricted IP address';
 
   beforeEach(() => {
     mockLookup.mockReset();
   });
 
-  it('should return true for private IPv4 addresses', async () => {
-    mockLookup.mockResolvedValue({ address: '127.0.0.1', family: 4 });
-    expect(await isPrivateUrl('http://localhost')).toBe(true);
-
-    mockLookup.mockResolvedValue({ address: '10.0.0.1', family: 4 });
-    expect(await isPrivateUrl('http://internal-service')).toBe(true);
-
-    mockLookup.mockResolvedValue({ address: '192.168.1.1', family: 4 });
-    expect(await isPrivateUrl('http://router')).toBe(true);
-
-    mockLookup.mockResolvedValue({ address: '169.254.169.254', family: 4 });
-    expect(await isPrivateUrl('http://metadata')).toBe(true);
+  it('rejects hostnames resolving to private IPv4 and IPv6 addresses', async () => {
+    for (const [host, resolved] of [
+      ['localhost', { address: '127.0.0.1', family: 4 }],
+      ['internal-service', { address: '10.0.0.1', family: 4 }],
+      ['router', { address: '192.168.1.1', family: 4 }],
+      ['metadata', { address: '169.254.169.254', family: 4 }],
+      ['localhost-v6', { address: '::1', family: 6 }],
+      ['private-v6', { address: 'fc00::1', family: 6 }],
+    ] as const) {
+      mockLookup.mockResolvedValueOnce(resolved);
+      await expect(validateAndResolveHost(host)).rejects.toThrow(blockedMessage);
+    }
   });
 
-  it('should return true for alternate IPv4 notations and non-canonical IPv6 URLs without DNS lookup', async () => {
-    expect(await isPrivateUrl('http://0177.0.0.1/admin')).toBe(true);
-    expect(await isPrivateUrl('http://0x7f000001/admin')).toBe(true);
-    expect(await isPrivateUrl('http://2130706433/admin')).toBe(true);
-    expect(await isPrivateUrl('http://127.0.0.1./admin')).toBe(true);
-    expect(await isPrivateUrl('http://[0:0:0:0:0:0:0:1]/admin')).toBe(true);
-    expect(await isPrivateUrl('http://[0:0:0:0:0:ffff:127.0.0.1]/admin')).toBe(true);
-    expect(await isPrivateUrl('http://[64:ff9b::a9fe:a9fe]/latest/meta-data')).toBe(true);
+  it('resolves hostnames returning public IPv4 addresses', async () => {
+    mockLookup.mockResolvedValueOnce({ address: '8.8.8.8', family: 4 });
+    expect(await validateAndResolveHost('google.com')).toEqual({ address: '8.8.8.8', family: 4 });
+
+    mockLookup.mockResolvedValueOnce({ address: '1.1.1.1', family: 4 });
+    expect(await validateAndResolveHost('cloudflare.com')).toEqual({ address: '1.1.1.1', family: 4 });
+  });
+
+  it('blocks private, special-purpose, and benchmarking IPv4 addresses with exact CIDR boundaries', async () => {
+    for (const ip of [
+      '127.0.0.1',
+      '10.0.0.1',
+      '192.168.1.1',
+      '172.16.0.1',
+      '172.31.255.255',
+      '169.254.169.254',
+      '100.64.0.1',
+      '100.127.255.254',
+      '192.0.0.1',
+      '192.0.2.1',
+      '198.18.0.1',
+      '198.19.255.254',
+      '198.51.100.1',
+      '203.0.113.1',
+      '0.0.0.0',
+      '224.0.0.1',
+      '240.0.0.1',
+      '255.255.255.255',
+    ]) {
+      await expect(validateAndResolveHost(ip)).rejects.toThrow(blockedMessage);
+    }
+
+    // Adjacent public CIDR boundary checks
+    for (const ip of [
+      '8.8.8.8',
+      '1.1.1.1',
+      '93.184.216.34',
+      '100.63.255.254',
+      '100.128.0.1',
+      '172.15.255.254',
+      '172.32.0.1',
+      '198.17.255.254',
+      '198.20.0.1',
+    ]) {
+      await expect(validateAndResolveHost(ip)).resolves.toEqual({ address: ip, family: 4 });
+    }
     expect(mockLookup).not.toHaveBeenCalled();
   });
 
-  it('should return true for private IPv6 addresses', async () => {
-    mockLookup.mockResolvedValue({ address: '::1', family: 6 });
-    expect(await isPrivateUrl('http://localhost-v6')).toBe(true);
+  it('blocks private, non-canonical, NAT64, transitional, and benchmarking IPv6 addresses', async () => {
+    for (const ip of [
+      '::1',
+      '[::1]',
+      '0:0:0:0:0:0:0:1',
+      '0000:0000:0000:0000:0000:0000:0000:0001',
+      '::',
+      '0:0:0:0:0:0:0:0',
+      'fc00::1',
+      'fd12:3456:789a::1',
+      'fe80::1',
+      '[fe80::1]',
+      'fe80::1%eth0',
+      '::ffff:127.0.0.1',
+      '0:0:0:0:0:ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '0:0:0:0:0:ffff:169.254.169.254',
+      '::ffff:0:a9fe:a9fe',
+      '::7f00:1',
+      '64:ff9b::1',
+      '64:ff9b::a9fe:a9fe',
+      '64:ff9b:1::1',
+      '2001::1',
+      '2001:2::1',
+      '2001:db8::1',
+      '2002:7f00:1::',
+      '2002:5db8:d822::1',
+      'ff02::1',
+    ]) {
+      await expect(validateAndResolveHost(ip)).rejects.toThrow(blockedMessage);
+    }
 
-    mockLookup.mockResolvedValue({ address: 'fc00::1', family: 6 });
-    expect(await isPrivateUrl('http://private-v6')).toBe(true);
-  });
-
-  it('should return false for public addresses', async () => {
-    mockLookup.mockResolvedValue({ address: '8.8.8.8', family: 4 });
-    expect(await isPrivateUrl('http://google.com')).toBe(false);
-
-    mockLookup.mockResolvedValue({ address: '1.1.1.1', family: 4 });
-    expect(await isPrivateUrl('http://cloudflare.com')).toBe(false);
-  });
-
-  it('should return true (safe) when DNS lookup fails', async () => {
-    mockLookup.mockRejectedValue(new Error('DNS lookup failed'));
-    expect(await isPrivateUrl('http://non-existent-domain')).toBe(true);
-  });
-
-  it('should return true (safe) for invalid URLs', async () => {
-    expect(await isPrivateUrl('not-a-url')).toBe(true);
-  });
-
-  it('should return true for AWS metadata IP', async () => {
-    mockLookup.mockResolvedValue({ address: '169.254.169.254', family: 4 });
-    expect(await isPrivateUrl('http://169.254.169.254')).toBe(true);
-  });
-});
-
-describe('isPrivateIP', () => {
-  it('identifies private, special-purpose, and benchmarking IPv4 addresses with exact CIDR boundaries', () => {
-    expect(isPrivateIP('127.0.0.1')).toBe(true);
-    expect(isPrivateIP('10.0.0.1')).toBe(true);
-    expect(isPrivateIP('192.168.1.1')).toBe(true);
-    expect(isPrivateIP('172.16.0.1')).toBe(true);
-    expect(isPrivateIP('172.31.255.255')).toBe(true);
-    expect(isPrivateIP('169.254.169.254')).toBe(true);
-    expect(isPrivateIP('100.64.0.1')).toBe(true);
-    expect(isPrivateIP('100.127.255.254')).toBe(true);
-    expect(isPrivateIP('192.0.0.1')).toBe(true);
-    expect(isPrivateIP('192.0.2.1')).toBe(true);
-    expect(isPrivateIP('198.18.0.1')).toBe(true);
-    expect(isPrivateIP('198.19.255.254')).toBe(true);
-    expect(isPrivateIP('198.51.100.1')).toBe(true);
-    expect(isPrivateIP('203.0.113.1')).toBe(true);
-    expect(isPrivateIP('0.0.0.0')).toBe(true);
-    expect(isPrivateIP('224.0.0.1')).toBe(true);
-    expect(isPrivateIP('240.0.0.1')).toBe(true);
-    expect(isPrivateIP('255.255.255.255')).toBe(true);
-
-    // Adjacent public CIDR boundary checks
-    expect(isPrivateIP('8.8.8.8')).toBe(false);
-    expect(isPrivateIP('1.1.1.1')).toBe(false);
-    expect(isPrivateIP('93.184.216.34')).toBe(false);
-    expect(isPrivateIP('100.63.255.254')).toBe(false);
-    expect(isPrivateIP('100.128.0.1')).toBe(false);
-    expect(isPrivateIP('172.15.255.254')).toBe(false);
-    expect(isPrivateIP('172.32.0.1')).toBe(false);
-    expect(isPrivateIP('198.17.255.254')).toBe(false);
-    expect(isPrivateIP('198.20.0.1')).toBe(false);
-  });
-
-  it('identifies private, non-canonical, NAT64, transitional, and benchmarking IPv6 addresses', () => {
-    expect(isPrivateIP('::1')).toBe(true);
-    expect(isPrivateIP('[::1]')).toBe(true);
-    expect(isPrivateIP('0:0:0:0:0:0:0:1')).toBe(true);
-    expect(isPrivateIP('0000:0000:0000:0000:0000:0000:0000:0001')).toBe(true);
-    expect(isPrivateIP('::')).toBe(true);
-    expect(isPrivateIP('0:0:0:0:0:0:0:0')).toBe(true);
-    expect(isPrivateIP('fc00::1')).toBe(true);
-    expect(isPrivateIP('fd12:3456:789a::1')).toBe(true);
-    expect(isPrivateIP('fe80::1')).toBe(true);
-    expect(isPrivateIP('[fe80::1]')).toBe(true);
-    expect(isPrivateIP('fe80::1%eth0')).toBe(true);
-    expect(isPrivateIP('::ffff:127.0.0.1')).toBe(true);
-    expect(isPrivateIP('0:0:0:0:0:ffff:127.0.0.1')).toBe(true);
-    expect(isPrivateIP('::ffff:7f00:1')).toBe(true);
-    expect(isPrivateIP('0:0:0:0:0:ffff:169.254.169.254')).toBe(true);
-    expect(isPrivateIP('::ffff:0:a9fe:a9fe')).toBe(true);
-    expect(isPrivateIP('::7f00:1')).toBe(true);
-    expect(isPrivateIP('64:ff9b::1')).toBe(true);
-    expect(isPrivateIP('64:ff9b::a9fe:a9fe')).toBe(true);
-    expect(isPrivateIP('64:ff9b:1::1')).toBe(true);
-    expect(isPrivateIP('2001::1')).toBe(true);
-    expect(isPrivateIP('2001:2::1')).toBe(true);
-    expect(isPrivateIP('2001:db8::1')).toBe(true);
-    expect(isPrivateIP('2002:7f00:1::')).toBe(true);
-    expect(isPrivateIP('2002:5db8:d822::1')).toBe(true);
-    expect(isPrivateIP('ff02::1')).toBe(true);
-
-    expect(isPrivateIP('2606:4700:4700::1111')).toBe(false);
-    expect(isPrivateIP('[2606:4700:4700::1111]')).toBe(false);
-    expect(isPrivateIP('2001:4860:4860:0000:0000:0000:0000:8888')).toBe(false);
+    await expect(validateAndResolveHost('2606:4700:4700::1111')).resolves.toEqual({
+      address: '2606:4700:4700::1111',
+      family: 6,
+    });
+    await expect(validateAndResolveHost('[2606:4700:4700::1111]')).resolves.toEqual({
+      address: '2606:4700:4700::1111',
+      family: 6,
+    });
+    await expect(
+      validateAndResolveHost('2001:4860:4860:0000:0000:0000:0000:8888')
+    ).resolves.toEqual({
+      address: '2001:4860:4860::8888',
+      family: 6,
+    });
+    expect(mockLookup).not.toHaveBeenCalled();
   });
 });
 

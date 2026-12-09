@@ -48,8 +48,6 @@ export function resolveHeartFontUrl(
   return `${inferredBasePath}${HEART_FONT_PATH}`;
 }
 
-export const HEART_FONT_URL = resolveHeartFontUrl();
-
 export const PHYSICS_CONSTANTS = {
   ACCESSIBILITY_IMPULSE: 20,
   DRAG_VELOCITY_MULTIPLIER: 20,

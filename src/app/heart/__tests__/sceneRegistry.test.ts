@@ -13,8 +13,8 @@ import {
   BACKDROP_REGISTRY,
   LIGHTING_REGISTRY,
   MAX_PARTICLE_COUNT,
-  type AssetPresetMetadata,
 } from '../registry';
+import type { AssetPresetMetadata } from '../registry/assetMetadata';
 import {
   ASSET_REGISTRY,
   type BuiltAssetResult,

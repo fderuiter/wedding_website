@@ -7,7 +7,7 @@ import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { Heart3D } from '../components/Heart3D';
 import HeartClient, { isWebGLAvailable, resolveInitialPerformanceTier } from '../HeartClient';
-import { HEART_FONT_URL, resolveHeartFontUrl } from '../constants';
+import { resolveHeartFontUrl } from '../constants';
 
 type DynamicCaptureState = {
   loader?: () => Promise<unknown>;
@@ -484,13 +484,14 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
   it('passes local bundled WOFF font URL to partner and easter egg Text meshes and normalizes NEXT_PUBLIC_BASE_PATH', () => {
     render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
 
-    expect(HEART_FONT_URL).toMatch(/\.woff$/);
-    expect(HEART_FONT_URL).not.toMatch(/https?:\/\//);
+    const expectedFontUrl = resolveHeartFontUrl();
+    expect(expectedFontUrl).toMatch(/\.woff$/);
+    expect(expectedFontUrl).not.toMatch(/https?:\/\//);
 
     const fontDiskPath = path.join(
       process.cwd(),
       'public',
-      HEART_FONT_URL.replace(/^\/+/, ''),
+      expectedFontUrl.replace(/^\/+/, ''),
     );
     expect(fs.existsSync(fontDiskPath)).toBe(true);
     const header = fs.readFileSync(fontDiskPath).subarray(0, 4).toString('ascii');
@@ -499,7 +500,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     const partnerTexts = screen.getAllByTestId('webgl-text');
     expect(partnerTexts.length).toBeGreaterThanOrEqual(2);
     for (const node of partnerTexts) {
-      expect(node).toHaveAttribute('data-font', HEART_FONT_URL);
+      expect(node).toHaveAttribute('data-font', expectedFontUrl);
     }
 
     // Reveal easter egg and check its Text font prop
@@ -510,7 +511,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
       .getAllByTestId('webgl-text')
       .find((node) => node.textContent?.includes('I love you!'));
     expect(easterEggMesh).toBeDefined();
-    expect(easterEggMesh).toHaveAttribute('data-font', HEART_FONT_URL);
+    expect(easterEggMesh).toHaveAttribute('data-font', expectedFontUrl);
 
     // Verify subpath normalization parity with next.config.ts
     expect(resolveHeartFontUrl(undefined)).toBe('/fonts/noto-sans-latin-400-normal.woff');

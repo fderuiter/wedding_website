@@ -393,6 +393,96 @@ describe('action-pins modular hardening', () => {
     expect(checkActionPins(workflowsDir).violations).toEqual([]);
   });
 
+  it('rejects direct ${{ ... }} interpolation inside actions/github-script with.script while allowing env bindings and JS template literals', () => {
+    const githubScriptSha = 'ed597411d8f924073f98dfc5c65a23a2325f34cd';
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'unsafe-github-script.yml'),
+      [
+        'name: Unsafe GitHub Script Interpolation',
+        'on:',
+        '  pull_request:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  comment:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - name: Direct interpolation in actions/github-script',
+        `        uses: actions/github-script@${githubScriptSha} # v8.0.0`,
+        '        with:',
+        '          script: |',
+        '            const title = "${{ github.event.pull_request.title }}";',
+        '            console.log(title);',
+        '      - name: Mixed-case bypass attempt in Actions/GitHub-Script',
+        `        uses: Actions/GitHub-Script@${githubScriptSha} # v8.0.0`,
+        '        with:',
+        '          script: |',
+        '            console.log("${{ github.actor }}");',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+    expect(violations).toEqual([
+      expect.objectContaining({
+        filePath: '.github/workflows/unsafe-github-script.yml',
+        actionRef: 'jobs.comment.steps[0].with.script',
+        reason: expect.stringContaining(
+          'interpolates "${{ ... }}" directly inside an actions/github-script "with.script" block'
+        ),
+      }),
+      expect.objectContaining({
+        filePath: '.github/workflows/unsafe-github-script.yml',
+        actionRef: 'jobs.comment.steps[1].with.script',
+        reason: expect.stringContaining(
+          'bind GitHub Actions expressions via "env:" and read them from "process.env"'
+        ),
+      }),
+    ]);
+
+    // Verify safe actions/github-script steps using env: bindings, JS ${...} template literals, and edge-case with.script shapes
+    fs.rmSync(path.join(workflowsDir, 'unsafe-github-script.yml'));
+    fs.writeFileSync(
+      path.join(workflowsDir, 'safe-github-script.yml'),
+      [
+        'name: Safe GitHub Script Usage',
+        'on:',
+        '  pull_request:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  comment:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - name: Safe env binding with JS template literals',
+        `        uses: actions/github-script@${githubScriptSha} # v8.0.0`,
+        '        env:',
+        '          PR_TITLE: ${{ github.event.pull_request.title }}',
+        '        with:',
+        '          script: |',
+        '            const signature = process.env.PR_TITLE ?? "";',
+        '            console.log(`Received: ${signature}`);',
+        '      - name: Missing with block',
+        `        uses: actions/github-script@${githubScriptSha} # v8.0.0`,
+        '      - name: Empty script scalar',
+        `        uses: actions/github-script@${githubScriptSha} # v8.0.0`,
+        '        with:',
+        '          script: ""',
+        '      - name: Non-scalar script node',
+        `        uses: actions/github-script@${githubScriptSha} # v8.0.0`,
+        '        with:',
+        '          script:',
+        '            nested: true',
+        '',
+      ].join('\n')
+    );
+
+    expect(checkActionPins(workflowsDir).violations).toEqual([]);
+  });
+
   it('propagates workflow_run across local workflow_call chains and blocks secrets: inherit, unused workflow_call.secrets, and unscoped docker logins', () => {
     const validCheckoutSha = '3d3c42e5aac5ba805825da76410c181273ba90b1';
     const validDockerLoginSha = '65827bcbf780a503db4802a746dd7ef81ee58d33';
