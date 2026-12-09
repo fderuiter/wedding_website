@@ -992,6 +992,7 @@ export async function handleSetupAndSettingsWorkflowRoutes(
           !Array.isArray(body.themeTokens)
         ) {
           config.themeTokens = body.themeTokens as Record<string, unknown>;
+          config.scene3dConfig = { schemaVersion: 1 };
         }
         if (Array.isArray(body.features)) {
           config.features = body.features as typeof config.features;

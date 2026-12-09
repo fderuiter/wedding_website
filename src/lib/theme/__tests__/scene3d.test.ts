@@ -1,9 +1,14 @@
 import { ThemeTokensSchema } from '@/features/content';
 import {
   SCENE_3D_PRESETS,
+  SCENE_3D_TOKEN_KEYS,
   applyScene3DPresetTokens,
-  clearScene3DTokens,
+  clearScene3DAppearanceTokens,
+  clearScene3DScenePresetTokens,
+  is3DAppearanceTokenKey,
+  is3DScenePresetTokenKey,
   is3DTokenKey,
+  mapLegacyScene3dConfigToScene3D,
   matchScene3DPreset,
   resolveEffective3DTokens,
   validate3DTokenValue,
@@ -70,8 +75,54 @@ describe('scene3d token bounds, presets, and validation', () => {
     const effective = resolveEffective3DTokens('classic', updated);
     expect(matchScene3DPreset(effective)).toBe('soft-rose');
 
-    const cleared = clearScene3DTokens(updated);
-    expect(cleared['--btn-radius']).toBe('0.5rem');
-    expect(Object.keys(cleared).some((k) => is3DTokenKey(k))).toBe(false);
+    const withScenePresets = {
+      ...updated,
+      [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings',
+      [SCENE_3D_TOKEN_KEYS.backdrop]: 'blush-velvet',
+    };
+
+    const clearedAppearance = clearScene3DAppearanceTokens(withScenePresets);
+    expect(clearedAppearance['--btn-radius']).toBe('0.5rem');
+    expect(clearedAppearance[SCENE_3D_TOKEN_KEYS.asset]).toBe('interlocked-rings');
+    expect(clearedAppearance[SCENE_3D_TOKEN_KEYS.backdrop]).toBe('blush-velvet');
+    expect(Object.keys(clearedAppearance).some((k) => is3DAppearanceTokenKey(k))).toBe(false);
+
+    const clearedScenePresets = clearScene3DScenePresetTokens(withScenePresets);
+    expect(clearedScenePresets['--btn-radius']).toBe('0.5rem');
+    expect(clearedScenePresets['--3d-metalness']).toBe('0.35');
+    expect(Object.keys(clearedScenePresets).some((k) => is3DScenePresetTokenKey(k))).toBe(false);
+  });
+
+  it('translates legacy scene3dConfig preset IDs into canonical ThemeScene3D IDs', () => {
+    expect(
+      mapLegacyScene3dConfigToScene3D({
+        schemaVersion: 1,
+        asset: 'rings',
+        animation: 'pulse',
+        lightingPreset: 'warm-sunset',
+        environmentPreset: 'sunset-glow',
+      }),
+    ).toEqual({
+      asset: 'interlocked-rings',
+      animation: 'heartbeat-pulse',
+      lighting: 'golden-hour-garden',
+      backdrop: 'blush-velvet',
+    });
+
+    expect(
+      mapLegacyScene3dConfigToScene3D({
+        schemaVersion: 1,
+        asset: 'monogram',
+        animation: 'static',
+        lightingPreset: 'soft-daylight',
+        environmentPreset: 'none',
+      }),
+    ).toEqual({
+      asset: 'monogram-medallion',
+      animation: 'still-monument',
+      lighting: 'minimal-gallery',
+    });
+
+    expect(mapLegacyScene3dConfigToScene3D(undefined)).toEqual({});
   });
 });

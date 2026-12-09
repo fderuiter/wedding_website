@@ -1,21 +1,25 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
-import { stripPresetDefaultTokens, type ThemePreset } from '@/lib/theme/presets';
+import { ASSET_METADATA_REGISTRY, BACKDROP_REGISTRY } from '@/app/heart/registry';
+import { getPresetTokens, stripPresetDefaultTokens, type ThemePreset } from '@/lib/theme/presets';
 import {
+  DEFAULT_SCENE_3D,
   SCENE_3D_CONTROL_GROUPS,
   SCENE_3D_PRESETS,
   type Scene3DPresetId,
   applyScene3DPresetTokens,
   clamp3DTokenNumber,
-  clearScene3DTokens,
+  clearScene3DAppearanceTokens,
   formatScene3DAriaValueText,
   formatScene3DSliderValue,
-  is3DTokenKey,
+  is3DAppearanceTokenKey,
   matchScene3DPreset,
   resolveEffective3DTokens,
+  resolveScene3DConfig,
   serializeScene3DNumericToken,
 } from '@/lib/theme/scene3d';
 
@@ -64,8 +68,18 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
 
   const hasCustom3DOverrides = useMemo(() => {
     if (!themeTokens) return false;
-    return Object.keys(themeTokens).some((key) => is3DTokenKey(key));
+    return Object.keys(themeTokens).some((key) => is3DAppearanceTokenKey(key));
   }, [themeTokens]);
+
+  const activeScene = useMemo(() => {
+    const presetDefaults = resolveScene3DConfig(getPresetTokens(themePreset), DEFAULT_SCENE_3D);
+    return resolveScene3DConfig(themeTokens, presetDefaults);
+  }, [themePreset, themeTokens]);
+
+  const activeAssetMeta =
+    ASSET_METADATA_REGISTRY[activeScene.asset] ?? ASSET_METADATA_REGISTRY['extruded-heart'];
+  const activeBackdropMeta =
+    BACKDROP_REGISTRY[activeScene.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
 
   const bevelEnabled =
     (effectiveTokens['--3d-extrusion-bevel-enabled'] ?? 'true').trim().toLowerCase() !== 'false';
@@ -122,7 +136,7 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
 
   const handleResetDefaults = () => {
     onChange({
-      themeTokens: clearScene3DTokens(themeTokens),
+      themeTokens: clearScene3DAppearanceTokens(themeTokens),
     });
   };
 
@@ -168,10 +182,52 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
             disabled={!hasCustom3DOverrides}
             className="inline-flex min-h-[30px] items-center px-2.5 py-1 rounded-md text-xs font-semibold text-primary hover:underline disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            Reset to Theme Defaults
+            Reset Look Defaults
           </button>
         </div>
       </div>
+
+      {mode === 'full' && (
+        <div className="space-y-3">
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            Resets finish, lighting, shape, and motion only. Saved heart scene presets stay intact.
+          </p>
+          <div
+            data-testid="active-heart-scene-summary"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 dark:border-zinc-700 bg-gray-50/90 dark:bg-zinc-900/60 px-3 py-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-gray-700 dark:text-gray-300">
+              <span className="font-semibold text-gray-900 dark:text-zinc-100">
+                Active Heart Scene
+              </span>
+              <span aria-hidden="true" className="text-muted-text">
+                |
+              </span>
+              <span>
+                Centerpiece:{' '}
+                <strong className="font-medium text-gray-900 dark:text-zinc-100">
+                  {activeAssetMeta.label}
+                </strong>
+              </span>
+              <span aria-hidden="true" className="text-muted-text">
+                &bull;
+              </span>
+              <span>
+                Backdrop:{' '}
+                <strong className="font-medium text-gray-900 dark:text-zinc-100">
+                  {activeBackdropMeta.label}
+                </strong>
+              </span>
+            </div>
+            <Link
+              href="/heart"
+              className="font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+            >
+              Edit in 3D Studio
+            </Link>
+          </div>
+        </div>
+      )}
 
       {!interactive3DEnabled && mode === 'full' && (
         <div
