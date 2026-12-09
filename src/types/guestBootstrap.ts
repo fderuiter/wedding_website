@@ -51,7 +51,9 @@ export interface HomepageScheduleSessionSnapshot {
   householdName: string | null;
   members: GuestBootstrapHouseholdMember[];
   rsvpDraft: RsvpDraftData | null;
-  schedule: GuestScheduleBootstrapSnapshot;
+  schedule: GuestScheduleBootstrapSnapshot | null;
+  address?: GuestBootstrapAddress | null;
+  hasPasscodeSession?: boolean;
 }
 
 export function isBootstrapFlagEnabled(rawValue: string | null | undefined): boolean {
