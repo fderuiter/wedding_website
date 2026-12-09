@@ -411,4 +411,351 @@ describe('check-quality', () => {
       'npm run typecheck',
     ]);
   });
+
+  it('stops immediately before running any steps when passed a pre-aborted external AbortSignal and cleans up listeners', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+
+    const sigintBefore = process.listenerCount('SIGINT');
+    const sigtermBefore = process.listenerCount('SIGTERM');
+    const sighupBefore = process.listenerCount('SIGHUP');
+
+    const started: string[] = [];
+    const customSteps: Step[] = [
+      { name: 'Validate Prisma Schema', script: 'check:prisma', command: 'npx tsx scripts/check-prisma-schema.ts' },
+      { name: 'Static A', script: 'check:links', command: 'check-a' },
+      { name: 'Build Docs', command: 'npm run docs:build' },
+    ];
+
+    await expect(
+      runQualityChecks({
+        cwd: tempDir,
+        stepsToRun: customSteps,
+        signal: preAborted.signal,
+        execAsyncCommand: async (command) => {
+          started.push(command);
+        },
+      })
+    ).rejects.toThrow('process.exit: 1');
+
+    expect(started).toEqual([]);
+    expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
+    expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
+    expect(process.listenerCount('SIGHUP')).toBe(sighupBefore);
+  });
+
+  it('aborts active prerequisite, parallel, and serial steps on external AbortSignal without falling through to exit 0', async () => {
+    // 1. Abort during prerequisite step
+    const prereqAbort = new AbortController();
+    const prereqStarted: string[] = [];
+    let prereqSignalAborted = false;
+
+    await expect(
+      runQualityChecks({
+        cwd: tempDir,
+        signal: prereqAbort.signal,
+        stepsToRun: [
+          { name: 'Validate Prisma Schema', script: 'check:prisma', command: 'check-prisma-schema.ts' },
+          { name: 'Static A', command: 'check-a' },
+          { name: 'Build Docs', command: 'npm run docs:build' },
+        ],
+        execAsyncCommand: (command, _cwd, signal) =>
+          new Promise((resolve, reject) => {
+            prereqStarted.push(command);
+            const timer = setTimeout(() => resolve(), 5000);
+            signal.addEventListener(
+              'abort',
+              () => {
+                prereqSignalAborted = true;
+                clearTimeout(timer);
+                reject(new Error('Aborted'));
+              },
+              { once: true }
+            );
+            setTimeout(() => prereqAbort.abort(), 15);
+          }),
+      })
+    ).rejects.toThrow('process.exit: 1');
+
+    expect(prereqSignalAborted).toBe(true);
+    expect(prereqStarted).toEqual(['check-prisma-schema.ts']);
+
+    // 2. Abort during parallel pool (runBoundedPool resolves with { failed: null })
+    const parallelAbort = new AbortController();
+    const parallelStarted: string[] = [];
+    const parallelAborted: string[] = [];
+
+    await expect(
+      runQualityChecks({
+        cwd: tempDir,
+        signal: parallelAbort.signal,
+        concurrency: 2,
+        stepsToRun: [
+          { name: 'Static A', command: 'check-a' },
+          { name: 'Static B', command: 'check-b' },
+          { name: 'Queued C', command: 'check-c' },
+          { name: 'Build Docs', command: 'npm run docs:build' },
+        ],
+        execAsyncCommand: (command, _cwd, signal) =>
+          new Promise((resolve) => {
+            parallelStarted.push(command);
+            const timer = setTimeout(() => resolve(), 5000);
+            signal.addEventListener(
+              'abort',
+              () => {
+                parallelAborted.push(command);
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true }
+            );
+            if (parallelStarted.length === 2) {
+              setTimeout(() => parallelAbort.abort(), 15);
+            }
+          }),
+      })
+    ).rejects.toThrow('process.exit: 1');
+
+    expect(parallelStarted).toEqual(['check-a', 'check-b']);
+    expect(parallelAborted.slice().sort()).toEqual(['check-a', 'check-b']);
+
+    // 3. Abort during serial step
+    const serialAbort = new AbortController();
+    const serialStarted: string[] = [];
+    let serialSignalAborted = false;
+
+    await expect(
+      runQualityChecks({
+        cwd: tempDir,
+        signal: serialAbort.signal,
+        stepsToRun: [
+          { name: 'Static A', command: 'check-a' },
+          { name: 'Build Docs', command: 'npm run docs:build' },
+          { name: 'Build Storybook', command: 'npm run build-storybook' },
+        ],
+        execAsyncCommand: (command, _cwd, signal) =>
+          new Promise((resolve) => {
+            serialStarted.push(command);
+            if (command === 'check-a') {
+              resolve();
+              return;
+            }
+            const timer = setTimeout(() => resolve(), 5000);
+            signal.addEventListener(
+              'abort',
+              () => {
+                serialSignalAborted = true;
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true }
+            );
+            setTimeout(() => serialAbort.abort(), 15);
+          }),
+      })
+    ).rejects.toThrow('process.exit: 1');
+
+    expect(serialSignalAborted).toBe(true);
+    expect(serialStarted).toEqual(['check-a', 'npm run docs:build']);
+  });
+
+  const dispatchProcessSignal = (sig: 'SIGINT' | 'SIGTERM' | 'SIGHUP'): void => {
+    for (const listener of process.listeners(sig)) {
+      (listener as NodeJS.SignalsListener)(sig);
+    }
+  };
+
+  const withIsolatedProcessSignals = async (fn: () => Promise<void>): Promise<void> => {
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const saved = new Map<(typeof signals)[number], NodeJS.SignalsListener[]>();
+    for (const sig of signals) {
+      const existing = process.listeners(sig) as NodeJS.SignalsListener[];
+      saved.set(sig, existing);
+      for (const listener of existing) {
+        process.off(sig, listener);
+      }
+    }
+    try {
+      await fn();
+    } finally {
+      for (const [sig, listeners] of saved) {
+        for (const listener of listeners) {
+          process.on(sig, listener);
+        }
+      }
+    }
+  };
+
+  it('handles SIGINT and SIGTERM with POSIX exit codes, guards re-entry, and removes signal listeners on completion', async () => {
+    await withIsolatedProcessSignals(async () => {
+      const sigintBefore = process.listenerCount('SIGINT');
+      const sigtermBefore = process.listenerCount('SIGTERM');
+      const sighupBefore = process.listenerCount('SIGHUP');
+
+      const expectedSigintExit = 128 + os.constants.signals.SIGINT;
+      const expectedSigtermExit = 128 + os.constants.signals.SIGTERM;
+
+      // Emit SIGINT followed by SIGTERM to verify re-entry guard preserves first signal's exit code
+      let abortedInParallel = false;
+      await expect(
+        runQualityChecks({
+          cwd: tempDir,
+          concurrency: 2,
+          stepsToRun: [
+            { name: 'Static A', command: 'check-a' },
+            { name: 'Build Docs', command: 'npm run docs:build' },
+          ],
+          execAsyncCommand: (command, _cwd, signal) =>
+            new Promise((resolve) => {
+              const timer = setTimeout(() => resolve(), 5000);
+              signal.addEventListener(
+                'abort',
+                () => {
+                  abortedInParallel = true;
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true }
+              );
+              if (command === 'check-a') {
+                setTimeout(() => {
+                  dispatchProcessSignal('SIGINT');
+                  dispatchProcessSignal('SIGTERM');
+                }, 15);
+              }
+            }),
+        })
+      ).rejects.toThrow(`process.exit: ${expectedSigintExit}`);
+
+      expect(abortedInParallel).toBe(true);
+      expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
+      expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
+      expect(process.listenerCount('SIGHUP')).toBe(sighupBefore);
+
+      // Emit SIGTERM during prerequisite step
+      let abortedInPrereq = false;
+      await expect(
+        runQualityChecks({
+          cwd: tempDir,
+          stepsToRun: [
+            { name: 'Validate Prisma Schema', script: 'check:prisma', command: 'check-prisma-schema.ts' },
+            { name: 'Static A', command: 'check-a' },
+          ],
+          execAsyncCommand: (_command, _cwd, signal) =>
+            new Promise((resolve) => {
+              const timer = setTimeout(() => resolve(), 5000);
+              signal.addEventListener(
+                'abort',
+                () => {
+                  abortedInPrereq = true;
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true }
+              );
+              setTimeout(() => {
+                dispatchProcessSignal('SIGTERM');
+              }, 15);
+            }),
+        })
+      ).rejects.toThrow(`process.exit: ${expectedSigtermExit}`);
+
+      expect(abortedInPrereq).toBe(true);
+      expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
+      expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
+      expect(process.listenerCount('SIGHUP')).toBe(sighupBefore);
+    });
+  });
+
+  it('terminates detached child process groups for parallel and serial steps on SIGTERM and SIGINT', async () => {
+    await withIsolatedProcessSignals(async () => {
+      const waitForPidFile = async (pidFile: string): Promise<number> => {
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          if (fs.existsSync(pidFile)) {
+            const parsed = Number.parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+            if (Number.isFinite(parsed) && parsed > 0) {
+              return parsed;
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        throw new Error(`Timed out waiting for PID file: ${pidFile}`);
+      };
+
+      const waitForProcessExit = async (pid: number): Promise<boolean> => {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          try {
+            process.kill(pid, 0);
+          } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
+              return true;
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        return false;
+      };
+
+      const expectedSigtermExit = 128 + os.constants.signals.SIGTERM;
+      const expectedSigintExit = 128 + os.constants.signals.SIGINT;
+
+      // 1. Default parallel step (spawnBufferedCommand) terminated by SIGTERM
+      const parallelPidFile = path.join(tempDir, 'parallel-child.pid');
+      const parallelCommand = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
+        `require('fs').writeFileSync(${JSON.stringify(parallelPidFile)}, String(process.pid)); setTimeout(() => {}, 15000);`
+      )}`;
+
+      let parallelGrandchildPid = 0;
+      try {
+        const runPromise = runQualityChecks({
+          cwd: tempDir,
+          stepsToRun: [{ name: 'Long Parallel Step', command: parallelCommand }],
+        });
+
+        parallelGrandchildPid = await waitForPidFile(parallelPidFile);
+        dispatchProcessSignal('SIGTERM');
+
+        await expect(runPromise).rejects.toThrow(`process.exit: ${expectedSigtermExit}`);
+        expect(await waitForProcessExit(parallelGrandchildPid)).toBe(true);
+      } finally {
+        if (parallelGrandchildPid > 0) {
+          try {
+            process.kill(parallelGrandchildPid, 'SIGKILL');
+          } catch {
+            // Process already exited
+          }
+        }
+      }
+
+      // 2. Default serial heavy step (spawnInheritedSerialCommand) terminated by SIGINT
+      const serialPidFile = path.join(tempDir, 'serial-child.pid');
+      const serialCommand = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
+        `require('fs').writeFileSync(${JSON.stringify(serialPidFile)}, String(process.pid)); setTimeout(() => {}, 15000);`
+      )}`;
+
+      let serialGrandchildPid = 0;
+      try {
+        const runPromise = runQualityChecks({
+          cwd: tempDir,
+          stepsToRun: [{ name: 'Long Serial Build', script: 'docs:build', command: serialCommand }],
+        });
+
+        serialGrandchildPid = await waitForPidFile(serialPidFile);
+        dispatchProcessSignal('SIGINT');
+
+        await expect(runPromise).rejects.toThrow(`process.exit: ${expectedSigintExit}`);
+        expect(await waitForProcessExit(serialGrandchildPid)).toBe(true);
+      } finally {
+        if (serialGrandchildPid > 0) {
+          try {
+            process.kill(serialGrandchildPid, 'SIGKILL');
+          } catch {
+            // Process already exited
+          }
+        }
+      }
+    });
+  });
 });
