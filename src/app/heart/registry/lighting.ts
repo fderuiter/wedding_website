@@ -1,4 +1,5 @@
 import type { Scene3DLightingId } from '@/lib/theme/scene3d';
+import { SCENE_3D_LIGHTING_METADATA } from '@/lib/theme/scene3dPresets';
 
 interface LightformerSpec {
   form: 'ring' | 'rect' | 'circle';
@@ -12,7 +13,7 @@ interface LightingPresetDefinition {
   id: Scene3DLightingId;
   label: string;
   description: string;
-  swatchColors: [string, string, string];
+  swatchColors: readonly [string, string, string];
   ambientColor: string;
   ambientMultiplier: number;
   directionalColor: string;
@@ -25,10 +26,7 @@ interface LightingPresetDefinition {
 
 export const LIGHTING_REGISTRY: Record<Scene3DLightingId, LightingPresetDefinition> = {
   'candlelight-studio': {
-    id: 'candlelight-studio',
-    label: 'Candlelight Studio',
-    description: 'Warm amber & champagne reflections for evening receptions.',
-    swatchColors: ['#ffd6a5', '#ff9e6d', '#c77dff'],
+    ...SCENE_3D_LIGHTING_METADATA['candlelight-studio'],
     ambientColor: '#fff4e6',
     ambientMultiplier: 1.0,
     directionalColor: '#ffe4c4',
@@ -45,10 +43,7 @@ export const LIGHTING_REGISTRY: Record<Scene3DLightingId, LightingPresetDefiniti
     ],
   },
   'golden-hour-garden': {
-    id: 'golden-hour-garden',
-    label: 'Golden Hour Garden',
-    description: 'Sun-drenched honey gold key light with soft rose fill.',
-    swatchColors: ['#f9c74f', '#f4a261', '#f7cad0'],
+    ...SCENE_3D_LIGHTING_METADATA['golden-hour-garden'],
     ambientColor: '#fff5dc',
     ambientMultiplier: 1.15,
     directionalColor: '#ffd166',
@@ -64,10 +59,7 @@ export const LIGHTING_REGISTRY: Record<Scene3DLightingId, LightingPresetDefiniti
     ],
   },
   'moonlit-ballroom': {
-    id: 'moonlit-ballroom',
-    label: 'Moonlit Ballroom',
-    description: 'Cool silver-indigo specular highlights with violet rim.',
-    swatchColors: ['#c8e7ff', '#8ea8ff', '#b388eb'],
+    ...SCENE_3D_LIGHTING_METADATA['moonlit-ballroom'],
     ambientColor: '#dce8ff',
     ambientMultiplier: 0.85,
     directionalColor: '#e0eeff',
@@ -83,10 +75,7 @@ export const LIGHTING_REGISTRY: Record<Scene3DLightingId, LightingPresetDefiniti
     ],
   },
   'minimal-gallery': {
-    id: 'minimal-gallery',
-    label: 'Minimal Gallery',
-    description: 'Crisp museum softboxes with neutral alabaster balance.',
-    swatchColors: ['#ffffff', '#e5e7eb', '#cbd5e1'],
+    ...SCENE_3D_LIGHTING_METADATA['minimal-gallery'],
     ambientColor: '#ffffff',
     ambientMultiplier: 1.1,
     directionalColor: '#f8fafc',
@@ -101,5 +90,3 @@ export const LIGHTING_REGISTRY: Record<Scene3DLightingId, LightingPresetDefiniti
     ],
   },
 };
-
-export const LIGHTING_PRESET_LIST: LightingPresetDefinition[] = Object.values(LIGHTING_REGISTRY);

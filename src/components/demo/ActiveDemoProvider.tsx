@@ -114,6 +114,7 @@ export default function ActiveDemoProvider({
       contactEmail:
         storeState.configOverrides.contactEmail ?? dataset.siteConfig.contactEmail,
       isMessagingActive: storeState.configOverrides.isMessagingActive !== false,
+      themeTokens: storeState.configOverrides.themeTokens ?? {},
     });
   }, [
     setPreviewConfig,
@@ -123,6 +124,7 @@ export default function ActiveDemoProvider({
     storeState.configOverrides.colorSecondary,
     storeState.configOverrides.contactEmail,
     storeState.configOverrides.isMessagingActive,
+    storeState.configOverrides.themeTokens,
     storeState.resetCounter,
   ]);
 
@@ -243,6 +245,7 @@ export default function ActiveDemoProvider({
         colorSecondary: classicTokens.colorSecondary,
         fontHeading: classicTokens.fontHeading,
         fontBody: classicTokens.fontBody,
+        themeTokens: {},
       });
     }
     if (pathname?.startsWith('/admin')) {
