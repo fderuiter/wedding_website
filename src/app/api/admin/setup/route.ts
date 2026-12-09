@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import {
   getAppConfig,
+  invalidateAppConfigCache,
   toPublicAppConfig,
   sanitizeAppConfigForBackup,
   isSiteInitialized,
@@ -263,6 +264,11 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
         where: { id: targetId },
         update: partialUpdate,
         create: partialCreate,
+      });
+
+      invalidateAppConfigCache({
+        id: targetId,
+        subdomain: config.subdomain,
       });
 
       try {
@@ -562,6 +568,12 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   });
 
   const parsedUpdatedConfig = AppConfigSchema.parse(updatedConfig);
+
+  invalidateAppConfigCache({
+    id: targetId,
+    subdomain: parsedUpdatedConfig.subdomain,
+    previousSubdomain: config.subdomain,
+  });
 
   await prisma.snapshotVersion.create({
     data: {

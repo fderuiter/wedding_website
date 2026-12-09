@@ -12,6 +12,7 @@ import {
   extractAssetUrlFromNodeData,
   invalidateUploadAccessCacheForUrls,
 } from '@/lib/uploadAccessCache';
+import { invalidateAppConfigCache } from '@/lib/appConfigCache';
 import {
   buildApprovedPhotoNodeData,
   formatGuestPhotoFallbackLabel,
@@ -154,7 +155,7 @@ export class ContentRepository implements IContentRepository {
 
   async updateFeatures(features: any[], author: string = 'System', configIdOrSubdomain: string = 'global'): Promise<AppConfigDTO> {
     const targetKey = isMultisiteEnabled() ? configIdOrSubdomain : 'global';
-    return executeInTransaction(this.client, async (tx) => {
+    const updatedConfig = await executeInTransaction(this.client, async (tx) => {
       let config = await tx.appConfig.findUnique({ where: { id: targetKey } });
       if (!config && isMultisiteEnabled()) {
         config = await tx.appConfig.findUnique({ where: { subdomain: targetKey } });
@@ -168,6 +169,12 @@ export class ContentRepository implements IContentRepository {
       await createAuditSnapshot('AppConfig', targetId, { previous: previous?.features || [], current: updated.features }, author, tx);
       return AppConfigSchema.parse(updated);
     });
+    invalidateAppConfigCache({
+      id: updatedConfig.id,
+      subdomain: updatedConfig.subdomain,
+      previousSubdomain: targetKey !== updatedConfig.id ? targetKey : null,
+    });
+    return updatedConfig;
   }
 
   async getNodesByType(type: string, options?: GetNodesByTypeOptions): Promise<ContentNodeDTO[]> {
