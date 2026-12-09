@@ -1,8 +1,9 @@
 import { AdminEntityReorderSchema } from '@/utils/validation';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { getEntityService } from '@/features/admin';
 import { INVITATION_MAX_CATALOG_LIMIT } from '@/utils/invitationPagination';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
+import { apiJson } from '@/utils/apiResponse';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
 
@@ -99,7 +100,7 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
     }
   }
 
-  return NextResponse.json(records, { headers: responseHeaders });
+  return apiJson({ success: true, data: records }, { headers: responseHeaders });
 });
 
 export const POST = withApiMiddleware(async (request: NextRequest, context: { params: Promise<{ entity: string }> }) => {
@@ -111,7 +112,7 @@ export const POST = withApiMiddleware(async (request: NextRequest, context: { pa
 
   try {
     const newRecord = await serviceData.service.create(body);
-    return NextResponse.json(newRecord, { status: 201 });
+    return apiJson({ success: true, data: newRecord }, { status: 201 });
   } catch (error: any) {
     if (error.message && error.message.startsWith('Validation Error:')) {
       throw new ApiError(400, error.message.replace('Validation Error: ', ''));
@@ -134,7 +135,7 @@ export const PUT = withApiMiddleware(async (request: NextRequest, context: { par
     }
     try {
       await serviceData.service.reorder(parseResult.data.orderedIds);
-      return NextResponse.json({ success: true });
+      return apiJson({ success: true });
     } catch (error: any) {
       if (error instanceof ApiError) throw error;
       throw new ApiError(400, error.message || 'Failed to reorder items');

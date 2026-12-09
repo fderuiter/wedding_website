@@ -644,7 +644,7 @@ export function applyScene3DPresetTokens(
   return stripPresetDefaultTokens(merged, activeThemePreset);
 }
 
-export function clearScene3DAppearanceTokens(
+export function clearScene3DStyleTokens(
   currentTokens: Record<string, string> | undefined
 ): Record<string, string> {
   const next: Record<string, string> = {};
@@ -657,7 +657,7 @@ export function clearScene3DAppearanceTokens(
   return next;
 }
 
-export function clearScene3DScenePresetTokens(
+export function clearScene3DPresetTokens(
   currentTokens: Record<string, string> | undefined
 ): Record<string, string> {
   const next: Record<string, string> = {};
@@ -687,5 +687,11 @@ export function resolveEffective3DTokens(
       resolved[key] = presetDefaults[key] as string;
     }
   }
+  const sceneDefaults = resolveScene3DConfig(presetDefaults, DEFAULT_SCENE_3D);
+  const effectiveScene = resolveScene3DConfig(customTokens, sceneDefaults);
+  resolved[SCENE_3D_TOKEN_KEYS.asset] = effectiveScene.asset;
+  resolved[SCENE_3D_TOKEN_KEYS.animation] = effectiveScene.animation;
+  resolved[SCENE_3D_TOKEN_KEYS.lighting] = effectiveScene.lighting;
+  resolved[SCENE_3D_TOKEN_KEYS.backdrop] = effectiveScene.backdrop;
   return resolved;
 }
