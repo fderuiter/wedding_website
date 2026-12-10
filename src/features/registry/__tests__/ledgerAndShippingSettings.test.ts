@@ -661,6 +661,11 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
 
   describe('Multi-Quantity Capacity in PaymentIntent & PostgreSQL Repository', () => {
     it('computes total capacity from price * quantity and enforces whole-unit multiples on non-group items in POST /api/registry/payment-intent', async () => {
+      const guestToken = await signGuestToken({ guest: true });
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        cookie: `guest_auth=${guestToken}`,
+      };
       const getItemSpy = jest.spyOn(registryService, 'getItemById').mockResolvedValue({
         id: 'multi-qty-pi-1',
         name: 'Place Setting',
@@ -680,7 +685,7 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
       const badMultipleRes = await paymentIntentPOST(
         new NextRequest('http://localhost:3000/api/registry/payment-intent', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             itemId: 'multi-qty-pi-1',
             amount: 75,
@@ -694,7 +699,7 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
       const overRemainingRes = await paymentIntentPOST(
         new NextRequest('http://localhost:3000/api/registry/payment-intent', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             itemId: 'multi-qty-pi-1',
             amount: 200,
@@ -712,7 +717,7 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
       const validUnitsRes = await paymentIntentPOST(
         new NextRequest('http://localhost:3000/api/registry/payment-intent', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             itemId: 'multi-qty-pi-1',
             amount: 100,
