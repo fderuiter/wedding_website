@@ -4,6 +4,10 @@ import { POST } from '../payment-intent';
 import { registryService } from '../../service';
 import { NextRequest } from 'next/server';
 import { getAppConfig } from '@/lib/config';
+import { isAdminRequest } from '@/core/auth/auth.server';
+import { isGuestRequest } from '@/core/auth/guest.server';
+import { getStripeInstance } from '@/lib/stripe';
+import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 
 jest.mock('../../service', () => ({
   registryService: {
@@ -13,6 +17,14 @@ jest.mock('../../service', () => ({
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
+}));
+
+jest.mock('@/core/auth/auth.server', () => ({
+  isAdminRequest: jest.fn().mockResolvedValue(false),
+}));
+
+jest.mock('@/core/auth/guest.server', () => ({
+  isGuestRequest: jest.fn().mockResolvedValue(true),
 }));
 
 jest.mock('@/core/auth/guestInviteSession', () => ({
@@ -51,6 +63,9 @@ describe('POST /api/registry/payment-intent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetRateLimitsForTesting();
+    (isAdminRequest as jest.Mock).mockResolvedValue(false);
+    (isGuestRequest as jest.Mock).mockResolvedValue(true);
     (getAppConfig as jest.Mock).mockResolvedValue({
       modules: { registry: true, groupGifting: true },
     });
@@ -522,5 +537,44 @@ describe('POST /api/registry/payment-intent', () => {
       })
     );
     expect(sixthRes.status).toBe(429);
+  });
+
+  it('rejects unauthenticated callers under PASSCODE_GUESTS and Tier 2 passcode guests under INVITED_HOUSEHOLDS with HTTP 403 before Stripe resolution', async () => {
+    (isGuestRequest as jest.Mock).mockResolvedValueOnce(false);
+    const unauthRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'fund-101',
+          amount: 50,
+          name: 'Unauthenticated Caller',
+        }),
+      })
+    );
+    expect(unauthRes.status).toBe(403);
+    expect(getStripeInstance).not.toHaveBeenCalled();
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled();
+
+    (getAppConfig as jest.Mock).mockResolvedValueOnce({
+      modules: { registry: true, groupGifting: true },
+      registryGiftAccessTier: 'INVITED_HOUSEHOLDS',
+    });
+    (isGuestRequest as jest.Mock).mockResolvedValueOnce(true);
+
+    const tier2Res = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'fund-101',
+          amount: 50,
+          name: 'Passcode Guest',
+        }),
+      })
+    );
+    expect(tier2Res.status).toBe(403);
+    expect(getStripeInstance).not.toHaveBeenCalled();
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled();
   });
 });

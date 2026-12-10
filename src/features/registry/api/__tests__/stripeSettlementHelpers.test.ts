@@ -3,6 +3,8 @@
 import { after } from 'next/server';
 import type Stripe from 'stripe';
 import {
+  assertRegistryGiftAccessTier,
+  assertStripeSettlementGiftAccessTier,
   buildOptionalAddressFields,
   buildStripeUnavailableResponse,
   mapStripeMetadataToContributor,
@@ -498,6 +500,118 @@ describe('stripeSettlementHelpers', () => {
       });
       expect(adminProjected.contributors?.[0]).not.toHaveProperty('email');
       expect(adminProjected.contributors?.[0]).not.toHaveProperty('addressLine1');
+    });
+  });
+
+  describe('Gift-access-tier authorization helpers', () => {
+    it('enforces PASSCODE_GUESTS and INVITED_HOUSEHOLDS tiers consistently in assertRegistryGiftAccessTier', () => {
+      // PASSCODE_GUESTS: rejects unauthenticated callers, allows passcode guests, verified households, and admins
+      expect(() =>
+        assertRegistryGiftAccessTier({
+          giftAccessTier: 'PASSCODE_GUESTS',
+          isAdmin: false,
+          isPasscodeGuest: false,
+          verifiedHouseholdCode: undefined,
+        })
+      ).toThrow(/wedding passcode/i);
+
+      expect(() =>
+        assertRegistryGiftAccessTier({
+          giftAccessTier: undefined,
+          isAdmin: false,
+          isPasscodeGuest: true,
+          verifiedHouseholdCode: undefined,
+        })
+      ).not.toThrow();
+
+      expect(() =>
+        assertRegistryGiftAccessTier({
+          giftAccessTier: 'PASSCODE_GUESTS',
+          isAdmin: false,
+          isPasscodeGuest: false,
+          verifiedHouseholdCode: 'HOUSE27',
+        })
+      ).not.toThrow();
+
+      // INVITED_HOUSEHOLDS: rejects passcode-only guests, allows verified households and admins
+      expect(() =>
+        assertRegistryGiftAccessTier({
+          giftAccessTier: 'INVITED_HOUSEHOLDS',
+          isAdmin: false,
+          isPasscodeGuest: true,
+          verifiedHouseholdCode: undefined,
+          actionDescription: 'making a card contribution',
+        })
+      ).toThrow(/verified household invitation code before making a card contribution/i);
+
+      expect(() =>
+        assertRegistryGiftAccessTier({
+          giftAccessTier: 'INVITED_HOUSEHOLDS',
+          isAdmin: false,
+          isPasscodeGuest: false,
+          verifiedHouseholdCode: 'HOUSE27',
+        })
+      ).not.toThrow();
+
+      expect(() =>
+        assertRegistryGiftAccessTier({
+          giftAccessTier: 'INVITED_HOUSEHOLDS',
+          isAdmin: true,
+          isPasscodeGuest: false,
+          verifiedHouseholdCode: undefined,
+        })
+      ).not.toThrow();
+    });
+
+    it('enforces INVITED_HOUSEHOLDS settlement checks while honoring verified PaymentIntent invitationCode metadata', () => {
+      // PASSCODE_GUESTS: allows settlement regardless of session/metadata
+      expect(() =>
+        assertStripeSettlementGiftAccessTier({
+          giftAccessTier: 'PASSCODE_GUESTS',
+          isAdmin: false,
+          verifiedHouseholdCode: undefined,
+          paymentIntentInvitationCode: undefined,
+        })
+      ).not.toThrow();
+
+      // INVITED_HOUSEHOLDS: rejects when admin, session code, and PaymentIntent invitationCode are all absent
+      expect(() =>
+        assertStripeSettlementGiftAccessTier({
+          giftAccessTier: 'INVITED_HOUSEHOLDS',
+          isAdmin: false,
+          verifiedHouseholdCode: undefined,
+          paymentIntentInvitationCode: '   ',
+        })
+      ).toThrow(/verified household invitation code before settling a card contribution/i);
+
+      // INVITED_HOUSEHOLDS: allows when PaymentIntent metadata carries a valid invitationCode
+      expect(() =>
+        assertStripeSettlementGiftAccessTier({
+          giftAccessTier: 'INVITED_HOUSEHOLDS',
+          isAdmin: false,
+          verifiedHouseholdCode: undefined,
+          paymentIntentInvitationCode: 'HOUSE27',
+        })
+      ).not.toThrow();
+
+      // INVITED_HOUSEHOLDS: allows for verified household session or admin
+      expect(() =>
+        assertStripeSettlementGiftAccessTier({
+          giftAccessTier: 'INVITED_HOUSEHOLDS',
+          isAdmin: false,
+          verifiedHouseholdCode: 'HOUSE27',
+          paymentIntentInvitationCode: undefined,
+        })
+      ).not.toThrow();
+
+      expect(() =>
+        assertStripeSettlementGiftAccessTier({
+          giftAccessTier: 'INVITED_HOUSEHOLDS',
+          isAdmin: true,
+          verifiedHouseholdCode: undefined,
+          paymentIntentInvitationCode: undefined,
+        })
+      ).not.toThrow();
     });
   });
 });

@@ -1841,5 +1841,80 @@ describe('POST /api/registry/contribute', () => {
         cancelToken: expect.any(String),
       });
     });
+
+    it('hardens Stripe paymentIntentId settlement under INVITED_HOUSEHOLDS while allowing intents with verified invitationCode metadata or verified household/admin callers', async () => {
+      (getAppConfig as jest.Mock).mockResolvedValue({
+        modules: ['registry', 'groupGifting'],
+        registryGiftAccessTier: 'INVITED_HOUSEHOLDS',
+      });
+      (getGuestInviteSession as jest.Mock).mockResolvedValue(null);
+
+      // 1. Tier 2 / unverified caller settling a PaymentIntent without invitationCode metadata -> HTTP 403
+      mockPaymentIntentsRetrieve.mockResolvedValueOnce({
+        id: 'pi_tier2_no_code',
+        client_secret: 'pi_tier2_no_code_secret',
+        status: 'succeeded',
+        currency: 'usd',
+        amount: 5000,
+        amount_received: 5000,
+        metadata: {
+          itemId: 'item-123',
+          baseAmount: '50.00',
+          coverFee: 'false',
+          contributorName: 'Passcode Guest',
+        },
+      });
+
+      const blockedRes = await POST(
+        new NextRequest('http://localhost:3000/api/registry/contribute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: 'item-123',
+            name: 'Passcode Guest',
+            amount: 50,
+            coverFee: false,
+            paymentIntentId: 'pi_tier2_no_code',
+            clientSecret: 'pi_tier2_no_code_secret',
+          }),
+        })
+      );
+      expect(blockedRes.status).toBe(403);
+      expect(registryService.contributeToItem).not.toHaveBeenCalled();
+
+      // 2. PaymentIntent minted with verified invitationCode metadata still settles even if session cookie expired
+      mockPaymentIntentsRetrieve.mockResolvedValueOnce({
+        id: 'pi_household_minted',
+        client_secret: 'pi_household_minted_secret',
+        status: 'succeeded',
+        currency: 'usd',
+        amount: 5000,
+        amount_received: 5000,
+        metadata: {
+          itemId: 'item-123',
+          baseAmount: '50.00',
+          coverFee: 'false',
+          contributorName: 'Invited Guest',
+          invitationCode: 'INVITE26',
+        },
+      });
+
+      const allowedByMetaRes = await POST(
+        new NextRequest('http://localhost:3000/api/registry/contribute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: 'item-123',
+            name: 'Invited Guest',
+            amount: 50,
+            coverFee: false,
+            paymentIntentId: 'pi_household_minted',
+            clientSecret: 'pi_household_minted_secret',
+          }),
+        })
+      );
+      expect(allowedByMetaRes.status).toBe(200);
+      expect(registryService.contributeToItem).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -2,6 +2,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { registryService } from '../service';
 import { ReconcilePaymentIntentSchema } from '../schemas';
 import {
+  assertStripeSettlementGiftAccessTier,
   mapStripeMetadataToContributor,
   projectViewerRegistryItem,
   resolveStripeClient,
@@ -13,6 +14,7 @@ import type { ReconciledContributionReceipt } from '../types';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { isAdminRequest } from '@/core/auth/auth.server';
+import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { calculateContributionAmounts } from '@/lib/stripe';
@@ -35,7 +37,11 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const data = await parseJsonRequestBody(request);
-  const [config, isAdmin] = await Promise.all([getAppConfig(), isAdminRequest(request)]);
+  const [config, isAdmin, guestSession] = await Promise.all([
+    getAppConfig(),
+    isAdminRequest(request),
+    getGuestInviteSession(request),
+  ]);
 
   if (!isFeatureEnabled('registry', config.modules)) {
     throw new ApiError(404, "Feature 'registry' is disabled");
@@ -98,6 +104,12 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const mapped = mapStripeMetadataToContributor(paymentIntent.metadata, { trimIdentity: true });
+  assertStripeSettlementGiftAccessTier({
+    giftAccessTier: config.registryGiftAccessTier,
+    isAdmin,
+    verifiedHouseholdCode: guestSession?.code,
+    paymentIntentInvitationCode: mapped.code,
+  });
   const updatedItem = await registryService.contributeToItem(resolvedItemId, {
     name: mapped.name,
     email: mapped.email,
