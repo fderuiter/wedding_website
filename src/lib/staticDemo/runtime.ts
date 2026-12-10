@@ -96,7 +96,22 @@ export function installStaticDemoFetchRouter(options?: {
     basePath: options?.basePath,
   });
 
-  const nativeFetch = window.fetch.bind(window);
+  const currentFetch = window.fetch as typeof window.fetch & {
+    __isDemoApiFetch?: boolean;
+    __getFallbackFetch?: () => typeof window.fetch;
+    __setFallbackFetch?: (nextFallback: typeof window.fetch) => void;
+  };
+  const getDemoFallback =
+    currentFetch.__isDemoApiFetch && typeof currentFetch.__getFallbackFetch === 'function'
+      ? currentFetch.__getFallbackFetch
+      : null;
+  const setDemoFallback =
+    currentFetch.__isDemoApiFetch && typeof currentFetch.__setFallbackFetch === 'function'
+      ? currentFetch.__setFallbackFetch
+      : null;
+  const layeredUnderDemoApi = Boolean(getDemoFallback && setDemoFallback);
+
+  const nativeFetch = getDemoFallback ? getDemoFallback() : window.fetch.bind(window);
   const wrappedFetch: typeof window.fetch = async (
     input: RequestInfo | URL,
     init?: RequestInit,
@@ -108,7 +123,11 @@ export function installStaticDemoFetchRouter(options?: {
     return nativeFetch(input, init);
   };
 
-  window.fetch = wrappedFetch;
+  if (setDemoFallback) {
+    setDemoFallback(wrappedFetch);
+  } else {
+    window.fetch = wrappedFetch;
+  }
 
   const handleDocumentClick = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0) return;
@@ -186,7 +205,21 @@ export function installStaticDemoFetchRouter(options?: {
   document.addEventListener('click', handleDocumentClick, true);
 
   const uninstall = () => {
-    window.fetch = nativeFetch;
+    const activeFetch = window.fetch as typeof window.fetch & {
+      __isDemoApiFetch?: boolean;
+      __getFallbackFetch?: () => typeof window.fetch;
+      __setFallbackFetch?: (nextFallback: typeof window.fetch) => void;
+    };
+    if (
+      activeFetch.__isDemoApiFetch &&
+      typeof activeFetch.__getFallbackFetch === 'function' &&
+      typeof activeFetch.__setFallbackFetch === 'function' &&
+      activeFetch.__getFallbackFetch() === wrappedFetch
+    ) {
+      activeFetch.__setFallbackFetch(nativeFetch);
+    } else if (window.fetch === wrappedFetch || !layeredUnderDemoApi) {
+      window.fetch = nativeFetch;
+    }
     HTMLFormElement.prototype.submit = originalFormSubmit;
     document.removeEventListener('click', handleDocumentClick, true);
     delete window.__STATIC_DEMO_INSTALLED__;

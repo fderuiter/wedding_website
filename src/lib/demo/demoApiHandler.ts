@@ -80,6 +80,12 @@ export async function dispatchDemoApiRequest(
   return routeDemoApiUrl(apiUrl, init, input);
 }
 
+type DemoApiWrappedFetch = typeof window.fetch & {
+  __isDemoApiFetch?: boolean;
+  __getFallbackFetch?: () => typeof window.fetch;
+  __setFallbackFetch?: (nextFallback: typeof window.fetch) => void;
+};
+
 export function installDemoFetchInterceptor(): () => void {
   if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
     return () => {};
@@ -87,16 +93,27 @@ export function installDemoFetchInterceptor(): () => void {
 
   activeInterceptCount += 1;
   if (activeInterceptCount === 1) {
-    originalFetchRef = window.fetch.bind(window);
-    const fallbackFetch = originalFetchRef;
+    let fallbackFetch = window.fetch.bind(window);
+    originalFetchRef = fallbackFetch;
 
-    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const wrappedFetch: DemoApiWrappedFetch = async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ): Promise<Response> => {
       const demoResponse = await dispatchDemoApiRequest(input, init);
       if (demoResponse) {
         return demoResponse;
       }
       return fallbackFetch(input, init);
     };
+    wrappedFetch.__isDemoApiFetch = true;
+    wrappedFetch.__getFallbackFetch = () => fallbackFetch;
+    wrappedFetch.__setFallbackFetch = (nextFallback: typeof window.fetch) => {
+      fallbackFetch = nextFallback;
+      originalFetchRef = nextFallback;
+    };
+
+    window.fetch = wrappedFetch;
   }
 
   return () => {

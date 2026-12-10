@@ -310,7 +310,12 @@ async function main() {
       serverProcess.signalCode === null
     ) {
       killed = true;
+      serverExitPromise = waitForChildProcessExit(serverProcess, 15000);
+      serverExitPromise.catch(() => undefined);
       serverProcess.kill('SIGTERM');
+    } else if (!serverExitPromise && serverProcess) {
+      serverExitPromise = waitForChildProcessExit(serverProcess, 15000);
+      serverExitPromise.catch(() => undefined);
     }
   };
 
@@ -374,8 +379,6 @@ async function main() {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    serverExitPromise = waitForChildProcessExit(serverProcess, 15000);
-    serverExitPromise.catch(() => undefined);
 
     serverProcess.stdout.on('data', (chunk) => {
       const text = chunk.toString();
