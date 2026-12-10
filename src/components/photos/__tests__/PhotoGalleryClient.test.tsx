@@ -1509,11 +1509,10 @@ describe('PhotoGalleryClient', () => {
           expect(screen.getByRole('dialog')).toHaveTextContent('Third Photo');
         });
 
-        // Close lightbox -> focus returns to Third Photo's updated thumbnail (index 1)
+        // Close lightbox -> restore real timers so framer-motion's module-captured rAF exit
+        // transition completes deterministically and focus returns to Third Photo's updated thumbnail (index 1)
+        jest.useRealTimers();
         fireEvent.keyDown(document, { key: 'Escape' });
-        await act(async () => {
-          await jest.advanceTimersByTimeAsync(500);
-        });
         await waitFor(() => {
           expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
           expect(document.activeElement).toBe(screen.getByTestId('photo-thumbnail-1'));
@@ -1594,7 +1593,11 @@ describe('PhotoGalleryClient', () => {
         });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-        // Resolve first fetch with p-2 evicted -> lightbox closes cleanly
+        // Restore real timers before resolving the eviction fetch so framer-motion's
+        // module-captured rAF exit transition progresses in sync with performance.now()
+        jest.useRealTimers();
+
+        // Resolve first fetch with p-2 evicted -> await eviction state commit, then verify lightbox closes cleanly
         await act(async () => {
           resolvePendingFetch?.({
             ok: true,
@@ -1605,16 +1608,17 @@ describe('PhotoGalleryClient', () => {
             }),
           } as unknown as Response);
         });
-        await act(async () => {
-          await jest.advanceTimersByTimeAsync(500);
+
+        await waitFor(() => {
+          expect(screen.queryByTestId('photo-thumbnail-1')).not.toBeInTheDocument();
         });
 
         await waitFor(() => {
           expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-          expect(screen.queryByTestId('photo-thumbnail-1')).not.toBeInTheDocument();
         });
       } finally {
         fetchSpy.mockRestore();
+        jest.useRealTimers();
         if (visibilityDescriptor) {
           Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
         }
@@ -1849,6 +1853,7 @@ describe('PhotoGalleryClient', () => {
 
     it('keeps Overlay lightbox anchored on the same photo URL when a 30s poll prepends photos, and closes with inert cleanup and focus handoff when the active slide is removed', async () => {
       jest.useFakeTimers();
+      let resolveEvictionFetch: ((value: Response) => void) | null = null;
       const fetchSpy = jest
         .spyOn(global, 'fetch')
         // Poll 1: prepend a newer approved guest photo
@@ -1870,15 +1875,13 @@ describe('PhotoGalleryClient', () => {
             activeIds: ['guest-new', 'guest-1', 'guest-2'],
           }),
         } as unknown as Response)
-        // Poll 2: remove the currently open slide ('guest-1')
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({
-            success: true,
-            photos: [],
-            activeIds: ['guest-new', 'guest-2'],
-          }),
-        } as unknown as Response);
+        // Poll 2: controllable fetch removing the currently open slide ('guest-1')
+        .mockImplementationOnce(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveEvictionFetch = resolve;
+            })
+        );
 
       try {
         render(
@@ -1948,8 +1951,9 @@ describe('PhotoGalleryClient', () => {
           '/uploads/guest-1.jpg'
         );
 
-        // Poll 2 (30s): guest-1 removed -> verify second request & updated gallery state,
-        // then flush exit transition and verify Overlay closes, inert clears, and focus hands off
+        // Poll 2 (30s): trigger second poll, restore real timers before resolving eviction so
+        // framer-motion's rAF exit transition completes deterministically, then verify Overlay closes,
+        // inert clears, and focus hands off
         await act(async () => {
           await jest.advanceTimersByTimeAsync(30_000);
         });
@@ -1959,6 +1963,20 @@ describe('PhotoGalleryClient', () => {
           expect.stringContaining('/api/photos?since='),
           expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' })
         );
+
+        jest.useRealTimers();
+
+        await act(async () => {
+          resolveEvictionFetch?.({
+            ok: true,
+            json: async () => ({
+              success: true,
+              photos: [],
+              activeIds: ['guest-new', 'guest-2'],
+            }),
+          } as unknown as Response);
+        });
+
         await waitFor(() => {
           expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
             'aria-label',
@@ -1969,11 +1987,6 @@ describe('PhotoGalleryClient', () => {
             'View Dance Floor, shared by Leo'
           );
           expect(screen.queryByTestId('photo-thumbnail-2')).not.toBeInTheDocument();
-        });
-
-        // Flush framer-motion exit transition and focus handoff timers after removal is committed
-        await act(async () => {
-          await jest.advanceTimersByTimeAsync(500);
         });
 
         await waitFor(() => {

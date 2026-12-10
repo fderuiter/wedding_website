@@ -1403,6 +1403,24 @@ jobs:
           PAGES_VERIFY_RESULT: ${{ needs.pages-verify.result }}
         run: |
           FAILED_JOBS=()
+          INVALID_FLAGS=()
+
+          validate_flag() {
+            local flag_name="$1"
+            local flag_value="$2"
+            if [ "$flag_value" != "true" ] && [ "$flag_value" != "false" ]; then
+              echo "${flag_name}: ${flag_value:-<missing>} (invalid run-plan flag)"
+              INVALID_FLAGS+=("${flag_name}=${flag_value:-<missing>}")
+            fi
+          }
+
+          validate_flag "APP_OR_TESTS" "${APP_OR_TESTS:-}"
+          validate_flag "DOCKER_OR_DEPS" "${DOCKER_OR_DEPS:-}"
+
+          if [ "${#INVALID_FLAGS[@]}" -gt 0 ]; then
+            echo "::error::CI verification gate failed closed: run-plan flags must be exactly 'true' or 'false' (got: ${INVALID_FLAGS[*]})."
+            exit 1
+          fi
 
           check_required() {
             local job_name="$1"
@@ -1422,11 +1440,14 @@ jobs:
               if [ "$job_result" != "success" ]; then
                 FAILED_JOBS+=("${job_name} (${job_result:-unknown})")
               fi
-            else
+            elif [ "$expected_run" = "false" ]; then
               echo "${job_name}: ${job_result} (skipped by path filter)"
               if [ "$job_result" != "skipped" ] && [ "$job_result" != "success" ]; then
                 FAILED_JOBS+=("${job_name} (${job_result:-unknown})")
               fi
+            else
+              echo "${job_name}: ${job_result} (invalid run-plan flag '${expected_run}')"
+              FAILED_JOBS+=("${job_name} (invalid flag: ${expected_run:-missing})")
             fi
           }
 

@@ -3899,4 +3899,265 @@ process.exit(1);
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
   });
+
+  it('fails closed in ci-complete when APP_OR_TESTS or DOCKER_OR_DEPS is missing, invalid, or expected-but-skipped while permitting intentional false skips', async () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const gateStep = ciJobs['ci-complete']?.steps?.find(
+      (step) => step.name === 'Verify All Required CI Quality Gates Succeeded'
+    );
+    expect(gateStep?.run).toBeDefined();
+    const gateScript = gateStep!.run!;
+
+    const baseSuccessEnv: Record<string, string> = {
+      APP_OR_TESTS: 'true',
+      DOCKER_OR_DEPS: 'true',
+      CHANGES_RESULT: 'success',
+      VERIFY_RESULT: 'success',
+      DOCS_BUILD_RESULT: 'success',
+      UNIT_TEST_RESULT: 'success',
+      UNIT_TEST_DB_RESULT: 'success',
+      NEXT_BUILD_RESULT: 'success',
+      BUILD_RESULT: 'success',
+      CONTAINER_ARM64_RESULT: 'success',
+      STORYBOOK_BUILD_RESULT: 'success',
+      STATIC_EXPORT_BUILD_RESULT: 'success',
+      E2E_TEST_RESULT: 'success',
+      A11Y_REPORT_RESULT: 'success',
+      PAGES_VERIFY_RESULT: 'success',
+    };
+
+    const runGate = (overrides: Record<string, string | undefined>) => {
+      const env: NodeJS.ProcessEnv = {
+        NODE_ENV: process.env.NODE_ENV,
+        PATH: process.env.PATH,
+        ...baseSuccessEnv,
+      };
+      for (const [key, value] of Object.entries(overrides)) {
+        if (value === undefined) {
+          delete env[key];
+        } else {
+          env[key] = value;
+        }
+      }
+      return runBashAsync(gateScript, { env });
+    };
+
+    // 1. Full run (all flags true, all jobs success) -> passes
+    const fullPass = await runGate({});
+    expect(fullPass.status).toBe(0);
+    expect(fullPass.stdout).toContain('All required CI verification gates passed.');
+
+    // 2. Missing APP_OR_TESTS or DOCKER_OR_DEPS -> fails closed even if conditional jobs are skipped
+    const missingAppFlag = await runGate({
+      APP_OR_TESTS: '',
+      UNIT_TEST_RESULT: 'skipped',
+      UNIT_TEST_DB_RESULT: 'skipped',
+      NEXT_BUILD_RESULT: 'skipped',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      E2E_TEST_RESULT: 'skipped',
+      A11Y_REPORT_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+    });
+    expect(missingAppFlag.status).not.toBe(0);
+    expect(missingAppFlag.stdout + missingAppFlag.stderr).toContain('APP_OR_TESTS=<missing>');
+
+    const unsetDockerFlag = await runGate({
+      DOCKER_OR_DEPS: undefined,
+      BUILD_RESULT: 'skipped',
+      CONTAINER_ARM64_RESULT: 'skipped',
+    });
+    expect(unsetDockerFlag.status).not.toBe(0);
+    expect(unsetDockerFlag.stdout + unsetDockerFlag.stderr).toContain('DOCKER_OR_DEPS=<missing>');
+
+    // 3. Invalid flag values -> fails closed even if conditional jobs are skipped
+    for (const badValue of ['yes', '1', 'TRUE', 'false ', 'null']) {
+      const invalidApp = await runGate({
+        APP_OR_TESTS: badValue,
+        UNIT_TEST_RESULT: 'skipped',
+      });
+      expect(invalidApp.status).not.toBe(0);
+      expect(invalidApp.stdout + invalidApp.stderr).toContain('failed closed');
+
+      const invalidDocker = await runGate({
+        DOCKER_OR_DEPS: badValue,
+        BUILD_RESULT: 'skipped',
+        CONTAINER_ARM64_RESULT: 'skipped',
+      });
+      expect(invalidDocker.status).not.toBe(0);
+      expect(invalidDocker.stdout + invalidDocker.stderr).toContain('failed closed');
+    }
+
+    // 4. Intentional false -> passes when filtered jobs are skipped, fails if a filtered job failed
+    const intentionalDocsOnly = await runGate({
+      APP_OR_TESTS: 'false',
+      DOCKER_OR_DEPS: 'false',
+      UNIT_TEST_RESULT: 'skipped',
+      UNIT_TEST_DB_RESULT: 'skipped',
+      NEXT_BUILD_RESULT: 'skipped',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      E2E_TEST_RESULT: 'skipped',
+      A11Y_REPORT_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+      BUILD_RESULT: 'skipped',
+      CONTAINER_ARM64_RESULT: 'skipped',
+    });
+    expect(intentionalDocsOnly.status).toBe(0);
+    expect(intentionalDocsOnly.stdout).toContain('All required CI verification gates passed.');
+
+    const intentionalFalseWithFailure = await runGate({
+      DOCKER_OR_DEPS: 'false',
+      BUILD_RESULT: 'failure',
+      CONTAINER_ARM64_RESULT: 'skipped',
+    });
+    expect(intentionalFalseWithFailure.status).not.toBe(0);
+    expect(intentionalFalseWithFailure.stdout + intentionalFalseWithFailure.stderr).toContain(
+      'build (failure)'
+    );
+
+    // 5. Expected-but-skipped (flag is true, but gated job was skipped) -> fails closed
+    const expectedAppSkipped = await runGate({
+      APP_OR_TESTS: 'true',
+      UNIT_TEST_RESULT: 'skipped',
+    });
+    expect(expectedAppSkipped.status).not.toBe(0);
+    expect(expectedAppSkipped.stdout + expectedAppSkipped.stderr).toContain('unit-test (skipped)');
+
+    const expectedDockerSkipped = await runGate({
+      DOCKER_OR_DEPS: 'true',
+      BUILD_RESULT: 'skipped',
+    });
+    expect(expectedDockerSkipped.status).not.toBe(0);
+    expect(expectedDockerSkipped.stdout + expectedDockerSkipped.stderr).toContain('build (skipped)');
+  });
+
+  it('validates deploy-provider.yml and publish-artifact.yml reusable caller contracts, schema concurrency, and OIDC/permissions across authorized callers', () => {
+    const parseFull = (yaml: string) =>
+      parseDocument(yaml, { version: '1.2', strict: true }).toJS() as {
+        on?: {
+          workflow_call?: {
+            inputs?: Record<string, { required?: boolean }>;
+            secrets?: Record<string, { required?: boolean }>;
+            outputs?: Record<string, { value?: string }>;
+          };
+        };
+        concurrency?: { group?: string; 'cancel-in-progress'?: boolean; queue?: string };
+        permissions?: Record<string, string>;
+        jobs?: Record<
+          string,
+          ParsedWorkflowJob & {
+            uses?: string;
+            with?: Record<string, unknown>;
+            secrets?: Record<string, unknown> | string;
+          }
+        >;
+      };
+
+    const deployProviderDoc = parseFull(deployProviderWorkflow);
+    const publishArtifactDoc = parseFull(publishWorkflow);
+    const deployDoc = parseFull(deployWorkflow);
+    const deployStageDoc = parseFull(deployStageWorkflow);
+    const rollbackDoc = parseFull(rollbackWorkflow);
+
+    // Neither reusable workflow uses the invalid concurrency.queue key that caused 0-job parse failures
+    expect(deployProviderDoc.concurrency?.queue).toBeUndefined();
+    expect(publishArtifactDoc.concurrency?.queue).toBeUndefined();
+    expect(deployStageDoc.concurrency?.queue).toBeUndefined();
+    expect(rollbackDoc.concurrency?.queue).toBeUndefined();
+
+    // Top-level least-privilege read-only permissions on both reusable workflows
+    expect(deployProviderDoc.permissions).toEqual({ contents: 'read' });
+    expect(publishArtifactDoc.permissions).toEqual({ contents: 'read' });
+
+    // Verify OIDC / attestation / package / deployment job permissions inside both reusable workflows
+    expect(publishArtifactDoc.jobs?.publish?.permissions).toEqual({
+      contents: 'read',
+      packages: 'write',
+      'id-token': 'write',
+      attestations: 'write',
+    });
+    expect(deployProviderDoc.jobs?.deploy?.permissions).toEqual({
+      actions: 'read',
+      contents: 'read',
+      packages: 'read',
+      attestations: 'read',
+      deployments: 'write',
+      'id-token': 'write',
+    });
+
+    const permRank: Record<string, number> = { none: 0, read: 1, write: 2 };
+
+    const verifyCallerContract = (
+      callerRaw: string,
+      callerDoc: ReturnType<typeof parseFull>,
+      callerJobId: string,
+      expectedUses: string,
+      calleeDoc: ReturnType<typeof parseFull>
+    ) => {
+      const callerJob = callerDoc.jobs?.[callerJobId];
+      expect(callerJob?.uses).toBe(expectedUses);
+
+      const wc = calleeDoc.on?.workflow_call;
+      const declaredInputs = wc?.inputs ?? {};
+      const declaredSecrets = wc?.secrets ?? {};
+      const declaredOutputs = Object.keys(wc?.outputs ?? {});
+
+      // All passed inputs/secrets must be declared on workflow_call, and all required inputs provided
+      const passedInputs = callerJob?.with ?? {};
+      for (const key of Object.keys(passedInputs)) {
+        expect(declaredInputs).toHaveProperty(key);
+      }
+      for (const [key, spec] of Object.entries(declaredInputs)) {
+        if (spec?.required) {
+          expect(passedInputs).toHaveProperty(key);
+        }
+      }
+
+      if (callerJob?.secrets && typeof callerJob.secrets === 'object') {
+        for (const key of Object.keys(callerJob.secrets)) {
+          expect(declaredSecrets).toHaveProperty(key);
+        }
+      }
+
+      // All referenced needs.<callerJobId>.outputs.<name> must be declared on workflow_call.outputs
+      const outputRefPattern = new RegExp(`needs\\.${callerJobId}\\.outputs\\.([a-zA-Z0-9_-]+)`, 'g');
+      let match: RegExpExecArray | null;
+      while ((match = outputRefPattern.exec(callerRaw)) !== null) {
+        expect(declaredOutputs).toContain(match[1]);
+      }
+
+      // Caller job permissions must cover every callee job's required permissions (including OIDC)
+      const callerPerms = callerJob?.permissions ?? callerDoc.permissions ?? {};
+      for (const calleeJob of Object.values(calleeDoc.jobs ?? {})) {
+        const calleePerms = calleeJob.permissions ?? calleeDoc.permissions ?? {};
+        for (const [scope, level] of Object.entries(calleePerms)) {
+          const callerLevel = callerPerms[scope] ?? 'none';
+          expect(permRank[callerLevel] ?? 0).toBeGreaterThanOrEqual(permRank[level] ?? 0);
+        }
+      }
+    };
+
+    verifyCallerContract(
+      deployWorkflow,
+      deployDoc,
+      'publish-artifact',
+      './.github/workflows/publish-artifact.yml',
+      publishArtifactDoc
+    );
+    verifyCallerContract(
+      deployStageWorkflow,
+      deployStageDoc,
+      'deploy-provider',
+      './.github/workflows/deploy-provider.yml',
+      deployProviderDoc
+    );
+    verifyCallerContract(
+      rollbackWorkflow,
+      rollbackDoc,
+      'redeploy',
+      './.github/workflows/deploy-provider.yml',
+      deployProviderDoc
+    );
+  });
 });
