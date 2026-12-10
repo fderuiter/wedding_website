@@ -2113,8 +2113,8 @@ const DEMO_RUNTIME_SOURCE_MODULES = [
   'src/components/layout/RootLayoutClient.tsx',
   'src/components/demo/DemoContext.tsx',
   'src/components/demo/DemoToolbar.tsx',
-  'src/lib/demo/demoStore.ts',
-  'src/lib/demo/demoApiHandler.ts',
+  'src/lib/staticDemo/store.ts',
+  'src/lib/staticDemo/runtime.ts',
   'src/lib/sampleData/builder.ts',
   'src/features/registry/components/SimulatedCardCheckout.tsx',
   'src/app/admin/setup/page.tsx',
@@ -2127,9 +2127,12 @@ const DEMO_RUNTIME_SPEC_DOCS = [
 ] as const;
 
 function extractDemoStorageKeyFromStore(rootDir: string): string | null {
-  const storePath = path.join(rootDir, 'src/lib/demo/demoStore.ts');
-  if (!fs.existsSync(storePath)) return null;
-  return extractConstStringValueFromSourceFile(getCachedSourceFile(storePath).sf, 'DEMO_STORAGE_KEY');
+  const typesPath = path.join(rootDir, 'src/lib/staticDemo/types.ts');
+  if (!fs.existsSync(typesPath)) return null;
+  return extractConstStringValueFromSourceFile(
+    getCachedSourceFile(typesPath).sf,
+    'STATIC_DEMO_STORAGE_KEY',
+  );
 }
 
 function verifyDemoRuntimeSpecContracts(
@@ -2178,7 +2181,7 @@ function verifyDemoRuntimeSpecContracts(
 
     if (demoStorageKey && !prose.includes(demoStorageKey)) {
       errors.push(
-        `${specRel}: Demo storage key "${demoStorageKey}" from src/lib/demo/demoStore.ts is not documented in ${specRel}`,
+        `${specRel}: Demo storage key "${demoStorageKey}" from src/lib/staticDemo/types.ts is not documented in ${specRel}`,
       );
     }
 

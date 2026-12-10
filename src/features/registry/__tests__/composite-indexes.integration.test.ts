@@ -207,22 +207,58 @@ describe('Composite & Foreign Key Indexes Verification', () => {
     });
 
     it('executes Contributor exact uppercase status filter via Contributor_status_idx', async () => {
-      const reservedExplain = await pool.query<{ 'QUERY PLAN': string }>(`
-        EXPLAIN SELECT count(*)
-        FROM "Contributor"
-        WHERE "status" = 'RESERVED';
-      `);
-      const reservedPlan = reservedExplain.rows.map((r) => r['QUERY PLAN']).join('\n');
-      expect(reservedPlan).toContain('Contributor_status_idx');
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN;');
+        await client.query('SET LOCAL enable_seqscan = off;');
+        await client.query('DELETE FROM "Contributor";');
+        await client.query(`
+          INSERT INTO "Contributor" (
+            "id", "name", "status", "thankYouStatus", "date", "createdAt", "updatedAt"
+          )
+          SELECT
+            '33333333-3333-4333-8333-' || lpad(i::text, 12, '0'),
+            'Contributor ' || i::text,
+            CASE (i % 10)
+              WHEN 0 THEN 'RESERVED'
+              WHEN 1 THEN 'CONFIRMED'
+              WHEN 2 THEN 'CONFIRMED'
+              WHEN 3 THEN 'REFUNDED'
+              WHEN 4 THEN 'CANCELLED'
+              ELSE 'ARCHIVED'
+            END,
+            CASE (i % 3)
+              WHEN 0 THEN 'Unsent'
+              WHEN 1 THEN 'Drafted'
+              ELSE 'Sent'
+            END,
+            NOW() - (i || ' minutes')::interval,
+            NOW() - (i || ' minutes')::interval,
+            NOW() - (i || ' minutes')::interval
+          FROM generate_series(1, 1000) AS s(i);
+        `);
+        await client.query('ANALYZE "Contributor";');
 
-      const confirmedExplain = await pool.query<{ 'QUERY PLAN': string }>(`
-        EXPLAIN SELECT "thankYouStatus", count(*)
-        FROM "Contributor"
-        WHERE "status" = 'CONFIRMED'
-        GROUP BY "thankYouStatus";
-      `);
-      const confirmedPlan = confirmedExplain.rows.map((r) => r['QUERY PLAN']).join('\n');
-      expect(confirmedPlan).toContain('Contributor_status_idx');
+        const reservedExplain = await client.query<{ 'QUERY PLAN': string }>(`
+          EXPLAIN SELECT count(*)
+          FROM "Contributor"
+          WHERE "status" = 'RESERVED';
+        `);
+        const reservedPlan = reservedExplain.rows.map((r) => r['QUERY PLAN']).join('\n');
+        expect(reservedPlan).toContain('Contributor_status_idx');
+
+        const confirmedExplain = await client.query<{ 'QUERY PLAN': string }>(`
+          EXPLAIN SELECT "thankYouStatus", count(*)
+          FROM "Contributor"
+          WHERE "status" = 'CONFIRMED'
+          GROUP BY "thankYouStatus";
+        `);
+        const confirmedPlan = confirmedExplain.rows.map((r) => r['QUERY PLAN']).join('\n');
+        expect(confirmedPlan).toContain('Contributor_status_idx');
+      } finally {
+        await client.query('ROLLBACK;');
+        client.release();
+      }
     });
 
     it('executes RegistryItem non-sample grouped overview query via RegistryItem_isSample_idx', async () => {

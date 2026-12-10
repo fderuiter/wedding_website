@@ -243,13 +243,13 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
     await seedAdminAndGuestAuthCookies(context);
 
     const studioPreviewRoutes = [
-      '/admin/dashboard/settings',
-      '/admin/dashboard/content',
-      '/admin/dashboard/wedding-party',
-      '/admin/dashboard/attractions',
+      { route: '/admin/dashboard/settings', expectedPreviewPath: '/' },
+      { route: '/admin/dashboard/content', expectedPreviewPath: '/' },
+      { route: '/admin/dashboard/wedding-party', expectedPreviewPath: '/wedding-party' },
+      { route: '/admin/dashboard/attractions', expectedPreviewPath: '/things-to-do' },
     ] as const;
 
-    for (const studioRoute of studioPreviewRoutes) {
+    for (const { route: studioRoute, expectedPreviewPath } of studioPreviewRoutes) {
       const studioPage = await context.newPage();
       try {
         await studioPage.goto(studioRoute, { waitUntil: 'domcontentloaded' });
@@ -257,6 +257,13 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
 
         const previewIframe = studioPage.locator('iframe[title="Live Preview"]');
         await expect(previewIframe).toBeVisible({ timeout: 15_000 });
+        await expect
+          .poll(async () => {
+            const src = await previewIframe.getAttribute('src');
+            if (!src) return null;
+            return new URL(src, studioPage.url()).pathname;
+          })
+          .toBe(expectedPreviewPath);
 
         const previewFrame = studioPage.frameLocator('iframe[title="Live Preview"]');
         await expect(previewFrame.getByRole('region', { name: 'Live Preview' })).toBeAttached({
@@ -265,15 +272,24 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
         await expect(previewFrame.locator('h1').first()).toBeVisible({
           timeout: 15_000,
         });
-        await expect
-          .poll(
-            async () =>
-              previewFrame
-                .locator('#home-main > section:first-child [style*="opacity"]')
-                .evaluateAll((els) => els.every((el) => Number(getComputedStyle(el).opacity) >= 0.99)),
-            { timeout: 10_000 }
-          )
-          .toBe(true);
+        if (expectedPreviewPath === '/') {
+          await expect(previewFrame.locator('#home-main')).toBeAttached({ timeout: 15_000 });
+          await expect
+            .poll(
+              async () =>
+                previewFrame
+                  .locator('#home-main > section:first-child [style*="opacity"]')
+                  .evaluateAll((els) => {
+                    const visibleEls = els.filter((el) => !el.closest('[aria-hidden="true"]'));
+                    return (
+                      visibleEls.length > 0 &&
+                      visibleEls.every((el) => Number(getComputedStyle(el).opacity) >= 0.99)
+                    );
+                  }),
+              { timeout: 10_000 }
+            )
+            .toBe(true);
+        }
         await expect(previewFrame.locator('main')).toHaveCount(0);
         await expect(previewFrame.locator('header')).toHaveCount(0);
         await expect(previewFrame.locator('footer')).toHaveCount(0);
@@ -451,6 +467,13 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
       }, mode);
 
       await expect(page.getByRole('heading', { level: 1, name: 'Wedding Registry' })).toBeVisible();
+      // SSR hydrates initialItems from the seeded E2E database (which has 0 registry items) with a 60s
+      // staleTime, so React Query skips the initial mount fetch. Triggering "Refresh Registry" invokes
+      // GET /api/registry/items against the Playwright route mock above without weakening SSR behavior.
+      const refreshRegistryBtn = page.getByRole('button', { name: 'Refresh Registry' });
+      if (await refreshRegistryBtn.isVisible()) {
+        await refreshRegistryBtn.click();
+      }
       await expect(page.getByTestId('registry-card').first()).toBeVisible({ timeout: 15000 });
       await expect
         .poll(async () =>

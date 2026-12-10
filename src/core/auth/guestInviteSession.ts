@@ -3,7 +3,6 @@ import { cookies, headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
-import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';
 import {
   buildHydratedGuestInvitation,
   getOrLoadGuestSession,
@@ -314,6 +313,7 @@ export async function issueGuestInviteSession<T extends GuestInviteSessionSubjec
       ),
       request
     );
+    const { buildGuestWorkspaceBootstrap } = await import('@/lib/guestPortalBootstrap');
     bootstrap = await buildGuestWorkspaceBootstrap(invite.code, request);
   }
 

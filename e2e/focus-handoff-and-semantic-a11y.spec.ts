@@ -425,7 +425,7 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       });
       expect(focusedInsideHeader).toBe(true);
 
-      // 4. GuestPortalClient Switch Household on /guest -> polite status + focus on #guest-invitation-code
+      // 4. GuestPortalClient Switch Household on /guest -> polite status + focus on default lookup input (#guest-full-name-input)
       await context.addCookies([
         {
           name: 'guest_invite_session',
@@ -441,9 +441,14 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       await portalSwitchBtn.focus();
       await portalSwitchBtn.click();
 
-      const inviteCodeInput = page.locator('#guest-invitation-code');
-      await expect(inviteCodeInput).toBeVisible();
-      await expect(inviteCodeInput).toBeFocused();
+      const fullNameInput = page.locator('#guest-full-name-input');
+      await expect(fullNameInput).toBeVisible();
+      await expect(fullNameInput).toBeFocused();
+
+      const enterInviteCodeTab = page.getByRole('tab', { name: /Enter Invite Code/i });
+      await expect(enterInviteCodeTab).toBeVisible();
+      await enterInviteCodeTab.click();
+      await expect(page.locator('#guest-invitation-code')).toBeVisible();
     } finally {
       await context.close();
       if (createdInvite?.id) {

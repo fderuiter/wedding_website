@@ -681,7 +681,7 @@ describe('verify-setup-guides contract check', () => {
       devSetupPath,
       fs
         .readFileSync(devSetupPath, 'utf8')
-        .replace(/src\/lib\/demo\/demoApiHandler\.ts/g, 'src/lib/demo/legacyMock.ts')
+        .replace(/src\/lib\/staticDemo\/runtime\.ts/g, 'src/lib/staticDemo/legacyMock.ts')
     );
 
     const readmePath = path.join(tempDir, 'README.md');
@@ -704,7 +704,7 @@ describe('verify-setup-guides contract check', () => {
         'src/app/project-info/ProjectInfoClient.tsx: Must prescribe "npm ci" rather than "npm install"',
         'src/app/project-info/ProjectInfoClient.tsx: Must link CONTRIBUTING.md to ".github/CONTRIBUTING.md"',
         '.github/CONTRIBUTING.md: "Run All Quality Checks" (npm run quality) summary must include "npm run build:export"',
-        'docs/developer-setup.md: Missing interactive demo runtime module documentation for "src/lib/demo/demoApiHandler.ts"',
+        'docs/developer-setup.md: Missing interactive demo runtime module documentation for "src/lib/staticDemo/runtime.ts"',
         'README.md: Must cross-link to canonical demo setup guide "docs/developer-setup.md" (verified via rewriteMarkdownLinks -> /development/developer-setup)',
       ])
     );

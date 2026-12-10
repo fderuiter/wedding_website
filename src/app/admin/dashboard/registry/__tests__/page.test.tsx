@@ -10,7 +10,7 @@ import type { RegistryItem } from '@/features/registry';
 import { checkAdminClient as mockCheckAdminClient } from '@/core/auth/auth.client';
 import { createMockMedia } from '@/testing/factories/mediaFactory';
 import { createMockContributor, createMockRegistryItem } from '@/testing/factories/registryFactory';
-import { setDemoRuntimeFlag } from '@/lib/demo/runtimeFlag';
+import { setStaticDemoRuntimeFlagForTests } from '@/lib/staticDemo/runtime';
 
 let capturedDragEndHandlers: Array<(_result: DropResult) => void> = [];
 let draggableRenderCount = 0;
@@ -115,7 +115,7 @@ function mockViewportMatchMedia(initialMatches: boolean) {
 beforeEach(() => {
   capturedDragEndHandlers = [];
   draggableRenderCount = 0;
-  setDemoRuntimeFlag(false);
+  setStaticDemoRuntimeFlagForTests(false);
   window.history.replaceState({}, '', '/admin/dashboard/registry');
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -128,7 +128,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  setDemoRuntimeFlag(false);
+  setStaticDemoRuntimeFlagForTests(null);
   window.history.replaceState({}, '', '/admin/dashboard/registry');
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -1292,7 +1292,7 @@ describe('AdminRegistryPage', () => {
   });
 
   it('routes Edit button to /registry/edit-item/fallback?id=<id> when demo runtime is active', async () => {
-    setDemoRuntimeFlag(true);
+    setStaticDemoRuntimeFlagForTests(true);
     try {
       const customDemoItem = createMockRegistryItem({
         ...mockItem,
@@ -1315,7 +1315,7 @@ describe('AdminRegistryPage', () => {
       );
       unmount();
     } finally {
-      setDemoRuntimeFlag(false);
+      setStaticDemoRuntimeFlagForTests(null);
     }
   });
 
@@ -1778,7 +1778,7 @@ describe('AdminRegistryPage', () => {
     liveRender.unmount();
 
     // Demo mode: includes sampleItem in summary KPIs
-    setDemoRuntimeFlag(true);
+    setStaticDemoRuntimeFlagForTests(true);
     renderWithProviders(
       <main>
         <AdminRegistryPage />

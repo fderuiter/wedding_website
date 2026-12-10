@@ -382,7 +382,6 @@ jobs:
           key: ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
           restore-keys: |
             ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
-            ${{ runner.os }}-jest-
       - name: Verify Prisma Migration Sync
         env:
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
@@ -476,7 +475,6 @@ jobs:
           key: buildkit-next-amd64-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'prisma/schema.prisma', 'src/**') }}
           restore-keys: |
             buildkit-next-amd64-${{ hashFiles('package-lock.json') }}-
-            buildkit-next-amd64-
 
       - name: Hydrate BuildKit Cache Mounts (amd64)
         env:
@@ -646,7 +644,6 @@ jobs:
           key: buildkit-next-arm64-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'prisma/schema.prisma', 'src/**') }}
           restore-keys: |
             buildkit-next-arm64-${{ hashFiles('package-lock.json') }}-
-            buildkit-next-arm64-
 
       - name: Hydrate BuildKit Cache Mounts (arm64)
         env:

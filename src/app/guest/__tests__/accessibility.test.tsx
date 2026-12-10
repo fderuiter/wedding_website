@@ -2,7 +2,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { ToastProvider } from '@/components/ui/ToastProvider';
-import GuestAddressPage from '../page';
+import GuestAddressPage from '../GuestPortalClient';
 
 expect.extend(toHaveNoViolations);
 

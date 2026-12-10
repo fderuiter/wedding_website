@@ -1166,7 +1166,7 @@ describe('PhotoGalleryClient', () => {
 
       // Advance 30s poll -> moderated-node-42 appears in Guest Uploads grid and clears pending receipt
       await act(async () => {
-        jest.advanceTimersByTime(30000);
+        await jest.advanceTimersByTimeAsync(30000);
       });
 
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -1241,7 +1241,7 @@ describe('PhotoGalleryClient', () => {
         // Hide tab before first 30s tick -> 0 requests while hidden
         visibilityState = 'hidden';
         await act(async () => {
-          jest.advanceTimersByTime(60_000);
+          await jest.advanceTimersByTimeAsync(60_000);
         });
         expect(fetchSpy).not.toHaveBeenCalled();
 
@@ -1267,13 +1267,13 @@ describe('PhotoGalleryClient', () => {
 
         // Timer was reset on catch-up: 29s later -> still 1 call
         await act(async () => {
-          jest.advanceTimersByTime(29_000);
+          await jest.advanceTimersByTimeAsync(29_000);
         });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
 
         // 1s later (30s after catch-up) -> next poll uses updated server cursor
         await act(async () => {
-          jest.advanceTimersByTime(1_000);
+          await jest.advanceTimersByTimeAsync(1_000);
         });
         expect(fetchSpy).toHaveBeenCalledTimes(2);
         expect(fetchSpy).toHaveBeenNthCalledWith(
@@ -1442,7 +1442,7 @@ describe('PhotoGalleryClient', () => {
 
         // Poll 1: p-1 evicted, p-0 inserted at index 0, p-2 caption edited at index 1, p-3 remains at index 2
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
 
         await waitFor(() => {
@@ -1466,7 +1466,7 @@ describe('PhotoGalleryClient', () => {
 
         // Poll 2: displayOrder moves p-3 to index 0 -> lightbox index shifts to 0 while staying anchored on Third Photo
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
 
         await waitFor(() => {
@@ -1487,7 +1487,7 @@ describe('PhotoGalleryClient', () => {
 
         // Poll 3: unknown activeId triggers one un-cursored /api/photos?includeQr=false resync
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
 
         await waitFor(() => {
@@ -1511,6 +1511,9 @@ describe('PhotoGalleryClient', () => {
 
         // Close lightbox -> focus returns to Third Photo's updated thumbnail (index 1)
         fireEvent.keyDown(document, { key: 'Escape' });
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(500);
+        });
         await waitFor(() => {
           expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
           expect(document.activeElement).toBe(screen.getByTestId('photo-thumbnail-1'));
@@ -1567,7 +1570,7 @@ describe('PhotoGalleryClient', () => {
         // Hide and restore after only 10s (<30s) -> no immediate catch-up poll
         visibilityState = 'hidden';
         await act(async () => {
-          jest.advanceTimersByTime(10_000);
+          await jest.advanceTimersByTimeAsync(10_000);
         });
         visibilityState = 'visible';
         await act(async () => {
@@ -1581,13 +1584,13 @@ describe('PhotoGalleryClient', () => {
 
         // Advance 20s more (total 30s) -> starts first fetch (remains pending)
         await act(async () => {
-          jest.advanceTimersByTime(20_000);
+          await jest.advanceTimersByTimeAsync(20_000);
         });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
 
         // Advance another 30s while first fetch is still in-flight -> concurrent fetch is skipped
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
 
@@ -1601,6 +1604,9 @@ describe('PhotoGalleryClient', () => {
               activeIds: ['p-1'],
             }),
           } as unknown as Response);
+        });
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(500);
         });
 
         await waitFor(() => {
@@ -1914,9 +1920,27 @@ describe('PhotoGalleryClient', () => {
 
         // Poll 1 (30s): guest-new prepended -> slide stays on guest-1 and counter updates to 2 / 3
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(fetchSpy).toHaveBeenNthCalledWith(
+          1,
+          expect.stringContaining('/api/photos?since='),
+          expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' })
+        );
         await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View Bouquet Toss, shared by Sam'
+          );
+          expect(screen.getByTestId('photo-thumbnail-1')).toHaveAttribute(
+            'aria-label',
+            'View Cake Cutting, shared by Maya'
+          );
+          expect(screen.getByTestId('photo-thumbnail-2')).toHaveAttribute(
+            'aria-label',
+            'View Dance Floor, shared by Leo'
+          );
           expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('2 / 3');
         });
         expect(screen.getByRole('dialog').querySelector('img')).toHaveAttribute(
@@ -1924,13 +1948,32 @@ describe('PhotoGalleryClient', () => {
           '/uploads/guest-1.jpg'
         );
 
-        // Poll 2 (30s): guest-1 removed -> Overlay closes, inert removed, focus moves to connected gallery control
+        // Poll 2 (30s): guest-1 removed -> verify second request & updated gallery state,
+        // then flush exit transition and verify Overlay closes, inert clears, and focus hands off
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
-        // Flush any framer-motion exit / focus handoff timers
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenNthCalledWith(
+          2,
+          expect.stringContaining('/api/photos?since='),
+          expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' })
+        );
+        await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View Bouquet Toss, shared by Sam'
+          );
+          expect(screen.getByTestId('photo-thumbnail-1')).toHaveAttribute(
+            'aria-label',
+            'View Dance Floor, shared by Leo'
+          );
+          expect(screen.queryByTestId('photo-thumbnail-2')).not.toBeInTheDocument();
+        });
+
+        // Flush framer-motion exit transition and focus handoff timers after removal is committed
         await act(async () => {
-          jest.advanceTimersByTime(500);
+          await jest.advanceTimersByTimeAsync(500);
         });
 
         await waitFor(() => {

@@ -327,42 +327,65 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     await expect(page.locator('body')).toContainText('KitchenAid Stand Mixer');
 
     const contributeEndpoint = withBasePath('/api/registry/contribute', DEMO_BASE_PATH);
-    const itemEndpoint = withBasePath('/api/registry/items/demo-classic-item-3', DEMO_BASE_PATH);
+    const targetItemId = 'reg-classic-3';
+    const itemEndpoint = withBasePath(`/api/registry/items/${targetItemId}`, DEMO_BASE_PATH);
 
-    const contributedAmount = await page.evaluate(async (endpoint) => {
-      const res = await window.fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          itemId: 'demo-classic-item-3',
-          purchaserName: 'Playwright Showcase Guest',
-          email: 'showcase@example.com',
-          amount: 125,
-          message: 'Excited for your espresso mornings!',
-        }),
-      });
-      const json = (await res.json()) as { amountContributed?: number };
-      return json.amountContributed ?? -1;
-    }, contributeEndpoint);
-    expect(contributedAmount).toBe(125);
+    const initialAmount = await page.evaluate(async (endpoint) => {
+      const res = await window.fetch(endpoint);
+      const json = (await res.json()) as {
+        amountContributed?: number;
+        data?: { amountContributed?: number };
+      };
+      return json.data?.amountContributed ?? json.amountContributed ?? -1;
+    }, itemEndpoint);
+    expect(initialAmount).toBeGreaterThanOrEqual(0);
+
+    const contributedAmount = await page.evaluate(
+      async ({ endpoint, itemId }) => {
+        const res = await window.fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId,
+            purchaserName: 'Playwright Showcase Guest',
+            email: 'showcase@example.com',
+            amount: 125,
+            message: 'Excited for your espresso mornings!',
+          }),
+        });
+        const json = (await res.json()) as {
+          amountContributed?: number;
+          data?: { amountContributed?: number };
+        };
+        return json.data?.amountContributed ?? json.amountContributed ?? -1;
+      },
+      { endpoint: contributeEndpoint, itemId: targetItemId }
+    );
+    expect(contributedAmount).toBe(initialAmount + 125);
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitForDemoHydration(page);
     const persistedAmount = await page.evaluate(async (endpoint) => {
       const res = await window.fetch(endpoint);
-      const json = (await res.json()) as { amountContributed?: number };
-      return json.amountContributed ?? -1;
+      const json = (await res.json()) as {
+        amountContributed?: number;
+        data?: { amountContributed?: number };
+      };
+      return json.data?.amountContributed ?? json.amountContributed ?? -1;
     }, itemEndpoint);
-    expect(persistedAmount).toBe(125);
+    expect(persistedAmount).toBe(initialAmount + 125);
     await page.screenshot({ path: '/tmp/pages-demo-registry.png', animations: 'disabled' });
 
     await page.getByTestId('demo-reset-button').click();
     const resetAmount = await page.evaluate(async (endpoint) => {
       const res = await window.fetch(endpoint);
-      const json = (await res.json()) as { amountContributed?: number };
-      return json.amountContributed ?? -1;
+      const json = (await res.json()) as {
+        amountContributed?: number;
+        data?: { amountContributed?: number };
+      };
+      return json.data?.amountContributed ?? json.amountContributed ?? -1;
     }, itemEndpoint);
-    expect(resetAmount).toBe(0);
+    expect(resetAmount).toBe(initialAmount);
 
     // First-Run Setup Wizard Persona & Accessibility
     await page.getByTestId('demo-persona-setup').click();

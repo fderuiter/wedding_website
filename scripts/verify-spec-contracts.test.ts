@@ -694,13 +694,18 @@ export function isProtectedRoute() { return false; }
     );
     writeFixture(
       tempDir,
-      'src/lib/demo/demoStore.ts',
-      "const DEMO_STORAGE_KEY = 'wedding_showcase_demo_v1';\nexport function hydrateDemoStateFromStorage() { return DEMO_STORAGE_KEY; }\n",
+      'src/lib/staticDemo/types.ts',
+      "export const STATIC_DEMO_STORAGE_KEY = 'wedding_static_demo_v2';\n",
     );
     writeFixture(
       tempDir,
-      'src/lib/demo/demoApiHandler.ts',
-      'export function installDemoFetchInterceptor() { return () => {}; }\n',
+      'src/lib/staticDemo/store.ts',
+      "import { STATIC_DEMO_STORAGE_KEY } from './types';\nexport function createDemoStore() { return STATIC_DEMO_STORAGE_KEY; }\n",
+    );
+    writeFixture(
+      tempDir,
+      'src/lib/staticDemo/runtime.ts',
+      'export function ensureStaticDemoRuntime() { return () => {}; }\n',
     );
     writeFixture(
       tempDir,
@@ -722,8 +727,8 @@ export function isProtectedRoute() { return false; }
       '# Demo Runtime Spec',
       '- Build with `npm run build:export`.',
       '- Layout: `RootLayoutClient` in [src/components/layout/RootLayoutClient.tsx](src/components/layout/RootLayoutClient.tsx), `DemoProvider` in [src/components/demo/DemoContext.tsx](src/components/demo/DemoContext.tsx), and `DemoToolbar` in [src/components/demo/DemoToolbar.tsx](src/components/demo/DemoToolbar.tsx).',
-      '- Store: `wedding_showcase_demo_v1` via `hydrateDemoStateFromStorage` in [src/lib/demo/demoStore.ts](src/lib/demo/demoStore.ts) and `buildArchetypeSeedData` in [src/lib/sampleData/builder.ts](src/lib/sampleData/builder.ts).',
-      '- Interceptor & Checkout: `installDemoFetchInterceptor` in [src/lib/demo/demoApiHandler.ts](src/lib/demo/demoApiHandler.ts), `SimulatedCardCheckout` in [src/features/registry/components/SimulatedCardCheckout.tsx](src/features/registry/components/SimulatedCardCheckout.tsx), and `AdminSetupPage` in [src/app/admin/setup/page.tsx](src/app/admin/setup/page.tsx).',
+      '- Store: `wedding_static_demo_v2` via `createDemoStore` in [src/lib/staticDemo/store.ts](src/lib/staticDemo/store.ts) and `buildArchetypeSeedData` in [src/lib/sampleData/builder.ts](src/lib/sampleData/builder.ts).',
+      '- Runtime & Checkout: `ensureStaticDemoRuntime` in [src/lib/staticDemo/runtime.ts](src/lib/staticDemo/runtime.ts), `SimulatedCardCheckout` in [src/features/registry/components/SimulatedCardCheckout.tsx](src/features/registry/components/SimulatedCardCheckout.tsx), and `AdminSetupPage` in [src/app/admin/setup/page.tsx](src/app/admin/setup/page.tsx).',
     ].join('\n');
 
     writeFixture(tempDir, 'ARCHITECTURE.md', completeSpecLines);
@@ -745,12 +750,12 @@ export function isProtectedRoute() { return false; }
       'DEPLOYMENT.md: Interactive demo runtime module "src/components/layout/RootLayoutClient.tsx" is not documented in DEPLOYMENT.md',
       'DEPLOYMENT.md: Interactive demo runtime module "src/components/demo/DemoContext.tsx" is not documented in DEPLOYMENT.md',
       'DEPLOYMENT.md: Interactive demo runtime module "src/components/demo/DemoToolbar.tsx" is not documented in DEPLOYMENT.md',
-      'DEPLOYMENT.md: Interactive demo runtime module "src/lib/demo/demoStore.ts" is not documented in DEPLOYMENT.md',
-      'DEPLOYMENT.md: Interactive demo runtime module "src/lib/demo/demoApiHandler.ts" is not documented in DEPLOYMENT.md',
+      'DEPLOYMENT.md: Interactive demo runtime module "src/lib/staticDemo/store.ts" is not documented in DEPLOYMENT.md',
+      'DEPLOYMENT.md: Interactive demo runtime module "src/lib/staticDemo/runtime.ts" is not documented in DEPLOYMENT.md',
       'DEPLOYMENT.md: Interactive demo runtime module "src/lib/sampleData/builder.ts" is not documented in DEPLOYMENT.md',
       'DEPLOYMENT.md: Interactive demo runtime module "src/features/registry/components/SimulatedCardCheckout.tsx" is not documented in DEPLOYMENT.md',
       'DEPLOYMENT.md: Interactive demo runtime module "src/app/admin/setup/page.tsx" is not documented in DEPLOYMENT.md',
-      'DEPLOYMENT.md: Demo storage key "wedding_showcase_demo_v1" from src/lib/demo/demoStore.ts is not documented in DEPLOYMENT.md',
+      'DEPLOYMENT.md: Demo storage key "wedding_static_demo_v2" from src/lib/staticDemo/types.ts is not documented in DEPLOYMENT.md',
       'DEPLOYMENT.md: Static showcase export script "build:export" from package.json is not documented in DEPLOYMENT.md',
     ]);
   });

@@ -22,41 +22,47 @@ import {
   invalidateSampleDataCaches,
 } from '@/lib/adminCacheSync';
 import {
-  consumePrimedDemoFetchInterceptor,
-  installDemoFetchInterceptor,
-  primeDemoRuntimeForMount,
-} from '@/lib/demo/demoApiHandler';
-import { DEMO_SHIPPING_ADDRESS } from '@/lib/demo/demoSeed';
-import {
-  applyDemoSampleSelection,
-  findDemoGuestByCode,
-  getActiveArchetypeDataset,
-  getDemoState,
-  hydrateDemoStateFromStorage,
-  resetDemoState,
-  setDemoArchetype,
-  setDemoGuestSession,
-  setDemoPersona,
-  setDemoRuntimeActive,
-  setDemoSetupAuthenticated,
-  setDemoThemePreset,
-  setDemoToolbarCollapsed,
-  subscribeDemoState,
-  updateDemoConfigOverrides,
-  type DemoPersona,
-  type DemoStoreState,
-} from '@/lib/demo/demoStore';
+  findStaticDemoGuestByCode,
+  installStaticDemoFetchRouter,
+} from '@/lib/staticDemo/runtime';
+import { projectActiveDataset } from '@/lib/staticDemo/dtoMappers';
+import { buildArchetypeSeedSnapshot, DEMO_SHIPPING_ADDRESS } from '@/lib/staticDemo/seeds';
+import type {
+  DemoPersona,
+  StaticDemoSnapshot,
+  StaticDemoStore,
+} from '@/lib/staticDemo/types';
 import type { DemoContextValue } from './DemoContext';
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-let serverSnapshot: DemoStoreState | null = null;
-function getServerDemoSnapshot(): DemoStoreState {
+let serverSnapshot: StaticDemoSnapshot | null = null;
+function getServerDemoSnapshot(): StaticDemoSnapshot {
   if (!serverSnapshot) {
-    serverSnapshot = getDemoState();
+    const seed = buildArchetypeSeedSnapshot('classic');
+    seed.persona = 'guest';
+    seed.isAdminAuthenticated = false;
+    serverSnapshot = seed;
   }
   return serverSnapshot;
+}
+
+function getActiveStore(): StaticDemoStore | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  return window.__STATIC_DEMO_INSTALLED__?.store ?? installStaticDemoFetchRouter();
+}
+
+function subscribeActiveStore(listener: () => void): () => void {
+  const store = getActiveStore();
+  return store ? store.subscribe(listener) : () => {};
+}
+
+function getClientDemoSnapshot(): StaticDemoSnapshot {
+  const store = getActiveStore();
+  return store ? store.getSnapshot() : getServerDemoSnapshot();
 }
 
 export default function ActiveDemoProvider({
@@ -72,68 +78,74 @@ export default function ActiveDemoProvider({
   const { setPreviewConfig } = useTheme();
   const toast = useOptionalToast();
 
+  // Synchronously ensure the single staticDemo fetch router is installed before
+  // any child useLayoutEffect or useEffect fires an /api/* request on cold start.
   if (typeof window !== 'undefined') {
-    primeDemoRuntimeForMount();
+    installStaticDemoFetchRouter();
   }
 
   useIsomorphicLayoutEffect(() => {
-    hydrateDemoStateFromStorage();
-    setDemoRuntimeActive(true);
-    const uninstallFetch =
-      consumePrimedDemoFetchInterceptor() ?? installDemoFetchInterceptor();
+    installStaticDemoFetchRouter();
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.staticDemo = 'true';
     }
     return () => {
-      uninstallFetch();
-      setDemoRuntimeActive(false);
+      if (typeof window !== 'undefined') {
+        window.__STATIC_DEMO_INSTALLED__?.uninstall();
+      }
       if (typeof document !== 'undefined') {
         delete document.documentElement.dataset.staticDemo;
       }
     };
   }, []);
 
-  const storeState = useSyncExternalStore(
-    subscribeDemoState,
-    getDemoState,
-    getServerDemoSnapshot
+  const snapshot = useSyncExternalStore(
+    subscribeActiveStore,
+    getClientDemoSnapshot,
+    getServerDemoSnapshot,
   );
+
+  const activeDataset = useMemo(() => {
+    return projectActiveDataset(snapshot);
+  }, [snapshot]);
 
   // Sync active themePreset and color overrides into ThemeProvider live stylesheet
   useEffect(() => {
     if (typeof setPreviewConfig !== 'function') return;
-    const exportTokens = getServerExportTokens(storeState.themePreset);
-    const dataset = getActiveArchetypeDataset();
+    const exportTokens = getServerExportTokens(snapshot.themePreset);
     setPreviewConfig({
-      themePreset: storeState.themePreset,
+      themePreset: snapshot.themePreset,
       colorPrimary:
-        storeState.configOverrides.colorPrimary || exportTokens.colorPrimary,
+        snapshot.configOverrides.colorPrimary || exportTokens.colorPrimary,
       colorSecondary:
-        storeState.configOverrides.colorSecondary || exportTokens.colorSecondary,
+        snapshot.configOverrides.colorSecondary || exportTokens.colorSecondary,
       fontHeading: exportTokens.fontHeading,
       fontBody: exportTokens.fontBody,
       contactEmail:
-        storeState.configOverrides.contactEmail ?? dataset.siteConfig.contactEmail,
-      isMessagingActive: storeState.configOverrides.isMessagingActive !== false,
-      themeTokens: storeState.configOverrides.themeTokens ?? {},
-      scene3dConfig: storeState.configOverrides.scene3dConfig ?? DEFAULT_SCENE3D_CONFIG,
+        snapshot.configOverrides.contactEmail ?? activeDataset.siteConfig.contactEmail,
+      isMessagingActive: snapshot.configOverrides.isMessagingActive !== false,
+      themeTokens: snapshot.configOverrides.themeTokens ?? {},
+      scene3dConfig: snapshot.configOverrides.scene3dConfig ?? DEFAULT_SCENE3D_CONFIG,
     });
   }, [
     setPreviewConfig,
-    storeState.archetype,
-    storeState.themePreset,
-    storeState.configOverrides.colorPrimary,
-    storeState.configOverrides.colorSecondary,
-    storeState.configOverrides.contactEmail,
-    storeState.configOverrides.isMessagingActive,
-    storeState.configOverrides.themeTokens,
-    storeState.configOverrides.scene3dConfig,
-    storeState.resetCounter,
+    snapshot.activeArchetype,
+    snapshot.themePreset,
+    snapshot.configOverrides.colorPrimary,
+    snapshot.configOverrides.colorSecondary,
+    snapshot.configOverrides.contactEmail,
+    snapshot.configOverrides.isMessagingActive,
+    snapshot.configOverrides.themeTokens,
+    snapshot.configOverrides.scene3dConfig,
+    snapshot.resetCounter,
+    activeDataset.siteConfig.contactEmail,
   ]);
 
   // Refresh cached queries whenever active archetype, modules, or resetCounter changes
   useEffect(() => {
-    const dataset = getActiveArchetypeDataset();
+    const store = getActiveStore();
+    if (!store) return;
+    const dataset = projectActiveDataset(store.getSnapshot());
     queryClient.setQueriesData(
       { queryKey: ['registry-items'] },
       {
@@ -142,7 +154,7 @@ export default function ActiveDemoProvider({
         page: 1,
         limit: Math.max(100, dataset.registryItems.length),
         totalPages: 1,
-      }
+      },
     );
     void queryClient.invalidateQueries({ queryKey: ['admin-registry'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-wedding-party'] });
@@ -168,57 +180,58 @@ export default function ActiveDemoProvider({
     void invalidateSampleDataCaches();
   }, [
     queryClient,
-    storeState.archetype,
-    storeState.activeModules,
-    storeState.resetCounter,
+    snapshot.activeArchetype,
+    snapshot.activeModules,
+    snapshot.resetCounter,
   ]);
 
   const handleSetPersona = useCallback(
     (nextPersona: DemoPersona) => {
-      setDemoPersona(nextPersona);
+      getActiveStore()?.setPersona(nextPersona);
       if (nextPersona === 'guest' && pathname?.startsWith('/admin')) {
         router.push('/');
       }
     },
-    [pathname, router]
+    [pathname, router],
   );
 
   const handleSetArchetype = useCallback((nextArchetype: ArchetypeId) => {
-    setDemoArchetype(nextArchetype);
+    getActiveStore()?.switchArchetype(nextArchetype);
   }, []);
 
   const handleSetThemePreset = useCallback((nextPreset: ThemePreset) => {
-    setDemoThemePreset(nextPreset);
+    getActiveStore()?.setThemePreset(nextPreset);
   }, []);
 
   const handleSetToolbarCollapsed = useCallback((collapsed: boolean) => {
-    setDemoToolbarCollapsed(collapsed);
+    getActiveStore()?.setToolbarCollapsed(collapsed);
   }, []);
 
   const handleSetSetupAuthenticated = useCallback((authenticated: boolean) => {
-    setDemoSetupAuthenticated(authenticated);
+    getActiveStore()?.setSetupAuthenticated(authenticated);
   }, []);
 
   const handleUpdateConfigOverrides = useCallback(
     (overrides: Partial<PublicAppConfig>) => {
-      updateDemoConfigOverrides(overrides);
+      getActiveStore()?.updateConfigOverrides(overrides);
     },
-    []
+    [],
   );
 
   const handleApplySampleSelection = useCallback(
     (nextArchetype: ArchetypeId, modules: string[]) => {
-      applyDemoSampleSelection(nextArchetype, modules);
+      getActiveStore()?.applySampleSelection(nextArchetype, modules);
     },
-    []
+    [],
   );
 
   const handleValidateInviteCode = useCallback((rawCode: string) => {
-    const matched = findDemoGuestByCode(rawCode);
+    const matched = findStaticDemoGuestByCode(rawCode);
     if (!matched) return null;
-    setDemoGuestSession({
-      invitationCode: matched.code,
+    getActiveStore()?.setGuestSession({
+      code: matched.code,
       guestName: matched.guestName,
+      sessionType: 'invite',
     });
     return {
       valid: true,
@@ -228,8 +241,11 @@ export default function ActiveDemoProvider({
   }, []);
 
   const handleResetDemo = useCallback(() => {
-    resetDemoState();
-    const freshDataset = getActiveArchetypeDataset();
+    const store = getActiveStore();
+    const freshSnapshot = store?.reset('classic');
+    const freshDataset = freshSnapshot
+      ? projectActiveDataset(freshSnapshot)
+      : projectActiveDataset(getServerDemoSnapshot());
     queryClient.setQueriesData(
       { queryKey: ['registry-items'] },
       {
@@ -238,7 +254,7 @@ export default function ActiveDemoProvider({
         page: 1,
         limit: Math.max(100, freshDataset.registryItems.length),
         totalPages: 1,
-      }
+      },
     );
     if (typeof setPreviewConfig === 'function') {
       const classicTokens = getServerExportTokens('classic');
@@ -257,27 +273,23 @@ export default function ActiveDemoProvider({
     }
     toast?.addToast(
       'Demo reset to default Invited Guest role, Classic Celebration archetype, and Classic theme.',
-      'info'
+      'info',
     );
   }, [pathname, queryClient, router, setPreviewConfig, toast]);
-
-  const activeDataset = useMemo(() => {
-    return getActiveArchetypeDataset(storeState);
-  }, [storeState]);
 
   const contextValue = useMemo<DemoContextValue>(
     () => ({
       isDemoMode: true,
-      persona: storeState.persona,
-      archetype: storeState.archetype,
-      themePreset: storeState.themePreset,
-      isToolbarCollapsed: storeState.isToolbarCollapsed,
-      setupAuthenticated: storeState.setupAuthenticated,
-      configOverrides: storeState.configOverrides,
-      activeModules: storeState.activeModules,
+      persona: snapshot.persona,
+      archetype: snapshot.activeArchetype,
+      themePreset: snapshot.themePreset,
+      isToolbarCollapsed: snapshot.isToolbarCollapsed,
+      setupAuthenticated: snapshot.setupAuthenticated,
+      configOverrides: snapshot.configOverrides,
+      activeModules: snapshot.activeModules,
       activeDataset,
       shippingAddress: DEMO_SHIPPING_ADDRESS,
-      resetCounter: storeState.resetCounter,
+      resetCounter: snapshot.resetCounter,
       setPersona: handleSetPersona,
       setArchetype: handleSetArchetype,
       setThemePreset: handleSetThemePreset,
@@ -289,14 +301,14 @@ export default function ActiveDemoProvider({
       resetDemo: handleResetDemo,
     }),
     [
-      storeState.persona,
-      storeState.archetype,
-      storeState.themePreset,
-      storeState.isToolbarCollapsed,
-      storeState.setupAuthenticated,
-      storeState.configOverrides,
-      storeState.activeModules,
-      storeState.resetCounter,
+      snapshot.persona,
+      snapshot.activeArchetype,
+      snapshot.themePreset,
+      snapshot.isToolbarCollapsed,
+      snapshot.setupAuthenticated,
+      snapshot.configOverrides,
+      snapshot.activeModules,
+      snapshot.resetCounter,
       activeDataset,
       handleSetPersona,
       handleSetArchetype,
@@ -307,7 +319,7 @@ export default function ActiveDemoProvider({
       handleApplySampleSelection,
       handleValidateInviteCode,
       handleResetDemo,
-    ]
+    ],
   );
 
   return (

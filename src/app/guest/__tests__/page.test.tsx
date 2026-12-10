@@ -1,7 +1,7 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
-import GuestAddressPage from '../page';
+import GuestAddressPage from '../GuestPortalClient';
 import { ThemeProvider } from '@/components/ThemeProvider';
 
 expect.extend(toHaveNoViolations);

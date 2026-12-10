@@ -492,11 +492,16 @@ export async function handleRegistryCheckoutAndSessionRoutes(
           ? process.env.GUEST_PASSCODE.trim().toUpperCase()
           : '';
       if (code === 'WEDDING2026' || (envPasscode && code === envPasscode)) {
-        return wrapMiddlewareJson({
+        const payload = {
           valid: false,
           reason: 'shared_passcode',
           error:
             'That looks like the shared site passcode rather than your personal household invitation code. Please check your invitation card or email for your household code.',
+        };
+        return wrapMiddlewareJson({
+          success: true,
+          ...payload,
+          data: payload,
         });
       }
       return errorJson(404, 'Invalid invitation code.');

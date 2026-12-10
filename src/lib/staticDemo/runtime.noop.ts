@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { InvitationCodeDTO } from '@/features/registry';
 import type {
   StaticDemoPageOverrides,
   StaticDemoSavedSetupConfig,
@@ -27,6 +27,18 @@ export function completeStaticDemoSetup(): void {
   // No-op in standalone server builds
 }
 
-export function StaticDemoMount(_props: { queryClient?: QueryClient }) {
+export function isStaticDemoRuntimeActive(): boolean {
+  return false;
+}
+
+export function setStaticDemoRuntimeFlagForTests(_active: boolean | null): void {
+  // No-op in standalone server builds
+}
+
+export function isStaticDemoAdminSession(): boolean {
+  return false;
+}
+
+export function findStaticDemoGuestByCode(_rawCode: string): InvitationCodeDTO | null {
   return null;
 }

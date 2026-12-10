@@ -704,7 +704,7 @@ export async function handleThankYouWorkflowRoutes(
       return errorJson(400, 'Contributor ID is required');
     }
 
-    if (method === 'PATCH') {
+    if (method === 'PATCH' || method === 'PUT') {
       const body = await readJsonBody(request);
       const confirmVerifiedPayment = body.confirmVerifiedPayment === true;
       const updated = store.mutate((draft) => {

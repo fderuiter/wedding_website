@@ -1,32 +1,23 @@
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
 import { normalizePartyTags } from '@/utils/invitationValidation';
-import { dispatchDemoApiRequest } from '@/lib/demo/demoApiHandler';
-import {
-  getActiveArchetypeDataset,
-  getDemoState,
-  hydrateDemoStateFromStorage,
-  isDemoAdminSession,
-  resetDemoState,
-  setDemoArchetype,
-  setDemoGuestSession,
-  setDemoPersona,
-  setDemoRuntimeActive,
-  setDemoSetupAuthenticated,
-  subscribeDemoState,
-  type DemoGuestSession,
-  type DemoPersona,
-} from '@/lib/demo/demoStore';
 import { createStaticDemoRouter, type StaticDemoRequestHandler } from '@/lib/staticDemo/router';
 import { createDemoStore } from '@/lib/staticDemo/store';
 import {
+  LEGACY_DEMO_STORAGE_KEY,
   STATIC_DEMO_STORAGE_KEY,
+  type DemoPersona,
   type StaticDemoStore,
 } from '@/lib/staticDemo/types';
 
 export type ExplorerMode = 'sandbox' | 'external';
 export type SandboxPersona = DemoPersona;
 
-export const DEMO_SHOWCASE_STORAGE_KEY = 'wedding_showcase_demo_v1';
+export interface DemoGuestSession {
+  invitationCode: string;
+  guestName: string;
+}
+
+export const DEMO_SHOWCASE_STORAGE_KEY = STATIC_DEMO_STORAGE_KEY;
 export { STATIC_DEMO_STORAGE_KEY };
 
 export interface SandboxStateSnapshot {
@@ -71,9 +62,9 @@ function isAddressCollectionOnly(partyTags: unknown): boolean {
   return normalizePartyTags(partyTags).includes('address-collection');
 }
 
-function findDefaultArchetypeGuestSession(): DemoGuestSession | null {
-  const dataset = getActiveArchetypeDataset();
-  const primaryHousehold = dataset.guests.find(
+function findDefaultArchetypeGuestSession(store: StaticDemoStore): DemoGuestSession | null {
+  const snap = store.getSnapshot();
+  const primaryHousehold = snap.invitationCode.find(
     (guest) => !isAddressCollectionOnly(guest.partyTags)
   );
   if (!primaryHousehold) return null;
@@ -83,19 +74,22 @@ function findDefaultArchetypeGuestSession(): DemoGuestSession | null {
   };
 }
 
-function ensureStaticDemoBridgeInstalled(): StaticDemoStore | null {
+function ensureStaticDemoBridgeInstalled(): InstalledStaticDemoGlobal | null {
   if (typeof window === 'undefined') return null;
   if (window.__STATIC_DEMO_INSTALLED__?.store) {
-    return window.__STATIC_DEMO_INSTALLED__.store;
+    return window.__STATIC_DEMO_INSTALLED__;
   }
 
-  const store = createDemoStore({ syncAdminLocalStorage: true });
+  const store = createDemoStore({
+    initialPersona: 'guest',
+    syncAdminLocalStorage: true,
+  });
   const routeRequest = createStaticDemoRouter({
     store,
     mode: 'browser',
   });
 
-  window.__STATIC_DEMO_INSTALLED__ = {
+  const installed: InstalledStaticDemoGlobal = {
     store,
     routeRequest,
     uninstall: () => {
@@ -105,64 +99,20 @@ function ensureStaticDemoBridgeInstalled(): StaticDemoStore | null {
     },
   };
 
-  return store;
+  window.__STATIC_DEMO_INSTALLED__ = installed;
+  return installed;
 }
 
-function readSavedStorageFlags(): { hasShowcaseSaved: boolean; hasStaticSaved: boolean } {
-  if (typeof window === 'undefined') {
-    return { hasShowcaseSaved: false, hasStaticSaved: false };
-  }
-  try {
-    return {
-      hasShowcaseSaved: Boolean(window.localStorage.getItem(DEMO_SHOWCASE_STORAGE_KEY)),
-      hasStaticSaved: Boolean(window.localStorage.getItem(STATIC_DEMO_STORAGE_KEY)),
-    };
-  } catch {
-    return { hasShowcaseSaved: false, hasStaticSaved: false };
-  }
-}
-
-function reconcileStoresFromStorage(
-  staticStore: StaticDemoStore | null,
-  flags: { hasShowcaseSaved: boolean; hasStaticSaved: boolean }
-): void {
-  if (typeof window === 'undefined') return;
-
-  if (flags.hasShowcaseSaved) {
-    hydrateDemoStateFromStorage();
-    return;
-  }
-
-  if (flags.hasStaticSaved && staticStore) {
-    const snap = staticStore.getSnapshot();
-    const derivedPersona: SandboxPersona = snap.isSetupMode
-      ? 'setup'
-      : snap.isAdminAuthenticated
-        ? 'admin'
-        : 'guest';
-    setDemoArchetype(snap.activeArchetype);
-    setDemoSetupAuthenticated(Boolean(snap.isSetupMode && snap.isAdminAuthenticated));
-    setDemoPersona(derivedPersona);
-    if (snap.guestSession) {
-      setDemoGuestSession({
-        invitationCode: snap.guestSession.code,
-        guestName: snap.guestSession.guestName,
-      });
-    }
-    return;
-  }
-
-  resetDemoState();
-  setDemoRuntimeActive(true);
-  setDemoPersona('guest');
-}
-
-function seedDefaultGuestSessionIfNeeded(): void {
-  const state = getDemoState();
-  if (state.persona === 'guest' && !state.guestSession) {
-    const defaultSession = findDefaultArchetypeGuestSession();
+function seedDefaultGuestSessionIfNeeded(store: StaticDemoStore): void {
+  const snap = store.getSnapshot();
+  if (snap.persona === 'guest' && !snap.guestSession) {
+    const defaultSession = findDefaultArchetypeGuestSession(store);
     if (defaultSession) {
-      setDemoGuestSession(defaultSession);
+      store.setGuestSession({
+        code: defaultSession.invitationCode,
+        guestName: defaultSession.guestName,
+        sessionType: 'invite',
+      });
     }
   }
 }
@@ -307,52 +257,58 @@ export interface ApiExplorerSandboxController {
   destroy: () => void;
 }
 
-function buildSnapshot(): SandboxStateSnapshot {
-  const state = getDemoState();
+function buildSnapshot(store: StaticDemoStore): SandboxStateSnapshot {
+  const snap = store.getSnapshot();
   return {
-    persona: state.persona,
-    archetype: state.archetype,
-    isAdminSession: isDemoAdminSession(),
-    setupAuthenticated: state.setupAuthenticated,
-    guestSession: state.guestSession ? { ...state.guestSession } : null,
-    resetCounter: state.resetCounter,
+    persona: snap.persona,
+    archetype: snap.activeArchetype,
+    isAdminSession: snap.isAdminAuthenticated,
+    setupAuthenticated: snap.setupAuthenticated,
+    guestSession: snap.guestSession
+      ? {
+        invitationCode: snap.guestSession.code,
+        guestName: snap.guestSession.guestName,
+      }
+      : null,
+    resetCounter: snap.resetCounter,
   };
 }
 
 export function createApiExplorerSandbox(): ApiExplorerSandboxController {
-  const initialStorageFlags = readSavedStorageFlags();
-  const staticStore = ensureStaticDemoBridgeInstalled();
-  setDemoRuntimeActive(true);
-  reconcileStoresFromStorage(staticStore, initialStorageFlags);
-  seedDefaultGuestSessionIfNeeded();
+  let installed = ensureStaticDemoBridgeInstalled();
+  let activeStore: StaticDemoStore =
+    installed?.store ?? createDemoStore({ initialPersona: 'guest', syncAdminLocalStorage: true });
+  let activeRouter: StaticDemoRequestHandler =
+    installed?.routeRequest ?? createStaticDemoRouter({ store: activeStore, mode: 'browser' });
+
+  seedDefaultGuestSessionIfNeeded(activeStore);
 
   const listeners = new Set<(snapshot: SandboxStateSnapshot) => void>();
   const notify = () => {
-    const snap = buildSnapshot();
+    const snap = buildSnapshot(activeStore);
     for (const listener of listeners) {
       listener(snap);
     }
   };
 
-  const unsubscribeDemo = subscribeDemoState(notify);
+  let unsubscribeStore = activeStore.subscribe(notify);
 
   const handleStorageEvent = (event: StorageEvent) => {
     if (
       event.key === null ||
-      event.key === DEMO_SHOWCASE_STORAGE_KEY ||
-      event.key === STATIC_DEMO_STORAGE_KEY
+      event.key === STATIC_DEMO_STORAGE_KEY ||
+      event.key === LEGACY_DEMO_STORAGE_KEY
     ) {
-      const flags = readSavedStorageFlags();
-      const freshStaticStore = createDemoStore({ syncAdminLocalStorage: true });
+      unsubscribeStore();
+      activeStore = createDemoStore({ initialPersona: 'guest', syncAdminLocalStorage: true });
+      activeRouter = createStaticDemoRouter({ store: activeStore, mode: 'browser' });
       if (typeof window !== 'undefined' && window.__STATIC_DEMO_INSTALLED__) {
-        window.__STATIC_DEMO_INSTALLED__.store = freshStaticStore;
-        window.__STATIC_DEMO_INSTALLED__.routeRequest = createStaticDemoRouter({
-          store: freshStaticStore,
-          mode: 'browser',
-        });
+        window.__STATIC_DEMO_INSTALLED__.store = activeStore;
+        window.__STATIC_DEMO_INSTALLED__.routeRequest = activeRouter;
+        installed = window.__STATIC_DEMO_INSTALLED__;
       }
-      reconcileStoresFromStorage(freshStaticStore, flags);
-      seedDefaultGuestSessionIfNeeded();
+      seedDefaultGuestSessionIfNeeded(activeStore);
+      unsubscribeStore = activeStore.subscribe(notify);
       notify();
     }
   };
@@ -363,37 +319,31 @@ export function createApiExplorerSandbox(): ApiExplorerSandboxController {
 
   return {
     getSnapshot(): SandboxStateSnapshot {
-      return buildSnapshot();
+      return buildSnapshot(activeStore);
     },
 
     setPersona(persona: SandboxPersona): SandboxStateSnapshot {
       if (persona === 'admin') {
-        setDemoPersona('admin');
+        activeStore.setPersona('admin');
       } else if (persona === 'setup') {
-        setDemoSetupAuthenticated(false);
-        setDemoPersona('setup');
+        activeStore.setSetupAuthenticated(false);
+        activeStore.setPersona('setup');
       } else {
-        setDemoSetupAuthenticated(false);
-        setDemoPersona('guest');
-        if (!getDemoState().guestSession) {
-          const defaultSession = findDefaultArchetypeGuestSession();
-          if (defaultSession) {
-            setDemoGuestSession(defaultSession);
-          }
-        }
+        activeStore.setSetupAuthenticated(false);
+        activeStore.setPersona('guest');
+        seedDefaultGuestSessionIfNeeded(activeStore);
       }
-      return buildSnapshot();
+      return buildSnapshot(activeStore);
     },
 
     resetState(): SandboxStateSnapshot {
-      resetDemoState();
-      setDemoRuntimeActive(true);
-      seedDefaultGuestSessionIfNeeded();
-      return buildSnapshot();
+      activeStore.reset('classic');
+      activeStore.setPersona('guest');
+      seedDefaultGuestSessionIfNeeded(activeStore);
+      return buildSnapshot(activeStore);
     },
 
     async executeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-      setDemoRuntimeActive(true);
       const normalizedUrl = normalizeSandboxRequestUrl(input);
       if (!normalizedUrl) {
         return errorEnvelopeResponse(
@@ -406,7 +356,7 @@ export function createApiExplorerSandbox(): ApiExplorerSandboxController {
       const method = readInitMethod(input, init);
       const sanitizedInit = sanitizeRequestInit(method, init);
       const path = normalizedUrl.pathname;
-      const state = getDemoState();
+      const snap = activeStore.getSnapshot();
 
       if (path === '/api/admin/login' && method === 'POST') {
         const body = readJsonPayload(sanitizedInit);
@@ -414,7 +364,7 @@ export function createApiExplorerSandbox(): ApiExplorerSandboxController {
         if (!rawPassword) {
           return errorEnvelopeResponse(400, 'VALIDATION_ERROR', 'Admin password is required.');
         }
-        setDemoPersona('admin');
+        activeStore.setPersona('admin');
         return new Response(JSON.stringify({ success: true, authenticated: true }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -423,10 +373,10 @@ export function createApiExplorerSandbox(): ApiExplorerSandboxController {
 
       if (path === '/api/admin/setup' && method === 'POST') {
         const body = readJsonPayload(sanitizedInit);
-        if (state.persona === 'guest') {
+        if (snap.persona === 'guest') {
           return errorEnvelopeResponse(403, 'FORBIDDEN', 'Site is already initialized.');
         }
-        if (state.persona === 'setup' && !state.setupAuthenticated) {
+        if (snap.persona === 'setup' && !snap.setupAuthenticated) {
           const password = typeof body.password === 'string' ? body.password.trim() : '';
           if (!password) {
             return errorEnvelopeResponse(
@@ -439,7 +389,7 @@ export function createApiExplorerSandbox(): ApiExplorerSandboxController {
       }
 
       if (path.startsWith('/api/admin/') && !PUBLIC_ADMIN_AUTH_PATHS.has(path)) {
-        if (!isDemoAdminSession()) {
+        if (!snap.isAdminAuthenticated) {
           return errorEnvelopeResponse(
             401,
             'UNAUTHORIZED',
@@ -448,7 +398,7 @@ export function createApiExplorerSandbox(): ApiExplorerSandboxController {
         }
       }
 
-      const response = await dispatchDemoApiRequest(normalizedUrl.toString(), sanitizedInit);
+      const response = await activeRouter(new Request(normalizedUrl.toString(), sanitizedInit));
       if (response) {
         return response;
       }
@@ -468,7 +418,7 @@ export function createApiExplorerSandbox(): ApiExplorerSandboxController {
     },
 
     destroy(): void {
-      unsubscribeDemo();
+      unsubscribeStore();
       listeners.clear();
       if (typeof window !== 'undefined') {
         window.removeEventListener('storage', handleStorageEvent);
