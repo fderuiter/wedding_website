@@ -1154,6 +1154,166 @@ describe('InvitationCodeAdminService', () => {
         'Alex Rivera-Smith: Herb Salmon; Taylor New: Filet; Casey Two: Kids Pasta (kids)'
       );
     });
+
+    it('syncs persisted and returned mealSummary on primary-only rename for a parent-only RSVP with meals', async () => {
+      let currentInvite: Record<string, any> = {
+        id: 'inv-legacy-primary',
+        code: 'LEGPRIM1',
+        guestName: 'Alex Rivera',
+        plusOneAllocations: 1,
+        plusOneFirstName: 'Jordan',
+        plusOneLastName: 'Old',
+        extraFields: {
+          attendanceStatus: 'attending',
+          plusOneCount: 1,
+          plusOneNames: ['Jordan Old'],
+          mealSummary: 'Alex Rivera: Herb Salmon; Jordan Old: Filet',
+        },
+      };
+      const currentRsvp: Record<string, any> = {
+        id: 'rsvp-legacy-primary',
+        invitationCodeId: 'inv-legacy-primary',
+        subEventId: 'se-rec',
+        status: 'attending',
+        plusOneCount: 1,
+        dietaryNotes: '',
+        mealSelections: ['m-salmon', 'm-filet'],
+        customAnswers: {},
+        plusOneNames: ['Jordan Old'],
+        subEvent: {
+          id: 'se-rec',
+          title: 'Reception',
+          mealOptions: [
+            { id: 'm-salmon', label: 'Herb Salmon', dietaryTags: [] },
+            { id: 'm-filet', label: 'Filet', dietaryTags: [] },
+          ],
+          customQuestions: [],
+        },
+      };
+
+      const rsvpUpdateMock = jest.fn();
+      const inviteUpdateMock = jest.fn().mockImplementation(({ data }: any) => {
+        currentInvite = { ...currentInvite, ...data };
+        return Promise.resolve({ ...currentInvite });
+      });
+      const txMock = {
+        ...mockPrismaClient,
+        invitationCode: {
+          findUnique: jest.fn().mockImplementation(() => Promise.resolve({ ...currentInvite })),
+          update: inviteUpdateMock,
+        },
+        subEventRsvp: {
+          findMany: jest.fn().mockImplementation(() => Promise.resolve([{ ...currentRsvp }])),
+          update: rsvpUpdateMock,
+        },
+        snapshotVersion: { create: jest.fn().mockResolvedValue({}) },
+      };
+      mockPrismaClient.$transaction = jest.fn((cb: any) => cb(txMock));
+
+      const updated = await service.update('inv-legacy-primary', {
+        guestName: 'Alex Rivera-Smith',
+      });
+
+      expect(rsvpUpdateMock).not.toHaveBeenCalled();
+      expect(inviteUpdateMock).toHaveBeenCalledWith({
+        where: { id: 'inv-legacy-primary' },
+        data: expect.objectContaining({
+          extraFields: expect.objectContaining({
+            mealSummary: 'Alex Rivera-Smith: Herb Salmon; Jordan Old: Filet',
+            plusOneNames: ['Jordan Old'],
+          }),
+        }),
+      });
+      expect((currentInvite.extraFields as Record<string, unknown>).mealSummary).toBe(
+        'Alex Rivera-Smith: Herb Salmon; Jordan Old: Filet'
+      );
+      expect((updated.extraFields as Record<string, unknown>).mealSummary).toBe(
+        'Alex Rivera-Smith: Herb Salmon; Jordan Old: Filet'
+      );
+    });
+
+    it('syncs persisted and returned extraFields.plusOneNames on companion rename for a parent-only RSVP without meals', async () => {
+      let currentInvite: Record<string, any> = {
+        id: 'inv-legacy-comp',
+        code: 'LEGCOMP1',
+        guestName: 'Alex Rivera',
+        plusOneAllocations: 1,
+        plusOneFirstName: 'Jordan',
+        plusOneLastName: 'Old',
+        extraFields: {
+          attendanceStatus: 'attending',
+          plusOneCount: 1,
+          plusOneNames: ['Jordan Old'],
+        },
+      };
+      const currentRsvp: Record<string, any> = {
+        id: 'rsvp-legacy-comp',
+        invitationCodeId: 'inv-legacy-comp',
+        subEventId: 'se-ceremony',
+        status: 'attending',
+        plusOneCount: 1,
+        dietaryNotes: '',
+        mealSelections: [],
+        customAnswers: {},
+        plusOneNames: ['Jordan Old'],
+        subEvent: {
+          id: 'se-ceremony',
+          title: 'Ceremony',
+          mealOptions: [],
+          customQuestions: [],
+        },
+      };
+
+      const rsvpUpdateMock = jest.fn().mockImplementation(({ data }: any) => {
+        Object.assign(currentRsvp, data);
+        return Promise.resolve({ ...currentRsvp });
+      });
+      const inviteUpdateMock = jest.fn().mockImplementation(({ data }: any) => {
+        currentInvite = { ...currentInvite, ...data };
+        return Promise.resolve({ ...currentInvite });
+      });
+      const txMock = {
+        ...mockPrismaClient,
+        invitationCode: {
+          findUnique: jest.fn().mockImplementation(() => Promise.resolve({ ...currentInvite })),
+          update: inviteUpdateMock,
+        },
+        subEventRsvp: {
+          findMany: jest.fn().mockImplementation(() => Promise.resolve([{ ...currentRsvp }])),
+          update: rsvpUpdateMock,
+        },
+        snapshotVersion: { create: jest.fn().mockResolvedValue({}) },
+      };
+      mockPrismaClient.$transaction = jest.fn((cb: any) => cb(txMock));
+
+      const updated = await service.update('inv-legacy-comp', {
+        plusOneFirstName: 'Taylor',
+        plusOneLastName: 'New',
+      });
+
+      expect(rsvpUpdateMock).toHaveBeenCalledWith({
+        where: { id: 'rsvp-legacy-comp' },
+        data: {
+          plusOneNames: ['Taylor New'],
+        },
+      });
+      expect(inviteUpdateMock).toHaveBeenCalledWith({
+        where: { id: 'inv-legacy-comp' },
+        data: expect.objectContaining({
+          plusOneFirstName: 'Taylor',
+          plusOneLastName: 'New',
+          extraFields: expect.objectContaining({
+            plusOneNames: ['Taylor New'],
+          }),
+        }),
+      });
+      expect((currentInvite.extraFields as Record<string, unknown>).plusOneNames).toEqual([
+        'Taylor New',
+      ]);
+      expect((updated.extraFields as Record<string, unknown>).plusOneNames).toEqual([
+        'Taylor New',
+      ]);
+    });
   });
 
   describe('set-based batch fallbacks and parameter chunking', () => {

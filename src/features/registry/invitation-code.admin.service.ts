@@ -1313,6 +1313,8 @@ export interface LegacyCompanionSyncHint {
 
 export interface ReconcileSubEventRsvpsOptions {
   legacyCompanionSyncByInviteId?: Map<string, LegacyCompanionSyncHint>;
+  syncLegacyPrimaryProjection?: boolean;
+  syncLegacyCompanionProjection?: boolean;
 }
 
 function arraysEqualStrings(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
@@ -1497,31 +1499,44 @@ export async function reconcileSubEventRsvpsFromMembersInTx(
           mealSelections: nextMealSelections,
         });
       }
-    } else if (options?.legacyCompanionSyncByInviteId?.has(invId)) {
-      const hint = options.legacyCompanionSyncByInviteId.get(invId)!;
-      if (rsvp.status !== 'attending' || (rsvp.plusOneCount ?? 0) <= 0) continue;
-      const rNames = normalizePlusOneNames(rsvp.plusOneNames);
-      while (rNames.length < rsvp.plusOneCount) {
-        rNames.push('');
-      }
-      let changed = false;
-      if (hint.nextCompanion0) {
-        if (!rNames[0] || rNames[0] === hint.oldCompanion0) {
-          rNames[0] = hint.nextCompanion0;
-          changed = true;
+    } else {
+      let legacyRsvpChanged = false;
+      if (options?.legacyCompanionSyncByInviteId?.has(invId)) {
+        const hint = options.legacyCompanionSyncByInviteId.get(invId)!;
+        if (rsvp.status === 'attending' && (rsvp.plusOneCount ?? 0) > 0) {
+          const rNames = normalizePlusOneNames(rsvp.plusOneNames);
+          while (rNames.length < rsvp.plusOneCount) {
+            rNames.push('');
+          }
+          if (hint.nextCompanion0) {
+            if (!rNames[0] || rNames[0] === hint.oldCompanion0) {
+              if (rNames[0] !== hint.nextCompanion0) {
+                rNames[0] = hint.nextCompanion0;
+                legacyRsvpChanged = true;
+              }
+            }
+          } else if (rNames[0] && (!hint.oldCompanion0 || rNames[0] === hint.oldCompanion0)) {
+            rNames[0] = '';
+            legacyRsvpChanged = true;
+          }
+          if (legacyRsvpChanged) {
+            updates.push({
+              id: rsvp.id,
+              plusOneNames: rNames,
+            });
+          }
         }
-      } else if (rNames[0] && (!hint.oldCompanion0 || rNames[0] === hint.oldCompanion0)) {
-        rNames[0] = '';
-        changed = true;
       }
-      if (changed) {
-        updates.push({
-          id: rsvp.id,
-          plusOneNames: rNames,
-        });
-        if (invId && normalizeMealSelections(rsvp.mealSelections).length > 0) {
-          resyncInvitationCodeIdSet.add(invId);
-        }
+
+      const hasLegacyMeals = normalizeMealSelections(rsvp.mealSelections).length > 0;
+      const shouldResyncLegacyForPrimary =
+        Boolean(options?.syncLegacyPrimaryProjection) && hasLegacyMeals;
+      const shouldResyncLegacyForCompanion =
+        Boolean(options?.syncLegacyCompanionProjection) ||
+        (legacyRsvpChanged && hasLegacyMeals);
+
+      if (invId && (shouldResyncLegacyForPrimary || shouldResyncLegacyForCompanion)) {
+        resyncInvitationCodeIdSet.add(invId);
       }
     }
   }
@@ -1927,6 +1942,15 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         }
       }
 
+      const extraObj = parseExtraObject(record.extraFields);
+      const hasExistingLegacyCompanionProjection =
+        Array.isArray(extraObj.plusOneNames) || Array.isArray(extraObj.eventRsvps);
+      const hasPrimaryNameChange =
+        'guestName' in processedData ||
+        (normalizedMembers !== undefined && normalizedMembers.length > 0);
+      const hasCompanionNameChange =
+        hasExplicitPlusOneColumns ||
+        (normalizedMembers !== undefined && normalizedMembers.length > 0);
       const touchesSyncedIdentityFields =
         didMutateHouseholdIdentity ||
         'guestName' in processedData ||
@@ -1940,7 +1964,12 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           txRepo.client,
           [record.id],
           author,
-          { legacyCompanionSyncByInviteId }
+          {
+            legacyCompanionSyncByInviteId,
+            syncLegacyPrimaryProjection: hasPrimaryNameChange,
+            syncLegacyCompanionProjection:
+              hasCompanionNameChange && hasExistingLegacyCompanionProjection,
+          }
         );
         const resynced = resyncedById.get(record.id);
         if (resynced) {
@@ -2100,7 +2129,10 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           const resyncedById = await reconcileAndResyncInvitationRsvpsInTx(
             txRepo.client,
             validIds,
-            author
+            author,
+            {
+              syncLegacyPrimaryProjection: 'guestName' in processedData,
+            }
           );
           for (const rec of validRecords) {
             const resynced = resyncedById.get(rec.id);
@@ -2595,7 +2627,9 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             existingMembersByInviteId
           );
           await projectHouseholdScalarsBatchInTx(tx, refreshedById, reconciledByInviteId);
-          await reconcileAndResyncInvitationRsvpsInTx(tx, updatedIds, author);
+          await reconcileAndResyncInvitationRsvpsInTx(tx, updatedIds, author, {
+            syncLegacyPrimaryProjection: true,
+          });
         }
       }
 
