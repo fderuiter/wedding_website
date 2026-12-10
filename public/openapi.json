@@ -20989,6 +20989,10 @@
                             "additionalProperties": true
                           }
                         },
+                        "submittedRsvpCountsByEvent": {
+                          "type": "object",
+                          "additionalProperties": true
+                        },
                         "pagination": {
                           "type": "object",
                           "additionalProperties": true
@@ -21001,6 +21005,7 @@
                       "required": [
                         "subEvents",
                         "invitationCodes",
+                        "submittedRsvpCountsByEvent",
                         "pagination",
                         "filterOptions"
                       ]

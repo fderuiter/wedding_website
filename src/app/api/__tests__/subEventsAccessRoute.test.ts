@@ -22,6 +22,7 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
     mockGetAccessMatrix.mockResolvedValue({
       subEvents: [],
       invitationCodes: [],
+      submittedRsvpCountsByEvent: {},
       pagination: { total: 0, page: 1, limit: 25, totalPages: 0 },
       filterOptions: { partyTags: [], partyGroups: [], householdNames: [] },
     });
@@ -48,6 +49,7 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
     mockGetAccessMatrix.mockResolvedValue({
       subEvents: [{ id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: ['inv-1'] }],
       invitationCodes: [{ id: 'inv-1', code: 'VIP1', guestName: 'Alice', allowedSubEventIds: ['se-1'] }],
+      submittedRsvpCountsByEvent: {},
       pagination: { total: 1, page: 2, limit: 50, totalPages: 1 },
       filterOptions: { partyTags: ['VIP'], partyGroups: [], householdNames: [] },
     });
@@ -76,6 +78,7 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
     mockGetAccessMatrix.mockResolvedValue({
       subEvents: [{ id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: ['inv-1'] }],
       invitationCodes: [{ id: 'inv-1', code: 'VIP1', guestName: 'Alice', allowedSubEventIds: ['se-1'] }],
+      submittedRsvpCountsByEvent: {},
       pagination: { total: 1, page: 1, limit: 25, totalPages: 1 },
       filterOptions: { partyTags: ['VIP'], partyGroups: [], householdNames: [] },
     });

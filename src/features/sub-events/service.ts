@@ -2854,6 +2854,7 @@ export class SubEventService {
     let rawHouseholdNames: string[] = [];
     let rawPartyTags: string[] = [];
     let rawRsvpsByInvitationCodeId: Record<string, any[]> = {};
+    const submittedRsvpCountsByEvent: Record<string, number> = {};
     let total = 0;
 
     if (isStaticExportBuild()) {
@@ -2889,15 +2890,28 @@ export class SubEventService {
       rawPartyGroups = seed.guests.map((g) => g.partyGroup || '');
       rawHouseholdNames = seed.guests.map((g) => g.householdName || '');
       rawPartyTags = seed.guests.flatMap((g) => g.partyTags || []);
+      const filteredGuestIdSet = new Set(filteredGuests.map((g) => g.id));
       for (const se of seed.subEvents) {
+        const seenSubmittedIds = new Set<string>();
         for (const r of se.rsvps) {
           const existing = rawRsvpsByInvitationCodeId[r.invitationCodeId] ?? [];
           existing.push(r);
           rawRsvpsByInvitationCodeId[r.invitationCodeId] = existing;
+          if (
+            filteredGuestIdSet.has(r.invitationCodeId) &&
+            (r.status === 'attending' || r.status === 'declined') &&
+            !seenSubmittedIds.has(r.invitationCodeId)
+          ) {
+            seenSubmittedIds.add(r.invitationCodeId);
+          }
+        }
+        if (seenSubmittedIds.size > 0) {
+          submittedRsvpCountsByEvent[se.id] = seenSubmittedIds.size;
         }
       }
     } else if (typeof this.client.$queryRaw === 'function') {
       const where: Record<string, unknown> = {};
+      const filteredSqlConditions: Prisma.Sql[] = [];
 
       if (params?.search && params.search.trim()) {
         const q = params.search.trim();
@@ -2906,19 +2920,35 @@ export class SubEventService {
           { code: { contains: q, mode: 'insensitive' } },
           { householdName: { contains: q, mode: 'insensitive' } },
         ];
+        filteredSqlConditions.push(Prisma.sql`(
+          POSITION(LOWER(${q}) IN LOWER(COALESCE(ic."guestName", ''))) > 0
+          OR POSITION(LOWER(${q}) IN LOWER(COALESCE(ic."code", ''))) > 0
+          OR POSITION(LOWER(${q}) IN LOWER(COALESCE(ic."householdName", ''))) > 0
+        )`);
       }
 
       if (params?.partyTag && params.partyTag !== 'all' && params.partyTag.trim()) {
-        where.partyTags = { has: params.partyTag.trim() };
+        const targetTag = params.partyTag.trim();
+        where.partyTags = { has: targetTag };
+        filteredSqlConditions.push(Prisma.sql`${targetTag} = ANY(ic."partyTags")`);
       }
 
       if (params?.partyGroup && params.partyGroup !== 'all' && params.partyGroup.trim()) {
-        where.partyGroup = params.partyGroup.trim();
+        const targetGroup = params.partyGroup.trim();
+        where.partyGroup = targetGroup;
+        filteredSqlConditions.push(Prisma.sql`ic."partyGroup" = ${targetGroup}`);
       }
 
       if (params?.householdName && params.householdName !== 'all' && params.householdName.trim()) {
-        where.householdName = params.householdName.trim();
+        const targetHousehold = params.householdName.trim();
+        where.householdName = targetHousehold;
+        filteredSqlConditions.push(Prisma.sql`ic."householdName" = ${targetHousehold}`);
       }
+
+      const filteredSubmittedWhereClause =
+        filteredSqlConditions.length > 0
+          ? Prisma.sql`AND ${Prisma.join(filteredSqlConditions, ' AND ')}`
+          : Prisma.empty;
 
       const countPromise: Promise<number> = this.client.invitationCode.count
         ? this.client.invitationCode.count({ where })
@@ -3043,7 +3073,17 @@ export class SubEventService {
           LATERAL unnest("partyTags") AS tag
           WHERE tag IS NOT NULL AND btrim(tag) <> ''
         ),
-        ${subEventGrantsCte}
+        ${subEventGrantsCte},
+        filtered_submitted_rsvps AS (
+          SELECT
+            sr."subEventId",
+            COUNT(DISTINCT sr."invitationCodeId")::integer AS "submittedCount"
+          FROM ${subEventRsvpTable} sr
+          INNER JOIN ${invitationCodeTable} ic ON ic."id" = sr."invitationCodeId"
+          WHERE sr."status" IN ('attending', 'declined')
+            ${filteredSubmittedWhereClause}
+          GROUP BY sr."subEventId"
+        )
         ${subEventRsvpsCte}
         SELECT
           COALESCE(
@@ -3080,7 +3120,14 @@ export class SubEventService {
           COALESCE((SELECT ARRAY_AGG(val) FROM distinct_groups), ARRAY[]::text[]) AS "partyGroups",
           COALESCE((SELECT ARRAY_AGG(val) FROM distinct_households), ARRAY[]::text[]) AS "householdNames",
           COALESCE((SELECT ARRAY_AGG(val) FROM distinct_tags), ARRAY[]::text[]) AS "partyTags",
-          ${rsvpsSelectExpr} AS "rsvpsByInvitationCodeId"
+          ${rsvpsSelectExpr} AS "rsvpsByInvitationCodeId",
+          COALESCE(
+            (
+              SELECT json_object_agg(fsr."subEventId", fsr."submittedCount")
+              FROM filtered_submitted_rsvps fsr
+            ),
+            '{}'::json
+          ) AS "submittedRsvpCountsByEvent"
       `);
 
       const metaRow = Array.isArray(metadataRows) && metadataRows.length > 0 ? metadataRows[0] : null;
@@ -3112,6 +3159,24 @@ export class SubEventService {
             }
           } catch {
             rawRsvpsByInvitationCodeId = {};
+          }
+        }
+        const rawSubmittedCounts =
+          typeof metaRow.submittedRsvpCountsByEvent === 'string'
+            ? (() => {
+              try {
+                return JSON.parse(metaRow.submittedRsvpCountsByEvent);
+              } catch {
+                return {};
+              }
+            })()
+            : metaRow.submittedRsvpCountsByEvent;
+        if (rawSubmittedCounts && typeof rawSubmittedCounts === 'object' && !Array.isArray(rawSubmittedCounts)) {
+          for (const [evtId, countVal] of Object.entries(rawSubmittedCounts as Record<string, unknown>)) {
+            const parsedCount = Number(countVal);
+            if (evtId && Number.isFinite(parsedCount) && parsedCount > 0) {
+              submittedRsvpCountsByEvent[evtId] = parsedCount;
+            }
           }
         }
       }
@@ -3201,6 +3266,18 @@ export class SubEventService {
           select: { partyTags: true },
         })
         : Promise.resolve([]);
+      const submittedRsvpRowsPromise = canFindCodes
+        ? this.client.invitationCode.findMany({
+          where,
+          select: {
+            id: true,
+            subEventRsvps: {
+              where: { status: { in: ['attending', 'declined'] } },
+              select: { subEventId: true },
+            },
+          },
+        })
+        : Promise.resolve([]);
 
       let resolvedSubEvents: unknown[];
       let resolvedTotal: number;
@@ -3208,6 +3285,7 @@ export class SubEventService {
       let groupsRaw: unknown[];
       let householdsRaw: unknown[];
       let tagsRaw: unknown[];
+      let submittedRsvpRowsRaw: unknown[];
 
       if (includeAllAllowedIds) {
         [
@@ -3217,6 +3295,7 @@ export class SubEventService {
           groupsRaw,
           householdsRaw,
           tagsRaw,
+          submittedRsvpRowsRaw,
         ] = await Promise.all([
           this.client.subEvent.findMany({
             include: {
@@ -3236,6 +3315,7 @@ export class SubEventService {
           groupsPromise,
           householdsPromise,
           tagsPromise,
+          submittedRsvpRowsPromise,
         ]);
       } else {
         [
@@ -3244,12 +3324,14 @@ export class SubEventService {
           groupsRaw,
           householdsRaw,
           tagsRaw,
+          submittedRsvpRowsRaw,
         ] = await Promise.all([
           countPromise,
           paginatedCodesPromise,
           groupsPromise,
           householdsPromise,
           tagsPromise,
+          submittedRsvpRowsPromise,
         ]);
 
         const pageInvitationCodeIds = ((resolvedCodes || []) as Array<{ id?: unknown }>)
@@ -3290,6 +3372,23 @@ export class SubEventService {
           if (tag && tag.trim()) rawPartyTags.push(tag.trim());
         });
       });
+      for (const row of (submittedRsvpRowsRaw || []) as Array<{
+        subEventRsvps?: Array<{ subEventId?: string; status?: string }>;
+      }>) {
+        const seenEventIds = new Set<string>();
+        for (const r of Array.isArray(row?.subEventRsvps) ? row.subEventRsvps : []) {
+          if (
+            typeof r?.subEventId === 'string' &&
+            r.subEventId &&
+            (!r.status || r.status === 'attending' || r.status === 'declined') &&
+            !seenEventIds.has(r.subEventId)
+          ) {
+            seenEventIds.add(r.subEventId);
+            submittedRsvpCountsByEvent[r.subEventId] =
+              (submittedRsvpCountsByEvent[r.subEventId] ?? 0) + 1;
+          }
+        }
+      }
     }
 
     const partyGroups = Array.from<string>(
@@ -3568,6 +3667,7 @@ export class SubEventService {
     return {
       subEvents: normalizedSubEvents,
       invitationCodes: normalizedInvitationCodes,
+      submittedRsvpCountsByEvent,
       pagination: {
         total,
         page,

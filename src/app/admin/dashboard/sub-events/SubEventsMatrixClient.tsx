@@ -66,6 +66,7 @@ interface AccessMatrixSnapshot {
   totalPages: number;
   filterOptions: MatrixFilterOptions;
   accessMatrix: Record<string, string[]>;
+  submittedRsvpCountsByEvent: Record<string, number> | null;
 }
 
 interface AccessMatrixSetters {
@@ -75,6 +76,7 @@ interface AccessMatrixSetters {
   setTotalPages: React.Dispatch<React.SetStateAction<number>>;
   setFilterOptions: React.Dispatch<React.SetStateAction<MatrixFilterOptions>>;
   setAccessMatrix: React.Dispatch<React.SetStateAction<Record<string, string[]>>>;
+  setSubmittedRsvpCountsByEvent: React.Dispatch<React.SetStateAction<Record<string, number> | null>>;
 }
 
 interface BatchSubEventAccessRequest {
@@ -92,7 +94,7 @@ interface PendingBulkRevoke {
   description: string;
   guestCount: number;
   eventCount: number;
-  submittedRsvpCount: number;
+  submittedRsvpCount: number | null;
   execute: () => Promise<void>;
 }
 
@@ -150,6 +152,12 @@ async function requestAccessMatrix(query: AccessMatrixQuery): Promise<AccessMatr
     matrixMap[c.id] = c.allowedSubEventIds || [];
   });
 
+  const rawSubmittedCounts = data.submittedRsvpCountsByEvent;
+  const submittedRsvpCountsByEvent: Record<string, number> | null =
+    rawSubmittedCounts && typeof rawSubmittedCounts === 'object' && !Array.isArray(rawSubmittedCounts)
+      ? (rawSubmittedCounts as Record<string, number>)
+      : null;
+
   return {
     subEvents: events,
     invitationCodes: codes,
@@ -157,6 +165,7 @@ async function requestAccessMatrix(query: AccessMatrixQuery): Promise<AccessMatr
     totalPages: pagination.totalPages ?? 1,
     filterOptions: opts,
     accessMatrix: matrixMap,
+    submittedRsvpCountsByEvent,
   };
 }
 
@@ -170,6 +179,7 @@ function applyAccessMatrixSnapshot(
   setters.setTotalPages(snapshot.totalPages);
   setters.setFilterOptions(snapshot.filterOptions);
   setters.setAccessMatrix(snapshot.accessMatrix);
+  setters.setSubmittedRsvpCountsByEvent(snapshot.submittedRsvpCountsByEvent);
 }
 
 function notifyAccessMatrixError(
@@ -251,6 +261,10 @@ function SubEventsMatrixPageContent() {
   const [subEvents, setSubEvents] = useState<SubEvent[]>([]);
   const [invitationCodes, setInvitationCodes] = useState<InvitationCode[]>([]);
   const [accessMatrix, setAccessMatrix] = useState<Record<string, string[]>>({});
+  const [submittedRsvpCountsByEvent, setSubmittedRsvpCountsByEvent] = useState<Record<
+    string,
+    number
+  > | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const { data: rsvpSummaryData } = useQuery<RsvpSummaryResponse | null>({
@@ -337,6 +351,7 @@ function SubEventsMatrixPageContent() {
       setTotalPages,
       setFilterOptions,
       setAccessMatrix,
+      setSubmittedRsvpCountsByEvent,
     }),
     []
   );
@@ -541,18 +556,35 @@ function SubEventsMatrixPageContent() {
     const evt = subEvents.find((s) => s.id === subEventId);
     const eventTitle = evt?.title || 'this sub-event';
     const guestCount = totalRecords;
-    const summaryItem = rsvpSummaryByEvent[subEventId];
-    const submittedRsvpCount = summaryItem
-      ? (summaryItem.attendingCount ?? 0) + (summaryItem.declinedCount ?? 0)
-      : invitationCodes.filter((c) => {
+    const hasActiveFilters = Boolean(
+      debouncedSearchQuery.trim() ||
+        selectedTagFilter !== 'all' ||
+        selectedGroupFilter !== 'all' ||
+        selectedHouseholdFilter !== 'all'
+    );
+    const isSinglePageScope = totalPages <= 1 && totalRecords <= invitationCodes.length;
+    const summaryItem = !hasActiveFilters ? rsvpSummaryByEvent[subEventId] : undefined;
+
+    let submittedRsvpCount: number | null;
+    if (submittedRsvpCountsByEvent !== null) {
+      submittedRsvpCount = submittedRsvpCountsByEvent[subEventId] ?? 0;
+    } else if (summaryItem) {
+      submittedRsvpCount = (summaryItem.attendingCount ?? 0) + (summaryItem.declinedCount ?? 0);
+    } else if (isSinglePageScope) {
+      submittedRsvpCount = invitationCodes.filter((c) => {
         const st = c.eventRsvps?.[subEventId]?.status;
         return st === 'attending' || st === 'declined';
       }).length;
+    } else {
+      submittedRsvpCount = null;
+    }
 
     const rsvpSuffix =
-      submittedRsvpCount > 0
-        ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for this event.`
-        : '';
+      submittedRsvpCount === null
+        ? ' Submitted RSVP count across all matching guests is currently unavailable.'
+        : submittedRsvpCount > 0
+          ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for this event.`
+          : '';
 
     setPendingRevoke({
       title: 'Confirm Bulk Revocation',
@@ -1416,19 +1448,35 @@ function SubEventsMatrixPageContent() {
             </span>
 
             {privateSubEvents.length > 0 && (
-              <div ref={targetPickerRef} className="relative">
+              <div
+                ref={targetPickerRef}
+                className="relative"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && isTargetPickerOpen) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsTargetPickerOpen(false);
+                    targetPickerTriggerRef.current?.focus();
+                  }
+                }}
+              >
+                <button
+                  ref={targetPickerTriggerRef}
+                  type="button"
+                  aria-expanded={isTargetPickerOpen}
+                  aria-controls="sticky-bar-target-events-popover"
+                  onClick={() => setIsTargetPickerOpen((prev) => !prev)}
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <span>Target Events ({selectedTargetSubEventIds.length} selected)</span>
+                  <span aria-hidden="true">{isTargetPickerOpen ? '▾' : '▴'}</span>
+                </button>
+
                 {isTargetPickerOpen && (
                   <div
                     id="sticky-bar-target-events-popover"
                     role="group"
                     aria-label="Select target private events"
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        e.stopPropagation();
-                        setIsTargetPickerOpen(false);
-                        targetPickerTriggerRef.current?.focus();
-                      }
-                    }}
                     className="absolute bottom-full mb-2.5 left-0 w-64 bg-white dark:bg-gray-900 text-gray-900 dark:text-white rounded-xl border border-gray-200 dark:border-gray-700 shadow-xl p-3 space-y-2 z-50"
                   >
                     <div className="flex items-center justify-between gap-2 pb-1 border-b border-gray-200 dark:border-gray-700">
@@ -1491,18 +1539,6 @@ function SubEventsMatrixPageContent() {
                     </div>
                   </div>
                 )}
-
-                <button
-                  ref={targetPickerTriggerRef}
-                  type="button"
-                  aria-expanded={isTargetPickerOpen}
-                  aria-controls="sticky-bar-target-events-popover"
-                  onClick={() => setIsTargetPickerOpen((prev) => !prev)}
-                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                >
-                  <span>Target Events ({selectedTargetSubEventIds.length} selected)</span>
-                  <span aria-hidden="true">{isTargetPickerOpen ? '▾' : '▴'}</span>
-                </button>
               </div>
             )}
           </div>

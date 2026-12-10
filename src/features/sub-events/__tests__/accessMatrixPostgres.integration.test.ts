@@ -266,6 +266,11 @@ describe('SubEventService.getAccessMatrix PostgreSQL wire-level integration', ()
       fallbackService.getAccessMatrix(filteredParams),
     ]);
     expect(rawFiltered).toEqual(fallbackFiltered);
+    expect(rawMatrix.submittedRsvpCountsByEvent).toBeDefined();
+    expect(rawMatrix.submittedRsvpCountsByEvent[welcomeEvent.id]).toBeGreaterThan(25);
+    expect(rawFiltered.submittedRsvpCountsByEvent).toEqual(
+      fallbackFiltered.submittedRsvpCountsByEvent
+    );
 
     // Scoped mode (includeAllAllowedIds: false): <= 3 SELECTs, page-scoped grants + RSVPs, and fallback parity
     const scopedSelects: Array<{ sql: string; rowCount: number; rows: unknown[] }> = [];

@@ -623,9 +623,11 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
       });
 
       if (didMemberNamesChange && existing.id) {
-        const { affectedInvitationCodeIds } = await reconcileSubEventRsvpsFromMembersInTx(tx, [
-          existing.id,
-        ]);
+        const { affectedInvitationCodeIds } = await reconcileSubEventRsvpsFromMembersInTx(
+          tx,
+          [existing.id],
+          { syncLegacyPrimaryProjection: true }
+        );
         if (affectedInvitationCodeIds.length > 0) {
           const subEventService = new SubEventService(tx);
           const resynced = await subEventService.resyncInvitationCodesByIds(

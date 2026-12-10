@@ -1372,20 +1372,36 @@ describe('SubEventsMatrixPage', () => {
     expect(pickerTrigger).toHaveAttribute('aria-expanded', 'false');
 
     // Open popover
+    pickerTrigger.focus();
     fireEvent.click(pickerTrigger);
     expect(pickerTrigger).toHaveAttribute('aria-expanded', 'true');
     const pickerGroup = screen.getByRole('group', { name: 'Select target private events' });
+
+    // Popover controls MUST appear after the trigger in DOM/tab order so Tab from trigger enters the picker
+    expect(
+      Boolean(pickerTrigger.compareDocumentPosition(pickerGroup) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+
+    // Escape while focus remains on the trigger closes the picker and keeps focus on the trigger
+    fireEvent.keyDown(pickerTrigger, { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: 'Select target private events' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(pickerTrigger);
+
+    // Reopen and toggle an event checkbox
+    fireEvent.click(pickerTrigger);
+    const reopenedPickerGroup = screen.getByRole('group', { name: 'Select target private events' });
 
     const axePopoverResults = await axe(container);
     expect(axePopoverResults).toHaveNoViolations();
 
     // Uncheck Farewell Brunch so only Rehearsal Dinner remains selected
-    const brunchCheckbox = within(pickerGroup).getByRole('checkbox', { name: 'Farewell Brunch' });
+    const brunchCheckbox = within(reopenedPickerGroup).getByRole('checkbox', { name: 'Farewell Brunch' });
+    brunchCheckbox.focus();
     fireEvent.click(brunchCheckbox);
     expect(screen.getByRole('button', { name: /Target Events \(1 selected\)/i })).toBeInTheDocument();
 
-    // Close with Escape and verify focus returns to trigger
-    fireEvent.keyDown(pickerGroup, { key: 'Escape' });
+    // Close with Escape from inside the picker and verify focus returns to trigger
+    fireEvent.keyDown(brunchCheckbox, { key: 'Escape' });
     expect(screen.queryByRole('group', { name: 'Select target private events' })).not.toBeInTheDocument();
     expect(document.activeElement).toBe(pickerTrigger);
 
@@ -1421,5 +1437,116 @@ describe('SubEventsMatrixPage', () => {
         subEventIds: ['se-rehearsal'],
       });
     });
+  });
+
+  test('column revocation dialog shows filtered multi-page submitted RSVP count across later pages and reports unavailable when absent', async () => {
+    const baseFetch = global.fetch as jest.Mock;
+    let includeSubmittedCounts = true;
+
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url.startsWith('/api/admin/sub-events/rsvp-summary')) {
+        // Global unfiltered summary has 99 responses, which must NOT be shown for a filtered scope
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: [
+                  {
+                    subEventId: 'se-rehearsal',
+                    title: 'Rehearsal Dinner',
+                    attendingCount: 90,
+                    declinedCount: 9,
+                    pendingCount: 0,
+                    mealCounts: [],
+                  },
+                ],
+              },
+            }),
+        });
+      }
+      if (url.startsWith('/api/admin/sub-events/access') && (!options || !options.method || options.method === 'GET')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: [
+                  { id: 'se-rehearsal', title: 'Rehearsal Dinner', isPrivate: true, category: 'Dining' },
+                ],
+                // Page 1 has NO submitted RSVPs; all 4 submitted RSVPs are on page 2
+                invitationCodes: [
+                  {
+                    id: 'inv-1',
+                    code: 'VIP01',
+                    guestName: 'Alice Smith',
+                    householdName: 'Smith Family',
+                    partyGroup: 'Bridal Party',
+                    partyTags: ['VIP'],
+                    allowedSubEventIds: ['se-rehearsal'],
+                    eventRsvps: {},
+                  },
+                ],
+                ...(includeSubmittedCounts
+                  ? { submittedRsvpCountsByEvent: { 'se-rehearsal': 4 } }
+                  : {}),
+                pagination: { total: 30, page: 1, limit: 25, totalPages: 2 },
+                filterOptions: { partyTags: ['VIP'], partyGroups: ['Bridal Party'], householdNames: [] },
+              },
+            }),
+        });
+      }
+      return baseFetch(url, options);
+    }) as any;
+
+    const { unmount } = render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    // Apply a filter so column revocation targets a filtered multi-page scope
+    fireEvent.change(screen.getByLabelText('Filter by Party Tag'), { target: { value: 'VIP' } });
+    await waitFor(() => {
+      expect(
+        (global.fetch as jest.Mock).mock.calls.some(([url]) =>
+          typeof url === 'string' && url.includes('partyTag=VIP')
+        )
+      ).toBe(true);
+    });
+
+    // Case 1: Filtered multi-page scope with submittedRsvpCountsByEvent shows full count (4), not page-1 count (0) and not global count (99)
+    fireEvent.click(screen.getByTitle(/Revoke Rehearsal Dinner access from all 30 matching guests/i));
+    const dialogWithCount = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    expect(dialogWithCount).toHaveTextContent(/30 matching guests/i);
+    expect(dialogWithCount).toHaveTextContent(/4 guests have submitted RSVPs for this event/i);
+    expect(dialogWithCount).not.toHaveTextContent(/99/);
+    fireEvent.click(within(dialogWithCount).getByRole('button', { name: 'Cancel' }));
+    unmount();
+
+    // Case 2: When submittedRsvpCountsByEvent is unavailable on a multi-page filtered result, explicitly report unavailability instead of omitting warning
+    includeSubmittedCounts = false;
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('Filter by Party Tag'), { target: { value: 'VIP' } });
+    await waitFor(() => {
+      const calls = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url]) => typeof url === 'string' && url.includes('partyTag=VIP')
+      );
+      expect(calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    fireEvent.click(screen.getByTitle(/Revoke Rehearsal Dinner access from all 30 matching guests/i));
+    const dialogUnavailable = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    expect(dialogUnavailable).toHaveTextContent(/30 matching guests/i);
+    expect(dialogUnavailable).toHaveTextContent(
+      /Submitted RSVP count across all matching guests is currently unavailable/i
+    );
   });
 });
