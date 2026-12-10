@@ -167,7 +167,7 @@ describe('verify-setup-guides contract check', () => {
       readmePath,
       `# NOTE CURRENTLY UNDER MAINTAINANCE AND REFACTORING\n${fs
         .readFileSync(readmePath, 'utf8')
-        .replace('*   `src/core`:', '*   `src/data`: Static fallback data.\n*   `src/core`:')
+        .replace('- `src`:', '- `src/data`: Static fallback data.\n- `src`:')
         .replace(/seating charts/gi, 'table plans')}`
     );
 
@@ -564,14 +564,14 @@ describe('verify-setup-guides contract check', () => {
       readmePath,
       `# NOTE CURRENTLY UNDER MAINTAINANCE\n\n${fs
         .readFileSync(readmePath, 'utf8')
-        .replace('5.  [Upgrading & Upstream Maintenance](#upgrading--upstream-maintenance)\n', '5.  [Stale Section](#stale-section)\n')}`
+        .replace('6. [Contributing & Security](#contributing--security)\n', '6. [Stale Section](#stale-section)\n')}`
     );
 
     const errors = verifySetupGuides(tempDir);
     expect(errors).toEqual(
       expect.arrayContaining([
         'README.md: Must contain exactly one top-level "#" (h1) heading, found 2',
-        'README.md: Table of Contents is missing entry for "Upgrading & Upstream Maintenance" (#upgrading--upstream-maintenance)',
+        'README.md: Table of Contents is missing entry for "Contributing & Security" (#contributing--security)',
         'README.md: Table of Contents links to nonexistent heading "#stale-section"',
         'README.md: Project Structure is missing root directory "packages"',
       ])

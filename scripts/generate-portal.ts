@@ -268,8 +268,9 @@ export async function generatePortal(options: GeneratePortalOptions = {}) {
   }
   console.log(`✅ Successfully staged all ${stagedCount} architectural specifications into VitePress folders.`);
 
-  console.log('\n--- Step 4: Staging OpenAPI schema into portal assets ---');
+  console.log('\n--- Step 4: Staging OpenAPI schema and docs visual assets into portal assets ---');
   stageOpenApiAsset(rootDir, portalDir, true);
+  stageDocsAssets(rootDir, portalDir, true);
   console.log('\n✅ Portal generation and staging complete!');
 }
 
@@ -311,6 +312,7 @@ export function stagePortalDoc(
 
   let content = fs.readFileSync(srcPath, 'utf8');
   content = rewriteMarkdownLinks(content, doc.src, rootDir);
+  content = rewriteHtmlDocAssetPaths(content);
   content = escapeVueMustache(content);
   content = prependGeneratedPortalComment(prependPortalFrontmatterTitle(content, doc.title), doc.src);
 
@@ -366,6 +368,46 @@ function stageOpenApiAsset(
     console.log(`✅ Copied openapi.json to ${openApiDest}`);
   }
   return true;
+}
+
+function rewriteHtmlDocAssetPaths(content: string): string {
+  return transformNonFencedMarkdownLines(content, line =>
+    line.replace(
+      /\b(src|srcset)=("|\')\.?\/?docs\/assets\/([^"\']+)\2/g,
+      '$1=$2/docs/assets/$3$2'
+    )
+  );
+}
+
+function stageDocsAssets(
+  rootDir: string = ROOT_DIR,
+  portalDir: string = PORTAL_DIR,
+  verbose: boolean = false
+): number {
+  const srcAssetsDir = path.join(rootDir, 'docs', 'assets');
+  if (!fs.existsSync(srcAssetsDir)) {
+    return 0;
+  }
+  const destAssetsDir = path.join(portalDir, 'public', 'docs', 'assets');
+  fs.mkdirSync(destAssetsDir, { recursive: true });
+  let copied = 0;
+  for (const entry of fs.readdirSync(srcAssetsDir, { withFileTypes: true })) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    const srcFile = path.join(srcAssetsDir, entry.name);
+    const destFile = path.join(destAssetsDir, entry.name);
+    const srcBuf = fs.readFileSync(srcFile);
+    if (fs.existsSync(destFile) && fs.readFileSync(destFile).equals(srcBuf)) {
+      continue;
+    }
+    fs.writeFileSync(destFile, srcBuf);
+    copied++;
+  }
+  if (verbose) {
+    console.log(`✅ Staged docs/assets into ${destAssetsDir} (${copied} updated).`);
+  }
+  return copied;
 }
 
 export interface GeneratePortalOptions {
@@ -510,6 +552,7 @@ function stagePortalAssetsOnly(): void {
   }
   console.log(`✅ Successfully staged all ${stagedCount} architectural specifications into VitePress folders.`);
   stageOpenApiAsset(ROOT_DIR, PORTAL_DIR, true);
+  stageDocsAssets(ROOT_DIR, PORTAL_DIR, true);
   console.log('\n✅ Portal staging complete!');
 }
 

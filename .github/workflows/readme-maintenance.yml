@@ -1,0 +1,119 @@
+permissions:
+  contents: read
+
+name: README Maintenance
+
+on:
+  pull_request:
+    paths:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/assets/**'
+      - 'scripts/check-doc-prose.py'
+      - 'scripts/capture-readme-assets.ts'
+      - '.markdownlint-cli2.jsonc'
+      - '.github/workflows/readme-maintenance.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/assets/**'
+      - 'scripts/check-doc-prose.py'
+      - 'scripts/capture-readme-assets.ts'
+      - '.markdownlint-cli2.jsonc'
+      - '.github/workflows/readme-maintenance.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('readme-maintenance-{0}', github.ref) || format('readme-maintenance-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  readme-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        timeout-minutes: 5
+        env:
+          SKIP_NEXT_TYPEGEN: 'true'
+        run: npm ci
+
+      - name: Lint Markdown documentation
+        timeout-minutes: 3
+        run: npx --yes markdownlint-cli2@0.18.1 README.md CONTRIBUTING.md SECURITY.md
+
+      - name: Enforce zero em-dash and anti-slop prose rules
+        timeout-minutes: 2
+        run: python3 scripts/check-doc-prose.py
+
+      - name: Verify repository links and README setup contract
+        timeout-minutes: 4
+        run: |
+          npm run check:links
+          npm run check:setup-guides
+
+      - name: Validate external and anchor links with Lychee
+        timeout-minutes: 5
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: '--verbose --no-progress --include-fragments --accept 200,204,429 README.md CONTRIBUTING.md SECURITY.md'
+          fail: true
+
+  refresh-visual-assets:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        timeout-minutes: 5
+        env:
+          SKIP_NEXT_TYPEGEN: 'true'
+        run: npm ci
+
+      - name: Install Playwright Chromium browser
+        timeout-minutes: 5
+        run: npx playwright install --with-deps chromium
+
+      - name: Build static showcase and capture light/dark README assets
+        timeout-minutes: 10
+        env:
+          NEXT_PUBLIC_BASE_PATH: '/wedding_website/demo'
+        run: |
+          npm run build:export
+          npx tsx scripts/capture-readme-assets.ts
+          python3 scripts/check-doc-prose.py
+
+      - name: Upload refreshed README visual assets
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: readme-visual-assets
+          path: docs/assets/
+          if-no-files-found: error
+          retention-days: 14

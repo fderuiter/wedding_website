@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 420" width="1120" height="420" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Wedding Platform System Architecture</title>
+  <desc id="arch-desc">Adaptive architecture diagram showing Browser Client, Next.js App Router and Feature Modules, and PostgreSQL, Storage, and External Integrations.</desc>
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #F9FAFB;
+      --card: #FFFFFF;
+      --border: #E5E7EB;
+      --text: #111827;
+      --muted: #4B5563;
+      --primary: #B91C1C;
+      --primary-bg: #FEF2F2;
+      --secondary: #B45309;
+      --secondary-bg: #FFFBEB;
+      --line: #6B7280;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111827;
+        --surface: #1F2937;
+        --card: #111827;
+        --border: #4B5563;
+        --text: #F9FAFB;
+        --muted: #9CA3AF;
+        --primary: #E86666;
+        --primary-bg: #451A1A;
+        --secondary: #F59E0B;
+        --secondary-bg: #451A03;
+        --line: #9CA3AF;
+      }
+    }
+    .canvas { fill: var(--bg); stroke: var(--border); stroke-width: 1.5; }
+    .zone { fill: var(--surface); stroke: var(--border); stroke-width: 1.5; }
+    .card { fill: var(--card); stroke: var(--border); stroke-width: 1.25; }
+    .pill-primary { fill: var(--primary-bg); stroke: var(--primary); stroke-width: 1; }
+    .pill-secondary { fill: var(--secondary-bg); stroke: var(--secondary); stroke-width: 1; }
+    .title { font-family: Georgia, serif; font-size: 20px; font-weight: 700; fill: var(--text); }
+    .zone-label { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12px; font-weight: 700; fill: var(--primary); letter-spacing: 0.8px; text-transform: uppercase; }
+    .card-title { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 14px; font-weight: 700; fill: var(--text); }
+    .card-sub { font-family: ui-sans-serif, system-ui, sans-serif; font-size: 12px; fill: var(--muted); }
+    .pill-text-primary { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 600; fill: var(--primary); }
+    .pill-text-secondary { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 600; fill: var(--secondary); }
+    .connector { stroke: var(--line); stroke-width: 2; fill: none; }
+    .arrow { fill: var(--line); }
+  </style>
+
+  <rect x="2" y="2" width="1116" height="416" rx="16" class="canvas"/>
+  <text x="32" y="42" class="title">System Architecture: Next.js App Router, Feature Modules &amp; Portable Data Layer</text>
+
+  <!-- Column 1: Browser & Edge -->
+  <rect x="32" y="66" width="270" height="320" rx="12" class="zone"/>
+  <text x="48" y="92" class="zone-label">1. Client &amp; Edge Gate</text>
+
+  <rect x="48" y="108" width="238" height="76" rx="10" class="card"/>
+  <text x="62" y="132" class="card-title">Guest Portal (App Router)</text>
+  <text x="62" y="152" class="card-sub">RSVPs, Registry, Photos, Travel,</text>
+  <text x="62" y="168" class="card-sub">Weather, &amp; React Three Fiber 3D</text>
+
+  <rect x="48" y="198" width="238" height="76" rx="10" class="card"/>
+  <text x="62" y="222" class="card-title">Admin Studio (14 Views)</text>
+  <text x="62" y="242" class="card-sub">Seating Charts, Moderation, Themes,</text>
+  <text x="62" y="258" class="card-sub">Broadcasts, &amp; Full-Site Backups</text>
+
+  <rect x="48" y="288" width="238" height="82" rx="10" class="card"/>
+  <text x="62" y="312" class="card-title">Edge Middleware (src/middleware.ts)</text>
+  <text x="62" y="332" class="card-sub">Host allowlist, stateless HMAC</text>
+  <text x="62" y="348" class="card-sub">guest_auth &amp; invite session gates</text>
+
+  <!-- Connectors 1 -> 2 -->
+  <path d="M302 180 L348 180" class="connector"/>
+  <polygon points="348,175 358,180 348,185" class="arrow"/>
+  <path d="M302 325 L348 325" class="connector"/>
+  <polygon points="348,320 358,325 348,330" class="arrow"/>
+
+  <!-- Column 2: Application Core -->
+  <rect x="358" y="66" width="404" height="320" rx="12" class="zone"/>
+  <text x="374" y="92" class="zone-label">2. Node.js Server &amp; Feature Barrels</text>
+
+  <rect x="374" y="108" width="372" height="66" rx="10" class="card"/>
+  <text x="388" y="132" class="card-title">Route Handlers + withApiMiddleware</text>
+  <text x="388" y="152" class="card-sub">Zod v4 validation, scrypt admin auth, DB invite revocation</text>
+
+  <rect x="374" y="188" width="372" height="114" rx="10" class="card"/>
+  <text x="388" y="212" class="card-title">8 Domain Feature Modules (src/features/*)</text>
+  <g transform="translate(388, 224)">
+    <rect x="0" y="0" width="80" height="26" rx="6" class="pill-primary"/>
+    <text x="40" y="17" text-anchor="middle" class="pill-text-primary">registry</text>
+    <rect x="88" y="0" width="80" height="26" rx="6" class="pill-primary"/>
+    <text x="128" y="17" text-anchor="middle" class="pill-text-primary">seating</text>
+    <rect x="176" y="0" width="90" height="26" rx="6" class="pill-primary"/>
+    <text x="221" y="17" text-anchor="middle" class="pill-text-primary">sub-events</text>
+    <rect x="274" y="0" width="70" height="26" rx="6" class="pill-primary"/>
+    <text x="309" y="17" text-anchor="middle" class="pill-text-primary">media</text>
+
+    <rect x="0" y="36" width="86" height="26" rx="6" class="pill-secondary"/>
+    <text x="43" y="53" text-anchor="middle" class="pill-text-secondary">broadcast</text>
+    <rect x="94" y="36" width="78" height="26" rx="6" class="pill-secondary"/>
+    <text x="133" y="53" text-anchor="middle" class="pill-text-secondary">content</text>
+    <rect x="180" y="36" width="84" height="26" rx="6" class="pill-secondary"/>
+    <text x="222" y="53" text-anchor="middle" class="pill-text-secondary">logistics</text>
+    <rect x="272" y="36" width="72" height="26" rx="6" class="pill-secondary"/>
+    <text x="308" y="53" text-anchor="middle" class="pill-text-secondary">weather</text>
+  </g>
+
+  <rect x="374" y="316" width="372" height="54" rx="10" class="card"/>
+  <text x="388" y="339" class="card-title">Runtime Toggles &amp; Static Demo Mode</text>
+  <text x="388" y="357" class="card-sub">9 persisted module flags + database-free STATIC_EXPORT</text>
+
+  <!-- Connectors 2 -> 3 -->
+  <path d="M762 150 L808 150" class="connector"/>
+  <polygon points="808,145 818,150 808,155" class="arrow"/>
+  <path d="M762 248 L808 248" class="connector"/>
+  <polygon points="808,243 818,248 808,253" class="arrow"/>
+  <path d="M762 338 L808 338" class="connector"/>
+  <polygon points="808,333 818,338 808,343" class="arrow"/>
+
+  <!-- Column 3: Data & External Services -->
+  <rect x="818" y="66" width="270" height="320" rx="12" class="zone"/>
+  <text x="834" y="92" class="zone-label">3. Data &amp; Integrations</text>
+
+  <rect x="834" y="108" width="238" height="82" rx="10" class="card"/>
+  <text x="848" y="132" class="card-title">PostgreSQL 15+ (Prisma 7)</text>
+  <text x="848" y="152" class="card-sub">15 domain models, AuthLockout,</text>
+  <text x="848" y="168" class="card-sub">streaming v2.0 JSON/ZIP backups</text>
+
+  <rect x="834" y="204" width="238" height="78" rx="10" class="card"/>
+  <text x="848" y="228" class="card-title">Media Storage &amp; Workers</text>
+  <text x="848" y="248" class="card-sub">Local disk or S3/R2 object store</text>
+  <text x="848" y="264" class="card-sub">with worker HEIC/HEIF transcoding</text>
+
+  <rect x="834" y="296" width="238" height="74" rx="10" class="card"/>
+  <text x="848" y="320" class="card-title">Optional Adapters</text>
+  <text x="848" y="340" class="card-sub">Stripe Checkout, SMTP, Resend,</text>
+  <text x="848" y="356" class="card-sub">SendGrid, and Twilio SMS</text>
+</svg>

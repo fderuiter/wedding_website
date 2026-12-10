@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 280" width="1200" height="280" role="img" aria-labelledby="hero-light-title hero-light-desc">
+  <title id="hero-light-title">Wedding Website &amp; Custom Registry (Light Theme Banner)</title>
+  <desc id="hero-light-desc">Open-source, self-hostable wedding platform built with Next.js, TypeScript, Prisma, and PostgreSQL.</desc>
+  <defs>
+    <linearGradient id="bg-light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF1F2"/>
+      <stop offset="55%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#FEF3C7"/>
+    </linearGradient>
+    <linearGradient id="accent-light" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="100%" stop-color="#B45309"/>
+    </linearGradient>
+    <pattern id="grid-light" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#E5E7EB"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="280" rx="20" fill="url(#bg-light)" stroke="#E5E7EB" stroke-width="2"/>
+  <rect x="2" y="2" width="1196" height="276" rx="18" fill="url(#grid-light)" opacity="0.65"/>
+
+  <!-- Subtle decorative rings -->
+  <circle cx="1070" cy="140" r="96" fill="none" stroke="#FCA5A5" stroke-width="1.5" opacity="0.5"/>
+  <circle cx="1115" cy="140" r="96" fill="none" stroke="#FDE68A" stroke-width="1.5" opacity="0.7"/>
+
+  <!-- Left monogram emblem -->
+  <g transform="translate(72, 76)">
+    <rect width="128" height="128" rx="24" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="2"/>
+    <circle cx="52" cy="64" r="24" fill="none" stroke="#B91C1C" stroke-width="4.5"/>
+    <circle cx="76" cy="64" r="24" fill="none" stroke="#B45309" stroke-width="4.5"/>
+    <circle cx="64" cy="40" r="4" fill="#B91C1C"/>
+  </g>
+
+  <!-- Title and subtitle -->
+  <g font-family="Georgia, 'Times New Roman', serif">
+    <text x="232" y="128" font-size="44" font-weight="700" fill="#111827" letter-spacing="-0.5">Wedding Website &amp; Custom Registry</text>
+  </g>
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="232" y="166" font-size="19" font-weight="400" fill="#4B5563">Self-hostable celebration portal, multi-event RSVPs, seating charts, and fee-free gift registry.</text>
+
+    <!-- Stack pills -->
+    <g transform="translate(232, 192)" font-size="13" font-weight="600">
+      <rect x="0" y="0" width="102" height="30" rx="15" fill="#FEF2F2" stroke="#FCA5A5"/>
+      <text x="51" y="20" text-anchor="middle" fill="#B91C1C">Next.js 16</text>
+
+      <rect x="114" y="0" width="104" height="30" rx="15" fill="#FFFBEB" stroke="#FDE68A"/>
+      <text x="166" y="20" text-anchor="middle" fill="#B45309">TypeScript</text>
+
+      <rect x="230" y="0" width="126" height="30" rx="15" fill="#F3F4F6" stroke="#D1D5DB"/>
+      <text x="293" y="20" text-anchor="middle" fill="#374151">PostgreSQL + Prisma</text>
+
+      <rect x="368" y="0" width="132" height="30" rx="15" fill="#F3F4F6" stroke="#D1D5DB"/>
+      <text x="434" y="20" text-anchor="middle" fill="#374151">AGPL-3.0-or-later</text>
+    </g>
+  </g>
+
+  <!-- Bottom accent bar -->
+  <rect x="72" y="254" width="1056" height="4" rx="2" fill="url(#accent-light)"/>
+</svg>
