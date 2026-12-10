@@ -27,10 +27,11 @@ The 3D subsystem is split into three layers so WebGL scenes and DOM tilt surface
 
 ### Preset CSS Custom Properties (`presets.ts`)
 
-`ComponentTokens` in [`src/lib/theme/presets.ts`](../src/lib/theme/presets.ts) defines **27 `--3d-*` tokens**, **`--glow-filter`**, **4 `--card-*` tokens**, and **3 `--motion-*` spring/tilt tokens**:
+`ComponentTokens` in [`src/lib/theme/presets.ts`](../src/lib/theme/presets.ts) defines **31 `--3d-*` tokens**, **`--glow-filter`**, **4 `--card-*` tokens**, and **3 `--motion-*` spring/tilt tokens**:
 
 | Category | Count | CSS Custom Properties | Consumed By |
 | :--- | :---: | :--- | :--- |
+| **3D Scene** | 4 | `--3d-scene-asset`, `--3d-scene-animation`, `--3d-scene-lighting`, `--3d-scene-backdrop` | `ThemeProvider` -> `/heart` & homepage 3D showcase preset resolution |
 | **3D Material** | 3 | `--3d-metalness`, `--3d-roughness`, `--3d-env-map-intensity` | `ThemeProvider` (`metalness`, `roughness`, `envMapIntensity`) -> `Heart3D` `MeshPhysicalMaterial` |
 | **3D Physics** | 17 | `--3d-physics-accessibility-impulse`, `--3d-physics-drag-velocity-multiplier`, `--3d-physics-bump-impulse-y`, `--3d-physics-bump-impulse-random-multiplier`, `--3d-physics-break-force-threshold`, `--3d-physics-explosion-impulse-left-x`, `--3d-physics-explosion-impulse-left-y`, `--3d-physics-explosion-impulse-left-z`, `--3d-physics-explosion-impulse-right-x`, `--3d-physics-explosion-impulse-right-y`, `--3d-physics-explosion-impulse-right-z`, `--3d-physics-explosion-torque-strength`, `--3d-physics-return-force-multiplier`, `--3d-physics-pulse-speed-dragging`, `--3d-physics-pulse-speed-idle`, `--3d-physics-pulse-scale-multiplier`, `--3d-physics-idle-rotation-speed` | `ThemeProvider` (`physics: ThemePhysics`); note `--3d-physics-bump-impulse-y` and `--3d-physics-bump-impulse-random-multiplier` have no runtime readers |
 | **3D Extrusion** | 5 | `--3d-extrusion-depth`, `--3d-extrusion-bevel-enabled`, `--3d-extrusion-bevel-thickness`, `--3d-extrusion-bevel-size`, `--3d-extrusion-bevel-segments` | `ThemeProvider` (`extrusion: ThemeExtrusion`) -> `Heart3D` `ExtrudeGeometry` |

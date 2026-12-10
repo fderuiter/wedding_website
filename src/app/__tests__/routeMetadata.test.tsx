@@ -148,11 +148,15 @@ function extractMetadataFromSourceFile(sf: ts.SourceFile): ExtractedMetadataInfo
       hasMetadataExport = true;
       const findReturnedTitle = (node: ts.Node) => {
         if (ts.isReturnStatement(node) && node.expression && ts.isObjectLiteralExpression(node.expression)) {
-          const extracted = extractStringOrTemplatePrefix(
-            extractObjectPropertyInitializer(node.expression, 'title')
-          );
+          const titleInit = extractObjectPropertyInitializer(node.expression, 'title');
+          const extracted = extractStringOrTemplatePrefix(titleInit);
           if (extracted) {
             title = extracted;
+          } else if (
+            titleInit &&
+            (ts.isPropertyAccessExpression(titleInit) || ts.isIdentifier(titleInit))
+          ) {
+            title = `{dynamic:${titleInit.getText(sf)}}`;
           }
         }
         ts.forEachChild(node, findReturnedTitle);

@@ -1,4 +1,5 @@
-permissions: {}
+permissions:
+  contents: read
 
 name: CI
 
@@ -1200,7 +1201,8 @@ jobs:
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
       - name: Verify All CI Quality Gates Succeeded
         env:

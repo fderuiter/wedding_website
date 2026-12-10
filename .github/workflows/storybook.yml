@@ -1,6 +1,7 @@
 name: Storybook Static Showcase
 
-permissions: {}
+permissions:
+  contents: read
 
 on:
   workflow_call:

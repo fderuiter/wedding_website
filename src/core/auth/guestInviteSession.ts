@@ -3,7 +3,6 @@ import { cookies, headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
-import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';
 import {
   buildHydratedGuestInvitation,
   getOrLoadGuestSession,
@@ -314,6 +313,7 @@ export async function issueGuestInviteSession<T extends GuestInviteSessionSubjec
       ),
       request
     );
+    const { buildGuestWorkspaceBootstrap } = await import('@/lib/guestPortalBootstrap');
     bootstrap = await buildGuestWorkspaceBootstrap(invite.code, request);
   }
 
@@ -445,6 +445,18 @@ async function resolveActivePhotoTokenVersion(
 
   try {
     const targetConfigId = siteId && siteId.trim() ? siteId.trim() : undefined;
+    // Query DB directly so QR token version rotations take effect immediately without waiting
+    // for the in-process AppConfig TTL cache to expire.
+    if (prisma?.appConfig && typeof prisma.appConfig.findUnique === 'function') {
+      const freshConfig = await prisma.appConfig.findUnique({
+        where: { id: targetConfigId ?? 'global' },
+        select: { guestPhotoQrTokenVersion: true },
+      });
+      const freshVersion = freshConfig?.guestPhotoQrTokenVersion;
+      if (typeof freshVersion === 'number' && Number.isInteger(freshVersion) && freshVersion >= 1) {
+        return freshVersion;
+      }
+    }
     const config = await getAppConfig(targetConfigId);
     const version = config?.guestPhotoQrTokenVersion;
     if (typeof version === 'number' && Number.isInteger(version) && version >= 1) {
