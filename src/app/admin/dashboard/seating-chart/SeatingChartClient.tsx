@@ -68,13 +68,13 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
   const detailedSeats = useMemo(() => {
     if (!table.invitationCodes || isLandmark) return [];
     return Array.from(
-      resolveDetailedSeatAssignments(table.invitationCodes, table.capacity).values()
+      resolveDetailedSeatAssignments(table.invitationCodes, table.capacity, table.id).values()
     ).sort((a, b) => a.seatNumber - b.seatNumber);
-  }, [isLandmark, table.invitationCodes, table.capacity]);
+  }, [isLandmark, table.invitationCodes, table.capacity, table.id]);
 
   const seatedHeadcount = useMemo(
-    () => (!isLandmark ? getGuestsHeadcount(table.invitationCodes || []) : 0),
-    [isLandmark, table.invitationCodes]
+    () => (!isLandmark ? getGuestsHeadcount(table.invitationCodes || [], table.id) : 0),
+    [isLandmark, table.invitationCodes, table.id]
   );
 
   const mealSummary = useMemo(() => {
@@ -469,7 +469,7 @@ interface ManageSeatDialogContentProps {
     options: AssignSeatOptions,
     announcement: string
   ) => void;
-  onUnassign: (guestId: string, announcement: string) => void;
+  onUnassign: (guestId: string, announcement: string, options?: AssignSeatOptions) => void;
   onCancel: () => void;
 }
 
@@ -504,8 +504,13 @@ function ManageSeatDialogContent({
   );
 
   const targetSeatMap = useMemo(
-    () => resolveDetailedSeatAssignments(targetTable.invitationCodes || [], targetTable.capacity),
-    [targetTable.invitationCodes, targetTable.capacity]
+    () =>
+      resolveDetailedSeatAssignments(
+        targetTable.invitationCodes || [],
+        targetTable.capacity,
+        targetTable.id
+      ),
+    [targetTable.invitationCodes, targetTable.capacity, targetTable.id]
   );
 
   const isAttendeeOrSingleSameTable =
@@ -591,9 +596,6 @@ function ManageSeatDialogContent({
 
   const handleScopeChange = (nextScope: 'attendee' | 'household') => {
     setScope(nextScope);
-    if (nextScope === 'attendee') {
-      setTargetTableId(sourceTable.id);
-    }
   };
 
   const canSubmit = Boolean(selectedOption) && (
@@ -612,7 +614,15 @@ function ManageSeatDialogContent({
       return 'No alternative seats are available at this table.';
     }
     if (selectedOption.swapTarget) {
+      if (targetTable.id !== sourceTable.id) {
+        return `Swapping exchanges ${sourceTable.name}, Seat ${sourceSeatNumber} (${occupant.attendeeName}) and ${targetTable.name}, Seat ${selectedOption.seatNumber} (${selectedOption.swapTarget.attendeeName}) immediately.`;
+      }
       return `Swapping exchanges Seat ${sourceSeatNumber} (${occupant.attendeeName}) and Seat ${selectedOption.seatNumber} (${selectedOption.swapTarget.attendeeName}) immediately.`;
+    }
+    if (scope === 'attendee' && partySize > 1 && targetTable.id !== sourceTable.id) {
+      return `Moves ${occupant.attendeeName} from ${sourceTable.name}, Seat ${sourceSeatNumber} to ${
+        selectedOption.seatNumber ? `Seat ${selectedOption.seatNumber}` : 'an open seat'
+      } at ${targetTable.name}. Other household members stay at ${sourceTable.name}.`;
     }
     if (scope === 'attendee' || partySize === 1) {
       return `Moves ${occupant.attendeeName} from Seat ${sourceSeatNumber} to ${
@@ -730,22 +740,24 @@ function ManageSeatDialogContent({
         >
           {eligibleTables.map((t) => {
             const isSame = t.id === sourceTable.id;
-            const seated = getGuestsHeadcount(t.invitationCodes || []);
-            const openSeats = isSame
-              ? t.capacity - Math.max(0, seated - partySize)
-              : Math.max(0, t.capacity - seated);
-            const blockedByAttendeeScope = scope === 'attendee' && partySize > 1 && !isSame;
-            const insufficientCapacity = !isSame && openSeats < partySize;
-            const disabled = blockedByAttendeeScope || insufficientCapacity;
+            const seated = getGuestsHeadcount(t.invitationCodes || [], t.id);
+            const neededSeats = scope === 'attendee' ? 1 : partySize;
+            const householdAlreadyHere = getGuestsHeadcount(
+              (t.invitationCodes || []).filter((ic) => ic.id === occupant.guest.id),
+              t.id
+            );
+            const openSeats =
+              scope === 'attendee'
+                ? isSame
+                  ? t.capacity - Math.max(0, seated - 1)
+                  : Math.max(0, t.capacity - seated)
+                : t.capacity - Math.max(0, seated - householdAlreadyHere);
+            const insufficientCapacity = !isSame && openSeats < neededSeats;
 
             return (
-              <option key={t.id} value={t.id} disabled={disabled}>
+              <option key={t.id} value={t.id} disabled={insufficientCapacity}>
                 {t.name} ({seated}/{t.capacity} seated)
-                {blockedByAttendeeScope
-                  ? ' — select entire household to change table'
-                  : insufficientCapacity
-                    ? ' (insufficient open seats)'
-                    : ''}
+                {insufficientCapacity ? ' (insufficient open seats)' : ''}
               </option>
             );
           })}
@@ -783,15 +795,27 @@ function ManageSeatDialogContent({
       <div className="flex items-center justify-between pt-2 border-t border-gray-100 dark:border-gray-800">
         <button
           type="button"
-          onClick={() =>
+          onClick={() => {
+            if (scope === 'attendee' && partySize > 1) {
+              onUnassign(
+                occupant.guest.id,
+                `Unassigned ${occupant.attendeeName} from ${sourceTable.name}.`,
+                {
+                  scope: 'attendee',
+                  ...(occupant.memberId ? { memberId: occupant.memberId } : {}),
+                  ...(occupant.isCompanion ? { companionIndex: occupant.companionIndex } : {}),
+                }
+              );
+              return;
+            }
             onUnassign(
               occupant.guest.id,
               `Unassigned ${partySummary.leadName} from ${sourceTable.name}.`
-            )
-          }
+            );
+          }}
           className="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300"
         >
-          Unassign Seat
+          {scope === 'attendee' && partySize > 1 ? 'Unassign Attendee' : 'Unassign Seat'}
         </button>
         <div className="flex items-center gap-2">
           <button
@@ -999,7 +1023,7 @@ function SeatingChartAdminContent() {
     async (table: SeatingTableDTO) => {
       const seatedGuests = table.invitationCodes || [];
       if (seatedGuests.length > 0) {
-        const seatedHeadcount = getGuestsHeadcount(seatedGuests);
+        const seatedHeadcount = getGuestsHeadcount(seatedGuests, table.id);
         const confirmed = await confirm(
           `Are you sure you want to delete "${table.name}"? ${seatedHeadcount} seated guest${seatedHeadcount === 1 ? '' : 's'} will become unassigned.`
         );
@@ -1395,7 +1419,8 @@ function SeatingChartAdminContent() {
           assignSeatTarget && modalTable
             ? resolveDetailedSeatAssignments(
               modalTable.invitationCodes || [],
-              modalTable.capacity
+              modalTable.capacity,
+              modalTable.id
             ).get(assignSeatTarget.seatNumber)
             : undefined;
 
@@ -1424,8 +1449,8 @@ function SeatingChartAdminContent() {
                   setInspectorAnnouncement(announcement);
                   setAssignSeatTarget(null);
                 }}
-                onUnassign={(guestId, announcement) => {
-                  handleUnassignGuest(guestId);
+                onUnassign={(guestId, announcement, options) => {
+                  handleUnassignGuest(guestId, options);
                   setInspectorAnnouncement(announcement);
                   setAssignSeatTarget(null);
                 }}
@@ -1434,7 +1459,7 @@ function SeatingChartAdminContent() {
             ) : assignSeatTarget ? (() => {
               const modalTableOccupants = modalTable?.invitationCodes || [];
               const totalSeatedAtModalTable = modalTable
-                ? getGuestsHeadcount(modalTableOccupants)
+                ? getGuestsHeadcount(modalTableOccupants, modalTable.id)
                 : 0;
 
               const getOpenSeatsForGuest = (guest: InvitationCodeDTO): number => {

@@ -15,9 +15,11 @@ import {
   resolveDetailedSeatAssignments,
 } from '../seatLayout';
 import {
+  getAttendingHouseholdMembersForSeating,
   getDefaultShapeDimensions,
   getGuestPartySize,
   getGuestsHeadcount,
+  getHouseholdSeatingProgress,
   isGuestEligibleForSeating,
   isLandmarkTable,
   isLandmarkTableShape,
@@ -34,11 +36,18 @@ function useOptionalToast() {
   }
 }
 
+interface MemberSeatSnapshot {
+  memberId: string;
+  tableId: string | null;
+  seatNumber: number | null;
+}
+
 interface GuestSeatSnapshot {
   invitationCodeId: string;
   tableId: string | null;
   seatNumber: number | null;
   plusOneSeatNumbers?: number[];
+  memberAssignments?: MemberSeatSnapshot[];
 }
 
 interface SeatingUndoSnapshot {
@@ -67,11 +76,13 @@ type SeatingAction =
       tableId: string | null;
       seatNumber: number | null;
       plusOneSeatNumbers?: number[];
+      members?: InvitationCodeDTO['members'];
       peerUpdate?: {
         guestId: string;
         tableId: string | null;
         seatNumber: number | null;
         plusOneSeatNumbers?: number[];
+        members?: InvitationCodeDTO['members'];
       } | null;
       pushUndo?: boolean;
       snapshotLabel?: string;
@@ -91,11 +102,13 @@ type SeatingAction =
       tableId?: string | null;
       seatNumber?: number | null;
       plusOneSeatNumbers?: number[];
+      members?: InvitationCodeDTO['members'];
       displacedGuest?: {
         guestId: string;
         tableId?: string | null;
         seatNumber?: number | null;
         plusOneSeatNumbers?: number[];
+        members?: InvitationCodeDTO['members'];
       } | null;
       popUndo?: boolean;
     };
@@ -474,6 +487,62 @@ function pruneUndoStackForTable(
   return pruned;
 }
 
+function captureMemberSnapshots(guest: InvitationCodeDTO): MemberSeatSnapshot[] | undefined {
+  if (!Array.isArray(guest.members) || guest.members.length === 0) return undefined;
+  const attending = getAttendingHouseholdMembersForSeating(guest);
+  const hasExplicit = attending.some(
+    (m) => typeof m.tableId === 'string' && m.tableId.length > 0
+  );
+  const attIdSet = new Set(attending.map((m) => m.id).filter(Boolean));
+  return guest.members
+    .filter((m) => Boolean(m.id))
+    .map((m) => ({
+      memberId: m.id,
+      tableId: hasExplicit
+        ? (m.tableId ?? null)
+        : attIdSet.has(m.id)
+          ? (guest.tableId ?? null)
+          : null,
+      seatNumber: m.seatNumber ?? null,
+    }));
+}
+
+function computeSyncedGuestLegacyFields(
+  guest: InvitationCodeDTO,
+  nextMembers: NonNullable<InvitationCodeDTO['members']>
+): {
+  tableId: string | null;
+  seatNumber: number | null;
+  plusOneSeatNumbers: number[];
+} {
+  const attending = getAttendingHouseholdMembersForSeating({ ...guest, members: nextMembers });
+  const seated = attending.filter((m) => typeof m.tableId === 'string' && m.tableId.length > 0);
+  if (seated.length === 0) {
+    return { tableId: null, seatNumber: null, plusOneSeatNumbers: [] };
+  }
+  const primary = attending[0];
+  const syncedTableId =
+    typeof primary?.tableId === 'string' && primary.tableId.length > 0
+      ? primary.tableId
+      : (seated[0].tableId as string);
+  const sameTable = attending.filter((m) => m.tableId === syncedTableId);
+  const primarySeat =
+    primary?.tableId === syncedTableId
+      ? (typeof primary.seatNumber === 'number' ? primary.seatNumber : null)
+      : (typeof sameTable[0]?.seatNumber === 'number' ? sameTable[0].seatNumber : null);
+  const plusOneSeatNumbers = attending
+    .slice(1)
+    .filter(
+      (m) =>
+        m.tableId === syncedTableId &&
+        typeof m.seatNumber === 'number' &&
+        Number.isInteger(m.seatNumber) &&
+        m.seatNumber >= 1
+    )
+    .map((m) => m.seatNumber as number);
+  return { tableId: syncedTableId, seatNumber: primarySeat, plusOneSeatNumbers };
+}
+
 /**
  * Synchronizes tables' nested invitationCodes with guest assignments in a single pass O(G + T).
  */
@@ -484,12 +553,19 @@ function syncTablesWithGuests(
   const mergedGuests = mergeTableOccupantsIntoGuests(tablesList, guestsList);
   const guestsByTableMap = new Map<string, InvitationCodeDTO[]>();
   for (const guest of mergedGuests) {
-    if (guest.tableId) {
-      const existing = guestsByTableMap.get(guest.tableId);
+    const progress = getHouseholdSeatingProgress(guest);
+    const tableIds =
+      progress.seatedTableIds.length > 0
+        ? progress.seatedTableIds
+        : guest.tableId
+          ? [guest.tableId]
+          : [];
+    for (const tid of tableIds) {
+      const existing = guestsByTableMap.get(tid);
       if (existing) {
         existing.push(guest);
       } else {
-        guestsByTableMap.set(guest.tableId, [guest]);
+        guestsByTableMap.set(tid, [guest]);
       }
     }
   }
@@ -633,6 +709,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
         tableId,
         seatNumber,
         plusOneSeatNumbers,
+        members,
         peerUpdate,
         pushUndo,
         snapshotLabel,
@@ -644,6 +721,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
 
       let nextUndoStack = state.undoStack || [];
       if (pushUndo && targetGuest) {
+        const targetMemberSnaps = captureMemberSnapshots(targetGuest);
         const undoAssignments: GuestSeatSnapshot[] = [
           {
             invitationCodeId: targetGuest.id,
@@ -653,9 +731,11 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
             targetGuest.plusOneSeatNumbers.length > 0
               ? { plusOneSeatNumbers: targetGuest.plusOneSeatNumbers }
               : {}),
+            ...(targetMemberSnaps ? { memberAssignments: targetMemberSnaps } : {}),
           },
         ];
         if (peerGuest && peerGuest.id !== targetGuest.id) {
+          const peerMemberSnaps = captureMemberSnapshots(peerGuest);
           undoAssignments.push({
             invitationCodeId: peerGuest.id,
             tableId: peerGuest.tableId ?? null,
@@ -664,6 +744,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
             peerGuest.plusOneSeatNumbers.length > 0
               ? { plusOneSeatNumbers: peerGuest.plusOneSeatNumbers }
               : {}),
+            ...(peerMemberSnaps ? { memberAssignments: peerMemberSnaps } : {}),
           });
         }
         nextUndoStack = [
@@ -691,8 +772,11 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
               : !tableId
                 ? { plusOneSeatNumbers: [] }
                 : {}),
+            ...(members !== undefined ? { members } : {}),
           };
-          return syncGuestMemberSeatNumbers(updated, tableId, seatNumber, nextPlusOnes);
+          return members !== undefined
+            ? updated
+            : syncGuestMemberSeatNumbers(updated, tableId, seatNumber, nextPlusOnes);
         }
         if (peerUpdate && g.id === peerUpdate.guestId) {
           const nextPeerPlusOnes =
@@ -710,15 +794,18 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
               : !peerUpdate.tableId
                 ? { plusOneSeatNumbers: [] }
                 : {}),
+            ...(peerUpdate.members !== undefined ? { members: peerUpdate.members } : {}),
           };
-          return syncGuestMemberSeatNumbers(
-            updatedPeer,
-            peerUpdate.tableId,
-            peerUpdate.seatNumber,
-            nextPeerPlusOnes
-          );
+          return peerUpdate.members !== undefined
+            ? updatedPeer
+            : syncGuestMemberSeatNumbers(
+              updatedPeer,
+              peerUpdate.tableId,
+              peerUpdate.seatNumber,
+              nextPeerPlusOnes
+            );
         }
-        if (!peerUpdate && tableId && seatNumber && g.tableId === tableId) {
+        if (!peerUpdate && !members && tableId && seatNumber && g.tableId === tableId) {
           const primaryCollides = g.seatNumber === seatNumber;
           const prevPlusOnes = Array.isArray(g.plusOneSeatNumbers) ? g.plusOneSeatNumbers : [];
           const plusOneCollides = prevPlusOnes.includes(seatNumber);
@@ -775,6 +862,15 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
         const returned = returnedById.get(g.id);
         if (!returned) return g;
         const merged: InvitationCodeDTO = { ...g, ...returned };
+        const hasSplitMemberTables =
+          Array.isArray(returned.members) &&
+          returned.members.length > 0 &&
+          returned.members.some(
+            (m) => m.tableId !== undefined && (m.tableId ?? null) !== (merged.tableId ?? null)
+          );
+        if (hasSplitMemberTables) {
+          return merged;
+        }
         return syncGuestMemberSeatNumbers(
           merged,
           merged.tableId ?? null,
@@ -791,7 +887,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
     }
 
     case 'REVERT_ASSIGN_GUEST': {
-      const { guestId, tableId, seatNumber, plusOneSeatNumbers, displacedGuest, popUndo } =
+      const { guestId, tableId, seatNumber, plusOneSeatNumbers, members, displacedGuest, popUndo } =
         action.payload;
       const nextGuests = state.guests.map((g) => {
         if (g.id === guestId) {
@@ -803,8 +899,11 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
             tableId: nextTableId,
             seatNumber: nextSeat,
             ...(plusOneSeatNumbers !== undefined ? { plusOneSeatNumbers } : {}),
+            ...(members !== undefined ? { members } : {}),
           };
-          return syncGuestMemberSeatNumbers(reverted, nextTableId, nextSeat, nextPlusOnes);
+          return members !== undefined
+            ? reverted
+            : syncGuestMemberSeatNumbers(reverted, nextTableId, nextSeat, nextPlusOnes);
         }
         if (displacedGuest && g.id === displacedGuest.guestId) {
           const nextTableId =
@@ -821,8 +920,11 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
             ...(displacedGuest.plusOneSeatNumbers !== undefined
               ? { plusOneSeatNumbers: displacedGuest.plusOneSeatNumbers }
               : {}),
+            ...(displacedGuest.members !== undefined ? { members: displacedGuest.members } : {}),
           };
-          return syncGuestMemberSeatNumbers(revertedPeer, nextTableId, nextSeat, nextPlusOnes);
+          return displacedGuest.members !== undefined
+            ? revertedPeer
+            : syncGuestMemberSeatNumbers(revertedPeer, nextTableId, nextSeat, nextPlusOnes);
         }
         return g;
       });
@@ -1061,6 +1163,28 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
       const nextGuests = state.guests.map((guest) => {
         const restored = restoreMap.get(guest.id);
         if (restored) {
+          if (
+            Array.isArray(restored.memberAssignments) &&
+            restored.memberAssignments.length > 0 &&
+            Array.isArray(guest.members) &&
+            guest.members.length > 0
+          ) {
+            const snapMap = new Map(
+              restored.memberAssignments.map((ma) => [ma.memberId, ma])
+            );
+            const nextMembers = guest.members.map((m) => {
+              const snap = m.id ? snapMap.get(m.id) : undefined;
+              return snap ? { ...m, tableId: snap.tableId, seatNumber: snap.seatNumber } : m;
+            });
+            const synced = computeSyncedGuestLegacyFields(guest, nextMembers);
+            return {
+              ...guest,
+              tableId: synced.tableId,
+              seatNumber: synced.seatNumber,
+              plusOneSeatNumbers: synced.plusOneSeatNumbers,
+              members: nextMembers,
+            };
+          }
           const nextPlusOnes = restored.tableId ? (restored.plusOneSeatNumbers ?? []) : [];
           const nextGuest: InvitationCodeDTO = {
             ...guest,
@@ -1254,16 +1378,32 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
 
     case 'DELETE_TABLE': {
       const { tableId } = action.payload;
-      const nextGuests = state.guests.map((g) =>
-        g.tableId === tableId
+      const nextGuests = state.guests.map((g) => {
+        if (Array.isArray(g.members) && g.members.length > 0) {
+          const hasMemberAtTable = g.members.some((m) => m.tableId === tableId);
+          if (hasMemberAtTable) {
+            const nextMembers = g.members.map((m) =>
+              m.tableId === tableId ? { ...m, tableId: null, seatNumber: null } : m
+            );
+            const synced = computeSyncedGuestLegacyFields(g, nextMembers);
+            return {
+              ...g,
+              tableId: synced.tableId,
+              seatNumber: synced.seatNumber,
+              plusOneSeatNumbers: synced.plusOneSeatNumbers,
+              members: nextMembers,
+            };
+          }
+        }
+        return g.tableId === tableId
           ? syncGuestMemberSeatNumbers(
             { ...g, tableId: null, seatNumber: null, plusOneSeatNumbers: [] },
             null,
             null,
             []
           )
-          : g
-      );
+          : g;
+      });
       const nextTables = state.tables
         .filter((t) => t.id !== tableId)
         .map((t) => ({ ...t, invitationCodes: [] }));
@@ -1342,7 +1482,7 @@ export interface UseSeatingStateReturn {
   undoLastBatchAction: () => Promise<boolean>;
   canUndo: boolean;
   undoLabel: string | null;
-  unassignGuest: (guestId: string) => Promise<boolean>;
+  unassignGuest: (guestId: string, options?: AssignSeatOptions) => Promise<boolean>;
   applyAutoAssignResult: (payload: {
     assignedGuests: Array<{
       id: string;
@@ -1372,9 +1512,15 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
     toastRef.current = toast;
   });
 
-  // Derived synchronous unassigned guests collection (excludes declined RSVPs and address-collection rows)
+  // Derived synchronous unassigned guests collection (excludes declined RSVPs and address-collection rows;
+  // includes partially seated households that still have unseated attending members)
   const unassignedGuests = useMemo(() => {
-    return state.guests.filter((g) => !g.tableId && isGuestEligibleForSeating(g));
+    return state.guests.filter((g) => {
+      if (!isGuestEligibleForSeating(g)) return false;
+      if (!g.tableId) return true;
+      const progress = getHouseholdSeatingProgress(g);
+      return progress.unseatedCount > 0;
+    });
   }, [state.guests]);
 
   // Fetch all pages of tables and invitation codes, merging tables[].invitationCodes
@@ -1505,19 +1651,23 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
       const incomingHeadcount = getGuestPartySize(currentGuest);
       const plusOneCount = Math.max(0, incomingHeadcount - 1);
 
+      let optimisticTableId: string | null = targetTableId;
       let optimisticPrimarySeat: number | null = targetSeatNumber;
       let optimisticPlusOneSeats: number[] | undefined = targetTableId ? undefined : [];
+      let optimisticMembers: InvitationCodeDTO['members'] | undefined;
       let optimisticPeerUpdate: {
         guestId: string;
         tableId: string | null;
         seatNumber: number | null;
         plusOneSeatNumbers?: number[];
+        members?: InvitationCodeDTO['members'];
       } | null = null;
       let displacedGuest: {
         guestId: string;
         tableId?: string | null;
         seatNumber?: number | null;
         plusOneSeatNumbers?: number[];
+        members?: InvitationCodeDTO['members'];
       } | null = null;
 
       const isAttendeeScoped =
@@ -1528,6 +1678,53 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         typeof options?.swapWithSeatNumber === 'number' && options.swapWithSeatNumber >= 1
           ? options.swapWithSeatNumber
           : null;
+
+      const hasRelationalTargetMembers =
+        Array.isArray(currentGuest.members) && currentGuest.members.length > 0;
+
+      const normalizeGuestMembersForEdit = (guestObj: InvitationCodeDTO) => {
+        const rawList = Array.isArray(guestObj.members) ? guestObj.members : [];
+        const attList = getAttendingHouseholdMembersForSeating(guestObj);
+        const hasExplicit = attList.some(
+          (m) => typeof m.tableId === 'string' && m.tableId.length > 0
+        );
+        const attIdSet = new Set(attList.map((m) => m.id).filter(Boolean));
+        return rawList.map((m) => ({
+          ...m,
+          tableId: hasExplicit
+            ? (m.tableId ?? null)
+            : attIdSet.has(m.id)
+              ? (guestObj.tableId ?? null)
+              : null,
+        }));
+      };
+
+      // Handle attendee-scoped single-member unassign optimistically
+      if (!targetTableId && isAttendeeScoped && hasRelationalTargetMembers) {
+        const normalizedMembers = normalizeGuestMembersForEdit(currentGuest);
+        const attending = getAttendingHouseholdMembersForSeating({
+          ...currentGuest,
+          members: normalizedMembers,
+        });
+        const targetMember =
+          (options?.memberId
+            ? attending.find((m) => m.id === options.memberId)
+            : undefined) ||
+          (typeof options?.companionIndex === 'number'
+            ? attending[options.companionIndex === -1 ? 0 : options.companionIndex + 1]
+            : undefined) ||
+          attending[0];
+        if (targetMember?.id) {
+          const nextMembers = normalizedMembers.map((m) =>
+            m.id === targetMember.id ? { ...m, tableId: null, seatNumber: null } : m
+          );
+          const synced = computeSyncedGuestLegacyFields(currentGuest, nextMembers);
+          optimisticTableId = synced.tableId;
+          optimisticPrimarySeat = synced.seatNumber;
+          optimisticPlusOneSeats = synced.plusOneSeatNumbers;
+          optimisticMembers = nextMembers;
+        }
+      }
 
       // Landmark & table capacity validation prior to optimistic dispatch using party headcounts
       if (targetTableId) {
@@ -1541,152 +1738,298 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
             return false;
           }
 
-          const otherGuests = currentState.guests.filter(
-            (g) => g.tableId === targetTableId && g.id !== guestId
-          );
-          const existingHeadcount = getGuestsHeadcount(otherGuests);
-          if (existingHeadcount + incomingHeadcount > targetTable.capacity) {
-            toastRef.current?.addToast(
-              `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`,
-              'error'
-            );
-            return false;
-          }
-
-          if ((isAttendeeScoped || requestedSwapSeat !== null) && currentGuest.tableId === targetTableId) {
-            const destSeat = requestedSwapSeat ?? targetSeatNumber;
-            if (typeof destSeat === 'number' && destSeat >= 1 && destSeat <= targetTable.capacity) {
-              const tableOccupants = currentState.guests.filter((g) => g.tableId === targetTableId);
-              const resolvedMap = resolveDetailedSeatAssignments(tableOccupants, targetTable.capacity);
-              const resolvedEntries = Array.from(resolvedMap.values());
-              const sourceEntry =
-                (options?.memberId
-                  ? resolvedEntries.find(
-                    (e) => e.guest.id === guestId && e.memberId === options.memberId
-                  )
-                  : undefined) ||
-                (typeof options?.companionIndex === 'number'
-                  ? resolvedEntries.find(
-                    (e) =>
-                      e.guest.id === guestId &&
-                      (options.companionIndex === -1
-                        ? !e.isCompanion
-                        : e.companionIndex === options.companionIndex)
-                  )
-                  : undefined) ||
-                resolvedEntries.find((e) => e.guest.id === guestId && !e.isCompanion);
-
-              if (sourceEntry) {
-                const buildSlots = (gid: string, size: number) => {
-                  const slots = new Array<number>(size).fill(0);
-                  for (const e of resolvedEntries) {
-                    if (e.guest.id !== gid) continue;
-                    const idx = e.isCompanion ? e.companionIndex + 1 : 0;
-                    if (idx >= 0 && idx < size) slots[idx] = e.seatNumber;
-                  }
-                  return slots;
-                };
-                const sourceSlots = buildSlots(guestId, incomingHeadcount);
-                const sourceSlotIdx = sourceEntry.isCompanion ? sourceEntry.companionIndex + 1 : 0;
-                const destEntry = resolvedMap.get(destSeat);
-
-                if (destEntry && destEntry.guest.id === guestId) {
-                  const destSlotIdx = destEntry.isCompanion ? destEntry.companionIndex + 1 : 0;
-                  const nextSlots = [...sourceSlots];
-                  const tmp = nextSlots[sourceSlotIdx];
-                  nextSlots[sourceSlotIdx] = nextSlots[destSlotIdx];
-                  nextSlots[destSlotIdx] = tmp;
-                  optimisticPrimarySeat = nextSlots[0] || null;
-                  optimisticPlusOneSeats = nextSlots.slice(1).filter((s) => s >= 1);
-                } else if (destEntry && destEntry.guest.id !== guestId) {
-                  const peer = currentState.guests.find((g) => g.id === destEntry.guest.id);
-                  if (peer) {
-                    const peerSize = getGuestPartySize(peer);
-                    const peerSlots = buildSlots(peer.id, peerSize);
-                    const peerSlotIdx = destEntry.isCompanion ? destEntry.companionIndex + 1 : 0;
-
-                    const nextSourceSlots = [...sourceSlots];
-                    nextSourceSlots[sourceSlotIdx] = destEntry.seatNumber;
-                    optimisticPrimarySeat = nextSourceSlots[0] || null;
-                    optimisticPlusOneSeats = nextSourceSlots.slice(1).filter((s) => s >= 1);
-
-                    const nextPeerSlots = [...peerSlots];
-                    nextPeerSlots[peerSlotIdx] = sourceEntry.seatNumber;
-                    optimisticPeerUpdate = {
-                      guestId: peer.id,
-                      tableId: targetTableId,
-                      seatNumber: nextPeerSlots[0] || null,
-                      plusOneSeatNumbers: nextPeerSlots.slice(1).filter((s) => s >= 1),
-                    };
-                    displacedGuest = {
-                      guestId: peer.id,
-                      tableId: peer.tableId,
-                      seatNumber: peer.seatNumber,
-                      plusOneSeatNumbers: peer.plusOneSeatNumbers,
-                    };
-                  }
-                } else {
-                  const nextSlots = [...sourceSlots];
-                  nextSlots[sourceSlotIdx] = destSeat;
-                  optimisticPrimarySeat = nextSlots[0] || null;
-                  optimisticPlusOneSeats = nextSlots.slice(1).filter((s) => s >= 1);
-                }
-              }
-            }
-          } else if (plusOneCount > 0) {
-            const effectiveOthers = targetSeatNumber
-              ? otherGuests.map((g) => {
-                const primaryCollides = g.seatNumber === targetSeatNumber;
-                const prevPlus = Array.isArray(g.plusOneSeatNumbers) ? g.plusOneSeatNumbers : [];
-                const plusCollides = prevPlus.includes(targetSeatNumber);
-                if (!primaryCollides && !plusCollides) return g;
-                const nextPrimary = primaryCollides ? null : (g.seatNumber ?? null);
-                const nextPlus = plusCollides
-                  ? prevPlus.filter((s) => s !== targetSeatNumber)
-                  : prevPlus;
-                return syncGuestMemberSeatNumbers(
-                  { ...g, seatNumber: nextPrimary, plusOneSeatNumbers: nextPlus },
-                  targetTableId,
-                  nextPrimary,
-                  nextPlus
-                );
-              })
-              : otherGuests;
-            const resolved = resolveDetailedSeatAssignments(
-              effectiveOthers,
-              targetTable.capacity
-            );
-            const usedSeats = new Set<number>();
-            resolved.forEach((_entry, s) => {
-              if (s >= 1 && s <= targetTable.capacity) {
-                usedSeats.add(s);
-              }
+          if ((isAttendeeScoped || requestedSwapSeat !== null) && hasRelationalTargetMembers) {
+            const normalizedMembers = normalizeGuestMembersForEdit(currentGuest);
+            const attending = getAttendingHouseholdMembersForSeating({
+              ...currentGuest,
+              members: normalizedMembers,
             });
+            const targetMember =
+              (options?.memberId
+                ? attending.find((m) => m.id === options.memberId)
+                : undefined) ||
+              (typeof options?.companionIndex === 'number'
+                ? attending[options.companionIndex === -1 ? 0 : options.companionIndex + 1]
+                : undefined) ||
+              attending[0];
 
-            if (
-              typeof optimisticPrimarySeat === 'number' &&
-              optimisticPrimarySeat >= 1 &&
-              optimisticPrimarySeat <= targetTable.capacity &&
-              !usedSeats.has(optimisticPrimarySeat)
-            ) {
-              usedSeats.add(optimisticPrimarySeat);
-            } else {
-              for (let s = 1; s <= targetTable.capacity; s++) {
-                if (!usedSeats.has(s)) {
-                  usedSeats.add(s);
-                  optimisticPrimarySeat = s;
-                  break;
+            if (targetMember?.id) {
+              const sourceTableId = targetMember.tableId ?? null;
+              const resolvedTargetMap = resolveDetailedSeatAssignments(
+                targetTable.invitationCodes || [],
+                targetTable.capacity,
+                targetTableId
+              );
+              let destSeat = requestedSwapSeat ?? targetSeatNumber;
+              if (destSeat === null) {
+                for (let s = 1; s <= targetTable.capacity; s++) {
+                  if (!resolvedTargetMap.has(s)) {
+                    destSeat = s;
+                    break;
+                  }
                 }
               }
+              const destEntry = destSeat !== null ? resolvedTargetMap.get(destSeat) : undefined;
+              const isSourceAtTarget = sourceTableId === targetTableId;
+              const isSwapWithOther = Boolean(
+                destEntry &&
+                  !(destEntry.guest.id === guestId && destEntry.memberId === targetMember.id)
+              );
+
+              if (
+                destSeat === null ||
+                (!isSourceAtTarget && !isSwapWithOther && resolvedTargetMap.size + 1 > targetTable.capacity)
+              ) {
+                toastRef.current?.addToast(
+                  `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`,
+                  'error'
+                );
+                return false;
+              }
+
+              // Find source seat number for swaps
+              let sourceSeatNum: number | null = targetMember.seatNumber ?? null;
+              if (sourceTableId) {
+                const sourceTable = currentState.tables.find((t) => t.id === sourceTableId);
+                if (sourceTable) {
+                  const resolvedSource = resolveDetailedSeatAssignments(
+                    sourceTable.invitationCodes || [],
+                    sourceTable.capacity,
+                    sourceTableId
+                  );
+                  const found = Array.from(resolvedSource.values()).find(
+                    (e) => e.guest.id === guestId && e.memberId === targetMember.id
+                  );
+                  if (found) sourceSeatNum = found.seatNumber;
+                }
+              }
+
+              if (destEntry && destEntry.guest.id === guestId) {
+                const nextMembers = normalizedMembers.map((m) => {
+                  if (m.id === targetMember.id) {
+                    return { ...m, tableId: targetTableId, seatNumber: destSeat };
+                  }
+                  if (destEntry.memberId && m.id === destEntry.memberId) {
+                    return { ...m, tableId: sourceTableId, seatNumber: sourceSeatNum };
+                  }
+                  return m;
+                });
+                const synced = computeSyncedGuestLegacyFields(currentGuest, nextMembers);
+                optimisticTableId = synced.tableId;
+                optimisticPrimarySeat = synced.seatNumber;
+                optimisticPlusOneSeats = synced.plusOneSeatNumbers;
+                optimisticMembers = nextMembers;
+              } else if (destEntry && destEntry.guest.id !== guestId) {
+                const peer = currentState.guests.find((g) => g.id === destEntry.guest.id);
+                const nextSourceMembers = normalizedMembers.map((m) =>
+                  m.id === targetMember.id
+                    ? { ...m, tableId: targetTableId, seatNumber: destSeat }
+                    : m
+                );
+                const syncedSource = computeSyncedGuestLegacyFields(currentGuest, nextSourceMembers);
+                optimisticTableId = syncedSource.tableId;
+                optimisticPrimarySeat = syncedSource.seatNumber;
+                optimisticPlusOneSeats = syncedSource.plusOneSeatNumbers;
+                optimisticMembers = nextSourceMembers;
+
+                if (peer) {
+                  const normPeerMembers = normalizeGuestMembersForEdit(peer);
+                  const peerMemberId = destEntry.memberId;
+                  const nextPeerMembers =
+                    normPeerMembers.length > 0 && peerMemberId
+                      ? normPeerMembers.map((m) =>
+                        m.id === peerMemberId
+                          ? { ...m, tableId: sourceTableId, seatNumber: sourceSeatNum }
+                          : m
+                      )
+                      : normPeerMembers;
+                  const syncedPeer =
+                    nextPeerMembers.length > 0
+                      ? computeSyncedGuestLegacyFields(peer, nextPeerMembers)
+                      : {
+                        tableId: sourceTableId,
+                        seatNumber: sourceSeatNum,
+                        plusOneSeatNumbers: peer.plusOneSeatNumbers ?? [],
+                      };
+                  optimisticPeerUpdate = {
+                    guestId: peer.id,
+                    tableId: syncedPeer.tableId,
+                    seatNumber: syncedPeer.seatNumber,
+                    plusOneSeatNumbers: syncedPeer.plusOneSeatNumbers,
+                    ...(nextPeerMembers.length > 0 ? { members: nextPeerMembers } : {}),
+                  };
+                  displacedGuest = {
+                    guestId: peer.id,
+                    tableId: peer.tableId,
+                    seatNumber: peer.seatNumber,
+                    plusOneSeatNumbers: peer.plusOneSeatNumbers,
+                    ...(peer.members ? { members: peer.members } : {}),
+                  };
+                }
+              } else {
+                const nextMembers = normalizedMembers.map((m) =>
+                  m.id === targetMember.id
+                    ? { ...m, tableId: targetTableId, seatNumber: destSeat }
+                    : m
+                );
+                const synced = computeSyncedGuestLegacyFields(currentGuest, nextMembers);
+                optimisticTableId = synced.tableId;
+                optimisticPrimarySeat = synced.seatNumber;
+                optimisticPlusOneSeats = synced.plusOneSeatNumbers;
+                optimisticMembers = nextMembers;
+              }
+            }
+          } else {
+            const otherGuests = (targetTable.invitationCodes || []).filter((g) => g.id !== guestId);
+            const existingHeadcount = getGuestsHeadcount(otherGuests, targetTableId);
+            if (existingHeadcount + incomingHeadcount > targetTable.capacity) {
+              toastRef.current?.addToast(
+                `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`,
+                'error'
+              );
+              return false;
             }
 
-            optimisticPlusOneSeats = [];
-            for (let i = 0; i < plusOneCount; i++) {
-              for (let s = 1; s <= targetTable.capacity; s++) {
-                if (!usedSeats.has(s)) {
+            if ((isAttendeeScoped || requestedSwapSeat !== null) && currentGuest.tableId === targetTableId) {
+              const destSeat = requestedSwapSeat ?? targetSeatNumber;
+              if (typeof destSeat === 'number' && destSeat >= 1 && destSeat <= targetTable.capacity) {
+                const tableOccupants = targetTable.invitationCodes || [];
+                const resolvedMap = resolveDetailedSeatAssignments(
+                  tableOccupants,
+                  targetTable.capacity,
+                  targetTableId
+                );
+                const resolvedEntries = Array.from(resolvedMap.values());
+                const sourceEntry =
+                  (options?.memberId
+                    ? resolvedEntries.find(
+                      (e) => e.guest.id === guestId && e.memberId === options.memberId
+                    )
+                    : undefined) ||
+                  (typeof options?.companionIndex === 'number'
+                    ? resolvedEntries.find(
+                      (e) =>
+                        e.guest.id === guestId &&
+                        (options.companionIndex === -1
+                          ? !e.isCompanion
+                          : e.companionIndex === options.companionIndex)
+                    )
+                    : undefined) ||
+                  resolvedEntries.find((e) => e.guest.id === guestId && !e.isCompanion);
+
+                if (sourceEntry) {
+                  const buildSlots = (gid: string, size: number) => {
+                    const slots = new Array<number>(size).fill(0);
+                    for (const e of resolvedEntries) {
+                      if (e.guest.id !== gid) continue;
+                      const idx = e.isCompanion ? e.companionIndex + 1 : 0;
+                      if (idx >= 0 && idx < size) slots[idx] = e.seatNumber;
+                    }
+                    return slots;
+                  };
+                  const sourceSlots = buildSlots(guestId, incomingHeadcount);
+                  const sourceSlotIdx = sourceEntry.isCompanion ? sourceEntry.companionIndex + 1 : 0;
+                  const destEntry = resolvedMap.get(destSeat);
+
+                  if (destEntry && destEntry.guest.id === guestId) {
+                    const destSlotIdx = destEntry.isCompanion ? destEntry.companionIndex + 1 : 0;
+                    const nextSlots = [...sourceSlots];
+                    const tmp = nextSlots[sourceSlotIdx];
+                    nextSlots[sourceSlotIdx] = nextSlots[destSlotIdx];
+                    nextSlots[destSlotIdx] = tmp;
+                    optimisticPrimarySeat = nextSlots[0] || null;
+                    optimisticPlusOneSeats = nextSlots.slice(1).filter((s) => s >= 1);
+                  } else if (destEntry && destEntry.guest.id !== guestId) {
+                    const peer = currentState.guests.find((g) => g.id === destEntry.guest.id);
+                    if (peer) {
+                      const peerSize = getGuestPartySize(peer);
+                      const peerSlots = buildSlots(peer.id, peerSize);
+                      const peerSlotIdx = destEntry.isCompanion ? destEntry.companionIndex + 1 : 0;
+
+                      const nextSourceSlots = [...sourceSlots];
+                      nextSourceSlots[sourceSlotIdx] = destEntry.seatNumber;
+                      optimisticPrimarySeat = nextSourceSlots[0] || null;
+                      optimisticPlusOneSeats = nextSourceSlots.slice(1).filter((s) => s >= 1);
+
+                      const nextPeerSlots = [...peerSlots];
+                      nextPeerSlots[peerSlotIdx] = sourceEntry.seatNumber;
+                      optimisticPeerUpdate = {
+                        guestId: peer.id,
+                        tableId: targetTableId,
+                        seatNumber: nextPeerSlots[0] || null,
+                        plusOneSeatNumbers: nextPeerSlots.slice(1).filter((s) => s >= 1),
+                      };
+                      displacedGuest = {
+                        guestId: peer.id,
+                        tableId: peer.tableId,
+                        seatNumber: peer.seatNumber,
+                        plusOneSeatNumbers: peer.plusOneSeatNumbers,
+                      };
+                    }
+                  } else {
+                    const nextSlots = [...sourceSlots];
+                    nextSlots[sourceSlotIdx] = destSeat;
+                    optimisticPrimarySeat = nextSlots[0] || null;
+                    optimisticPlusOneSeats = nextSlots.slice(1).filter((s) => s >= 1);
+                  }
+                }
+              }
+            } else if (plusOneCount > 0) {
+              const effectiveOthers = targetSeatNumber
+                ? otherGuests.map((g) => {
+                  const primaryCollides = g.seatNumber === targetSeatNumber;
+                  const prevPlus = Array.isArray(g.plusOneSeatNumbers) ? g.plusOneSeatNumbers : [];
+                  const plusCollides = prevPlus.includes(targetSeatNumber);
+                  if (!primaryCollides && !plusCollides) return g;
+                  const nextPrimary = primaryCollides ? null : (g.seatNumber ?? null);
+                  const nextPlus = plusCollides
+                    ? prevPlus.filter((s) => s !== targetSeatNumber)
+                    : prevPlus;
+                  return syncGuestMemberSeatNumbers(
+                    { ...g, seatNumber: nextPrimary, plusOneSeatNumbers: nextPlus },
+                    targetTableId,
+                    nextPrimary,
+                    nextPlus
+                  );
+                })
+                : otherGuests;
+              const resolved = resolveDetailedSeatAssignments(
+                effectiveOthers,
+                targetTable.capacity,
+                targetTableId
+              );
+              const usedSeats = new Set<number>();
+              resolved.forEach((_entry, s) => {
+                if (s >= 1 && s <= targetTable.capacity) {
                   usedSeats.add(s);
-                  optimisticPlusOneSeats.push(s);
-                  break;
+                }
+              });
+
+              if (
+                typeof optimisticPrimarySeat === 'number' &&
+                optimisticPrimarySeat >= 1 &&
+                optimisticPrimarySeat <= targetTable.capacity &&
+                !usedSeats.has(optimisticPrimarySeat)
+              ) {
+                usedSeats.add(optimisticPrimarySeat);
+              } else {
+                for (let s = 1; s <= targetTable.capacity; s++) {
+                  if (!usedSeats.has(s)) {
+                    usedSeats.add(s);
+                    optimisticPrimarySeat = s;
+                    break;
+                  }
+                }
+              }
+
+              optimisticPlusOneSeats = [];
+              for (let i = 0; i < plusOneCount; i++) {
+                for (let s = 1; s <= targetTable.capacity; s++) {
+                  if (!usedSeats.has(s)) {
+                    usedSeats.add(s);
+                    optimisticPlusOneSeats.push(s);
+                    break;
+                  }
                 }
               }
             }
@@ -1700,6 +2043,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         tableId: currentGuest.tableId,
         seatNumber: currentGuest.seatNumber,
         plusOneSeatNumbers: currentGuest.plusOneSeatNumbers,
+        ...(currentGuest.members ? { members: currentGuest.members } : {}),
       };
       const isUnassign = !targetTableId && Boolean(currentGuest.tableId);
       const isSeatMove = Boolean(
@@ -1719,7 +2063,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
             ? `Move ${currentGuest.guestName}`
             : undefined;
 
-      if (!displacedGuest && targetTableId && targetSeatNumber) {
+      if (!displacedGuest && !optimisticMembers && targetTableId && targetSeatNumber) {
         const existingOccupant = currentState.guests.find(
           (g) =>
             g.id !== guestId &&
@@ -1736,6 +2080,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
             tableId: existingOccupant.tableId,
             seatNumber: existingOccupant.seatNumber,
             plusOneSeatNumbers: existingOccupant.plusOneSeatNumbers,
+            ...(existingOccupant.members ? { members: existingOccupant.members } : {}),
           };
         }
       }
@@ -1745,11 +2090,12 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         type: 'ASSIGN_GUEST_OPTIMISTIC',
         payload: {
           guestId,
-          tableId: targetTableId,
+          tableId: optimisticTableId,
           seatNumber: optimisticPrimarySeat,
           ...(optimisticPlusOneSeats !== undefined
             ? { plusOneSeatNumbers: optimisticPlusOneSeats }
             : {}),
+          ...(optimisticMembers !== undefined ? { members: optimisticMembers } : {}),
           ...(optimisticPeerUpdate ? { peerUpdate: optimisticPeerUpdate } : {}),
           pushUndo: shouldPushUndo,
           snapshotLabel,
@@ -1802,6 +2148,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
             tableId: previousGuestAssignment.tableId,
             seatNumber: previousGuestAssignment.seatNumber,
             plusOneSeatNumbers: previousGuestAssignment.plusOneSeatNumbers,
+            ...(previousGuestAssignment.members ? { members: previousGuestAssignment.members } : {}),
             displacedGuest,
             popUndo: shouldPushUndo,
           },
@@ -1816,8 +2163,8 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
   );
 
   const unassignGuest = useCallback(
-    async (guestId: string): Promise<boolean> => {
-      return assignGuestToTable(guestId, null);
+    async (guestId: string, options?: AssignSeatOptions): Promise<boolean> => {
+      return assignGuestToTable(guestId, null, null, options);
     },
     [assignGuestToTable]
   );

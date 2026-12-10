@@ -98,41 +98,44 @@ function arePrintableFloorplanPropsEqual(
 
 const detailedSeatMapCache = new WeakMap<
   ReadonlyArray<InvitationCodeDTO>,
-  Map<number, ReturnType<typeof resolveDetailedSeatAssignments>>
+  Map<string, ReturnType<typeof resolveDetailedSeatAssignments>>
 >();
 
 function getCachedDetailedSeatAssignments(
   invitationCodes: ReadonlyArray<InvitationCodeDTO> | undefined,
-  capacity: number
+  capacity: number,
+  tableId?: string | null
 ): ReturnType<typeof resolveDetailedSeatAssignments> {
   if (!invitationCodes || invitationCodes.length === 0 || capacity <= 0) {
     return new Map();
   }
-  let byCapacity = detailedSeatMapCache.get(invitationCodes);
-  if (!byCapacity) {
-    byCapacity = new Map();
-    detailedSeatMapCache.set(invitationCodes, byCapacity);
+  let byKey = detailedSeatMapCache.get(invitationCodes);
+  if (!byKey) {
+    byKey = new Map();
+    detailedSeatMapCache.set(invitationCodes, byKey);
   }
-  const cached = byCapacity.get(capacity);
+  const cacheKey = `${capacity}:${tableId ?? ''}`;
+  const cached = byKey.get(cacheKey);
   if (cached) {
     return cached;
   }
   const eligible = invitationCodes.filter((guest) => isGuestEligibleForSeating(guest));
-  const resolved = resolveDetailedSeatAssignments(eligible, capacity);
-  byCapacity.set(capacity, resolved);
+  const resolved = resolveDetailedSeatAssignments(eligible, capacity, tableId);
+  byKey.set(cacheKey, resolved);
   return resolved;
 }
 
 function computeOccupiedSeatSet(
   invitationCodes: ReadonlyArray<InvitationCodeDTO> | undefined,
-  capacity: number
+  capacity: number,
+  tableId?: string | null
 ): { occupiedSeats: Set<number>; seatedHeadcount: number } {
   const occupiedSeats = new Set<number>();
   if (!invitationCodes || invitationCodes.length === 0 || capacity <= 0) {
     return { occupiedSeats, seatedHeadcount: 0 };
   }
 
-  const detailedSeatMap = getCachedDetailedSeatAssignments(invitationCodes, capacity);
+  const detailedSeatMap = getCachedDetailedSeatAssignments(invitationCodes, capacity, tableId);
   detailedSeatMap.forEach((_occupant, seatNum) => {
     if (seatNum >= 1 && seatNum <= capacity) {
       occupiedSeats.add(seatNum);
@@ -197,7 +200,7 @@ const PrintableFloorplanSvg = React.memo(function PrintableFloorplanSvg({
 
       const { occupiedSeats, seatedHeadcount } = isLandmark
         ? { occupiedSeats: new Set<number>(), seatedHeadcount: 0 }
-        : computeOccupiedSeatSet(table.invitationCodes, table.capacity);
+        : computeOccupiedSeatSet(table.invitationCodes, table.capacity, table.id);
 
       const isRound = table.shape === 'round';
       const isOneSided = isOneSidedTableShape(table.shape);
@@ -418,7 +421,8 @@ const PrintableTableCard = React.memo(
     const { seatedHeadcount, mealSummary, orderedEntries } = useMemo(() => {
       const detailedSeatMap = getCachedDetailedSeatAssignments(
         table.invitationCodes,
-        table.capacity
+        table.capacity,
+        table.id
       );
       const sorted = Array.from(detailedSeatMap.values()).sort(
         (a, b) => a.seatNumber - b.seatNumber
@@ -433,7 +437,7 @@ const PrintableTableCard = React.memo(
         mealSummary: summarizeAttendeeMeals(sorted),
         orderedEntries: rows,
       };
-    }, [table.invitationCodes, table.capacity]);
+    }, [table.invitationCodes, table.capacity, table.id]);
 
     return (
       <article

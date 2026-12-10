@@ -630,6 +630,7 @@ export const BackupHouseholdMemberSchema = z.object({
   dietaryNotes: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
   displayOrder: z.number().int().min(0).optional(),
+  tableId: z.string().max(255).nullable().optional(),
   seatNumber: z.number().int().nullable().optional(),
   createdAt: z.date().optional(),
   updatedAt: z.date().optional(),

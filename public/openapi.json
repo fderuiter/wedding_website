@@ -12425,6 +12425,11 @@
                             "minimum": 0,
                             "maximum": 9007199254740991
                           },
+                          "tableId": {
+                            "nullable": true,
+                            "type": "string",
+                            "maxLength": 255
+                          },
                           "seatNumber": {
                             "nullable": true,
                             "type": "integer",
@@ -14375,6 +14380,11 @@
                           "type": "integer",
                           "minimum": 0,
                           "maximum": 9007199254740991
+                        },
+                        "tableId": {
+                          "nullable": true,
+                          "type": "string",
+                          "maxLength": 255
                         },
                         "seatNumber": {
                           "nullable": true,
@@ -17818,6 +17828,33 @@
                         "minimum": 0,
                         "exclusiveMinimum": true,
                         "maximum": 9007199254740991
+                      },
+                      "memberAssignments": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "memberId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "tableId": {
+                              "nullable": true,
+                              "type": "string"
+                            },
+                            "seatNumber": {
+                              "nullable": true,
+                              "type": "integer",
+                              "minimum": 0,
+                              "exclusiveMinimum": true,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "memberId",
+                            "tableId"
+                          ]
+                        }
                       }
                     },
                     "required": [
@@ -17911,6 +17948,33 @@
                               "minimum": 0,
                               "exclusiveMinimum": true,
                               "maximum": 9007199254740991
+                            },
+                            "memberAssignments": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "memberId": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
+                                  "tableId": {
+                                    "nullable": true,
+                                    "type": "string"
+                                  },
+                                  "seatNumber": {
+                                    "nullable": true,
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "exclusiveMinimum": true,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "memberId",
+                                  "tableId"
+                                ]
+                              }
                             }
                           },
                           "required": [

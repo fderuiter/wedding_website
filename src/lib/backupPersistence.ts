@@ -744,6 +744,7 @@ const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
       { name: 'dietaryNotes', kind: 'text' },
       { name: 'tags', kind: 'text[]', defaultValue: [] },
       { name: 'displayOrder', kind: 'integer', defaultValue: 0 },
+      { name: 'tableId', kind: 'text' },
       { name: 'seatNumber', kind: 'integer' },
       { name: 'createdAt', kind: 'timestamp' },
       { name: 'updatedAt', kind: 'timestamp', alwaysInclude: true },

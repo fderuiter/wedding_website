@@ -1,9 +1,14 @@
 import {
+  computeTableMealCounts,
+  getGuestsHeadcount,
   getSeatingPartyDisplaySummary,
   resolveDetailedSeatAssignments,
   SeatingTableAdminService,
 } from '@/features/seating';
-import { syncGuestMemberSeatNumbers } from '../utils/seatingHelpers';
+import {
+  getHouseholdSeatingProgress,
+  syncGuestMemberSeatNumbers,
+} from '../utils/seatingHelpers';
 import { seatingReducer, initialSeatingState } from '../hooks/useSeatingState';
 import type { InvitationCodeDTO } from '@/features/registry';
 import type { SeatingTableDTO } from '@/features/seating';
@@ -383,6 +388,323 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
     expect(result.displacedGuests?.[0].seatNumber).toBe(2);
     expect(result.displacedGuests?.[0].members?.map((m: { id: string; seatNumber: number | null }) => [m.id, m.seatNumber])).toEqual([
       ['m-3', 2],
+    ]);
+  });
+
+  it('resolves table-scoped seats, headcounts, meal counts, and household seating progress for split households', () => {
+    const riveraFamily: InvitationCodeDTO = {
+      id: 'g-rivera',
+      code: 'RIVERA26',
+      guestName: 'The Rivera Family',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      plusOneAllocations: 3,
+      members: [
+        {
+          id: 'm-elena',
+          firstName: 'Elena',
+          lastName: 'Rivera',
+          fullName: 'Elena Rivera',
+          role: 'primary',
+          displayOrder: 0,
+          tableId: 'tbl-4',
+          seatNumber: 1,
+        },
+        {
+          id: 'm-mateo',
+          firstName: 'Mateo',
+          lastName: 'Rivera',
+          fullName: 'Mateo Rivera',
+          role: 'adult',
+          displayOrder: 1,
+          tableId: 'tbl-4',
+          seatNumber: 2,
+        },
+        {
+          id: 'm-lucas',
+          firstName: 'Lucas',
+          lastName: 'Rivera',
+          fullName: 'Lucas Rivera',
+          role: 'child',
+          displayOrder: 2,
+          tableId: 'tbl-kids',
+          seatNumber: 3,
+        },
+        {
+          id: 'm-sofia',
+          firstName: 'Sofia',
+          lastName: 'Rivera',
+          fullName: 'Sofia Rivera',
+          role: 'child',
+          displayOrder: 3,
+          tableId: null,
+          seatNumber: null,
+        },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-riv',
+          subEventId: 'se-rec',
+          status: 'attending',
+          plusOneCount: 3,
+          memberRsvps: [
+            { householdMemberId: 'm-elena', status: 'attending', mealOptionId: 'salmon' },
+            { householdMemberId: 'm-mateo', status: 'attending', mealOptionId: 'steak' },
+            { householdMemberId: 'm-lucas', status: 'attending', mealOptionId: 'kids-pasta' },
+            { householdMemberId: 'm-sofia', status: 'attending', mealOptionId: 'kids-pasta' },
+          ],
+          subEvent: {
+            id: 'se-rec',
+            title: 'Reception',
+            mealOptions: [
+              { id: 'salmon', label: 'Herb Salmon' },
+              { id: 'steak', label: 'Filet Mignon' },
+              { id: 'kids-pasta', label: 'Kids Pasta' },
+            ],
+          },
+        },
+      ],
+    } as unknown as InvitationCodeDTO;
+
+    const progress = getHouseholdSeatingProgress(riveraFamily);
+    expect(progress.totalCount).toBe(4);
+    expect(progress.seatedCount).toBe(3);
+    expect(progress.unseatedCount).toBe(1);
+    expect(progress.isPartiallySeated).toBe(true);
+    expect(progress.isFullySeated).toBe(false);
+    expect(progress.seatedTableIds).toEqual(['tbl-4', 'tbl-kids']);
+
+    // Table 4 only seats Elena and Mateo (2 chairs), while preserving full partySize = 4
+    expect(getGuestsHeadcount([riveraFamily], 'tbl-4')).toBe(2);
+    const tbl4Seats = resolveDetailedSeatAssignments([riveraFamily], 8, 'tbl-4');
+    expect(tbl4Seats.size).toBe(2);
+    expect(tbl4Seats.get(1)?.attendeeName).toBe('Elena Rivera');
+    expect(tbl4Seats.get(1)?.partySize).toBe(4);
+    expect(tbl4Seats.get(2)?.attendeeName).toBe('Mateo Rivera');
+
+    // Kids Table only seats Lucas (1 chair at Seat 3)
+    expect(getGuestsHeadcount([riveraFamily], 'tbl-kids')).toBe(1);
+    const kidsSeats = resolveDetailedSeatAssignments([riveraFamily], 6, 'tbl-kids');
+    expect(kidsSeats.size).toBe(1);
+    expect(kidsSeats.get(3)?.attendeeName).toBe('Lucas Rivera');
+    expect(kidsSeats.get(3)?.partySize).toBe(4);
+
+    // Table-scoped meal counts avoid double-counting across tables
+    const tbl4Meals = computeTableMealCounts([riveraFamily], 'tbl-4');
+    expect(tbl4Meals.totalAttendees).toBe(2);
+    expect(tbl4Meals.mealCounts.map((m) => [m.label, m.count])).toEqual([
+      ['Filet Mignon', 1],
+      ['Herb Salmon', 1],
+    ]);
+    const kidsMeals = computeTableMealCounts([riveraFamily], 'tbl-kids');
+    expect(kidsMeals.totalAttendees).toBe(1);
+    expect(kidsMeals.mealCounts.map((m) => [m.label, m.count])).toEqual([['Kids Pasta', 1]]);
+  });
+
+  it('supports cross-table attendee move, single-member unassign, and split-safe DELETE_TABLE in seatingReducer', () => {
+    const table4: SeatingTableDTO = {
+      id: 'tbl-4',
+      name: 'Table 4',
+      shape: 'round',
+      capacity: 8,
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      isSample: false,
+      invitationCodes: [],
+    };
+    const kidsTable: SeatingTableDTO = {
+      id: 'tbl-kids',
+      name: 'Kids Table',
+      shape: 'round',
+      capacity: 6,
+      x: 320,
+      y: 100,
+      width: 110,
+      height: 110,
+      rotation: 0,
+      isSample: false,
+      invitationCodes: [],
+    };
+
+    const family: InvitationCodeDTO = {
+      id: 'g-riv',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2, 3],
+      plusOneAllocations: 2,
+      members: [
+        { id: 'm-elena', firstName: 'Elena', lastName: 'Rivera', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', firstName: 'Mateo', lastName: 'Rivera', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+        { id: 'm-lucas', firstName: 'Lucas', lastName: 'Rivera', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: 'tbl-4', seatNumber: 3 },
+      ],
+    } as unknown as InvitationCodeDTO;
+
+    let state = {
+      ...initialSeatingState,
+      tables: [table4, kidsTable],
+      guests: [family],
+    };
+
+    // 1. Move Lucas only to Kids Table Seat 3 (optimistic member-level update)
+    state = seatingReducer(state, {
+      type: 'ASSIGN_GUEST_OPTIMISTIC',
+      payload: {
+        guestId: 'g-riv',
+        tableId: 'tbl-4',
+        seatNumber: 1,
+        plusOneSeatNumbers: [2],
+        members: [
+          { ...family.members![0], tableId: 'tbl-4', seatNumber: 1 },
+          { ...family.members![1], tableId: 'tbl-4', seatNumber: 2 },
+          { ...family.members![2], tableId: 'tbl-kids', seatNumber: 3 },
+        ],
+      },
+    });
+    const splitGuest = state.guests.find((g) => g.id === 'g-riv')!;
+    expect(splitGuest.members?.map((m) => [m.id, m.tableId, m.seatNumber])).toEqual([
+      ['m-elena', 'tbl-4', 1],
+      ['m-mateo', 'tbl-4', 2],
+      ['m-lucas', 'tbl-kids', 3],
+    ]);
+    // Both tables include the split household in invitationCodes
+    expect(state.tables.find((t) => t.id === 'tbl-4')?.invitationCodes?.map((g) => g.id)).toContain('g-riv');
+    expect(state.tables.find((t) => t.id === 'tbl-kids')?.invitationCodes?.map((g) => g.id)).toContain('g-riv');
+
+    // 2. Deleting Kids Table only unassigns Lucas while keeping Elena and Mateo at Table 4
+    state = seatingReducer(state, {
+      type: 'DELETE_TABLE',
+      payload: { tableId: 'tbl-kids' },
+    });
+    const afterDelete = state.guests.find((g) => g.id === 'g-riv')!;
+    expect(afterDelete.members?.map((m) => [m.id, m.tableId, m.seatNumber])).toEqual([
+      ['m-elena', 'tbl-4', 1],
+      ['m-mateo', 'tbl-4', 2],
+      ['m-lucas', null, null],
+    ]);
+    expect(afterDelete.tableId).toBe('tbl-4');
+
+    // 3. Single-member unassign removes Mateo only, keeping Elena at Table 4
+    state = seatingReducer(state, {
+      type: 'ASSIGN_GUEST_OPTIMISTIC',
+      payload: {
+        guestId: 'g-riv',
+        tableId: 'tbl-4',
+        seatNumber: 1,
+        plusOneSeatNumbers: [],
+        members: [
+          { ...family.members![0], tableId: 'tbl-4', seatNumber: 1 },
+          { ...family.members![1], tableId: null, seatNumber: null },
+          { ...family.members![2], tableId: null, seatNumber: null },
+        ],
+      },
+    });
+    const afterSingleUnassign = state.guests.find((g) => g.id === 'g-riv')!;
+    expect(afterSingleUnassign.members?.map((m) => [m.id, m.tableId, m.seatNumber])).toEqual([
+      ['m-elena', 'tbl-4', 1],
+      ['m-mateo', null, null],
+      ['m-lucas', null, null],
+    ]);
+    expect(afterSingleUnassign.tableId).toBe('tbl-4');
+  });
+
+  it('moves a single attendee across tables via SeatingTableAdminService.assignSeat while keeping other household members at source table', async () => {
+    const familyRecord = {
+      id: 'g-riv',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2, 3],
+      plusOneAllocations: 2,
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-riv', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', invitationCodeId: 'g-riv', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+        { id: 'm-lucas', invitationCodeId: 'g-riv', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: 'tbl-4', seatNumber: 3 },
+      ],
+      subEventRsvps: [],
+    };
+    const updatedFamilyRecord = {
+      ...familyRecord,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      members: [
+        { ...familyRecord.members[0], tableId: 'tbl-4', seatNumber: 1 },
+        { ...familyRecord.members[1], tableId: 'tbl-4', seatNumber: 2 },
+        { ...familyRecord.members[2], tableId: 'tbl-kids', seatNumber: 2 },
+      ],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findUnique: jest.fn().mockResolvedValue(familyRecord),
+        findMany: jest.fn().mockResolvedValue([familyRecord]),
+        update: jest.fn().mockResolvedValue(updatedFamilyRecord),
+      },
+      seatingTable: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'tbl-kids',
+          name: 'Kids Table',
+          shape: 'round',
+          capacity: 2,
+          isSample: false,
+          invitationCodes: [
+            {
+              id: 'g-other-kid',
+              guestName: 'Mia Chen',
+              tableId: 'tbl-kids',
+              seatNumber: 1,
+              plusOneSeatNumbers: [],
+              members: [
+                { id: 'm-mia', invitationCodeId: 'g-other-kid', fullName: 'Mia Chen', role: 'child', displayOrder: 0, tableId: 'tbl-kids', seatNumber: 1 },
+              ],
+              subEventRsvps: [],
+            },
+          ],
+          householdMembers: [],
+        }),
+      },
+      householdMember: {
+        findMany: jest.fn().mockResolvedValue(familyRecord.members),
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+    };
+
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+    const result = await service.assignSeat('g-riv', 'tbl-kids', 2, 'Admin', {
+      scope: 'attendee',
+      memberId: 'm-lucas',
+    });
+
+    // Kids Table only had 1 open seat (capacity 2, 1 seated), which is enough for 1 attendee
+    expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(result.tableId).toBe('tbl-4');
+    expect(result.plusOneSeatNumbers).toEqual([2]);
+    expect(
+      result.members?.map((m: { id: string; tableId?: string | null; seatNumber: number | null }) => [
+        m.id,
+        m.tableId,
+        m.seatNumber,
+      ])
+    ).toEqual([
+      ['m-elena', 'tbl-4', 1],
+      ['m-mateo', 'tbl-4', 2],
+      ['m-lucas', 'tbl-kids', 2],
     ]);
   });
 });

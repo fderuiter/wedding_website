@@ -190,22 +190,56 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       };
     });
 
-  // Normalize or synthesize HouseholdMember rows (backward-compatible with v2.0 archives omitting householdMember)
+  // Map normalized InvitationCode tableId for pre-migration v2.0/v1.0 backfill
+  const invitationTableIdById = new Map<string, string | null>();
+  for (const inv of normalizedInvitationCodes) {
+    if (inv.id) {
+      invitationTableIdById.set(
+        inv.id,
+        typeof inv.tableId === 'string' && validTableIds.has(inv.tableId) ? inv.tableId : null
+      );
+    }
+  }
+
+  // Normalize or synthesize HouseholdMember rows (backward-compatible with v2.0 archives omitting householdMember or tableId)
   const normalizedHouseholdMembers: Prisma.HouseholdMemberCreateManyInput[] =
     data.householdMember !== undefined
       ? data.householdMember
         .filter((hm) => validInvitationIds.has(hm.invitationCodeId))
-        .map((hm) => ({
-          ...hm,
-          role: hm.role ?? 'PRIMARY',
-          tags: hm.tags ?? [],
-          displayOrder: hm.displayOrder ?? 0,
-          seatNumber: orphanTableInvitationIds.has(hm.invitationCodeId)
-            ? null
-            : (hm.seatNumber ?? null),
-        }))
+        .map((hm) => {
+          const hasExplicitMemberTable = hm.tableId !== undefined;
+          let resolvedTableId: string | null;
+          let resolvedSeatNumber: number | null;
+          if (hasExplicitMemberTable) {
+            if (hm.tableId && validTableIds.has(hm.tableId)) {
+              resolvedTableId = hm.tableId;
+              resolvedSeatNumber = hm.seatNumber ?? null;
+            } else {
+              // Explicitly null or orphaned table reference -> clear both tableId and seatNumber
+              resolvedTableId = null;
+              resolvedSeatNumber = null;
+            }
+          } else {
+            const parentTableId = invitationTableIdById.get(hm.invitationCodeId) ?? null;
+            resolvedTableId = parentTableId;
+            resolvedSeatNumber =
+              orphanTableInvitationIds.has(hm.invitationCodeId) || !parentTableId
+                ? null
+                : (hm.seatNumber ?? null);
+          }
+          return {
+            ...hm,
+            role: hm.role ?? 'PRIMARY',
+            tags: hm.tags ?? [],
+            displayOrder: hm.displayOrder ?? 0,
+            tableId: resolvedTableId,
+            seatNumber: resolvedSeatNumber,
+          };
+        })
       : (data.invitationCode ?? []).flatMap((inv) => {
         const clearSeats = orphanTableInvitationIds.has(inv.id);
+        const resolvedParentTableId =
+          !clearSeats && inv.tableId && validTableIds.has(inv.tableId) ? inv.tableId : null;
         return deriveHouseholdMembersFromInvitation(inv).map((derived, idx) => ({
           id: generateSecureUUID(),
           invitationCodeId: inv.id,
@@ -218,7 +252,8 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
           dietaryNotes: derived.dietaryNotes ?? null,
           tags: derived.tags ?? [],
           displayOrder: derived.displayOrder ?? idx,
-          seatNumber: clearSeats ? null : (derived.seatNumber ?? null),
+          tableId: resolvedParentTableId,
+          seatNumber: clearSeats || !resolvedParentTableId ? null : (derived.seatNumber ?? null),
         }));
       });
 

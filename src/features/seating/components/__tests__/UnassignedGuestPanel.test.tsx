@@ -942,5 +942,175 @@ describe('UnassignedGuestPanel quick-assign modal component', () => {
       expect(seat2Opt).toBeDisabled();
       expect(seat3Opt).not.toBeDisabled();
     });
+
+    it('renders partial-seating badge, auto-expanded seated/unseated member rows, and single-member quick-assign for partially seated households', () => {
+      const onAssignGuestToTable = jest.fn();
+      const partiallySeatedFamily = createMockInvitationCode({
+        id: 'inv-rivera',
+        guestName: 'The Rivera Family',
+        code: 'RIVERA26',
+        tableId: 'tbl-4',
+        seatNumber: 1,
+        plusOneSeatNumbers: [2],
+        plusOneAllocations: 3,
+        used: true,
+        members: [
+          {
+            id: 'm-elena',
+            firstName: 'Elena',
+            lastName: 'Rivera',
+            fullName: 'Elena Rivera',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: 'tbl-4',
+            seatNumber: 1,
+          },
+          {
+            id: 'm-mateo',
+            firstName: 'Mateo',
+            lastName: 'Rivera',
+            fullName: 'Mateo Rivera',
+            role: 'PARTNER',
+            tags: [],
+            displayOrder: 1,
+            tableId: 'tbl-4',
+            seatNumber: 2,
+          },
+          {
+            id: 'm-lucas',
+            firstName: 'Lucas',
+            lastName: 'Rivera',
+            fullName: 'Lucas Rivera',
+            role: 'CHILD',
+            tags: [],
+            displayOrder: 2,
+            tableId: null,
+            seatNumber: null,
+          },
+          {
+            id: 'm-sofia',
+            firstName: 'Sofia',
+            lastName: 'Rivera',
+            fullName: 'Sofia Rivera',
+            role: 'CHILD',
+            tags: [],
+            displayOrder: 3,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+      });
+
+      const table4 = {
+        ...mockTables[0],
+        id: 'tbl-4',
+        name: 'Table 4',
+        capacity: 8,
+        invitationCodes: [partiallySeatedFamily],
+      };
+      const kidsTableWithOneOpenSeat = {
+        ...mockTables[1],
+        id: 'tbl-kids',
+        name: 'Kids Table',
+        capacity: 2,
+        invitationCodes: [
+          createMockInvitationCode({
+            id: 'g-other-kid',
+            guestName: 'Mia Chen',
+            tableId: 'tbl-kids',
+            seatNumber: 1,
+          }),
+        ],
+      };
+
+      render(
+        <UnassignedGuestPanel
+          {...defaultProps}
+          tables={[table4, kidsTableWithOneOpenSeat]}
+          unassignedGuests={[partiallySeatedFamily]}
+          onAssignGuestToTable={onAssignGuestToTable}
+        />
+      );
+
+      // Header counts only the 2 remaining unseated attendees, not all 4
+      expect(screen.getByText('2 unassigned')).toBeInTheDocument();
+      expect(screen.getByTestId('guest-partial-seating-badge')).toHaveTextContent('2 of 4 seated');
+
+      // Partially seated household auto-expands seated & unseated member sub-rows
+      expect(screen.getAllByTestId('seated-member-subrow')).toHaveLength(2);
+      expect(screen.getAllByTestId('unseated-member-subrow')).toHaveLength(2);
+      expect(screen.getByText('Table 4, Seat 1')).toBeInTheDocument();
+      expect(screen.getByText('Table 4, Seat 2')).toBeInTheDocument();
+      expect(screen.getByText('Lucas Rivera (Child)')).toBeInTheDocument();
+
+      // Quick-assigning Lucas opens member-scoped dialog where Kids Table (1 open seat) is enabled
+      fireEvent.click(screen.getByRole('button', { name: /Assign Lucas Rivera to table/i }));
+      expect(screen.getByRole('heading', { name: /Assign Lucas Rivera/i })).toBeInTheDocument();
+      const tableSelect = screen.getByLabelText(/Select Reception Table/i);
+      const kidsOption = screen.getByRole('option', { name: /Kids Table \(1\/2 seats\)/i });
+      expect(kidsOption).not.toBeDisabled();
+
+      fireEvent.change(tableSelect, { target: { value: 'tbl-kids' } });
+      fireEvent.change(screen.getByLabelText(/Select Seat/i), { target: { value: '2' } });
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Assignment/i }));
+
+      expect(onAssignGuestToTable).toHaveBeenCalledWith('inv-rivera', 'tbl-kids', 2, {
+        scope: 'attendee',
+        memberId: 'm-lucas',
+      });
+    });
+
+    it('collapses fully unseated multi-person households by default and expands member rows on toggle', () => {
+      const chenFamily = createMockInvitationCode({
+        id: 'inv-chen',
+        guestName: 'The Chen Family',
+        code: 'CHEN26',
+        tableId: null,
+        plusOneAllocations: 1,
+        used: true,
+        members: [
+          {
+            id: 'm-wei',
+            firstName: 'Wei',
+            lastName: 'Chen',
+            fullName: 'Wei Chen',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: null,
+            seatNumber: null,
+          },
+          {
+            id: 'm-lin',
+            firstName: 'Lin',
+            lastName: 'Chen',
+            fullName: 'Lin Chen',
+            role: 'PARTNER',
+            tags: [],
+            displayOrder: 1,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+      });
+
+      render(
+        <UnassignedGuestPanel
+          {...defaultProps}
+          tables={mockTables}
+          unassignedGuests={[chenFamily]}
+        />
+      );
+
+      expect(screen.queryByTestId('guest-member-rows-inv-chen')).not.toBeInTheDocument();
+      const expandBtn = screen.getByTestId('expand-members-btn-inv-chen');
+      expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(expandBtn);
+      expect(expandBtn).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByTestId('guest-member-rows-inv-chen')).toBeInTheDocument();
+      expect(screen.getAllByTestId('unseated-member-subrow')).toHaveLength(2);
+    });
   });
 });

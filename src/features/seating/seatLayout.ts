@@ -238,20 +238,45 @@ function takeNextOpenSeat(occupied: Set<number>, startSearchAt: number = 1): num
   return seat;
 }
 
-function resolvePartyMembersWithFallback(guest: InvitationCodeDTO): PartyMemberAttendeeInfo[] {
-  const members = getInvitationPartyMembers(guest);
-  if (members.length > 0) {
-    return members;
+function resolvePartyMembersWithFallback(
+  guest: InvitationCodeDTO,
+  tableId?: string | null
+): { members: PartyMemberAttendeeInfo[]; fullPartySize: number } {
+  const allMembers = getInvitationPartyMembers(guest);
+  if (tableId) {
+    const hasExplicitMemberTables = allMembers.some((m) => Boolean(m.tableId));
+    const tableMembers = hasExplicitMemberTables
+      ? allMembers.filter((m) => m.tableId === tableId)
+      : guest.tableId === tableId
+        ? allMembers
+        : [];
+    if (tableMembers.length > 0) {
+      return {
+        members: tableMembers,
+        fullPartySize: Math.max(allMembers.length, tableMembers.length),
+      };
+    }
+    const hasAnyAssignedTable = hasExplicitMemberTables || Boolean(guest.tableId);
+    if (hasAnyAssignedTable) {
+      return { members: [], fullPartySize: allMembers.length };
+    }
   }
-  return [
-    {
-      attendeeName: (guest.guestName || 'Guest').trim() || 'Guest',
-      isPlusOne: false,
-      plusOneIndex: null,
-      mealChoice: null,
-      dietaryBadges: getDietaryBadges(guest.dietaryNotes, guest.extraFields, guest.partyTags),
-    },
-  ];
+  if (allMembers.length > 0) {
+    return { members: allMembers, fullPartySize: allMembers.length };
+  }
+  return {
+    members: [
+      {
+        attendeeName: (guest.guestName || 'Guest').trim() || 'Guest',
+        isPlusOne: false,
+        plusOneIndex: null,
+        tableId: guest.tableId ?? null,
+        mealChoice: null,
+        dietaryBadges: getDietaryBadges(guest.dietaryNotes, guest.extraFields, guest.partyTags),
+      },
+    ],
+    fullPartySize: 1,
+  };
 }
 
 function buildSeatOccupant(
@@ -259,11 +284,12 @@ function buildSeatOccupant(
   seatNumber: number,
   primarySeatNumber: number,
   members: PartyMemberAttendeeInfo[],
-  memberIndex: number
+  memberIndex: number,
+  fullPartySize: number
 ): ResolvedSeatOccupant {
   const member = members[memberIndex] || members[0];
-  const isCompanion = memberIndex > 0;
-  const companionIndex = isCompanion ? memberIndex - 1 : -1;
+  const isCompanion = member.isPlusOne;
+  const companionIndex = isCompanion ? (member.plusOneIndex ?? Math.max(0, memberIndex - 1)) : -1;
   const displayName =
     member.displayNameOverride ||
     (isCompanion ? formatCompanionSeatLabel(guest, companionIndex) : guest.guestName);
@@ -279,7 +305,7 @@ function buildSeatOccupant(
     isPlusOne: isCompanion,
     companionIndex,
     plusOneIndex: isCompanion ? companionIndex : null,
-    partySize: members.length,
+    partySize: fullPartySize,
     primarySeatNumber,
     mealChoice: member.mealChoice,
     dietaryNotesText: member.dietaryNotesText ?? null,
@@ -291,6 +317,8 @@ function buildSeatOccupant(
  * Resolves seated guests and their plus-one companions onto distinct 1-indexed chairs.
  *
  * - Returns an empty map for zero-capacity landmarks (`capacity <= 0`).
+ * - When `tableId` is provided, resolves table-scoped `HouseholdMember` rows assigned to `tableId` first,
+ *   falling back to legacy `InvitationCode` fields when `members` is empty or un-migrated.
  * - Clamps out-of-range explicit `seatNumber > capacity` into `1..capacity` when open chairs exist.
  * - Preserves valid explicit primary `seatNumber` values in `1..capacity` first (first-seen wins on collisions).
  * - Honors valid `plusOneSeatNumbers` in `1..capacity` when unoccupied, otherwise prefers contiguous chairs
@@ -299,7 +327,8 @@ function buildSeatOccupant(
  */
 export function resolveDetailedSeatAssignments(
   guests: InvitationCodeDTO[] | undefined,
-  capacity: number
+  capacity: number,
+  tableId?: string | null
 ): Map<number, ResolvedSeatOccupant> {
   const detailedMap = new Map<number, ResolvedSeatOccupant>();
   if (!guests || guests.length === 0 || capacity <= 0) {
@@ -313,11 +342,13 @@ export function resolveDetailedSeatAssignments(
     guest: InvitationCodeDTO;
     primarySeat: number;
     members: PartyMemberAttendeeInfo[];
+    fullPartySize: number;
   }
 
   interface UnplacedPartyEntry {
     guest: InvitationCodeDTO;
     members: PartyMemberAttendeeInfo[];
+    fullPartySize: number;
   }
 
   const placedExplicit: PlacedPrimaryEntry[] = [];
@@ -326,9 +357,15 @@ export function resolveDetailedSeatAssignments(
 
   // Pass 1a: Resolve each party once and claim valid explicit primary seats within 1..safeCapacity
   for (const guest of guests) {
-    const members = resolvePartyMembersWithFallback(guest);
+    const { members, fullPartySize } = resolvePartyMembersWithFallback(guest, tableId);
+    if (members.length === 0) {
+      continue;
+    }
     totalHeadcount += members.length;
-    const explicitSeat = members[0]?.explicitSeatNumber ?? guest.seatNumber;
+    const firstMember = members[0];
+    const explicitSeat =
+      firstMember?.explicitSeatNumber ??
+      (!firstMember?.isPlusOne ? guest.seatNumber : null);
     if (
       typeof explicitSeat === 'number' &&
       Number.isInteger(explicitSeat) &&
@@ -339,11 +376,11 @@ export function resolveDetailedSeatAssignments(
       occupied.add(explicitSeat);
       detailedMap.set(
         explicitSeat,
-        buildSeatOccupant(guest, explicitSeat, explicitSeat, members, 0)
+        buildSeatOccupant(guest, explicitSeat, explicitSeat, members, 0, fullPartySize)
       );
-      placedExplicit.push({ guest, primarySeat: explicitSeat, members });
+      placedExplicit.push({ guest, primarySeat: explicitSeat, members, fullPartySize });
     } else {
-      unplacedParties.push({ guest, members });
+      unplacedParties.push({ guest, members, fullPartySize });
     }
   }
 
@@ -358,8 +395,12 @@ export function resolveDetailedSeatAssignments(
 
     for (let cIdx = 0; cIdx < companionCount; cIdx++) {
       const companionMember = entry.members[cIdx + 1];
+      const legacyPlusOneIdx =
+        companionMember?.plusOneIndex !== null && companionMember?.plusOneIndex !== undefined
+          ? companionMember.plusOneIndex
+          : cIdx;
       const explicitCompanionSeat =
-        companionMember?.explicitSeatNumber ?? explicitPlusOneSeats[cIdx];
+        companionMember?.explicitSeatNumber ?? explicitPlusOneSeats[legacyPlusOneIdx];
       const preferredSeat = entry.primarySeat + cIdx + 1;
       let assignedCompanionSeat: number;
 
@@ -386,14 +427,15 @@ export function resolveDetailedSeatAssignments(
           assignedCompanionSeat,
           entry.primarySeat,
           entry.members,
-          cIdx + 1
+          cIdx + 1,
+          entry.fullPartySize
         )
       );
     }
   }
 
   // Pass 2: Place unnumbered, colliding, or clamped (seatNumber > capacity) parties
-  for (const { guest, members } of unplacedParties) {
+  for (const { guest, members, fullPartySize } of unplacedParties) {
     const partySize = members.length;
     const contiguousStart =
       partySize > 1
@@ -407,14 +449,14 @@ export function resolveDetailedSeatAssignments(
         occupied.add(seatNum);
         detailedMap.set(
           seatNum,
-          buildSeatOccupant(guest, seatNum, contiguousStart, members, offset)
+          buildSeatOccupant(guest, seatNum, contiguousStart, members, offset, fullPartySize)
         );
       }
     } else {
       const primarySeat = takeNextOpenSeat(occupied, 1);
       detailedMap.set(
         primarySeat,
-        buildSeatOccupant(guest, primarySeat, primarySeat, members, 0)
+        buildSeatOccupant(guest, primarySeat, primarySeat, members, 0, fullPartySize)
       );
 
       for (let cIdx = 0; cIdx < partySize - 1; cIdx++) {
@@ -438,7 +480,14 @@ export function resolveDetailedSeatAssignments(
 
         detailedMap.set(
           boundedCompanionSeat,
-          buildSeatOccupant(guest, boundedCompanionSeat, primarySeat, members, cIdx + 1)
+          buildSeatOccupant(
+            guest,
+            boundedCompanionSeat,
+            primarySeat,
+            members,
+            cIdx + 1,
+            fullPartySize
+          )
         );
       }
     }

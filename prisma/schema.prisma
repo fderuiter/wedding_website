@@ -314,6 +314,8 @@ model HouseholdMember {
   dietaryNotes     String?
   tags             String[]       @default([])
   displayOrder     Int            @default(0)
+  tableId          String?
+  table            SeatingTable?  @relation(fields: [tableId], references: [id], onDelete: SetNull)
   seatNumber       Int?
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
@@ -321,6 +323,7 @@ model HouseholdMember {
   eventRsvps SubEventMemberRsvp[]
 
   @@index([invitationCodeId, displayOrder])
+  @@index([tableId])
   @@index([email])
   @@index([phone])
 }
@@ -339,7 +342,8 @@ model SeatingTable {
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
-  invitationCodes InvitationCode[]
+  invitationCodes  InvitationCode[]
+  householdMembers HouseholdMember[]
 }
 
 model ContentNode {

@@ -13,6 +13,7 @@ import {
 } from '@/features/registry';
 import { SeatingTableDTO } from '../schemas';
 import { resolveDetailedSeatAssignments } from '../seatLayout';
+import type { AssignSeatOptions } from '../admin.service';
 import {
   ADDRESS_COLLECTION_TAG,
   getAttendingPlusOneCount,
@@ -20,6 +21,7 @@ import {
   getGuestPartySize,
   getGuestPlusOneNamesList,
   getGuestsHeadcount,
+  getHouseholdSeatingProgress,
   getSeatingPartyDisplaySummary,
   isGuestEligibleForSeating,
   isLandmarkTable,
@@ -32,6 +34,12 @@ type GuestPointerDragPayload =
   | {
     kind: 'guest';
     guestId: string;
+    label: string;
+  }
+  | {
+    kind: 'member';
+    guestId: string;
+    memberId: string;
     label: string;
   }
   | {
@@ -72,7 +80,12 @@ type PanelDisplayItem = HouseholdGroupItem | SoloGuestItem;
 interface UnassignedGuestPanelProps {
   unassignedGuests: InvitationCodeDTO[];
   tables: SeatingTableDTO[];
-  onAssignGuestToTable: (guestId: string, tableId: string, seatNumber?: number) => void;
+  onAssignGuestToTable: (
+    guestId: string,
+    tableId: string,
+    seatNumber?: number,
+    options?: AssignSeatOptions
+  ) => void;
   onAssignGuestsToTable?: (guestIds: string[], tableId: string) => void | Promise<boolean>;
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
@@ -98,6 +111,11 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
   const [partyTagFilter, setPartyTagFilter] = useState<string>('all');
 
   const [selectedGuestForModal, setSelectedGuestForModal] = useState<InvitationCodeDTO | null>(null);
+  const [selectedMemberForModal, setSelectedMemberForModal] = useState<{
+    memberId: string;
+    displayName: string;
+  } | null>(null);
+  const [expandedGuestIds, setExpandedGuestIds] = useState<Record<string, boolean>>({});
   const [targetTableId, setTargetTableId] = useState<string>('');
   const [targetSeatNumber, setTargetSeatNumber] = useState<number | undefined>(undefined);
 
@@ -105,6 +123,13 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
   const [targetHouseholdTableId, setTargetHouseholdTableId] = useState<string>('');
 
   const guestTables = useMemo(() => tables.filter((t) => !isLandmarkTable(t)), [tables]);
+  const tableNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of tables) {
+      map.set(t.id, t.name);
+    }
+    return map;
+  }, [tables]);
   const unassignedById = useMemo(() => {
     const map = new Map<string, InvitationCodeDTO>();
     for (const g of unassignedGuests) {
@@ -212,10 +237,36 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
       return;
     }
 
+    if (payload.kind === 'member') {
+      if (targetTable) {
+        const seatedHeadcount = getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id);
+        if (seatedHeadcount + 1 > targetTable.capacity) {
+          currentToast?.addToast(
+            `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`,
+            'error'
+          );
+          return;
+        }
+      }
+
+      const rawSeat = seatEl?.getAttribute('data-seat-number');
+      const parsedSeat = rawSeat ? parseInt(rawSeat, 10) : NaN;
+      const memberOptions: AssignSeatOptions = {
+        scope: 'attendee',
+        memberId: payload.memberId,
+      };
+      if (!Number.isNaN(parsedSeat) && parsedSeat >= 1) {
+        assignFn(payload.guestId, resolvedTableId, parsedSeat, memberOptions);
+      } else {
+        assignFn(payload.guestId, resolvedTableId, undefined, memberOptions);
+      }
+      return;
+    }
+
     if (payload.kind === 'household') {
       if (targetTable) {
         const currentSeatedIds = new Set((targetTable.invitationCodes || []).map((g) => g.id));
-        const seatedHeadcount = getGuestsHeadcount(targetTable.invitationCodes || []);
+        const seatedHeadcount = getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id);
         const incomingCount = payload.memberIds
           .filter((id) => !currentSeatedIds.has(id))
           .reduce((sum, id) => {
@@ -243,7 +294,8 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
     if (targetTable) {
       const isAlreadyAtTable = targetTable.invitationCodes?.some((g) => g.id === payload.guestId);
       const seatedHeadcount = getGuestsHeadcount(
-        (targetTable.invitationCodes || []).filter((g) => g.id !== payload.guestId)
+        (targetTable.invitationCodes || []).filter((g) => g.id !== payload.guestId),
+        targetTable.id
       );
       const draggedGuest = guestLookup.get(payload.guestId);
       const partySize = draggedGuest ? getGuestPartySize(draggedGuest) : 1;
@@ -335,6 +387,21 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
     });
   };
 
+  const handleMemberPointerDown = (
+    e: React.PointerEvent,
+    guest: InvitationCodeDTO,
+    memberId: string,
+    displayName: string
+  ) => {
+    e.stopPropagation();
+    startPayloadPointerDrag(e, {
+      kind: 'member',
+      guestId: guest.id,
+      memberId,
+      label: displayName,
+    });
+  };
+
   const handleHouseholdPointerDown = (
     e: React.PointerEvent,
     householdName: string,
@@ -380,7 +447,11 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
   );
 
   const unassignedHeadcount = useMemo(
-    () => getGuestsHeadcount(eligibleGuests),
+    () =>
+      eligibleGuests.reduce(
+        (sum, guest) => sum + getHouseholdSeatingProgress(guest).unseatedCount,
+        0
+      ),
     [eligibleGuests]
   );
 
@@ -432,6 +503,15 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
       if (!term) return true;
 
       const matchesName = guest.guestName.toLowerCase().includes(term);
+      const matchesMemberNames = Array.isArray(guest.members)
+        ? guest.members.some((m) =>
+          [m.fullName, m.firstName, m.lastName]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(term)
+        )
+        : false;
       const matchesPlusOne =
         getGuestPlusOneNamesList(guest).some((n) => n.toLowerCase().includes(term)) ||
         formatGuestPlusOneNames(guest).toLowerCase().includes(term);
@@ -444,6 +524,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
       const matchesCustomAnswers = formatGuestCustomAnswers(guest).toLowerCase().includes(term);
       return (
         matchesName ||
+        matchesMemberNames ||
         matchesPlusOne ||
         matchesCode ||
         matchesHousehold ||
@@ -509,6 +590,14 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
     e.dataTransfer.effectAllowed = 'move';
   };
 
+  const handleMemberDragStart = (e: React.DragEvent, guestId: string, memberId: string) => {
+    e.stopPropagation();
+    clearPointerDrag();
+    e.dataTransfer.setData('application/x-seating-member', JSON.stringify({ guestId, memberId }));
+    e.dataTransfer.setData('text/plain', `member:${guestId}:${memberId}`);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
   const handleHouseholdDragStart = (e: React.DragEvent, memberIds: string[]) => {
     clearPointerDrag();
     e.dataTransfer.setData('text/plain', `household:${memberIds.join(',')}`);
@@ -560,23 +649,33 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
   const handleQuickAssignSubmit = (e: React.SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (selectedGuestForModal && targetTableId) {
-      if (targetSeatNumber !== undefined) {
+      if (selectedMemberForModal) {
+        onAssignGuestToTable(selectedGuestForModal.id, targetTableId, targetSeatNumber, {
+          scope: 'attendee',
+          memberId: selectedMemberForModal.memberId,
+        });
+      } else if (targetSeatNumber !== undefined) {
         onAssignGuestToTable(selectedGuestForModal.id, targetTableId, targetSeatNumber);
       } else {
         onAssignGuestToTable(selectedGuestForModal.id, targetTableId);
       }
       setSelectedGuestForModal(null);
+      setSelectedMemberForModal(null);
       setTargetTableId('');
       setTargetSeatNumber(undefined);
     }
   };
 
-  const openQuickAssignModal = (guest: InvitationCodeDTO) => {
+  const openQuickAssignModal = (
+    guest: InvitationCodeDTO,
+    memberTarget?: { memberId: string; displayName: string }
+  ) => {
     setSelectedGuestForModal(guest);
+    setSelectedMemberForModal(memberTarget ?? null);
     setTargetSeatNumber(undefined);
-    const needed = getGuestPartySize(guest);
+    const needed = memberTarget ? 1 : getGuestPartySize(guest);
     const fitting = guestTables.find(
-      (t) => t.capacity - getGuestsHeadcount(t.invitationCodes || []) >= needed
+      (t) => t.capacity - getGuestsHeadcount(t.invitationCodes || [], t.id) >= needed
     );
     if (fitting) {
       setTargetTableId(fitting.id);
@@ -589,7 +688,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
     setSelectedHouseholdForModal(group);
     const needed = getGuestsHeadcount(group.members);
     const firstFittingTable = guestTables.find(
-      (t) => t.capacity - getGuestsHeadcount(t.invitationCodes || []) >= needed
+      (t) => t.capacity - getGuestsHeadcount(t.invitationCodes || [], t.id) >= needed
     );
     setTargetHouseholdTableId(firstFittingTable ? firstFittingTable.id : '');
   };
@@ -611,8 +710,142 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
     setTargetHouseholdTableId('');
   };
 
+  const toggleGuestExpanded = (guestId: string, currentlyExpanded: boolean) => {
+    setExpandedGuestIds((prev) => ({
+      ...prev,
+      [guestId]: !currentlyExpanded,
+    }));
+  };
+
+  const renderExpandableMemberRows = (guest: InvitationCodeDTO) => {
+    const progress = getHouseholdSeatingProgress(guest);
+    if (progress.members.length <= 1) return null;
+
+    const hasRealMembers = progress.members.some((m) => Boolean(m.memberId));
+    if (!hasRealMembers) return null;
+
+    return (
+      <div
+        data-testid={`guest-member-rows-${guest.id}`}
+        className="mt-2 pt-2 border-t border-gray-200 dark:border-gray-700 space-y-1.5"
+        role="list"
+        aria-label={`${getSeatingPartyDisplaySummary(guest).leadName} household attendees`}
+      >
+        {progress.members.map((member) => {
+          const isSeated = Boolean(member.tableId);
+          const memberLabel =
+            member.role?.toLowerCase() === 'child' &&
+            !member.attendeeName.toLowerCase().includes('(child)')
+              ? `${member.attendeeName} (Child)`
+              : member.attendeeName;
+          const seatTableName = member.tableId
+            ? tableNameById.get(member.tableId) || 'Assigned Table'
+            : null;
+          const seatLocationLabel = seatTableName
+            ? member.explicitSeatNumber
+              ? `${seatTableName}, Seat ${member.explicitSeatNumber}`
+              : seatTableName
+            : null;
+          const isMemberPointerDragged =
+            activePointerDrag?.isDragging &&
+            activePointerDrag.payload.kind === 'member' &&
+            activePointerDrag.payload.guestId === guest.id &&
+            activePointerDrag.payload.memberId === member.memberId;
+
+          if (isSeated) {
+            return (
+              <div
+                key={member.memberId || member.attendeeName}
+                role="listitem"
+                data-testid="seated-member-subrow"
+                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-gray-100/80 dark:bg-gray-800/60 text-gray-500 dark:text-gray-400"
+              >
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <svg
+                    className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2.5}
+                      d="M5 13l4 4L19 7"
+                    />
+                  </svg>
+                  <span className="text-[11px] font-medium truncate">{memberLabel}</span>
+                </div>
+                {seatLocationLabel && (
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-gray-200/80 dark:bg-gray-700 text-gray-700 dark:text-gray-200 shrink-0">
+                    {seatLocationLabel}
+                  </span>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={member.memberId || member.attendeeName}
+              role="listitem"
+              data-testid="unseated-member-subrow"
+              draggable={Boolean(member.memberId)}
+              onDragStart={(e) => {
+                if (member.memberId) {
+                  handleMemberDragStart(e, guest.id, member.memberId);
+                }
+              }}
+              onPointerDown={(e) => {
+                if (member.memberId) {
+                  handleMemberPointerDown(e, guest, member.memberId, member.attendeeName);
+                }
+              }}
+              onPointerMove={handleCardPointerMove}
+              onPointerUp={handleCardPointerUp}
+              onPointerCancel={handleCardPointerCancel}
+              className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 hover:border-primary/60 cursor-grab active:cursor-grabbing select-none touch-none transition-colors ${
+                isMemberPointerDragged ? 'opacity-50 ring-2 ring-primary' : ''
+              }`}
+            >
+              <div className="min-w-0 flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="text-muted-text text-xs leading-none select-none shrink-0"
+                >
+                  ⋮⋮
+                </span>
+                <span className="text-[11px] font-semibold text-gray-800 dark:text-gray-100 truncate">
+                  {memberLabel}
+                </span>
+              </div>
+              {member.memberId && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openQuickAssignModal(guest, {
+                      memberId: member.memberId!,
+                      displayName: member.attendeeName,
+                    });
+                  }}
+                  className="min-h-[28px] text-[10px] font-medium px-2 py-0.5 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-primary hover:text-white hover:border-primary text-gray-700 dark:text-gray-200 rounded transition-colors shrink-0"
+                  aria-label={`Assign ${member.attendeeName} to table`}
+                >
+                  Assign
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const renderGuestBadges = (guest: InvitationCodeDTO) => {
     const status = getGuestAttendanceStatus(guest);
+    const progress = getHouseholdSeatingProgress(guest);
     const {
       leadName,
       companionNames: partyCompanionNames,
@@ -664,6 +897,15 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
           >
             {status === 'attending' ? 'Attending' : 'Pending'}
           </span>
+
+          {progress.isPartiallySeated && (
+            <span
+              data-testid="guest-partial-seating-badge"
+              className="text-[9px] px-1.5 py-0.5 rounded-full font-semibold bg-purple-100 text-purple-900 dark:bg-purple-900/70 dark:text-purple-100 border border-purple-300 dark:border-purple-700"
+            >
+              {progress.seatedCount} of {progress.totalCount} seated
+            </span>
+          )}
 
           {partySize > 1 && (
             <span
@@ -908,6 +1150,13 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                         activePointerDrag?.isDragging &&
                         activePointerDrag.payload.kind === 'guest' &&
                         activePointerDrag.payload.guestId === guest.id;
+                      const progress = getHouseholdSeatingProgress(guest);
+                      const canExpandMembers =
+                        progress.members.length > 1 &&
+                        progress.members.some((m) => Boolean(m.memberId));
+                      const isExpanded =
+                        expandedGuestIds[guest.id] ?? progress.isPartiallySeated;
+                      const leadName = getSeatingPartyDisplaySummary(guest).leadName;
                       return (
                         <div
                           key={guest.id}
@@ -918,28 +1167,56 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                           onPointerMove={handleCardPointerMove}
                           onPointerUp={handleCardPointerUp}
                           onPointerCancel={handleCardPointerCancel}
-                          className={`p-2 bg-white dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-md cursor-grab active:cursor-grabbing select-none touch-none flex items-center justify-between gap-2 ${
+                          className={`p-2 bg-white dark:bg-gray-900/70 border border-gray-200 dark:border-gray-700 rounded-md cursor-grab active:cursor-grabbing select-none touch-none ${
                             isBeingPointerDragged ? 'opacity-50 ring-2 ring-primary' : ''
                           }`}
                         >
-                          <div className="min-w-0 pr-1 space-y-0.5">
-                            <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">
-                              {getSeatingPartyDisplaySummary(guest).leadName}
-                            </p>
-                            <p className="text-[10px] font-mono text-gray-600 dark:text-gray-300">
-                              Code: {guest.code}
-                            </p>
-                            {renderGuestBadges(guest)}
-                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 pr-1 space-y-0.5">
+                              <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">
+                                {leadName}
+                              </p>
+                              <p className="text-[10px] font-mono text-gray-600 dark:text-gray-300">
+                                Code: {guest.code}
+                              </p>
+                              {renderGuestBadges(guest)}
+                            </div>
 
-                          <button
-                            type="button"
-                            onClick={() => openQuickAssignModal(guest)}
-                            className="min-h-[28px] text-[11px] font-medium px-2.5 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-primary hover:text-white hover:border-primary text-gray-700 dark:text-gray-200 rounded transition-colors shrink-0"
-                            aria-label={`Assign ${getSeatingPartyDisplaySummary(guest).leadName} to table`}
-                          >
-                            Assign
-                          </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {canExpandMembers && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleGuestExpanded(guest.id, isExpanded);
+                                  }}
+                                  aria-expanded={isExpanded}
+                                  aria-label={`${isExpanded ? 'Collapse' : 'Expand'} members for ${leadName}`}
+                                  data-testid={`expand-members-btn-${guest.id}`}
+                                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                                >
+                                  <svg
+                                    className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                                    fill="none"
+                                    viewBox="0 0 24 24"
+                                    stroke="currentColor"
+                                    aria-hidden="true"
+                                  >
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                                  </svg>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openQuickAssignModal(guest)}
+                                className="min-h-[28px] text-[11px] font-medium px-2.5 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-primary hover:text-white hover:border-primary text-gray-700 dark:text-gray-200 rounded transition-colors shrink-0"
+                                aria-label={`Assign ${leadName} to table`}
+                              >
+                                Assign
+                              </button>
+                            </div>
+                          </div>
+                          {canExpandMembers && isExpanded && renderExpandableMemberRows(guest)}
                         </div>
                       );
                     })}
@@ -953,6 +1230,12 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
               activePointerDrag?.isDragging &&
               activePointerDrag.payload.kind === 'guest' &&
               activePointerDrag.payload.guestId === guest.id;
+            const progress = getHouseholdSeatingProgress(guest);
+            const canExpandMembers =
+              progress.members.length > 1 &&
+              progress.members.some((m) => Boolean(m.memberId));
+            const isExpanded = expandedGuestIds[guest.id] ?? progress.isPartiallySeated;
+            const leadName = getSeatingPartyDisplaySummary(guest).leadName;
             return (
               <div
                 key={guest.id}
@@ -962,38 +1245,66 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                 onPointerMove={handleCardPointerMove}
                 onPointerUp={handleCardPointerUp}
                 onPointerCancel={handleCardPointerCancel}
-                className={`group p-2.5 bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 hover:border-primary/50 dark:hover:border-primary/50 rounded-lg cursor-grab active:cursor-grabbing select-none touch-none transition-all flex items-center justify-between shadow-xs hover:shadow-sm ${
+                className={`group p-2.5 bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 hover:border-primary/50 dark:hover:border-primary/50 rounded-lg cursor-grab active:cursor-grabbing select-none touch-none transition-all shadow-xs hover:shadow-sm ${
                   isBeingPointerDragged ? 'opacity-50 ring-2 ring-primary' : ''
                 }`}
                 role="listitem"
               >
-                <div className="min-w-0 pr-2 space-y-0.5">
-                  <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5 flex-wrap">
-                    <span>{getSeatingPartyDisplaySummary(guest).leadName}</span>
-                    {guest.householdName && (
-                      <span
-                        className="text-[10px] px-1.5 py-0.5 font-normal rounded bg-purple-100 text-purple-900 dark:bg-purple-950/60 dark:text-purple-200"
-                        data-testid="unassigned-household-badge"
-                      >
-                        🏠 {guest.householdName}
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-[10px] font-mono text-gray-600 dark:text-gray-300">
-                    Code: {guest.code}
-                  </p>
-                  {renderGuestBadges(guest)}
-                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 pr-1 space-y-0.5">
+                    <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate flex items-center gap-1.5 flex-wrap">
+                      <span>{leadName}</span>
+                      {guest.householdName && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 font-normal rounded bg-purple-100 text-purple-900 dark:bg-purple-950/60 dark:text-purple-200"
+                          data-testid="unassigned-household-badge"
+                        >
+                          🏠 {guest.householdName}
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-[10px] font-mono text-gray-600 dark:text-gray-300">
+                      Code: {guest.code}
+                    </p>
+                    {renderGuestBadges(guest)}
+                  </div>
 
-                {/* Assign button for quick/accessible assignment */}
-                <button
-                  type="button"
-                  onClick={() => openQuickAssignModal(guest)}
-                  className="min-h-[28px] text-[11px] font-medium px-2.5 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-primary hover:text-white hover:border-primary text-gray-700 dark:text-gray-200 rounded transition-colors shrink-0"
-                  aria-label={`Assign ${getSeatingPartyDisplaySummary(guest).leadName} to table`}
-                >
-                  Assign
-                </button>
+                  {/* Expand + Assign buttons for quick/accessible assignment */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {canExpandMembers && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleGuestExpanded(guest.id, isExpanded);
+                        }}
+                        aria-expanded={isExpanded}
+                        aria-label={`${isExpanded ? 'Collapse' : 'Expand'} members for ${leadName}`}
+                        data-testid={`expand-members-btn-${guest.id}`}
+                        className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+                      >
+                        <svg
+                          className={`w-3.5 h-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                          fill="none"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          aria-hidden="true"
+                        >
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                        </svg>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openQuickAssignModal(guest)}
+                      className="min-h-[28px] text-[11px] font-medium px-2.5 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 hover:bg-primary hover:text-white hover:border-primary text-gray-700 dark:text-gray-200 rounded transition-colors shrink-0"
+                      aria-label={`Assign ${leadName} to table`}
+                    >
+                      Assign
+                    </button>
+                  </div>
+                </div>
+                {canExpandMembers && isExpanded && renderExpandableMemberRows(guest)}
               </div>
             );
           })
@@ -1073,10 +1384,17 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
         isOpen={Boolean(selectedGuestForModal)}
         onClose={() => {
           setSelectedGuestForModal(null);
+          setSelectedMemberForModal(null);
           setTargetTableId('');
           setTargetSeatNumber(undefined);
         }}
-        title={selectedGuestForModal ? `Assign ${selectedGuestForModal.guestName}` : undefined}
+        title={
+          selectedMemberForModal
+            ? `Assign ${selectedMemberForModal.displayName}`
+            : selectedGuestForModal
+              ? `Assign ${selectedGuestForModal.guestName}`
+              : undefined
+        }
         className="max-w-sm w-full"
       >
         <form onSubmit={handleQuickAssignSubmit} className="space-y-3">
@@ -1094,8 +1412,12 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
               className="w-full min-h-[32px] px-3 py-1.5 text-xs rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
             >
               {guestTables.map((t) => {
-                const seated = getGuestsHeadcount(t.invitationCodes || []);
-                const needed = selectedGuestForModal ? getGuestPartySize(selectedGuestForModal) : 1;
+                const seated = getGuestsHeadcount(t.invitationCodes || [], t.id);
+                const needed = selectedMemberForModal
+                  ? 1
+                  : selectedGuestForModal
+                    ? getGuestPartySize(selectedGuestForModal)
+                    : 1;
                 const openSeats = t.capacity - seated;
                 const isFull = openSeats <= 0;
                 const insufficient = !isFull && openSeats < needed;
@@ -1123,7 +1445,11 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
               {(() => {
                 const selTable = guestTables.find((t) => t.id === targetTableId);
                 if (!selTable) return null;
-                const resolvedSeatMap = resolveDetailedSeatAssignments(selTable.invitationCodes, selTable.capacity);
+                const resolvedSeatMap = resolveDetailedSeatAssignments(
+                  selTable.invitationCodes,
+                  selTable.capacity,
+                  selTable.id
+                );
                 return Array.from({ length: selTable.capacity }, (_, idx) => idx + 1).map((seatNum) => {
                   const occ = resolvedSeatMap.get(seatNum);
                   return (
@@ -1141,6 +1467,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
               type="button"
               onClick={() => {
                 setSelectedGuestForModal(null);
+                setSelectedMemberForModal(null);
                 setTargetTableId('');
                 setTargetSeatNumber(undefined);
               }}
@@ -1198,7 +1525,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                     Select a table...
                   </option>
                   {guestTables.map((t) => {
-                    const seated = getGuestsHeadcount(t.invitationCodes || []);
+                    const seated = getGuestsHeadcount(t.invitationCodes || [], t.id);
                     const openSeats = t.capacity - seated;
                     const fits = openSeats >= neededSeats;
                     return (
