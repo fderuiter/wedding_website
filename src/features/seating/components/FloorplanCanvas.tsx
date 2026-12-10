@@ -376,8 +376,12 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
         seatOccupants: [] as Array<ResolvedSeatSummary | undefined>,
       };
     }
-    const detailedSeatMap = resolveDetailedSeatAssignments(table.invitationCodes, table.capacity);
-    const headcount = getGuestsHeadcount(table.invitationCodes || []);
+    const detailedSeatMap = resolveDetailedSeatAssignments(
+      table.invitationCodes,
+      table.capacity,
+      table.id
+    );
+    const headcount = getGuestsHeadcount(table.invitationCodes || [], table.id);
     const summaries: Array<ResolvedSeatSummary | undefined> = new Array(table.capacity + 1);
     for (let i = 1; i <= table.capacity; i++) {
       const occupant = detailedSeatMap.get(i);
@@ -398,7 +402,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
       }
     }
     return { assignedCount: headcount, seatOccupants: summaries };
-  }, [isLandmark, table.invitationCodes, table.capacity]);
+  }, [isLandmark, table.id, table.invitationCodes, table.capacity]);
 
   const { scaledW, scaledH, seatCoordinates } = useMemo(() => {
     const { width, height } = computeScaledTableDimensions({
@@ -1954,11 +1958,32 @@ function FloorplanCanvasContent({
     if (isLandmarkTable(targetTable)) return true;
 
     const draggedGuestId = draggedGuestIdRef.current;
+    const draggedMeta = draggedSeatMetaRef.current;
     if (draggedGuestId) {
+      if (draggedMeta?.isCompanionSeat) {
+        const sameTable = draggedMeta.tableId === targetTable.id;
+        const currentHeadcount = getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id);
+        if (!sameTable && currentHeadcount + 1 > targetTable.capacity) {
+          return true;
+        }
+        if (seatNumber !== undefined) {
+          const resolved = resolveDetailedSeatAssignments(
+            targetTable.invitationCodes,
+            targetTable.capacity,
+            targetTable.id
+          );
+          const occupant = resolved.get(seatNumber);
+          if (occupant && (!sameTable || occupant.seatNumber !== draggedMeta.seatNumber)) {
+            return true;
+          }
+        }
+        return false;
+      }
+
       const otherGuests = (targetTable.invitationCodes || []).filter(
         (g) => g.id !== draggedGuestId
       );
-      const otherHeadcount = getGuestsHeadcount(otherGuests);
+      const otherHeadcount = getGuestsHeadcount(otherGuests, targetTable.id);
       const draggedGuest = canvasContextRef.current.guestLookupById.get(draggedGuestId);
       const incomingHeadcount = draggedGuest ? getGuestPartySize(draggedGuest) : 1;
       if (otherHeadcount + incomingHeadcount > targetTable.capacity) {
@@ -1967,7 +1992,8 @@ function FloorplanCanvasContent({
       if (seatNumber !== undefined) {
         const resolved = resolveDetailedSeatAssignments(
           targetTable.invitationCodes,
-          targetTable.capacity
+          targetTable.capacity,
+          targetTable.id
         );
         const occupant = resolved.get(seatNumber);
         if (occupant && occupant.guest.id !== draggedGuestId) {
@@ -1977,7 +2003,7 @@ function FloorplanCanvasContent({
       return false;
     }
 
-    return getGuestsHeadcount(targetTable.invitationCodes || []) >= targetTable.capacity;
+    return getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id) >= targetTable.capacity;
   };
 
   const handleTableDragEnter = useCallback((e: React.DragEvent, tableId: string) => {
@@ -2098,9 +2124,31 @@ function FloorplanCanvasContent({
       draggedGuestIdRef.current = null;
       draggedSeatMetaRef.current = null;
       setActiveDropTarget(null);
+      const memberTransferRaw = e.dataTransfer
+        ? e.dataTransfer.getData('application/x-seating-member')
+        : '';
+      let parsedMemberDrop: { guestId: string; memberId: string } | null = null;
+      if (memberTransferRaw) {
+        try {
+          const parsed = JSON.parse(memberTransferRaw) as { guestId?: unknown; memberId?: unknown };
+          if (typeof parsed.guestId === 'string' && typeof parsed.memberId === 'string') {
+            parsedMemberDrop = { guestId: parsed.guestId, memberId: parsed.memberId };
+          }
+        } catch {
+          // Fallback to text/plain below
+        }
+      }
+
       const rawData =
         (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '') || activeSeatDragId || '';
-      if (!rawData) return;
+      if (!parsedMemberDrop && rawData.startsWith('member:')) {
+        const parts = rawData.slice('member:'.length).split(':');
+        if (parts.length >= 2 && parts[0] && parts[1]) {
+          parsedMemberDrop = { guestId: parts[0], memberId: parts.slice(1).join(':') };
+        }
+      }
+
+      if (!rawData && !parsedMemberDrop) return;
 
       const {
         tables: currentTables,
@@ -2115,6 +2163,34 @@ function FloorplanCanvasContent({
         return;
       }
 
+      if (parsedMemberDrop) {
+        if (targetTable) {
+          const resolved = resolveDetailedSeatAssignments(
+            targetTable.invitationCodes,
+            targetTable.capacity,
+            targetTable.id
+          );
+          if (seatNumber !== undefined && resolved.get(seatNumber)) {
+            setLiveAnnouncement(
+              `Seat ${seatNumber} on "${targetTable.name}" is already occupied. Choose an empty seat.`
+            );
+            return;
+          }
+          const seatedHeadcount = getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id);
+          if (seatedHeadcount >= targetTable.capacity) {
+            setLiveAnnouncement(
+              `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`
+            );
+            return;
+          }
+        }
+        dropSingle(parsedMemberDrop.guestId, tableId, seatNumber, {
+          scope: 'attendee',
+          memberId: parsedMemberDrop.memberId,
+        });
+        return;
+      }
+
       if (rawData.startsWith('household:')) {
         const guestIds = rawData
           .slice('household:'.length)
@@ -2125,7 +2201,7 @@ function FloorplanCanvasContent({
 
         if (targetTable) {
           const currentSeatedIds = new Set((targetTable.invitationCodes || []).map((g) => g.id));
-          const seatedHeadcount = getGuestsHeadcount(targetTable.invitationCodes || []);
+          const seatedHeadcount = getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id);
           const incomingHeadcount = guestIds
             .filter((id) => !currentSeatedIds.has(id))
             .reduce((sum, id) => {
@@ -2152,11 +2228,17 @@ function FloorplanCanvasContent({
       const guestId = rawData;
       const draggedGuest = currentGuestLookup.get(guestId);
       const isSeatedMove = Boolean(draggedGuest?.tableId);
+      const isCompanionSeatDrag = Boolean(
+        activeSeatMeta &&
+          activeSeatMeta.guestId === guestId &&
+          activeSeatMeta.isCompanionSeat
+      );
 
       if (targetTable) {
         const resolved = resolveDetailedSeatAssignments(
           targetTable.invitationCodes,
-          targetTable.capacity
+          targetTable.capacity,
+          targetTable.id
         );
         if (seatNumber !== undefined) {
           const currentOccupant = resolved.get(seatNumber);
@@ -2184,34 +2266,40 @@ function FloorplanCanvasContent({
           }
         }
 
-        const otherSeatedHeadcount = getGuestsHeadcount(
-          (targetTable.invitationCodes || []).filter((g) => g.id !== guestId)
-        );
-        const availableSeats = Math.max(0, targetTable.capacity - otherSeatedHeadcount);
-        const requiredChairs = draggedGuest ? getGuestPartySize(draggedGuest) : 1;
-
-        if (availableSeats <= 0) {
-          setLiveAnnouncement(
-            `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`
+        if (isCompanionSeatDrag) {
+          const sameTable = activeSeatMeta?.tableId === tableId;
+          const currentHeadcount = getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id);
+          if (!sameTable && currentHeadcount >= targetTable.capacity) {
+            setLiveAnnouncement(
+              `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`
+            );
+            return;
+          }
+        } else {
+          const otherSeatedHeadcount = getGuestsHeadcount(
+            (targetTable.invitationCodes || []).filter((g) => g.id !== guestId),
+            targetTable.id
           );
-          return;
-        }
+          const availableSeats = Math.max(0, targetTable.capacity - otherSeatedHeadcount);
+          const requiredChairs = draggedGuest ? getGuestPartySize(draggedGuest) : 1;
 
-        if (requiredChairs > availableSeats) {
-          setLiveAnnouncement(
-            `Table "${targetTable.name}" only has ${availableSeats} open seat${availableSeats === 1 ? '' : 's'} for ${draggedGuest?.guestName || 'Guest'} (${requiredChairs} chairs needed).`
-          );
-          return;
+          if (availableSeats <= 0) {
+            setLiveAnnouncement(
+              `Table "${targetTable.name}" has reached its maximum capacity of ${targetTable.capacity}.`
+            );
+            return;
+          }
+
+          if (requiredChairs > availableSeats) {
+            setLiveAnnouncement(
+              `Table "${targetTable.name}" only has ${availableSeats} open seat${availableSeats === 1 ? '' : 's'} for ${draggedGuest?.guestName || 'Guest'} (${requiredChairs} chairs needed).`
+            );
+            return;
+          }
         }
       }
 
-      if (
-        activeSeatMeta &&
-        activeSeatMeta.guestId === guestId &&
-        activeSeatMeta.isCompanionSeat &&
-        activeSeatMeta.tableId === tableId &&
-        seatNumber !== undefined
-      ) {
+      if (isCompanionSeatDrag && activeSeatMeta) {
         dropSingle(guestId, tableId, seatNumber, {
           scope: 'attendee',
           memberId: activeSeatMeta.memberId ?? null,

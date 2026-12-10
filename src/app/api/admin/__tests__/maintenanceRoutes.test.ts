@@ -1869,5 +1869,174 @@ describe('Maintenance API Routes Integration Tests', () => {
         }
       }
     });
+
+    test('preserves valid HouseholdMember.tableId, clears orphaned tableId/seatNumber, and backfills legacy members lacking tableId', async () => {
+      const backupPayload = {
+        appConfig: [
+          {
+            id: 'global',
+            brideName: 'Alice',
+            createdAt: '2026-06-20T00:00:00.000Z',
+            updatedAt: '2026-06-20T00:00:00.000Z',
+          },
+        ],
+        registryItem: [],
+        seatingTable: [
+          {
+            id: 'tbl-main',
+            name: 'Main Table',
+            shape: 'round',
+            capacity: 8,
+            x: 100,
+            y: 100,
+            width: 120,
+            height: 120,
+            rotation: 0,
+            isSample: false,
+            createdAt: '2026-06-20T00:00:00.000Z',
+            updatedAt: '2026-06-20T00:00:00.000Z',
+          },
+          {
+            id: 'tbl-kids',
+            name: 'Kids Table',
+            shape: 'round',
+            capacity: 6,
+            x: 260,
+            y: 100,
+            width: 100,
+            height: 100,
+            rotation: 0,
+            isSample: false,
+            createdAt: '2026-06-20T00:00:00.000Z',
+            updatedAt: '2026-06-20T00:00:00.000Z',
+          },
+        ],
+        invitationCode: [
+          {
+            id: 'inv-split',
+            code: 'SPLIT1',
+            guestName: 'Elena Rivera',
+            used: true,
+            tableId: 'tbl-main',
+            seatNumber: 1,
+            plusOneSeatNumbers: [],
+            plusOneAllocations: 2,
+            isSample: false,
+            partyTags: [],
+            createdAt: '2026-06-20T00:00:00.000Z',
+            updatedAt: '2026-06-20T00:00:00.000Z',
+          },
+          {
+            id: 'inv-orphan',
+            code: 'ORPH1',
+            guestName: 'Orphan Guest',
+            used: true,
+            tableId: 'tbl-missing',
+            seatNumber: 4,
+            plusOneSeatNumbers: [],
+            plusOneAllocations: 0,
+            isSample: false,
+            partyTags: [],
+            createdAt: '2026-06-20T00:00:00.000Z',
+            updatedAt: '2026-06-20T00:00:00.000Z',
+          },
+        ],
+        householdMember: [
+          {
+            id: 'm-elena',
+            invitationCodeId: 'inv-split',
+            fullName: 'Elena Rivera',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            tags: [],
+            // Legacy archive omitting tableId -> should backfill from parent inv-split (tbl-main)
+            seatNumber: 1,
+          },
+          {
+            id: 'm-lucas',
+            invitationCodeId: 'inv-split',
+            fullName: 'Lucas Rivera',
+            role: 'CHILD',
+            displayOrder: 1,
+            tags: [],
+            // Explicit split-household tableId -> should preserve tbl-kids + seat 2
+            tableId: 'tbl-kids',
+            seatNumber: 2,
+          },
+          {
+            id: 'm-bad-table',
+            invitationCodeId: 'inv-split',
+            fullName: 'Mateo Rivera',
+            role: 'PARTNER',
+            displayOrder: 2,
+            tags: [],
+            // Orphaned explicit tableId -> should clear both tableId and seatNumber
+            tableId: 'tbl-nonexistent',
+            seatNumber: 5,
+          },
+          {
+            id: 'm-orphan-parent',
+            invitationCodeId: 'inv-orphan',
+            fullName: 'Orphan Guest',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            tags: [],
+            // Legacy member whose parent invitation had an orphaned table -> clear both
+            seatNumber: 4,
+          },
+        ],
+      };
+
+      const householdMemberCreateMany = jest.fn().mockResolvedValue({ count: 4 });
+      const mockTx = {
+        appConfig: { findMany: jest.fn().mockResolvedValue([]), deleteMany: jest.fn(), createMany: jest.fn() },
+        seatingTable: { deleteMany: jest.fn(), createMany: jest.fn() },
+        invitationCode: { deleteMany: jest.fn(), createMany: jest.fn() },
+        householdMember: { deleteMany: jest.fn(), createMany: householdMemberCreateMany },
+        snapshotVersion: { deleteMany: jest.fn(), createMany: jest.fn() },
+        contributor: { deleteMany: jest.fn(), createMany: jest.fn() },
+        registryItem: { deleteMany: jest.fn(), createMany: jest.fn() },
+        attraction: { deleteMany: jest.fn(), createMany: jest.fn() },
+        weddingPartyMember: { deleteMany: jest.fn(), createMany: jest.fn() },
+        media: { deleteMany: jest.fn(), createMany: jest.fn() },
+        contentNode: { deleteMany: jest.fn(), createMany: jest.fn() },
+        subEvent: { deleteMany: jest.fn(), createMany: jest.fn() },
+        subEventRsvp: { deleteMany: jest.fn(), createMany: jest.fn() },
+        householdMemberSubEventRsvp: { deleteMany: jest.fn(), createMany: jest.fn() },
+        subEventInvitationRule: { deleteMany: jest.fn(), createMany: jest.fn() },
+        registryItemNote: { deleteMany: jest.fn(), createMany: jest.fn() },
+        rsvpAuditLog: { deleteMany: jest.fn(), createMany: jest.fn() },
+        broadcastLog: { deleteMany: jest.fn(), createMany: jest.fn() },
+        guestUploadToken: { deleteMany: jest.fn(), createMany: jest.fn() },
+      };
+
+      mockPrisma.$transaction.mockImplementation(
+        async (callback: (tx: typeof mockTx) => unknown) => callback(mockTx),
+      );
+
+      const req = new NextRequest(
+        'http://localhost/api/admin/maintenance/import',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(backupPayload),
+        },
+      );
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      expect(householdMemberCreateMany).toHaveBeenCalledTimes(1);
+
+      const inserted = householdMemberCreateMany.mock.calls[0][0].data as Array<{
+        id: string;
+        tableId: string | null;
+        seatNumber: number | null;
+      }>;
+      expect(inserted.map((m) => ({ id: m.id, tableId: m.tableId, seatNumber: m.seatNumber }))).toEqual([
+        { id: 'm-elena', tableId: 'tbl-main', seatNumber: 1 },
+        { id: 'm-lucas', tableId: 'tbl-kids', seatNumber: 2 },
+        { id: 'm-bad-table', tableId: null, seatNumber: null },
+        { id: 'm-orphan-parent', tableId: null, seatNumber: null },
+      ]);
+    });
   });
 });

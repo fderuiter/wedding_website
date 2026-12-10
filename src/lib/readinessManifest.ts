@@ -103,4 +103,6 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261209000200_add_content_node_photo_media_id_idx',
   '20261209000300_add_content_node_photo_url_idx',
   '20261209000400_add_content_node_public_photos_created_at_idx',
+  '20261210000000_add_household_member_table_id',
+  '20261210000100_add_household_member_table_id_index',
 ] as const;

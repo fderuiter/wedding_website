@@ -70,6 +70,12 @@ export const SeatingTableInputSchema = SeatingTableInputBaseObjectSchema.superRe
 
 export const SeatingTableUpdateInputSchema = SeatingTableInputBaseObjectSchema.partial();
 
+const MemberSeatAssignmentSchema = z.object({
+  memberId: z.string().min(1),
+  tableId: z.string().nullable(),
+  seatNumber: z.number().int().positive().nullable().optional(),
+});
+
 const SingleAssignSeatSchema = z.object({
   invitationCodeId: z.string().min(1, 'Invitation code ID is required.'),
   tableId: z.string().nullable(),
@@ -79,6 +85,7 @@ const SingleAssignSeatSchema = z.object({
   companionIndex: z.number().int().min(-1).nullable().optional(),
   scope: z.enum(['attendee', 'household']).optional(),
   swapWithSeatNumber: z.number().int().positive().nullable().optional(),
+  memberAssignments: z.array(MemberSeatAssignmentSchema).optional(),
 });
 
 const BatchSeatActionEnum = z.enum(['assignBatch', 'clearTable', 'undo']);

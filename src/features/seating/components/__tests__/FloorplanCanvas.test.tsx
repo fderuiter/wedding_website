@@ -2217,6 +2217,106 @@ describe('FloorplanCanvas component', () => {
 
       expect(await axe(container)).toHaveNoViolations();
     });
+
+    it('handles per-member drops via application/x-seating-member and member: fallback, blocking occupied chairs and full tables', () => {
+      const onDropGuestOnTable = jest.fn();
+      const kidsTable: SeatingTableDTO = {
+        id: 'tbl-kids-drop',
+        name: 'Kids Table',
+        shape: 'round',
+        capacity: 2,
+        x: 100,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [
+          {
+            id: 'g-occ',
+            code: 'OCC1',
+            guestName: 'Mia Chen',
+            tableId: 'tbl-kids-drop',
+            seatNumber: 1,
+          } as InvitationCodeDTO,
+        ],
+      };
+
+      const { rerender } = render(
+        <FloorplanCanvas
+          {...defaultProps}
+          tables={[kidsTable]}
+          onDropGuestOnTable={onDropGuestOnTable}
+        />
+      );
+
+      // 1. Dropping member onto occupied Seat 1 announces error and does not call drop handler
+      const occupiedSeat1 = screen.getByLabelText('Seat 1: Mia Chen');
+      fireEvent.drop(occupiedSeat1, {
+        dataTransfer: {
+          getData: (fmt: string) =>
+            fmt === 'application/x-seating-member'
+              ? JSON.stringify({ guestId: 'g-riv', memberId: 'm-lucas' })
+              : '',
+        },
+      });
+      expect(onDropGuestOnTable).not.toHaveBeenCalled();
+      expect(
+        screen.getByText('Seat 1 on "Kids Table" is already occupied. Choose an empty seat.')
+      ).toBeInTheDocument();
+
+      // 2. Dropping member onto open Seat 2 via application/x-seating-member dispatches attendee-scoped assignment
+      const openSeat2 = screen.getByLabelText('Seat 2: Empty');
+      fireEvent.drop(openSeat2, {
+        dataTransfer: {
+          getData: (fmt: string) =>
+            fmt === 'application/x-seating-member'
+              ? JSON.stringify({ guestId: 'g-riv', memberId: 'm-lucas' })
+              : '',
+        },
+      });
+      expect(onDropGuestOnTable).toHaveBeenCalledWith('g-riv', 'tbl-kids-drop', 2, {
+        scope: 'attendee',
+        memberId: 'm-lucas',
+      });
+
+      // 3. Dropping member onto table body via text/plain member: fallback works
+      onDropGuestOnTable.mockClear();
+      const tableBtn = screen.getByRole('button', { name: /Kids Table/i });
+      fireEvent.drop(tableBtn, {
+        dataTransfer: {
+          getData: (fmt: string) => (fmt === 'text/plain' ? 'member:g-riv:m-sofia' : ''),
+        },
+      });
+      expect(onDropGuestOnTable).toHaveBeenCalledWith('g-riv', 'tbl-kids-drop', undefined, {
+        scope: 'attendee',
+        memberId: 'm-sofia',
+      });
+
+      // 4. Dropping member onto a full table announces capacity error and skips drop handler
+      onDropGuestOnTable.mockClear();
+      rerender(
+        <FloorplanCanvas
+          {...defaultProps}
+          tables={[
+            {
+              ...kidsTable,
+              capacity: 1,
+            },
+          ]}
+          onDropGuestOnTable={onDropGuestOnTable}
+        />
+      );
+      fireEvent.drop(screen.getByRole('button', { name: /Kids Table/i }), {
+        dataTransfer: {
+          getData: (fmt: string) => (fmt === 'text/plain' ? 'member:g-riv:m-sofia' : ''),
+        },
+      });
+      expect(onDropGuestOnTable).not.toHaveBeenCalled();
+      expect(
+        screen.getByText('Table "Kids Table" has reached its maximum capacity of 1.')
+      ).toBeInTheDocument();
+    });
   });
 });
 

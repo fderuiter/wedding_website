@@ -1188,4 +1188,390 @@ describe('SeatingChartAdminPage Dialog integration', () => {
 
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  test('unlocks cross-table Target Table selection and Unassign Attendee in Manage Seat dialog for single attendee scope', async () => {
+    const riveraGuest = {
+      id: 'g-rivera',
+      guestName: 'Elena Rivera',
+      code: 'RIV26',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2, 3],
+      plusOneAllocations: 2,
+      members: [
+        { id: 'm-elena', firstName: 'Elena', lastName: 'Rivera', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', firstName: 'Mateo', lastName: 'Rivera', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+        { id: 'm-lucas', firstName: 'Lucas', lastName: 'Rivera', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: 'tbl-4', seatNumber: 3 },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-riv',
+          subEventId: 'se-1',
+          status: 'attending',
+          plusOneCount: 2,
+          memberRsvps: [
+            { householdMemberId: 'm-elena', status: 'attending' },
+            { householdMemberId: 'm-mateo', status: 'attending' },
+            { householdMemberId: 'm-lucas', status: 'attending' },
+          ],
+        },
+      ],
+    };
+
+    const table4 = {
+      id: 'tbl-4',
+      name: 'Table 4',
+      shape: 'round' as const,
+      capacity: 8,
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      invitationCodes: [riveraGuest],
+    };
+    const kidsTable = {
+      id: 'tbl-kids',
+      name: 'Kids Table',
+      shape: 'round' as const,
+      capacity: 2,
+      x: 320,
+      y: 100,
+      width: 100,
+      height: 100,
+      rotation: 0,
+      invitationCodes: [
+        {
+          id: 'g-mia',
+          guestName: 'Mia Chen',
+          code: 'MIA01',
+          used: true,
+          tableId: 'tbl-kids',
+          seatNumber: 1,
+          members: [
+            { id: 'm-mia', firstName: 'Mia', lastName: 'Chen', fullName: 'Mia Chen', role: 'child', displayOrder: 0, tableId: 'tbl-kids', seatNumber: 1 },
+          ],
+        },
+      ],
+    };
+
+    (useSeatingState as jest.Mock).mockReturnValue({
+      tables: [table4, kidsTable],
+      allGuests: [riveraGuest, ...kidsTable.invitationCodes],
+      unassignedGuests: [],
+      isLoading: false,
+      errorMsg: null,
+      canUndo: false,
+      undoLabel: null,
+      assignGuestToTable: mockAssignGuestToTable,
+      assignGuestsToTable: jest.fn(),
+      unassignGuest: mockUnassignGuest,
+      clearTableSeats: jest.fn(),
+      undoLastBatchAction: jest.fn(),
+      applyAutoAssignResult: mockApplyAutoAssignResult,
+      saveTable: mockSaveTable,
+      deleteTable: mockDeleteTable,
+      updateTablePosition: mockUpdateTablePosition,
+      updateTableRotation: mockUpdateTableRotation,
+    });
+
+    const { container } = render(<SeatingChartAdminPage />);
+
+    // Open Manage Seat modal for Lucas Rivera at Table 4, Seat 3
+    const seat3Btn = container.querySelector(
+      'button[data-table-id="tbl-4"][data-seat-number="3"]'
+    ) as HTMLButtonElement;
+    fireEvent.keyDown(seat3Btn, { key: 'Enter' });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Manage Table 4 (Seat 3)' });
+    // Attendee-only scope is selected by default for companion seat
+    expect(within(dialog).getByRole('button', { name: /Unassign Attendee/i })).toBeInTheDocument();
+
+    // Kids Table (1/2 seated, only 1 open seat) is ENABLED in attendee scope
+    const targetTableSelect = within(dialog).getByLabelText(/Target Table/i);
+    const kidsOption = within(dialog).getByRole('option', { name: /Kids Table \(1\/2 seated\)/i });
+    expect(kidsOption).not.toBeDisabled();
+
+    // Select Kids Table and Seat 2 — Empty
+    fireEvent.change(targetTableSelect, { target: { value: 'tbl-kids' } });
+    expect(
+      within(dialog).getByText(/Other household members keep their current assignments\./i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Move Seat/i }));
+    expect(mockAssignGuestToTable).toHaveBeenCalledWith('g-rivera', 'tbl-kids', 2, {
+      scope: 'attendee',
+      memberId: 'm-lucas',
+      companionIndex: 1,
+    });
+
+    // Re-open Manage Seat modal and verify Unassign Attendee passes attendee scope
+    fireEvent.keyDown(seat3Btn, { key: 'Enter' });
+    const dialog2 = await screen.findByRole('dialog', { name: 'Manage Table 4 (Seat 3)' });
+    fireEvent.click(within(dialog2).getByRole('button', { name: /Unassign Attendee/i }));
+    expect(mockUnassignGuest).toHaveBeenCalledWith('g-rivera', {
+      scope: 'attendee',
+      memberId: 'm-lucas',
+      companionIndex: 1,
+    });
+  });
+
+  test('keeps full destination table selectable in Manage Seat for cross-table attendee swap and resets when switching to household scope', async () => {
+    const riveraGuest = {
+      id: 'g-rivera',
+      guestName: 'Elena Rivera',
+      code: 'RIV26',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2, 3],
+      plusOneAllocations: 2,
+      members: [
+        { id: 'm-elena', firstName: 'Elena', lastName: 'Rivera', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', firstName: 'Mateo', lastName: 'Rivera', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+        { id: 'm-lucas', firstName: 'Lucas', lastName: 'Rivera', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: 'tbl-4', seatNumber: 3 },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-riv',
+          subEventId: 'se-1',
+          status: 'attending',
+          plusOneCount: 2,
+          memberRsvps: [
+            { householdMemberId: 'm-elena', status: 'attending' },
+            { householdMemberId: 'm-mateo', status: 'attending' },
+            { householdMemberId: 'm-lucas', status: 'attending' },
+          ],
+        },
+      ],
+    };
+
+    const miaGuest = {
+      id: 'g-mia',
+      guestName: 'Mia Chen',
+      code: 'MIA01',
+      used: true,
+      tableId: 'tbl-full',
+      seatNumber: 1,
+      members: [
+        { id: 'm-mia', firstName: 'Mia', lastName: 'Chen', fullName: 'Mia Chen', role: 'child', displayOrder: 0, tableId: 'tbl-full', seatNumber: 1 },
+      ],
+    };
+    const leoGuest = {
+      id: 'g-leo',
+      guestName: 'Leo Park',
+      code: 'LEO01',
+      used: true,
+      tableId: 'tbl-full',
+      seatNumber: 2,
+      members: [
+        { id: 'm-leo', firstName: 'Leo', lastName: 'Park', fullName: 'Leo Park', role: 'child', displayOrder: 0, tableId: 'tbl-full', seatNumber: 2 },
+      ],
+    };
+
+    const table4 = {
+      id: 'tbl-4',
+      name: 'Table 4',
+      shape: 'round' as const,
+      capacity: 8,
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      invitationCodes: [riveraGuest],
+    };
+    const fullKidsTable = {
+      id: 'tbl-full',
+      name: 'Kids Table',
+      shape: 'round' as const,
+      capacity: 2,
+      x: 320,
+      y: 100,
+      width: 100,
+      height: 100,
+      rotation: 0,
+      invitationCodes: [miaGuest, leoGuest],
+    };
+
+    (useSeatingState as jest.Mock).mockReturnValue({
+      tables: [table4, fullKidsTable],
+      allGuests: [riveraGuest, miaGuest, leoGuest],
+      unassignedGuests: [],
+      isLoading: false,
+      errorMsg: null,
+      canUndo: false,
+      undoLabel: null,
+      assignGuestToTable: mockAssignGuestToTable,
+      assignGuestsToTable: jest.fn(),
+      unassignGuest: mockUnassignGuest,
+      clearTableSeats: jest.fn(),
+      undoLastBatchAction: jest.fn(),
+      applyAutoAssignResult: mockApplyAutoAssignResult,
+      saveTable: mockSaveTable,
+      deleteTable: mockDeleteTable,
+      updateTablePosition: mockUpdateTablePosition,
+      updateTableRotation: mockUpdateTableRotation,
+    });
+
+    const { container } = render(<SeatingChartAdminPage />);
+
+    // Open Manage Seat modal for Lucas Rivera at Table 4, Seat 3
+    const seat3Btn = container.querySelector(
+      'button[data-table-id="tbl-4"][data-seat-number="3"]'
+    ) as HTMLButtonElement;
+    fireEvent.keyDown(seat3Btn, { key: 'Enter' });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Manage Table 4 (Seat 3)' });
+    const targetTableSelect = within(dialog).getByLabelText(/Target Table/i) as HTMLSelectElement;
+
+    // Full Kids Table (2/2 seated) remains enabled as swap-only in attendee scope
+    const fullKidsOption = within(dialog).getByRole('option', {
+      name: /Kids Table \(2\/2 seated\) \(swap only\)/i,
+    });
+    expect(fullKidsOption).not.toBeDisabled();
+
+    // Select full Kids Table and verify only swap options are offered
+    fireEvent.change(targetTableSelect, { target: { value: 'tbl-full' } });
+    const targetSeatSelect = within(dialog).getByLabelText(/Target Seat or Swap/i) as HTMLSelectElement;
+    const seatOptionLabels = Array.from(targetSeatSelect.options).map((o) => o.textContent);
+    expect(seatOptionLabels).toEqual([
+      'Seat 1 — Swap with Mia Chen',
+      'Seat 2 — Swap with Leo Park',
+    ]);
+
+    // Switching to Entire household resets target table back to Table 4 and disables full Kids Table
+    fireEvent.click(within(dialog).getByRole('button', { name: /Entire household \(3 seats\)/i }));
+    expect(targetTableSelect.value).toBe('tbl-4');
+    expect(
+      within(dialog).getByRole('option', {
+        name: /Kids Table \(2\/2 seated\) \(insufficient open seats\)/i,
+      })
+    ).toBeDisabled();
+
+    // Switch back to This attendee only, select full Kids Table, choose Seat 2 (Leo Park), and submit swap
+    fireEvent.click(within(dialog).getByRole('button', { name: /This attendee only/i }));
+    fireEvent.change(targetTableSelect, { target: { value: 'tbl-full' } });
+    fireEvent.change(targetSeatSelect, { target: { value: '2' } });
+    expect(within(dialog).getByTestId('manage-seat-helper-note')).toHaveTextContent(
+      /Swapping exchanges Table 4, Seat 3 \(Lucas Rivera\) and Kids Table, Seat 2 \(Leo Park\) immediately\./i
+    );
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Swap Seats/i }));
+    expect(mockAssignGuestToTable).toHaveBeenCalledWith('g-rivera', 'tbl-full', 2, {
+      scope: 'attendee',
+      memberId: 'm-lucas',
+      companionIndex: 1,
+      swapWithSeatNumber: 2,
+    });
+  });
+
+  test('describes only the moved attendee when previewing a cross-table move for a split household with an unassigned member', async () => {
+    const splitRiveraGuest = {
+      id: 'g-rivera-split',
+      guestName: 'Elena Rivera',
+      code: 'RIV27',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [],
+      plusOneAllocations: 2,
+      members: [
+        { id: 'm-elena', firstName: 'Elena', lastName: 'Rivera', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', firstName: 'Mateo', lastName: 'Rivera', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-5', seatNumber: 1 },
+        { id: 'm-lucas', firstName: 'Lucas', lastName: 'Rivera', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: null, seatNumber: null },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-riv-split',
+          subEventId: 'se-1',
+          status: 'attending',
+          plusOneCount: 2,
+          memberRsvps: [
+            { householdMemberId: 'm-elena', status: 'attending' },
+            { householdMemberId: 'm-mateo', status: 'attending' },
+            { householdMemberId: 'm-lucas', status: 'attending' },
+          ],
+        },
+      ],
+    };
+
+    const table4 = {
+      id: 'tbl-4',
+      name: 'Table 4',
+      shape: 'round' as const,
+      capacity: 6,
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      invitationCodes: [splitRiveraGuest],
+    };
+    const table5 = {
+      id: 'tbl-5',
+      name: 'Table 5',
+      shape: 'round' as const,
+      capacity: 6,
+      x: 260,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      invitationCodes: [splitRiveraGuest],
+    };
+    const kidsTable = {
+      id: 'tbl-kids',
+      name: 'Kids Table',
+      shape: 'round' as const,
+      capacity: 4,
+      x: 420,
+      y: 100,
+      width: 100,
+      height: 100,
+      rotation: 0,
+      invitationCodes: [],
+    };
+
+    (useSeatingState as jest.Mock).mockReturnValue({
+      tables: [table4, table5, kidsTable],
+      allGuests: [splitRiveraGuest],
+      unassignedGuests: [splitRiveraGuest],
+      isLoading: false,
+      errorMsg: null,
+      canUndo: false,
+      undoLabel: null,
+      assignGuestToTable: mockAssignGuestToTable,
+      assignGuestsToTable: jest.fn(),
+      unassignGuest: mockUnassignGuest,
+      clearTableSeats: jest.fn(),
+      undoLastBatchAction: jest.fn(),
+      applyAutoAssignResult: mockApplyAutoAssignResult,
+      saveTable: mockSaveTable,
+      deleteTable: mockDeleteTable,
+      updateTablePosition: mockUpdateTablePosition,
+      updateTableRotation: mockUpdateTableRotation,
+    });
+
+    const { container } = render(<SeatingChartAdminPage />);
+
+    // Open Manage Seat for Elena Rivera at Table 4, Seat 1
+    const seat1Btn = container.querySelector(
+      'button[data-table-id="tbl-4"][data-seat-number="1"]'
+    ) as HTMLButtonElement;
+    fireEvent.keyDown(seat1Btn, { key: 'Enter' });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Manage Table 4 (Seat 1)' });
+    fireEvent.click(within(dialog).getByRole('button', { name: /This attendee only/i }));
+
+    const targetTableSelect = within(dialog).getByLabelText(/Target Table/i) as HTMLSelectElement;
+    fireEvent.change(targetTableSelect, { target: { value: 'tbl-kids' } });
+
+    const helperNote = within(dialog).getByTestId('manage-seat-helper-note');
+    expect(helperNote).toHaveTextContent(
+      'Moves Elena Rivera from Table 4, Seat 1 to Seat 2 at Kids Table. Other household members keep their current assignments.'
+    );
+    expect(helperNote).not.toHaveTextContent(/stay at Table 4/i);
+  });
 });

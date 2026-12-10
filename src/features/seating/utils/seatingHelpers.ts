@@ -52,6 +52,7 @@ export interface SeatingHouseholdMemberCandidate {
   dietaryNotes?: string | null;
   tags?: unknown;
   displayOrder?: number | null;
+  tableId?: string | null;
   seatNumber?: number | null;
 }
 
@@ -65,6 +66,7 @@ interface SeatingSubEventMemberRsvpCandidate {
 
 export interface SeatingGuestCandidate {
   guestName?: string | null;
+  tableId?: string | null;
   used?: boolean | null;
   isSample?: boolean | null;
   extraFields?: unknown;
@@ -120,6 +122,7 @@ export interface PartyMemberAttendeeInfo {
   displayNameOverride?: string;
   isPlusOne: boolean;
   plusOneIndex: number | null;
+  tableId?: string | null;
   explicitSeatNumber?: number | null;
   mealChoice: string | null;
   dietaryNotesText?: string | null;
@@ -548,14 +551,35 @@ export function getGuestPartySize(guest: SeatingGuestCandidate): number {
  * Sums total attendee headcount across a collection of guest records.
  */
 export function getGuestsHeadcount(
-  guests: ReadonlyArray<SeatingGuestCandidate> | null | undefined
+  guests: ReadonlyArray<SeatingGuestCandidate> | null | undefined,
+  tableId?: string | null
 ): number {
   if (!guests || guests.length === 0) {
     return 0;
   }
   let total = 0;
   for (const guest of guests) {
-    total += getGuestPartySize(guest);
+    if (tableId) {
+      const attendingMembers = getAttendingHouseholdMembersForSeating(guest);
+      if (attendingMembers.length > 0) {
+        const hasExplicitMemberTables = attendingMembers.some(
+          (m) => typeof m.tableId === 'string' && m.tableId.length > 0
+        );
+        if (hasExplicitMemberTables) {
+          for (const member of attendingMembers) {
+            if (member.tableId === tableId) {
+              total += 1;
+            }
+          }
+          continue;
+        }
+      }
+      if (!guest.tableId || guest.tableId === tableId) {
+        total += getGuestPartySize(guest);
+      }
+    } else {
+      total += getGuestPartySize(guest);
+    }
   }
   return total;
 }
@@ -805,12 +829,17 @@ function getRequiredChairCount(guest: SeatingPartyGuestCandidate): number {
  * Total occupied chairs across all eligible invitations assigned to a table.
  */
 export function getTableOccupiedChairCount(
-  guests: ReadonlyArray<SeatingPartyGuestCandidate> | undefined
+  guests: ReadonlyArray<SeatingPartyGuestCandidate> | undefined,
+  tableId?: string | null
 ): number {
   if (!guests || guests.length === 0) return 0;
   let total = 0;
   for (const guest of guests) {
-    total += getRequiredChairCount(guest);
+    if (tableId) {
+      total += getInvitationPartyMembers(guest, tableId).length;
+    } else {
+      total += getRequiredChairCount(guest);
+    }
   }
   return total;
 }
@@ -1146,17 +1175,26 @@ function resolveRelationalMemberMealAndNotes(
  * with individual display names, entrée choices, and dietary badges.
  */
 export function getInvitationPartyMembers(
-  guest: SeatingPartyGuestCandidate
+  guest: SeatingPartyGuestCandidate,
+  tableId?: string | null
 ): PartyMemberAttendeeInfo[] {
   if (!isGuestEligibleForSeating(guest)) {
     return [];
   }
+
+  let resolved: PartyMemberAttendeeInfo[];
 
   if (hasRelationalMembers(guest)) {
     const attendingMembers = getAttendingHouseholdMembersForSeating(guest);
     if (attendingMembers.length === 0) {
       return [];
     }
+
+    const hasExplicitMemberTableIds = attendingMembers.some(
+      (m) => typeof m.tableId === 'string' && m.tableId.length > 0
+    );
+    const fallbackGuestTableId =
+      typeof guest.tableId === 'string' && guest.tableId.length > 0 ? guest.tableId : null;
 
     const primaryDisplay =
       (attendingMembers[0]?.fullName || guest.guestName || 'Guest').trim() || 'Guest';
@@ -1174,7 +1212,7 @@ export function getInvitationPartyMembers(
 
     const fallbackMeals = extractAttendeeMeals(guest, attendeeNames);
 
-    return attendingMembers.map((member, index) => {
+    resolved = attendingMembers.map((member, index) => {
       const attendeeName = attendeeNames[index];
       const { mealChoice, dietaryTags, dietaryNotesText } = resolveRelationalMemberMealAndNotes(
         guest,
@@ -1197,6 +1235,12 @@ export function getInvitationPartyMembers(
           ? member.seatNumber
           : null;
 
+      const effectiveTableId = hasExplicitMemberTableIds
+        ? typeof member.tableId === 'string' && member.tableId.length > 0
+          ? member.tableId
+          : null
+        : fallbackGuestTableId;
+
       return {
         memberId: member.id,
         role: memberRole,
@@ -1204,6 +1248,7 @@ export function getInvitationPartyMembers(
         displayNameOverride: attendeeName,
         isPlusOne: index > 0,
         plusOneIndex: index > 0 ? index - 1 : null,
+        tableId: effectiveTableId,
         explicitSeatNumber,
         mealChoice,
         dietaryNotesText,
@@ -1214,40 +1259,105 @@ export function getInvitationPartyMembers(
         ),
       };
     });
+  } else {
+    const primaryName = (guest.guestName || 'Guest').trim() || 'Guest';
+    const companionNames = getGuestCompanionNames(guest);
+    const attendeeNames: string[] = [primaryName, ...companionNames];
+    const fallbackGuestTableId =
+      typeof guest.tableId === 'string' && guest.tableId.length > 0 ? guest.tableId : null;
+
+    const parsedMeals = extractAttendeeMeals(guest, attendeeNames);
+
+    resolved = attendeeNames.map((name, index) => {
+      const mealInfo = parsedMeals[index];
+      const structuredSource =
+        mealInfo.dietaryTags.length > 0
+          ? { dietaryTags: mealInfo.dietaryTags }
+          : index === 0
+            ? guest.extraFields
+            : undefined;
+      const notesForAttendee =
+        index === 0
+          ? [guest.dietaryNotes, mealInfo.dietaryNoteHint].filter(Boolean).join(', ') || null
+          : mealInfo.dietaryNoteHint;
+
+      return {
+        attendeeName: name,
+        isPlusOne: index > 0,
+        plusOneIndex: index > 0 ? index - 1 : null,
+        tableId: fallbackGuestTableId,
+        mealChoice: mealInfo.label,
+        dietaryNotesText: notesForAttendee,
+        dietaryBadges: getDietaryBadges(
+          notesForAttendee,
+          structuredSource,
+          index === 0 ? guest.partyTags : undefined
+        ),
+      };
+    });
   }
 
-  const primaryName = (guest.guestName || 'Guest').trim() || 'Guest';
-  const companionNames = getGuestCompanionNames(guest);
-  const attendeeNames: string[] = [primaryName, ...companionNames];
+  if (tableId) {
+    const anyTableAssigned = resolved.some((m) => Boolean(m.tableId)) || Boolean(guest.tableId);
+    if (anyTableAssigned) {
+      return resolved.filter((m) => m.tableId === tableId);
+    }
+  }
 
-  const parsedMeals = extractAttendeeMeals(guest, attendeeNames);
+  return resolved;
+}
 
-  return attendeeNames.map((name, index) => {
-    const mealInfo = parsedMeals[index];
-    const structuredSource =
-      mealInfo.dietaryTags.length > 0
-        ? { dietaryTags: mealInfo.dietaryTags }
-        : index === 0
-          ? guest.extraFields
-          : undefined;
-    const notesForAttendee =
-      index === 0
-        ? [guest.dietaryNotes, mealInfo.dietaryNoteHint].filter(Boolean).join(', ') || null
-        : mealInfo.dietaryNoteHint;
+export interface HouseholdSeatingProgress {
+  totalCount: number;
+  seatedCount: number;
+  unseatedCount: number;
+  isPartiallySeated: boolean;
+  isFullySeated: boolean;
+  seatedTableIds: string[];
+  members: PartyMemberAttendeeInfo[];
+}
 
-    return {
-      attendeeName: name,
-      isPlusOne: index > 0,
-      plusOneIndex: index > 0 ? index - 1 : null,
-      mealChoice: mealInfo.label,
-      dietaryNotesText: notesForAttendee,
-      dietaryBadges: getDietaryBadges(
-        notesForAttendee,
-        structuredSource,
-        index === 0 ? guest.partyTags : undefined
-      ),
-    };
-  });
+/**
+ * Summarizes per-member seating progress for a household invitation, supporting
+ * partially seated and cross-table split households.
+ */
+const householdSeatingProgressCache = new WeakMap<object, HouseholdSeatingProgress>();
+
+export function getHouseholdSeatingProgress(
+  guest: SeatingPartyGuestCandidate
+): HouseholdSeatingProgress {
+  if (guest && typeof guest === 'object') {
+    const cached = householdSeatingProgressCache.get(guest);
+    if (cached) {
+      return cached;
+    }
+  }
+  const members = getInvitationPartyMembers(guest);
+  const totalCount = members.length;
+  const seatedTableIdSet = new Set<string>();
+  let seatedCount = 0;
+
+  for (const member of members) {
+    if (member.tableId) {
+      seatedCount++;
+      seatedTableIdSet.add(member.tableId);
+    }
+  }
+
+  const unseatedCount = Math.max(0, totalCount - seatedCount);
+  const progress: HouseholdSeatingProgress = {
+    totalCount,
+    seatedCount,
+    unseatedCount,
+    isPartiallySeated: seatedCount > 0 && unseatedCount > 0,
+    isFullySeated: totalCount > 0 && unseatedCount === 0,
+    seatedTableIds: Array.from(seatedTableIdSet),
+    members,
+  };
+  if (guest && typeof guest === 'object') {
+    householdSeatingProgressCache.set(guest, progress);
+  }
+  return progress;
 }
 
 /**
@@ -1323,11 +1433,12 @@ export function summarizeAttendeeMeals(
  * Computes aggregated entrée counts and dietary restriction counts across all eligible attendees seated at a table.
  */
 export function computeTableMealCounts(
-  guests: ReadonlyArray<SeatingPartyGuestCandidate> | undefined
+  guests: ReadonlyArray<SeatingPartyGuestCandidate> | undefined,
+  tableId?: string | null
 ): TableMealSummary {
   const members: PartyMemberAttendeeInfo[] = [];
   for (const guest of guests ?? []) {
-    members.push(...getInvitationPartyMembers(guest));
+    members.push(...getInvitationPartyMembers(guest, tableId));
   }
   return summarizeAttendeeMeals(members);
 }
@@ -1349,14 +1460,18 @@ export function syncGuestMemberSeatNumbers<T extends SeatingPartyGuestCandidate>
   }
 
   if (!tableId) {
-    const needsClear = rawMembers.some((m) => (m.seatNumber ?? null) !== null);
+    const needsClear = rawMembers.some(
+      (m) => (m.seatNumber ?? null) !== null || (m.tableId ?? null) !== null
+    );
     if (!needsClear) {
       return guest;
     }
     return {
       ...guest,
       members: rawMembers.map((m) =>
-        (m.seatNumber ?? null) === null ? m : { ...m, seatNumber: null }
+        (m.seatNumber ?? null) === null && (m.tableId ?? null) === null
+          ? m
+          : { ...m, tableId: null, seatNumber: null }
       ),
     };
   }
@@ -1375,27 +1490,34 @@ export function syncGuestMemberSeatNumbers<T extends SeatingPartyGuestCandidate>
 
   const seatByMemberId = new Map<string, number | null>();
   const seatByMemberRef = new Map<object, number | null>();
+  const attendingIdSet = new Set<string>();
+  const attendingRefSet = new Set<object>();
   attendingMembers.forEach((member, idx) => {
     const desired = seatSequence[idx] ?? null;
     if (member.id) {
       seatByMemberId.set(member.id, desired);
+      attendingIdSet.add(member.id);
     }
     seatByMemberRef.set(member, desired);
+    attendingRefSet.add(member);
   });
 
   let changed = false;
   const nextMembers = rawMembers.map((member) => {
+    const isAttending =
+      (member.id ? attendingIdSet.has(member.id) : false) || attendingRefSet.has(member);
+    const desiredTableId = isAttending ? tableId : null;
     const desiredSeat =
       member.id && seatByMemberId.has(member.id)
         ? seatByMemberId.get(member.id)!
         : seatByMemberRef.has(member)
           ? seatByMemberRef.get(member)!
           : null;
-    if ((member.seatNumber ?? null) === desiredSeat) {
+    if ((member.seatNumber ?? null) === desiredSeat && (member.tableId ?? null) === desiredTableId) {
       return member;
     }
     changed = true;
-    return { ...member, seatNumber: desiredSeat };
+    return { ...member, tableId: desiredTableId, seatNumber: desiredSeat };
   });
 
   return changed ? { ...guest, members: nextMembers } : guest;

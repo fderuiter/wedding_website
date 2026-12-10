@@ -143,8 +143,8 @@ function TableModalForm({
   const isPerimeterAutoScaled =
     !isLandmark && (scaledBounds.width > width || scaledBounds.height > height);
   const currentSeatedCount = useMemo(
-    () => getGuestsHeadcount(table?.invitationCodes || []),
-    [table?.invitationCodes]
+    () => getGuestsHeadcount(table?.invitationCodes || [], table?.id),
+    [table?.invitationCodes, table?.id]
   );
 
   const seatsAboveNewCapacity = useMemo(() => {
@@ -154,7 +154,8 @@ function TableModalForm({
     const baselineMaxCap = Math.max(initialSnapshot.capacity, table.capacity);
     const resolvedAtOriginal = resolveDetailedSeatAssignments(
       table.invitationCodes,
-      baselineMaxCap
+      baselineMaxCap,
+      table.id
     );
     const highSeats: number[] = [];
     resolvedAtOriginal.forEach((_entry, seatNum) => {

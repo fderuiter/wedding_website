@@ -102,7 +102,7 @@ export async function generateSeatingChartPdf(
       let totalSeated = 0;
       guestTables.forEach((t) => {
         totalCapacity += t.capacity;
-        totalSeated += getGuestsHeadcount(t.invitationCodes || []);
+        totalSeated += getGuestsHeadcount(t.invitationCodes || [], t.id);
       });
       const unassignedCount = getGuestsHeadcount(eligibleUnassignedGuests);
 
@@ -252,14 +252,18 @@ export async function generateSeatingChartPdf(
           }
 
           const isRound = shapeLower === 'round';
-          const assignedCount = getGuestsHeadcount(table.invitationCodes || []);
+          const assignedCount = getGuestsHeadcount(table.invitationCodes || [], table.id);
           const isOverCapacity = assignedCount > table.capacity;
 
           const fillColor = isOverCapacity ? '#fef2f2' : '#ffffff';
           const strokeColor = isOverCapacity ? '#ef4444' : '#475569';
 
           // Resolve explicit, clamped, and companion seat assignments with dietary metadata
-          const seatMap = resolveDetailedSeatAssignments(table.invitationCodes, table.capacity);
+          const seatMap = resolveDetailedSeatAssignments(
+            table.invitationCodes,
+            table.capacity,
+            table.id
+          );
 
           if (isRound) {
             const radius = Math.min(tw, th) / 2;
@@ -439,10 +443,10 @@ export async function generateSeatingChartPdf(
 
         for (const table of guestTables) {
           const guests = table.invitationCodes || [];
-          const seatedHeadcount = getGuestsHeadcount(guests);
-          const mealSummary = computeTableMealCounts(guests);
+          const seatedHeadcount = getGuestsHeadcount(guests, table.id);
+          const mealSummary = computeTableMealCounts(guests, table.id);
           const orderedEntries = Array.from(
-            resolveDetailedSeatAssignments(guests, table.capacity).values()
+            resolveDetailedSeatAssignments(guests, table.capacity, table.id).values()
           ).sort((a, b) => a.seatNumber - b.seatNumber);
           const rowCount = Math.max(1, orderedEntries.length);
           const tableBlockHeight = 22 + 18 + 18 + rowCount * 18 + 12;
@@ -797,7 +801,11 @@ export async function generateAveryCardsPdf(
       const cards: AveryCardEntry[] = [];
 
       for (const table of guestTables) {
-        const detailed = resolveDetailedSeatAssignments(table.invitationCodes, table.capacity);
+        const detailed = resolveDetailedSeatAssignments(
+          table.invitationCodes,
+          table.capacity,
+          table.id
+        );
         const ordered = Array.from(detailed.values()).sort((a, b) => a.seatNumber - b.seatNumber);
         for (const entry of ordered) {
           cards.push({
@@ -950,8 +958,8 @@ export async function generateAveryCardsPdf(
             doc.addPage();
             summaryY = margin;
           }
-          const occupied = getGuestsHeadcount(table.invitationCodes);
-          const summary = computeTableMealCounts(table.invitationCodes);
+          const occupied = getGuestsHeadcount(table.invitationCodes, table.id);
+          const summary = computeTableMealCounts(table.invitationCodes, table.id);
           doc.rect(margin, summaryY, contentWidth, 26).fillAndStroke('#f8fafc', '#cbd5e1');
           doc
             .fontSize(9)

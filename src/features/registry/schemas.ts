@@ -1004,6 +1004,7 @@ const HouseholdMemberSchema = z.object({
   dietaryNotes: z.string().trim().max(500, 'Dietary notes must be under 500 characters.').nullable().optional().or(z.literal('')),
   tags: z.array(z.string().trim()).optional().default([]),
   displayOrder: z.coerce.number().int().nonnegative().default(0),
+  tableId: z.string().nullable().optional(),
   seatNumber: z.number().int().positive().nullable().optional(),
   createdAt: z.union([z.string(), z.date()]).optional(),
   updatedAt: z.union([z.string(), z.date()]).optional(),

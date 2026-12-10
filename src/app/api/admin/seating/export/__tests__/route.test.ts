@@ -902,4 +902,85 @@ describe('Seating Export API Route (GET /api/admin/seating/export)', () => {
     expect(pdfText).toContain('June 20, 2027');
     expect(pdfText).not.toContain('June 21, 2027');
   });
+
+  it('exports split-household members under their respective tables without double-counting totals', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+
+    const splitInvitation = {
+      id: 'g-riv',
+      guestName: 'Elena Rivera',
+      code: 'RIV26',
+      tableId: 't-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      plusOneAllocations: 2,
+      used: true,
+      members: [
+        { id: 'm-elena', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 't-4', seatNumber: 1 },
+        { id: 'm-mateo', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 't-4', seatNumber: 2 },
+        { id: 'm-lucas', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: 't-kids', seatNumber: 1 },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-1',
+          subEventId: 'se-1',
+          status: 'attending',
+          plusOneCount: 2,
+          memberRsvps: [
+            { householdMemberId: 'm-elena', status: 'attending', mealOptionId: 'salmon' },
+            { householdMemberId: 'm-mateo', status: 'attending', mealOptionId: 'steak' },
+            { householdMemberId: 'm-lucas', status: 'attending', mealOptionId: 'kids-pasta' },
+          ],
+          subEvent: {
+            id: 'se-1',
+            title: 'Reception',
+            mealOptions: [
+              { id: 'salmon', label: 'Herb Salmon' },
+              { id: 'steak', label: 'Filet Mignon' },
+              { id: 'kids-pasta', label: 'Kids Pasta' },
+            ],
+          },
+        },
+      ],
+    };
+
+    mockPrisma.seatingTable.findMany.mockResolvedValue([
+      {
+        id: 't-4',
+        name: 'Table 4',
+        shape: 'round',
+        capacity: 8,
+        invitationCodes: [splitInvitation],
+        householdMembers: [],
+      },
+      {
+        id: 't-kids',
+        name: 'Kids Table',
+        shape: 'round',
+        capacity: 6,
+        invitationCodes: [],
+        householdMembers: [
+          {
+            id: 'm-lucas',
+            tableId: 't-kids',
+            seatNumber: 1,
+            invitationCode: splitInvitation,
+          },
+        ],
+      },
+    ] as any);
+    mockPrisma.invitationCode.findMany.mockResolvedValue([]);
+
+    const mealRes = await GET(
+      new NextRequest('http://localhost:3000/api/admin/seating/export?format=meals')
+    );
+    expect(mealRes.status).toBe(200);
+    const mealCsv = await mealRes.text();
+    const mealLines = mealCsv.trim().split('\n');
+
+    // Table 4 has 2 seated (Herb Salmon 1, Filet Mignon 1), Kids Table has 1 seated (Kids Pasta 1), TOTAL = 3
+    expect(mealLines.some((line) => line.startsWith('Table 4,round,8,2,'))).toBe(true);
+    expect(mealLines.some((line) => line.startsWith('Kids Table,round,6,1,'))).toBe(true);
+    expect(mealLines.some((line) => line.startsWith('TOTAL,,14,3,'))).toBe(true);
+  });
 });

@@ -11,6 +11,7 @@ import {
   isGuestEligibleForSeating,
   isLandmarkTable,
   resolveDetailedSeatAssignments,
+  summarizeAttendeeMeals,
   type SeatingTableDTO,
 } from '@/features/seating';
 import {
@@ -130,6 +131,18 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
           orderBy: { seatNumber: 'asc' },
           ...(relationalGuestInclude ? { include: relationalGuestInclude } : {}),
         },
+        ...(relationalGuestInclude
+          ? {
+            householdMembers: {
+              orderBy: { seatNumber: 'asc' as const },
+              include: {
+                invitationCode: {
+                  include: relationalGuestInclude,
+                },
+              },
+            },
+          }
+          : {}),
       },
       orderBy: { name: 'asc' },
     }),
@@ -142,12 +155,27 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   const tables = rawTables
     .filter((table) => !table.isSample)
-    .map((table) => ({
-      ...table,
-      invitationCodes: (table.invitationCodes || []).filter((guest) =>
-        isGuestEligibleForSeating(guest)
-      ),
-    }));
+    .map((table) => {
+      const byId = new Map<string, (typeof table.invitationCodes)[number]>();
+      for (const guest of table.invitationCodes || []) {
+        if (isGuestEligibleForSeating(guest)) {
+          byId.set(guest.id, guest);
+        }
+      }
+      const rawMembers = (table as { householdMembers?: Array<{ invitationCode?: (typeof table.invitationCodes)[number] }> }).householdMembers;
+      if (Array.isArray(rawMembers)) {
+        for (const hm of rawMembers) {
+          const ic = hm?.invitationCode;
+          if (ic && isGuestEligibleForSeating(ic) && !byId.has(ic.id)) {
+            byId.set(ic.id, ic);
+          }
+        }
+      }
+      return {
+        ...table,
+        invitationCodes: Array.from(byId.values()),
+      };
+    });
   const unassignedGuests = rawUnassignedGuests.filter((guest) =>
     isGuestEligibleForSeating(guest)
   );
@@ -193,13 +221,15 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   if (format === 'meals' || format === 'meal-counts') {
     const mealRecords: TableMealCountRecord[] = [];
-    const allSeatedGuests: InvitationCodeDTO[] = [];
+    const allSeatedMembers: ReturnType<typeof getInvitationPartyMembers> = [];
 
     for (const table of guestTables) {
       const tableGuests = table.invitationCodes as unknown as InvitationCodeDTO[];
-      allSeatedGuests.push(...tableGuests);
-      const occupiedChairs = getTableOccupiedChairCount(tableGuests);
-      const summary = computeTableMealCounts(tableGuests);
+      for (const guest of tableGuests) {
+        allSeatedMembers.push(...getInvitationPartyMembers(guest, table.id));
+      }
+      const occupiedChairs = getTableOccupiedChairCount(tableGuests, table.id);
+      const summary = computeTableMealCounts(tableGuests, table.id);
 
       mealRecords.push({
         'Table Name': table.name,
@@ -213,7 +243,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
     if (guestTables.length > 0) {
       const totalCapacity = guestTables.reduce((sum, t) => sum + t.capacity, 0);
-      const totalSummary = computeTableMealCounts(allSeatedGuests);
+      const totalSummary = summarizeAttendeeMeals(allSeatedMembers);
       mealRecords.push({
         'Table Name': 'TOTAL',
         'Table Shape': '',
@@ -254,8 +284,8 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       });
     } else {
       const tableGuests = table.invitationCodes as unknown as InvitationCodeDTO[];
-      const mealSummary = computeTableMealCounts(tableGuests);
-      const detailedMap = resolveDetailedSeatAssignments(tableGuests, table.capacity);
+      const mealSummary = computeTableMealCounts(tableGuests, table.id);
+      const detailedMap = resolveDetailedSeatAssignments(tableGuests, table.capacity, table.id);
       const primarySeatByGuestId = new Map<string, number>();
       const plusOneSeatsByGuestId = new Map<string, number[]>();
 
@@ -271,12 +301,23 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       });
 
       for (const guest of table.invitationCodes) {
-        const partyMembers = getInvitationPartyMembers(guest as unknown as InvitationCodeDTO);
+        const partyMembers = getInvitationPartyMembers(
+          guest as unknown as InvitationCodeDTO,
+          table.id
+        );
+        if (partyMembers.length === 0) continue;
         const hasMemberBindings = partyMembers.some((m) => Boolean(m.memberId));
+        const seatsForGuestAtTable = Array.from(detailedMap.values())
+          .filter((entry) => entry.guest.id === guest.id)
+          .sort((a, b) => a.seatNumber - b.seatNumber);
         const primarySeat = hasMemberBindings
-          ? primarySeatByGuestId.get(guest.id) ?? guest.seatNumber
+          ? primarySeatByGuestId.get(guest.id) ?? seatsForGuestAtTable[0]?.seatNumber ?? guest.seatNumber
           : guest.seatNumber || primarySeatByGuestId.get(guest.id);
-        const plusOneSeats = (plusOneSeatsByGuestId.get(guest.id) ?? []).sort((a, b) => a - b);
+        const plusOneSeats = hasMemberBindings
+          ? seatsForGuestAtTable
+            .filter((entry) => entry.seatNumber !== primarySeat)
+            .map((entry) => entry.seatNumber)
+          : (plusOneSeatsByGuestId.get(guest.id) ?? []).sort((a, b) => a - b);
 
         const primaryDisplayName = hasMemberBindings
           ? partyMembers[0]?.attendeeName || guest.guestName
