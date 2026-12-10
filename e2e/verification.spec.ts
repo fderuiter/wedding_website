@@ -243,13 +243,13 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
     await seedAdminAndGuestAuthCookies(context);
 
     const studioPreviewRoutes = [
-      '/admin/dashboard/settings',
-      '/admin/dashboard/content',
-      '/admin/dashboard/wedding-party',
-      '/admin/dashboard/attractions',
+      { route: '/admin/dashboard/settings', expectedPreviewPath: '/' },
+      { route: '/admin/dashboard/content', expectedPreviewPath: '/' },
+      { route: '/admin/dashboard/wedding-party', expectedPreviewPath: '/wedding-party' },
+      { route: '/admin/dashboard/attractions', expectedPreviewPath: '/things-to-do' },
     ] as const;
 
-    for (const studioRoute of studioPreviewRoutes) {
+    for (const { route: studioRoute, expectedPreviewPath } of studioPreviewRoutes) {
       const studioPage = await context.newPage();
       try {
         await studioPage.goto(studioRoute, { waitUntil: 'domcontentloaded' });
@@ -257,6 +257,13 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
 
         const previewIframe = studioPage.locator('iframe[title="Live Preview"]');
         await expect(previewIframe).toBeVisible({ timeout: 15_000 });
+        await expect
+          .poll(async () => {
+            const src = await previewIframe.getAttribute('src');
+            if (!src) return null;
+            return new URL(src, studioPage.url()).pathname;
+          })
+          .toBe(expectedPreviewPath);
 
         const previewFrame = studioPage.frameLocator('iframe[title="Live Preview"]');
         await expect(previewFrame.getByRole('region', { name: 'Live Preview' })).toBeAttached({
@@ -265,8 +272,8 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
         await expect(previewFrame.locator('h1').first()).toBeVisible({
           timeout: 15_000,
         });
-        const hasHomeHero = (await previewFrame.locator('#home-main').count()) > 0;
-        if (hasHomeHero) {
+        if (expectedPreviewPath === '/') {
+          await expect(previewFrame.locator('#home-main')).toBeAttached({ timeout: 15_000 });
           await expect
             .poll(
               async () =>
