@@ -707,4 +707,490 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
       ['m-lucas', 'tbl-kids', 2],
     ]);
   });
+
+  it('rejects explicit memberId on attendee move and unassign when it does not match the attending roster and leaves seats unchanged', async () => {
+    const familyRecord = {
+      id: 'g-riv',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      plusOneAllocations: 2,
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-riv', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', invitationCodeId: 'g-riv', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+        { id: 'm-declined', invitationCodeId: 'g-riv', fullName: 'Sofia Rivera', role: 'child', displayOrder: 2, tableId: null, seatNumber: null },
+      ],
+      subEventRsvps: [
+        {
+          status: 'attending',
+          plusOneCount: 1,
+          memberRsvps: [
+            { householdMemberId: 'm-elena', status: 'attending' },
+            { householdMemberId: 'm-mateo', status: 'attending' },
+            { householdMemberId: 'm-declined', status: 'declined' },
+          ],
+          subEvent: { id: 'se-rec', title: 'Reception', mealOptions: [] },
+        },
+      ],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findUnique: jest.fn().mockResolvedValue(familyRecord),
+        findMany: jest.fn().mockResolvedValue([familyRecord]),
+        update: jest.fn(),
+      },
+      seatingTable: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'tbl-kids',
+          name: 'Kids Table',
+          shape: 'round',
+          capacity: 6,
+          isSample: false,
+          invitationCodes: [],
+          householdMembers: [],
+        }),
+      },
+      householdMember: {
+        findMany: jest.fn().mockResolvedValue(familyRecord.members),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      $executeRaw: jest.fn(),
+    };
+
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+
+    // Move with stale/foreign memberId (even with companionIndex provided) must reject without falling back
+    await expect(
+      service.assignSeat('g-riv', 'tbl-kids', 1, 'Admin', {
+        scope: 'attendee',
+        memberId: 'm-nonexistent',
+        companionIndex: 0,
+      })
+    ).rejects.toThrow('Requested attendee does not belong to the attending household roster.');
+
+    // Move with a member who declined reception must reject
+    await expect(
+      service.assignSeat('g-riv', 'tbl-kids', 1, 'Admin', {
+        scope: 'attendee',
+        memberId: 'm-declined',
+      })
+    ).rejects.toThrow('Requested attendee does not belong to the attending household roster.');
+
+    // Unassign with stale/foreign memberId must reject and must not unassign another member or the household
+    await expect(
+      service.assignSeat('g-riv', null, null, 'Admin', {
+        scope: 'attendee',
+        memberId: 'm-nonexistent',
+        companionIndex: 0,
+      })
+    ).rejects.toThrow('Requested attendee does not belong to the attending household roster.');
+
+    // Unassign with declined memberId must also reject
+    await expect(
+      service.assignSeat('g-riv', null, null, 'Admin', {
+        scope: 'attendee',
+        memberId: 'm-declined',
+      })
+    ).rejects.toThrow('Requested attendee does not belong to the attending household roster.');
+
+    expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+    expect(txMock.householdMember.update).not.toHaveBeenCalled();
+    expect(txMock.householdMember.updateMany).not.toHaveBeenCalled();
+    expect(txMock.$executeRaw).not.toHaveBeenCalled();
+
+    // Positional selection still works when memberId is omitted (unassign companionIndex 0 -> Mateo)
+    txMock.invitationCode.update.mockResolvedValueOnce({
+      ...familyRecord,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [],
+    });
+    txMock.$executeRaw.mockResolvedValueOnce(1);
+
+    const unassigned = await service.assignSeat('g-riv', null, null, 'Admin', {
+      scope: 'attendee',
+      companionIndex: 0,
+    });
+    expect(unassigned.tableId).toBe('tbl-4');
+    expect(unassigned.members?.find((m: { id: string }) => m.id === 'm-mateo')?.tableId).toBeNull();
+    expect(unassigned.members?.find((m: { id: string }) => m.id === 'm-elena')?.tableId).toBe('tbl-4');
+  });
+
+  it('rejects restoreSeatAssignments when a memberAssignment belongs to another household and leaves both unchanged', async () => {
+    const familyRecord = {
+      id: 'g-riv',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-riv', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', invitationCodeId: 'g-riv', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+      ],
+      subEventRsvps: [],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findMany: jest.fn().mockResolvedValue([familyRecord]),
+        update: jest.fn(),
+      },
+      seatingTable: {
+        findMany: jest.fn(),
+      },
+      householdMember: {
+        findMany: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      $executeRaw: jest.fn(),
+    };
+
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-riv',
+          tableId: 'tbl-4',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
+            { memberId: 'm-other-household', tableId: 'tbl-kids', seatNumber: 1 },
+          ],
+        },
+      ])
+    ).rejects.toThrow('Member assignment does not belong to the specified invitation.');
+
+    expect(txMock.seatingTable.findMany).not.toHaveBeenCalled();
+    expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+    expect(txMock.householdMember.update).not.toHaveBeenCalled();
+    expect(txMock.householdMember.updateMany).not.toHaveBeenCalled();
+    expect(txMock.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('validates occupied chairs and capacity before persisting per-member restoreSeatAssignments', async () => {
+    const familyRecord = {
+      id: 'g-riv',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-riv', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-lucas', invitationCodeId: 'g-riv', fullName: 'Lucas Rivera', role: 'child', displayOrder: 1, tableId: null, seatNumber: null },
+      ],
+      subEventRsvps: [],
+    };
+    const otherKid = {
+      id: 'g-other-kid',
+      code: 'KID01',
+      guestName: 'Mia Chen',
+      used: true,
+      tableId: 'tbl-kids',
+      seatNumber: 2,
+      plusOneSeatNumbers: [],
+      members: [
+        { id: 'm-mia', invitationCodeId: 'g-other-kid', fullName: 'Mia Chen', role: 'child', displayOrder: 0, tableId: 'tbl-kids', seatNumber: 2 },
+      ],
+      subEventRsvps: [],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findMany: jest.fn().mockResolvedValue([familyRecord]),
+        update: jest.fn(),
+      },
+      seatingTable: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'tbl-4',
+            name: 'Table 4',
+            shape: 'round',
+            capacity: 4,
+            isSample: false,
+            invitationCodes: [familyRecord],
+            householdMembers: [],
+          },
+          {
+            id: 'tbl-kids',
+            name: 'Kids Table',
+            shape: 'round',
+            capacity: 4,
+            isSample: false,
+            invitationCodes: [otherKid],
+            householdMembers: [],
+          },
+        ]),
+      },
+      householdMember: {
+        findMany: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      $executeRaw: jest.fn(),
+    };
+
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+
+    // Conflict: Kids Table Seat 2 is already occupied by Mia Chen
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-riv',
+          tableId: 'tbl-4',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
+            { memberId: 'm-lucas', tableId: 'tbl-kids', seatNumber: 2 },
+          ],
+        },
+      ])
+    ).rejects.toThrow('Seat 2 at table "Kids Table" is already occupied.');
+
+    // Out-of-bounds seat exceeding Kids Table capacity (4)
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-riv',
+          tableId: 'tbl-4',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
+            { memberId: 'm-lucas', tableId: 'tbl-kids', seatNumber: 5 },
+          ],
+        },
+      ])
+    ).rejects.toThrow('Seat 5 exceeds capacity 4 for table "Kids Table".');
+
+    expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+    expect(txMock.householdMember.update).not.toHaveBeenCalled();
+    expect(txMock.householdMember.updateMany).not.toHaveBeenCalled();
+    expect(txMock.$executeRaw).not.toHaveBeenCalled();
+
+    // Valid split-household restore to unoccupied chair (Kids Table Seat 3) succeeds
+    txMock.$executeRaw.mockResolvedValueOnce(2);
+    txMock.invitationCode.update.mockResolvedValueOnce({
+      ...familyRecord,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [],
+    });
+
+    const restored = await service.restoreSeatAssignments([
+      {
+        invitationCodeId: 'g-riv',
+        tableId: 'tbl-4',
+        seatNumber: 1,
+        memberAssignments: [
+          { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
+          { memberId: 'm-lucas', tableId: 'tbl-kids', seatNumber: 3 },
+        ],
+      },
+    ]);
+
+    expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(txMock.invitationCode.update).toHaveBeenCalledTimes(1);
+    expect(restored.updatedGuests).toHaveLength(1);
+    expect(
+      restored.updatedGuests[0].members.map(
+        (m: { id: string; tableId?: string | null; seatNumber: number | null }) => [
+          m.id,
+          m.tableId,
+          m.seatNumber,
+        ]
+      )
+    ).toEqual([
+      ['m-elena', 'tbl-4', 1],
+      ['m-lucas', 'tbl-kids', 3],
+    ]);
+  });
+
+  it('clears only members seated at the deleted table in SeatingTableAdminService.delete while preserving split household members at other tables', async () => {
+    const splitFamily = {
+      id: 'g-riv',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-riv', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', invitationCodeId: 'g-riv', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+        { id: 'm-lucas', invitationCodeId: 'g-riv', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: 'tbl-kids', seatNumber: 1 },
+      ],
+      subEventRsvps: [],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockResolvedValueOnce([splitFamily]),
+        update: jest.fn().mockResolvedValue({ ...splitFamily, tableId: 'tbl-4', seatNumber: 1, plusOneSeatNumbers: [2] }),
+      },
+      householdMember: {
+        findMany: jest.fn().mockResolvedValue([splitFamily.members[2]]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      seatingTable: {
+        delete: jest.fn().mockResolvedValue({ id: 'tbl-kids', name: 'Kids Table', capacity: 6 }),
+      },
+    };
+
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+    const deleted = await service.delete('tbl-kids', 'Admin');
+
+    expect(deleted.id).toBe('tbl-kids');
+    expect(txMock.householdMember.updateMany).toHaveBeenCalledWith({
+      where: { tableId: 'tbl-kids' },
+      data: { tableId: null, seatNumber: null },
+    });
+    expect(txMock.invitationCode.update).toHaveBeenCalledWith({
+      where: { id: 'g-riv' },
+      data: {
+        tableId: 'tbl-4',
+        seatNumber: 1,
+        plusOneSeatNumbers: [2],
+      },
+    });
+  });
+
+  it('supports intra-household and cross-household cross-table swaps in SeatingTableAdminService.assignSeat', async () => {
+    const splitFamily = {
+      id: 'g-riv',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-4',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-riv', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+        { id: 'm-mateo', invitationCodeId: 'g-riv', fullName: 'Mateo Rivera', role: 'adult', displayOrder: 1, tableId: 'tbl-4', seatNumber: 2 },
+        { id: 'm-lucas', invitationCodeId: 'g-riv', fullName: 'Lucas Rivera', role: 'child', displayOrder: 2, tableId: 'tbl-kids', seatNumber: 1 },
+      ],
+      subEventRsvps: [],
+    };
+    const otherKid = {
+      id: 'g-mia',
+      code: 'MIA01',
+      guestName: 'Mia Chen',
+      used: true,
+      tableId: 'tbl-kids',
+      seatNumber: 2,
+      plusOneSeatNumbers: [],
+      members: [
+        { id: 'm-mia', invitationCodeId: 'g-mia', fullName: 'Mia Chen', role: 'child', displayOrder: 0, tableId: 'tbl-kids', seatNumber: 2 },
+      ],
+      subEventRsvps: [],
+    };
+
+    const table4 = {
+      id: 'tbl-4',
+      name: 'Table 4',
+      shape: 'round',
+      capacity: 4,
+      isSample: false,
+      invitationCodes: [splitFamily],
+      householdMembers: [],
+    };
+    const kidsTable = {
+      id: 'tbl-kids',
+      name: 'Kids Table',
+      shape: 'round',
+      capacity: 4,
+      isSample: false,
+      invitationCodes: [splitFamily, otherKid],
+      householdMembers: [],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findUnique: jest.fn().mockImplementation(async ({ where }: { where: { id: string } }) =>
+          where.id === 'g-riv' ? splitFamily : otherKid
+        ),
+        findMany: jest.fn().mockResolvedValue([splitFamily, otherKid]),
+        update: jest.fn().mockImplementation(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+          ...(where.id === 'g-riv' ? splitFamily : otherKid),
+          ...data,
+        })),
+      },
+      seatingTable: {
+        findUnique: jest.fn().mockImplementation(async ({ where }: { where: { id: string } }) =>
+          where.id === 'tbl-4' ? table4 : kidsTable
+        ),
+      },
+      householdMember: {
+        findMany: jest.fn().mockResolvedValue(splitFamily.members),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      $executeRaw: jest.fn().mockResolvedValue(2),
+    };
+
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+
+    // 1. Intra-household cross-table swap: Lucas (tbl-kids seat 1) <-> Mateo (tbl-4 seat 2)
+    const intraSwap = await service.assignSeat('g-riv', 'tbl-4', 2, 'Admin', {
+      scope: 'attendee',
+      memberId: 'm-lucas',
+      swapWithSeatNumber: 2,
+    });
+    expect(
+      intraSwap.members.map((m: { id: string; tableId?: string | null; seatNumber: number | null }) => [
+        m.id,
+        m.tableId,
+        m.seatNumber,
+      ])
+    ).toEqual([
+      ['m-elena', 'tbl-4', 1],
+      ['m-mateo', 'tbl-kids', 1],
+      ['m-lucas', 'tbl-4', 2],
+    ]);
+
+    // 2. Cross-household cross-table swap: Mateo (tbl-4 seat 2) <-> Mia (tbl-kids seat 2)
+    const crossSwap = await service.assignSeat('g-riv', 'tbl-kids', 2, 'Admin', {
+      scope: 'attendee',
+      memberId: 'm-mateo',
+      swapWithSeatNumber: 2,
+    });
+    expect(crossSwap.members.find((m: { id: string }) => m.id === 'm-mateo')).toEqual(
+      expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 2 })
+    );
+    expect(crossSwap.displacedGuests?.[0]).toEqual(
+      expect.objectContaining({ id: 'g-mia', tableId: 'tbl-4', seatNumber: 2 })
+    );
+  });
 });

@@ -1112,5 +1112,120 @@ describe('UnassignedGuestPanel quick-assign modal component', () => {
       expect(screen.getByTestId('guest-member-rows-inv-chen')).toBeInTheDocument();
       expect(screen.getAllByTestId('unseated-member-subrow')).toHaveLength(2);
     });
+
+    it('supports pointer drag of an unseated member row onto a seat, table, and rejects full tables with toast', () => {
+      const onAssignGuestToTable = jest.fn();
+      const riveraFamily = createMockInvitationCode({
+        id: 'inv-riv-drag',
+        guestName: 'The Rivera Family',
+        code: 'RIVDRAG',
+        tableId: 'tbl-4',
+        plusOneAllocations: 1,
+        used: true,
+        members: [
+          {
+            id: 'm-elena',
+            firstName: 'Elena',
+            lastName: 'Rivera',
+            fullName: 'Elena Rivera',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: 'tbl-4',
+            seatNumber: 1,
+          },
+          {
+            id: 'm-lucas',
+            firstName: 'Lucas',
+            lastName: 'Rivera',
+            fullName: 'Lucas Rivera',
+            role: 'CHILD',
+            tags: [],
+            displayOrder: 1,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+      });
+
+      const tablesForDrag: SeatingTableDTO[] = [
+        {
+          ...mockTables[0],
+          id: 'tbl-kids-open',
+          name: 'Kids Open',
+          capacity: 4,
+          invitationCodes: [],
+        },
+        {
+          ...mockTables[1],
+          id: 'tbl-kids-full',
+          name: 'Kids Full',
+          capacity: 1,
+          invitationCodes: [
+            createMockInvitationCode({ id: 'occ-kid', guestName: 'Mia', seatNumber: 1 }),
+          ],
+        },
+      ];
+
+      const tableEl = document.createElement('div');
+      tableEl.setAttribute('data-table-id', 'tbl-kids-open');
+      const seatEl = document.createElement('button');
+      seatEl.setAttribute('data-table-id', 'tbl-kids-open');
+      seatEl.setAttribute('data-seat-number', '3');
+      tableEl.appendChild(seatEl);
+      document.body.appendChild(tableEl);
+
+      const fullTableEl = document.createElement('div');
+      fullTableEl.setAttribute('data-table-id', 'tbl-kids-full');
+      document.body.appendChild(fullTableEl);
+
+      render(
+        <ToastProvider>
+          <UnassignedGuestPanel
+            {...defaultProps}
+            tables={tablesForDrag}
+            unassignedGuests={[riveraFamily]}
+            onAssignGuestToTable={onAssignGuestToTable}
+          />
+        </ToastProvider>
+      );
+
+      const lucasRow = screen.getByTestId('unseated-member-subrow');
+
+      // 1. Pointer drop onto specific seat (Seat 3)
+      document.elementFromPoint = jest.fn().mockReturnValue(seatEl);
+      fireEvent.pointerDown(lucasRow, { button: 0, pointerId: 10, pointerType: 'touch', clientX: 20, clientY: 20 });
+      fireEvent.pointerMove(lucasRow, { pointerId: 10, pointerType: 'touch', clientX: 120, clientY: 120 });
+      fireEvent.pointerUp(lucasRow, { pointerId: 10, pointerType: 'touch', clientX: 120, clientY: 120 });
+
+      expect(onAssignGuestToTable).toHaveBeenCalledWith('inv-riv-drag', 'tbl-kids-open', 3, {
+        scope: 'attendee',
+        memberId: 'm-lucas',
+      });
+
+      // 2. Pointer drop onto table body (no specific seat)
+      onAssignGuestToTable.mockClear();
+      document.elementFromPoint = jest.fn().mockReturnValue(tableEl);
+      fireEvent.pointerDown(lucasRow, { button: 0, pointerId: 11, pointerType: 'touch', clientX: 20, clientY: 20 });
+      fireEvent.pointerMove(lucasRow, { pointerId: 11, pointerType: 'touch', clientX: 120, clientY: 120 });
+      fireEvent.pointerUp(lucasRow, { pointerId: 11, pointerType: 'touch', clientX: 120, clientY: 120 });
+
+      expect(onAssignGuestToTable).toHaveBeenCalledWith('inv-riv-drag', 'tbl-kids-open', undefined, {
+        scope: 'attendee',
+        memberId: 'm-lucas',
+      });
+
+      // 3. Pointer drop onto full table -> rejected without calling onAssignGuestToTable
+      onAssignGuestToTable.mockClear();
+      document.elementFromPoint = jest.fn().mockReturnValue(fullTableEl);
+      fireEvent.pointerDown(lucasRow, { button: 0, pointerId: 12, pointerType: 'touch', clientX: 20, clientY: 20 });
+      fireEvent.pointerMove(lucasRow, { pointerId: 12, pointerType: 'touch', clientX: 120, clientY: 120 });
+      fireEvent.pointerUp(lucasRow, { pointerId: 12, pointerType: 'touch', clientX: 120, clientY: 120 });
+
+      expect(onAssignGuestToTable).not.toHaveBeenCalled();
+
+      tableEl.remove();
+      fullTableEl.remove();
+    });
   });
 });

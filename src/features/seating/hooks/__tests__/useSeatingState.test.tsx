@@ -1357,5 +1357,262 @@ describe('useSeatingState & seatingReducer', () => {
       expect(result.current.allGuests[0].tableId).toBe('real-table-a');
       expect(result.current.allGuests[0].seatNumber).toBe(1);
     });
+
+    it('handles optimistic per-member cross-table move, intra-household swap, cross-household swap, single-member unassign, and full-table rejection', async () => {
+      const table4: SeatingTableDTO = {
+        id: 'tbl-4',
+        name: 'Table 4',
+        shape: 'round',
+        capacity: 4,
+        x: 100,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [],
+      };
+      const kidsTable: SeatingTableDTO = {
+        id: 'tbl-kids',
+        name: 'Kids Table',
+        shape: 'round',
+        capacity: 2,
+        x: 300,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [],
+      };
+      const fullTable: SeatingTableDTO = {
+        id: 'tbl-full',
+        name: 'Full Table',
+        shape: 'round',
+        capacity: 1,
+        x: 500,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [],
+      };
+
+      const riveraFamily: InvitationCodeDTO = {
+        id: 'g-rivera',
+        code: 'RIV26',
+        guestName: 'Elena Rivera',
+        email: null,
+        plusOneAllocations: 2,
+        partyTags: [],
+        used: true,
+        tableId: 'tbl-4',
+        seatNumber: 1,
+        plusOneSeatNumbers: [2, 3],
+        isSample: false,
+        members: [
+          {
+            id: 'm-elena',
+            firstName: 'Elena',
+            lastName: 'Rivera',
+            fullName: 'Elena Rivera',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: 'tbl-4',
+            seatNumber: 1,
+          },
+          {
+            id: 'm-mateo',
+            firstName: 'Mateo',
+            lastName: 'Rivera',
+            fullName: 'Mateo Rivera',
+            role: 'PARTNER',
+            tags: [],
+            displayOrder: 1,
+            tableId: 'tbl-4',
+            seatNumber: 2,
+          },
+          {
+            id: 'm-lucas',
+            firstName: 'Lucas',
+            lastName: 'Rivera',
+            fullName: 'Lucas Rivera',
+            role: 'CHILD',
+            tags: [],
+            displayOrder: 2,
+            tableId: 'tbl-4',
+            seatNumber: 3,
+          },
+        ],
+      };
+
+      const miaGuest: InvitationCodeDTO = {
+        id: 'g-mia',
+        code: 'MIA01',
+        guestName: 'Mia Chen',
+        email: null,
+        plusOneAllocations: 0,
+        partyTags: [],
+        used: true,
+        tableId: 'tbl-kids',
+        seatNumber: 1,
+        plusOneSeatNumbers: [],
+        isSample: false,
+        members: [
+          {
+            id: 'm-mia',
+            firstName: 'Mia',
+            lastName: 'Chen',
+            fullName: 'Mia Chen',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: 'tbl-kids',
+            seatNumber: 1,
+          },
+        ],
+      };
+
+      const soloFullGuest: InvitationCodeDTO = {
+        id: 'g-solo',
+        code: 'SOLO1',
+        guestName: 'Solo Guest',
+        email: null,
+        plusOneAllocations: 0,
+        partyTags: [],
+        used: true,
+        tableId: 'tbl-full',
+        seatNumber: 1,
+        plusOneSeatNumbers: [],
+        isSample: false,
+        members: [
+          {
+            id: 'm-solo',
+            firstName: 'Solo',
+            lastName: 'Guest',
+            fullName: 'Solo Guest',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: 'tbl-full',
+            seatNumber: 1,
+          },
+        ],
+      };
+
+      fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
+        const urlStr = url.toString();
+        if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve([table4, kidsTable, fullTable]),
+          } as Response);
+        }
+        if (urlStr.includes('/api/admin/invitation-codes/catalog') && (!init || !init.method || init.method === 'GET')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve([riveraFamily, miaGuest, soloFullGuest]),
+          } as Response);
+        }
+        if (urlStr.endsWith('/api/admin/seating/assign') && init?.method === 'POST') {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({}),
+          } as Response);
+        }
+        return Promise.reject(new Error(`Unhandled mock: ${urlStr}`));
+      });
+
+      const { result } = renderHook(() => useSeatingState());
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // 1. Reject moving Lucas to Full Table (capacity 1, already occupied)
+      let fullResult = true;
+      await act(async () => {
+        fullResult = await result.current.assignGuestToTable('g-rivera', 'tbl-full', undefined, {
+          scope: 'attendee',
+          memberId: 'm-lucas',
+        });
+      });
+      expect(fullResult).toBe(false);
+      expect(mockAddToast).toHaveBeenCalledWith(
+        'Table "Full Table" has reached its maximum capacity of 1.',
+        'error'
+      );
+      mockAddToast.mockClear();
+
+      // 2. Move Lucas to Kids Table (auto-picks open Seat 2)
+      let moveResult = false;
+      await act(async () => {
+        moveResult = await result.current.assignGuestToTable('g-rivera', 'tbl-kids', undefined, {
+          scope: 'attendee',
+          memberId: 'm-lucas',
+        });
+      });
+      expect(moveResult).toBe(true);
+      const afterMoveRivera = result.current.allGuests.find((g) => g.id === 'g-rivera');
+      expect(afterMoveRivera?.members?.find((m) => m.id === 'm-lucas')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 2 })
+      );
+
+      // 3. Intra-household cross-table swap: Lucas (tbl-kids seat 2) <-> Mateo (tbl-4 seat 2)
+      let intraResult = false;
+      await act(async () => {
+        intraResult = await result.current.assignGuestToTable('g-rivera', 'tbl-4', 2, {
+          scope: 'attendee',
+          memberId: 'm-lucas',
+          swapWithSeatNumber: 2,
+        });
+      });
+      expect(intraResult).toBe(true);
+      const afterIntraRivera = result.current.allGuests.find((g) => g.id === 'g-rivera');
+      expect(afterIntraRivera?.members?.find((m) => m.id === 'm-lucas')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-4', seatNumber: 2 })
+      );
+      expect(afterIntraRivera?.members?.find((m) => m.id === 'm-mateo')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 2 })
+      );
+
+      // 4. Cross-household cross-table swap: Elena (tbl-4 seat 1) <-> Mia (tbl-kids seat 1)
+      let crossResult = false;
+      await act(async () => {
+        crossResult = await result.current.assignGuestToTable('g-rivera', 'tbl-kids', 1, {
+          scope: 'attendee',
+          memberId: 'm-elena',
+          swapWithSeatNumber: 1,
+        });
+      });
+      expect(crossResult).toBe(true);
+      const afterCrossRivera = result.current.allGuests.find((g) => g.id === 'g-rivera');
+      const afterCrossMia = result.current.allGuests.find((g) => g.id === 'g-mia');
+      expect(afterCrossRivera?.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 1 })
+      );
+      expect(afterCrossMia?.members?.find((m) => m.id === 'm-mia')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-4', seatNumber: 1 })
+      );
+
+      // 5. Single-member unassign: unassign Mateo only while Elena and Lucas stay seated
+      let unassignResult = false;
+      await act(async () => {
+        unassignResult = await result.current.assignGuestToTable('g-rivera', null, null, {
+          scope: 'attendee',
+          memberId: 'm-mateo',
+        });
+      });
+      expect(unassignResult).toBe(true);
+      const afterUnassignRivera = result.current.allGuests.find((g) => g.id === 'g-rivera');
+      expect(afterUnassignRivera?.members?.find((m) => m.id === 'm-mateo')).toEqual(
+        expect.objectContaining({ tableId: null, seatNumber: null })
+      );
+      expect(afterUnassignRivera?.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 1 })
+      );
+    });
   });
 });
