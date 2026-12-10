@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider, useTheme } from '@/components/ThemeProvider';
 import { DemoContext, useOptionalDemo } from '@/components/demo/DemoContext';
 import ActiveDemoProvider from '@/components/demo/ActiveDemoProvider';
-import { resetDemoState, updateDemoConfigOverrides } from '@/lib/demo/demoStore';
+import { installStaticDemoFetchRouter } from '@/lib/staticDemo/runtime';
 import { SCENE_3D_TOKEN_KEYS } from '@/lib/theme/scene3d';
 
 jest.mock('next/navigation', () => ({
@@ -30,17 +30,17 @@ function ThemeInspector() {
 
 describe('ActiveDemoProvider themeTokens persistence and reset', () => {
   beforeEach(() => {
+    window.__STATIC_DEMO_INSTALLED__?.uninstall();
     localStorage.clear();
-    resetDemoState();
   });
 
   afterEach(() => {
+    window.__STATIC_DEMO_INSTALLED__?.uninstall();
     localStorage.clear();
-    resetDemoState();
   });
 
   it('forwards persisted configOverrides.themeTokens into ThemeProvider across remount and clears on resetDemo', async () => {
-    updateDemoConfigOverrides({
+    installStaticDemoFetchRouter()?.updateConfigOverrides({
       themeTokens: {
         [SCENE_3D_TOKEN_KEYS.asset]: 'interlocked-rings',
         [SCENE_3D_TOKEN_KEYS.backdrop]: 'blush-velvet',
@@ -105,7 +105,7 @@ describe('ActiveDemoProvider themeTokens persistence and reset', () => {
   });
 
   it('forwards persisted configOverrides.scene3dConfig into ThemeProvider across remount and clears on resetDemo', async () => {
-    updateDemoConfigOverrides({
+    installStaticDemoFetchRouter()?.updateConfigOverrides({
       scene3dConfig: {
         schemaVersion: 1,
         asset: 'floral-crest',

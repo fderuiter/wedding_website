@@ -66,6 +66,13 @@ export async function handleGuestPortalPublicRoutes(
   const { method, pathname, request, searchParams } = req;
 
   if (pathname === '/api/guest/session' && (method === 'GET' || method === 'DELETE')) {
+    const respondSession = (payload: Record<string, unknown>) =>
+      wrapMiddlewareJson({
+        success: true,
+        ...payload,
+        data: payload,
+      });
+
     if (method === 'DELETE') {
       const nextSession = store.mutate((draft) => {
         if (draft.guestSession?.sessionType === 'invite') {
@@ -84,7 +91,7 @@ export async function handleGuestPortalPublicRoutes(
       });
       const hasPasscode =
         nextSession?.sessionType === 'guest' || Boolean(nextSession?.hasPasscodeSession);
-      return wrapMiddlewareJson({
+      return respondSession({
         status: hasPasscode ? 'passcode' : 'none',
         isVerified: false,
         invitationCode: null,
@@ -97,7 +104,7 @@ export async function handleGuestPortalPublicRoutes(
     const snapshot = store.getSnapshot();
     const session = snapshot.guestSession;
     if (!session) {
-      return wrapMiddlewareJson({
+      return respondSession({
         status: 'none',
         isVerified: false,
         invitationCode: null,
@@ -129,7 +136,7 @@ export async function handleGuestPortalPublicRoutes(
               : null;
           }
         });
-        return wrapMiddlewareJson({
+        return respondSession({
           status: hadPasscode ? 'passcode' : 'none',
           isVerified: false,
           invitationCode: null,
@@ -139,7 +146,7 @@ export async function handleGuestPortalPublicRoutes(
         });
       }
       const includeBootstrap = isBootstrapFlagEnabled(searchParams.get('bootstrap'));
-      return wrapMiddlewareJson({
+      return respondSession({
         status: 'invitation',
         isVerified: true,
         invitationCode: matchedInvite.code,
@@ -152,7 +159,7 @@ export async function handleGuestPortalPublicRoutes(
       });
     }
 
-    return wrapMiddlewareJson({
+    return respondSession({
       status: 'passcode',
       isVerified: false,
       invitationCode: null,
@@ -228,6 +235,13 @@ export async function handleGuestPortalPublicRoutes(
     }
 
     return errorJson(401, 'Invalid passcode or invitation code.');
+  }
+
+  if (pathname === '/api/guest/logout' && method === 'POST') {
+    store.mutate((draft) => {
+      draft.guestSession = null;
+    });
+    return wrapMiddlewareJson({ success: true, data: { success: true } });
   }
 
   if (pathname === '/api/guest/recover' && (method === 'GET' || method === 'POST')) {

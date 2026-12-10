@@ -188,7 +188,10 @@ export async function handleBroadcastWorkflowRoutes(
     });
   }
 
-  if (pathname === '/api/admin/broadcast/send' && method === 'POST') {
+  if (
+    (pathname === '/api/admin/broadcast/send' || pathname === '/api/admin/broadcast') &&
+    method === 'POST'
+  ) {
     const body = await readJsonBody(request);
     const channel: 'EMAIL' | 'SMS' = body.channel === 'SMS' ? 'SMS' : 'EMAIL';
     const subject =

@@ -62,11 +62,6 @@ const DynamicDemoToolbar = dynamic(
   { ssr: false }
 );
 
-const DynamicStaticDemoMount = dynamic(
-  () => import('@/lib/staticDemo/runtime').then((mod) => mod.StaticDemoMount),
-  { ssr: false }
-);
-
 const DynamicStaticDemoOverridesBridge = dynamic(
   () =>
     import('@/lib/staticDemo/runtime').then((mod) => {
@@ -129,8 +124,7 @@ function RootLayoutInner({
   hasVisibleFaqs: baseHasVisibleFaqs,
   isStaticExport = false,
   isPreview: isPreviewProp,
-  queryClient,
-}: RootLayoutClientProps & { queryClient: QueryClient }) {
+}: RootLayoutClientProps) {
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);
   const [demoOverrides, setDemoOverrides] = useState<StaticDemoPageOverrides | null>(null);
@@ -424,13 +418,7 @@ function RootLayoutInner({
             )}
           </>
         )}
-        {!isPreview && (
-          isDemoMode
-            ? <DynamicDemoToolbar />
-            : isStaticExport
-              ? <DynamicStaticDemoMount queryClient={queryClient} />
-              : null
-        )}
+        {!isPreview && isDemoMode ? <DynamicDemoToolbar /> : null}
       </GuestHelpProvider>
     </RouteErrorContext.Provider>
   );
@@ -506,7 +494,6 @@ export default function RootLayoutClient({
         hasVisibleFaqs={hasVisibleFaqs}
         isStaticExport={isStaticExport}
         isPreview={isPreview}
-        queryClient={queryClient}
       >
         {children}
       </RootLayoutInner>

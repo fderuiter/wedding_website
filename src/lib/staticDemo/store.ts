@@ -1,4 +1,8 @@
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { PublicAppConfig } from '@/lib/config';
+import { THEME_PRESET_KEYS, type ThemePreset } from '@/lib/theme/presets';
+import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
+import { normalizePartyTags } from '@/utils/invitationValidation';
 import {
   buildArchetypeSeedSnapshot,
   isValidArchetypeId,
@@ -7,12 +11,110 @@ import {
 } from './seeds';
 import { createDemoSvgDataUrl } from './svgAssets';
 import {
+  ALL_DEMO_MODULES,
+  LEGACY_DEMO_STORAGE_KEY,
   STATIC_DEMO_MAX_STORAGE_BYTES,
   STATIC_DEMO_STORAGE_KEY,
   STATIC_DEMO_STORE_VERSION,
+  type DemoAppConfigRecord,
+  type DemoPersona,
   type StaticDemoSnapshot,
   type StaticDemoStore,
 } from './types';
+
+const VALID_PERSONAS: readonly DemoPersona[] = ['guest', 'admin', 'setup'];
+
+function isValidPersona(value: unknown): value is DemoPersona {
+  return typeof value === 'string' && (VALID_PERSONAS as readonly string[]).includes(value);
+}
+
+function isValidThemePreset(value: unknown): value is ThemePreset {
+  return typeof value === 'string' && (THEME_PRESET_KEYS as readonly string[]).includes(value);
+}
+
+function applyPersonaToDraft(draft: StaticDemoSnapshot, persona: DemoPersona): void {
+  draft.persona = persona;
+  if (persona === 'admin') {
+    draft.isSetupMode = false;
+    draft.isAdminAuthenticated = true;
+    if (draft.appConfig[0]) {
+      draft.appConfig[0].setupCompleted = true;
+    }
+  } else if (persona === 'setup') {
+    draft.isSetupMode = true;
+    draft.setupStep2Saved = false;
+    draft.isAdminAuthenticated = Boolean(draft.setupAuthenticated);
+    if (draft.appConfig[0]) {
+      draft.appConfig[0].setupCompleted = false;
+    }
+  } else {
+    draft.isSetupMode = false;
+    draft.isAdminAuthenticated = false;
+    if (draft.appConfig[0]) {
+      draft.appConfig[0].setupCompleted = true;
+    }
+  }
+}
+
+function applyConfigOverridesToAppConfig(
+  cfg: DemoAppConfigRecord | undefined,
+  overrides: Partial<PublicAppConfig>,
+): void {
+  if (!cfg) return;
+  if (typeof overrides.partner1Name === 'string' && overrides.partner1Name.trim()) {
+    cfg.partner1Name = overrides.partner1Name.trim();
+    cfg.brideName = overrides.partner1Name.trim();
+  }
+  if (typeof overrides.partner2Name === 'string' && overrides.partner2Name.trim()) {
+    cfg.partner2Name = overrides.partner2Name.trim();
+    cfg.groomName = overrides.partner2Name.trim();
+  }
+  const rawWeddingDate: unknown = overrides.weddingDate;
+  if (rawWeddingDate instanceof Date && !Number.isNaN(rawWeddingDate.getTime())) {
+    cfg.weddingDate = rawWeddingDate.toISOString();
+  } else if (typeof rawWeddingDate === 'string' && rawWeddingDate.trim()) {
+    cfg.weddingDate = rawWeddingDate.trim();
+  }
+  if (typeof overrides.venueName === 'string') cfg.venueName = overrides.venueName;
+  if (typeof overrides.venueAddress === 'string') cfg.venueAddress = overrides.venueAddress;
+  if (typeof overrides.venueCity === 'string') cfg.venueCity = overrides.venueCity;
+  if (typeof overrides.venueState === 'string') cfg.venueState = overrides.venueState;
+  if (typeof overrides.venueZip === 'string') cfg.venueZip = overrides.venueZip;
+  if (typeof overrides.latitude === 'number' && Number.isFinite(overrides.latitude)) {
+    cfg.latitude = overrides.latitude;
+  }
+  if (typeof overrides.longitude === 'number' && Number.isFinite(overrides.longitude)) {
+    cfg.longitude = overrides.longitude;
+  }
+  if (typeof overrides.timezone === 'string' && overrides.timezone.trim()) {
+    cfg.timezone = overrides.timezone.trim();
+  }
+  if (typeof overrides.contactEmail === 'string') cfg.contactEmail = overrides.contactEmail;
+  if (typeof overrides.themePreset === 'string' && overrides.themePreset.trim()) {
+    cfg.themePreset = overrides.themePreset.trim();
+  }
+  if (typeof overrides.colorPrimary === 'string' && overrides.colorPrimary.trim()) {
+    cfg.colorPrimary = overrides.colorPrimary.trim();
+  }
+  if (typeof overrides.colorSecondary === 'string' && overrides.colorSecondary.trim()) {
+    cfg.colorSecondary = overrides.colorSecondary.trim();
+  }
+  if (overrides.themeTokens && typeof overrides.themeTokens === 'object') {
+    cfg.themeTokens = overrides.themeTokens as Record<string, unknown>;
+  }
+  if (overrides.scene3dConfig && typeof overrides.scene3dConfig === 'object') {
+    cfg.scene3dConfig = overrides.scene3dConfig;
+  }
+  if (Array.isArray(overrides.features)) {
+    cfg.features = overrides.features as DemoAppConfigRecord['features'];
+  }
+  if (overrides.modules && typeof overrides.modules === 'object') {
+    cfg.modules = {
+      ...(cfg.modules ?? {}),
+      ...overrides.modules,
+    };
+  }
+}
 
 function cloneSnapshot(snapshot: StaticDemoSnapshot): StaticDemoSnapshot {
   if (typeof structuredClone === 'function') {
@@ -113,6 +215,43 @@ function hydrateSnapshotRelations(snapshot: StaticDemoSnapshot): StaticDemoSnaps
       snapshot.activeArchetype,
     ).externalRegistry;
   }
+  if (!isValidPersona(snapshot.persona)) {
+    snapshot.persona = snapshot.isSetupMode
+      ? 'setup'
+      : snapshot.isAdminAuthenticated
+        ? 'admin'
+        : 'guest';
+  }
+  if (!isValidThemePreset(snapshot.themePreset)) {
+    const cfgPreset = snapshot.appConfig[0]?.themePreset;
+    snapshot.themePreset = isValidThemePreset(cfgPreset) ? cfgPreset : 'classic';
+  }
+  if (typeof snapshot.isToolbarCollapsed !== 'boolean') {
+    snapshot.isToolbarCollapsed = false;
+  }
+  if (typeof snapshot.setupAuthenticated !== 'boolean') {
+    snapshot.setupAuthenticated = false;
+  }
+  if (!Array.isArray(snapshot.activeModules)) {
+    snapshot.activeModules = [...ALL_DEMO_MODULES];
+  }
+  if (!snapshot.configOverrides || typeof snapshot.configOverrides !== 'object') {
+    snapshot.configOverrides = {};
+  } else if (
+    snapshot.configOverrides.weddingDate &&
+    !(snapshot.configOverrides.weddingDate instanceof Date)
+  ) {
+    const parsedDate = new Date(String(snapshot.configOverrides.weddingDate));
+    if (!Number.isNaN(parsedDate.getTime())) {
+      snapshot.configOverrides = {
+        ...snapshot.configOverrides,
+        weddingDate: parsedDate,
+      };
+    }
+  }
+  if (typeof snapshot.resetCounter !== 'number' || !Number.isFinite(snapshot.resetCounter)) {
+    snapshot.resetCounter = 0;
+  }
   return snapshot;
 }
 
@@ -137,6 +276,7 @@ export interface CreateDemoStoreOptions {
   storage?: Storage | null;
   storageKey?: string;
   initialArchetype?: ArchetypeId;
+  initialPersona?: DemoPersona;
   maxBytes?: number;
   syncAdminLocalStorage?: boolean;
 }
@@ -147,6 +287,9 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
   const initialArchetype: ArchetypeId = isValidArchetypeId(options.initialArchetype)
     ? options.initialArchetype
     : 'classic';
+  const initialPersona: DemoPersona = isValidPersona(options.initialPersona)
+    ? options.initialPersona
+    : 'admin';
   const listeners = new Set<() => void>();
 
   const getStorage = (): Storage | null => {
@@ -229,9 +372,91 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
     }
   };
 
+  const buildSeedForStore = (archetype: ArchetypeId, resetCounter = 0): StaticDemoSnapshot => {
+    const seeded = buildArchetypeSeedSnapshot(archetype);
+    seeded.resetCounter = resetCounter;
+    applyPersonaToDraft(seeded, initialPersona);
+    return seeded;
+  };
+
+  const migrateLegacySeed = (rawLegacy: string): StaticDemoSnapshot | null => {
+    try {
+      const parsed = JSON.parse(rawLegacy) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') return null;
+      const archetype: ArchetypeId = isValidArchetypeId(parsed.archetype)
+        ? parsed.archetype
+        : initialArchetype;
+      const migrated = buildSeedForStore(archetype, 0);
+      migrated.setupAuthenticated = Boolean(parsed.setupAuthenticated);
+      if (isValidPersona(parsed.persona)) {
+        applyPersonaToDraft(migrated, parsed.persona);
+      }
+      if (isValidThemePreset(parsed.themePreset)) {
+        migrated.themePreset = parsed.themePreset;
+        if (migrated.appConfig[0]) {
+          migrated.appConfig[0].themePreset = parsed.themePreset;
+        }
+      }
+      if (typeof parsed.isToolbarCollapsed === 'boolean') {
+        migrated.isToolbarCollapsed = parsed.isToolbarCollapsed;
+      }
+      if (Array.isArray(parsed.activeModules)) {
+        migrated.activeModules = parsed.activeModules.filter(
+          (m): m is string => typeof m === 'string',
+        );
+      }
+      if (parsed.configOverrides && typeof parsed.configOverrides === 'object') {
+        const overrides = parsed.configOverrides as Partial<PublicAppConfig>;
+        migrated.configOverrides = { ...overrides };
+        applyConfigOverridesToAppConfig(migrated.appConfig[0], overrides);
+      }
+      if (parsed.guestSession && typeof parsed.guestSession === 'object') {
+        const gs = parsed.guestSession as Record<string, unknown>;
+        const code =
+          typeof gs.code === 'string'
+            ? gs.code
+            : typeof gs.invitationCode === 'string'
+              ? gs.invitationCode
+              : '';
+        const guestName = typeof gs.guestName === 'string' ? gs.guestName : '';
+        if (code && guestName) {
+          migrated.guestSession = {
+            code,
+            guestName,
+            sessionType: gs.sessionType === 'guest' ? 'guest' : 'invite',
+            ...(typeof gs.hasPasscodeSession === 'boolean'
+              ? { hasPasscodeSession: gs.hasPasscodeSession }
+              : {}),
+          };
+        }
+      } else if (parsed.guestSession === null) {
+        migrated.guestSession = null;
+      }
+      return hydrateSnapshotRelations(migrated);
+    } catch {
+      return null;
+    }
+  };
+
   const loadInitialSnapshot = (): StaticDemoSnapshot => {
     const storage = getStorage();
     if (storage) {
+      try {
+        const rawLegacy = storage.getItem(LEGACY_DEMO_STORAGE_KEY);
+        if (rawLegacy) {
+          const migrated = migrateLegacySeed(rawLegacy);
+          try {
+            storage.removeItem(LEGACY_DEMO_STORAGE_KEY);
+          } catch {
+            // Ignore removal errors
+          }
+          if (migrated) {
+            return persistSnapshot(migrated);
+          }
+        }
+      } catch {
+        // Ignore legacy storage read errors
+      }
       try {
         const raw = storage.getItem(storageKey);
         if (raw) {
@@ -247,7 +472,7 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
         // Corrupted or unreadable storage entry: re-seed cleanly below
       }
     }
-    const seeded = buildArchetypeSeedSnapshot(initialArchetype);
+    const seeded = buildSeedForStore(initialArchetype, 0);
     return persistSnapshot(seeded);
   };
 
@@ -283,34 +508,47 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
     });
   }
 
+  const commitDraft = (draft: StaticDemoSnapshot): StaticDemoSnapshot => {
+    const prevGuestCode = state.guestSession?.code ?? null;
+    draft.updatedAt = new Date().toISOString();
+    state = persistSnapshot(draft);
+    notify();
+    const nextGuestCode = state.guestSession?.code ?? null;
+    if (getStorage() !== null && prevGuestCode !== nextGuestCode) {
+      notifyGuestSessionChanged();
+    }
+    return state;
+  };
+
   return {
     getSnapshot: () => state,
 
     mutate<T>(updater: (_draft: StaticDemoSnapshot) => T): T {
       const draft = cloneSnapshot(state);
       const result = updater(draft);
-      draft.updatedAt = new Date().toISOString();
-      state = persistSnapshot(draft);
-      notify();
+      commitDraft(draft);
       return result;
     },
 
     replaceSnapshot: (next: StaticDemoSnapshot) => {
-      const copy = cloneSnapshot(next);
+      const copy = hydrateSnapshotRelations(cloneSnapshot(next));
       copy.storeVersion = STATIC_DEMO_STORE_VERSION;
-      copy.updatedAt = new Date().toISOString();
-      state = persistSnapshot(copy);
-      notify();
+      commitDraft(copy);
     },
 
     reset: (archetype?: ArchetypeId): StaticDemoSnapshot => {
+      const hadGuestSession = Boolean(state.guestSession);
+      const nextResetCounter = (state.resetCounter ?? 0) + 1;
       const targetArchetype = isValidArchetypeId(archetype) ? archetype : state.activeArchetype;
       const storage = getStorage();
       if (storage) {
         try {
           storage.removeItem(storageKey);
+          storage.removeItem(LEGACY_DEMO_STORAGE_KEY);
+          storage.removeItem('setup_wizard_draft');
           storage.removeItem('wedding_setup_wizard_draft');
           storage.removeItem('admin_onboarding_checklist_collapsed');
+          storage.removeItem('isAdminLoggedIn');
           if (typeof window !== 'undefined') {
             window.sessionStorage?.removeItem('setup_wizard_draft');
           }
@@ -318,31 +556,142 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
           // Ignore storage removal errors
         }
       }
-      const fresh = buildArchetypeSeedSnapshot(targetArchetype);
+      const fresh = buildSeedForStore(targetArchetype, nextResetCounter);
       state = persistSnapshot(fresh);
       notify();
+      if (storage !== null && hadGuestSession) {
+        notifyGuestSessionChanged();
+      }
       return state;
     },
 
     switchArchetype: (archetype: ArchetypeId): StaticDemoSnapshot => {
       const resolved = isValidArchetypeId(archetype) ? archetype : 'classic';
-      const fresh = buildArchetypeSeedSnapshot(resolved);
-      state = persistSnapshot(fresh);
-      notify();
-      return state;
+      const prev = state;
+      const fresh = buildSeedForStore(resolved, prev.resetCounter);
+      fresh.themePreset = prev.themePreset;
+      fresh.isToolbarCollapsed = prev.isToolbarCollapsed;
+      fresh.setupAuthenticated = prev.setupAuthenticated;
+      fresh.activeModules = [...prev.activeModules];
+      fresh.configOverrides = { ...prev.configOverrides };
+      applyPersonaToDraft(fresh, prev.persona);
+      if (fresh.appConfig[0]) {
+        fresh.appConfig[0].themePreset = prev.themePreset;
+      }
+      applyConfigOverridesToAppConfig(fresh.appConfig[0], fresh.configOverrides);
+
+      const currentCode = prev.guestSession?.code?.toUpperCase() ?? '';
+      if (currentCode && prev.guestSession?.sessionType === 'invite') {
+        const matchingGuest = fresh.invitationCode.find(
+          (g) =>
+            g.code.toUpperCase() === currentCode &&
+            !normalizePartyTags(g.partyTags).includes('address-collection'),
+        );
+        fresh.guestSession = matchingGuest
+          ? {
+            code: matchingGuest.code,
+            guestName: matchingGuest.guestName,
+            sessionType: 'invite',
+          }
+          : null;
+      } else {
+        fresh.guestSession = prev.guestSession;
+      }
+
+      return commitDraft(fresh);
     },
 
     setSetupMode: (enabled: boolean): StaticDemoSnapshot => {
       const draft = cloneSnapshot(state);
       draft.isSetupMode = enabled;
       draft.setupStep2Saved = false;
+      if (enabled) {
+        draft.persona = 'setup';
+      } else if (draft.persona === 'setup') {
+        draft.persona = draft.isAdminAuthenticated ? 'admin' : 'guest';
+      }
       if (draft.appConfig[0]) {
         draft.appConfig[0].setupCompleted = !enabled;
       }
-      draft.updatedAt = new Date().toISOString();
-      state = persistSnapshot(draft);
-      notify();
-      return state;
+      return commitDraft(draft);
+    },
+
+    setPersona: (persona: DemoPersona): StaticDemoSnapshot => {
+      const draft = cloneSnapshot(state);
+      applyPersonaToDraft(draft, persona);
+      return commitDraft(draft);
+    },
+
+    setThemePreset: (preset: ThemePreset): StaticDemoSnapshot => {
+      const draft = cloneSnapshot(state);
+      const nextOverrides = { ...draft.configOverrides };
+      delete nextOverrides.colorPrimary;
+      delete nextOverrides.colorSecondary;
+      nextOverrides.themePreset = preset;
+      draft.themePreset = preset;
+      draft.configOverrides = nextOverrides;
+      if (draft.appConfig[0]) {
+        draft.appConfig[0].themePreset = preset;
+        draft.appConfig[0].colorPrimary = '';
+        draft.appConfig[0].colorSecondary = '';
+      }
+      return commitDraft(draft);
+    },
+
+    setToolbarCollapsed: (collapsed: boolean): StaticDemoSnapshot => {
+      const draft = cloneSnapshot(state);
+      draft.isToolbarCollapsed = collapsed;
+      return commitDraft(draft);
+    },
+
+    setSetupAuthenticated: (authenticated: boolean): StaticDemoSnapshot => {
+      const draft = cloneSnapshot(state);
+      draft.setupAuthenticated = authenticated;
+      if (draft.persona === 'setup') {
+        draft.isAdminAuthenticated = authenticated;
+      }
+      return commitDraft(draft);
+    },
+
+    updateConfigOverrides: (overrides: Partial<PublicAppConfig>): StaticDemoSnapshot => {
+      const draft = cloneSnapshot(state);
+      if (isValidThemePreset(overrides.themePreset)) {
+        draft.themePreset = overrides.themePreset;
+      }
+      draft.configOverrides = {
+        ...draft.configOverrides,
+        ...overrides,
+      };
+      applyConfigOverridesToAppConfig(draft.appConfig[0], overrides);
+      return commitDraft(draft);
+    },
+
+    applySampleSelection: (archetype: ArchetypeId, modules: string[]): StaticDemoSnapshot => {
+      const normalizedModules = [...modules];
+      if (normalizedModules.length > 0) {
+        if (!normalizedModules.includes('gallery')) normalizedModules.push('gallery');
+        if (!normalizedModules.includes('subEvents')) normalizedModules.push('subEvents');
+      }
+      const resolved = isValidArchetypeId(archetype) ? archetype : 'classic';
+      const prev = state;
+      const fresh = buildSeedForStore(resolved, prev.resetCounter);
+      fresh.themePreset = prev.themePreset;
+      fresh.isToolbarCollapsed = prev.isToolbarCollapsed;
+      fresh.setupAuthenticated = prev.setupAuthenticated;
+      fresh.activeModules = normalizedModules;
+      fresh.configOverrides = { ...prev.configOverrides };
+      applyPersonaToDraft(fresh, prev.persona);
+      if (fresh.appConfig[0]) {
+        fresh.appConfig[0].themePreset = prev.themePreset;
+      }
+      applyConfigOverridesToAppConfig(fresh.appConfig[0], fresh.configOverrides);
+      return commitDraft(fresh);
+    },
+
+    setGuestSession: (session: StaticDemoSnapshot['guestSession']): StaticDemoSnapshot => {
+      const draft = cloneSnapshot(state);
+      draft.guestSession = session;
+      return commitDraft(draft);
     },
 
     subscribe: (listener: () => void) => {

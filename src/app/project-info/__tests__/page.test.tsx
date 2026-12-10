@@ -6,7 +6,6 @@ import { ThemeProvider } from '@/components/ThemeProvider';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { DemoProvider } from '@/components/demo/DemoContext';
 import { DemoToolbar } from '@/components/demo/DemoToolbar';
-import { resetDemoState } from '@/lib/demo/demoStore';
 import ProjectInfo from '../page';
 
 expect.extend(toHaveNoViolations);
@@ -56,8 +55,8 @@ describe('ProjectInfo Page', () => {
   const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
 
   beforeEach(() => {
+    window.__STATIC_DEMO_INSTALLED__?.uninstall();
     window.localStorage.clear();
-    resetDemoState();
     delete process.env.NEXT_PUBLIC_BASE_PATH;
   });
 

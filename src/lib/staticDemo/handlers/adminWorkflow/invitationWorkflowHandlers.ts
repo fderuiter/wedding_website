@@ -183,6 +183,110 @@ export async function handleInvitationWorkflowRoutes(
     });
   }
 
+  if (pathname === '/api/admin/invitation-codes/import' && method === 'POST') {
+    const body = await readJsonBody(request);
+    const records = Array.isArray(body.records)
+      ? (body.records as Array<Record<string, unknown>>)
+      : Array.isArray(body.items)
+        ? (body.items as Array<Record<string, unknown>>)
+        : [];
+    const createdDtos = store.mutate((draft) => {
+      const nowIso = new Date().toISOString();
+      const createdInvites: DemoInvitationCodeRecord[] = [];
+      records.forEach((rec, idx) => {
+        const invId = generateDemoId(`inv-import-${idx}`);
+        const rawMembers = Array.isArray(rec.members)
+          ? (rec.members as Array<Record<string, unknown>>)
+          : null;
+        const explicitMembers: DemoHouseholdMemberRecord[] | null =
+          rawMembers && rawMembers.length > 0
+            ? rawMembers.map((m, mIdx) => {
+              const fullName = String(m.fullName || `Guest #${mIdx + 1}`).trim();
+              const split = splitMemberFullName(fullName);
+              const role: DemoHouseholdRole =
+                mIdx === 0
+                  ? 'PRIMARY'
+                  : m.role === 'PARTNER' || m.role === 'CHILD' || m.role === 'PLUS_ONE'
+                    ? m.role
+                    : 'PARTNER';
+              return {
+                id: `${invId}-member-${mIdx + 1}`,
+                invitationCodeId: invId,
+                fullName,
+                firstName: typeof m.firstName === 'string' ? m.firstName : split.firstName,
+                lastName: typeof m.lastName === 'string' ? m.lastName : split.lastName,
+                role,
+                email: typeof m.email === 'string' && m.email.trim() ? m.email.trim() : null,
+                phone: typeof m.phone === 'string' && m.phone.trim() ? m.phone.trim() : null,
+                dietaryNotes:
+                  typeof m.dietaryNotes === 'string' && m.dietaryNotes.trim()
+                    ? m.dietaryNotes.trim()
+                    : null,
+                tags: Array.isArray(m.tags) ? m.tags.map(String) : [],
+                displayOrder: mIdx,
+                seatNumber: null,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              };
+            })
+            : null;
+        const inv: DemoInvitationCodeRecord = {
+          id: invId,
+          code: String(rec.code || `IMPORT${100 + idx}`).toUpperCase(),
+          guestName: String(rec.guestName || `Imported Guest ${idx + 1}`),
+          householdName: typeof rec.householdName === 'string' ? rec.householdName : null,
+          email: typeof rec.email === 'string' && rec.email.trim() ? rec.email.trim() : null,
+          addressLine1: typeof rec.addressLine1 === 'string' ? rec.addressLine1 : null,
+          addressLine2: typeof rec.addressLine2 === 'string' ? rec.addressLine2 : null,
+          city: typeof rec.city === 'string' ? rec.city : null,
+          state: typeof rec.state === 'string' ? rec.state : null,
+          zipCode: typeof rec.zipCode === 'string' ? rec.zipCode : null,
+          country: typeof rec.country === 'string' ? rec.country : null,
+          dietaryNotes: typeof rec.dietaryNotes === 'string' ? rec.dietaryNotes : null,
+          partyGroup: typeof rec.partyGroup === 'string' ? rec.partyGroup : 'Imported',
+          partyTags: Array.isArray(rec.partyTags) ? rec.partyTags.map(String) : [],
+          plusOneAllocations: explicitMembers
+            ? Math.max(Number(rec.plusOneAllocations || 0), explicitMembers.length - 1)
+            : Number(rec.plusOneAllocations || 0),
+          plusOneFirstName:
+            typeof rec.plusOneFirstName === 'string' ? rec.plusOneFirstName : null,
+          plusOneLastName:
+            typeof rec.plusOneLastName === 'string' ? rec.plusOneLastName : null,
+          extraFields:
+            rec.extraFields && typeof rec.extraFields === 'object'
+              ? (rec.extraFields as Record<string, unknown>)
+              : null,
+          used: false,
+          usedAt: null,
+          tableId: null,
+          seatNumber: null,
+          plusOneSeatNumbers: [],
+          isSample: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        draft.invitationCode.push(inv);
+        const membersToInsert =
+          explicitMembers ?? synthesizeDemoHouseholdMembersFromInvitations([inv], nowIso);
+        draft.householdMember.push(...membersToInsert);
+        pushAuditVersion(draft, 'InvitationCode', inv.id, inv);
+        createdInvites.push(inv);
+      });
+      return createdInvites.map((inv) => toInvitationCodeDto(draft, inv));
+    });
+    return wrapMiddlewareJson({
+      success: true,
+      count: createdDtos.length,
+      imported: createdDtos.length,
+      records: createdDtos,
+      importedCount: createdDtos.length,
+      createdCount: createdDtos.length,
+      updatedCount: 0,
+      skippedCount: 0,
+      items: createdDtos,
+    });
+  }
+
   if (pathname === '/api/admin/invitation-codes/batch' && method === 'POST') {
     const body = await readJsonBody(request);
     if (Array.isArray(body.ids)) {

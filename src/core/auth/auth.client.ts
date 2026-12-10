@@ -1,8 +1,8 @@
 import { apiClient } from '@/features/admin';
 import {
-  isDemoAdminSession,
-  isDemoRuntimeActive,
-} from '@/lib/demo/demoRuntimeBridge';
+  isStaticDemoAdminSession,
+  isStaticDemoRuntimeActive,
+} from '@/lib/staticDemo/runtime';
 
 /**
  * Checks the admin status by calling the `/api/admin/me` endpoint.
@@ -11,8 +11,8 @@ import {
  * @returns {Promise<boolean>} A promise that resolves to true if the user is an admin, false otherwise.
  */
 export async function checkAdminClient(): Promise<boolean> {
-  if (isDemoRuntimeActive()) {
-    return isDemoAdminSession();
+  if (isStaticDemoRuntimeActive()) {
+    return isStaticDemoAdminSession();
   }
   try {
     const data = await apiClient.get<{ isAdmin: boolean }>('/api/admin/me');

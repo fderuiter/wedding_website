@@ -1,8 +1,19 @@
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { PublicAppConfig } from '@/lib/config';
+import type { ThemePreset } from '@/lib/theme/presets';
 import type { ExternalRegistryProvider } from '@/utils/externalRegistryPresets';
 import type { ModuleConfig } from '@/lib/modules';
 import type { Scene3dConfig } from '@/lib/scene3d';
 import type { CustomRsvpQuestionDTO, MealOptionDTO } from '@/utils/rsvpPrompts';
+import type {
+  ExternalRegistry,
+  InvitationCodeDTO,
+  RegistryItem,
+} from '@/features/registry';
+import type { SeatingTableDTO } from '@/features/seating';
+import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
+import type { AttractionDTO } from '@/features/attractions';
+import type { ContentNodeDTO } from '@/features/content';
 
 interface DemoFeatureSection {
   id: string;
@@ -13,9 +24,52 @@ interface DemoFeatureSection {
 }
 
 export const STATIC_DEMO_STORAGE_KEY = 'wedding_static_demo_v2';
+export const LEGACY_DEMO_STORAGE_KEY = 'wedding_showcase_demo_v1';
 export const STATIC_DEMO_STORE_VERSION = 2;
 export const STATIC_DEMO_BACKUP_SCHEMA_VERSION = '2.0';
 export const STATIC_DEMO_MAX_STORAGE_BYTES = 1_900_000;
+
+export type DemoPersona = 'guest' | 'admin' | 'setup';
+
+export const ALL_DEMO_MODULES: readonly string[] = [
+  'registry',
+  'guests',
+  'seating',
+  'weddingParty',
+  'attractions',
+  'faqs',
+  'gallery',
+  'subEvents',
+];
+
+export interface DemoActivePhoto {
+  id: string;
+  mediaId?: string;
+  url: string;
+  title: string;
+  altText?: string;
+  caption?: string;
+  uploaderName?: string;
+  isGuestUpload: boolean;
+  category: 'curated' | 'guest';
+  status: 'APPROVED' | 'PENDING' | 'REJECTED';
+  isVisible: boolean;
+}
+
+export interface DemoActiveDataset {
+  registryItems: RegistryItem[];
+  externalRegistries: ExternalRegistry[];
+  guests: InvitationCodeDTO[];
+  seatingTables: SeatingTableDTO[];
+  weddingParty: WeddingPartyMemberDTO[];
+  attractions: AttractionDTO[];
+  faqs: ContentNodeDTO[];
+  logisticsNodes: ContentNodeDTO[];
+  scheduleNodes: ContentNodeDTO[];
+  customNodes: ContentNodeDTO[];
+  photos: DemoActivePhoto[];
+  siteConfig: DemoAppConfigRecord;
+}
 
 type DemoContributorStatus = 'RESERVED' | 'CONFIRMED' | 'CANCELLED' | 'REFUNDED';
 export type DemoRsvpStatus = 'attending' | 'declined' | 'pending';
@@ -410,6 +464,13 @@ export interface StaticDemoSnapshot {
   storeVersion: number;
   schemaVersion: string;
   activeArchetype: ArchetypeId;
+  persona: DemoPersona;
+  themePreset: ThemePreset;
+  isToolbarCollapsed: boolean;
+  setupAuthenticated: boolean;
+  activeModules: string[];
+  configOverrides: Partial<PublicAppConfig>;
+  resetCounter: number;
   isSetupMode: boolean;
   setupStep2Saved?: boolean;
   isAdminAuthenticated: boolean;
@@ -443,6 +504,13 @@ export interface StaticDemoStore {
   reset: (_archetype?: ArchetypeId) => StaticDemoSnapshot;
   switchArchetype: (_archetype: ArchetypeId) => StaticDemoSnapshot;
   setSetupMode: (_enabled: boolean) => StaticDemoSnapshot;
+  setPersona: (_persona: DemoPersona) => StaticDemoSnapshot;
+  setThemePreset: (_preset: ThemePreset) => StaticDemoSnapshot;
+  setToolbarCollapsed: (_collapsed: boolean) => StaticDemoSnapshot;
+  setSetupAuthenticated: (_authenticated: boolean) => StaticDemoSnapshot;
+  updateConfigOverrides: (_overrides: Partial<PublicAppConfig>) => StaticDemoSnapshot;
+  applySampleSelection: (_archetype: ArchetypeId, _modules: string[]) => StaticDemoSnapshot;
+  setGuestSession: (_session: StaticDemoSnapshot['guestSession']) => StaticDemoSnapshot;
   subscribe: (_listener: () => void) => () => void;
   getSerializedByteLength: () => number;
 }

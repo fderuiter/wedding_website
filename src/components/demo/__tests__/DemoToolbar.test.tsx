@@ -9,7 +9,7 @@ import { ToastProvider } from '@/components/ui/ToastProvider';
 import RootLayoutClient from '@/components/layout/RootLayoutClient';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { checkAdminClient } from '@/core/auth/auth.client';
-import { isDemoRuntimeActive, resetDemoState } from '@/lib/demo/demoStore';
+import { isStaticDemoRuntimeActive } from '@/lib/staticDemo/runtime';
 import { APP_DEFAULTS } from '@/lib/config';
 import { PublicAppConfigSchema } from '@/features/content';
 
@@ -154,8 +154,8 @@ describe('DemoToolbar & DemoProvider', () => {
   beforeEach(() => {
     mockPathname = '/';
     mockPush.mockReset();
+    window.__STATIC_DEMO_INSTALLED__?.uninstall();
     window.localStorage.clear();
-    resetDemoState();
     delete process.env.NEXT_PUBLIC_BASE_PATH;
   });
 
@@ -173,7 +173,7 @@ describe('DemoToolbar & DemoProvider', () => {
     expect(screen.queryByTestId('demo-toolbar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('demo-showcase-links')).not.toBeInTheDocument();
     expect(screen.getByTestId('probe-persona')).toHaveTextContent('none');
-    expect(isDemoRuntimeActive()).toBe(false);
+    expect(isStaticDemoRuntimeActive()).toBe(false);
   });
 
   it('installs the demo fetch interceptor before child useEffect hooks call /api/* when isStaticExport is true', async () => {

@@ -10,9 +10,9 @@ import {
 import { ContributionSchema } from '../schemas';
 import { apiClient } from '@/lib/apiClient';
 import {
-  findDemoGuestByCode,
-  isDemoRuntimeActive,
-} from '@/lib/demo/demoRuntimeBridge';
+  findStaticDemoGuestByCode,
+  isStaticDemoRuntimeActive,
+} from '@/lib/staticDemo/runtime';
 import { useGuestSession } from '../context/GuestSessionContext';
 import { notifyCapabilitiesRefresh } from './useRegistryCapabilities';
 import { formatCurrency } from '@/utils/intl';
@@ -479,8 +479,8 @@ export function useRegistryContributionMachine({
         return { valid: false };
       }
 
-      if (isDemoRuntimeActive()) {
-        const matched = findDemoGuestByCode(code);
+      if (isStaticDemoRuntimeActive()) {
+        const matched = findStaticDemoGuestByCode(code);
         if (matched) {
           const resolvedEmail =
             typeof matched.email === 'string' && matched.email.trim().length > 0

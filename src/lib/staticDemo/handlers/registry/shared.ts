@@ -135,8 +135,11 @@ export function resolveClientSafeCapabilities(
   const candidateKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
   const validLiveKey = isValidStripePublishableKey(candidateKey, false);
   return {
-    cardCheckoutEnabled: false,
-    stripePublishableKey: validLiveKey ? candidateKey.trim() : null,
+    cardCheckoutEnabled: true,
+    simulatedCardCheckout: true,
+    stripePublishableKey: validLiveKey
+      ? candidateKey.trim()
+      : 'pk_test_demo_simulated_showcase',
     groupGiftingEnabled,
     hasShippingAddress,
     giftAccessTier,

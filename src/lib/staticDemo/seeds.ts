@@ -1,8 +1,10 @@
 import { ARCHETYPE_PRESETS, type ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { RegistryShippingAddress } from '@/features/registry';
 import { DEFAULT_MODULE_CONFIG } from '@/lib/modules';
 import { splitMemberFullName } from '@/utils/invitationValidation';
 import { createDemoSvgDataUrl } from './svgAssets';
 import {
+  ALL_DEMO_MODULES,
   STATIC_DEMO_BACKUP_SCHEMA_VERSION,
   STATIC_DEMO_STORE_VERSION,
   type DemoAppConfigRecord,
@@ -26,6 +28,18 @@ import {
   type DemoWeddingPartyMemberRecord,
   type StaticDemoSnapshot,
 } from './types';
+
+export const DEMO_SHIPPING_ADDRESS: RegistryShippingAddress = {
+  recipientName: 'Alex & Taylor',
+  addressLine1: '742 Evergreen Terrace',
+  addressLine2: 'Apt 4B',
+  city: 'Chicago',
+  state: 'IL',
+  zip: '60611',
+  country: 'USA',
+  phone: '(312) 555-0192',
+  deliveryNotes: 'Front desk concierge accepts packages daily 8am–8pm.',
+};
 
 export function synthesizeDemoHouseholdMembersFromInvitations(
   invitations: DemoInvitationCodeRecord[],
@@ -1014,6 +1028,13 @@ export function buildArchetypeSeedSnapshot(
     storeVersion: STATIC_DEMO_STORE_VERSION,
     schemaVersion: STATIC_DEMO_BACKUP_SCHEMA_VERSION,
     activeArchetype: resolvedArchetype,
+    persona: 'admin',
+    themePreset: 'classic',
+    isToolbarCollapsed: false,
+    setupAuthenticated: false,
+    activeModules: [...ALL_DEMO_MODULES],
+    configOverrides: {},
+    resetCounter: 0,
     isSetupMode: false,
     isAdminAuthenticated: true,
     guestSession: null,

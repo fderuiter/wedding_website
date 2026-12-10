@@ -6,8 +6,7 @@ import type { ThemePreset } from '@/lib/theme/presets';
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
 import type { PublicAppConfig } from '@/lib/config';
 import type { RegistryShippingAddress } from '@/features/registry';
-import type { ArchetypeDataset } from '@/lib/demo/demoSeed';
-import type { DemoPersona } from '@/lib/demo/demoStore';
+import type { DemoActiveDataset, DemoPersona } from '@/lib/staticDemo/types';
 
 export interface DemoContextValue {
   isDemoMode: boolean;
@@ -18,7 +17,7 @@ export interface DemoContextValue {
   setupAuthenticated: boolean;
   configOverrides: Partial<PublicAppConfig>;
   activeModules: string[];
-  activeDataset: ArchetypeDataset;
+  activeDataset: DemoActiveDataset;
   shippingAddress: RegistryShippingAddress;
   resetCounter: number;
   setPersona: (persona: DemoPersona) => void;

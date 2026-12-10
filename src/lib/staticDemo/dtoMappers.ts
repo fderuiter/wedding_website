@@ -1,4 +1,6 @@
 import type {
+  DemoActiveDataset,
+  DemoActivePhoto,
   DemoAppConfigRecord,
   DemoAttractionRecord,
   DemoContentNodeRecord,
@@ -11,6 +13,15 @@ import type {
   DemoWeddingPartyMemberRecord,
   StaticDemoSnapshot,
 } from './types';
+import type {
+  ExternalRegistry,
+  InvitationCodeDTO,
+  RegistryItem,
+} from '@/features/registry';
+import type { SeatingTableDTO } from '@/features/seating';
+import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
+import type { AttractionDTO } from '@/features/attractions';
+import type { ContentNodeDTO } from '@/features/content';
 import {
   buildArchetypeSeedSnapshot,
   synthesizeDemoHouseholdMembersFromInvitations,
@@ -474,4 +485,96 @@ export function pushAuditVersion(
   if (snapshot.snapshotVersion.length > MAX_AUDIT_SNAPSHOTS) {
     snapshot.snapshotVersion.length = MAX_AUDIT_SNAPSHOTS;
   }
+}
+
+export function projectActiveDataset(snapshot: StaticDemoSnapshot): DemoActiveDataset {
+  const activeSet = new Set(snapshot.activeModules ?? []);
+  const hasGallery = activeSet.has('gallery') || activeSet.has('faqs');
+
+  const registryItems = snapshot.registryItem
+    .filter((i) => activeSet.has('registry') || !i.isSample)
+    .map((i) => toRegistryItemDto(snapshot, i)) as unknown as RegistryItem[];
+
+  const externalRegistries = (snapshot.externalRegistry ?? [])
+    .filter((s) => activeSet.has('registry') || !s.isSample) as unknown as ExternalRegistry[];
+
+  const guests = snapshot.invitationCode
+    .filter((g) => activeSet.has('guests') || !g.isSample)
+    .map((g) => toInvitationCodeDto(snapshot, g)) as unknown as InvitationCodeDTO[];
+
+  const seatingTables = snapshot.seatingTable
+    .filter((t) => activeSet.has('seating') || !t.isSample)
+    .map((t) => toSeatingTableDto(snapshot, t)) as unknown as SeatingTableDTO[];
+
+  const weddingParty = [...snapshot.weddingPartyMember]
+    .filter((m) => activeSet.has('weddingParty') || !m.isSample)
+    .sort((a, b) => a.order - b.order)
+    .map((m) => toWeddingPartyDto(snapshot, m)) as unknown as WeddingPartyMemberDTO[];
+
+  const attractions = snapshot.attraction
+    .filter((a) => activeSet.has('attractions') || !a.isSample)
+    .map((a) => toAttractionDto(snapshot, a)) as unknown as AttractionDTO[];
+
+  const faqs = (
+    activeSet.has('faqs')
+      ? snapshot.contentNode.filter((n) => n.type.toUpperCase() === 'FAQ')
+      : snapshot.contentNode.filter((n) => n.type.toUpperCase() === 'FAQ' && !n.data?.isSample)
+  ) as unknown as ContentNodeDTO[];
+
+  const logisticsNodes = snapshot.contentNode.filter(
+    (n) => n.type.toUpperCase() === 'LOGISTICS',
+  ) as unknown as ContentNodeDTO[];
+
+  const scheduleNodes = snapshot.contentNode.filter(
+    (n) => n.type.toUpperCase() === 'SCHEDULE',
+  ) as unknown as ContentNodeDTO[];
+
+  const customNodes = snapshot.contentNode.filter(
+    (n) => !['FAQ', 'LOGISTICS', 'SCHEDULE', 'PHOTO'].includes(n.type.toUpperCase()),
+  ) as unknown as ContentNodeDTO[];
+
+  const photos: DemoActivePhoto[] = snapshot.contentNode
+    .filter((n) => n.type.toUpperCase() === 'PHOTO' && (hasGallery || !n.data?.isSample))
+    .map((n) => {
+      const dto = toPhotoDto(snapshot, n);
+      const catRaw = String(dto.category ?? 'Curated').toLowerCase();
+      const isGuest = catRaw === 'guest';
+      const statusRaw = String(dto.status ?? 'APPROVED').toUpperCase();
+      const status: DemoActivePhoto['status'] =
+        statusRaw === 'PENDING' || statusRaw === 'REJECTED' ? statusRaw : 'APPROVED';
+      return {
+        id: String(dto.id),
+        mediaId: typeof dto.mediaId === 'string' ? dto.mediaId : undefined,
+        url: String(dto.url),
+        title: String(dto.title || 'Wedding Photo'),
+        altText:
+          typeof dto.altText === 'string' && dto.altText.trim()
+            ? dto.altText.trim()
+            : undefined,
+        caption: typeof dto.caption === 'string' && dto.caption ? dto.caption : undefined,
+        uploaderName:
+          typeof dto.uploaderName === 'string' && dto.uploaderName
+            ? dto.uploaderName
+            : undefined,
+        isGuestUpload: isGuest,
+        category: isGuest ? 'guest' : 'curated',
+        status,
+        isVisible: dto.isVisible !== false,
+      };
+    });
+
+  return {
+    registryItems,
+    externalRegistries,
+    guests,
+    seatingTables,
+    weddingParty,
+    attractions,
+    faqs,
+    logisticsNodes,
+    scheduleNodes,
+    customNodes,
+    photos,
+    siteConfig: getActiveAppConfig(snapshot),
+  };
 }

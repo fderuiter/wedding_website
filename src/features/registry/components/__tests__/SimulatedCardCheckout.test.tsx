@@ -9,7 +9,7 @@ import { DemoProvider, useOptionalDemo } from '@/components/demo/DemoContext';
 import RegistryItemCard from '../RegistryItemCard';
 import type { SimulatedTestCardId } from '../SimulatedCardCheckout';
 import { GuestSessionProvider } from '../../context/GuestSessionContext';
-import { resetDemoState, setDemoArchetype } from '@/lib/demo/demoStore';
+import { installStaticDemoFetchRouter } from '@/lib/staticDemo/runtime';
 
 expect.extend(toHaveNoViolations);
 
@@ -122,7 +122,8 @@ describe('SimulatedCardCheckout & Demo Registry Item Flows', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
-    resetDemoState();
+    window.__STATIC_DEMO_INSTALLED__?.uninstall();
+    window.localStorage.clear();
     mockClipboardWriteText.mockClear();
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: mockClipboardWriteText },
@@ -287,7 +288,7 @@ describe('SimulatedCardCheckout & Demo Registry Item Flows', () => {
   });
 
   it('verifies household invitation codes against the active demo archetype', async () => {
-    setDemoArchetype('destination');
+    installStaticDemoFetchRouter()?.switchArchetype('destination');
     renderDemoItemModal({ enabled: true, itemIndex: 0 });
 
     const codeInput = await screen.findByLabelText(/Invitation Code/i);

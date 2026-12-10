@@ -2015,8 +2015,8 @@ const REQUIRED_SHOWCASE_ROUTES = ['/', '/api/', '/storybook/'] as const;
 
 const REQUIRED_DEMO_RUNTIME_GUIDE_MODULES = [
   'src/components/layout/RootLayoutClient.tsx',
-  'src/lib/demo/demoStore.ts',
-  'src/lib/demo/demoApiHandler.ts',
+  'src/lib/staticDemo/store.ts',
+  'src/lib/staticDemo/runtime.ts',
   'src/lib/sampleData/builder.ts',
   'src/features/registry/components/SimulatedCardCheckout.tsx',
   'src/app/admin/setup/page.tsx',
@@ -2329,9 +2329,9 @@ function verifyContributingQualityAndDemoGuides(
   if (!devSetupRaw.includes('npm run build:export')) {
     errors.push('docs/developer-setup.md: Must document static showcase export command "npm run build:export"');
   }
-  if (!devSetupRaw.includes('wedding_showcase_demo_v1')) {
+  if (!devSetupRaw.includes('wedding_static_demo_v2')) {
     errors.push(
-      'docs/developer-setup.md: Must document persistent demo storage key "wedding_showcase_demo_v1"'
+      'docs/developer-setup.md: Must document persistent demo storage key "wedding_static_demo_v2"'
     );
   }
   for (const demoModulePath of REQUIRED_DEMO_RUNTIME_GUIDE_MODULES) {

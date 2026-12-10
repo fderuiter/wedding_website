@@ -100,9 +100,16 @@ export async function handleSystemAndAssetPublicRoutes(
   if (pathname === '/api/weather' && method === 'GET') {
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
-    return wrapMiddlewareJson(
-      buildClimateForecast(config.latitude, config.weddingDate, config.timezone),
+    const forecast = buildClimateForecast(
+      config.latitude,
+      config.weddingDate,
+      config.timezone,
     );
+    return wrapMiddlewareJson({
+      success: true,
+      ...forecast,
+      data: forecast,
+    });
   }
 
   if (pathname === '/api/og' && method === 'GET') {

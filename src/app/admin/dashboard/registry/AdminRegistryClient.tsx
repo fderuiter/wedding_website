@@ -39,7 +39,7 @@ import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table';
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
 import { formatCurrency, formatDate } from '@/utils/intl';
-import { isDemoRuntimeFlagActive } from '@/lib/demo/runtimeFlag';
+import { isStaticDemoRuntimeActive } from '@/lib/staticDemo/runtime';
 import {
   isActiveContributorStatus,
   isGroupGiftModeLocked,
@@ -1439,7 +1439,7 @@ export default function AdminRegistryPage() {
   );
 
   const registrySummary = useMemo(() => {
-    const summaryItems = isDemoRuntimeFlagActive()
+    const summaryItems = isStaticDemoRuntimeActive()
       ? safeItems
       : safeItems.filter((item) => !item.isSample);
     let totalFunded = 0;
@@ -1706,7 +1706,7 @@ export default function AdminRegistryPage() {
 
   const handleEditItem = useCallback((itemId: string) => {
     routerRef.current.push(
-      buildRegistryEditItemHref(itemId, isDemoRuntimeFlagActive())
+      buildRegistryEditItemHref(itemId, isStaticDemoRuntimeActive())
     );
   }, []);
 

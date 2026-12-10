@@ -65,6 +65,8 @@ export async function handleSetupAndSettingsWorkflowRoutes(
   if (pathname === '/api/admin/login' && method === 'POST') {
     store.mutate((draft) => {
       draft.isAdminAuthenticated = true;
+      draft.persona = 'admin';
+      draft.isSetupMode = false;
     });
     return wrapMiddlewareJson({ success: true });
   }
@@ -72,6 +74,8 @@ export async function handleSetupAndSettingsWorkflowRoutes(
   if (pathname === '/api/admin/logout' && method === 'POST') {
     store.mutate((draft) => {
       draft.isAdminAuthenticated = false;
+      draft.persona = 'guest';
+      draft.isSetupMode = false;
     });
     return wrapMiddlewareJson({ success: true });
   }
@@ -329,6 +333,7 @@ export async function handleSetupAndSettingsWorkflowRoutes(
         draft.setupStep2Saved = !requestedSetupCompleted;
         if (requestedSetupCompleted) {
           draft.isSetupMode = false;
+          draft.persona = 'admin';
         }
         config.updatedAt = nowIso;
         draft.isAdminAuthenticated = true;

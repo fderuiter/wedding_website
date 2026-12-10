@@ -39,7 +39,12 @@ export async function handleRegistryCatalogAndScrapeRoutes(
 
   if (pathname === '/api/registry/capabilities' && method === 'GET') {
     const snapshot = store.getSnapshot();
-    return wrapMiddlewareJson(resolveClientSafeCapabilities(mode, snapshot));
+    const capabilities = resolveClientSafeCapabilities(mode, snapshot);
+    return wrapMiddlewareJson({
+      success: true,
+      ...capabilities,
+      data: capabilities,
+    });
   }
 
   if (pathname === '/api/registry/stores' && method === 'GET') {
@@ -179,7 +184,11 @@ export async function handleRegistryCatalogAndScrapeRoutes(
       !snapshot.isAdminAuthenticated && !groupGiftingEnabled
         ? projectGuestRegistryItems(items, false)
         : items;
-    return wrapMiddlewareJson(responseItems);
+    return wrapMiddlewareJson({
+      success: true,
+      data: responseItems,
+      items: responseItems,
+    });
   }
 
   if (pathname === '/api/registry/items' && method === 'POST') {

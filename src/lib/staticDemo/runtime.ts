@@ -1,25 +1,28 @@
 'use client';
 
-import React, { useMemo, useSyncExternalStore } from 'react';
-import type { QueryClient } from '@tanstack/react-query';
+import { useMemo, useSyncExternalStore } from 'react';
 import type { PublicAppConfig } from '@/lib/config';
 import { resolveModuleConfig, type ModuleConfig } from '@/lib/modules';
 import type { ContentNodeDTO } from '@/features/content';
 import type { AttractionDTO } from '@/features/attractions';
+import type { InvitationCodeDTO } from '@/features/registry';
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
+import { normalizePartyTags } from '@/utils/invitationValidation';
 import { createDemoStore } from './store';
 import { createStaticDemoRouter } from './router';
-import { StaticDemoToolbar } from './StaticDemoToolbar';
 import { resolveCanonicalApiPathname } from './url';
 import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 import {
   getActiveAppConfig,
   toAttractionDto,
+  toInvitationCodeDto,
   toPhotoDto,
   toPublicConfigDto,
   toWeddingPartyDto,
 } from './dtoMappers';
 import type { StaticDemoSnapshot, StaticDemoStore } from './types';
+
+let testRuntimeFlagOverride: boolean | null = null;
 
 interface InstalledDemoState {
   store: StaticDemoStore;
@@ -89,6 +92,7 @@ export function installStaticDemoFetchRouter(options?: {
     options?.store ??
     createDemoStore({
       syncAdminLocalStorage: true,
+      initialPersona: 'guest',
     });
   const routeRequest = createStaticDemoRouter({
     store,
@@ -96,22 +100,7 @@ export function installStaticDemoFetchRouter(options?: {
     basePath: options?.basePath,
   });
 
-  const currentFetch = window.fetch as typeof window.fetch & {
-    __isDemoApiFetch?: boolean;
-    __getFallbackFetch?: () => typeof window.fetch;
-    __setFallbackFetch?: (nextFallback: typeof window.fetch) => void;
-  };
-  const getDemoFallback =
-    currentFetch.__isDemoApiFetch && typeof currentFetch.__getFallbackFetch === 'function'
-      ? currentFetch.__getFallbackFetch
-      : null;
-  const setDemoFallback =
-    currentFetch.__isDemoApiFetch && typeof currentFetch.__setFallbackFetch === 'function'
-      ? currentFetch.__setFallbackFetch
-      : null;
-  const layeredUnderDemoApi = Boolean(getDemoFallback && setDemoFallback);
-
-  const nativeFetch = getDemoFallback ? getDemoFallback() : window.fetch.bind(window);
+  const nativeFetch = window.fetch.bind(window);
   const wrappedFetch: typeof window.fetch = async (
     input: RequestInfo | URL,
     init?: RequestInit,
@@ -123,11 +112,7 @@ export function installStaticDemoFetchRouter(options?: {
     return nativeFetch(input, init);
   };
 
-  if (setDemoFallback) {
-    setDemoFallback(wrappedFetch);
-  } else {
-    window.fetch = wrappedFetch;
-  }
+  window.fetch = wrappedFetch;
 
   const handleDocumentClick = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0) return;
@@ -205,24 +190,13 @@ export function installStaticDemoFetchRouter(options?: {
   document.addEventListener('click', handleDocumentClick, true);
 
   const uninstall = () => {
-    const activeFetch = window.fetch as typeof window.fetch & {
-      __isDemoApiFetch?: boolean;
-      __getFallbackFetch?: () => typeof window.fetch;
-      __setFallbackFetch?: (nextFallback: typeof window.fetch) => void;
-    };
-    if (
-      activeFetch.__isDemoApiFetch &&
-      typeof activeFetch.__getFallbackFetch === 'function' &&
-      typeof activeFetch.__setFallbackFetch === 'function' &&
-      activeFetch.__getFallbackFetch() === wrappedFetch
-    ) {
-      activeFetch.__setFallbackFetch(nativeFetch);
-    } else if (window.fetch === wrappedFetch || !layeredUnderDemoApi) {
+    if (window.fetch === wrappedFetch) {
       window.fetch = nativeFetch;
     }
     HTMLFormElement.prototype.submit = originalFormSubmit;
     document.removeEventListener('click', handleDocumentClick, true);
     delete window.__STATIC_DEMO_INSTALLED__;
+    setStaticDemoRuntimeFlagForTests(null);
   };
 
   window.__STATIC_DEMO_INSTALLED__ = { store, routeRequest, uninstall };
@@ -450,28 +424,57 @@ export function completeStaticDemoSetup(): void {
     draft.isSetupMode = false;
     draft.setupStep2Saved = false;
     draft.isAdminAuthenticated = true;
+    draft.persona = 'admin';
     const cfg = getActiveAppConfig(draft);
     cfg.setupCompleted = true;
   });
 }
 
-export function StaticDemoMount({
-  queryClient,
-}: {
-  queryClient?: QueryClient;
-}) {
-  const snapshot = useStaticDemoSnapshot();
-  const activeStore =
-    typeof window !== 'undefined'
-      ? (window.__STATIC_DEMO_INSTALLED__?.store ?? null)
-      : null;
+export function isStaticDemoRuntimeActive(): boolean {
+  if (testRuntimeFlagOverride !== null) {
+    return testRuntimeFlagOverride;
+  }
+  return typeof window !== 'undefined' && Boolean(window.__STATIC_DEMO_INSTALLED__);
+}
 
-  if (!snapshot || !activeStore) {
+export function setStaticDemoRuntimeFlagForTests(active: boolean | null): void {
+  testRuntimeFlagOverride = active;
+}
+
+export function isStaticDemoAdminSession(): boolean {
+  if (!isStaticDemoRuntimeActive()) {
+    return false;
+  }
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const activeStore = window.__STATIC_DEMO_INSTALLED__?.store;
+  if (!activeStore) {
+    return false;
+  }
+  return Boolean(activeStore.getSnapshot().isAdminAuthenticated);
+}
+
+export function findStaticDemoGuestByCode(rawCode: string): InvitationCodeDTO | null {
+  if (typeof window === 'undefined') {
     return null;
   }
-
-  return React.createElement(StaticDemoToolbar, {
-    store: activeStore,
-    queryClient,
-  });
+  const activeStore = window.__STATIC_DEMO_INSTALLED__?.store;
+  if (!activeStore) {
+    return null;
+  }
+  const normalized = rawCode.trim().toUpperCase();
+  if (!normalized) {
+    return null;
+  }
+  const snapshot = activeStore.getSnapshot();
+  const matched = snapshot.invitationCode.find(
+    (inv) =>
+      inv.code.toUpperCase() === normalized &&
+      !normalizePartyTags(inv.partyTags).includes('address-collection'),
+  );
+  if (!matched) {
+    return null;
+  }
+  return toInvitationCodeDto(snapshot, matched) as unknown as InvitationCodeDTO;
 }

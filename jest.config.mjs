@@ -42,8 +42,7 @@ const NON_INTEGRATION_DB_SUITES = [
 const JSDOM_TS_TEST_MATCH = [
   '<rootDir>/src/**/hooks/**/__tests__/**/*.ts',
   '<rootDir>/src/**/hooks/**/*.@(test|spec).ts',
-  '<rootDir>/src/lib/demo/**/__tests__/**/*.ts',
-  '<rootDir>/src/lib/demo/**/*.@(test|spec).ts',
+  '<rootDir>/src/lib/staticDemo/__tests__/staticDemoConsolidated.test.ts',
   '<rootDir>/src/__tests__/generate-portal.test.ts',
   '<rootDir>/src/utils/__tests__/exportDownload.test.ts',
 ];
@@ -57,7 +56,7 @@ const DB_SERIAL_IGNORE_PATTERNS = [
 
 const JSDOM_TS_IGNORE_PATTERNS = [
   '<rootDir>/src/(?:.+/)?hooks/',
-  '<rootDir>/src/lib/demo/',
+  toPathIgnoreRegex('src/lib/staticDemo/__tests__/staticDemoConsolidated.test.ts'),
   toPathIgnoreRegex('src/__tests__/generate-portal.test.ts'),
   toPathIgnoreRegex('src/utils/__tests__/exportDownload.test.ts'),
 ];

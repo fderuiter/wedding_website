@@ -31,7 +31,7 @@ import {
 import { useRegistryCapabilities } from './useRegistryCapabilities';
 import { getItemTotalTargetAmount } from '../lib/registryStatusUtils';
 import { projectGuestRegistryItems } from '../lib/groupGiftingProjection';
-import { isDemoRuntimeFlagActive } from '@/lib/demo/runtimeFlag';
+import { isStaticDemoRuntimeActive } from '@/lib/staticDemo/runtime';
 import { buildRegistryEditItemHref } from '@/lib/sampleData/registryEditHref';
 
 export type SortOption = 'default' | 'price-asc' | 'price-desc' | 'most-wanted';
@@ -847,7 +847,7 @@ export function useRegistry(options?: UseRegistryOptions) {
   }, [items, isLoading]);
 
   const handleEdit = useCallback((id: string) => {
-    const useFallback = Boolean(demo?.isDemoMode) || isDemoRuntimeFlagActive();
+    const useFallback = Boolean(demo?.isDemoMode) || isStaticDemoRuntimeActive();
     router.push(buildRegistryEditItemHref(id, useFallback));
   }, [demo?.isDemoMode, router]);
 

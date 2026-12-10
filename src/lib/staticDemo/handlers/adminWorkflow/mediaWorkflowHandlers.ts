@@ -97,7 +97,7 @@ export async function handleMediaWorkflowRoutes(
   const { method, pathname, searchParams, request } = req;
 
   // --- Admin File Upload & Media Library ---
-  if (pathname === '/api/admin/upload' && method === 'POST') {
+  if ((pathname === '/api/admin/upload' || pathname === '/api/admin/media') && method === 'POST') {
     const contentType = request.headers.get('content-type') || '';
     let altText = 'Uploaded Image';
     let fileBlob: Blob | { name?: string } = { name: 'upload.jpg' };
@@ -822,6 +822,16 @@ export async function handleMediaWorkflowRoutes(
             (n.id === photoId || n.data?.mediaId === photoId),
         );
         if (!node) return null;
+        const nextStatus =
+          body.status === 'APPROVED' || body.status === 'PENDING' || body.status === 'REJECTED'
+            ? body.status
+            : undefined;
+        const nextVisible =
+          typeof body.isVisible === 'boolean'
+            ? body.isVisible
+            : nextStatus === 'APPROVED'
+              ? true
+              : undefined;
         node.data = {
           ...node.data,
           ...(typeof body.caption === 'string' ? { caption: body.caption } : {}),
@@ -831,7 +841,8 @@ export async function handleMediaWorkflowRoutes(
           ...(typeof body.uploaderName === 'string' && body.uploaderName.trim()
             ? { uploaderName: body.uploaderName.trim() }
             : {}),
-          ...(typeof body.isVisible === 'boolean' ? { isVisible: body.isVisible } : {}),
+          ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+          ...(nextVisible !== undefined ? { isVisible: nextVisible } : {}),
         };
         node.updatedAt = new Date().toISOString();
         pushAuditVersion(draft, 'ContentNode', node.id, node);
