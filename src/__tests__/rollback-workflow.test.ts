@@ -2385,7 +2385,7 @@ process.exit(1);
         .replace('MAX_TIMEOUT=55', 'MAX_TIMEOUT=5')
         .replace('DELAY=2', 'DELAY=1')}`;
       const pipefailTimeoutScript = `set -o pipefail\n${healthProbeScript
-        .replace('MAX_TIMEOUT=55', 'MAX_TIMEOUT=2')
+        .replace('MAX_TIMEOUT=55', 'MAX_TIMEOUT=3')
         .replace('DELAY=2', 'DELAY=1')}`;
       const mockedPath = `${mockBinDir}${path.delimiter}${process.env.PATH || ''}`;
 

@@ -253,6 +253,12 @@ describe('POST /api/guest/photos/upload (Scoped Auth, Sanitization, & Auto-Appro
   });
 
   it('rejects rotated photo-scoped sessions with HTTP 401', async () => {
+    mockGetAppConfig.mockResolvedValue({
+      id: 'global',
+      modules: { gallery: true },
+      autoApproveGuestPhotos: false,
+      guestPhotoQrTokenVersion: 3,
+    });
     mockFindUniqueAppConfig.mockResolvedValue({
       guestPhotoQrTokenVersion: 3,
     });

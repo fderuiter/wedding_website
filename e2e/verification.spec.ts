@@ -270,11 +270,13 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
             async () =>
               previewFrame
                 .locator('#home-main > section:first-child [style*="opacity"]')
-                .evaluateAll((els) =>
-                  els
-                    .filter((el) => !el.closest('[aria-hidden="true"]'))
-                    .every((el) => Number(getComputedStyle(el).opacity) >= 0.99)
-                ),
+                .evaluateAll((els) => {
+                  const visibleEls = els.filter((el) => !el.closest('[aria-hidden="true"]'));
+                  return (
+                    visibleEls.length > 0 &&
+                    visibleEls.every((el) => Number(getComputedStyle(el).opacity) >= 0.99)
+                  );
+                }),
             { timeout: 10_000 }
           )
           .toBe(true);

@@ -287,7 +287,16 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
     );
     expect(revokedInviteRes.status).toBe(401);
 
-    // Rotate QR token version in DB
+    // Rotate QR token version in DB / AppConfig cache
+    mockGetAppConfig.mockResolvedValueOnce({
+      ogImageUrl: '/images/sunset-embrace.jpg',
+      faviconUrl: '/assets/favicon.png',
+      brandLogoUrl: null,
+      heroImageUrl: null,
+      brandWatermarkUrl: null,
+      badgeGraphicUrl: null,
+      guestPhotoQrTokenVersion: 2,
+    });
     mockFindUniqueAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 2 });
     const rotatedPhotoRes = await GET(
       new NextRequest(`http://localhost:3000/uploads/photos/${approvedName}`, {
@@ -642,6 +651,15 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
     expect(qrMediaRes.status).toBe(404);
 
     // 5. Rotated QR session -> HTTP 401 and clears stale guest_photo_session cookie
+    mockGetAppConfig.mockResolvedValueOnce({
+      ogImageUrl: '/images/sunset-embrace.jpg',
+      faviconUrl: '/assets/favicon.png',
+      brandLogoUrl: `/uploads/${testSubdirName}/brand-logo.png`,
+      heroImageUrl: `/uploads/${testSubdirName}/hero-banner.png`,
+      brandWatermarkUrl: null,
+      badgeGraphicUrl: null,
+      guestPhotoQrTokenVersion: 2,
+    });
     mockFindUniqueAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 2 });
     mockFindFirstAppConfig.mockResolvedValueOnce({ guestPhotoQrTokenVersion: 2 });
     const rotatedRes = await GET(

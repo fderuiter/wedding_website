@@ -446,10 +446,9 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       await expect(fullNameInput).toBeFocused();
 
       const enterInviteCodeTab = page.getByRole('tab', { name: /Enter Invite Code/i });
-      if ((await enterInviteCodeTab.count()) > 0) {
-        await enterInviteCodeTab.click();
-        await expect(page.locator('#guest-invitation-code')).toBeVisible();
-      }
+      await expect(enterInviteCodeTab).toBeVisible();
+      await enterInviteCodeTab.click();
+      await expect(page.locator('#guest-invitation-code')).toBeVisible();
     } finally {
       await context.close();
       if (createdInvite?.id) {
