@@ -650,7 +650,7 @@ function ManageSeatDialogContent({
     if (scope === 'attendee' && partySize > 1 && targetTable.id !== sourceTable.id) {
       return `Moves ${occupant.attendeeName} from ${sourceTable.name}, Seat ${sourceSeatNumber} to ${
         selectedOption.seatNumber ? `Seat ${selectedOption.seatNumber}` : 'an open seat'
-      } at ${targetTable.name}. Other household members stay at ${sourceTable.name}.`;
+      } at ${targetTable.name}. Other household members keep their current assignments.`;
     }
     if (scope === 'attendee' || partySize === 1) {
       return `Moves ${occupant.attendeeName} from Seat ${sourceSeatNumber} to ${
