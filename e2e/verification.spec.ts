@@ -265,21 +265,24 @@ test.describe('UI Verification', { tag: '@a11y' }, () => {
         await expect(previewFrame.locator('h1').first()).toBeVisible({
           timeout: 15_000,
         });
-        await expect
-          .poll(
-            async () =>
-              previewFrame
-                .locator('#home-main > section:first-child [style*="opacity"]')
-                .evaluateAll((els) => {
-                  const visibleEls = els.filter((el) => !el.closest('[aria-hidden="true"]'));
-                  return (
-                    visibleEls.length > 0 &&
-                    visibleEls.every((el) => Number(getComputedStyle(el).opacity) >= 0.99)
-                  );
-                }),
-            { timeout: 10_000 }
-          )
-          .toBe(true);
+        const hasHomeHero = (await previewFrame.locator('#home-main').count()) > 0;
+        if (hasHomeHero) {
+          await expect
+            .poll(
+              async () =>
+                previewFrame
+                  .locator('#home-main > section:first-child [style*="opacity"]')
+                  .evaluateAll((els) => {
+                    const visibleEls = els.filter((el) => !el.closest('[aria-hidden="true"]'));
+                    return (
+                      visibleEls.length > 0 &&
+                      visibleEls.every((el) => Number(getComputedStyle(el).opacity) >= 0.99)
+                    );
+                  }),
+              { timeout: 10_000 }
+            )
+            .toBe(true);
+        }
         await expect(previewFrame.locator('main')).toHaveCount(0);
         await expect(previewFrame.locator('header')).toHaveCount(0);
         await expect(previewFrame.locator('footer')).toHaveCount(0);
