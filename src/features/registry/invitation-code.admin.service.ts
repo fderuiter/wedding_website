@@ -27,7 +27,6 @@ import {
 } from './utils/invitation';
 import {
   normalizeMealOptions,
-  normalizeCustomQuestions,
   normalizeMealSelections,
   normalizeCustomAnswers,
   normalizePlusOneNames,
@@ -1259,24 +1258,313 @@ function areLikelySameHouseholdPerson(
   return false;
 }
 
-function buildMealSummaryFromEntries(
-  entries: Array<{
-    subEventTitle: string;
-    selections: Array<{ attendee: string; label: string; dietaryTags: string[] }>;
-  }>
-): string {
-  return entries
-    .map((entry) => {
-      const inner = entry.selections
-        .map((sel) =>
-          sel.dietaryTags.length > 0
-            ? `${sel.attendee}: ${sel.label} (${sel.dietaryTags.join(', ')})`
-            : `${sel.attendee}: ${sel.label}`
+interface ReconcileSubEventRsvpTxClient {
+  $executeRaw?: (query: Prisma.Sql) => Promise<number>;
+  $queryRaw?: (query: Prisma.Sql) => Promise<unknown>;
+  householdMember?: {
+    findMany?: (args: {
+      where: { invitationCodeId: string | { in: string[] } };
+      orderBy?: { displayOrder: 'asc' };
+    }) => Promise<HouseholdMemberDTO[]>;
+  };
+  subEventRsvp?: {
+    findMany?: (args: {
+      where: { invitationCodeId: string | { in: string[] } };
+      orderBy?: { createdAt: 'asc' } | Array<Record<string, 'asc' | 'desc'>>;
+    }) => Promise<
+      Array<{
+        id: string;
+        invitationCodeId: string;
+        subEventId: string;
+        status: string;
+        plusOneCount: number;
+        mealSelections?: unknown;
+        plusOneNames?: unknown;
+        memberRsvps?: Array<{
+          id?: string;
+          subEventRsvpId?: string;
+          householdMemberId: string;
+          status: string;
+          mealOptionId?: string | null;
+        }>;
+      }>
+    >;
+    update?: (args: { where: { id: string }; data: Record<string, unknown> }) => Promise<unknown>;
+  };
+  subEventMemberRsvp?: {
+    findMany?: (args: {
+      where: { subEventRsvpId: { in: string[] } };
+    }) => Promise<
+      Array<{
+        id: string;
+        subEventRsvpId: string;
+        householdMemberId: string;
+        status: string;
+        mealOptionId: string | null;
+      }>
+    >;
+  };
+}
+
+export interface LegacyCompanionSyncHint {
+  oldCompanion0: string;
+  nextCompanion0: string;
+}
+
+export interface ReconcileSubEventRsvpsOptions {
+  legacyCompanionSyncByInviteId?: Map<string, LegacyCompanionSyncHint>;
+}
+
+function arraysEqualStrings(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Recomputes parent SubEventRsvp fields (`status`, `plusOneCount`, `plusOneNames`, `mealSelections`)
+ * from surviving SubEventMemberRsvp + HouseholdMember rows inside an active transaction.
+ *
+ * Returns the deduplicated list of invitationCodeIds that currently have at least one SubEventRsvp
+ * row so callers can safely invoke `SubEventService.resyncInvitationCodesByIds` without clearing
+ * non-RSVP invitation codes.
+ */
+export async function reconcileSubEventRsvpsFromMembersInTx(
+  client: unknown,
+  invitationCodeIds: ReadonlyArray<string>,
+  options?: ReconcileSubEventRsvpsOptions
+): Promise<{ affectedInvitationCodeIds: string[]; updatedRsvpCount: number }> {
+  const uniqueIds = Array.from(new Set(invitationCodeIds.filter(Boolean)));
+  const typedClient = client as ReconcileSubEventRsvpTxClient | null | undefined;
+  if (
+    uniqueIds.length === 0 ||
+    typeof typedClient?.subEventRsvp?.findMany !== 'function'
+  ) {
+    return { affectedInvitationCodeIds: [], updatedRsvpCount: 0 };
+  }
+
+  const rsvps = await typedClient.subEventRsvp.findMany({
+    where: {
+      invitationCodeId: uniqueIds.length === 1 ? uniqueIds[0] : { in: uniqueIds },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  if (!Array.isArray(rsvps) || rsvps.length === 0) {
+    return { affectedInvitationCodeIds: [], updatedRsvpCount: 0 };
+  }
+
+  const affectedInviteIdSet = new Set<string>();
+  const rsvpIds: string[] = [];
+  for (const rsvp of rsvps) {
+    const invId = rsvp.invitationCodeId ?? (uniqueIds.length === 1 ? uniqueIds[0] : '');
+    if (invId) {
+      affectedInviteIdSet.add(invId);
+    }
+    if (rsvp.id) {
+      rsvpIds.push(rsvp.id);
+    }
+  }
+  const affectedInvitationCodeIds = Array.from(affectedInviteIdSet);
+
+  const memberRsvpsByRsvpId = new Map<
+    string,
+    Array<{
+      householdMemberId: string;
+      status: string;
+      mealOptionId?: string | null;
+    }>
+  >();
+
+  if (
+    rsvpIds.length > 0 &&
+    typeof typedClient.subEventMemberRsvp?.findMany === 'function'
+  ) {
+    const memberRsvps = await typedClient.subEventMemberRsvp.findMany({
+      where: { subEventRsvpId: { in: rsvpIds } },
+    });
+    for (const mr of Array.isArray(memberRsvps) ? memberRsvps : []) {
+      const list = memberRsvpsByRsvpId.get(mr.subEventRsvpId) ?? [];
+      list.push(mr);
+      memberRsvpsByRsvpId.set(mr.subEventRsvpId, list);
+    }
+  } else {
+    for (const rsvp of rsvps) {
+      if (Array.isArray(rsvp.memberRsvps) && rsvp.memberRsvps.length > 0) {
+        memberRsvpsByRsvpId.set(rsvp.id, rsvp.memberRsvps);
+      }
+    }
+  }
+
+  const membersByInviteId = new Map<string, Map<string, HouseholdMemberDTO>>();
+  if (
+    affectedInvitationCodeIds.length > 0 &&
+    typeof typedClient.householdMember?.findMany === 'function'
+  ) {
+    const members = await typedClient.householdMember.findMany({
+      where: {
+        invitationCodeId:
+          affectedInvitationCodeIds.length === 1
+            ? affectedInvitationCodeIds[0]
+            : { in: affectedInvitationCodeIds },
+      },
+      orderBy: { displayOrder: 'asc' },
+    });
+    for (const member of Array.isArray(members) ? members : []) {
+      const invId =
+        member.invitationCodeId ??
+        (affectedInvitationCodeIds.length === 1 ? affectedInvitationCodeIds[0] : '');
+      if (!invId || !member.id) continue;
+      let map = membersByInviteId.get(invId);
+      if (!map) {
+        map = new Map<string, HouseholdMemberDTO>();
+        membersByInviteId.set(invId, map);
+      }
+      map.set(member.id, member);
+    }
+  }
+
+  const updates: MergeSubEventRsvpUpdateRow[] = [];
+  const resyncInvitationCodeIdSet = new Set<string>();
+
+  for (const rsvp of rsvps) {
+    const invId = rsvp.invitationCodeId ?? (uniqueIds.length === 1 ? uniqueIds[0] : '');
+    const rawMemberRsvps = memberRsvpsByRsvpId.get(rsvp.id) ?? [];
+
+    if (rawMemberRsvps.length > 0) {
+      if (invId) {
+        resyncInvitationCodeIdSet.add(invId);
+      }
+      const memberMap = membersByInviteId.get(invId);
+      const survivingEntries = rawMemberRsvps
+        .map((mr) => ({
+          mr,
+          member: memberMap?.get(mr.householdMemberId) ?? null,
+        }))
+        .filter((entry) => !memberMap || entry.member !== null)
+        .sort((a, b) => {
+          const aPrimary = a.member?.role === 'PRIMARY' ? 0 : 1;
+          const bPrimary = b.member?.role === 'PRIMARY' ? 0 : 1;
+          if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+          const aOrder = a.member?.displayOrder ?? 0;
+          const bOrder = b.member?.displayOrder ?? 0;
+          if (aOrder !== bOrder) return aOrder - bOrder;
+          return a.mr.householdMemberId.localeCompare(b.mr.householdMemberId);
+        });
+
+      const attendingEntries = survivingEntries.filter((e) => e.mr.status === 'attending');
+      const hasPendingEntry = survivingEntries.some((e) => e.mr.status === 'pending');
+      const hasDeclinedEntry = survivingEntries.some((e) => e.mr.status === 'declined');
+
+      const nextStatus: 'attending' | 'declined' | 'pending' =
+        attendingEntries.length > 0
+          ? 'attending'
+          : hasPendingEntry
+            ? 'pending'
+            : hasDeclinedEntry
+              ? 'declined'
+              : 'pending';
+      const nextPlusOneCount =
+        attendingEntries.length > 0 ? Math.max(0, attendingEntries.length - 1) : 0;
+      const nextPlusOneNames = attendingEntries
+        .filter(
+          (e) =>
+            e.member &&
+            e.member.role !== 'PRIMARY' &&
+            !isPlaceholderPlusOneName(e.member.fullName)
         )
-        .join('; ');
-      return entries.length > 1 ? `${entry.subEventTitle} — ${inner}` : inner;
-    })
-    .join(' | ');
+        .map((e) => e.member!.fullName);
+      const nextMealSelections = attendingEntries
+        .map((e) => (typeof e.mr.mealOptionId === 'string' ? e.mr.mealOptionId.trim() : ''))
+        .filter(Boolean);
+
+      const prevPlusOneNames = normalizePlusOneNames(rsvp.plusOneNames);
+      const prevMealSelections = normalizeMealSelections(rsvp.mealSelections);
+
+      if (
+        nextStatus !== rsvp.status ||
+        nextPlusOneCount !== (rsvp.plusOneCount ?? 0) ||
+        !arraysEqualStrings(nextPlusOneNames, prevPlusOneNames) ||
+        !arraysEqualStrings(nextMealSelections, prevMealSelections)
+      ) {
+        updates.push({
+          id: rsvp.id,
+          status: nextStatus,
+          plusOneCount: nextPlusOneCount,
+          plusOneNames: nextPlusOneNames,
+          mealSelections: nextMealSelections,
+        });
+      }
+    } else if (options?.legacyCompanionSyncByInviteId?.has(invId)) {
+      const hint = options.legacyCompanionSyncByInviteId.get(invId)!;
+      if (rsvp.status !== 'attending' || (rsvp.plusOneCount ?? 0) <= 0) continue;
+      const rNames = normalizePlusOneNames(rsvp.plusOneNames);
+      while (rNames.length < rsvp.plusOneCount) {
+        rNames.push('');
+      }
+      let changed = false;
+      if (hint.nextCompanion0) {
+        if (!rNames[0] || rNames[0] === hint.oldCompanion0) {
+          rNames[0] = hint.nextCompanion0;
+          changed = true;
+        }
+      } else if (rNames[0] && (!hint.oldCompanion0 || rNames[0] === hint.oldCompanion0)) {
+        rNames[0] = '';
+        changed = true;
+      }
+      if (changed) {
+        updates.push({
+          id: rsvp.id,
+          plusOneNames: rNames,
+        });
+        if (invId && normalizeMealSelections(rsvp.mealSelections).length > 0) {
+          resyncInvitationCodeIdSet.add(invId);
+        }
+      }
+    }
+  }
+
+  if (updates.length > 0) {
+    await flushSubEventRsvpUpdatesInTx(typedClient, updates);
+  }
+
+  return {
+    affectedInvitationCodeIds: Array.from(resyncInvitationCodeIdSet),
+    updatedRsvpCount: updates.length,
+  };
+}
+
+async function reconcileAndResyncInvitationRsvpsInTx(
+  tx: unknown,
+  invitationCodeIds: ReadonlyArray<string>,
+  author: string,
+  options?: ReconcileSubEventRsvpsOptions
+): Promise<Map<string, Partial<InvitationCodeDTO>>> {
+  const resyncedById = new Map<string, Partial<InvitationCodeDTO>>();
+  const { affectedInvitationCodeIds } = await reconcileSubEventRsvpsFromMembersInTx(
+    tx,
+    invitationCodeIds,
+    options
+  );
+  if (affectedInvitationCodeIds.length === 0) {
+    return resyncedById;
+  }
+
+  const { SubEventService } = await import('@/features/sub-events');
+  const subEventService = new SubEventService(tx);
+  const resyncedRecords = await subEventService.resyncInvitationCodesByIds(
+    affectedInvitationCodeIds,
+    author,
+    { preserveInviteDietaryNotes: true }
+  );
+  for (const rec of Array.isArray(resyncedRecords) ? resyncedRecords : []) {
+    if (rec && typeof rec === 'object' && typeof (rec as { id?: unknown }).id === 'string') {
+      resyncedById.set((rec as { id: string }).id, rec as Partial<InvitationCodeDTO>);
+    }
+  }
+  return resyncedById;
 }
 
 const RESERVED_BATCH_UPDATE_RSVP_KEYS = new Set([
@@ -1555,38 +1843,21 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         }
       }
 
-      const touchesSyncedIdentityFields =
-        'guestName' in processedData ||
-        'plusOneFirstName' in processedData ||
-        'plusOneLastName' in processedData ||
-        'plusOneAllocations' in processedData ||
-        'extraFields' in processedData;
+      const hasExplicitPlusOneColumns =
+        'plusOneFirstName' in processedData || 'plusOneLastName' in processedData;
+      let legacyCompanionSyncByInviteId: Map<string, LegacyCompanionSyncHint> | undefined;
 
-      if (touchesSyncedIdentityFields && typeof txRepo.client?.invitationCode?.findUnique === 'function') {
+      if (
+        hasExplicitPlusOneColumns &&
+        typeof txRepo.client?.invitationCode?.findUnique === 'function'
+      ) {
         const existingInvite = await txRepo.client.invitationCode.findUnique({
           where: { id },
         });
-        const dbRsvps =
-          typeof txRepo.client?.subEventRsvp?.findMany === 'function'
-            ? await txRepo.client.subEventRsvp.findMany({
-              where: { invitationCodeId: id },
-              include: { subEvent: true },
-              orderBy: { createdAt: 'asc' },
-            })
-            : [];
-
-        const oldGuestName =
-          typeof existingInvite?.guestName === 'string' ? existingInvite.guestName.trim() : '';
-        const nextGuestName =
-          typeof processedData.guestName === 'string' && processedData.guestName.trim()
-            ? processedData.guestName.trim()
-            : oldGuestName;
         const oldCompanion0 = [existingInvite?.plusOneFirstName, existingInvite?.plusOneLastName]
           .filter(Boolean)
           .join(' ')
           .trim();
-        const hasExplicitPlusOneColumns =
-          'plusOneFirstName' in processedData || 'plusOneLastName' in processedData;
         const nextFirst =
           'plusOneFirstName' in processedData
             ? (processedData.plusOneFirstName as string | null)
@@ -1596,266 +1867,16 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             ? (processedData.plusOneLastName as string | null)
             : (existingInvite?.plusOneLastName ?? null);
         const nextCompanion0 = [nextFirst, nextLast].filter(Boolean).join(' ').trim();
-
-        const hadStructuredDbRsvp =
-          Array.isArray(dbRsvps) &&
-          dbRsvps.some(
-            (r) =>
-              normalizePlusOneNames(r.plusOneNames).length > 0 ||
-              normalizeMealSelections(r.mealSelections).some(Boolean) ||
-              Object.keys(normalizeCustomAnswers(r.customAnswers)).length > 0
-          );
-
-        if (
-          hasExplicitPlusOneColumns &&
-          Array.isArray(dbRsvps) &&
-          dbRsvps.length > 0 &&
-          typeof txRepo.client?.subEventRsvp?.update === 'function'
-        ) {
-          for (const rsvp of dbRsvps) {
-            if (rsvp.status !== 'attending' || (rsvp.plusOneCount ?? 0) <= 0) continue;
-            const rNames = normalizePlusOneNames(rsvp.plusOneNames);
-            while (rNames.length < rsvp.plusOneCount) {
-              rNames.push('');
-            }
-            let rsvpNamesChanged = false;
-            if (nextCompanion0) {
-              if (!rNames[0] || rNames[0] === oldCompanion0) {
-                rNames[0] = nextCompanion0;
-                rsvpNamesChanged = true;
-              }
-            } else if (rNames[0] && (!oldCompanion0 || rNames[0] === oldCompanion0)) {
-              rNames[0] = '';
-              rsvpNamesChanged = true;
-            }
-            if (rsvpNamesChanged) {
-              rsvp.plusOneNames = rNames;
-              await txRepo.client.subEventRsvp.update({
-                where: { id: rsvp.id },
-                data: { plusOneNames: rNames },
-              });
-            }
-          }
-        }
-
-        const baseExtra =
-          processedData.extraFields !== undefined
-            ? parseExtraObject(processedData.extraFields)
-            : parseExtraObject(existingInvite?.extraFields);
-
-        const hasStructuredProjectionExtra =
-          Array.isArray(baseExtra.plusOneNames) ||
-          Array.isArray(baseExtra.mealSelections) ||
-          typeof baseExtra.mealSummary === 'string' ||
-          Array.isArray(baseExtra.customAnswers) ||
-          typeof baseExtra.customAnswersSummary === 'string' ||
-          'plusOneCount' in baseExtra ||
-          Array.isArray(baseExtra.eventRsvps);
-
-        if (
-          Array.isArray(dbRsvps) &&
-          dbRsvps.length > 0 &&
-          (hadStructuredDbRsvp || hasStructuredProjectionExtra)
-        ) {
-          const collectedPlusOneNames: string[] = [];
-          for (const r of dbRsvps) {
-            if (r.status !== 'attending' || (r.plusOneCount ?? 0) <= 0) continue;
-            const names = normalizePlusOneNames(r.plusOneNames).slice(0, r.plusOneCount);
-            for (const name of names) {
-              if (name && !collectedPlusOneNames.includes(name)) {
-                collectedPlusOneNames.push(name);
-              }
-            }
-          }
-          const maxAttendingPlusOnes = dbRsvps.reduce(
-            (max: number, r) =>
-              r.status === 'attending' ? Math.max(max, Math.max(0, r.plusOneCount ?? 0)) : max,
-            0
-          );
-          let syncedPlusOneNames = collectedPlusOneNames;
-          if (maxAttendingPlusOnes === 0) {
-            syncedPlusOneNames = [];
-          } else if (syncedPlusOneNames.length === 0 && nextCompanion0) {
-            syncedPlusOneNames = [nextCompanion0];
-          }
-
-          const dietaryTagSet = new Set<string>();
-          const structuredMeals: Array<{
-            subEventId: string;
-            subEventTitle: string;
-            selections: Array<{
-              attendee: string;
-              optionId: string;
-              label: string;
-              dietaryTags: string[];
-            }>;
-          }> = [];
-          const structuredAnswers: Array<{
-            subEventId: string;
-            subEventTitle: string;
-            answers: Array<{ questionId: string; prompt: string; answer: string }>;
-          }> = [];
-
-          for (const r of dbRsvps) {
-            if (r.status !== 'attending') continue;
-            const evtTitle = r.subEvent?.title || 'Event';
-            const evtMealOpts = normalizeMealOptions(r.subEvent?.mealOptions);
-            const evtQuestions = normalizeCustomQuestions(r.subEvent?.customQuestions);
-            const rMeals = normalizeMealSelections(r.mealSelections);
-            const rNames = normalizePlusOneNames(r.plusOneNames);
-            const rAnswers = normalizeCustomAnswers(r.customAnswers);
-
-            if (rMeals.some(Boolean)) {
-              const optMap = new Map(evtMealOpts.map((o) => [o.id, o]));
-              const resolvedSelections: Array<{
-                attendee: string;
-                optionId: string;
-                label: string;
-                dietaryTags: string[];
-              }> = [];
-              rMeals.forEach((optId, idx) => {
-                if (!optId) return;
-                const opt = optMap.get(optId);
-                const label = opt?.label || optId;
-                const tags = opt?.dietaryTags ?? [];
-                tags.forEach((t) => dietaryTagSet.add(t));
-                const attendee =
-                  idx === 0
-                    ? nextGuestName || 'Primary Guest'
-                    : rNames[idx - 1] || syncedPlusOneNames[idx - 1] || `Plus-One #${idx}`;
-                resolvedSelections.push({
-                  attendee,
-                  optionId: optId,
-                  label,
-                  dietaryTags: tags,
-                });
-              });
-              if (resolvedSelections.length > 0) {
-                structuredMeals.push({
-                  subEventId: r.subEventId,
-                  subEventTitle: evtTitle,
-                  selections: resolvedSelections,
-                });
-              }
-            }
-
-            if (Object.keys(rAnswers).length > 0) {
-              const qMap = new Map(evtQuestions.map((q) => [q.id, q]));
-              const resolvedAnswers: Array<{
-                questionId: string;
-                prompt: string;
-                answer: string;
-              }> = [];
-              for (const [qId, ans] of Object.entries(rAnswers)) {
-                if (!ans) continue;
-                resolvedAnswers.push({
-                  questionId: qId,
-                  prompt: qMap.get(qId)?.prompt || qId,
-                  answer: ans,
-                });
-              }
-              if (resolvedAnswers.length > 0) {
-                structuredAnswers.push({
-                  subEventId: r.subEventId,
-                  subEventTitle: evtTitle,
-                  answers: resolvedAnswers,
-                });
-              }
-            }
-          }
-
-          const customAnswersSummary = structuredAnswers
-            .map((entry) => {
-              const inner = entry.answers.map((ans) => `${ans.prompt}: ${ans.answer}`).join('; ');
-              return structuredAnswers.length > 1 ? `${entry.subEventTitle} — ${inner}` : inner;
-            })
-            .join(' | ');
-
-          processedData.extraFields = {
-            ...baseExtra,
-            plusOneCount: maxAttendingPlusOnes,
-            plusOneNames: syncedPlusOneNames,
-            dietaryTags: Array.from(dietaryTagSet),
-            mealSelections: structuredMeals,
-            mealSummary: buildMealSummaryFromEntries(structuredMeals),
-            customAnswers: structuredAnswers,
-            customAnswersSummary,
-          } as Prisma.InputJsonValue;
-        } else if (hasStructuredProjectionExtra) {
-          const nextExtra: Record<string, unknown> = { ...baseExtra };
-          let nextNames = Array.isArray(baseExtra.plusOneNames)
-            ? baseExtra.plusOneNames
-              .filter((n): n is string => typeof n === 'string')
-              .map((n) => n.trim())
-              .filter(Boolean)
-            : [];
-
-          if (hasExplicitPlusOneColumns) {
-            if (nextCompanion0) {
-              if (nextNames.length === 0) {
-                nextNames = [nextCompanion0];
-              } else {
-                nextNames = [
-                  nextCompanion0,
-                  ...nextNames.slice(1).filter((n) => n !== nextCompanion0),
-                ];
-              }
-            } else if (nextNames.length > 0 && (!oldCompanion0 || nextNames[0] === oldCompanion0)) {
-              nextNames = nextNames.slice(1);
-            }
-            nextExtra.plusOneNames = nextNames;
-            if (typeof nextExtra.plusOneCount === 'number' && nextNames.length > nextExtra.plusOneCount) {
-              nextExtra.plusOneCount = nextNames.length;
-            }
-          }
-
-          if (Array.isArray(baseExtra.mealSelections)) {
-            const updatedMealEntries = baseExtra.mealSelections
-              .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
-              .map((entry) => {
-                const subEventTitle =
-                  typeof entry.subEventTitle === 'string' ? entry.subEventTitle : 'Event';
-                const rawSelections = Array.isArray(entry.selections) ? entry.selections : [];
-                const updatedSelections = rawSelections
-                  .filter((sel): sel is Record<string, unknown> => Boolean(sel && typeof sel === 'object'))
-                  .map((sel, idx) => {
-                    let attendee = typeof sel.attendee === 'string' ? sel.attendee : '';
-                    if (idx === 0 && nextGuestName) {
-                      if (!attendee || attendee === oldGuestName || attendee === 'Primary Guest') {
-                        attendee = nextGuestName;
-                      }
-                    } else if (idx > 0 && nextNames[idx - 1]) {
-                      attendee = nextNames[idx - 1];
-                    }
-                    const label = typeof sel.label === 'string' ? sel.label : '';
-                    const dietaryTags = Array.isArray(sel.dietaryTags)
-                      ? sel.dietaryTags.filter((t): t is string => typeof t === 'string')
-                      : [];
-                    return {
-                      ...sel,
-                      attendee,
-                      label,
-                      dietaryTags,
-                    };
-                  });
-                return {
-                  ...entry,
-                  subEventTitle,
-                  selections: updatedSelections,
-                };
-              });
-
-            nextExtra.mealSelections = updatedMealEntries;
-            nextExtra.mealSummary = buildMealSummaryFromEntries(updatedMealEntries);
-          }
-
-          processedData.extraFields = nextExtra as Prisma.InputJsonValue;
-        }
+        legacyCompanionSyncByInviteId = new Map([
+          [id, { oldCompanion0, nextCompanion0 }],
+        ]);
       }
 
       const record = await txRepo.update(id, processedData);
 
+      let didMutateHouseholdIdentity = false;
       if (normalizedMembers && normalizedMembers.length > 0) {
+        didMutateHouseholdIdentity = true;
         const syncedMembers = await reconcileHouseholdMembersInTx(
           txRepo.client,
           record.id,
@@ -1880,6 +1901,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           'tableId' in processedData ||
           'seatNumber' in processedData)
       ) {
+        didMutateHouseholdIdentity = true;
         const existingMembers: HouseholdMemberDTO[] = await txRepo.client.householdMember.findMany({
           where: { invitationCodeId: record.id },
           orderBy: { displayOrder: 'asc' },
@@ -1902,6 +1924,31 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           Object.assign(record, projected.record);
         } else if (projected?.members) {
           record.members = projected.members;
+        }
+      }
+
+      const touchesSyncedIdentityFields =
+        didMutateHouseholdIdentity ||
+        'guestName' in processedData ||
+        'plusOneFirstName' in processedData ||
+        'plusOneLastName' in processedData ||
+        'plusOneAllocations' in processedData ||
+        'extraFields' in processedData;
+
+      if (touchesSyncedIdentityFields) {
+        const resyncedById = await reconcileAndResyncInvitationRsvpsInTx(
+          txRepo.client,
+          [record.id],
+          author,
+          { legacyCompanionSyncByInviteId }
+        );
+        const resynced = resyncedById.get(record.id);
+        if (resynced) {
+          const preservedMembers = record.members;
+          Object.assign(record, resynced);
+          if (preservedMembers) {
+            record.members = preservedMembers;
+          }
         }
       }
 
@@ -2047,6 +2094,22 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             if (projected) {
               Object.assign(rec, projected.scalars);
               rec.members = projected.members;
+            }
+          }
+
+          const resyncedById = await reconcileAndResyncInvitationRsvpsInTx(
+            txRepo.client,
+            validIds,
+            author
+          );
+          for (const rec of validRecords) {
+            const resynced = resyncedById.get(rec.id);
+            if (resynced) {
+              const preservedMembers = rec.members;
+              Object.assign(rec, resynced);
+              if (preservedMembers) {
+                rec.members = preservedMembers;
+              }
             }
           }
         }
@@ -2532,6 +2595,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             existingMembersByInviteId
           );
           await projectHouseholdScalarsBatchInTx(tx, refreshedById, reconciledByInviteId);
+          await reconcileAndResyncInvitationRsvpsInTx(tx, updatedIds, author);
         }
       }
 

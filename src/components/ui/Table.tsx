@@ -5,6 +5,11 @@ export interface TableProps extends React.ComponentPropsWithRef<'table'> {
   containerClassName?: string;
   containerAriaLabel?: string;
   containerProps?: React.HTMLAttributes<HTMLDivElement>;
+  /**
+   * Sets CSS `scroll-padding-left` on the scrollable region so sticky left
+   * columns never obscure keyboard-focused cells (WCAG 2.2 SC 2.4.11).
+   */
+  scrollPaddingLeft?: string;
 }
 
 const EXPLICIT_POSITION_CLASS_RE = /(?:^|\s)!?(?:static|fixed|absolute|relative|sticky)(?:\s|$)/;
@@ -31,10 +36,16 @@ export function Table({
   containerClassName,
   containerAriaLabel,
   containerProps,
+  scrollPaddingLeft,
   ref,
   ...props
 }: TableProps) {
-  const { onKeyDown: containerOnKeyDown, className: containerPropsClassName, ...restContainerProps } = containerProps || {};
+  const {
+    onKeyDown: containerOnKeyDown,
+    className: containerPropsClassName,
+    style: containerPropsStyle,
+    ...restContainerProps
+  } = containerProps || {};
   const mergedCustomContainerClass = cn(containerClassName, containerPropsClassName);
   const containerPositionClass =
     mergedCustomContainerClass && EXPLICIT_POSITION_CLASS_RE.test(mergedCustomContainerClass)
@@ -119,6 +130,14 @@ export function Table({
       aria-label={ariaLabelledBy ? undefined : ariaLabel}
       aria-labelledby={ariaLabelledBy}
       {...restContainerProps}
+      style={
+        scrollPaddingLeft || containerPropsStyle
+          ? {
+            ...(scrollPaddingLeft ? { scrollPaddingLeft } : {}),
+            ...containerPropsStyle,
+          }
+          : undefined
+      }
       onKeyDown={handleKeyDown}
       className={cn(
         containerPositionClass,

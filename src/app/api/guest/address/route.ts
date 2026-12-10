@@ -15,8 +15,10 @@ import {
   OPEN_PLUS_ONE_PLACEHOLDER,
   deriveHouseholdMembersFromInvitation,
   isPlaceholderPlusOneName,
+  reconcileSubEventRsvpsFromMembersInTx,
   type HouseholdMemberDTO,
 } from '@/features/registry';
+import { SubEventService } from '@/features/sub-events';
 import { mergeDietaryNotes, splitMemberFullName } from '@/utils/invitationValidation';
 
 interface HouseholdMemberDelegate {
@@ -385,6 +387,7 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
   let resolvedMembers: HouseholdMemberDTO[] | undefined;
   const membersToUpdate: HouseholdMemberDTO[] = [];
   const membersToInsert: Array<{ index: number; member: HouseholdMemberDTO }> = [];
+  let didMemberNamesChange = false;
 
   if (submittedMembers && submittedMembers.length > 0) {
     const dbMembers =
@@ -496,6 +499,14 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
         dietaryNotes: nextDietary,
       };
 
+      if (
+        updatedMember.fullName !== member.fullName ||
+        updatedMember.firstName !== member.firstName ||
+        updatedMember.lastName !== member.lastName
+      ) {
+        didMemberNamesChange = true;
+      }
+
       const nextIndex = nextMembers.length;
       nextMembers.push(updatedMember);
 
@@ -606,10 +617,34 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
         }
       }
 
-      return tx.invitationCode.update({
+      const updatedInvite = await tx.invitationCode.update({
         where: { code: session.code.toUpperCase() },
         data: updateData,
       });
+
+      if (didMemberNamesChange && existing.id) {
+        const { affectedInvitationCodeIds } = await reconcileSubEventRsvpsFromMembersInTx(tx, [
+          existing.id,
+        ]);
+        if (affectedInvitationCodeIds.length > 0) {
+          const subEventService = new SubEventService(tx);
+          const resynced = await subEventService.resyncInvitationCodesByIds(
+            affectedInvitationCodeIds,
+            updatedInvite.guestName || existing.guestName || 'Guest'
+          );
+          const resyncedMatch = Array.isArray(resynced)
+            ? resynced.find((row) => row?.id === existing.id)
+            : undefined;
+          if (resyncedMatch) {
+            return {
+              ...updatedInvite,
+              ...resyncedMatch,
+            };
+          }
+        }
+      }
+
+      return updatedInvite;
     }
   );
 

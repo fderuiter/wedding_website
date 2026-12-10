@@ -525,4 +525,75 @@ describe('SubEventService.getRsvpOverviewCounts (unit & PostgreSQL integration)'
       `[overview-summary benchmark] before: ${beforeCapture.dataStatements.length} queries in ${beforeCapture.elapsedMs.toFixed(2)}ms | after: ${afterCapture.dataStatements.length} queries in ${afterCapture.elapsedMs.toFixed(2)}ms`
     );
   });
+
+  it('counts stale parent SubEventRsvp.status=attending with all declined memberRsvps as declined while preserving legacy member_rsvp_total=0 attending rows', async () => {
+    const ceremony = await prismaClient.subEvent.create({ data: { title: 'Ceremony' } });
+
+    // Stale parent row: parent status='attending', but every SubEventMemberRsvp is 'declined'
+    const staleInvite = await prismaClient.invitationCode.create({
+      data: {
+        code: 'STALE-ATT',
+        guestName: 'Stale Primary',
+        used: true,
+        plusOneAllocations: 1,
+        members: {
+          create: [
+            { fullName: 'Stale Primary', role: 'PRIMARY', displayOrder: 0 },
+          ],
+        },
+      },
+      include: { members: true },
+    });
+    await prismaClient.subEventRsvp.create({
+      data: {
+        subEventId: ceremony.id,
+        invitationCodeId: staleInvite.id,
+        status: 'attending',
+        plusOneCount: 1,
+        memberRsvps: {
+          create: [
+            { householdMemberId: staleInvite.members[0].id, status: 'declined' },
+          ],
+        },
+      },
+    });
+
+    // Legacy row: member_rsvp_total = 0 and parent status = 'attending'
+    const legacyInvite = await prismaClient.invitationCode.create({
+      data: {
+        code: 'LEGACY-ATT',
+        guestName: 'Legacy Primary',
+        used: true,
+        plusOneAllocations: 1,
+      },
+    });
+    await prismaClient.subEventRsvp.create({
+      data: {
+        subEventId: ceremony.id,
+        invitationCodeId: legacyInvite.id,
+        status: 'attending',
+        plusOneCount: 1,
+      },
+    });
+
+    const [rawCounts, fallbackCounts, fullSummary] = await Promise.all([
+      service.getRsvpOverviewCounts(),
+      fallbackService.getRsvpOverviewCounts(),
+      service.getRsvpSummary(),
+    ]);
+
+    const expected: OverviewRsvpSummary = {
+      totalInvitations: 2,
+      attendingHouseholds: 1,
+      declinedHouseholds: 1,
+      pendingHouseholds: 0,
+      attendingHeadcount: 2,
+      declinedHeadcount: 2,
+      pendingHeadcount: 0,
+    };
+
+    expect(rawCounts).toEqual(expected);
+    expect(fallbackCounts).toEqual(expected);
+    expect(pickOverviewCounts(fullSummary.global)).toEqual(expected);
+  });
 });

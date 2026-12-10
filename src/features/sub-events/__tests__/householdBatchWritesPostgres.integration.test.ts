@@ -17,6 +17,7 @@ import {
   GET as guestAddressGet,
   PUT as guestAddressPut,
 } from '@/app/api/guest/address/route';
+import { InvitationCodeAdminService } from '@/features/registry';
 import { SubEventService } from '../service';
 
 interface RecordedWireStatement {
@@ -633,5 +634,226 @@ describe('Household batch writes PostgreSQL wire-level integration', () => {
       orderBy: { displayOrder: 'asc' },
     });
     expect(materializedRows).toHaveLength(6);
+  });
+
+  it('reconciles SubEventRsvp fields and InvitationCode.extraFields.mealSummary in-transaction when removing an attending companion via update, updateBatch, and importBatch', async () => {
+    const adminService = new InvitationCodeAdminService();
+    const reception = await prisma.subEvent.create({
+      data: {
+        title: 'Reception Dinner',
+        isPrivate: false,
+        mealOptions: [
+          { id: 'meal-steak', label: 'Filet Mignon' },
+          { id: 'meal-veg', label: 'Mushroom Risotto' },
+        ],
+      },
+    });
+
+    const seedDeclinedPrimaryAttendingCompanion = async (code: string, primaryName: string, companionName: string) => {
+      const invite = await prisma.invitationCode.create({
+        data: {
+          code,
+          guestName: primaryName,
+          used: true,
+          plusOneAllocations: 1,
+          plusOneFirstName: companionName.split(' ')[0],
+          plusOneLastName: companionName.split(' ')[1] ?? '',
+          extraFields: {
+            plusOneNames: [companionName],
+            mealSummary: `Reception Dinner: ${companionName}: Mushroom Risotto`,
+          },
+          isSample: false,
+          members: {
+            create: [
+              { fullName: primaryName, role: 'PRIMARY', displayOrder: 0, seatNumber: 1 },
+              { fullName: companionName, role: 'COMPANION', displayOrder: 1, seatNumber: 2 },
+            ],
+          },
+        },
+        include: { members: { orderBy: { displayOrder: 'asc' } } },
+      });
+
+      await prisma.subEventRsvp.create({
+        data: {
+          subEventId: reception.id,
+          invitationCodeId: invite.id,
+          status: 'attending',
+          plusOneCount: 1,
+          plusOneNames: [companionName],
+          mealSelections: ['meal-veg'],
+          memberRsvps: {
+            create: [
+              { householdMemberId: invite.members[0].id, status: 'declined', mealOptionId: null },
+              { householdMemberId: invite.members[1].id, status: 'attending', mealOptionId: 'meal-veg' },
+            ],
+          },
+        },
+      });
+
+      return invite;
+    };
+
+    // 1. InvitationCodeAdminService.update
+    const invUpdate = await seedDeclinedPrimaryAttendingCompanion('REC-UPD', 'Alice Primary', 'Bob Companion');
+    await adminService.update(invUpdate.id, {
+      guestName: 'Alice Primary',
+      plusOneAllocations: 0,
+      plusOneFirstName: '',
+      plusOneLastName: '',
+      extraFields: { plusOneNames: [] },
+    });
+
+    const rsvpAfterUpdate = await prisma.subEventRsvp.findUniqueOrThrow({
+      where: {
+        subEventId_invitationCodeId: { subEventId: reception.id, invitationCodeId: invUpdate.id },
+      },
+    });
+    const inviteAfterUpdate = await prisma.invitationCode.findUniqueOrThrow({ where: { id: invUpdate.id } });
+    expect(rsvpAfterUpdate.status).toBe('declined');
+    expect(rsvpAfterUpdate.plusOneCount).toBe(0);
+    expect(rsvpAfterUpdate.plusOneNames).toEqual([]);
+    expect(rsvpAfterUpdate.mealSelections).toEqual([]);
+    expect((inviteAfterUpdate.extraFields as Record<string, unknown>)?.mealSummary || '').toBe('');
+
+    // 2. InvitationCodeAdminService.updateBatch
+    const invBatch = await seedDeclinedPrimaryAttendingCompanion('REC-BATCH', 'Cara Primary', 'Dan Companion');
+    await adminService.updateBatch([invBatch.id], {
+      plusOneAllocations: 0,
+    });
+
+    const rsvpAfterBatch = await prisma.subEventRsvp.findUniqueOrThrow({
+      where: {
+        subEventId_invitationCodeId: { subEventId: reception.id, invitationCodeId: invBatch.id },
+      },
+    });
+    const inviteAfterBatch = await prisma.invitationCode.findUniqueOrThrow({ where: { id: invBatch.id } });
+    expect(rsvpAfterBatch.status).toBe('declined');
+    expect(rsvpAfterBatch.plusOneCount).toBe(0);
+    expect(rsvpAfterBatch.plusOneNames).toEqual([]);
+    expect(rsvpAfterBatch.mealSelections).toEqual([]);
+    expect((inviteAfterBatch.extraFields as Record<string, unknown>)?.mealSummary || '').toBe('');
+
+    // 3. InvitationCodeAdminService.importBatch (update strategy)
+    const invImport = await seedDeclinedPrimaryAttendingCompanion('REC-IMPORT', 'Eva Primary', 'Finn Companion');
+    await adminService.importBatch(
+      [
+        {
+          code: 'REC-IMPORT',
+          guestName: 'Eva Primary',
+          plusOneAllocations: 0,
+          plusOneFirstName: '',
+          plusOneLastName: '',
+        },
+      ],
+      'update'
+    );
+
+    const rsvpAfterImport = await prisma.subEventRsvp.findUniqueOrThrow({
+      where: {
+        subEventId_invitationCodeId: { subEventId: reception.id, invitationCodeId: invImport.id },
+      },
+    });
+    const inviteAfterImport = await prisma.invitationCode.findUniqueOrThrow({ where: { id: invImport.id } });
+    expect(rsvpAfterImport.status).toBe('declined');
+    expect(rsvpAfterImport.plusOneCount).toBe(0);
+    expect(rsvpAfterImport.plusOneNames).toEqual([]);
+    expect(rsvpAfterImport.mealSelections).toEqual([]);
+    expect((inviteAfterImport.extraFields as Record<string, unknown>)?.mealSummary || '').toBe('');
+  });
+
+  it('reconciles SubEventRsvp.plusOneNames and extraFields.mealSummary on PUT /api/guest/address companion rename without attributing meals to a declined primary guest', async () => {
+    const reception = await prisma.subEvent.create({
+      data: {
+        title: 'Reception Dinner',
+        isPrivate: false,
+        mealOptions: [
+          { id: 'meal-salmon', label: 'Herb Salmon' },
+          { id: 'meal-risotto', label: 'Mushroom Risotto' },
+        ],
+      },
+    });
+
+    const invite = await prisma.invitationCode.create({
+      data: {
+        code: 'RENAME-COMP',
+        guestName: 'Primary Declined',
+        used: true,
+        plusOneAllocations: 1,
+        plusOneFirstName: 'Old',
+        plusOneLastName: 'Companion',
+        extraFields: {
+          plusOneNames: ['Old Companion'],
+          mealSummary: 'Reception Dinner: Old Companion: Mushroom Risotto',
+        },
+        isSample: false,
+        members: {
+          create: [
+            { fullName: 'Primary Declined', role: 'PRIMARY', displayOrder: 0, seatNumber: 1 },
+            { fullName: 'Old Companion', role: 'COMPANION', displayOrder: 1, seatNumber: 2 },
+          ],
+        },
+      },
+      include: { members: { orderBy: { displayOrder: 'asc' } } },
+    });
+
+    await prisma.subEventRsvp.create({
+      data: {
+        subEventId: reception.id,
+        invitationCodeId: invite.id,
+        status: 'attending',
+        plusOneCount: 1,
+        plusOneNames: ['Old Companion'],
+        mealSelections: ['meal-risotto'],
+        memberRsvps: {
+          create: [
+            { householdMemberId: invite.members[0].id, status: 'declined', mealOptionId: null },
+            { householdMemberId: invite.members[1].id, status: 'attending', mealOptionId: 'meal-risotto' },
+          ],
+        },
+      },
+    });
+
+    const token = await signGuestInviteSessionToken({
+      code: invite.code,
+      guestName: invite.guestName,
+    });
+
+    const putReq = new NextRequest('http://localhost:3000/api/guest/address', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `${GUEST_INVITE_COOKIE}=${token}`,
+      },
+      body: JSON.stringify({
+        members: [
+          { id: invite.members[0].id, fullName: 'Primary Declined' },
+          { id: invite.members[1].id, fullName: 'Renamed Companion' },
+        ],
+      }),
+    });
+
+    const putRes = await guestAddressPut(putReq);
+    expect(putRes.status).toBe(200);
+
+    const updatedRsvp = await prisma.subEventRsvp.findUniqueOrThrow({
+      where: {
+        subEventId_invitationCodeId: { subEventId: reception.id, invitationCodeId: invite.id },
+      },
+    });
+    const updatedInvite = await prisma.invitationCode.findUniqueOrThrow({
+      where: { id: invite.id },
+    });
+
+    expect(updatedRsvp.status).toBe('attending');
+    // 1 attending member total -> plusOneCount = Math.max(0, 1 - 1) = 0
+    expect(updatedRsvp.plusOneCount).toBe(0);
+    expect(updatedRsvp.plusOneNames).toEqual(['Renamed Companion']);
+    expect(updatedRsvp.mealSelections).toEqual(['meal-risotto']);
+
+    const mealSummary = String((updatedInvite.extraFields as Record<string, unknown>)?.mealSummary ?? '');
+    expect(mealSummary).toContain('Renamed Companion');
+    expect(mealSummary).toContain('Mushroom Risotto');
+    expect(mealSummary).not.toContain('Old Companion');
+    expect(mealSummary).not.toContain('Primary Declined');
   });
 });

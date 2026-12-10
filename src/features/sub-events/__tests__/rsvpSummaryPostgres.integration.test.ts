@@ -695,4 +695,71 @@ describe('SubEventService.getRsvpSummary (PostgreSQL CTE vs Prisma fallback inte
     expect(rawSerialized).not.toContain('SAMPLE_SENTINEL');
     expect(fallbackSerialized).not.toContain('SAMPLE_SENTINEL');
   });
+
+  it('counts stale parent SubEventRsvp.status=attending with all declined memberRsvps as declined in both CTE and fallback paths while preserving legacy member_rsvp_total=0', async () => {
+    const ceremony = await prismaClient.subEvent.create({
+      data: {
+        title: 'Ceremony',
+        isPrivate: false,
+        mealOptions: [{ id: 'm-beef', label: 'Braised Beef' }],
+      },
+    });
+
+    const staleInvite = await prismaClient.invitationCode.create({
+      data: {
+        code: 'SUM-STALE',
+        guestName: 'Stale Guest',
+        used: true,
+        plusOneAllocations: 0,
+        members: {
+          create: [{ fullName: 'Stale Guest', role: 'PRIMARY', displayOrder: 0 }],
+        },
+      },
+      include: { members: true },
+    });
+    await prismaClient.subEventRsvp.create({
+      data: {
+        subEventId: ceremony.id,
+        invitationCodeId: staleInvite.id,
+        status: 'attending',
+        plusOneCount: 1,
+        memberRsvps: {
+          create: [{ householdMemberId: staleInvite.members[0].id, status: 'declined' }],
+        },
+      },
+    });
+
+    const legacyInvite = await prismaClient.invitationCode.create({
+      data: {
+        code: 'SUM-LEGACY',
+        guestName: 'Legacy Guest',
+        used: true,
+        plusOneAllocations: 1,
+      },
+    });
+    await prismaClient.subEventRsvp.create({
+      data: {
+        subEventId: ceremony.id,
+        invitationCodeId: legacyInvite.id,
+        status: 'attending',
+        plusOneCount: 1,
+        mealSelections: ['m-beef'],
+      },
+    });
+
+    const [rawSummary, fallbackSummary] = await Promise.all([
+      service.getRsvpSummary(),
+      fallbackService.getRsvpSummary(),
+    ]);
+
+    expect(rawSummary).toEqual(fallbackSummary);
+    expect(rawSummary.global.totalInvitations).toBe(2);
+    expect(rawSummary.global.attendingHouseholds).toBe(1);
+    expect(rawSummary.global.declinedHouseholds).toBe(1);
+    expect(rawSummary.global.pendingHouseholds).toBe(0);
+    expect(rawSummary.global.attendingHeadcount).toBe(2);
+    expect(rawSummary.global.declinedHeadcount).toBe(1);
+    expect(rawSummary.subEvents[0].attendingCount).toBe(1);
+    expect(rawSummary.subEvents[0].declinedCount).toBe(1);
+  });
 });
