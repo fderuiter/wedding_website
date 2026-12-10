@@ -1531,7 +1531,7 @@ describe('useSeatingState & seatingReducer', () => {
         await Promise.resolve();
       });
 
-      // 1. Reject moving Lucas to Full Table (capacity 1, already occupied)
+      // 1. Reject non-swap move of Lucas to Full Table (capacity 1, already occupied)
       let fullResult = true;
       await act(async () => {
         fullResult = await result.current.assignGuestToTable('g-rivera', 'tbl-full', undefined, {
@@ -1545,6 +1545,31 @@ describe('useSeatingState & seatingReducer', () => {
         'error'
       );
       mockAddToast.mockClear();
+
+      // 1b. Cross-table swap of Lucas into Full Table (capacity 1, occupied by Solo Guest at Seat 1) succeeds and preserves headcounts
+      let fullSwapResult = false;
+      await act(async () => {
+        fullSwapResult = await result.current.assignGuestToTable('g-rivera', 'tbl-full', 1, {
+          scope: 'attendee',
+          memberId: 'm-lucas',
+          swapWithSeatNumber: 1,
+        });
+      });
+      expect(fullSwapResult).toBe(true);
+      expect(
+        result.current.allGuests.find((g) => g.id === 'g-rivera')?.members?.find((m) => m.id === 'm-lucas')
+      ).toEqual(expect.objectContaining({ tableId: 'tbl-full', seatNumber: 1 }));
+      expect(
+        result.current.allGuests.find((g) => g.id === 'g-solo')?.members?.find((m) => m.id === 'm-solo')
+      ).toEqual(expect.objectContaining({ tableId: 'tbl-4', seatNumber: 3 }));
+      // Swap Lucas back to Table 4 Seat 3 so subsequent steps start from original layout
+      await act(async () => {
+        await result.current.assignGuestToTable('g-rivera', 'tbl-4', 3, {
+          scope: 'attendee',
+          memberId: 'm-lucas',
+          swapWithSeatNumber: 3,
+        });
+      });
 
       // 2. Move Lucas to Kids Table (auto-picks open Seat 2)
       let moveResult = false;

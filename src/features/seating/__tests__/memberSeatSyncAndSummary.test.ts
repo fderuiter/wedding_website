@@ -1193,4 +1193,269 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
       expect.objectContaining({ id: 'g-mia', tableId: 'tbl-4', seatNumber: 2 })
     );
   });
+
+  it('allows cross-table attendee swap into a full destination table while rejecting non-swap moves, landmark targets, and handling no-op moves', async () => {
+    const familyA = {
+      id: 'g-fam-a',
+      code: 'FAMA',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: 'tbl-a',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-fam-a', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: 'tbl-a', seatNumber: 1 },
+        { id: 'm-lucas', invitationCodeId: 'g-fam-a', fullName: 'Lucas Rivera', role: 'child', displayOrder: 1, tableId: 'tbl-a', seatNumber: 2 },
+      ],
+      subEventRsvps: [],
+    };
+    const guestB1 = {
+      id: 'g-b1',
+      code: 'GB1',
+      guestName: 'Mia Chen',
+      used: true,
+      tableId: 'tbl-full',
+      seatNumber: 1,
+      plusOneSeatNumbers: [],
+      members: [
+        { id: 'm-mia', invitationCodeId: 'g-b1', fullName: 'Mia Chen', role: 'child', displayOrder: 0, tableId: 'tbl-full', seatNumber: 1 },
+      ],
+      subEventRsvps: [],
+    };
+    const guestB2 = {
+      id: 'g-b2',
+      code: 'GB2',
+      guestName: 'Leo Park',
+      used: true,
+      tableId: 'tbl-full',
+      seatNumber: 2,
+      plusOneSeatNumbers: [],
+      members: [
+        { id: 'm-leo', invitationCodeId: 'g-b2', fullName: 'Leo Park', role: 'child', displayOrder: 0, tableId: 'tbl-full', seatNumber: 2 },
+      ],
+      subEventRsvps: [],
+    };
+
+    const tableA = {
+      id: 'tbl-a',
+      name: 'Table A',
+      shape: 'round',
+      capacity: 4,
+      isSample: false,
+      invitationCodes: [familyA],
+      householdMembers: [],
+    };
+    const fullTable = {
+      id: 'tbl-full',
+      name: 'Full Kids Table',
+      shape: 'round',
+      capacity: 2,
+      isSample: false,
+      invitationCodes: [guestB1, guestB2],
+      householdMembers: [],
+    };
+    const landmarkTable = {
+      id: 'tbl-stage',
+      name: 'Dance Floor',
+      shape: 'dance_floor',
+      capacity: 0,
+      isSample: false,
+      invitationCodes: [],
+      householdMembers: [],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findUnique: jest.fn().mockImplementation(async ({ where }: { where: { id: string } }) => {
+          if (where.id === 'g-fam-a') return familyA;
+          if (where.id === 'g-b1') return guestB1;
+          return guestB2;
+        }),
+        findMany: jest.fn().mockResolvedValue([familyA, guestB1, guestB2]),
+        update: jest.fn().mockImplementation(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+          ...(where.id === 'g-fam-a' ? familyA : where.id === 'g-b1' ? guestB1 : guestB2),
+          ...data,
+        })),
+      },
+      seatingTable: {
+        findUnique: jest.fn().mockImplementation(async ({ where }: { where: { id: string } }) => {
+          if (where.id === 'tbl-a') return tableA;
+          if (where.id === 'tbl-full') return fullTable;
+          return landmarkTable;
+        }),
+      },
+      householdMember: {
+        findMany: jest.fn().mockResolvedValue(familyA.members),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      $executeRaw: jest.fn().mockResolvedValue(2),
+    };
+
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+
+    // 1. Reject moving attendee to landmark
+    await expect(
+      service.assignSeat('g-fam-a', 'tbl-stage', 1, 'Admin', {
+        scope: 'attendee',
+        memberId: 'm-lucas',
+      })
+    ).rejects.toThrow(/Cannot assign guests to landmark/i);
+
+    // 2. Reject non-swap move to full table without open seat
+    await expect(
+      service.assignSeat('g-fam-a', 'tbl-full', null, 'Admin', {
+        scope: 'attendee',
+        memberId: 'm-lucas',
+      })
+    ).rejects.toThrow(/has reached its maximum capacity of 2/i);
+
+    // 3. No-op when moving member to their exact current table + seat
+    const noopResult = await service.assignSeat('g-fam-a', 'tbl-a', 2, 'Admin', {
+      scope: 'attendee',
+      memberId: 'm-lucas',
+    });
+    expect(noopResult).toBe(familyA);
+    expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+
+    // 4. Cross-table swap into FULL destination table succeeds and preserves headcounts (2 and 2)
+    const swapResult = await service.assignSeat('g-fam-a', 'tbl-full', 2, 'Admin', {
+      scope: 'attendee',
+      memberId: 'm-lucas',
+      swapWithSeatNumber: 2,
+    });
+    expect(swapResult.members.find((m: { id: string }) => m.id === 'm-lucas')).toEqual(
+      expect.objectContaining({ tableId: 'tbl-full', seatNumber: 2 })
+    );
+    expect(swapResult.displacedGuests?.[0]).toEqual(
+      expect.objectContaining({ id: 'g-b2', tableId: 'tbl-a', seatNumber: 2 })
+    );
+
+    const nextTableAGuests = [
+      swapResult as unknown as InvitationCodeDTO,
+      {
+        ...guestB2,
+        tableId: 'tbl-a',
+        seatNumber: 2,
+        members: [{ ...guestB2.members[0], tableId: 'tbl-a', seatNumber: 2 }],
+      } as unknown as InvitationCodeDTO,
+    ];
+    const nextFullTableGuests = [
+      guestB1 as unknown as InvitationCodeDTO,
+      swapResult as unknown as InvitationCodeDTO,
+    ];
+    expect(getGuestsHeadcount(nextTableAGuests, 'tbl-a')).toBe(2);
+    expect(getGuestsHeadcount(nextFullTableGuests, 'tbl-full')).toBe(2);
+  });
+
+  it('rejects duplicate memberIds, invalid seat numbers, capacity overflow, and duplicate claimed seats in restoreSeatAssignments', async () => {
+    const family = {
+      id: 'g-fam',
+      code: 'FAM1',
+      guestName: 'Elena Rivera',
+      used: true,
+      tableId: null,
+      seatNumber: null,
+      plusOneSeatNumbers: [],
+      members: [
+        { id: 'm-elena', invitationCodeId: 'g-fam', fullName: 'Elena Rivera', role: 'primary', displayOrder: 0, tableId: null, seatNumber: null },
+        { id: 'm-lucas', invitationCodeId: 'g-fam', fullName: 'Lucas Rivera', role: 'child', displayOrder: 1, tableId: null, seatNumber: null },
+      ],
+      subEventRsvps: [],
+    };
+    const smallTable = {
+      id: 'tbl-small',
+      name: 'Small Table',
+      shape: 'round',
+      capacity: 2,
+      isSample: false,
+      invitationCodes: [],
+      householdMembers: [],
+    };
+
+    const txMock = {
+      invitationCode: {
+        findMany: jest.fn().mockResolvedValue([family]),
+        update: jest.fn(),
+      },
+      seatingTable: {
+        findMany: jest.fn().mockResolvedValue([smallTable]),
+      },
+      householdMember: {
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      $executeRaw: jest.fn(),
+    };
+    mockedPrisma.$transaction.mockImplementation(async (cb: (tx: typeof txMock) => Promise<unknown>) =>
+      cb(txMock)
+    );
+
+    const service = new SeatingTableAdminService();
+
+    // Duplicate memberId
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-fam',
+          tableId: 'tbl-small',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-small', seatNumber: 1 },
+            { memberId: 'm-elena', tableId: 'tbl-small', seatNumber: 2 },
+          ],
+        },
+      ])
+    ).rejects.toThrow(/Duplicate member/i);
+
+    // Invalid seatNumber (0)
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-fam',
+          tableId: 'tbl-small',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-small', seatNumber: 0 },
+          ],
+        },
+      ])
+    ).rejects.toThrow(/positive integer/i);
+
+    // Seat exceeds table capacity
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-fam',
+          tableId: 'tbl-small',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-small', seatNumber: 5 },
+          ],
+        },
+      ])
+    ).rejects.toThrow(/exceeds capacity 2/i);
+
+    // Duplicate claimed seat across two members at the same table
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-fam',
+          tableId: 'tbl-small',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-small', seatNumber: 1 },
+            { memberId: 'm-lucas', tableId: 'tbl-small', seatNumber: 1 },
+          ],
+        },
+      ])
+    ).rejects.toThrow(/assigned to multiple attendees/i);
+
+    expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+    expect(txMock.householdMember.update).not.toHaveBeenCalled();
+  });
 });

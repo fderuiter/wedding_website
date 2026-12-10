@@ -513,8 +513,25 @@ function ManageSeatDialogContent({
     [targetTable.invitationCodes, targetTable.capacity, targetTable.id]
   );
 
-  const isAttendeeOrSingleSameTable =
-    scope === 'attendee' || (partySize === 1 && targetTable.id === sourceTable.id);
+  const isSingleAttendeeScope = scope === 'attendee' || partySize === 1;
+  const isTargetSameTable = targetTable.id === sourceTable.id;
+  const targetSeatedHeadcount = useMemo(
+    () => getGuestsHeadcount(targetTable.invitationCodes || [], targetTable.id),
+    [targetTable.invitationCodes, targetTable.id]
+  );
+  const targetOpenSeats = isSingleAttendeeScope
+    ? isTargetSameTable
+      ? targetTable.capacity - Math.max(0, targetSeatedHeadcount - 1)
+      : Math.max(0, targetTable.capacity - targetSeatedHeadcount)
+    : targetTable.capacity -
+      Math.max(
+        0,
+        targetSeatedHeadcount -
+          getGuestsHeadcount(
+            (targetTable.invitationCodes || []).filter((ic) => ic.id === occupant.guest.id),
+            targetTable.id
+          )
+      );
 
   const seatOptions = useMemo(() => {
     const options: Array<{
@@ -524,7 +541,7 @@ function ManageSeatDialogContent({
       swapTarget?: ResolvedSeatOccupant;
     }> = [];
 
-    if (!isAttendeeOrSingleSameTable) {
+    if (!isSingleAttendeeScope) {
       options.push({
         value: '',
         seatNumber: null,
@@ -533,11 +550,11 @@ function ManageSeatDialogContent({
     }
 
     for (let s = 1; s <= targetTable.capacity; s++) {
-      if (targetTable.id === sourceTable.id && s === sourceSeatNumber) {
+      if (isTargetSameTable && s === sourceSeatNumber) {
         continue;
       }
       const existing = targetSeatMap.get(s);
-      if (isAttendeeOrSingleSameTable) {
+      if (isSingleAttendeeScope) {
         if (existing) {
           options.push({
             value: String(s),
@@ -545,7 +562,7 @@ function ManageSeatDialogContent({
             label: `Seat ${s} — Swap with ${existing.attendeeName}`,
             swapTarget: existing,
           });
-        } else {
+        } else if (isTargetSameTable || targetOpenSeats >= 1) {
           options.push({
             value: String(s),
             seatNumber: s,
@@ -562,10 +579,10 @@ function ManageSeatDialogContent({
     }
     return options;
   }, [
-    isAttendeeOrSingleSameTable,
+    isSingleAttendeeScope,
+    isTargetSameTable,
+    targetOpenSeats,
     targetTable.capacity,
-    targetTable.id,
-    sourceTable.id,
     sourceSeatNumber,
     targetSeatMap,
     occupant.guest.id,
@@ -596,10 +613,21 @@ function ManageSeatDialogContent({
 
   const handleScopeChange = (nextScope: 'attendee' | 'household') => {
     setScope(nextScope);
+    if (nextScope === 'household' && partySize > 1 && targetTable.id !== sourceTable.id) {
+      const householdAlreadyHere = getGuestsHeadcount(
+        (targetTable.invitationCodes || []).filter((ic) => ic.id === occupant.guest.id),
+        targetTable.id
+      );
+      const householdOpenSeats =
+        targetTable.capacity - Math.max(0, targetSeatedHeadcount - householdAlreadyHere);
+      if (householdOpenSeats < partySize) {
+        setTargetTableId(sourceTable.id);
+      }
+    }
   };
 
   const canSubmit = Boolean(selectedOption) && (
-    selectedOption!.seatNumber !== null || !isAttendeeOrSingleSameTable
+    selectedOption!.seatNumber !== null || !isSingleAttendeeScope
   );
 
   const isSwap = Boolean(selectedOption?.swapTarget);
@@ -741,23 +769,33 @@ function ManageSeatDialogContent({
           {eligibleTables.map((t) => {
             const isSame = t.id === sourceTable.id;
             const seated = getGuestsHeadcount(t.invitationCodes || [], t.id);
-            const neededSeats = scope === 'attendee' ? 1 : partySize;
+            const neededSeats = isSingleAttendeeScope ? 1 : partySize;
             const householdAlreadyHere = getGuestsHeadcount(
               (t.invitationCodes || []).filter((ic) => ic.id === occupant.guest.id),
               t.id
             );
-            const openSeats =
-              scope === 'attendee'
-                ? isSame
-                  ? t.capacity - Math.max(0, seated - 1)
-                  : Math.max(0, t.capacity - seated)
-                : t.capacity - Math.max(0, seated - householdAlreadyHere);
-            const insufficientCapacity = !isSame && openSeats < neededSeats;
+            const openSeats = isSingleAttendeeScope
+              ? isSame
+                ? t.capacity - Math.max(0, seated - 1)
+                : Math.max(0, t.capacity - seated)
+              : t.capacity - Math.max(0, seated - householdAlreadyHere);
+            const hasOpenSeats = isSame || openSeats >= neededSeats;
+            const hasSwapTarget =
+              isSingleAttendeeScope &&
+              !isSame &&
+              t.capacity > 0 &&
+              resolveDetailedSeatAssignments(t.invitationCodes || [], t.capacity, t.id).size > 0;
+            const isSwapOnly = !hasOpenSeats && hasSwapTarget;
+            const insufficientCapacity = !hasOpenSeats && !hasSwapTarget;
 
             return (
               <option key={t.id} value={t.id} disabled={insufficientCapacity}>
                 {t.name} ({seated}/{t.capacity} seated)
-                {insufficientCapacity ? ' (insufficient open seats)' : ''}
+                {isSwapOnly
+                  ? ' (swap only)'
+                  : insufficientCapacity
+                    ? ' (insufficient open seats)'
+                    : ''}
               </option>
             );
           })}
