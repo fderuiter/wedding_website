@@ -1148,14 +1148,16 @@ describe('SubEventsMatrixPage', () => {
     fireEvent.click(screen.getByTitle(/Grant Rehearsal Dinner access to all 2 matching guests/i));
     await waitFor(() => expect(summaryCallCount).toBe(3));
 
-    // 3. Bulk row toggle
+    // 3. Bulk row toggle (revocation now requires alertdialog confirmation)
     const aliceRow = screen.getByText('Alice Smith').closest('tr')!;
     fireEvent.click(within(aliceRow).getByRole('button', { name: 'Revoke All' }));
+    const rowRevokeDialog = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    fireEvent.click(within(rowRevokeDialog).getByRole('button', { name: 'Confirm Revoke' }));
     await waitFor(() => expect(summaryCallCount).toBe(4));
 
     // 4. Batch selected-row action
     fireEvent.click(screen.getByLabelText('Select row for Alice Smith'));
-    fireEvent.click(screen.getByRole('button', { name: 'Grant All Private Events' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Grant Selected Events' }));
     await waitFor(() => expect(summaryCallCount).toBe(5));
 
     // 5. Create sub-event
@@ -1181,5 +1183,243 @@ describe('SubEventsMatrixPage', () => {
     const deleteDialog = screen.getByRole('alertdialog', { name: /Delete Sub-Event/i });
     fireEvent.click(within(deleteDialog).getByRole('button', { name: /Delete Sub-Event/i }));
     await waitFor(() => expect(summaryCallCount).toBe(8));
+  });
+
+  test('pins checkbox and Guest / Code Details columns with sticky left offsets and sets scroll-padding-left on table region', async () => {
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    const tableRegion = screen.getByRole('region', { name: 'Sub-events access matrix' });
+    expect(tableRegion.style.scrollPaddingLeft).toBe('19.5rem');
+
+    const selectAllTh = screen.getByLabelText('Select all page guests').closest('th')!;
+    expect(selectAllTh.className).toContain('sticky');
+    expect(selectAllTh.className).toContain('left-0');
+
+    const guestDetailsTh = screen.getByText('Guest / Code Details').closest('th')!;
+    expect(guestDetailsTh.className).toContain('sticky');
+    expect(guestDetailsTh.className).toContain('left-12');
+
+    const aliceRow = screen.getByText('Alice Smith').closest('tr')!;
+    const aliceCheckboxTd = within(aliceRow).getByLabelText('Select row for Alice Smith').closest('td')!;
+    const aliceDetailsTd = screen.getByText('Alice Smith').closest('td')!;
+    expect(aliceCheckboxTd.className).toContain('sticky');
+    expect(aliceCheckboxTd.className).toContain('left-0');
+    expect(aliceDetailsTd.className).toContain('sticky');
+    expect(aliceDetailsTd.className).toContain('left-12');
+  });
+
+  test('gates column, row, and floating-bar bulk revocations behind role=alertdialog with counts and cancels cleanly', async () => {
+    const baseFetch = global.fetch as jest.Mock;
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url.startsWith('/api/admin/sub-events/access') && (!options || !options.method || options.method === 'GET')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: [
+                  { id: 'se-rehearsal', title: 'Rehearsal Dinner', isPrivate: true, category: 'Dining' },
+                  { id: 'se-brunch', title: 'Farewell Brunch', isPrivate: true, category: 'Dining' },
+                ],
+                invitationCodes: [
+                  {
+                    id: 'inv-1',
+                    code: 'BRIDAL01',
+                    guestName: 'Alice Smith',
+                    householdName: 'Smith Family',
+                    partyGroup: 'Bridal Party',
+                    partyTags: ['Bridal Party'],
+                    allowedSubEventIds: ['se-rehearsal', 'se-brunch'],
+                    eventRsvps: {
+                      'se-rehearsal': { status: 'attending', plusOneCount: 0, plusOneNames: [], meals: [], answers: [] },
+                      'se-brunch': { status: 'declined', plusOneCount: 0, plusOneNames: [], meals: [], answers: [] },
+                    },
+                  },
+                  {
+                    id: 'inv-2',
+                    code: 'GUEST02',
+                    guestName: 'Bob Jones',
+                    householdName: 'Jones Household',
+                    partyGroup: 'Friends',
+                    partyTags: ['Friends'],
+                    allowedSubEventIds: ['se-rehearsal'],
+                    eventRsvps: {
+                      'se-rehearsal': { status: 'attending', plusOneCount: 0, plusOneNames: [], meals: [], answers: [] },
+                    },
+                  },
+                ],
+                pagination: { total: 2, page: 1, limit: 25, totalPages: 1 },
+                filterOptions: { partyTags: ['Bridal Party', 'Friends'], partyGroups: [], householdNames: [] },
+              },
+            }),
+        });
+      }
+      return baseFetch(url, options);
+    }) as any;
+
+    const { container } = render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    const getBatchCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) => url === '/api/admin/sub-events/access/batch' && opts?.method === 'POST'
+      );
+
+    // 1. Column bulk revoke: open dialog, verify counts, cancel -> no POST
+    fireEvent.click(screen.getByTitle(/Revoke Rehearsal Dinner access from all 2 matching guests/i));
+    const colDialog = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    expect(colDialog).toHaveTextContent(/2 matching guests/i);
+    expect(colDialog).toHaveTextContent(/Rehearsal Dinner/i);
+    expect(colDialog).toHaveTextContent(/2 guests have submitted RSVPs/i);
+
+    const axeDialogResults = await axe(container);
+    expect(axeDialogResults).toHaveNoViolations();
+
+    fireEvent.click(within(colDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog', { name: 'Confirm Bulk Revocation' })).not.toBeInTheDocument();
+    });
+    expect(getBatchCalls()).toHaveLength(0);
+
+    // 2. Column bulk revoke: confirm -> sends POST
+    fireEvent.click(screen.getByTitle(/Revoke Rehearsal Dinner access from all 2 matching guests/i));
+    const colDialogConfirm = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    fireEvent.click(within(colDialogConfirm).getByRole('button', { name: 'Confirm Revoke' }));
+
+    await waitFor(() => {
+      expect(getBatchCalls()).toHaveLength(1);
+    });
+    expect(JSON.parse(getBatchCalls()[0][1].body)).toMatchObject({
+      action: 'revoke',
+      subEventIds: ['se-rehearsal'],
+    });
+
+    // 3. Row bulk revoke: open dialog, cancel -> still 1 POST
+    const aliceRow = screen.getByText('Alice Smith').closest('tr')!;
+    fireEvent.click(within(aliceRow).getByRole('button', { name: 'Revoke All' }));
+    const rowDialog = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    expect(rowDialog).toHaveTextContent(/1 guest/i);
+    expect(rowDialog).toHaveTextContent(/2 private events/i);
+    fireEvent.click(within(rowDialog).getByRole('button', { name: 'Cancel' }));
+    expect(getBatchCalls()).toHaveLength(1);
+  });
+
+  test('floating StickyBar event picker scopes Grant and Revoke Selected Events to chosen private subEventIds and supports Escape focus return', async () => {
+    const baseFetch = global.fetch as jest.Mock;
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url.startsWith('/api/admin/sub-events/access') && (!options || !options.method || options.method === 'GET')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: [
+                  { id: 'se-rehearsal', title: 'Rehearsal Dinner', isPrivate: true, category: 'Dining' },
+                  { id: 'se-brunch', title: 'Farewell Brunch', isPrivate: true, category: 'Dining' },
+                  { id: 'se-ceremony', title: 'Main Ceremony', isPrivate: false, category: 'Main' },
+                ],
+                invitationCodes: [
+                  {
+                    id: 'inv-1',
+                    code: 'BRIDAL01',
+                    guestName: 'Alice Smith',
+                    householdName: 'Smith Family',
+                    partyGroup: 'Bridal Party',
+                    partyTags: ['Bridal Party'],
+                    allowedSubEventIds: ['se-rehearsal', 'se-brunch'],
+                    rsvpCount: 1,
+                  },
+                  {
+                    id: 'inv-2',
+                    code: 'GUEST02',
+                    guestName: 'Bob Jones',
+                    householdName: 'Jones Household',
+                    partyGroup: 'Friends',
+                    partyTags: ['Friends'],
+                    allowedSubEventIds: [],
+                    rsvpCount: 0,
+                  },
+                ],
+                pagination: { total: 2, page: 1, limit: 25, totalPages: 1 },
+                filterOptions: { partyTags: ['Bridal Party', 'Friends'], partyGroups: [], householdNames: [] },
+              },
+            }),
+        });
+      }
+      return baseFetch(url, options);
+    }) as any;
+
+    const { container } = render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    // Select Alice & Bob
+    fireEvent.click(screen.getByLabelText('Select row for Alice Smith'));
+    fireEvent.click(screen.getByLabelText('Select row for Bob Jones'));
+
+    const pickerTrigger = screen.getByRole('button', { name: /Target Events \(2 selected\)/i });
+    expect(pickerTrigger).toHaveAttribute('aria-expanded', 'false');
+
+    // Open popover
+    fireEvent.click(pickerTrigger);
+    expect(pickerTrigger).toHaveAttribute('aria-expanded', 'true');
+    const pickerGroup = screen.getByRole('group', { name: 'Select target private events' });
+
+    const axePopoverResults = await axe(container);
+    expect(axePopoverResults).toHaveNoViolations();
+
+    // Uncheck Farewell Brunch so only Rehearsal Dinner remains selected
+    const brunchCheckbox = within(pickerGroup).getByRole('checkbox', { name: 'Farewell Brunch' });
+    fireEvent.click(brunchCheckbox);
+    expect(screen.getByRole('button', { name: /Target Events \(1 selected\)/i })).toBeInTheDocument();
+
+    // Close with Escape and verify focus returns to trigger
+    fireEvent.keyDown(pickerGroup, { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: 'Select target private events' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(pickerTrigger);
+
+    // Grant Selected Events -> sends only ['se-rehearsal']
+    fireEvent.click(screen.getByRole('button', { name: 'Grant Selected Events' }));
+    await waitFor(() => {
+      const batchCalls = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) => url === '/api/admin/sub-events/access/batch' && opts?.method === 'POST'
+      );
+      expect(batchCalls).toHaveLength(1);
+      expect(JSON.parse(batchCalls[0][1].body)).toEqual({
+        action: 'grant',
+        invitationCodeIds: ['inv-1', 'inv-2'],
+        subEventIds: ['se-rehearsal'],
+      });
+    });
+
+    // Uncheck Bob so only Alice remains selected, then revoke selected event -> opens alertdialog -> confirms -> sends only ['se-rehearsal']
+    fireEvent.click(screen.getByLabelText('Select row for Bob Jones'));
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke Selected Events' }));
+    const revokeDialog = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    expect(within(revokeDialog).getByText(/Rehearsal Dinner/i)).toBeInTheDocument();
+    fireEvent.click(within(revokeDialog).getByRole('button', { name: 'Confirm Revoke' }));
+
+    await waitFor(() => {
+      const batchCalls = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) => url === '/api/admin/sub-events/access/batch' && opts?.method === 'POST'
+      );
+      expect(batchCalls).toHaveLength(2);
+      expect(JSON.parse(batchCalls[1][1].body)).toEqual({
+        action: 'revoke',
+        invitationCodeIds: ['inv-1'],
+        subEventIds: ['se-rehearsal'],
+      });
+    });
   });
 });

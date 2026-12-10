@@ -86,6 +86,7 @@ export type { ProgressMetrics } from './thank-you.service';
 export { RegistryItemAdminService } from './admin.service';
 export { ExternalRegistryAdminService } from './external-registry.admin.service';
 export { InvitationCodeAdminService } from './invitation-code.admin.service';
+export { reconcileSubEventRsvpsFromMembersInTx } from './invitation-code.admin.service';
 export { useRegistryCapabilities } from './hooks/useRegistryCapabilities';
 export { AdminLinkedStoreRegistries } from './components/AdminLinkedStoreRegistries';
 export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';

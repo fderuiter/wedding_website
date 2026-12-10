@@ -311,6 +311,24 @@ export interface AccessMatrixQueryParams {
   includeAllAllowedIds?: boolean;
 }
 
+function resolveEffectiveSubEventRsvpStatus(rsvp: {
+  status?: string | null;
+  memberRsvps?: Array<{ status?: string | null }>;
+}): 'attending' | 'declined' | 'pending' {
+  if (Array.isArray(rsvp.memberRsvps) && rsvp.memberRsvps.length > 0) {
+    if (rsvp.memberRsvps.some((mr) => mr.status === 'attending')) {
+      return 'attending';
+    }
+    if (rsvp.memberRsvps.some((mr) => mr.status === 'pending')) {
+      return 'pending';
+    }
+    return 'declined';
+  }
+  if (rsvp.status === 'attending') return 'attending';
+  if (rsvp.status === 'pending') return 'pending';
+  return 'declined';
+}
+
 export class SubEventService {
   constructor(private client: any = prisma) {}
 
@@ -3611,7 +3629,8 @@ export class SubEventService {
             r."status",
             r."plusOneCount",
             COUNT(mr."id")::bigint AS member_rsvp_total,
-            COUNT(mr."id") FILTER (WHERE mr."status" = 'attending')::bigint AS member_rsvp_attending
+            COUNT(mr."id") FILTER (WHERE mr."status" = 'attending')::bigint AS member_rsvp_attending,
+            COUNT(mr."id") FILTER (WHERE mr."status" = 'pending')::bigint AS member_rsvp_pending
           FROM ${subEventRsvpTable} r
           INNER JOIN filtered_invites fi ON fi."id" = r."invitationCodeId"
           LEFT JOIN ${subEventMemberRsvpTable} mr ON mr."subEventRsvpId" = r."id"
@@ -3621,8 +3640,10 @@ export class SubEventService {
           SELECT
             "invitationCodeId",
             COUNT(*)::bigint AS rsvp_count,
-            BOOL_OR("status" = 'attending') AS has_attending,
-            BOOL_OR("status" = 'pending') AS has_pending,
+            BOOL_OR(
+              (member_rsvp_total > 0 AND member_rsvp_attending = 0 AND member_rsvp_pending > 0)
+              OR (member_rsvp_total = 0 AND "status" = 'pending')
+            ) AS has_pending,
             COUNT(*) FILTER (
               WHERE (member_rsvp_total > 0 AND member_rsvp_attending > 0)
                  OR (member_rsvp_total = 0 AND "status" = 'attending')
@@ -3652,7 +3673,6 @@ export class SubEventService {
             fi.extra,
             COALESCE(mc.member_count, 0)::bigint AS member_count,
             COALESCE(rs.rsvp_count, 0)::bigint AS rsvp_count,
-            COALESCE(rs.has_attending, false) AS has_attending,
             COALESCE(rs.has_pending, false) AS has_pending,
             COALESCE(rs.attending_event_rsvp_count, 0)::bigint AS attending_event_rsvp_count,
             COALESCE(rs.max_rsvp_plus_ones, 0)::bigint AS max_rsvp_plus_ones,
@@ -3673,7 +3693,7 @@ export class SubEventService {
             CASE
               WHEN rsvp_count > 0 THEN
                 CASE
-                  WHEN has_attending THEN 'attending'
+                  WHEN attending_event_rsvp_count > 0 THEN 'attending'
                   WHEN has_pending THEN 'pending'
                   ELSE 'declined'
                 END
@@ -3816,9 +3836,10 @@ export class SubEventService {
       const guestRsvps = rsvpsByInviteId.get(inv.id) || [];
       let status: 'attending' | 'declined' | 'pending';
       if (guestRsvps.length > 0) {
-        if (guestRsvps.some((r) => r.status === 'attending')) {
+        const effectiveStatuses = guestRsvps.map((r) => resolveEffectiveSubEventRsvpStatus(r));
+        if (effectiveStatuses.includes('attending')) {
           status = 'attending';
-        } else if (guestRsvps.some((r) => r.status === 'pending')) {
+        } else if (effectiveStatuses.includes('pending')) {
           status = 'pending';
         } else {
           status = 'declined';
@@ -3995,6 +4016,7 @@ export class SubEventService {
             r."mealSelections",
             COUNT(mr."id")::bigint AS member_rsvp_total,
             COUNT(mr."id") FILTER (WHERE mr."status" = 'attending')::bigint AS member_rsvp_attending,
+            COUNT(mr."id") FILTER (WHERE mr."status" = 'pending')::bigint AS member_rsvp_pending,
             COUNT(mr."id") FILTER (
               WHERE mr."status" = 'attending'
                 AND (
@@ -4048,8 +4070,10 @@ export class SubEventService {
           SELECT
             rma."invitationCodeId",
             COUNT(*)::bigint AS rsvp_count,
-            BOOL_OR(rma."status" = 'attending') AS has_attending,
-            BOOL_OR(rma."status" = 'pending') AS has_pending,
+            BOOL_OR(
+              (rma.member_rsvp_total > 0 AND rma.member_rsvp_attending = 0 AND rma.member_rsvp_pending > 0)
+              OR (rma.member_rsvp_total = 0 AND rma."status" = 'pending')
+            ) AS has_pending,
             BOOL_OR(rma.member_rsvp_total > 0) AS has_relational_rsvps,
             COUNT(*) FILTER (
               WHERE (rma.member_rsvp_total > 0 AND rma.member_rsvp_attending > 0)
@@ -4138,7 +4162,6 @@ export class SubEventService {
             fi.extra,
             COALESCE(mc.member_count, 0)::bigint AS member_count,
             COALESCE(rs.rsvp_count, 0)::bigint AS rsvp_count,
-            COALESCE(rs.has_attending, false) AS has_attending,
             COALESCE(rs.has_pending, false) AS has_pending,
             COALESCE(rs.has_relational_rsvps, false) AS has_relational_rsvps,
             COALESCE(rs.attending_event_rsvp_count, 0)::bigint AS attending_event_rsvp_count,
@@ -4174,7 +4197,7 @@ export class SubEventService {
             CASE
               WHEN irs.rsvp_count > 0 THEN
                 CASE
-                  WHEN irs.has_attending THEN 'attending'
+                  WHEN irs.attending_event_rsvp_count > 0 THEN 'attending'
                   WHEN irs.has_pending THEN 'pending'
                   ELSE 'declined'
                 END
@@ -5460,9 +5483,10 @@ export class SubEventService {
       const guestRsvps = rsvpsByInviteId.get(inv.id) || [];
       let status: 'attending' | 'declined' | 'pending';
       if (guestRsvps.length > 0) {
-        if (guestRsvps.some((r) => r.status === 'attending')) {
+        const effectiveStatuses = guestRsvps.map((r) => resolveEffectiveSubEventRsvpStatus(r));
+        if (effectiveStatuses.includes('attending')) {
           status = 'attending';
-        } else if (guestRsvps.some((r) => r.status === 'pending')) {
+        } else if (effectiveStatuses.includes('pending')) {
           status = 'pending';
         } else {
           status = 'declined';
@@ -6161,6 +6185,7 @@ export class SubEventService {
       overallAttendanceStatus?: 'attending' | 'declined' | 'pending';
       directPlusOneCount?: number;
       directPlusOneNames?: string[];
+      preserveInviteDietaryNotes?: boolean;
     },
     now: Date
   ): {
@@ -6352,7 +6377,7 @@ export class SubEventService {
       }
     }
     let nextDietaryNotes: string | null = invite.dietaryNotes ?? null;
-    if (activeNotesList.length > 0) {
+    if (!options.preserveInviteDietaryNotes && activeNotesList.length > 0) {
       const existingSegments =
         typeof invite.dietaryNotes === 'string'
           ? invite.dietaryNotes
@@ -6601,7 +6626,7 @@ export class SubEventService {
       return [];
     }
 
-    if (typeof tx?.$executeRaw === 'function') {
+    if (typeof tx?.$executeRaw === 'function' && typeof tx?.$queryRaw === 'function') {
       const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
       const updatedAtIso = now.toISOString();
       const maxRowsPerStatement = 5000;
@@ -6711,15 +6736,23 @@ export class SubEventService {
    * for a set of invitation IDs inside an active Prisma transaction after SubEvent menu/question
    * updates or SubEvent deletion.
    */
-  async resyncInvitationCodesByIds(invitationCodeIds: string[], author: string = 'Admin') {
+  async resyncInvitationCodesByIds(
+    invitationCodeIds: string[],
+    author: string = 'Admin',
+    options?: { preserveInviteDietaryNotes?: boolean }
+  ) {
     const uniqueIds = Array.from(new Set(invitationCodeIds.filter(Boolean)));
     const hasRawProjectionSupport =
       typeof this.client?.$executeRaw === 'function' &&
       typeof this.client?.$queryRaw === 'function';
 
+    const canLoadInvites =
+      typeof this.client?.invitationCode?.findMany === 'function' ||
+      (uniqueIds.length === 1 && typeof this.client?.invitationCode?.findUnique === 'function');
+
     if (
       uniqueIds.length === 0 ||
-      typeof this.client?.invitationCode?.findMany !== 'function' ||
+      !canLoadInvites ||
       (!hasRawProjectionSupport &&
         (typeof this.client?.invitationCode?.update !== 'function' ||
           typeof this.client?.subEventRsvp?.findMany !== 'function'))
@@ -6727,9 +6760,14 @@ export class SubEventService {
       return [];
     }
 
-    const invites = await this.client.invitationCode.findMany({
-      where: { id: { in: uniqueIds } },
-    });
+    const invites =
+      typeof this.client?.invitationCode?.findMany === 'function'
+        ? await this.client.invitationCode.findMany({
+          where: { id: { in: uniqueIds } },
+        })
+        : await this.client.invitationCode
+          .findUnique({ where: { id: uniqueIds[0] } })
+          .then((row: any) => (row ? [row] : []));
     if (!Array.isArray(invites) || invites.length === 0) {
       return [];
     }
@@ -6932,7 +6970,10 @@ export class SubEventService {
       this.computeInvitationCodeProjection(
         invite,
         rsvpsByInviteId.get(invite.id) ?? [],
-        { clearedAll: false },
+        {
+          clearedAll: false,
+          preserveInviteDietaryNotes: options?.preserveInviteDietaryNotes,
+        },
         now
       )
     );

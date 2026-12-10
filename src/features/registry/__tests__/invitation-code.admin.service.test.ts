@@ -1058,62 +1058,67 @@ describe('InvitationCodeAdminService', () => {
     });
 
     it('syncs SubEventRsvp.plusOneNames[0] and InvitationCode.extraFields meal/companion projections when updating guest or companion names', async () => {
-      const rsvpUpdateMock = jest.fn().mockResolvedValue({});
-      const inviteUpdateMock = jest.fn().mockImplementation(({ data }: any) =>
-        Promise.resolve({ id: 'inv-sync-1', code: 'SYNC01', ...data })
-      );
+      let currentInvite: Record<string, any> = {
+        id: 'inv-sync-1',
+        code: 'SYNC01',
+        guestName: 'Alex Rivera',
+        plusOneAllocations: 2,
+        plusOneFirstName: 'Jordan',
+        plusOneLastName: 'Old',
+        extraFields: {
+          attendanceStatus: 'attending',
+          plusOneCount: 2,
+          plusOneNames: ['Jordan Old', 'Casey Two'],
+          mealSummary: 'Alex Rivera: Herb Salmon; Jordan Old: Filet; Casey Two: Kids Pasta (kids)',
+        },
+      };
+      const currentRsvp: Record<string, any> = {
+        id: 'rsvp-1',
+        invitationCodeId: 'inv-sync-1',
+        subEventId: 'se-rec',
+        status: 'attending',
+        plusOneCount: 2,
+        dietaryNotes: '',
+        mealSelections: ['m-salmon', 'm-filet', 'm-kids'],
+        customAnswers: { 'q-shuttle': 'Yes' },
+        plusOneNames: ['Jordan Old', 'Casey Two'],
+        subEvent: {
+          id: 'se-rec',
+          title: 'Reception',
+          mealOptions: [
+            { id: 'm-salmon', label: 'Herb Salmon', dietaryTags: [] },
+            { id: 'm-filet', label: 'Filet', dietaryTags: [] },
+            { id: 'm-kids', label: 'Kids Pasta', dietaryTags: ['kids'] },
+          ],
+          customQuestions: [
+            { id: 'q-shuttle', prompt: 'Shuttle?', type: 'choice', required: false, options: ['Yes', 'No'] },
+          ],
+        },
+      };
+
+      const rsvpUpdateMock = jest.fn().mockImplementation(({ data }: any) => {
+        Object.assign(currentRsvp, data);
+        return Promise.resolve({ ...currentRsvp });
+      });
+      const inviteUpdateMock = jest.fn().mockImplementation(({ data }: any) => {
+        currentInvite = { ...currentInvite, ...data };
+        return Promise.resolve({ ...currentInvite });
+      });
       const txMock = {
         ...mockPrismaClient,
         invitationCode: {
-          findUnique: jest.fn().mockResolvedValue({
-            id: 'inv-sync-1',
-            code: 'SYNC01',
-            guestName: 'Alex Rivera',
-            plusOneAllocations: 2,
-            plusOneFirstName: 'Jordan',
-            plusOneLastName: 'Old',
-            extraFields: {
-              attendanceStatus: 'attending',
-              plusOneCount: 2,
-              plusOneNames: ['Jordan Old', 'Casey Two'],
-              mealSummary: 'Alex Rivera: Herb Salmon; Jordan Old: Filet; Casey Two: Kids Pasta (kids)',
-            },
-          }),
+          findUnique: jest.fn().mockImplementation(() => Promise.resolve({ ...currentInvite })),
           update: inviteUpdateMock,
         },
         subEventRsvp: {
-          findMany: jest.fn().mockResolvedValue([
-            {
-              id: 'rsvp-1',
-              invitationCodeId: 'inv-sync-1',
-              subEventId: 'se-rec',
-              status: 'attending',
-              plusOneCount: 2,
-              dietaryNotes: '',
-              mealSelections: ['m-salmon', 'm-filet', 'm-kids'],
-              customAnswers: { 'q-shuttle': 'Yes' },
-              plusOneNames: ['Jordan Old', 'Casey Two'],
-              subEvent: {
-                id: 'se-rec',
-                title: 'Reception',
-                mealOptions: [
-                  { id: 'm-salmon', label: 'Herb Salmon', dietaryTags: [] },
-                  { id: 'm-filet', label: 'Filet', dietaryTags: [] },
-                  { id: 'm-kids', label: 'Kids Pasta', dietaryTags: ['kids'] },
-                ],
-                customQuestions: [
-                  { id: 'q-shuttle', prompt: 'Shuttle?', type: 'choice', required: false, options: ['Yes', 'No'] },
-                ],
-              },
-            },
-          ]),
+          findMany: jest.fn().mockImplementation(() => Promise.resolve([{ ...currentRsvp }])),
           update: rsvpUpdateMock,
         },
         snapshotVersion: { create: jest.fn().mockResolvedValue({}) },
       };
       mockPrismaClient.$transaction = jest.fn((cb: any) => cb(txMock));
 
-      await service.update('inv-sync-1', {
+      const updated = await service.update('inv-sync-1', {
         guestName: 'Alex Rivera-Smith',
         plusOneFirstName: 'Taylor',
         plusOneLastName: 'New',
@@ -1131,6 +1136,13 @@ describe('InvitationCodeAdminService', () => {
           guestName: 'Alex Rivera-Smith',
           plusOneFirstName: 'Taylor',
           plusOneLastName: 'New',
+        }),
+      });
+      expect(inviteUpdateMock).toHaveBeenCalledWith({
+        where: { id: 'inv-sync-1' },
+        data: expect.objectContaining({
+          plusOneFirstName: 'Taylor',
+          plusOneLastName: 'New',
           extraFields: expect.objectContaining({
             plusOneNames: ['Taylor New', 'Casey Two'],
             mealSummary:
@@ -1138,6 +1150,9 @@ describe('InvitationCodeAdminService', () => {
           }),
         }),
       });
+      expect((updated.extraFields as Record<string, unknown>).mealSummary).toBe(
+        'Alex Rivera-Smith: Herb Salmon; Taylor New: Filet; Casey Two: Kids Pasta (kids)'
+      );
     });
   });
 

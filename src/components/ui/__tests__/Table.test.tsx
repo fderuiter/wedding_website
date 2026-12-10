@@ -382,5 +382,37 @@ describe('Table Component Accessibility & Functionality', () => {
     expect(screen.getByRole('region', { name: 'Region Label' })).toBeInTheDocument();
     expect(screen.getByRole('table', { name: 'Explicit Table Label' })).toBeInTheDocument();
   });
+
+  test('applies scrollPaddingLeft to the scrollable region and merges containerProps.style', () => {
+    const { rerender } = render(
+      <Table scrollPaddingLeft="19.5rem">
+        <TableBody>
+          <TableRow>
+            <TableCell>Sticky Cell</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    );
+
+    const region = screen.getByRole('region', { name: 'Scrollable table' });
+    expect(region.style.scrollPaddingLeft).toBe('19.5rem');
+
+    rerender(
+      <Table
+        scrollPaddingLeft="19.5rem"
+        containerProps={{ style: { maxHeight: '400px' } }}
+      >
+        <TableBody>
+          <TableRow>
+            <TableCell>Sticky Cell</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    );
+
+    const mergedRegion = screen.getByRole('region', { name: 'Scrollable table' });
+    expect(mergedRegion.style.scrollPaddingLeft).toBe('19.5rem');
+    expect(mergedRegion.style.maxHeight).toBe('400px');
+  });
 });
 

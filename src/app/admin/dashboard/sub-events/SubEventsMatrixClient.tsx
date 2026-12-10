@@ -12,6 +12,7 @@ import { ADMIN_RSVP_SUMMARY_QUERY_KEY } from '@/lib/adminCacheSync';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { Button } from '@/components/ui/Button';
+import { Dialog } from '@/components/ui/Dialog';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { Table } from '@/components/ui/Table';
@@ -84,6 +85,22 @@ interface BatchSubEventAccessRequest {
   partyTags?: string[];
   partyGroups?: string[];
   householdName?: string[];
+}
+
+interface PendingBulkRevoke {
+  title: string;
+  description: string;
+  guestCount: number;
+  eventCount: number;
+  submittedRsvpCount: number;
+  execute: () => Promise<void>;
+}
+
+function formatEventListLabel(titles: string[]): string {
+  if (titles.length === 0) return 'selected events';
+  if (titles.length === 1) return titles[0];
+  if (titles.length === 2) return `${titles[0]} and ${titles[1]}`;
+  return `${titles.slice(0, 2).join(', ')} and ${titles.length - 2} more`;
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -275,8 +292,16 @@ function SubEventsMatrixPageContent() {
     householdNames: [],
   });
 
-  // Multi-row selection
+  // Multi-row selection & floating bar target-event picker
   const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
+  const [customTargetSubEventIds, setCustomTargetSubEventIds] = useState<string[] | null>(null);
+  const [isTargetPickerOpen, setIsTargetPickerOpen] = useState<boolean>(false);
+  const targetPickerRef = useRef<HTMLDivElement | null>(null);
+  const targetPickerTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  // Bulk revocation confirmation dialog state (WCAG 3.3.4)
+  const [pendingRevoke, setPendingRevoke] = useState<PendingBulkRevoke | null>(null);
+  const [isConfirmingRevoke, setIsConfirmingRevoke] = useState<boolean>(false);
 
   // Create / Edit / Delete Sub-Event Modals
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -410,6 +435,31 @@ function SubEventsMatrixPageContent() {
     return subEvents.filter((s) => s.isPrivate);
   }, [subEvents]);
 
+  const selectedTargetSubEventIds = useMemo(() => {
+    const privateIds = privateSubEvents.map((s) => s.id);
+    if (customTargetSubEventIds === null) {
+      return privateIds;
+    }
+    const privateSet = new Set(privateIds);
+    return customTargetSubEventIds.filter((id) => privateSet.has(id));
+  }, [privateSubEvents, customTargetSubEventIds]);
+
+  useEffect(() => {
+    if (!isTargetPickerOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        targetPickerRef.current &&
+        !targetPickerRef.current.contains(event.target as Node)
+      ) {
+        setIsTargetPickerOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [isTargetPickerOpen]);
+
   // Paginated Codes are directly returned from the API
   const paginatedCodes = invitationCodes;
 
@@ -443,7 +493,7 @@ function SubEventsMatrixPageContent() {
   };
 
   // Bulk Column Toggle (for all currently filtered guests)
-  const handleColumnToggle = async (subEventId: string, action: 'grant' | 'revoke') => {
+  const executeColumnToggle = async (subEventId: string, action: 'grant' | 'revoke') => {
     const body: BatchSubEventAccessRequest = {
       subEventIds: [subEventId],
       action,
@@ -482,8 +532,40 @@ function SubEventsMatrixPageContent() {
     }
   };
 
+  const handleColumnToggle = async (subEventId: string, action: 'grant' | 'revoke') => {
+    if (action === 'grant') {
+      await executeColumnToggle(subEventId, action);
+      return;
+    }
+
+    const evt = subEvents.find((s) => s.id === subEventId);
+    const eventTitle = evt?.title || 'this sub-event';
+    const guestCount = totalRecords;
+    const summaryItem = rsvpSummaryByEvent[subEventId];
+    const submittedRsvpCount = summaryItem
+      ? (summaryItem.attendingCount ?? 0) + (summaryItem.declinedCount ?? 0)
+      : invitationCodes.filter((c) => {
+        const st = c.eventRsvps?.[subEventId]?.status;
+        return st === 'attending' || st === 'declined';
+      }).length;
+
+    const rsvpSuffix =
+      submittedRsvpCount > 0
+        ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for this event.`
+        : '';
+
+    setPendingRevoke({
+      title: 'Confirm Bulk Revocation',
+      description: `Revoke ${eventTitle} access (1 event) for ${guestCount} matching ${guestCount === 1 ? 'guest' : 'guests'}?${rsvpSuffix}`,
+      guestCount,
+      eventCount: 1,
+      submittedRsvpCount,
+      execute: () => executeColumnToggle(subEventId, 'revoke'),
+    });
+  };
+
   // Bulk Row Toggle (for all private sub-events for a single guest)
-  const handleRowToggle = async (invitationCodeId: string, action: 'grant' | 'revoke') => {
+  const executeRowToggle = async (invitationCodeId: string, action: 'grant' | 'revoke') => {
     const privateIds = privateSubEvents.map((s) => s.id);
     if (privateIds.length === 0) return;
 
@@ -522,16 +604,48 @@ function SubEventsMatrixPageContent() {
     }
   };
 
+  const handleRowToggle = async (invitationCodeId: string, action: 'grant' | 'revoke') => {
+    const privateIds = privateSubEvents.map((s) => s.id);
+    if (privateIds.length === 0) return;
+
+    if (action === 'grant') {
+      await executeRowToggle(invitationCodeId, action);
+      return;
+    }
+
+    const code = invitationCodes.find((c) => c.id === invitationCodeId);
+    const guestLabel = code?.guestName || 'this guest';
+    const submittedRsvpCount = privateIds.filter((evtId) => {
+      const st = code?.eventRsvps?.[evtId]?.status;
+      return st === 'attending' || st === 'declined';
+    }).length;
+    const rsvpSuffix =
+      submittedRsvpCount > 0
+        ? ` This guest has submitted RSVPs for ${submittedRsvpCount} of these events.`
+        : '';
+
+    setPendingRevoke({
+      title: 'Confirm Bulk Revocation',
+      description: `Revoke access to ${privateIds.length} private ${privateIds.length === 1 ? 'event' : 'events'} for 1 guest (${guestLabel})?${rsvpSuffix}`,
+      guestCount: 1,
+      eventCount: privateIds.length,
+      submittedRsvpCount,
+      execute: () => executeRowToggle(invitationCodeId, 'revoke'),
+    });
+  };
+
   // Batch action for multi-selected rows
-  const handleBatchSelectedRows = async (action: 'grant' | 'revoke', subEventIdsToApply?: string[]) => {
-    if (selectedRowIds.length === 0) return;
-    const targetSubEventIds = subEventIdsToApply || privateSubEvents.map((s) => s.id);
-    if (targetSubEventIds.length === 0) return;
+  const executeBatchSelectedRows = async (
+    action: 'grant' | 'revoke',
+    targetSubEventIds: string[],
+    targetRowIds: string[]
+  ) => {
+    if (targetRowIds.length === 0 || targetSubEventIds.length === 0) return;
 
     const previousMatrix = { ...accessMatrix };
 
     const nextMatrix = { ...accessMatrix };
-    selectedRowIds.forEach((codeId) => {
+    targetRowIds.forEach((codeId) => {
       const current = nextMatrix[codeId] || [];
       if (action === 'grant') {
         nextMatrix[codeId] = Array.from(new Set([...current, ...targetSubEventIds]));
@@ -546,7 +660,7 @@ function SubEventsMatrixPageContent() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          invitationCodeIds: selectedRowIds,
+          invitationCodeIds: targetRowIds,
           subEventIds: targetSubEventIds,
           action,
         }),
@@ -557,11 +671,63 @@ function SubEventsMatrixPageContent() {
         throw new Error(errJson.error || 'Batch update failed');
       }
 
-      addToast(`Batch ${action} completed for ${selectedRowIds.length} selected guests.`, 'success');
+      addToast(`Batch ${action} completed for ${targetRowIds.length} selected guests.`, 'success');
       invalidateRsvpSummary();
     } catch (e: unknown) {
       setAccessMatrix(previousMatrix);
       addToast(getErrorMessage(e, 'Batch update failed. Reverted changes.'), 'error');
+    }
+  };
+
+  const handleBatchSelectedRows = async (action: 'grant' | 'revoke', subEventIdsToApply?: string[]) => {
+    if (selectedRowIds.length === 0) return;
+    const targetSubEventIds = subEventIdsToApply || privateSubEvents.map((s) => s.id);
+    if (targetSubEventIds.length === 0) return;
+
+    const targetRowIdsSnapshot = [...selectedRowIds];
+    const targetEventIdsSnapshot = [...targetSubEventIds];
+
+    if (action === 'grant') {
+      await executeBatchSelectedRows('grant', targetEventIdsSnapshot, targetRowIdsSnapshot);
+      return;
+    }
+
+    const eventTitles = targetEventIdsSnapshot
+      .map((id) => subEvents.find((s) => s.id === id)?.title)
+      .filter((t): t is string => Boolean(t));
+    const eventSummaryLabel = formatEventListLabel(eventTitles);
+    const selectedSet = new Set(targetRowIdsSnapshot);
+    const submittedRsvpCount = invitationCodes.filter((c) => {
+      if (!selectedSet.has(c.id)) return false;
+      return targetEventIdsSnapshot.some((evtId) => {
+        const st = c.eventRsvps?.[evtId]?.status;
+        return st === 'attending' || st === 'declined';
+      });
+    }).length;
+    const rsvpSuffix =
+      submittedRsvpCount > 0
+        ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for these events.`
+        : '';
+
+    setIsTargetPickerOpen(false);
+    setPendingRevoke({
+      title: 'Confirm Bulk Revocation',
+      description: `Revoke ${eventSummaryLabel} access (${targetEventIdsSnapshot.length} ${targetEventIdsSnapshot.length === 1 ? 'event' : 'events'}) for ${targetRowIdsSnapshot.length} selected ${targetRowIdsSnapshot.length === 1 ? 'guest' : 'guests'}?${rsvpSuffix}`,
+      guestCount: targetRowIdsSnapshot.length,
+      eventCount: targetEventIdsSnapshot.length,
+      submittedRsvpCount,
+      execute: () => executeBatchSelectedRows('revoke', targetEventIdsSnapshot, targetRowIdsSnapshot),
+    });
+  };
+
+  const handleConfirmBulkRevoke = async () => {
+    if (!pendingRevoke || isConfirmingRevoke) return;
+    setIsConfirmingRevoke(true);
+    try {
+      await pendingRevoke.execute();
+    } finally {
+      setIsConfirmingRevoke(false);
+      setPendingRevoke(null);
     }
   };
 
@@ -850,12 +1016,16 @@ function SubEventsMatrixPageContent() {
           <Table
             containerAriaLabel="Sub-events access matrix"
             containerClassName="focus-visible:ring-inset"
+            scrollPaddingLeft="19.5rem"
             className="text-left border-collapse"
           >
             <thead>
               <tr className="bg-gray-100 dark:bg-gray-700/60 border-b border-gray-200 dark:border-gray-700">
                 {/* Select All Checkbox */}
-                <th scope="col" className="p-3 w-10 text-center">
+                <th
+                  scope="col"
+                  className="sticky left-0 z-20 p-3 w-12 min-w-[3rem] max-w-[3rem] text-center bg-gray-100 dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700"
+                >
                   <input
                     type="checkbox"
                     aria-label="Select all page guests"
@@ -866,7 +1036,10 @@ function SubEventsMatrixPageContent() {
                 </th>
 
                 {/* Guest Header */}
-                <th scope="col" className="p-3 font-semibold text-gray-900 dark:text-white min-w-[220px]">
+                <th
+                  scope="col"
+                  className="sticky left-12 z-20 p-3 font-semibold text-gray-900 dark:text-white w-64 min-w-[16rem] max-w-[16rem] bg-gray-100 dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 shadow-[4px_0_12px_-2px_rgba(11,28,48,0.08)] dark:shadow-[4px_0_12px_-2px_rgba(0,0,0,0.35)]"
+                >
                   Guest / Code Details
                 </th>
 
@@ -1016,7 +1189,13 @@ function SubEventsMatrixPageContent() {
                     }`}
                   >
                     {/* Row Checkbox */}
-                    <td className="p-3 text-center">
+                    <td
+                      className={`sticky left-0 z-10 p-3 w-12 min-w-[3rem] max-w-[3rem] text-center border-r border-gray-200 dark:border-gray-700 ${
+                        isSelectedRow
+                          ? 'bg-amber-50 dark:bg-amber-950'
+                          : 'bg-white dark:bg-gray-800'
+                      }`}
+                    >
                       <input
                         type="checkbox"
                         aria-label={`Select row for ${code.guestName}`}
@@ -1033,7 +1212,13 @@ function SubEventsMatrixPageContent() {
                     </td>
 
                     {/* Guest Info Header Cell */}
-                    <td className="p-3 font-medium text-gray-900 dark:text-white">
+                    <td
+                      className={`sticky left-12 z-10 p-3 font-medium text-gray-900 dark:text-white w-64 min-w-[16rem] max-w-[16rem] border-r border-gray-200 dark:border-gray-700 shadow-[4px_0_12px_-2px_rgba(11,28,48,0.08)] dark:shadow-[4px_0_12px_-2px_rgba(0,0,0,0.35)] ${
+                        isSelectedRow
+                          ? 'bg-amber-50 dark:bg-amber-950'
+                          : 'bg-white dark:bg-gray-800'
+                      }`}
+                    >
                       <div className="flex flex-col gap-1">
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-gray-900 dark:text-white">{code.guestName}</span>
@@ -1223,27 +1408,167 @@ function SubEventsMatrixPageContent() {
         <StickyBar
           edge="bottom"
           scope="document"
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-11/12 max-w-2xl bg-gray-900 text-white dark:bg-gray-800 p-4 rounded-2xl shadow-2xl border border-gray-700 flex flex-wrap items-center justify-between gap-3 animate-fade-in"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-11/12 max-w-3xl bg-gray-900 text-white dark:bg-gray-800 p-4 rounded-2xl shadow-2xl border border-gray-700 flex flex-wrap items-center justify-between gap-3 animate-fade-in"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="font-bold px-2.5 py-1 bg-primary text-white rounded-lg text-xs tracking-wide uppercase">
               {selectedRowIds.length} Guests Selected
             </span>
+
+            {privateSubEvents.length > 0 && (
+              <div ref={targetPickerRef} className="relative">
+                {isTargetPickerOpen && (
+                  <div
+                    id="sticky-bar-target-events-popover"
+                    role="group"
+                    aria-label="Select target private events"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setIsTargetPickerOpen(false);
+                        targetPickerTriggerRef.current?.focus();
+                      }
+                    }}
+                    className="absolute bottom-full mb-2.5 left-0 w-64 bg-white dark:bg-gray-900 text-gray-900 dark:text-white rounded-xl border border-gray-200 dark:border-gray-700 shadow-xl p-3 space-y-2 z-50"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-gray-200 dark:border-gray-700">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        Select Target Events
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCustomTargetSubEventIds(privateSubEvents.map((evt) => evt.id))
+                          }
+                          className="text-primary hover:underline font-medium"
+                        >
+                          All
+                        </button>
+                        <span aria-hidden="true" className="text-muted-text">
+                          |
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setCustomTargetSubEventIds([])}
+                          className="text-gray-600 dark:text-gray-300 hover:underline font-medium"
+                        >
+                          None
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-48 overflow-y-auto space-y-1">
+                      {privateSubEvents.map((evt) => {
+                        const isChecked = selectedTargetSubEventIds.includes(evt.id);
+                        return (
+                          <label
+                            key={evt.id}
+                            className="flex items-center gap-2.5 cursor-pointer py-1 px-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setCustomTargetSubEventIds(
+                                    Array.from(new Set([...selectedTargetSubEventIds, evt.id]))
+                                  );
+                                } else {
+                                  setCustomTargetSubEventIds(
+                                    selectedTargetSubEventIds.filter((id) => id !== evt.id)
+                                  );
+                                }
+                              }}
+                              className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
+                            />
+                            <span className="text-sm text-gray-900 dark:text-gray-100 truncate">
+                              {evt.title}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  ref={targetPickerTriggerRef}
+                  type="button"
+                  aria-expanded={isTargetPickerOpen}
+                  aria-controls="sticky-bar-target-events-popover"
+                  onClick={() => setIsTargetPickerOpen((prev) => !prev)}
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                >
+                  <span>Target Events ({selectedTargetSubEventIds.length} selected)</span>
+                  <span aria-hidden="true">{isTargetPickerOpen ? '▾' : '▴'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="secondary" onClick={() => handleBatchSelectedRows('grant')}>
-              Grant All Private Events
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={selectedTargetSubEventIds.length === 0}
+              onClick={() => handleBatchSelectedRows('grant', selectedTargetSubEventIds)}
+            >
+              Grant Selected Events
             </Button>
-            <Button size="sm" variant="danger" onClick={() => handleBatchSelectedRows('revoke')}>
-              Revoke All Private Events
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={selectedTargetSubEventIds.length === 0}
+              onClick={() => handleBatchSelectedRows('revoke', selectedTargetSubEventIds)}
+            >
+              Revoke Selected Events
             </Button>
-            <Button size="sm" variant="secondary" onClick={() => setSelectedRowIds([])}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setSelectedRowIds([]);
+                setIsTargetPickerOpen(false);
+                setCustomTargetSubEventIds(null);
+              }}
+            >
               Clear Selection
             </Button>
           </div>
         </StickyBar>
       )}
+
+      <Dialog
+        isOpen={Boolean(pendingRevoke)}
+        onClose={() => {
+          if (!isConfirmingRevoke) {
+            setPendingRevoke(null);
+          }
+        }}
+        role="alertdialog"
+        title={pendingRevoke?.title ?? 'Confirm Bulk Revocation'}
+        description={pendingRevoke?.description}
+      >
+        <div className="flex items-center justify-end gap-3 pt-2">
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={isConfirmingRevoke}
+            onClick={() => setPendingRevoke(null)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            disabled={isConfirmingRevoke}
+            onClick={handleConfirmBulkRevoke}
+          >
+            {isConfirmingRevoke ? 'Revoking...' : 'Confirm Revoke'}
+          </Button>
+        </div>
+      </Dialog>
 
       <SubEventEditorModal
         isOpen={isModalOpen}

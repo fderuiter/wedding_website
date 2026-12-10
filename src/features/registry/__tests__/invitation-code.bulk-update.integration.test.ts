@@ -177,24 +177,35 @@ describe('InvitationCodeAdminService Bulk SQL Update Integration', () => {
       },
     });
 
-    // Mock tx.$executeRaw to fail inside transaction
+    // Mock tx.$executeRaw to fail inside transaction without mutating the shared Prisma client
     const originalExecuteInTransaction = realPrisma.$transaction.bind(realPrisma);
-    jest.spyOn(realPrisma, '$transaction').mockImplementation(async (fn: any) => {
+    const txSpy = jest.spyOn(realPrisma, '$transaction').mockImplementation(async (fn: any) => {
       return originalExecuteInTransaction(async (tx: any) => {
-        // Intercept $executeRaw on the transaction client to simulate failure
-        tx.$executeRaw = jest.fn().mockRejectedValue(new Error('Simulated executeRaw DB failure'));
-        return fn(tx);
+        const failingExecuteRaw = jest
+          .fn()
+          .mockRejectedValue(new Error('Simulated executeRaw DB failure'));
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === '$executeRaw') return failingExecuteRaw;
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        return fn(wrappedTx);
       });
     });
 
-    const batchInput = [
-      {
-        guestName: 'Should Not Persist',
-        code: 'GUEST10',
-      },
-    ];
+    try {
+      const batchInput = [
+        {
+          guestName: 'Should Not Persist',
+          code: 'GUEST10',
+        },
+      ];
 
-    await expect(service.importBatch(batchInput, 'update')).rejects.toThrow('Simulated executeRaw DB failure');
+      await expect(service.importBatch(batchInput, 'update')).rejects.toThrow('Simulated executeRaw DB failure');
+    } finally {
+      txSpy.mockRestore();
+    }
 
     // Confirm that GUEST10 was not updated
     const record = await realPrisma.invitationCode.findUnique({
