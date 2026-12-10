@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="social-title social-desc">
+  <title id="social-title">Wedding Website &amp; Custom Registry Social Preview</title>
+  <desc id="social-desc">1280 by 640 social preview card for fderuiter/wedding_website: self-hostable wedding platform with Next.js, TypeScript, Prisma, and PostgreSQL.</desc>
+  <defs>
+    <linearGradient id="sp-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1F1215"/>
+      <stop offset="50%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#1C1917"/>
+    </linearGradient>
+    <linearGradient id="sp-bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E86666"/>
+      <stop offset="100%" stop-color="#E96B0C"/>
+    </linearGradient>
+    <pattern id="sp-dots" width="36" height="36" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.4" fill="#374151"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#sp-bg)"/>
+  <rect width="1280" height="640" fill="url(#sp-dots)" opacity="0.5"/>
+
+  <!-- Decorative rings -->
+  <circle cx="1090" cy="180" r="140" fill="none" stroke="#E86666" stroke-width="2" opacity="0.28"/>
+  <circle cx="1150" cy="180" r="140" fill="none" stroke="#F59E0B" stroke-width="2" opacity="0.28"/>
+
+  <!-- Top repo pill -->
+  <g transform="translate(88, 84)">
+    <rect width="320" height="40" rx="20" fill="#1F2937" stroke="#4B5563" stroke-width="1.5"/>
+    <circle cx="24" cy="20" r="6" fill="#E86666"/>
+    <text x="42" y="25" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="600" fill="#F9FAFB">fderuiter/wedding_website</text>
+  </g>
+
+  <!-- Main Heading -->
+  <g font-family="Georgia, 'Times New Roman', serif">
+    <text x="88" y="218" font-size="68" font-weight="700" fill="#F9FAFB" letter-spacing="-1">Wedding Website</text>
+    <text x="88" y="294" font-size="68" font-weight="700" fill="#FCA5A5" letter-spacing="-1">&amp; Custom Registry</text>
+  </g>
+
+  <!-- Tagline -->
+  <g font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="88" y="362" font-size="26" fill="#D1D5DB">Open-source, self-hostable celebration platform with multi-event</text>
+    <text x="88" y="398" font-size="26" fill="#D1D5DB">RSVPs, seating charts, photo moderation, broadcasts, and 3D scenes.</text>
+  </g>
+
+  <!-- Feature cards row -->
+  <g transform="translate(88, 448)" font-family="ui-sans-serif, system-ui, sans-serif">
+    <rect x="0" y="0" width="256" height="96" rx="14" fill="#1F2937" stroke="#4B5563" stroke-width="1.5"/>
+    <text x="20" y="36" font-size="16" font-weight="700" fill="#F9FAFB">Multi-Event RSVPs</text>
+    <text x="20" y="62" font-size="14" fill="#9CA3AF">Invitation codes &amp; QR labels</text>
+
+    <rect x="282" y="0" width="256" height="96" rx="14" fill="#1F2937" stroke="#4B5563" stroke-width="1.5"/>
+    <text x="302" y="36" font-size="16" font-weight="700" fill="#F9FAFB">Fee-Free Registry</text>
+    <text x="302" y="62" font-size="14" fill="#9CA3AF">Group gifting &amp; Stripe option</text>
+
+    <rect x="564" y="0" width="256" height="96" rx="14" fill="#1F2937" stroke="#4B5563" stroke-width="1.5"/>
+    <text x="584" y="36" font-size="16" font-weight="700" fill="#F9FAFB">Seating &amp; Media</text>
+    <text x="584" y="62" font-size="14" fill="#9CA3AF">Floorplans &amp; photo moderation</text>
+
+    <rect x="846" y="0" width="256" height="96" rx="14" fill="#1F2937" stroke="#4B5563" stroke-width="1.5"/>
+    <text x="866" y="36" font-size="16" font-weight="700" fill="#F9FAFB">Full Data Ownership</text>
+    <text x="866" y="62" font-size="14" fill="#9CA3AF">PostgreSQL + v2.0 ZIP backups</text>
+  </g>
+
+  <!-- Bottom bar -->
+  <rect x="88" y="582" width="1104" height="6" rx="3" fill="url(#sp-bar)"/>
+</svg>
