@@ -165,8 +165,10 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 WORKDIR /app
 ENV NODE_ENV=production
 
+ARG RUNNER_APT_EPOCH=0
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    : "${RUNNER_APT_EPOCH}" && \
     rm -f /etc/apt/apt.conf.d/docker-clean && \
     apt-get update && apt-get upgrade -y --no-install-recommends && \
     apt-get install -y --no-install-recommends \

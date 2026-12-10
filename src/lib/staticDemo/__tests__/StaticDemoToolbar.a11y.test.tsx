@@ -128,4 +128,44 @@ describe('StaticDemoToolbar accessibility and interactive controls', () => {
       window.__STATIC_DEMO_INSTALLED__?.uninstall();
     }
   });
+
+  it('preserves DemoApiHandler precedence when staticDemo router installs asynchronously afterward', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    resetDemoState();
+    setDemoRuntimeActive(true);
+    const uninstallDemoInterceptor = installDemoFetchInterceptor();
+    installStaticDemoFetchRouter({ store });
+
+    try {
+      const contributeRes = await window.fetch(
+        `${window.location.origin}/api/registry/contribute`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: 'demo-classic-item-3',
+            purchaserName: 'Async Layering Guest',
+            email: 'guest@example.com',
+            amount: 125,
+            message: 'Cheers!',
+          }),
+        },
+      );
+      expect(contributeRes.status).toBe(200);
+      const contributed = await contributeRes.json();
+      expect(contributed.amountContributed).toBe(125);
+
+      const itemRes = await window.fetch(
+        `${window.location.origin}/api/registry/items/demo-classic-item-3`,
+      );
+      expect(itemRes.status).toBe(200);
+      const itemJson = await itemRes.json();
+      expect(itemJson.amountContributed).toBe(125);
+    } finally {
+      window.__STATIC_DEMO_INSTALLED__?.uninstall();
+      uninstallDemoInterceptor();
+      setDemoRuntimeActive(false);
+      resetDemoState();
+    }
+  });
 });

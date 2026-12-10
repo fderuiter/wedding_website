@@ -183,6 +183,7 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
     delete process.env.JEST_WORKER_ID;
     delete process.env.STATIC_EXPORT;
     delete process.env.npm_lifecycle_event;
+    delete process.env.E2E_TEST;
   }
 
   beforeEach(() => {
@@ -717,5 +718,26 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
     expect(importRes.status).toBe(200);
     mockFindUnique.mockResolvedValueOnce(makeDbConfig({ partner1Name: 'ImportedPartner' }));
     expect((await getAppConfig()).partner1Name).toBe('ImportedPartner');
+  });
+
+  it('bypasses the cross-request in-process cache when E2E_TEST=true even in NODE_ENV=production', async () => {
+    enableProductionCacheMode();
+    process.env.E2E_TEST = 'true';
+    mockFindUnique
+      .mockResolvedValueOnce(makeDbConfig({ seoTitle: 'Before Direct SQL Update' }))
+      .mockResolvedValueOnce(makeDbConfig({ seoTitle: 'After Direct SQL Update' }));
+
+    const first = await runWithRequestContext(
+      new NextRequest('http://localhost:3000/guest/login'),
+      () => getAppConfig(),
+    );
+    const second = await runWithRequestContext(
+      new NextRequest('http://localhost:3000/guest/login'),
+      () => getAppConfig(),
+    );
+
+    expect(first.seoTitle).toBe('Before Direct SQL Update');
+    expect(second.seoTitle).toBe('After Direct SQL Update');
+    expect(mockFindUnique).toHaveBeenCalledTimes(2);
   });
 });

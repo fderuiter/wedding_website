@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import EmptyState from '@/components/EmptyState';
 import { useGuestHelp } from '@/components/guest/GuestHelpModal';
+import ExportScheduleDropdown from '@/components/schedule/ExportScheduleDropdown';
 import type { ScheduleRsvpStatusInfo } from '@/components/schedule/InteractiveTimeline';
 import { useTheme } from '@/components/ThemeProvider';
 import { Button } from '@/components/ui/Button';
@@ -22,6 +23,7 @@ import {
 } from '@/hooks/useScheduleRsvpManager';
 import { withBasePath } from '@/lib/basePath';
 import type { GuestScheduleBootstrapSnapshot } from '@/types/guestBootstrap';
+import { isValidScheduleEventWindow } from '@/utils/calendar';
 import {
   getRsvpWorkspaceStorageKey,
   safeReadSessionJson,
@@ -46,6 +48,8 @@ import {
 import {
   buildPartyMemberDrafts,
   cleanPlusOneNamesList,
+  groupWorkspaceEventsByDay,
+  hasSavedAttendingResponse,
   isPartyMemberDraftDirty,
   mapRawEventsToWorkspaceItems,
   toCleanMemberFullName,
@@ -259,7 +263,8 @@ function HouseholdRsvpWorkspaceComponent({
 
   const effectiveRsvpOpen = apiRsvpOpen ?? true;
   const effectiveTimezone = apiTimezone || timezone || theme.timezone || 'UTC';
-  const effectiveShowAddToCalendar = apiShowAddToCalendar ?? true;
+  const effectiveShowAddToCalendar =
+    theme.showAddToCalendar !== false && apiShowAddToCalendar !== false;
   const effectiveClosedMessage =
     sanitizeRsvpClosedMessage(apiClosedMessage) || DEFAULT_RSVP_CLOSED_MESSAGE;
 
@@ -1407,6 +1412,53 @@ function HouseholdRsvpWorkspaceComponent({
   const hasWorkspaceAlert = Boolean(rsvpManager.batchError);
   const hasWorkspaceStatus = Boolean(rsvpManager.liveMessage);
 
+  const exportableEvents = useMemo(
+    () => events.filter((ev) => isValidScheduleEventWindow(ev.startTime, ev.endTime)),
+    [events]
+  );
+
+  const hasAttendingExportableEvent = useMemo(
+    () =>
+      exportableEvents.some((ev) =>
+        hasSavedAttendingResponse(ev, rsvpManager.eventsMap[ev.id])
+      ),
+    [exportableEvents, rsvpManager.eventsMap]
+  );
+
+  const showHeaderExportDropdown =
+    effectiveShowAddToCalendar && exportableEvents.length > 0;
+
+  const dayGroups = useMemo(
+    () => groupWorkspaceEventsByDay(events, effectiveTimezone, surfaceId),
+    [events, effectiveTimezone, surfaceId]
+  );
+
+  const handleDayJump = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>, anchorId: string) => {
+      e.preventDefault();
+      const target = document.getElementById(anchorId);
+      if (!target) return;
+      target.scrollIntoView?.({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+      const heading = target.querySelector<HTMLElement>('h3[tabindex="-1"]');
+      if (heading) {
+        heading.focus({ preventScroll: true });
+      } else {
+        target.focus({ preventScroll: true });
+      }
+      if (
+        mode === 'inline' &&
+        typeof window !== 'undefined' &&
+        typeof window.history?.replaceState === 'function'
+      ) {
+        window.history.replaceState(null, '', `#${anchorId}`);
+      }
+    },
+    [mode, prefersReducedMotion]
+  );
+
   if (isLoadingSchedule) {
     return (
       <div
@@ -1558,57 +1610,148 @@ function HouseholdRsvpWorkspaceComponent({
               </p>
             </div>
 
-            {effectiveRsvpOpen && invitedEvents.length > 0 && (
-              <Button
-                type="button"
-                variant="primary"
-                busy={isControlDisabled}
-                disabled={isAllRsvpsSaved && !isControlDisabled}
-                onClick={() => void handleSubmitAll()}
-                data-testid="rsvp-workspace-submit-all"
-                className="self-start sm:self-center shrink-0"
-              >
-                {rsvpManager.isAnySubmitting ? (
-                  'Saving RSVPs...'
-                ) : isAllRsvpsSaved ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Icon name="Check" className="h-4 w-4 shrink-0" />
-                    <span>All RSVPs Saved</span>
-                  </span>
-                ) : (
-                  'Submit All RSVPs'
+            {(showHeaderExportDropdown || (effectiveRsvpOpen && invitedEvents.length > 0)) && (
+              <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center shrink-0">
+                {showHeaderExportDropdown && (
+                  <ExportScheduleDropdown
+                    totalEventCount={exportableEvents.length}
+                    showAttendingOption={hasAttendingExportableEvent}
+                    menuAlign="right"
+                  />
                 )}
-              </Button>
+                {effectiveRsvpOpen && invitedEvents.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    busy={isControlDisabled}
+                    disabled={isAllRsvpsSaved && !isControlDisabled}
+                    onClick={() => void handleSubmitAll()}
+                    data-testid="rsvp-workspace-submit-all"
+                    className="shrink-0"
+                  >
+                    {rsvpManager.isAnySubmitting ? (
+                      'Saving RSVPs...'
+                    ) : isAllRsvpsSaved ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Icon name="Check" className="h-4 w-4 shrink-0" />
+                        <span>All RSVPs Saved</span>
+                      </span>
+                    ) : (
+                      'Submit All RSVPs'
+                    )}
+                  </Button>
+                )}
+              </div>
             )}
           </div>
 
-          <div className="space-y-5">
-            {events.map((event) => (
-              <WorkspaceEventCard
-                key={event.id}
-                surfaceId={surfaceId}
-                event={event}
-                itemState={
-                  event.isReadOnly
-                    ? undefined
-                    : (rsvpManager.eventsMap[event.id] ?? rsvpManager.getRsvpState(event.id))
-                }
-                partyDrafts={partyDrafts}
-                isRelationalMode={isRelationalMode}
-                effectiveRsvpOpen={effectiveRsvpOpen}
-                effectiveTimezone={effectiveTimezone}
-                resolvedGuestName={resolvedGuestName}
-                resolvedMaxPlusOnes={resolvedMaxPlusOnes}
-                isControlDisabled={isControlDisabled}
-                hasWorkspaceAlert={hasWorkspaceAlert}
-                hasWorkspaceStatus={hasWorkspaceStatus}
-                onUpdateRsvp={rsvpManager.updateRsvp}
-                onUpdateMemberRsvp={rsvpManager.updateMemberRsvp}
-                onUpdateAllMembersRsvp={rsvpManager.updateAllMembersRsvp}
-                onSubmitSingle={effectiveRsvpOpen ? handleSubmitSingleClick : undefined}
-              />
-            ))}
-          </div>
+          {dayGroups.length > 1 && (
+            <nav
+              aria-label="Jump to wedding day"
+              data-testid="workspace-day-jump-nav"
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span className="text-xs font-medium text-gray-600 dark:text-zinc-300 mr-1">
+                Jump to wedding day:
+              </span>
+              {dayGroups.map((group) => (
+                <a
+                  key={group.key}
+                  href={`#${group.anchorId}`}
+                  onClick={(e) => handleDayJump(e, group.anchorId)}
+                  className="inline-flex items-center gap-1.5 min-h-11 px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium border border-gray-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-gray-800 dark:text-zinc-100 shadow-xs hover:border-[var(--color-primary-text)] hover:text-[var(--color-primary-text)] dark:hover:border-red-300 dark:hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors"
+                >
+                  <Icon name="Calendar" className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                  <span>{group.shortLabel}</span>
+                </a>
+              ))}
+            </nav>
+          )}
+
+          {dayGroups.length > 1 ? (
+            <div className="space-y-6">
+              {dayGroups.map((group) => (
+                <div
+                  key={group.key}
+                  id={group.anchorId}
+                  data-testid={`workspace-day-group-${group.key}`}
+                  className="scroll-mt-24 space-y-4"
+                >
+                  <div className="flex items-center gap-3">
+                    <h3
+                      tabIndex={-1}
+                      className="text-sm sm:text-base font-bold tracking-tight text-gray-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                    >
+                      {group.heading}
+                    </h3>
+                    <div
+                      className="h-px flex-1 bg-gray-200 dark:bg-zinc-700"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <div className="space-y-5">
+                    {group.events.map((event) => (
+                      <WorkspaceEventCard
+                        key={event.id}
+                        surfaceId={surfaceId}
+                        event={event}
+                        itemState={
+                          event.isReadOnly
+                            ? undefined
+                            : (rsvpManager.eventsMap[event.id] ?? rsvpManager.getRsvpState(event.id))
+                        }
+                        partyDrafts={partyDrafts}
+                        isRelationalMode={isRelationalMode}
+                        effectiveRsvpOpen={effectiveRsvpOpen}
+                        effectiveTimezone={effectiveTimezone}
+                        showAddToCalendar={effectiveShowAddToCalendar}
+                        headingLevel="h4"
+                        resolvedGuestName={resolvedGuestName}
+                        resolvedMaxPlusOnes={resolvedMaxPlusOnes}
+                        isControlDisabled={isControlDisabled}
+                        hasWorkspaceAlert={hasWorkspaceAlert}
+                        hasWorkspaceStatus={hasWorkspaceStatus}
+                        onUpdateRsvp={rsvpManager.updateRsvp}
+                        onUpdateMemberRsvp={rsvpManager.updateMemberRsvp}
+                        onUpdateAllMembersRsvp={rsvpManager.updateAllMembersRsvp}
+                        onSubmitSingle={effectiveRsvpOpen ? handleSubmitSingleClick : undefined}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {events.map((event) => (
+                <WorkspaceEventCard
+                  key={event.id}
+                  surfaceId={surfaceId}
+                  event={event}
+                  itemState={
+                    event.isReadOnly
+                      ? undefined
+                      : (rsvpManager.eventsMap[event.id] ?? rsvpManager.getRsvpState(event.id))
+                  }
+                  partyDrafts={partyDrafts}
+                  isRelationalMode={isRelationalMode}
+                  effectiveRsvpOpen={effectiveRsvpOpen}
+                  effectiveTimezone={effectiveTimezone}
+                  showAddToCalendar={effectiveShowAddToCalendar}
+                  headingLevel="h3"
+                  resolvedGuestName={resolvedGuestName}
+                  resolvedMaxPlusOnes={resolvedMaxPlusOnes}
+                  isControlDisabled={isControlDisabled}
+                  hasWorkspaceAlert={hasWorkspaceAlert}
+                  hasWorkspaceStatus={hasWorkspaceStatus}
+                  onUpdateRsvp={rsvpManager.updateRsvp}
+                  onUpdateMemberRsvp={rsvpManager.updateMemberRsvp}
+                  onUpdateAllMembersRsvp={rsvpManager.updateAllMembersRsvp}
+                  onSubmitSingle={effectiveRsvpOpen ? handleSubmitSingleClick : undefined}
+                />
+              ))}
+            </div>
+          )}
 
           {effectiveRsvpOpen && invitedEvents.length > 1 && (
             <div className="pt-3 border-t border-gray-200 dark:border-zinc-700 flex justify-end">

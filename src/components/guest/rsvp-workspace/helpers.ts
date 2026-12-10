@@ -1,6 +1,10 @@
 import type { GuestHouseholdMemberItem } from '@/hooks/useGuestAddressPortal';
-import type { ScheduleHouseholdMember } from '@/hooks/useScheduleRsvpManager';
-import { formatDate } from '@/utils/intl';
+import type {
+  ScheduleHouseholdMember,
+  SubEventRsvpItemState,
+} from '@/hooks/useScheduleRsvpManager';
+import type { CalendarEvent } from '@/utils/calendar';
+import { joinEventLocations } from '@/utils/maps';
 import {
   isPlaceholderPlusOneName,
   normalizeCustomQuestions,
@@ -73,41 +77,135 @@ export function formatRoleLabel(role: GuestHouseholdMemberItem['role']): string 
   }
 }
 
-interface CachedTimezoneDateTimeOptions {
-  date: Intl.DateTimeFormatOptions;
-  time: Intl.DateTimeFormatOptions;
+interface WorkspaceZonedParts {
+  year: string;
+  monthLong: string;
+  monthShort: string;
+  monthNum: string;
+  day: string;
+  dayPadded: string;
+  weekdayLong: string;
+  weekdayShort: string;
+  hour12: string;
+  hour24: string;
+  minute: string;
+  dayPeriod: string;
 }
 
-const MAX_WORKSPACE_TZ_CACHE_SIZE = 50;
-const WORKSPACE_DATETIME_OPTIONS_CACHE = new Map<string, CachedTimezoneDateTimeOptions>();
+const MONTH_NAME_TO_NUM: Record<string, string> = {
+  January: '01',
+  February: '02',
+  March: '03',
+  April: '04',
+  May: '05',
+  June: '06',
+  July: '07',
+  August: '08',
+  September: '09',
+  October: '10',
+  November: '11',
+  December: '12',
+};
 
-function getWorkspaceDateTimeOptions(timeZone: string): CachedTimezoneDateTimeOptions {
-  const tzKey = timeZone || 'UTC';
-  let cached = WORKSPACE_DATETIME_OPTIONS_CACHE.get(tzKey);
-  if (!cached) {
-    if (WORKSPACE_DATETIME_OPTIONS_CACHE.size >= MAX_WORKSPACE_TZ_CACHE_SIZE) {
-      const oldestKey = WORKSPACE_DATETIME_OPTIONS_CACHE.keys().next().value;
-      if (oldestKey !== undefined) {
-        WORKSPACE_DATETIME_OPTIONS_CACHE.delete(oldestKey);
-      }
-    }
-    cached = {
-      date: {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-        timeZone: tzKey,
-      },
-      time: {
-        hour: 'numeric',
-        minute: '2-digit',
-        hour12: true,
-        timeZone: tzKey,
-      },
-    };
-    WORKSPACE_DATETIME_OPTIONS_CACHE.set(tzKey, cached);
+const MAX_WORKSPACE_TZ_CACHE_SIZE = 50;
+const WORKSPACE_DATETIME_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat | null>();
+
+function getWorkspaceDateTimeFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  const tzKey = timeZone.trim() || 'UTC';
+  if (WORKSPACE_DATETIME_FORMATTER_CACHE.has(tzKey)) {
+    return WORKSPACE_DATETIME_FORMATTER_CACHE.get(tzKey) ?? null;
   }
-  return cached;
+  if (WORKSPACE_DATETIME_FORMATTER_CACHE.size >= MAX_WORKSPACE_TZ_CACHE_SIZE) {
+    const oldestKey = WORKSPACE_DATETIME_FORMATTER_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      WORKSPACE_DATETIME_FORMATTER_CACHE.delete(oldestKey);
+    }
+  }
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: tzKey,
+    });
+    WORKSPACE_DATETIME_FORMATTER_CACHE.set(tzKey, formatter);
+    return formatter;
+  } catch {
+    WORKSPACE_DATETIME_FORMATTER_CACHE.set(tzKey, null);
+    return null;
+  }
+}
+
+function getWorkspaceZonedParts(date: Date, timeZone: string): WorkspaceZonedParts | null {
+  const formatter = getWorkspaceDateTimeFormatter(timeZone);
+  if (!formatter) return null;
+  const rawParts = formatter.formatToParts(date);
+  let year = '';
+  let monthLong = '';
+  let day = '';
+  let weekdayLong = '';
+  let hour12 = '';
+  let minute = '';
+  let dayPeriod = '';
+
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const part = rawParts[i];
+    switch (part.type) {
+      case 'year':
+        year = part.value;
+        break;
+      case 'month':
+        monthLong = part.value;
+        break;
+      case 'day':
+        day = part.value;
+        break;
+      case 'weekday':
+        weekdayLong = part.value;
+        break;
+      case 'hour':
+        hour12 = part.value;
+        break;
+      case 'minute':
+        minute = part.value;
+        break;
+      case 'dayPeriod':
+        dayPeriod = part.value;
+        break;
+      default:
+        break;
+    }
+  }
+
+  const monthNum = MONTH_NAME_TO_NUM[monthLong];
+  if (!year || !monthNum || !day || !weekdayLong || !hour12 || !minute) {
+    return null;
+  }
+
+  const hourNum = Number(hour12);
+  const isPm = dayPeriod.toUpperCase() === 'PM';
+  const hour24Num = isPm
+    ? (hourNum === 12 ? 12 : hourNum + 12)
+    : (hourNum === 12 ? 0 : hourNum);
+
+  return {
+    year,
+    monthLong,
+    monthShort: monthLong.slice(0, 3),
+    monthNum,
+    day,
+    dayPadded: day.padStart(2, '0'),
+    weekdayLong,
+    weekdayShort: weekdayLong.slice(0, 3),
+    hour12,
+    hour24: String(hour24Num).padStart(2, '0'),
+    minute: minute.padStart(2, '0'),
+    dayPeriod,
+  };
 }
 
 export function formatWorkspaceEventDateTime(
@@ -119,19 +217,157 @@ export function formatWorkspaceEventDateTime(
   try {
     const start = new Date(isoStart);
     if (Number.isNaN(start.getTime())) return '';
-    const { date: dateOptions, time: timeOptions } = getWorkspaceDateTimeOptions(timeZone);
-    const datePart = formatDate(start, dateOptions, 'en-US');
-    const startTime = formatDate(start, timeOptions, 'en-US');
+    const startParts = getWorkspaceZonedParts(start, timeZone);
+    if (!startParts) return '';
+    const datePart = `${startParts.weekdayShort}, ${startParts.monthShort} ${startParts.day}`;
+    const startTime = `${startParts.hour12}:${startParts.minute} ${startParts.dayPeriod}`.trim();
     if (isoEnd) {
       const end = new Date(isoEnd);
       if (!Number.isNaN(end.getTime())) {
-        return `${datePart} · ${startTime} – ${formatDate(end, timeOptions, 'en-US')}`;
+        const endParts = getWorkspaceZonedParts(end, timeZone);
+        if (endParts) {
+          const endTime = `${endParts.hour12}:${endParts.minute} ${endParts.dayPeriod}`.trim();
+          return `${datePart} · ${startTime} – ${endTime}`;
+        }
       }
     }
     return `${datePart} · ${startTime}`;
   } catch {
     return '';
   }
+}
+
+interface WorkspaceDayGroup {
+  key: string;
+  anchorId: string;
+  heading: string;
+  shortLabel: string;
+  isUnscheduled: boolean;
+  events: WorkspaceEventItem[];
+}
+
+export function groupWorkspaceEventsByDay(
+  events: WorkspaceEventItem[],
+  timeZone: string,
+  surfaceId: string
+): WorkspaceDayGroup[] {
+  const cleanSurfaceId = surfaceId.replace(/[^a-zA-Z0-9_-]/g, '') || 'workspace';
+  const resolvedTz = getWorkspaceDateTimeFormatter(timeZone) ? (timeZone.trim() || 'UTC') : 'UTC';
+  const scheduledByKey = new Map<string, WorkspaceDayGroup>();
+  const unscheduledEvents: WorkspaceEventItem[] = [];
+
+  for (const event of events) {
+    const parsedStart = event.startTime ? new Date(event.startTime) : null;
+    if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+      unscheduledEvents.push(event);
+      continue;
+    }
+
+    const parts = getWorkspaceZonedParts(parsedStart, resolvedTz);
+    if (!parts) {
+      unscheduledEvents.push(event);
+      continue;
+    }
+
+    const dayKey = `${parts.year}-${parts.monthNum}-${parts.dayPadded}`;
+    let existing = scheduledByKey.get(dayKey);
+    if (!existing) {
+      existing = {
+        key: dayKey,
+        anchorId: `workspace-day-${cleanSurfaceId}-${dayKey}`,
+        heading: `${parts.weekdayLong}, ${parts.monthLong} ${parts.day}, ${parts.year}`,
+        shortLabel: `${parts.weekdayShort}, ${parts.monthShort} ${parts.day}`,
+        isUnscheduled: false,
+        events: [],
+      };
+      scheduledByKey.set(dayKey, existing);
+    }
+    existing.events.push(event);
+  }
+
+  const sortedScheduled = Array.from(scheduledByKey.values())
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((group) => ({
+      ...group,
+      events: [...group.events].sort(
+        (a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime()
+      ),
+    }));
+
+  if (unscheduledEvents.length > 0) {
+    sortedScheduled.push({
+      key: 'tba',
+      anchorId: `workspace-day-${cleanSurfaceId}-tba`,
+      heading: 'Date To Be Announced',
+      shortLabel: 'TBA',
+      isUnscheduled: true,
+      events: unscheduledEvents,
+    });
+  }
+
+  return sortedScheduled;
+}
+
+export function buildWorkspaceCalendarEvent(
+  event: WorkspaceEventItem,
+  timeZone: string
+): CalendarEvent | null {
+  const trimmedStart = event.startTime.trim();
+  const parsedStart = trimmedStart ? new Date(trimmedStart) : null;
+  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+    return null;
+  }
+
+  const resolvedTz = getWorkspaceDateTimeFormatter(timeZone) ? (timeZone.trim() || 'UTC') : 'UTC';
+  const startParts = getWorkspaceZonedParts(parsedStart, resolvedTz);
+  if (!startParts) {
+    return null;
+  }
+
+  const trimmedEnd = event.endTime.trim();
+  const parsedEnd = trimmedEnd ? new Date(trimmedEnd) : null;
+  const effectiveEnd =
+    parsedEnd && !Number.isNaN(parsedEnd.getTime())
+      ? parsedEnd
+      : new Date(parsedStart.getTime() + 60 * 60 * 1000);
+  const endParts = getWorkspaceZonedParts(effectiveEnd, resolvedTz) ?? startParts;
+
+  const location = joinEventLocations(event.locationName, event.location);
+  const attire = event.attireRules.trim();
+  const rawDesc = event.description.trim();
+  const description = attire ? `${rawDesc}${rawDesc ? ' | ' : ''}Attire: ${attire}` : rawDesc;
+
+  return {
+    id: event.id,
+    name: event.title || 'Wedding Event',
+    startDate: `${startParts.year}-${startParts.monthNum}-${startParts.dayPadded}`,
+    startTime: `${startParts.hour24}:${startParts.minute}`,
+    endDate: `${endParts.year}-${endParts.monthNum}-${endParts.dayPadded}`,
+    endTime: `${endParts.hour24}:${endParts.minute}`,
+    timeZone: resolvedTz,
+    location,
+    description,
+  };
+}
+
+export function hasSavedAttendingResponse(
+  event: WorkspaceEventItem,
+  itemState?: SubEventRsvpItemState
+): boolean {
+  if (event.isReadOnly) return false;
+  const saved = itemState?.baseline;
+  if (saved) {
+    if (Array.isArray(saved.memberRsvps) && saved.memberRsvps.length > 0) {
+      return saved.memberRsvps.some((mr) => mr.status === 'attending');
+    }
+    return saved.status === 'attending';
+  }
+  const userRsvp = event.userRsvp;
+  if (!userRsvp) return false;
+  if (Array.isArray(userRsvp.memberRsvps) && userRsvp.memberRsvps.length > 0) {
+    return userRsvp.memberRsvps.some((mr) => mr.status === 'attending');
+  }
+  return userRsvp.status === 'attending';
 }
 
 export const RELATIONAL_ATTENDANCE_OPTIONS = [

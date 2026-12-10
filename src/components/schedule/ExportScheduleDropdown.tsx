@@ -11,12 +11,14 @@ export interface ExportScheduleDropdownProps {
   totalEventCount: number;
   showAttendingOption: boolean;
   className?: string;
+  menuAlign?: 'left' | 'right';
 }
 
 export default function ExportScheduleDropdown({
   totalEventCount,
   showAttendingOption,
   className = '',
+  menuAlign = 'left',
 }: ExportScheduleDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [downloadingScope, setDownloadingScope] = useState<'all' | 'attending' | null>(null);
@@ -98,7 +100,7 @@ export default function ExportScheduleDropdown({
         disabled={downloadingScope !== null}
         onClick={handleToggle}
         onKeyDown={handleTriggerKeyDown}
-        className="inline-flex items-center gap-2 bg-white dark:bg-zinc-900 hover:bg-gray-50 dark:hover:bg-zinc-800 text-[var(--color-primary-text)] border border-[var(--color-primary-text)]/35 text-sm font-medium px-5 py-2.5 rounded-lg shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-60"
+        className="inline-flex items-center gap-2 min-h-11 bg-white dark:bg-zinc-900 hover:bg-gray-50 dark:hover:bg-zinc-800 text-[var(--color-primary-text)] border border-[var(--color-primary-text)]/35 text-sm font-medium px-4 py-2 rounded-lg shadow-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-60"
       >
         <Icon name="Calendar" className="w-4 h-4 shrink-0" />
         <span>{downloadingScope ? 'Exporting...' : 'Export Schedule'}</span>
@@ -111,7 +113,9 @@ export default function ExportScheduleDropdown({
       {isOpen && (
         <div
           ref={overlayRef}
-          className="origin-top-left absolute left-0 mt-2 w-60 bg-white dark:bg-zinc-900 rounded-xl shadow-lg border border-gray-200 dark:border-zinc-700 py-1.5 z-20 text-left"
+          className={`${
+            menuAlign === 'right' ? 'origin-top-right right-0' : 'origin-top-left left-0'
+          } absolute mt-2 w-60 bg-white dark:bg-zinc-900 rounded-xl shadow-lg border border-gray-200 dark:border-zinc-700 py-1.5 z-20 text-left`}
         >
           <div
             id={menuId}

@@ -945,15 +945,38 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
       ])
     );
 
-    // Non-homepage RootLayout render queries only FAQ rows when homepage ContentNodes are not in flight
+    // Non-homepage RootLayout render skips FAQ existence check when FAQ feature section is absent
     contentNodeParseSpy.mockClear();
     clearReactTestCache();
     resetCounters();
 
-    const standaloneLayout = await RootLayout({ children: null });
-    expect(standaloneLayout).toBeTruthy();
+    const standaloneLayoutWithoutFaqFeature = await RootLayout({ children: null });
+    expect(standaloneLayoutWithoutFaqFeature).toBeTruthy();
+    expect(counters.contentNodeSelects).toBe(0);
+    expect(contentNodeParseSpy).toHaveBeenCalledTimes(0);
+
+    // When a visible FAQ feature section is configured, RootLayout runs 1 lightweight FAQ existence SELECT without full ContentNodeSchema.parse
+    await prisma.appConfig.update({
+      where: { id: 'global' },
+      data: {
+        features: [
+          {
+            id: 'faq',
+            type: 'faq',
+            title: 'FAQ',
+            visible: true,
+          },
+        ],
+      },
+    });
+    contentNodeParseSpy.mockClear();
+    clearReactTestCache();
+    resetCounters();
+
+    const standaloneLayoutWithFaqFeature = await RootLayout({ children: null });
+    expect(standaloneLayoutWithFaqFeature).toBeTruthy();
     expect(counters.contentNodeSelects).toBe(1);
-    expect(contentNodeParseSpy).toHaveBeenCalledTimes(1);
+    expect(contentNodeParseSpy).toHaveBeenCalledTimes(0);
     contentNodeParseSpy.mockRestore();
   });
 

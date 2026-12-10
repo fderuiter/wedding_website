@@ -1,7 +1,10 @@
 'use client';
 
 import { memo } from 'react';
+import AddToCalendar from '@/components/AddToCalendar';
+import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Button } from '@/components/ui/Button';
+import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
@@ -12,6 +15,8 @@ import type {
   SubEventRsvpData,
   SubEventRsvpItemState,
 } from '@/hooks/useScheduleRsvpManager';
+import type { CalendarEvent } from '@/utils/calendar';
+import { joinEventLocations, resolveDirectionsUrl } from '@/utils/maps';
 import {
   MAX_RSVP_PLUS_ONE_COUNT,
   isPlaceholderPlusOneName,
@@ -20,10 +25,80 @@ import {
   LEGACY_ATTENDANCE_OPTIONS,
   RELATIONAL_ATTENDANCE_OPTIONS,
   arePartyDisplayFieldsEqual,
+  buildWorkspaceCalendarEvent,
   formatRoleLabel,
   formatWorkspaceEventDateTime,
 } from './helpers';
 import type { PartyMemberDraft, WorkspaceEventItem } from './types';
+
+interface WorkspaceEventMetaBarProps {
+  eventId: string;
+  dateTimeLabel: string;
+  locationDisplay: string;
+  attireText: string;
+  fullEventLocation: string;
+  directionsUrl?: string;
+  calendarEvent: CalendarEvent | null;
+  showAddToCalendar: boolean;
+}
+
+function WorkspaceEventMetaBar({
+  eventId,
+  dateTimeLabel,
+  locationDisplay,
+  attireText,
+  fullEventLocation,
+  directionsUrl,
+  calendarEvent,
+  showAddToCalendar,
+}: WorkspaceEventMetaBarProps) {
+  const showCalendar = showAddToCalendar && Boolean(calendarEvent);
+  const locationAndAttire = [locationDisplay, attireText].filter(Boolean).join(' · ');
+
+  if (!dateTimeLabel && !locationAndAttire && !directionsUrl && !showCalendar) {
+    return null;
+  }
+
+  return (
+    <div data-testid={`rsvp-event-meta-${eventId}`} className="space-y-1.5 pt-1">
+      {dateTimeLabel && (
+        <p className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-gray-800 dark:text-zinc-100">
+          <Icon
+            name="Clock"
+            className="h-3.5 w-3.5 shrink-0 text-[var(--color-primary-text)] dark:text-red-300"
+          />
+          <span>{dateTimeLabel}</span>
+        </p>
+      )}
+      {(locationAndAttire || directionsUrl) && (
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-gray-600 dark:text-zinc-300">
+          {locationAndAttire && <span>{locationAndAttire}</span>}
+          {directionsUrl && (
+            <AccessibleExternalLink
+              href={directionsUrl}
+              srContext={fullEventLocation ? `to ${fullEventLocation}` : undefined}
+              data-testid={`rsvp-event-directions-${eventId}`}
+              className="inline-flex items-center gap-1 min-h-11 min-w-11 px-2 py-1 -my-2 rounded-md font-semibold text-[var(--color-primary-text)] dark:text-red-300 underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 transition-opacity"
+            >
+              <Icon name="MapPin" size={14} className="shrink-0" />
+              <span>Get Directions</span>
+            </AccessibleExternalLink>
+          )}
+        </div>
+      )}
+      {showCalendar && calendarEvent && (
+        <div className="pt-1" data-testid={`rsvp-event-calendar-${eventId}`}>
+          <AddToCalendar
+            event={calendarEvent}
+            eventId={eventId}
+            downloadUrl={`/api/schedule/${eventId}/ics`}
+            variant="compact"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface WorkspaceEventMemberRowProps {
   surfaceId: string;
@@ -199,6 +274,8 @@ interface WorkspaceEventCardProps {
   isRelationalMode: boolean;
   effectiveRsvpOpen: boolean;
   effectiveTimezone: string;
+  showAddToCalendar?: boolean;
+  headingLevel?: 'h3' | 'h4';
   resolvedGuestName: string;
   resolvedMaxPlusOnes: number | undefined;
   isControlDisabled: boolean;
@@ -226,6 +303,8 @@ function areWorkspaceEventCardPropsEqual(
     prev.isRelationalMode === next.isRelationalMode &&
     prev.effectiveRsvpOpen === next.effectiveRsvpOpen &&
     prev.effectiveTimezone === next.effectiveTimezone &&
+    prev.showAddToCalendar === next.showAddToCalendar &&
+    prev.headingLevel === next.headingLevel &&
     prev.resolvedGuestName === next.resolvedGuestName &&
     prev.resolvedMaxPlusOnes === next.resolvedMaxPlusOnes &&
     prev.isControlDisabled === next.isControlDisabled &&
@@ -246,6 +325,8 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
   isRelationalMode,
   effectiveRsvpOpen,
   effectiveTimezone,
+  showAddToCalendar = true,
+  headingLevel = 'h3',
   resolvedGuestName,
   resolvedMaxPlusOnes,
   isControlDisabled,
@@ -256,6 +337,7 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
   onUpdateAllMembersRsvp,
   onSubmitSingle,
 }: WorkspaceEventCardProps) {
+  const EventHeading = headingLevel;
   const dateTimeLabel = formatWorkspaceEventDateTime(
     event.startTime,
     event.endTime,
@@ -265,10 +347,15 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
     .map((p) => p.trim())
     .filter(Boolean)
     .join(' — ');
+  const fullEventLocation = joinEventLocations(event.locationName, event.location);
+  const directionsUrl = fullEventLocation
+    ? resolveDirectionsUrl({ directions: fullEventLocation })
+    : undefined;
+  const attireText = event.attireRules?.trim() ?? '';
   const descriptionText = event.description?.trim() ?? '';
-  const eventMetaLine = [dateTimeLabel, locationDisplay, event.attireRules?.trim()]
-    .filter(Boolean)
-    .join(' · ');
+  const calendarEvent = showAddToCalendar
+    ? buildWorkspaceCalendarEvent(event, effectiveTimezone)
+    : null;
 
   if (event.isReadOnly || !itemState) {
     return (
@@ -277,14 +364,23 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
         className="rounded-2xl border border-gray-200 dark:border-zinc-700 bg-gray-50/70 dark:bg-zinc-900/50 p-5 space-y-2"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-base font-bold text-gray-900 dark:text-zinc-100">{event.title}</h3>
+          <EventHeading className="text-base font-bold text-gray-900 dark:text-zinc-100">
+            {event.title}
+          </EventHeading>
           <span className="inline-flex items-center rounded-full bg-gray-200 dark:bg-zinc-700 px-2.5 py-0.5 text-xs font-semibold text-gray-700 dark:text-zinc-200">
             No RSVP Needed
           </span>
         </div>
-        {eventMetaLine && (
-          <p className="text-xs font-medium text-gray-600 dark:text-zinc-300">{eventMetaLine}</p>
-        )}
+        <WorkspaceEventMetaBar
+          eventId={event.id}
+          dateTimeLabel={dateTimeLabel}
+          locationDisplay={locationDisplay}
+          attireText={attireText}
+          fullEventLocation={fullEventLocation}
+          directionsUrl={directionsUrl}
+          calendarEvent={calendarEvent}
+          showAddToCalendar={showAddToCalendar}
+        />
         {descriptionText && (
           <p
             data-testid={`rsvp-event-description-${event.id}`}
@@ -382,10 +478,17 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1">
-            <h3 className="font-bold text-base">{event.title}</h3>
-            {eventMetaLine && (
-              <p className="text-xs text-gray-600 dark:text-zinc-300">{eventMetaLine}</p>
-            )}
+            <EventHeading className="font-bold text-base">{event.title}</EventHeading>
+            <WorkspaceEventMetaBar
+              eventId={event.id}
+              dateTimeLabel={dateTimeLabel}
+              locationDisplay={locationDisplay}
+              attireText={attireText}
+              fullEventLocation={fullEventLocation}
+              directionsUrl={directionsUrl}
+              calendarEvent={calendarEvent}
+              showAddToCalendar={showAddToCalendar}
+            />
             {descriptionText && (
               <p
                 data-testid={`rsvp-event-description-${event.id}`}
@@ -480,12 +583,12 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
         <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-gray-100 dark:border-zinc-700">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3
+              <EventHeading
                 id={`workspace-event-heading-${surfaceId}-${event.id}`}
                 className="text-base sm:text-lg font-bold text-gray-900 dark:text-zinc-100"
               >
                 {event.title}
-              </h3>
+              </EventHeading>
               {event.isPrivate && (
                 <span className="inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-900/60 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-700">
                   Private Invite
@@ -497,9 +600,16 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
                 </span>
               )}
             </div>
-            {eventMetaLine && (
-              <p className="text-xs text-gray-600 dark:text-zinc-300">{eventMetaLine}</p>
-            )}
+            <WorkspaceEventMetaBar
+              eventId={event.id}
+              dateTimeLabel={dateTimeLabel}
+              locationDisplay={locationDisplay}
+              attireText={attireText}
+              fullEventLocation={fullEventLocation}
+              directionsUrl={directionsUrl}
+              calendarEvent={calendarEvent}
+              showAddToCalendar={showAddToCalendar}
+            />
             {descriptionText && (
               <p
                 data-testid={`rsvp-event-description-${event.id}`}
@@ -774,21 +884,23 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
     >
       <div className="space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3
+          <EventHeading
             id={`workspace-event-heading-${surfaceId}-${event.id}`}
             className="text-base font-bold text-gray-900 dark:text-zinc-100"
           >
             {event.title}
-          </h3>
-          {dateTimeLabel && (
-            <span className="text-xs text-gray-600 dark:text-zinc-300">{dateTimeLabel}</span>
-          )}
+          </EventHeading>
         </div>
-        {(locationDisplay || event.attireRules) && (
-          <p className="text-xs text-gray-600 dark:text-zinc-300">
-            {[locationDisplay, event.attireRules].filter(Boolean).join(' · ')}
-          </p>
-        )}
+        <WorkspaceEventMetaBar
+          eventId={event.id}
+          dateTimeLabel={dateTimeLabel}
+          locationDisplay={locationDisplay}
+          attireText={attireText}
+          fullEventLocation={fullEventLocation}
+          directionsUrl={directionsUrl}
+          calendarEvent={calendarEvent}
+          showAddToCalendar={showAddToCalendar}
+        />
         {descriptionText && (
           <p
             data-testid={`rsvp-event-description-${event.id}`}

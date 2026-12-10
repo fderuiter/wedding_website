@@ -43,7 +43,7 @@ describe('scripts/configure-playwright-apt.sh', () => {
 
     const ciMatches =
       ciWorkflow.match(/bash scripts\/configure-playwright-apt\.sh/g) ?? [];
-    expect(ciMatches).toHaveLength(5);
+    expect(ciMatches).toHaveLength(4);
 
     const storybookMatches =
       storybookWorkflow.match(/bash scripts\/configure-playwright-apt\.sh/g) ?? [];
