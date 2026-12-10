@@ -11,6 +11,7 @@ import { registryService } from '../../service';
 import { createRegistryRepository } from '../../repository';
 import { getAppConfig } from '@/lib/config';
 import { isAdminRequest } from '@/core/auth/auth.server';
+import { isGuestRequest } from '@/core/auth/guest.server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { getStripeInstance } from '@/lib/stripe';
 
@@ -31,6 +32,10 @@ jest.mock('@/lib/config', () => ({
 
 jest.mock('@/core/auth/auth.server', () => ({
   isAdminRequest: jest.fn(),
+}));
+
+jest.mock('@/core/auth/guest.server', () => ({
+  isGuestRequest: jest.fn().mockResolvedValue(false),
 }));
 
 jest.mock('@/core/auth/guestInviteSession', () => ({
@@ -94,6 +99,7 @@ describe('Dual-Mode Registry Capabilities, PaymentIntent & Contribute APIs', () 
       modules: { registry: true, groupGifting: true },
     });
     (isAdminRequest as jest.Mock).mockResolvedValue(false);
+    (isGuestRequest as jest.Mock).mockResolvedValue(false);
     (registryService.getItemById as jest.Mock).mockResolvedValue(dualModeFund);
     (registryService.contributeToItem as jest.Mock).mockImplementation(async (_id, payload) => ({
       ...dualModeFund,
@@ -164,6 +170,7 @@ describe('Dual-Mode Registry Capabilities, PaymentIntent & Contribute APIs', () 
 
   describe('POST /api/registry/payment-intent', () => {
     it('returns HTTP 503 when Stripe card processing is not configured', async () => {
+      (isGuestRequest as jest.Mock).mockResolvedValueOnce(true);
       (getStripeInstance as jest.Mock).mockImplementationOnce(() => {
         throw new Error('Card checkout is not configured on this deployment.');
       });
@@ -185,6 +192,7 @@ describe('Dual-Mode Registry Capabilities, PaymentIntent & Contribute APIs', () 
     });
 
     it('applies 2.5% fee calculation consistently in Card Checkout mode even when fund also has a paymentHandle', async () => {
+      (isGuestRequest as jest.Mock).mockResolvedValueOnce(true);
       mockPaymentIntentsCreate.mockResolvedValueOnce({
         id: 'pi_dual_card_100',
         client_secret: 'pi_dual_card_100_secret_xyz',
@@ -523,6 +531,7 @@ describe('Dual-Mode Registry Capabilities, PaymentIntent & Contribute APIs', () 
       });
 
       // Missing clientSecret -> 403
+      (isGuestRequest as jest.Mock).mockResolvedValue(true);
       const missingSecretRes = await createPaymentIntent(
         new NextRequest('http://localhost:3000/api/registry/payment-intent', {
           method: 'POST',

@@ -2,6 +2,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { registryService } from '../service';
 import { PaymentIntentRequestSchema } from '../schemas';
 import {
+  assertRegistryGiftAccessTier,
   resolveStripeClient,
   serializeStripePaymentIntentMetadata,
   verifyPaymentIntentOwnership,
@@ -20,6 +21,7 @@ import { isFeatureEnabled } from '@/lib/modules';
 import { prisma } from '@/lib/prisma';
 import { getHydratedGuestInvitation } from '@/lib/requestContext';
 import { isAdminRequest } from '@/core/auth/auth.server';
+import { isGuestRequest } from '@/core/auth/guest.server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { calculateContributionAmounts } from '@/lib/stripe';
 import { checkAuthLockout, recordAuthFailure } from '@/utils/rateLimit';
@@ -140,9 +142,10 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     }
   }
 
-  const [session, isAdmin] = await Promise.all([
+  const [session, isAdmin, isPasscodeGuest] = await Promise.all([
     getGuestInviteSession(request),
     isAdminRequest(request),
+    isGuestRequest(request),
   ]);
   const submittedCode = code?.trim() ? code.trim() : undefined;
   const sessionCode = session?.code?.trim() ? session.code.trim() : undefined;
@@ -160,6 +163,13 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const finalCode = isAdmin ? submittedCode : sessionCode;
+  assertRegistryGiftAccessTier({
+    giftAccessTier: config.registryGiftAccessTier,
+    isAdmin,
+    isPasscodeGuest,
+    verifiedHouseholdCode: finalCode,
+    actionDescription: 'making a card contribution',
+  });
   const sessionEmail =
     !isAdmin && typeof session?.email === 'string' && session.email.trim().length > 0
       ? session.email.trim()

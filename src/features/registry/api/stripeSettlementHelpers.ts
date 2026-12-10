@@ -2,7 +2,7 @@ import { NextResponse, after } from 'next/server';
 import type Stripe from 'stripe';
 import { maskRegistryItem, sanitizeRegistryItem } from '../lib/masking';
 import { dispatchContributionNotifications } from '../notifications';
-import type { GuestClaimActions, RegistryItem } from '../types';
+import type { GuestClaimActions, RegistryGiftAccessTier, RegistryItem } from '../types';
 import { getStripeInstance, validatePaymentIntentInvariants } from '@/lib/stripe';
 import { ApiError } from '@/utils/ApiError';
 import { timingSafeEqualJS } from '@/utils/crypto';
@@ -59,6 +59,61 @@ export function resolveStripeClient(): { ok: true; stripe: Stripe } | { ok: fals
   } catch (err: unknown) {
     return { ok: false, response: buildStripeUnavailableResponse(err) };
   }
+}
+
+function normalizeRegistryGiftAccessTier(tier?: string | null): RegistryGiftAccessTier {
+  return tier === 'INVITED_HOUSEHOLDS' ? 'INVITED_HOUSEHOLDS' : 'PASSCODE_GUESTS';
+}
+
+export function assertRegistryGiftAccessTier(params: {
+  giftAccessTier?: string | null;
+  isAdmin: boolean;
+  isPasscodeGuest: boolean;
+  verifiedHouseholdCode?: string | null;
+  actionDescription?: string;
+}): void {
+  const tier = normalizeRegistryGiftAccessTier(params.giftAccessTier);
+  const hasVerifiedHousehold = Boolean(params.verifiedHouseholdCode?.trim());
+  const action =
+    params.actionDescription ?? 'claiming a gift or recording a direct transfer';
+
+  if (tier === 'INVITED_HOUSEHOLDS') {
+    if (!params.isAdmin && !hasVerifiedHousehold) {
+      throw new ApiError(
+        403,
+        `This wedding registry requires a verified household invitation code before ${action}. Please verify the invitation code from your wedding invitation.`
+      );
+    }
+    return;
+  }
+
+  const isAuthorized = params.isAdmin || hasVerifiedHousehold || params.isPasscodeGuest;
+  if (!isAuthorized) {
+    throw new ApiError(
+      403,
+      `Please sign in with the wedding passcode or verify your household invitation code before ${action}.`
+    );
+  }
+}
+
+export function assertStripeSettlementGiftAccessTier(params: {
+  giftAccessTier?: string | null;
+  isAdmin: boolean;
+  verifiedHouseholdCode?: string | null;
+  paymentIntentInvitationCode?: string | null;
+}): void {
+  if (normalizeRegistryGiftAccessTier(params.giftAccessTier) !== 'INVITED_HOUSEHOLDS') {
+    return;
+  }
+
+  assertRegistryGiftAccessTier({
+    giftAccessTier: 'INVITED_HOUSEHOLDS',
+    isAdmin: params.isAdmin,
+    isPasscodeGuest: false,
+    verifiedHouseholdCode:
+      params.verifiedHouseholdCode?.trim() || params.paymentIntentInvitationCode?.trim() || undefined,
+    actionDescription: 'settling a card contribution',
+  });
 }
 
 function verifyClientSecretConstantTime(provided?: string | null, expected?: string | null): boolean {

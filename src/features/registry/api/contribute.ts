@@ -3,6 +3,8 @@ import type Stripe from 'stripe';
 import { registryService } from '../service';
 import { ContributionSchema } from '../schemas';
 import {
+  assertRegistryGiftAccessTier,
+  assertStripeSettlementGiftAccessTier,
   buildOptionalAddressFields,
   buildStripeUnavailableResponse,
   mapStripeMetadataToContributor,
@@ -186,28 +188,14 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const verifiedHouseholdCode = isAdmin ? submittedCode : sessionCode;
-  const giftAccessTier =
-    config.registryGiftAccessTier === 'INVITED_HOUSEHOLDS'
-      ? 'INVITED_HOUSEHOLDS'
-      : 'PASSCODE_GUESTS';
 
   if (!paymentIntentId) {
-    if (giftAccessTier === 'INVITED_HOUSEHOLDS') {
-      if (!isAdmin && !verifiedHouseholdCode) {
-        throw new ApiError(
-          403,
-          'This wedding registry requires a verified household invitation code before claiming a gift or recording a direct transfer. Please verify the invitation code from your wedding invitation.'
-        );
-      }
-    } else {
-      const isAuthorizedClaimer = isAdmin || Boolean(verifiedHouseholdCode) || isPasscodeGuest;
-      if (!isAuthorizedClaimer) {
-        throw new ApiError(
-          403,
-          'Please sign in with the wedding passcode or verify your household invitation code before claiming a gift or recording a direct transfer.'
-        );
-      }
-    }
+    assertRegistryGiftAccessTier({
+      giftAccessTier: config.registryGiftAccessTier,
+      isAdmin,
+      isPasscodeGuest,
+      verifiedHouseholdCode,
+    });
   }
 
   if (!paymentIntentId && !verifiedHouseholdCode && !isAdmin) {
@@ -273,6 +261,12 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
 
     const mapped = mapStripeMetadataToContributor(paymentIntent.metadata, {
       trimIdentity: true,
+    });
+    assertStripeSettlementGiftAccessTier({
+      giftAccessTier: config.registryGiftAccessTier,
+      isAdmin,
+      verifiedHouseholdCode,
+      paymentIntentInvitationCode: mapped.code,
     });
     effectiveName = mapped.name;
     effectiveEmail = mapped.email;

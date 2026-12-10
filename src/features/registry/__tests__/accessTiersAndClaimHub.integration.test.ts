@@ -24,7 +24,9 @@ import { GET as exportBackup } from '@/app/api/admin/maintenance/export/route';
 import { POST as importBackup } from '@/app/api/admin/maintenance/import/route';
 import { GET as capabilitiesGET } from '../api/capabilities';
 import { POST as contributePOST } from '../api/contribute';
+import { POST as paymentIntentPOST } from '../api/payment-intent';
 import { GET as claimGET, POST as claimPOST } from '../api/claim';
+import { getStripeInstance } from '@/lib/stripe';
 import { registryService } from '../service';
 import {
   signContributorActionToken,
@@ -39,6 +41,20 @@ jest.mock('@/core/auth/guestInviteSession', () => ({
   getGuestInviteSession: jest.fn().mockResolvedValue(null),
   GUEST_INVITE_COOKIE: 'guest_invite_session',
 }));
+
+const mockStripePaymentIntentsCreate = jest.fn();
+
+jest.mock('@/lib/stripe', () => {
+  const actual = jest.requireActual('@/lib/stripe');
+  return {
+    ...actual,
+    getStripeInstance: jest.fn(() => ({
+      paymentIntents: {
+        create: mockStripePaymentIntentsCreate,
+      },
+    })),
+  };
+});
 
 async function wipeAllTables() {
   await prisma.$transaction([
@@ -534,6 +550,139 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
     } finally {
       sendEmailSpy.mockRestore();
     }
+  });
+
+  it('enforces registryGiftAccessTier on POST /api/registry/payment-intent under INVITED_HOUSEHOLDS before Stripe resolution for Tier 2 passcode guests while allowing Tier 3 verified households and admins', async () => {
+    (getStripeInstance as jest.Mock).mockImplementation(() => ({
+      paymentIntents: {
+        create: mockStripePaymentIntentsCreate,
+      },
+    }));
+    mockStripePaymentIntentsCreate.mockResolvedValue({
+      id: 'pi_integration_123',
+      client_secret: 'pi_integration_123_secret_abc',
+      amount: 5000,
+      currency: 'usd',
+    });
+
+    await prisma.appConfig.create({
+      data: {
+        id: 'global',
+        partner1Name: 'Alex',
+        partner2Name: 'Taylor',
+        registryGiftAccessTier: 'INVITED_HOUSEHOLDS',
+        shippingDisclosureTier: 'POST_CLAIM_ONLY',
+      },
+    });
+
+    const media = await prisma.media.create({
+      data: { id: 'media-pi-tier', url: '/images/fund.jpg' },
+    });
+    const cashFund = await prisma.registryItem.create({
+      data: {
+        id: 'item-pi-tier-fund',
+        name: 'Honeymoon Dinner Fund',
+        description: 'Candlelit dinner',
+        price: 300,
+        category: 'Honeymoon',
+        imageId: media.id,
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+      },
+    });
+
+    const guestToken = await signGuestToken({ guest: true });
+
+    // 1. Tier 2 passcode-only guest receives HTTP 403 before Stripe resolution (even when Stripe is unconfigured)
+    (getStripeInstance as jest.Mock).mockImplementationOnce(() => {
+      throw new Error('Card checkout is not configured on this deployment.');
+    });
+    const blockedPasscodeRes = await paymentIntentPOST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `guest_auth=${guestToken}`,
+        },
+        body: JSON.stringify({
+          itemId: cashFund.id,
+          amount: 50,
+          name: 'Passcode Guest',
+          email: 'passcode@example.com',
+        }),
+      })
+    );
+    expect(blockedPasscodeRes.status).toBe(403);
+    const blockedBody = await blockedPasscodeRes.json();
+    expect(blockedBody.error?.message ?? blockedBody.error).toMatch(/household invitation code/i);
+    expect(getStripeInstance).not.toHaveBeenCalled();
+    expect(mockStripePaymentIntentsCreate).not.toHaveBeenCalled();
+
+    // Clear the unused mockImplementationOnce above so subsequent authorized calls use the default mock client
+    (getStripeInstance as jest.Mock).mockReset();
+    (getStripeInstance as jest.Mock).mockImplementation(() => ({
+      paymentIntents: {
+        create: mockStripePaymentIntentsCreate,
+      },
+    }));
+
+    // 2. Tier 3 verified household guest passes authz and creates a PaymentIntent
+    const inviteRow = await prisma.invitationCode.create({
+      data: {
+        id: 'inv-pi-household-1',
+        code: 'RIVERA27',
+        guestName: 'Elena Rivera',
+      },
+    });
+    (getGuestInviteSession as jest.Mock).mockResolvedValueOnce({
+      code: inviteRow.code,
+      guestName: inviteRow.guestName,
+    });
+
+    const householdRes = await paymentIntentPOST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `guest_auth=${guestToken}`,
+        },
+        body: JSON.stringify({
+          itemId: cashFund.id,
+          amount: 50,
+          name: 'Elena Rivera',
+          email: 'elena@example.com',
+        }),
+      })
+    );
+    expect(householdRes.status).toBe(200);
+    expect(mockStripePaymentIntentsCreate).toHaveBeenCalledTimes(1);
+    expect(mockStripePaymentIntentsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          invitationCode: 'RIVERA27',
+        }),
+      })
+    );
+
+    // 3. Admin passes authz and creates a PaymentIntent without a household session
+    (isAdminRequest as jest.Mock).mockResolvedValueOnce(true);
+
+    const adminRes = await paymentIntentPOST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          itemId: cashFund.id,
+          amount: 50,
+          name: 'Admin Tester',
+          email: 'admin@example.com',
+        }),
+      })
+    );
+    expect(adminRes.status).toBe(200);
+    expect(mockStripePaymentIntentsCreate).toHaveBeenCalledTimes(2);
   });
 
   it('enforces configurable maxPendingReservations only on RESERVED PHYSICAL items, exempts cash/experience funds, returns /guest/claim on 429, and manages multi-item Claim Hub safely', async () => {

@@ -340,4 +340,75 @@ describe('POST /api/registry/payment-intent/reconcile', () => {
     expect(crossSiteRes.status).toBe(403);
     expect(mockPaymentIntentsRetrieve).not.toHaveBeenCalled();
   });
+
+  it('rejects PaymentIntents without invitationCode metadata under INVITED_HOUSEHOLDS for non-admin callers without a household session, while allowing intents carrying invitationCode metadata', async () => {
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      modules: { registry: true, groupGifting: true },
+      registryGiftAccessTier: 'INVITED_HOUSEHOLDS',
+    });
+
+    mockPaymentIntentsRetrieve.mockResolvedValueOnce({
+      id: 'pi_reconcile_tier2',
+      client_secret: 'pi_reconcile_tier2_secret',
+      status: 'succeeded',
+      currency: 'usd',
+      amount: 5000,
+      amount_received: 5000,
+      metadata: {
+        itemId: 'fund-kyoto',
+        baseAmount: '50.00',
+        coverFee: 'false',
+        contributorName: 'Passcode Guest',
+      },
+    });
+
+    const blockedRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentIntentId: 'pi_reconcile_tier2',
+          clientSecret: 'pi_reconcile_tier2_secret',
+          itemId: 'fund-kyoto',
+        }),
+      })
+    );
+    expect(blockedRes.status).toBe(403);
+    expect(registryService.contributeToItem).not.toHaveBeenCalled();
+
+    mockPaymentIntentsRetrieve.mockResolvedValueOnce({
+      id: 'pi_reconcile_household',
+      client_secret: 'pi_reconcile_household_secret',
+      status: 'succeeded',
+      currency: 'usd',
+      amount: 5000,
+      amount_received: 5000,
+      metadata: {
+        itemId: 'fund-kyoto',
+        baseAmount: '50.00',
+        coverFee: 'false',
+        contributorName: 'Invited Guest',
+        invitationCode: 'KYOTO123',
+      },
+    });
+    (registryService.contributeToItem as jest.Mock).mockResolvedValueOnce({
+      ...baseItem,
+      amountContributed: 150,
+      contributors: [],
+    });
+
+    const allowedRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentIntentId: 'pi_reconcile_household',
+          clientSecret: 'pi_reconcile_household_secret',
+          itemId: 'fund-kyoto',
+        }),
+      })
+    );
+    expect(allowedRes.status).toBe(200);
+    expect(registryService.contributeToItem).toHaveBeenCalledTimes(1);
+  });
 });
