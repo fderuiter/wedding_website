@@ -4,11 +4,8 @@ import { fileURLToPath } from 'url';
 import { isMap, isPair, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 import {
   conditionExcludesTrigger,
-  evaluateConditionForTrigger,
   extractLocalWorkflowCallTarget,
-  getDeclaredWorkflowTriggers,
   getUntrustedWorkflowTriggers,
-  groupIsolatesTriggerByRunId,
   permissionsHaveWriteScope,
   UntrustedTriggerInfo,
 } from './action-pins/condition-parser';
@@ -30,9 +27,9 @@ const REMEDIATION_STEPS = [
   'All workflow files in .github/workflows/ must be valid YAML 1.2 with zero\n   parser errors or unresolved tag warnings (quote conditionals starting with "!").',
   'All third-party GitHub Actions and reusable workflows must be pinned to full\n   40-character commit SHAs reachable from an upstream tag or branch.',
   'Every third-party uses: directive must include an inline "# v..." version comment:\n   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
-  'Local workflow references (starting with ./) do not require commit SHAs.',
-  'Every non-cancelling concurrency block must set "queue: max" with "cancel-in-progress: false" (never combining "queue: max" with "true" or conditional "cancel-in-progress" expressions), or isolate non-cancelling runs via "github.run_id".',
-  'Every job invoking actions/deploy-pages must set concurrency: { group: github-pages, cancel-in-progress: false, queue: max }.',
+  'Local workflow and composite action references (starting with ./) do not require commit SHAs, and composite actions in .github/actions/*/action.yml must also pin third-party actions to 40-character commit SHAs.',
+  'Concurrency blocks must never declare the unsupported "queue" key (GitHub Actions only supports "group" and "cancel-in-progress").',
+  'Every job invoking actions/deploy-pages must set concurrency: { group: github-pages, cancel-in-progress: false }.',
   'Every runs-on job must declare an integer "timeout-minutes" between 1 and 60 (reusable workflow caller jobs with uses: and no runs-on are exempt), and any step "timeout-minutes" must be an integer strictly less than its enclosing job "timeout-minutes".',
   'Step "run" scripts and "actions/github-script" "with.script" blocks must bind GitHub Actions expressions via "env:" (reading "process.env" in github-script) instead of interpolating "${{ ... }}" directly.',
   'Jobs triggered directly or via local workflow_call by untrusted events (pull_request, pull_request_target, workflow_run) must not execute actions/checkout, npm, or repository scripts while holding write permissions.',
@@ -108,56 +105,17 @@ function subsequentStepCleansDockerConfig(
   return false;
 }
 
-function concurrencyGroupIsolatesNonCancellingRuns(
-  concurrencyNode: unknown,
-  activeTriggers: string[]
-): boolean {
-  const groupVal = isScalar(concurrencyNode)
-    ? getScalarString(concurrencyNode)?.trim() ?? ''
-    : isMap(concurrencyNode)
-      ? getScalarString(concurrencyNode.get('group', true))?.trim() ?? ''
-      : '';
-  if (!groupVal) {
-    return false;
-  }
-
-  const cancelCondition = isMap(concurrencyNode)
-    ? getConditionString(concurrencyNode.get('cancel-in-progress', true))
-    : null;
-
-  if (activeTriggers.length === 0) {
-    return groupIsolatesTriggerByRunId(groupVal, '__unconditional__');
-  }
-
-  let hasNonCancellingTrigger = false;
-  for (const trigger of activeTriggers) {
-    if (
-      cancelCondition !== null &&
-      evaluateConditionForTrigger(cancelCondition, trigger) === 'true'
-    ) {
-      continue;
-    }
-    hasNonCancellingTrigger = true;
-    if (!groupIsolatesTriggerByRunId(groupVal, trigger)) {
-      return false;
-    }
-  }
-
-  return hasNonCancellingTrigger ? true : groupIsolatesTriggerByRunId(groupVal, '__unconditional__');
-}
-
-function hasGithubPagesFifoConcurrency(concurrencyNode: unknown): boolean {
+function hasGithubPagesConcurrency(concurrencyNode: unknown): boolean {
   if (!isMap(concurrencyNode)) {
     return false;
   }
   const groupVal = getScalarString(concurrencyNode.get('group', true))?.trim();
   const cancelNode: unknown = concurrencyNode.get('cancel-in-progress', true);
-  const queueVal = getScalarString(concurrencyNode.get('queue', true))?.trim();
   return (
     groupVal === 'github-pages' &&
     isScalar(cancelNode) &&
     cancelNode.value === false &&
-    queueVal === 'max'
+    !concurrencyNode.has('queue')
   );
 }
 
@@ -191,10 +149,9 @@ function evaluateAstPolicies(
     });
   };
 
-  const checkConcurrencyFifoQueue = (
+  const checkConcurrencyPolicy = (
     concurrencyNode: unknown,
-    scopeRef: string,
-    activeTriggers: string[]
+    scopeRef: string
   ): void => {
     if (concurrencyNode === undefined || concurrencyNode === null) {
       return;
@@ -203,64 +160,16 @@ function evaluateAstPolicies(
     const queuePair = isMap(concurrencyNode)
       ? findMapPair(concurrencyNode, 'queue')
       : undefined;
-    const queueNode: unknown = queuePair?.value;
-    let queueVal: 'single' | 'max' | null = null;
-
     if (queuePair) {
-      const rawQueue = getScalarString(queueNode)?.trim();
-      if (rawQueue === 'single' || rawQueue === 'max') {
-        queueVal = rawQueue;
-      } else {
-        const formattedQueue = isScalar(queueNode)
-          ? JSON.stringify(queueNode.value)
-          : 'non-scalar value';
-        addAstViolation(
-          queueNode ?? queuePair.key ?? concurrencyNode,
-          scopeRef,
-          `Invalid ${scopeRef}.queue value (${formattedQueue}); GitHub Actions allows only static "single" or "max" values for concurrency.queue.`
-        );
-        return;
-      }
+      addAstViolation(
+        queuePair.value ?? queuePair.key ?? concurrencyNode,
+        scopeRef,
+        `Unsupported ${scopeRef}.queue key; GitHub Actions does not support "concurrency.queue" (use "group" and "cancel-in-progress" only).`
+      );
     }
-
-    const cancelPair = isMap(concurrencyNode)
-      ? findMapPair(concurrencyNode, 'cancel-in-progress')
-      : undefined;
-    const cancelNode: unknown = cancelPair?.value;
-    const alwaysCancels =
-      isScalar(cancelNode) &&
-      (cancelNode.value === true ||
-        (typeof cancelNode.value === 'string' &&
-          (cancelNode.value.trim() === 'true' ||
-            /^\$\{\{\s*true\s*\}\}$/.test(cancelNode.value.trim()))));
-
-    if (queueVal === 'max') {
-      if (cancelPair && !(isScalar(cancelNode) && cancelNode.value === false)) {
-        addAstViolation(
-          cancelNode ?? cancelPair.key ?? queueNode ?? concurrencyNode,
-          scopeRef,
-          `${scopeRef} block cannot combine "queue: max" with "cancel-in-progress: true" or a conditional "cancel-in-progress" expression; GitHub Actions rejects "queue: max" when cancelling in-progress runs.`
-        );
-      }
-      return;
-    }
-
-    if (
-      alwaysCancels ||
-      concurrencyGroupIsolatesNonCancellingRuns(concurrencyNode, activeTriggers)
-    ) {
-      return;
-    }
-
-    addAstViolation(
-      queueNode ?? concurrencyNode,
-      scopeRef,
-      `Non-cancelling ${scopeRef} block must set "queue: max" to queue pending runs in FIFO order without evicting commits (or isolate non-cancelling runs via "github.run_id").`
-    );
   };
 
   const onNode: unknown = doc.contents.get('on', true);
-  const declaredTriggers = getDeclaredWorkflowTriggers(onNode);
   const directTriggers = getUntrustedWorkflowTriggers(onNode);
   const triggerInfos: UntrustedTriggerInfo[] = directTriggers.map((trigger) => ({
     trigger,
@@ -282,7 +191,7 @@ function evaluateAstPolicies(
   const topPermissionsNode: unknown = doc.contents.get('permissions', true);
   const topConcurrencyNode: unknown = doc.contents.get('concurrency', true);
 
-  checkConcurrencyFifoQueue(topConcurrencyNode, 'concurrency', declaredTriggers);
+  checkConcurrencyPolicy(topConcurrencyNode, 'concurrency');
 
   // Rule: workflow_call.secrets must not declare unused secrets
   const jobsNode: unknown = doc.contents.get('jobs', true);
@@ -386,13 +295,9 @@ function evaluateAstPolicies(
     const jobHasWritePermissions = permissionsHaveWriteScope(jobPermissionsNode);
 
     const jobConcurrencyNode: unknown = jobMap.get('concurrency', true);
-    const activeJobTriggers = jobIf
-      ? declaredTriggers.filter((trigger) => !conditionExcludesTrigger(jobIf, trigger))
-      : declaredTriggers;
-    checkConcurrencyFifoQueue(
+    checkConcurrencyPolicy(
       jobConcurrencyNode,
-      `jobs.${jobId}.concurrency`,
-      activeJobTriggers
+      `jobs.${jobId}.concurrency`
     );
     const effectiveJobConcurrency: unknown = jobMap.has('concurrency')
       ? jobConcurrencyNode
@@ -629,16 +534,16 @@ function evaluateAstPolicies(
         }
       }
 
-      // Rule 3: Every actions/deploy-pages step must execute inside github-pages FIFO concurrency
+      // Rule 3: Every actions/deploy-pages step must execute inside github-pages concurrency
       if (
         usesRaw === 'actions/deploy-pages' ||
         usesRaw.startsWith('actions/deploy-pages@')
       ) {
-        if (!hasGithubPagesFifoConcurrency(effectiveJobConcurrency)) {
+        if (!hasGithubPagesConcurrency(effectiveJobConcurrency)) {
           addAstViolation(
             usesNode ?? stepNode,
             usesRaw,
-            `Job "${jobId}" uses actions/deploy-pages without "github-pages" FIFO concurrency (group: github-pages, cancel-in-progress: false, queue: max).`
+            `Job "${jobId}" uses actions/deploy-pages without "github-pages" concurrency (group: github-pages, cancel-in-progress: false).`
           );
         }
       }
@@ -948,6 +853,128 @@ function propagateUntrustedTriggersAcrossWorkflows(
   }
 }
 
+function evaluateCompositeActionRecord(
+  record: ParsedWorkflowRecord,
+  violations: Violation[],
+  pinnedOccurrences: PinnedActionOccurrence[]
+): void {
+  for (const err of record.doc.errors) {
+    const lineNumber = err.linePos?.[0]?.line ?? 1;
+    const summary = err.message.split(/\r?\n/)[0].trim();
+    violations.push({
+      filePath: record.relPath,
+      lineNumber,
+      lineContent: (record.lines[lineNumber - 1] ?? '').trim(),
+      actionRef: err.code,
+      reason: `YAML 1.2 parse error (${err.code}): ${summary}`,
+    });
+  }
+
+  for (const warn of record.doc.warnings) {
+    const lineNumber = warn.linePos?.[0]?.line ?? 1;
+    const summary = warn.message.split(/\r?\n/)[0].trim();
+    violations.push({
+      filePath: record.relPath,
+      lineNumber,
+      lineContent: (record.lines[lineNumber - 1] ?? '').trim(),
+      actionRef: warn.code,
+      reason: `YAML 1.2 warning (${warn.code}): ${summary}`,
+    });
+  }
+
+  if (!isMap(record.doc.contents)) {
+    return;
+  }
+
+  const runsNode: unknown = record.doc.contents.get('runs', true);
+  if (!isMap(runsNode)) {
+    return;
+  }
+  const stepsNode: unknown = runsNode.get('steps', true);
+  if (!isSeq(stepsNode)) {
+    return;
+  }
+
+  for (let stepIdx = 0; stepIdx < stepsNode.items.length; stepIdx += 1) {
+    const stepNode: unknown = stepsNode.items[stepIdx];
+    if (!isMap(stepNode)) {
+      continue;
+    }
+
+    const stepUsesPair = findMapPair(stepNode, 'uses');
+    const usesRaw = stepUsesPair
+      ? validateUsesPair(
+        stepUsesPair,
+        `runs.steps[${stepIdx}].uses`,
+        record.lineCounter,
+        record.lines,
+        record.relPath,
+        violations,
+        pinnedOccurrences,
+        record.baseDir
+      )
+      : '';
+
+    const withNode: unknown = stepNode.get('with', true);
+    if (usesRaw === 'actions/checkout' || usesRaw.startsWith('actions/checkout@')) {
+      const persistCredsNode: unknown = isMap(withNode)
+        ? withNode.get('persist-credentials', true)
+        : undefined;
+      const hasPersistFalse =
+        isScalar(persistCredsNode) && persistCredsNode.value === false;
+      if (!hasPersistFalse) {
+        const lineNumber = getNodeLineNumber(stepUsesPair?.value ?? stepNode, record.lineCounter);
+        violations.push({
+          filePath: record.relPath,
+          lineNumber,
+          lineContent: (record.lines[lineNumber - 1] ?? '').trim(),
+          actionRef: usesRaw,
+          reason:
+            'actions/checkout must set "with.persist-credentials: false" to avoid persisting GITHUB_TOKEN in .git/config.',
+        });
+      }
+    }
+
+    const runNode: unknown = stepNode.get('run', true);
+    const runScript = getScalarString(runNode);
+    if (runScript && /\$\{\{/.test(runScript)) {
+      const lineNumber = getNodeLineNumber(runNode ?? stepNode, record.lineCounter);
+      violations.push({
+        filePath: record.relPath,
+        lineNumber,
+        lineContent: (record.lines[lineNumber - 1] ?? '').trim(),
+        actionRef: `runs.steps[${stepIdx}].run`,
+        reason:
+          'Composite action step interpolates "${{ ... }}" directly inside a "run" script; bind GitHub Actions expressions via "env:" instead.',
+      });
+    }
+  }
+}
+
+function discoverCompositeActionFiles(actionsDir: string): string[] {
+  if (!fs.existsSync(actionsDir)) {
+    return [];
+  }
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(actionsDir).sort()) {
+    const entryPath = path.join(actionsDir, entry);
+    try {
+      if (!fs.statSync(entryPath).isDirectory()) {
+        continue;
+      }
+      for (const candidate of ['action.yml', 'action.yaml']) {
+        const candidatePath = path.join(entryPath, candidate);
+        if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
+          results.push(candidatePath);
+        }
+      }
+    } catch {
+      // Ignore unreadable entries
+    }
+  }
+  return results;
+}
+
 function evaluateWorkflowRecord(
   record: ParsedWorkflowRecord,
   violations: Violation[],
@@ -1128,6 +1155,12 @@ function collectActionPins(
 
   for (const record of records) {
     evaluateWorkflowRecord(record, violations, pinnedOccurrences);
+  }
+
+  const actionsDir = path.join(path.dirname(workflowsDir), 'actions');
+  for (const actionFilePath of discoverCompositeActionFiles(actionsDir)) {
+    const actionRecord = parseWorkflowRecord(actionFilePath, baseDir);
+    evaluateCompositeActionRecord(actionRecord, violations, pinnedOccurrences);
   }
 
   return { workflowFiles, violations, pinnedOccurrences };

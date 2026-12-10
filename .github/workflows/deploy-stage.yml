@@ -86,7 +86,6 @@ on:
 concurrency:
   group: deploy-env-${{ inputs.environment }}
   cancel-in-progress: false
-  queue: max
 
 jobs:
   database-migration:

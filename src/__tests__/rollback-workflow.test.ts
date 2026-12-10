@@ -371,7 +371,7 @@ describe('Rollback & Provider Deployment Workflows', () => {
         default: false,
       });
       expect(rollbackDoc.concurrency?.['cancel-in-progress']).toBe(false);
-      expect(rollbackDoc.concurrency?.queue).toBe('max');
+      expect(rollbackDoc.concurrency?.queue).toBeUndefined();
       expect(rollbackDoc.concurrency?.group).toContain("format('deploy-env-{0}', inputs.target_environment || 'production')");
       expect(rollbackDoc.concurrency?.group).toContain('caller-rollback-');
       expect(rollbackDoc.concurrency?.group).not.toContain('rollback_environment');

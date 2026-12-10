@@ -15,9 +15,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
-  verify:
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -25,42 +25,46 @@ jobs:
       portal_base_path: ${{ steps.resolve-pages-base-paths.outputs.portal_base_path }}
       demo_base_path: ${{ steps.resolve-pages-base-paths.outputs.demo_base_path }}
       storybook_base_path: ${{ steps.resolve-pages-base-paths.outputs.storybook_base_path }}
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+      app_or_tests: ${{ steps.filter.outputs.app_or_tests }}
+      docker_or_deps: ${{ steps.filter.outputs.docker_or_deps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: '.nvmrc'
-          cache: 'npm'
-
-      - name: Install dependencies
-        env:
-          SKIP_NEXT_TYPEGEN: 'true'
-        run: npm ci
-
-      - name: Run Unified Static Quality Checks
-        run: npm run check:static -- --skip-doc-sync --skip-action-pins
-
-      - name: Security Dependency Audit
-        timeout-minutes: 5
-        run: npm run check:audit
-
-      - name: Check Third-Party Action Pin Commit SHAs
-        timeout-minutes: 5
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: npm run check:action-pins -- --verify-upstream
 
       - name: Export Verified PostgreSQL Service Image Digest
         id: resolve-db-image
         run: |
           DB_IMAGE=$(node -e '
             const fs = require("fs");
-            const { parseDocument } = require("yaml");
-            const doc = parseDocument(fs.readFileSync("docker-compose.yml", "utf8"), { version: "1.2", strict: true });
-            const image = String(doc.getIn(["services", "db", "image"]) || "").trim();
+            const lines = fs.readFileSync("docker-compose.yml", "utf8").split(/\r?\n/);
+            let inServices = false;
+            let inDb = false;
+            let image = "";
+            for (const rawLine of lines) {
+              if (!rawLine.trim() || /^\s*#/.test(rawLine)) continue;
+              const indent = rawLine.match(/^(\s*)/)[1].length;
+              const trimmed = rawLine.trim();
+              if (indent === 0) {
+                inServices = trimmed === "services:";
+                inDb = false;
+                continue;
+              }
+              if (inServices && indent === 2) {
+                inDb = trimmed === "db:";
+                continue;
+              }
+              if (inDb && indent >= 4 && trimmed.startsWith("image:")) {
+                image = trimmed.slice("image:".length).trim().replace(/^["\x27]|["\x27]$/g, "");
+                break;
+              }
+            }
             if (!/^postgres:[^\s@]+@sha256:[a-f0-9]{64}$/.test(image)) {
               console.error("Invalid or unpinned services.db.image in docker-compose.yml:", image);
               process.exit(1);
@@ -68,6 +72,7 @@ jobs:
             process.stdout.write(image);
           ')
           echo "db_image=${DB_IMAGE}" >> "$GITHUB_OUTPUT"
+
       - name: Resolve GitHub Pages Base Paths
         id: resolve-pages-base-paths
         timeout-minutes: 2
@@ -84,6 +89,105 @@ jobs:
               "https://api.github.com/repos/${GH_REPO}/pages" 2>/dev/null || true)
           fi
           PAGES_API_JSON="$PAGES_API_JSON" node scripts/build-pages-bundle.mjs --resolve-base-paths >> "$GITHUB_OUTPUT"
+
+      - name: Classify Changed Paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HAS_CONTAINER_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:container') }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Non-PR event (${EVENT_NAME}): enabling full CI matrix."
+            {
+              echo "docs_only=false"
+              echo "app_or_tests=true"
+              echo "docker_or_deps=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "Unable to resolve PR merge base parent (HEAD^1): enabling full CI matrix."
+            {
+              echo "docs_only=false"
+              echo "app_or_tests=true"
+              echo "docker_or_deps=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CHANGED_FILES=$(git diff --name-only HEAD^1 HEAD)
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No changed files detected in diff: enabling full CI matrix."
+            {
+              echo "docs_only=false"
+              echo "app_or_tests=true"
+              echo "docker_or_deps=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ALL_DOCS=true
+          DOCKER_OR_DEPS=false
+          if [ "$HAS_CONTAINER_LABEL" = "true" ]; then
+            DOCKER_OR_DEPS=true
+          fi
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            if [[ ! "$file" =~ ^(docs/|docs-portal/|.*\.md$|\.markdownlint.*|LICENSE|CHANGELOG.*) ]]; then
+              ALL_DOCS=false
+            fi
+            if [[ "$file" =~ ^(Dockerfile|docker/|package\.json$|package-lock\.json$|\.npmrc$|prisma/|\.github/workflows/|\.github/actions/) ]]; then
+              DOCKER_OR_DEPS=true
+            fi
+          done <<< "$CHANGED_FILES"
+
+          if [ "$ALL_DOCS" = "true" ] && [ "$HAS_CONTAINER_LABEL" != "true" ]; then
+            DOCS_ONLY=true
+            APP_OR_TESTS=false
+            DOCKER_OR_DEPS=false
+          else
+            DOCS_ONLY=false
+            APP_OR_TESTS=true
+          fi
+
+          echo "Path filter results: docs_only=${DOCS_ONLY}, app_or_tests=${APP_OR_TESTS}, docker_or_deps=${DOCKER_OR_DEPS}"
+          {
+            echo "docs_only=${DOCS_ONLY}"
+            echo "app_or_tests=${APP_OR_TESTS}"
+            echo "docker_or_deps=${DOCKER_OR_DEPS}"
+          } >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: [changes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
+        with:
+          skip-next-typegen: 'true'
+
+      - name: Run Unified Static Quality Checks
+        run: npm run check:static -- --skip-doc-sync --skip-action-pins
+
+      - name: Security Dependency Audit
+        timeout-minutes: 5
+        run: npm run check:audit
+
+      - name: Check Third-Party Action Pin Commit SHAs
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run check:action-pins -- --verify-upstream
 
       - name: Cache TypeScript and ESLint incremental state
         id: ts-eslint-cache
@@ -245,9 +349,27 @@ jobs:
             fi
           fi
 
+  docs-build:
+    needs: [changes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
+        with:
+          ignore-scripts: 'true'
+
       - name: Build static documentation portal
+        timeout-minutes: 5
         env:
-          VITEPRESS_BASE: ${{ steps.resolve-pages-base-paths.outputs.portal_base_path }}
+          VITEPRESS_BASE: ${{ needs.changes.outputs.portal_base_path }}
           SKIP_DOC_SYNC: 'true'
         run: npm run docs:build
 
@@ -344,14 +466,64 @@ jobs:
             }
 
   unit-test:
-    needs: verify
+    needs: [changes]
+    if: needs.changes.outputs.app_or_tests == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
+        with:
+          skip-next-typegen: 'true'
+      - name: Cache Jest transform state
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.cache/jest
+          key: ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
+          restore-keys: |
+            ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
+      - name: Run unit & component tests (shard ${{ matrix.shard }}/3)
+        timeout-minutes: 15
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npm run test:cov -- --selectProjects unit-node unit-jsdom --shard="${SHARD}/3"
+      - name: Upload Shard Test Coverage
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-report-shard-${{ matrix.shard }}
+          path: coverage/lcov.info
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload Shard Jest A11y Violations
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jest-a11y-violations-shard-${{ matrix.shard }}
+          path: test-results/jest-a11y-violations.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  unit-test-db:
+    needs: [changes]
+    if: needs.changes.outputs.app_or_tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     services:
       db:
-        image: ${{ needs.verify.outputs.db_image }}
+        image: ${{ needs.changes.outputs.db_image }}
         env:
           POSTGRES_USER: wedding
           POSTGRES_PASSWORD: wedding123
@@ -367,14 +539,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - name: Install dependencies
-        env:
-          SKIP_NEXT_TYPEGEN: 'true'
-        run: npm ci
+          skip-next-typegen: 'true'
       - name: Cache Jest transform state
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -383,6 +552,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
       - name: Verify Prisma Migration Sync
+        timeout-minutes: 3
         env:
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
           POSTGRES_URL_NON_POOLING: postgresql://wedding:wedding123@localhost:5432/wedding_shadow?schema=public
@@ -410,30 +580,76 @@ jobs:
             echo "To resolve schema drift, run 'npm run migrate:dev -- --name <migration_name>' locally against PostgreSQL (with POSTGRES_URL_NON_POOLING pointing to a shadow database via prisma.config.ts) and commit the generated migration file."
             exit 1
           fi
-      - name: Run unit & integration tests
+      - name: Run database integration tests
+        timeout-minutes: 15
         env:
           CI_REQUIRE_DB: 'true'
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
           TEST_DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
-        run: npm run test:cov
-      - name: Upload Test Coverage
+        run: npm run test:cov -- --selectProjects db-serial
+      - name: Upload DB Shard Test Coverage
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lcov-report
-          path: coverage/
+          name: lcov-report-shard-db
+          path: coverage/lcov.info
+          if-no-files-found: warn
           retention-days: 7
-      - name: Upload Jest A11y Violations
+      - name: Upload DB Shard Jest A11y Violations
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: jest-a11y-violations
+          name: jest-a11y-violations-shard-db
           path: test-results/jest-a11y-violations.json
           if-no-files-found: warn
           retention-days: 7
 
+  next-build:
+    needs: [changes]
+    if: needs.changes.outputs.app_or_tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
+        with:
+          skip-next-typegen: 'true'
+      - name: Cache Next.js build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .next/cache
+          key: ${{ runner.os }}-next-standalone-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'prisma/schema.prisma', 'src/**') }}
+          restore-keys: |
+            ${{ runner.os }}-next-standalone-${{ hashFiles('package-lock.json') }}-
+      - name: Build Next.js standalone application
+        timeout-minutes: 10
+        run: npm run build
+      - name: Verify Standalone Output Portability
+        run: npm run check:standalone -- --standalone-only
+      - name: Run Standalone Execution Smoke Test
+        run: npm run test:standalone
+      - name: Upload Next.js Build Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next-build-artifact
+          retention-days: 7
+          include-hidden-files: true
+          path: |
+            .next/
+            public/
+            prisma/
+            node_modules/.prisma
+            node_modules/@prisma
+
   build:
-    needs: verify
+    needs: [changes]
+    if: needs.changes.outputs.docker_or_deps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -442,14 +658,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - name: Install dependencies
-        env:
-          SKIP_NEXT_TYPEGEN: 'true'
-        run: npm ci
+          skip-next-typegen: 'true'
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -570,43 +783,15 @@ jobs:
           severity: 'CRITICAL,HIGH,MEDIUM'
           exit-code: '1'
 
-      - name: Extract Standalone Output from Container Image
-        run: |
-          rm -rf .next
-          mkdir -p .next/standalone
-          CID=$(docker create wedding-website:latest)
-          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
-          docker cp "$CID:/app/." .next/standalone/
-          rm -f .next/standalone/node_modules/.bin/prisma
-          cp -r .next/standalone/.next/static .next/static
-
-      - name: Verify Standalone Output Portability
-        run: npm run check:standalone -- --standalone-only
-
-      - name: Run Standalone Execution Smoke Test
-        run: npm run test:standalone
-
       - name: Run OCI Container & Clean Database Smoke Test
         env:
           SKIP_IMAGE_BUILD: 'true'
           GHA_CACHE_SCOPE: app-amd64
         run: npm run test:container -- --container-migration
 
-      - name: Upload Next.js Build Artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: next-build-artifact
-          retention-days: 7
-          include-hidden-files: true
-          path: |
-            .next/
-            public/
-            prisma/
-            node_modules/.prisma
-            node_modules/@prisma
-
   container-arm64:
-    needs: verify
+    needs: [changes]
+    if: needs.changes.outputs.docker_or_deps == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
@@ -746,18 +931,20 @@ jobs:
         run: node scripts/test-container.mjs --container-migration
 
   storybook-build:
-    needs: verify
+    needs: [changes]
+    if: needs.changes.outputs.app_or_tests == 'true'
     permissions:
       contents: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/storybook.yml
     with:
-      storybook_base_path: ${{ needs.verify.outputs.storybook_base_path }}
+      storybook_base_path: ${{ needs.changes.outputs.storybook_base_path }}
       caller_holds_lock: true
 
   static-export-build:
-    needs: verify
+    needs: [changes]
+    if: needs.changes.outputs.app_or_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -766,24 +953,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - name: Install dependencies
-        env:
-          SKIP_NEXT_TYPEGEN: 'true'
-        run: npm ci
+          skip-next-typegen: 'true'
       - name: Cache Next.js static export build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .next-export/cache
-          key: ${{ runner.os }}-next-export-${{ needs.verify.outputs.demo_base_path }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'scripts/build-export.mjs', 'public/**', 'src/**') }}
+          key: ${{ runner.os }}-next-export-${{ needs.changes.outputs.demo_base_path }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'scripts/build-export.mjs', 'public/**', 'src/**') }}
           restore-keys: |
-            ${{ runner.os }}-next-export-${{ needs.verify.outputs.demo_base_path }}-${{ hashFiles('package-lock.json') }}-
+            ${{ runner.os }}-next-export-${{ needs.changes.outputs.demo_base_path }}-${{ hashFiles('package-lock.json') }}-
       - name: Build static HTML showcase
         env:
-          NEXT_PUBLIC_BASE_PATH: ${{ needs.verify.outputs.demo_base_path }}
+          NEXT_PUBLIC_BASE_PATH: ${{ needs.changes.outputs.demo_base_path }}
         run: |
           set -o pipefail
           npm run build:export 2>&1 | tee static-export-build.log
@@ -805,26 +989,12 @@ jobs:
               exit 1
             fi
           done
-      - name: Cache Playwright Chromium browser
-        id: playwright-chromium-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
-      - name: Configure APT resilience for Playwright OS dependencies
-        timeout-minutes: 2
-        run: bash scripts/configure-playwright-apt.sh
-      - name: Install Playwright Chromium Browser
-        if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
-      - name: Install Playwright Chromium OS Dependencies
-        if: steps.playwright-chromium-cache.outputs.cache-hit == 'true'
-        timeout-minutes: 5
-        run: npx playwright install-deps chromium
+      - name: Setup Playwright Chromium
+        timeout-minutes: 8
+        uses: ./.github/actions/setup-playwright
       - name: Audit static HTML showcase runtime and WCAG 2.2 AA accessibility
         env:
-          NEXT_PUBLIC_BASE_PATH: ${{ needs.verify.outputs.demo_base_path }}
+          NEXT_PUBLIC_BASE_PATH: ${{ needs.changes.outputs.demo_base_path }}
         run: npm run test:e2e:static
       - name: Upload Static Showcase A11y Violations
         if: always() && !cancelled()
@@ -852,7 +1022,8 @@ jobs:
           retention-days: 7
 
   e2e-test:
-    needs: [verify, build]
+    needs: [changes, next-build]
+    if: needs.changes.outputs.app_or_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -861,7 +1032,7 @@ jobs:
       GUEST_SESSION_SECRET: test-guest-session-secret-key-at-least-32-chars
     services:
       db:
-        image: ${{ needs.verify.outputs.db_image }}
+        image: ${{ needs.changes.outputs.db_image }}
         env:
           POSTGRES_USER: wedding
           POSTGRES_PASSWORD: wedding123
@@ -877,12 +1048,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
+          ignore-scripts: 'true'
       - name: Download Next.js Build Artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -891,23 +1061,9 @@ jobs:
         run: |
           test -d node_modules/.prisma/client
           test -d node_modules/@prisma/client
-      - name: Cache Playwright Chromium browser
-        id: playwright-chromium-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
-      - name: Configure APT resilience for Playwright OS dependencies
-        timeout-minutes: 2
-        run: bash scripts/configure-playwright-apt.sh
-      - name: Install Playwright Chromium Browser
-        if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
-      - name: Install Playwright Chromium OS Dependencies
-        if: steps.playwright-chromium-cache.outputs.cache-hit == 'true'
-        timeout-minutes: 5
-        run: npx playwright install-deps chromium
+      - name: Setup Playwright Chromium
+        timeout-minutes: 8
+        uses: ./.github/actions/setup-playwright
       - name: Migrate & Seed Test Database
         env:
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
@@ -941,8 +1097,8 @@ jobs:
           retention-days: 7
 
   a11y-report:
-    needs: [unit-test, e2e-test, static-export-build, storybook-build]
-    if: always() && !cancelled()
+    needs: [changes, unit-test, unit-test-db, e2e-test, static-export-build, storybook-build]
+    if: always() && !cancelled() && needs.changes.outputs.app_or_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -954,12 +1110,40 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: '.nvmrc'
-      - name: Download Jest A11y Violations
+      - name: Download Sharded Jest A11y Violations
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: jest-a11y-violations
-          path: test-results
+          pattern: jest-a11y-violations-*
+          path: /tmp/jest-a11y-shards
+          merge-multiple: false
+      - name: Download Sharded Test Coverage
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lcov-report-*
+          path: /tmp/coverage-shards
+          merge-multiple: false
+      - name: Merge Sharded Jest A11y and Coverage Artifacts
+        id: merge-jest
+        continue-on-error: true
+        run: |
+          node scripts/merge-jest-artifacts.mjs \
+            --a11y-dir /tmp/jest-a11y-shards \
+            --coverage-dir /tmp/coverage-shards \
+            --a11y-out test-results/jest-a11y-violations.json \
+            --coverage-out coverage/lcov.info \
+            --expected-shards 4 \
+            --min-lines 80 \
+            --min-branches 68
+      - name: Upload Merged Test Coverage
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-report
+          path: coverage/lcov.info
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Download Playwright A11y Violations
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -994,10 +1178,12 @@ jobs:
           if [ -f "test-results/a11y-summary.md" ]; then
             cat test-results/a11y-summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Verify Upstream Accessibility Suite Jobs
+      - name: Verify Upstream Accessibility Suite and Coverage Gates
         if: always() && !cancelled()
         env:
+          MERGE_JEST_OUTCOME: ${{ steps.merge-jest.outcome }}
           UNIT_TEST_RESULT: ${{ needs.unit-test.result }}
+          UNIT_TEST_DB_RESULT: ${{ needs.unit-test-db.result }}
           E2E_TEST_RESULT: ${{ needs.e2e-test.result }}
           STATIC_EXPORT_BUILD_RESULT: ${{ needs.static-export-build.result }}
           STORYBOOK_BUILD_RESULT: ${{ needs.storybook-build.result }}
@@ -1005,6 +1191,7 @@ jobs:
           FAILED_SUITES=()
           for pair in \
             "unit-test:${UNIT_TEST_RESULT}" \
+            "unit-test-db:${UNIT_TEST_DB_RESULT}" \
             "e2e-test:${E2E_TEST_RESULT}" \
             "static-export-build:${STATIC_EXPORT_BUILD_RESULT}" \
             "storybook-build:${STORYBOOK_BUILD_RESULT}"; do
@@ -1014,14 +1201,17 @@ jobs:
               FAILED_SUITES+=("${JOB_NAME} (${JOB_RESULT:-unknown})")
             fi
           done
+          if [ "$MERGE_JEST_OUTCOME" != "success" ]; then
+            FAILED_SUITES+=("jest-coverage-merge (${MERGE_JEST_OUTCOME:-unknown})")
+          fi
           if [ "${#FAILED_SUITES[@]}" -gt 0 ]; then
-            echo "::error::Upstream accessibility suite job(s) did not succeed: ${FAILED_SUITES[*]}"
+            echo "::error::Upstream accessibility suite or coverage gate did not succeed: ${FAILED_SUITES[*]}"
             exit 1
           fi
 
   a11y-report-comment:
-    needs: [a11y-report]
-    if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [changes, a11y-report]
+    if: always() && !cancelled() && needs.changes.outputs.app_or_tests == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1099,7 +1289,8 @@ jobs:
             }
 
   pages-verify:
-    needs: [verify, static-export-build, storybook-build]
+    needs: [changes, docs-build, static-export-build, storybook-build]
+    if: needs.changes.outputs.app_or_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1108,12 +1299,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
+          ignore-scripts: 'true'
       - name: Download Static Documentation Portal Artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1144,26 +1334,12 @@ jobs:
               exit 1
             fi
           done
-      - name: Cache Playwright Chromium browser
-        id: playwright-chromium-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
-      - name: Configure APT resilience for Playwright OS dependencies
-        timeout-minutes: 2
-        run: bash scripts/configure-playwright-apt.sh
-      - name: Install Playwright Chromium Browser
-        if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
-      - name: Install Playwright Chromium OS Dependencies
-        if: steps.playwright-chromium-cache.outputs.cache-hit == 'true'
-        timeout-minutes: 5
-        run: npx playwright install-deps chromium
+      - name: Setup Playwright Chromium
+        timeout-minutes: 8
+        uses: ./.github/actions/setup-playwright
       - name: Verify unified GitHub Pages showcase bundle
         env:
-          PAGES_BASE_PATH: ${{ needs.verify.outputs.portal_base_path }}
+          PAGES_BASE_PATH: ${{ needs.changes.outputs.portal_base_path }}
         run: npm run pages:verify
       - name: Upload Pages Showcase Playwright Traces
         if: failure()
@@ -1189,8 +1365,12 @@ jobs:
 
   ci-complete:
     needs:
+      - changes
       - verify
+      - docs-build
       - unit-test
+      - unit-test-db
+      - next-build
       - build
       - container-arm64
       - storybook-build
@@ -1204,10 +1384,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Verify All CI Quality Gates Succeeded
+      - name: Verify All Required CI Quality Gates Succeeded
         env:
+          APP_OR_TESTS: ${{ needs.changes.outputs.app_or_tests }}
+          DOCKER_OR_DEPS: ${{ needs.changes.outputs.docker_or_deps }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
+          DOCS_BUILD_RESULT: ${{ needs.docs-build.result }}
           UNIT_TEST_RESULT: ${{ needs.unit-test.result }}
+          UNIT_TEST_DB_RESULT: ${{ needs.unit-test-db.result }}
+          NEXT_BUILD_RESULT: ${{ needs.next-build.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           CONTAINER_ARM64_RESULT: ${{ needs.container-arm64.result }}
           STORYBOOK_BUILD_RESULT: ${{ needs.storybook-build.result }}
@@ -1217,28 +1403,54 @@ jobs:
           PAGES_VERIFY_RESULT: ${{ needs.pages-verify.result }}
         run: |
           FAILED_JOBS=()
-          for pair in \
-            "verify:${VERIFY_RESULT}" \
-            "unit-test:${UNIT_TEST_RESULT}" \
-            "build:${BUILD_RESULT}" \
-            "container-arm64:${CONTAINER_ARM64_RESULT}" \
-            "storybook-build:${STORYBOOK_BUILD_RESULT}" \
-            "static-export-build:${STATIC_EXPORT_BUILD_RESULT}" \
-            "e2e-test:${E2E_TEST_RESULT}" \
-            "a11y-report:${A11Y_REPORT_RESULT}" \
-            "pages-verify:${PAGES_VERIFY_RESULT}"; do
-            JOB_NAME="${pair%%:*}"
-            JOB_RESULT="${pair#*:}"
-            echo "${JOB_NAME}: ${JOB_RESULT}"
-            if [ "$JOB_RESULT" != "success" ]; then
-              FAILED_JOBS+=("${JOB_NAME} (${JOB_RESULT:-unknown})")
+
+          check_required() {
+            local job_name="$1"
+            local job_result="$2"
+            echo "${job_name}: ${job_result} (required)"
+            if [ "$job_result" != "success" ]; then
+              FAILED_JOBS+=("${job_name} (${job_result:-unknown})")
             fi
-          done
+          }
+
+          check_conditional() {
+            local job_name="$1"
+            local job_result="$2"
+            local expected_run="$3"
+            if [ "$expected_run" = "true" ]; then
+              echo "${job_name}: ${job_result} (required)"
+              if [ "$job_result" != "success" ]; then
+                FAILED_JOBS+=("${job_name} (${job_result:-unknown})")
+              fi
+            else
+              echo "${job_name}: ${job_result} (skipped by path filter)"
+              if [ "$job_result" != "skipped" ] && [ "$job_result" != "success" ]; then
+                FAILED_JOBS+=("${job_name} (${job_result:-unknown})")
+              fi
+            fi
+          }
+
+          check_required "changes" "$CHANGES_RESULT"
+          check_required "verify" "$VERIFY_RESULT"
+          check_required "docs-build" "$DOCS_BUILD_RESULT"
+
+          check_conditional "unit-test" "$UNIT_TEST_RESULT" "$APP_OR_TESTS"
+          check_conditional "unit-test-db" "$UNIT_TEST_DB_RESULT" "$APP_OR_TESTS"
+          check_conditional "next-build" "$NEXT_BUILD_RESULT" "$APP_OR_TESTS"
+          check_conditional "storybook-build" "$STORYBOOK_BUILD_RESULT" "$APP_OR_TESTS"
+          check_conditional "static-export-build" "$STATIC_EXPORT_BUILD_RESULT" "$APP_OR_TESTS"
+          check_conditional "e2e-test" "$E2E_TEST_RESULT" "$APP_OR_TESTS"
+          check_conditional "a11y-report" "$A11Y_REPORT_RESULT" "$APP_OR_TESTS"
+          check_conditional "pages-verify" "$PAGES_VERIFY_RESULT" "$APP_OR_TESTS"
+
+          check_conditional "build" "$BUILD_RESULT" "$DOCKER_OR_DEPS"
+          check_conditional "container-arm64" "$CONTAINER_ARM64_RESULT" "$DOCKER_OR_DEPS"
+
           if [ "${#FAILED_JOBS[@]}" -gt 0 ]; then
             echo "::error::CI verification gate failed. Non-passing jobs: ${FAILED_JOBS[*]}"
             exit 1
           fi
-          echo "All 9 CI verification jobs succeeded."
+          echo "All required CI verification gates passed."
 
   attest-bundles:
     name: Attest Static Showcase Bundle Provenance
@@ -1295,7 +1507,7 @@ jobs:
             /tmp/pages-bundle/SHA256SUMS
 
   prepare-docs:
-    needs: [verify, ci-complete, static-export-build, storybook-build, pages-verify]
+    needs: [changes, ci-complete, static-export-build, storybook-build, pages-verify]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1359,9 +1571,9 @@ jobs:
         if: steps.freshness.outputs.is_latest == 'true'
         env:
           CONFIGURED_BASE_PATH: ${{ steps.pages.outputs.base_path }}
-          VERIFIED_PORTAL_BASE: ${{ needs.verify.outputs.portal_base_path }}
-          VERIFIED_DEMO_BASE: ${{ needs.verify.outputs.demo_base_path }}
-          VERIFIED_STORYBOOK_BASE: ${{ needs.verify.outputs.storybook_base_path }}
+          VERIFIED_PORTAL_BASE: ${{ needs.changes.outputs.portal_base_path }}
+          VERIFIED_DEMO_BASE: ${{ needs.changes.outputs.demo_base_path }}
+          VERIFIED_STORYBOOK_BASE: ${{ needs.changes.outputs.storybook_base_path }}
           BUILT_STORYBOOK_BASE: ${{ needs.storybook-build.outputs.storybook_base_path }}
         run: |
           RESOLVED_LINES=$(node scripts/build-pages-bundle.mjs --resolve-base-paths --base-path "$CONFIGURED_BASE_PATH")
@@ -1395,36 +1607,16 @@ jobs:
       - name: Verify Reused Pages Bundle Checksums
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle == 'true'
         run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
-      - name: Setup Node.js for fallback Pages rebuild
+      - name: Setup Node.js and install dependencies for fallback Pages rebuild
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-      - name: Install dependencies for fallback Pages rebuild
-        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
-        env:
-          SKIP_NEXT_TYPEGEN: 'true'
-        run: npm ci
-      - name: Cache Playwright Chromium browser for fallback Pages rebuild
-        id: playwright-chromium-cache
-        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
-      - name: Configure APT resilience for fallback Playwright OS dependencies
-        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
-        timeout-minutes: 2
-        run: bash scripts/configure-playwright-apt.sh
-      - name: Install Playwright Chromium Browser for fallback Pages rebuild
-        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true' && steps.playwright-chromium-cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
-      - name: Install Playwright Chromium OS Dependencies for fallback Pages rebuild
-        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true' && steps.playwright-chromium-cache.outputs.cache-hit == 'true'
-        timeout-minutes: 5
-        run: npx playwright install-deps chromium
+        uses: ./.github/actions/setup-node-deps
+        with:
+          skip-next-typegen: 'true'
+      - name: Setup Playwright Chromium for fallback Pages rebuild
+        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        timeout-minutes: 8
+        uses: ./.github/actions/setup-playwright
       - name: Build documentation portal for custom base path
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         env:
@@ -1442,7 +1634,7 @@ jobs:
         timeout-minutes: 10
         env:
           EXPECTED_DEMO_BASE: ${{ steps.base-check.outputs.expected_demo_base }}
-          BUILT_DEMO_BASE: ${{ needs.verify.outputs.demo_base_path }}
+          BUILT_DEMO_BASE: ${{ needs.changes.outputs.demo_base_path }}
         run: |
           if [ "$BUILT_DEMO_BASE" != "$EXPECTED_DEMO_BASE" ]; then
             echo "Rebuilding static demo for Pages base path: ${EXPECTED_DEMO_BASE}"
@@ -1527,7 +1719,6 @@ jobs:
     concurrency:
       group: github-pages
       cancel-in-progress: false
-      queue: max
     timeout-minutes: 10
     permissions:
       contents: read
@@ -1541,4 +1732,3 @@ jobs:
         id: deployment
         timeout-minutes: 5
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-
