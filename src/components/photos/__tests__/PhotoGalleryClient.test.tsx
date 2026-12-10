@@ -1914,9 +1914,27 @@ describe('PhotoGalleryClient', () => {
 
         // Poll 1 (30s): guest-new prepended -> slide stays on guest-1 and counter updates to 2 / 3
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(fetchSpy).toHaveBeenNthCalledWith(
+          1,
+          expect.stringContaining('/api/photos?since='),
+          expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' })
+        );
         await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View Bouquet Toss, shared by Sam'
+          );
+          expect(screen.getByTestId('photo-thumbnail-1')).toHaveAttribute(
+            'aria-label',
+            'View Cake Cutting, shared by Maya'
+          );
+          expect(screen.getByTestId('photo-thumbnail-2')).toHaveAttribute(
+            'aria-label',
+            'View Dance Floor, shared by Leo'
+          );
           expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('2 / 3');
         });
         expect(screen.getByRole('dialog').querySelector('img')).toHaveAttribute(
@@ -1924,13 +1942,32 @@ describe('PhotoGalleryClient', () => {
           '/uploads/guest-1.jpg'
         );
 
-        // Poll 2 (30s): guest-1 removed -> Overlay closes, inert removed, focus moves to connected gallery control
+        // Poll 2 (30s): guest-1 removed -> verify second request & updated gallery state,
+        // then flush exit transition and verify Overlay closes, inert clears, and focus hands off
         await act(async () => {
-          jest.advanceTimersByTime(30_000);
+          await jest.advanceTimersByTimeAsync(30_000);
         });
-        // Flush any framer-motion exit / focus handoff timers
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenNthCalledWith(
+          2,
+          expect.stringContaining('/api/photos?since='),
+          expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' })
+        );
+        await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+            'aria-label',
+            'View Bouquet Toss, shared by Sam'
+          );
+          expect(screen.getByTestId('photo-thumbnail-1')).toHaveAttribute(
+            'aria-label',
+            'View Dance Floor, shared by Leo'
+          );
+          expect(screen.queryByTestId('photo-thumbnail-2')).not.toBeInTheDocument();
+        });
+
+        // Flush framer-motion exit transition and focus handoff timers after removal is committed
         await act(async () => {
-          jest.advanceTimersByTime(500);
+          await jest.advanceTimersByTimeAsync(500);
         });
 
         await waitFor(() => {
