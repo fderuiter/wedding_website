@@ -31,7 +31,7 @@ function createSandboxAptRoot() {
 }
 
 describe('scripts/configure-playwright-apt.sh', () => {
-  it('wires all Playwright CI jobs in ci.yml and storybook.yml to scripts/configure-playwright-apt.sh', () => {
+  it('wires all Playwright CI jobs in ci.yml and storybook.yml to scripts/configure-playwright-apt.sh via setup-playwright composite action', () => {
     const ciWorkflow = fs.readFileSync(
       path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'),
       'utf8'
@@ -40,15 +40,24 @@ describe('scripts/configure-playwright-apt.sh', () => {
       path.join(REPO_ROOT, '.github', 'workflows', 'storybook.yml'),
       'utf8'
     );
+    const setupPlaywrightAction = fs.readFileSync(
+      path.join(REPO_ROOT, '.github', 'actions', 'setup-playwright', 'action.yml'),
+      'utf8'
+    );
+
+    const actionMatches =
+      setupPlaywrightAction.match(/bash scripts\/configure-playwright-apt\.sh/g) ?? [];
+    expect(actionMatches).toHaveLength(1);
 
     const ciMatches =
-      ciWorkflow.match(/bash scripts\/configure-playwright-apt\.sh/g) ?? [];
+      ciWorkflow.match(/uses:\s*\.\/\.github\/actions\/setup-playwright/g) ?? [];
     expect(ciMatches).toHaveLength(4);
 
     const storybookMatches =
-      storybookWorkflow.match(/bash scripts\/configure-playwright-apt\.sh/g) ?? [];
+      storybookWorkflow.match(/uses:\s*\.\/\.github\/actions\/setup-playwright/g) ?? [];
     expect(storybookMatches).toHaveLength(1);
 
+    expect(setupPlaywrightAction).not.toContain('99playwright-ci');
     expect(ciWorkflow).not.toContain('99playwright-ci');
     expect(storybookWorkflow).not.toContain('99playwright-ci');
   });

@@ -143,7 +143,7 @@ describe('check-quality', () => {
     );
     const storybookMain = fs.readFileSync(path.join(repoRoot, '.storybook', 'main.ts'), 'utf8');
 
-    expect(ciWorkflow).toContain('  storybook-build:\n    needs: verify');
+    expect(ciWorkflow).toContain('  storybook-build:\n    needs: [changes]');
     expect(ciWorkflow).toContain('uses: ./.github/workflows/storybook.yml');
     expect(storybookWorkflow).toContain('workflow_call:');
     expect(storybookWorkflow).toContain('storybook_base_path:');
@@ -168,7 +168,7 @@ describe('check-quality', () => {
     ) as { version: string };
     expect(workerScript).toContain(`const PACKAGE_VERSION = '${installedMswPkg.version}'`);
 
-    expect(ciWorkflow).toContain('  static-export-build:\n    needs: verify');
+    expect(ciWorkflow).toContain('  static-export-build:\n    needs: [changes]');
     expect(ciWorkflow).toContain('path: .next-export/cache');
     expect(ciWorkflow).toContain('npm run build:export');
     expect(ciWorkflow).toContain('out/index.html');

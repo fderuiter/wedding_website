@@ -28,49 +28,72 @@ function parseCiWorkflowJobs(): Record<string, WorkflowJob> {
   return parsed.jobs ?? {};
 }
 
+function parseSetupPlaywrightSteps(): WorkflowStep[] {
+  const actionPath = path.join(process.cwd(), '.github', 'actions', 'setup-playwright', 'action.yml');
+  const rawYaml = fs.readFileSync(actionPath, 'utf8');
+  const parsed = parseDocument(rawYaml, { version: '1.2', strict: true }).toJS() as {
+    runs?: { steps?: WorkflowStep[] };
+  };
+  return parsed.runs?.steps ?? [];
+}
+
 describe('CI workflow database preflight gate & Chromium-only Playwright caching', () => {
   const jobs = parseCiWorkflowJobs();
+  const setupPlaywrightSteps = parseSetupPlaywrightSteps();
 
-  it('requires PostgreSQL reachability via CI_REQUIRE_DB in unit-test', () => {
-    const unitTestSteps = jobs['unit-test']?.steps ?? [];
-    const runTestsStep = unitTestSteps.find((step) => step.run === 'npm run test:cov');
+  it('requires PostgreSQL reachability via CI_REQUIRE_DB in unit-test-db', () => {
+    const unitTestDbSteps = jobs['unit-test-db']?.steps ?? [];
+    const runTestsStep = unitTestDbSteps.find(
+      (step) => step.run === 'npm run test:cov -- --selectProjects db-serial'
+    );
     expect(runTestsStep).toBeDefined();
     expect(runTestsStep?.env?.CI_REQUIRE_DB).toBe('true');
   });
 
   it('scopes Playwright browser cache keys, OS deps, and timeout bounds strictly to Chromium across all Playwright CI jobs', () => {
+    const cacheStep = setupPlaywrightSteps.find((step) => step.id === 'playwright-chromium-cache');
+    expect(cacheStep).toBeDefined();
+    expect(setupPlaywrightSteps.find((step) => step.id === 'playwright-cache')).toBeUndefined();
+    expect(cacheStep?.with?.path).toBe('~/.cache/ms-playwright');
+    expect(cacheStep?.with?.key).toBe(
+      "${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}"
+    );
+    expect(cacheStep?.with?.['restore-keys']).toBeUndefined();
+
+    const installBrowserStep = setupPlaywrightSteps.find(
+      (step) => step.run === 'npx playwright install --with-deps chromium'
+    );
+    expect(installBrowserStep).toBeDefined();
+    expect(installBrowserStep?.if).toBe(
+      "steps.playwright-chromium-cache.outputs.cache-hit != 'true'"
+    );
+
+    const installDepsStep = setupPlaywrightSteps.find(
+      (step) => step.run === 'npx playwright install-deps chromium'
+    );
+    expect(installDepsStep).toBeDefined();
+    expect(installDepsStep?.if).toBe(
+      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
+    );
+
+    for (const step of setupPlaywrightSteps) {
+      if (typeof step.run === 'string') {
+        expect(step.run).not.toMatch(/^\s*npx playwright install --with-deps\s*$/m);
+        expect(step.run).not.toMatch(/^\s*npx playwright install-deps\s*$/m);
+      }
+    }
+
     for (const jobId of ['static-export-build', 'e2e-test', 'pages-verify'] as const) {
       const steps = jobs[jobId]?.steps ?? [];
-
-      const cacheStep = steps.find((step) => step.id === 'playwright-chromium-cache');
-      expect({ jobId, hasChromiumCacheStep: Boolean(cacheStep) }).toEqual({
+      const setupStep = steps.find(
+        (step) => step.uses === './.github/actions/setup-playwright'
+      );
+      expect({ jobId, hasSetupPlaywrightAction: Boolean(setupStep) }).toEqual({
         jobId,
-        hasChromiumCacheStep: true,
+        hasSetupPlaywrightAction: true,
       });
+      expect(setupStep?.['timeout-minutes']).toBe(8);
       expect(steps.find((step) => step.id === 'playwright-cache')).toBeUndefined();
-      expect(cacheStep?.with?.path).toBe('~/.cache/ms-playwright');
-      expect(cacheStep?.with?.key).toBe(
-        "${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}"
-      );
-      expect(cacheStep?.with?.['restore-keys']).toBeUndefined();
-
-      const installBrowserStep = steps.find(
-        (step) => step.run === 'npx playwright install --with-deps chromium'
-      );
-      expect(installBrowserStep).toBeDefined();
-      expect(installBrowserStep?.if).toBe(
-        "steps.playwright-chromium-cache.outputs.cache-hit != 'true'"
-      );
-      expect(installBrowserStep?.['timeout-minutes']).toBe(5);
-
-      const installDepsStep = steps.find(
-        (step) => step.run === 'npx playwright install-deps chromium'
-      );
-      expect(installDepsStep).toBeDefined();
-      expect(installDepsStep?.if).toBe(
-        "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
-      );
-      expect(installDepsStep?.['timeout-minutes']).toBe(5);
 
       for (const step of steps) {
         if (typeof step.run === 'string') {
