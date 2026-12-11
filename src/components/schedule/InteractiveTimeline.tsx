@@ -31,10 +31,12 @@ import {
   DEFAULT_RSVP_CLOSED_MESSAGE,
   sanitizeRsvpClosedMessage,
 } from '@/utils/rsvpDeadline';
+import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { withBasePath } from '@/lib/basePath';
 import type {
   GuestBootstrapHouseholdMember,
   HomepageScheduleSessionSnapshot,
+  InitialScheduleMeta,
 } from '@/types/guestBootstrap';
 
 interface CategoryColorStyle {
@@ -83,6 +85,7 @@ interface InteractiveTimelineProps {
   readOnlyRsvps?: boolean;
   showAddToCalendar?: boolean;
   headerAction?: React.ReactNode;
+  initialScheduleMeta?: InitialScheduleMeta;
   onRsvpStatusChange?: (_status: ScheduleRsvpStatusInfo) => void;
   onScheduleLoaded?: (_snapshot: HomepageScheduleSessionSnapshot) => void;
   onRequestInvitationCode?: () => void;
@@ -333,30 +336,66 @@ export default function InteractiveTimeline({
   readOnlyRsvps = false,
   showAddToCalendar: showAddToCalendarProp,
   headerAction,
+  initialScheduleMeta,
   onRsvpStatusChange,
   onScheduleLoaded,
   onRequestInvitationCode,
 }: InteractiveTimelineProps) {
   const theme = useTheme();
+  const demo = useOptionalDemo();
+  const isDemoMode = Boolean(demo?.isDemoMode);
   const [subEventsFromApi, setSubEventsFromApi] = useState<ScheduleEventItem[] | null>(null);
-  const [isGuest, setIsGuest] = useState(false);
-  const [isAuthenticatedGuest, setIsAuthenticatedGuest] = useState(false);
+  const [isGuest, setIsGuest] = useState<boolean>(() => Boolean(initialScheduleMeta?.isGuest));
+  const [isAuthenticatedGuest, setIsAuthenticatedGuest] = useState<boolean>(() =>
+    Boolean(initialScheduleMeta?.isGuest)
+  );
   const [apiHouseholdMembers, setApiHouseholdMembers] = useState<
     GuestBootstrapHouseholdMember[] | null
   >(null);
-  const [apiRsvpOpen, setApiRsvpOpen] = useState<boolean | undefined>(undefined);
-  const [apiDeadlineDate, setApiDeadlineDate] = useState<string | null | undefined>(undefined);
-  const [apiFormattedDeadline, setApiFormattedDeadline] = useState<string | null | undefined>(
-    undefined
+  const [apiRsvpOpen, setApiRsvpOpen] = useState<boolean | undefined>(
+    () => initialScheduleMeta?.rsvpOpen
   );
-  const [apiTimezone, setApiTimezone] = useState<string | undefined>(undefined);
-  const [apiClosedMessage, setApiClosedMessage] = useState<string | undefined>(undefined);
-  const [apiShowAddToCalendar, setApiShowAddToCalendar] = useState<boolean | undefined>(undefined);
-  const [hasResolvedRsvpStatus, setHasResolvedRsvpStatus] = useState<boolean>(false);
+  const [apiDeadlineDate, setApiDeadlineDate] = useState<string | null | undefined>(
+    () => initialScheduleMeta?.rsvpDeadlineDate
+  );
+  const [apiFormattedDeadline, setApiFormattedDeadline] = useState<string | null | undefined>(
+    () => initialScheduleMeta?.rsvpFormattedDeadline
+  );
+  const [apiTimezone, setApiTimezone] = useState<string | undefined>(
+    () => initialScheduleMeta?.timezone
+  );
+  const [apiClosedMessage, setApiClosedMessage] = useState<string | undefined>(
+    () => initialScheduleMeta?.rsvpClosedMessage
+  );
+  const [apiShowAddToCalendar, setApiShowAddToCalendar] = useState<boolean | undefined>(
+    () => initialScheduleMeta?.showAddToCalendar
+  );
+  const [hasResolvedRsvpStatus, setHasResolvedRsvpStatus] = useState<boolean>(() =>
+    Boolean(initialScheduleMeta)
+  );
   const [isLoadingSchedule, setIsLoadingSchedule] = useState<boolean>(
     () => initialNodes.length === 0 && Boolean(emptyStateMessage)
   );
   const [scheduleLoadError, setScheduleLoadError] = useState<string | null>(null);
+
+  const initialScheduleMetaKey = initialScheduleMeta ? JSON.stringify(initialScheduleMeta) : null;
+  const [prevInitialScheduleMetaKey, setPrevInitialScheduleMetaKey] = useState<string | null>(
+    initialScheduleMetaKey
+  );
+  if (prevInitialScheduleMetaKey !== initialScheduleMetaKey) {
+    setPrevInitialScheduleMetaKey(initialScheduleMetaKey);
+    if (initialScheduleMeta) {
+      setIsGuest(Boolean(initialScheduleMeta.isGuest));
+      setIsAuthenticatedGuest(Boolean(initialScheduleMeta.isGuest));
+      setApiRsvpOpen(initialScheduleMeta.rsvpOpen);
+      setApiDeadlineDate(initialScheduleMeta.rsvpDeadlineDate);
+      setApiFormattedDeadline(initialScheduleMeta.rsvpFormattedDeadline);
+      setApiTimezone(initialScheduleMeta.timezone);
+      setApiClosedMessage(initialScheduleMeta.rsvpClosedMessage);
+      setApiShowAddToCalendar(initialScheduleMeta.showAddToCalendar);
+      setHasResolvedRsvpStatus(true);
+    }
+  }
 
   const guestHelp = useGuestHelp();
   const syncLiveHelpRef = useRef(guestHelp.syncLiveConfig);
@@ -652,7 +691,11 @@ export default function InteractiveTimeline({
     await fetchAndApplySchedule();
   }, [emptyStateMessage, initialNodes.length, fetchAndApplySchedule]);
 
+  const shouldSkipMountFetch =
+    isPreview || (Boolean(initialScheduleMeta) && !isDemoMode);
+
   useEffect(() => {
+    if (shouldSkipMountFetch) return;
     let cancelled = false;
     const runInitialFetch = async () => {
       await Promise.resolve();
@@ -664,13 +707,14 @@ export default function InteractiveTimeline({
     return () => {
       cancelled = true;
     };
-  }, [fetchAndApplySchedule]);
+  }, [fetchAndApplySchedule, shouldSkipMountFetch]);
 
   useEffect(() => {
+    if (isPreview) return;
     return subscribeGuestSessionChanged(() => {
       void fetchAndApplySchedule();
     });
-  }, [fetchAndApplySchedule]);
+  }, [fetchAndApplySchedule, isPreview]);
 
   const normalizedEvents = useMemo(() => {
     if (isPreview) {

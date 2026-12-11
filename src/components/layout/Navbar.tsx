@@ -14,6 +14,7 @@ import {
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { PublicAppConfig } from '@/lib/config';
+import type { GuestPortalSessionStatus } from '@/types/guestBootstrap';
 import { getNavLinks } from '@/lib/routes';
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
@@ -57,6 +58,7 @@ interface NavbarProps {
   config: PublicAppConfig;
   hasVisibleFaqs?: boolean;
   isPreview?: boolean;
+  initialGuestSessionStatus?: GuestPortalSessionStatus;
 }
 
 interface NavLinkItem {
@@ -121,6 +123,7 @@ function NavbarInner({
   config,
   hasVisibleFaqs,
   isPreview = false,
+  initialGuestSessionStatus,
   hasOuterToast = true,
 }: NavbarInnerProps) {
   const pathname = usePathname();
@@ -129,12 +132,17 @@ function NavbarInner({
   const { hasProvider } = useGuestHelp();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isGuideMenuOpen, setIsGuideMenuOpen] = useState(false);
-  const [hasInviteSession, setHasInviteSession] = useState(false);
-  const [isPhotoQrSession, setIsPhotoQrSession] = useState(false);
+  const initialHasInvite = initialGuestSessionStatus === 'invitation';
+  const initialIsPhotoQr = initialGuestSessionStatus === 'photo_qr';
+  const [hasInviteSession, setHasInviteSession] = useState(initialHasInvite);
+  const [isPhotoQrSession, setIsPhotoQrSession] = useState(initialIsPhotoQr);
   const [isSwitchingHousehold, setIsSwitchingHousehold] = useState(false);
   const [fallbackSwitchAnnouncement, setFallbackSwitchAnnouncement] = useState('');
-  const hasInviteSessionRef = useRef(false);
-  const isPhotoQrSessionRef = useRef(false);
+  const hasInviteSessionRef = useRef(initialHasInvite);
+  const isPhotoQrSessionRef = useRef(initialIsPhotoQr);
+  const prevInitialSessionStatusRef = useRef(initialGuestSessionStatus);
+  const isAdminRouteRef = useRef(Boolean(normalizedPathname?.startsWith('/admin')));
+  isAdminRouteRef.current = Boolean(normalizedPathname?.startsWith('/admin'));
   const isInternalSessionEmitRef = useRef(false);
   const [trackedPathname, setTrackedPathname] = useState(pathname);
   const guideTriggerRef = useRef<HTMLButtonElement>(null);
@@ -206,9 +214,23 @@ function NavbarInner({
   );
 
   useEffect(() => {
-    if (isAdmin || isPreview || normalizedPathname?.startsWith('/admin')) return;
+    if (prevInitialSessionStatusRef.current === initialGuestSessionStatus) {
+      return;
+    }
+    prevInitialSessionStatusRef.current = initialGuestSessionStatus;
+    if (initialGuestSessionStatus !== undefined) {
+      applyGuestSessionStatus(initialGuestSessionStatus);
+    }
+  }, [applyGuestSessionStatus, initialGuestSessionStatus]);
+
+  const hasInitialGuestSessionStatus = initialGuestSessionStatus !== undefined;
+
+  useEffect(() => {
+    if (isAdmin || isPreview) return;
     const controller = new AbortController();
-    void refreshGuestSession(controller.signal);
+    if (!hasInitialGuestSessionStatus && !isAdminRouteRef.current) {
+      void refreshGuestSession(controller.signal);
+    }
     const unsubscribe = subscribeGuestSessionChanged(() => {
       if (isInternalSessionEmitRef.current) return;
       void refreshGuestSession();
@@ -217,7 +239,7 @@ function NavbarInner({
       controller.abort();
       unsubscribe();
     };
-  }, [isAdmin, isPreview, normalizedPathname, refreshGuestSession]);
+  }, [hasInitialGuestSessionStatus, isAdmin, isPreview, refreshGuestSession]);
 
   const resolveNavbarGuestPortalFocusTarget = useCallback((): HTMLElement | null => {
     if (typeof document === 'undefined') return null;

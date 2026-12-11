@@ -15,16 +15,27 @@ jest.mock('../Navbar', () => {
   return function MockNavbar({
     isPreview,
     headerRef,
+    initialGuestSessionStatus,
   }: {
     isPreview?: boolean;
     headerRef?: React.Ref<HTMLElement>;
+    initialGuestSessionStatus?: string;
   }) {
     return isPreview ? (
-      <div ref={headerRef as React.Ref<HTMLDivElement>} data-testid="navbar-preview">
+      <div
+        ref={headerRef as React.Ref<HTMLDivElement>}
+        data-testid="navbar-preview"
+        data-initial-guest-session-status={initialGuestSessionStatus ?? ''}
+      >
         Navbar Preview
       </div>
     ) : (
-      <header ref={headerRef} aria-label="Site header" data-testid="navbar">
+      <header
+        ref={headerRef}
+        aria-label="Site header"
+        data-testid="navbar"
+        data-initial-guest-session-status={initialGuestSessionStatus ?? ''}
+      >
         Navbar
       </header>
     );
@@ -33,6 +44,9 @@ jest.mock('../Navbar', () => {
 
 jest.mock('@/components/ui/ToastProvider', () => ({
   useToast: () => ({
+    addToast: jest.fn(),
+  }),
+  useOptionalToast: () => ({
     addToast: jest.fn(),
   }),
 }));
@@ -425,5 +439,34 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
       'pb-[calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px))]'
     );
     previewRender.unmount();
+  });
+
+  it('forwards initialGuestSessionStatus to Navbar during dynamic SSR and omits it when isStaticExport is true', () => {
+    mockPathname = '/';
+    const { rerender } = render(
+      <RootLayoutClient config={mockConfig} initialGuestSessionStatus="invitation">
+        <div>Home content</div>
+      </RootLayoutClient>
+    );
+
+    expect(screen.getByTestId('navbar')).toHaveAttribute(
+      'data-initial-guest-session-status',
+      'invitation'
+    );
+
+    rerender(
+      <RootLayoutClient
+        config={mockConfig}
+        isStaticExport
+        initialGuestSessionStatus="invitation"
+      >
+        <div>Static demo content</div>
+      </RootLayoutClient>
+    );
+
+    expect(screen.getByTestId('navbar')).toHaveAttribute(
+      'data-initial-guest-session-status',
+      ''
+    );
   });
 });

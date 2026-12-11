@@ -14,6 +14,7 @@ import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecov
 import { useGuestLoginMachine } from '@/hooks/useGuestLoginMachine';
 import { withBasePath } from '@/lib/basePath';
 import { getSafeGuestLoginMailtoUrl } from '@/utils/guestLoginContact';
+import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 import { getSafeCallbackUrl } from '@/utils/safeCallbackUrl';
 
 const HOST_CONTACT_SECTION_ID = 'guest-login-host-contact';
@@ -151,6 +152,7 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
       if (res.ok && (json?.success || payload?.valid || payload?.status === 'authenticated')) {
         const rawCallback = searchParams?.get('callbackUrl') ?? '/guest';
         const targetUrl = getSafeCallbackUrl(rawCallback || '/guest');
+        notifyGuestSessionChanged();
         router.refresh?.();
         router.push(targetUrl);
         return;

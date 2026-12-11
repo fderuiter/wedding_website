@@ -17,8 +17,7 @@ import {
   buildGuestWorkspaceBootstrap,
   isBootstrapFlagEnabled,
 } from '@/lib/guestPortalBootstrap';
-
-type GuestPortalSessionStatus = 'invitation' | 'passcode' | 'photo_qr' | 'none';
+import type { GuestPortalSessionStatus } from '@/types/guestBootstrap';
 
 const PRIVATE_SESSION_HEADERS = {
   'Cache-Control': 'private, no-store',

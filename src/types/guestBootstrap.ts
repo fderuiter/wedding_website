@@ -1,6 +1,18 @@
 import type { ScheduleEventWithRsvp } from '@/features/sub-events';
 import type { RsvpDraftData } from '@/utils/rsvpPrompts';
 
+export type GuestPortalSessionStatus = 'invitation' | 'passcode' | 'photo_qr' | 'none';
+
+export interface InitialScheduleMeta {
+  isGuest: boolean;
+  rsvpOpen: boolean;
+  rsvpDeadlineDate: string | null;
+  rsvpFormattedDeadline: string | null;
+  timezone: string;
+  rsvpClosedMessage: string;
+  showAddToCalendar: boolean;
+}
+
 interface GuestBootstrapAddress {
   addressLine1: string;
   addressLine2: string;
