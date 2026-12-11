@@ -12,7 +12,7 @@ import RegistryItemCard from '../RegistryItemCard';
 import RegistryItemForm from '../RegistryItemForm';
 import RegistryPage from '../../pages/index';
 import { GuestSessionProvider } from '../../context/GuestSessionContext';
-import type { ClaimHubResponse } from '../../types';
+import type { ClaimHubResponse, RegistryItem } from '../../types';
 
 jest.mock('next/dynamic', () => {
   const actualDynamic = jest.requireActual<{
@@ -238,6 +238,124 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
         expect(writeText).toHaveBeenCalledTimes(1);
       });
       expect(writeText.mock.calls[0][0]).toContain('Quantity: 2 units ($45.00 each)');
+    });
+
+    it('displays per-unit and total pricing for multi-quantity non-group physical items and supports partial-unit confirmation in post-claim card', async () => {
+      const submittedClaimPayloads: Array<Record<string, unknown>> = [];
+      const onItemUpdated = jest.fn();
+
+      const multiUnitPhysicalItem = createMockRegistryItem({
+        id: 'item-plates-multi',
+        name: 'Artisan Ceramic Dinner Plates',
+        description: 'Hand-thrown stoneware plates, set of four.',
+        price: 75,
+        quantity: 4,
+        itemType: 'PHYSICAL',
+        isGroupGift: false,
+        amountContributed: 0,
+        contributors: [],
+      });
+
+      const serverReleasedItem: RegistryItem = {
+        ...multiUnitPhysicalItem,
+        amountContributed: 150,
+        purchased: false,
+      };
+
+      server.use(
+        http.get('/api/rsvp/session', () =>
+          HttpResponse.json({
+            success: true,
+            data: { authenticated: false, hasPasscodeSession: true },
+          })
+        ),
+        http.post('/api/registry/claim', async ({ request }) => {
+          const body = (await request.json()) as Record<string, unknown>;
+          submittedClaimPayloads.push(body);
+          return HttpResponse.json({
+            success: true,
+            data: {
+              action: 'confirm',
+              changed: true,
+              status: 'CONFIRMED',
+              amount: 150,
+              unitCount: 2,
+              item: serverReleasedItem,
+            },
+          });
+        })
+      );
+
+      const onContribute = jest.fn().mockResolvedValue({
+        ...multiUnitPhysicalItem,
+        amountContributed: 300,
+        purchased: true,
+        claimActions: {
+          status: 'RESERVED',
+          confirmToken: 'tok-confirm-plates-card',
+          cancelToken: 'tok-cancel-plates-card',
+        },
+      });
+
+      const { container } = render(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <GuestSessionProvider>
+            <ToastProvider>
+              <RegistryItemCard
+                item={multiUnitPhysicalItem}
+                onClose={jest.fn()}
+                onContribute={onContribute}
+                onItemUpdated={onItemUpdated}
+                giftAccessTier="PASSCODE_GUESTS"
+              />
+            </ToastProvider>
+          </GuestSessionProvider>
+        </QueryClientProvider>
+      );
+
+      // Price header displays both per-unit price and total target for non-group multi-quantity physical items
+      expect(screen.getByTestId('item-price-header')).toHaveTextContent(
+        'Price: $75.00 each ($300.00 total)'
+      );
+      expect(screen.getByTestId('item-unit-count-badge')).toHaveTextContent(
+        '4 of 4 remaining (0 claimed)'
+      );
+
+      // Reserve 4 units
+      const reserveUnitSelect = screen.getByTestId('unit-quantity-select');
+      fireEvent.change(reserveUnitSelect, { target: { value: '4' } });
+      fireEvent.change(screen.getByPlaceholderText('Jane Doe'), {
+        target: { value: 'Taylor Morgan' },
+      });
+      fireEvent.change(screen.getByPlaceholderText('jane@example.com'), {
+        target: { value: 'taylor@example.com' },
+      });
+
+      const submitBtn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+      fireEvent.click(submitBtn);
+
+      // Post-claim card renders Units to Confirm selector with dynamic release helper text
+      const confirmUnitsSelect = await screen.findByTestId('claim-units-to-confirm-select');
+      expect(confirmUnitsSelect).toHaveValue('4');
+      expect(screen.getByTestId('claim-units-helper-text')).toHaveTextContent(
+        'All 4 reserved units will be confirmed.'
+      );
+
+      fireEvent.change(confirmUnitsSelect, { target: { value: '2' } });
+      expect(screen.getByTestId('claim-units-helper-text')).toHaveTextContent(
+        'Release remaining 2 units ($150.00) back to the registry.'
+      );
+
+      fireEvent.click(screen.getByTestId('post-claim-confirm-button'));
+
+      await waitFor(() => {
+        expect(submittedClaimPayloads).toHaveLength(1);
+      });
+      expect(submittedClaimPayloads[0]).toEqual({
+        token: 'tok-confirm-plates-card',
+        confirmedUnitCount: 2,
+      });
+      expect(onItemUpdated).toHaveBeenCalledWith(serverReleasedItem);
     });
   });
 

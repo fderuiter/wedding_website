@@ -179,7 +179,6 @@ export function useRegistry(options?: UseRegistryOptions) {
   const [reconciledReceipt, setReconciledReceipt] = useState<ReconciledContributionReceipt | null>(
     null
   );
-  const [reconciledItems, setReconciledItems] = useState<Record<string, RegistryItem>>({});
   const [redirectRecoveryState, setRedirectRecoveryState] = useState<{
     itemId: string | null;
     message: string;
@@ -316,41 +315,22 @@ export function useRegistry(options?: UseRegistryOptions) {
       }
       return demoRegistryItems;
     }
-    let baseItems: RegistryItem[] = EMPTY_ITEMS;
     if (Array.isArray(queryResult)) {
-      baseItems = queryResult;
-    } else if (queryResult && typeof queryResult === 'object' && Array.isArray(queryResult.items)) {
-      baseItems = queryResult.items;
+      return queryResult;
     }
-    if (baseItems.length === 0 || Object.keys(reconciledItems).length === 0) {
-      return baseItems;
+    if (queryResult && typeof queryResult === 'object' && Array.isArray(queryResult.items)) {
+      return queryResult.items;
     }
-    return baseItems.map((item) => {
-      const reconciled = reconciledItems[item.id];
-      if (
-        reconciled &&
-        (reconciled.amountContributed ?? 0) >= (item.amountContributed ?? 0)
-      ) {
-        return reconciled;
-      }
-      return item;
-    });
-  }, [demoRegistryItems, groupGiftingEnabled, isAdmin, isDemoMode, queryResult, reconciledItems]);
+    return EMPTY_ITEMS;
+  }, [demoRegistryItems, groupGiftingEnabled, isAdmin, isDemoMode, queryResult]);
 
   const effectiveSelectedItem = useMemo<RegistryItem | null>(() => {
     if (!selectedItem) return null;
     if (isDemoMode && demoRegistryItems) {
       return items.find((i) => i.id === selectedItem.id) ?? null;
     }
-    const reconciled = reconciledItems[selectedItem.id];
-    if (
-      reconciled &&
-      (reconciled.amountContributed ?? 0) >= (selectedItem.amountContributed ?? 0)
-    ) {
-      return reconciled;
-    }
-    return selectedItem;
-  }, [demoRegistryItems, isDemoMode, items, reconciledItems, selectedItem]);
+    return items.find((i) => i.id === selectedItem.id) ?? selectedItem;
+  }, [demoRegistryItems, isDemoMode, items, selectedItem]);
 
   const redirectRecoveryError = useMemo<string | null>(() => {
     if (!redirectRecoveryState) return null;
@@ -610,12 +590,12 @@ export function useRegistry(options?: UseRegistryOptions) {
 
   const syncItemInCache = useCallback((nextItem: RegistryItem) => {
     if (!nextItem || !nextItem.id) return;
-    setReconciledItems((prev) => ({ ...prev, [nextItem.id]: nextItem }));
     queryClient.setQueriesData<RegistryQueryData>(
       { queryKey: ['registry-items'] },
       (old) => mapRegistryQueryData(old, (item) => (item.id === nextItem.id ? nextItem : item))
     );
     setSelectedItem((prev) => (prev && prev.id === nextItem.id ? nextItem : prev));
+    queryClient.invalidateQueries({ queryKey: ['registry-items'], refetchType: 'none' });
     queryClient.invalidateQueries({ queryKey: ['admin-registry'] });
     queryClient.invalidateQueries({ queryKey: ['admin-registry-item', nextItem.id] });
   }, [queryClient]);
@@ -875,12 +855,6 @@ export function useRegistry(options?: UseRegistryOptions) {
     unitCount?: number,
     transferConfirmed?: boolean
   ) => {
-    setReconciledItems((prev) => {
-      if (!(itemId in prev)) return prev;
-      const next = { ...prev };
-      delete next[itemId];
-      return next;
-    });
     return new Promise<unknown>((resolve, reject) => {
       contribute(
         {

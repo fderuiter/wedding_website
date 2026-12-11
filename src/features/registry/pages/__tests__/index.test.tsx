@@ -397,11 +397,13 @@ describe('RegistryPage Dialog integration', () => {
       });
 
       expect(screen.queryByRole('button', { name: /load more/i })).not.toBeInTheDocument();
-      const counters = screen.getAllByText('Showing 30 of 30 gifts');
-      expect(counters.length).toBeGreaterThan(0);
+      const focusableCounter = screen.getByText('Showing 30 of 30 gifts');
+      expect(focusableCounter.tagName).toBe('P');
+      expect(focusableCounter).not.toHaveAttribute('aria-hidden');
       expect(screen.getByText('Gift Item 30')).toBeInTheDocument();
-      const focusableCounter = counters.find(el => el.tagName === 'P');
       expect(focusableCounter).toHaveFocus();
+      // LiveStatusRegion suppresses duplicate announcement when focus hands off to the visible counter
+      expect(screen.getByTestId('registry-pagination-live-status')).toHaveTextContent('');
     } finally {
       global.IntersectionObserver = originalIntersectionObserver;
       jest.useRealTimers();
@@ -523,13 +525,16 @@ describe('RegistryPage Dialog integration', () => {
       handleContribute: mockHandleContribute,
     };
 
-    // 1. Initial empty registry: no status announcement on mount
+    // 1. Initial empty registry: live status region is silent on mount
     (useRegistry as jest.Mock).mockReturnValue(baseState);
     const { container, rerender } = render(<RegistryPage />);
 
     const h1 = screen.getByRole('heading', { level: 1, name: 'Wedding Registry' });
     expect(h1).not.toHaveAttribute('tabindex');
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    const initialLiveStatus = screen.getByTestId('registry-pagination-live-status');
+    expect(initialLiveStatus).toHaveAttribute('role', 'status');
+    expect(initialLiveStatus).toHaveAttribute('aria-live', 'polite');
+    expect(initialLiveStatus).toHaveTextContent('');
 
     // 2. Populated grid: gift card grid itself must NOT be an aria-live region
     (useRegistry as jest.Mock).mockReturnValue({
@@ -556,10 +561,13 @@ describe('RegistryPage Dialog integration', () => {
     });
     rerender(<RegistryPage />);
 
-    const emptyStatus = screen.getByRole('status');
+    const statusRegions = screen.getAllByRole('status');
+    const emptyStatus = statusRegions.find((el) =>
+      el.textContent?.includes('No gifts match the current filters.')
+    );
+    expect(emptyStatus).toBeDefined();
     expect(emptyStatus).toHaveAttribute('aria-live', 'polite');
-    expect(emptyStatus).toHaveTextContent('No gifts match the current filters.');
-    expect(container.querySelector('.sr-only[aria-live="polite"]')).toHaveTextContent(
+    expect(screen.getByTestId('registry-pagination-live-status')).toHaveTextContent(
       'Showing 0 of 0 gifts'
     );
   });

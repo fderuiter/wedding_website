@@ -15,6 +15,7 @@ import {
   ReconciledContributionReceipt,
 } from '../types';
 import { removeStoredSessionClaimHoldByToken } from '../lib/claimHubStorage';
+import { ClaimUnitConfirmationSelect } from './ClaimUnitConfirmationSelect';
 import { ContributorLifecycleBadge } from './ContributorLifecycleBadge';
 import RegistryItemProgressBar from './RegistryItemProgressBar';
 import { MediaImage } from '@/components/MediaImage';
@@ -530,6 +531,11 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const [postClaimOverride, setPostClaimOverride] = useState<{
     key: string;
     status: 'CONFIRMED' | 'CANCELLED';
+    amount?: number;
+  } | null>(null);
+  const [postClaimUnitsToConfirmState, setPostClaimUnitsToConfirmState] = useState<{
+    key: string;
+    units: number;
   } | null>(null);
   const [isClaimActionPending, setIsClaimActionPending] = useState(false);
   const [claimActionError, setClaimActionError] = useState<string | null>(null);
@@ -583,6 +589,29 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         : claimActions?.status === 'CANCELLED'
           ? 'CANCELLED'
           : 'RESERVED';
+  const postClaimDisplayAmount =
+    postClaimOverride &&
+    postClaimOverride.key === activeClaimKey &&
+    typeof postClaimOverride.amount === 'number'
+      ? postClaimOverride.amount
+      : null;
+  const reservedPhysicalUnitCount =
+    !isFund &&
+    requestedUnits > 1 &&
+    (isWholeUnitSelection || groupPurchaseMode === 'units') &&
+    Number.isInteger(selectedUnits) &&
+    selectedUnits > 1
+      ? selectedUnits
+      : null;
+  const postClaimUnitsToConfirm: number | null =
+    reservedPhysicalUnitCount !== null
+      ? postClaimUnitsToConfirmState &&
+        postClaimUnitsToConfirmState.key === activeClaimKey &&
+        postClaimUnitsToConfirmState.units >= 1 &&
+        postClaimUnitsToConfirmState.units <= reservedPhysicalUnitCount
+        ? postClaimUnitsToConfirmState.units
+        : reservedPhysicalUnitCount
+      : null;
   const hasPreSubmitDraftInput =
     contributorName.trim().length > 0 ||
     email.trim().length > 0 ||
@@ -1336,25 +1365,39 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     setClaimActionError(null);
 
     try {
-      const claimPayload: Record<string, string> = { token };
-      if (action === 'confirm' && !isFund && isClaimMode) {
-        const cleanOrderNumber = retailerOrderNumber.trim();
-        const cleanCarrier = carrier.trim();
-        const cleanTracking = trackingNumber.trim();
-        if (cleanOrderNumber) claimPayload.retailerOrderNumber = cleanOrderNumber;
-        if (cleanCarrier) claimPayload.carrier = cleanCarrier;
-        if (cleanTracking) claimPayload.trackingNumber = cleanTracking;
+      const claimPayload: Record<string, string | number> = { token };
+      if (action === 'confirm' && !isFund) {
+        if (isClaimMode) {
+          const cleanOrderNumber = retailerOrderNumber.trim();
+          const cleanCarrier = carrier.trim();
+          const cleanTracking = trackingNumber.trim();
+          if (cleanOrderNumber) claimPayload.retailerOrderNumber = cleanOrderNumber;
+          if (cleanCarrier) claimPayload.carrier = cleanCarrier;
+          if (cleanTracking) claimPayload.trackingNumber = cleanTracking;
+        }
+        if (
+          reservedPhysicalUnitCount !== null &&
+          reservedPhysicalUnitCount > 1 &&
+          postClaimUnitsToConfirm !== null &&
+          postClaimUnitsToConfirm >= 1 &&
+          postClaimUnitsToConfirm <= reservedPhysicalUnitCount
+        ) {
+          claimPayload.confirmedUnitCount = postClaimUnitsToConfirm;
+        }
       }
       const response = await apiClient.post<{
         action: 'confirm' | 'cancel';
         status: string;
         changed: boolean;
+        amount?: number;
+        unitCount?: number | null;
         item?: RegistryItem | null;
       }>('/api/registry/claim', claimPayload);
 
       setPostClaimOverride({
         key: activeClaimKey,
         status: action === 'confirm' ? 'CONFIRMED' : 'CANCELLED',
+        ...(typeof response?.amount === 'number' ? { amount: response.amount } : {}),
       });
       if (claimActions.confirmToken) {
         removeStoredSessionClaimHoldByToken(claimActions.confirmToken);
@@ -1752,11 +1795,15 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       </h2>
       <p className="text-gray-700 dark:text-gray-300 mb-3">{item.description}</p>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-        <p className="text-lg font-semibold text-secondary">
-          {isFund ? 'Target Goal:' : 'Price:'} {formatCurrency(item.price)}
-          {requestedUnits > 1 && effectiveIsGroupGift
-            ? ` (${formatCurrency(totalTargetAmount)} total)`
-            : ''}
+        <p
+          data-testid="item-price-header"
+          className="text-lg font-semibold text-secondary tabular-nums"
+        >
+          {isFund
+            ? `Target Goal: ${formatCurrency(item.price)}`
+            : requestedUnits > 1
+              ? `Price: ${formatCurrency(item.price)} each (${formatCurrency(totalTargetAmount)} total)`
+              : `Price: ${formatCurrency(item.price)}`}
         </p>
         {requestedUnits > 1 && (
           <span
@@ -2181,7 +2228,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                 </span>
                 <ContributorLifecycleBadge
                   status={postClaimStatus}
-                  amount={baseContributionAmount}
+                  amount={postClaimDisplayAmount ?? baseContributionAmount}
                 />
               </div>
               {postClaimStatus === 'RESERVED' && (
@@ -2189,6 +2236,24 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                   <p className="text-xs text-gray-700 dark:text-gray-300">
                     Your claim holds this gift so no one else buys a duplicate. Confirm below once your payment or order is sent, or cancel if your plans change.
                   </p>
+                  {reservedPhysicalUnitCount !== null &&
+                    reservedPhysicalUnitCount > 1 &&
+                    postClaimUnitsToConfirm !== null && (
+                    <ClaimUnitConfirmationSelect
+                      id={`post-claim-units-to-confirm-${item.id}`}
+                      reservedUnitCount={reservedPhysicalUnitCount}
+                      unitPrice={item.price}
+                      value={postClaimUnitsToConfirm}
+                      busy={isClaimActionPending}
+                      onChange={(nextUnits) => {
+                        markDraftEdited();
+                        setPostClaimUnitsToConfirmState({
+                          key: activeClaimKey,
+                          units: nextUnits,
+                        });
+                      }}
+                    />
+                  )}
                   {!isFund && isClaimMode && (
                     <div
                       data-testid="external-order-tracking-fields"
