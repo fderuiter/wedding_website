@@ -1,12 +1,34 @@
 'use client';
 
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useOverlay } from '@/hooks/useOverlay';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useTheme } from '@/components/ThemeProvider';
 import { getPresetTokens, parseDurationSec } from '@/lib/theme/presets';
 import { cn } from '@/utils/cn';
+
+type OverlayPhase = 'closed' | 'entering' | 'open' | 'exiting';
+
+function shouldSkipOverlayAnimations(): boolean {
+  if (typeof window === 'undefined') {
+    return true;
+  }
+  const userAgent = window.navigator?.userAgent ?? '';
+  if (
+    /jsdom/i.test(userAgent) ||
+    userAgent.includes('HeadlessChrome') ||
+    window.navigator?.webdriver === true
+  ) {
+    return true;
+  }
+  if (
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export interface OverlayProps {
   isOpen: boolean;
@@ -60,6 +82,66 @@ export function Overlay({
   const presetTokens = getPresetTokens(themePreset);
   const durationNormal = parseDurationSec(presetTokens['--motion-duration-normal'], 0.2);
 
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  const [phase, setPhase] = useState<OverlayPhase>(() => {
+    if (!isOpen) return 'closed';
+    return shouldSkipOverlayAnimations() || durationNormal <= 0 ? 'open' : 'entering';
+  });
+
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    const skipAnimations = shouldSkipOverlayAnimations() || durationNormal <= 0;
+    if (isOpen) {
+      setPhase(phase === 'exiting' || skipAnimations ? 'open' : 'entering');
+    } else if (skipAnimations || phase === 'closed' || phase === 'entering') {
+      setPhase('closed');
+    } else {
+      setPhase('exiting');
+    }
+  }
+
+  useEffect(() => {
+    if (phase === 'entering') {
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          setPhase('open');
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+        if (raf2) {
+          window.cancelAnimationFrame(raf2);
+        }
+      };
+    }
+
+    if (phase === 'exiting') {
+      const fallbackMs = Math.ceil(durationNormal * 1000) + 50;
+      const timer = window.setTimeout(() => {
+        setPhase('closed');
+      }, fallbackMs);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+
+    return undefined;
+  }, [phase, durationNormal]);
+
+  const handleBackdropTransitionEnd = useCallback(
+    (e: React.TransitionEvent<HTMLDivElement>) => {
+      if (
+        phase === 'exiting' &&
+        e.target === e.currentTarget &&
+        (!e.propertyName || e.propertyName === 'opacity')
+      ) {
+        setPhase('closed');
+      }
+    },
+    [phase]
+  );
+
   const setOverlayRef = useCallback(
     (node: HTMLDivElement | null) => {
       overlayRef.current = node;
@@ -72,62 +154,42 @@ export function Overlay({
     [overlayRef, ref]
   );
 
-  // Transitions
-  const transitions = {
-    scale: {
-      initial: { opacity: 0, scale: 0.95 },
-      animate: { opacity: 1, scale: 1 },
-      exit: { opacity: 0, scale: 0.95 },
-      transition: { duration: durationNormal },
-    },
-    'slide-down': {
-      initial: { opacity: 0, y: -20 },
-      animate: { opacity: 1, y: 0 },
-      exit: { opacity: 0, y: -20 },
-      transition: { duration: durationNormal },
-    },
-    fade: {
-      initial: { opacity: 0 },
-      animate: { opacity: 1 },
-      exit: { opacity: 0 },
-      transition: { duration: durationNormal },
-    },
-  };
+  if (phase === 'closed') {
+    return null;
+  }
 
-  const anim = transitions[animationType];
+  const backdropStyle = {
+    backgroundColor: 'var(--dialog-backdrop, rgba(0, 0, 0, 0.6))',
+    '--overlay-duration': `${durationNormal}s`,
+  } as React.CSSProperties;
 
   const overlayContent = (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          ref={backdropRef}
-          id={id}
-          className={cn(layoutClassName, 'bg-black/60 backdrop-blur-sm')}
-          style={{ backgroundColor: 'var(--dialog-backdrop, rgba(0, 0, 0, 0.6))' }}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: durationNormal }}
-          onClick={handleBackdropClick}
-          aria-hidden={!isOpen ? true : undefined}
-          role={role}
-          aria-modal={ariaModal}
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabelledby}
-          aria-describedby={ariaDescribedby}
-        >
-          <motion.div
-            ref={setOverlayRef}
-            className={cn(className)}
-            style={style}
-            onClick={(e) => e.stopPropagation()}
-            {...anim}
-          >
-            {children}
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    <div
+      ref={backdropRef}
+      id={id}
+      data-state={phase}
+      className={cn(layoutClassName, 'bg-black/60 backdrop-blur-sm overlay-backdrop')}
+      style={backdropStyle}
+      onClick={handleBackdropClick}
+      onTransitionEnd={handleBackdropTransitionEnd}
+      aria-hidden={!isOpen ? true : undefined}
+      role={role}
+      aria-modal={ariaModal}
+      aria-label={ariaLabel}
+      aria-labelledby={ariaLabelledby}
+      aria-describedby={ariaDescribedby}
+    >
+      <div
+        ref={setOverlayRef}
+        data-state={phase}
+        data-animation={animationType}
+        className={cn('overlay-panel', className)}
+        style={style}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {children}
+      </div>
+    </div>
   );
 
   if (isModalOverlay && typeof document !== 'undefined') {

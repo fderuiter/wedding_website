@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button';
 import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { motion, Variants } from 'framer-motion';
+import { MotionProvider } from '@/components/ui/MotionProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { Overlay } from '@/components/ui/Overlay';
 import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
@@ -586,22 +587,24 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
 
 export default function GuestLoginPage({ hostContactMailtoUrl }: GuestLoginClientProps = {}) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--color-background)] px-4 py-12 text-[var(--color-foreground)]">
-      <motion.div
-        initial="hidden"
-        animate="visible"
-        variants={fadeUp}
-        className="w-full max-w-md"
-      >
-        <Suspense fallback={
-          <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl p-8 sm:p-10 flex flex-col gap-6 border border-gray-100 dark:border-gray-700 relative overflow-hidden items-center justify-center min-h-[300px]">
-            <h1 className="sr-only">Guest Portal</h1>
-            <Icon name="Loader2" className="animate-spin h-10 w-10 text-primary" />
-          </div>
-        }>
-          <GuestLoginForm hostContactMailtoUrl={hostContactMailtoUrl} />
-        </Suspense>
-      </motion.div>
-    </div>
+    <MotionProvider>
+      <div className="min-h-screen flex items-center justify-center bg-[var(--color-background)] px-4 py-12 text-[var(--color-foreground)]">
+        <motion.div
+          initial="hidden"
+          animate="visible"
+          variants={fadeUp}
+          className="w-full max-w-md"
+        >
+          <Suspense fallback={
+            <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-2xl p-8 sm:p-10 flex flex-col gap-6 border border-gray-100 dark:border-gray-700 relative overflow-hidden items-center justify-center min-h-[300px]">
+              <h1 className="sr-only">Guest Portal</h1>
+              <Icon name="Loader2" className="animate-spin h-10 w-10 text-primary" />
+            </div>
+          }>
+            <GuestLoginForm hostContactMailtoUrl={hostContactMailtoUrl} />
+          </Suspense>
+        </motion.div>
+      </div>
+    </MotionProvider>
   );
 }

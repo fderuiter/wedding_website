@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState, useRef, useCal
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
+import { MotionProvider } from '@/components/ui/MotionProvider';
 import { Dialog } from '@/components/ui/Dialog';
 import { VisibilitySentinel } from '@/components/VisibilitySentinel';
 
@@ -195,15 +196,17 @@ export default function RegistryPage({
   initialDataUpdatedAt,
 }: RegistryPageProps = {}) {
   return (
-    <GuestSessionProvider initialSession={initialSession}>
-      <RegistryPageContent
-        initialItems={initialItems}
-        initialStores={initialStores}
-        initialCapabilities={initialCapabilities}
-        initialIsAdmin={initialIsAdmin}
-        initialDataUpdatedAt={initialDataUpdatedAt}
-      />
-    </GuestSessionProvider>
+    <MotionProvider>
+      <GuestSessionProvider initialSession={initialSession}>
+        <RegistryPageContent
+          initialItems={initialItems}
+          initialStores={initialStores}
+          initialCapabilities={initialCapabilities}
+          initialIsAdmin={initialIsAdmin}
+          initialDataUpdatedAt={initialDataUpdatedAt}
+        />
+      </GuestSessionProvider>
+    </MotionProvider>
   );
 }
 
