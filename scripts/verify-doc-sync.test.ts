@@ -225,6 +225,37 @@ describe('verify-doc-sync', () => {
       expect(execSync('git status --porcelain', { cwd: tempDir, encoding: 'utf8' }).trim()).toBe('');
     });
 
+    it('uses the locally installed tsx CLI without downloading into npm_config_cache/_npx', () => {
+      installStubCheckGenerators();
+      execSync('git add scripts && git commit -m "Add stub check generators"', {
+        cwd: tempDir,
+        stdio: 'ignore',
+      });
+
+      const emptyNpmCache = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-sync-empty-npm-cache-'));
+      const prevNpmCache = process.env.npm_config_cache;
+      process.env.npm_config_cache = emptyNpmCache;
+
+      try {
+        const result = verifyDocSync({
+          cwd: tempDir,
+          files: DEFAULT_DOC_FILES,
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.driftedFiles).toEqual([]);
+        expect(result.error).toBeUndefined();
+        expect(fs.existsSync(path.join(emptyNpmCache, '_npx'))).toBe(false);
+      } finally {
+        if (prevNpmCache === undefined) {
+          delete process.env.npm_config_cache;
+        } else {
+          process.env.npm_config_cache = prevNpmCache;
+        }
+        fs.rmSync(emptyNpmCache, { recursive: true, force: true });
+      }
+    });
+
     it('detects drift in ARCHITECTURE.md via --check without modifying files on disk', () => {
       installStubCheckGenerators({
         'ARCHITECTURE.md': '# Architecture with drift',
