@@ -145,6 +145,32 @@ async function main() {
           LIMIT 20
         \`,
       },
+      {
+        name: 'content_node_public_photos_since',
+        sql: \`
+          SELECT cn."id", cn."type", COALESCE(cn."tags", ARRAY[]::text[]) AS "tags", cn."data", cn."createdAt", cn."updatedAt"
+          FROM "ContentNode" AS cn
+          WHERE cn."type" = 'Photo'
+            AND jsonb_typeof(cn."data") = 'object'
+            AND (cn."data"->>'status') = 'APPROVED'
+            AND (cn."data"->>'isVisible') = 'true'
+            AND cn."data"->'status' = '"APPROVED"'::jsonb
+            AND cn."data"->'isVisible' = 'true'::jsonb
+            AND cn."updatedAt" > NOW() - interval '1 minute'
+            AND (
+              COALESCE(jsonb_typeof(cn."data"->'mediaId') <> 'string', true)
+              OR (cn."data"->>'mediaId') = ''
+              OR COALESCE(cn."data"->'publishToGallery' = 'true'::jsonb, false)
+              OR COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)
+              OR (
+                NOT EXISTS (SELECT 1 FROM "WeddingPartyMember" AS wpm WHERE wpm."photoId" = (cn."data"->>'mediaId'))
+                AND NOT EXISTS (SELECT 1 FROM "Attraction" AS a WHERE a."imageId" = (cn."data"->>'mediaId'))
+                AND NOT EXISTS (SELECT 1 FROM "RegistryItem" AS ri WHERE ri."imageId" = (cn."data"->>'mediaId'))
+              )
+            )
+          ORDER BY cn."updatedAt" DESC
+        \`,
+      },
     ];
 
     const reports = [];
@@ -224,5 +250,10 @@ describe('PGlite EXPLAIN ANALYZE verification for Media and ContentNode concurre
     expect(usesIndexAccess(publicPhotos, 'ContentNode_public_photos_createdAt_idx')).toBe(true);
     expect(hasTableSeqScan(publicPhotos, 'ContentNode')).toBe(false);
     expect(publicPhotos.some((node) => node['Node Type'] === 'Sort')).toBe(false);
+
+    const publicPhotosSince = byName.get('content_node_public_photos_since') ?? [];
+    expect(usesIndexAccess(publicPhotosSince, 'ContentNode_public_photos_updatedAt_idx')).toBe(true);
+    expect(hasTableSeqScan(publicPhotosSince, 'ContentNode')).toBe(false);
+    expect(publicPhotosSince.some((node) => node['Node Type'] === 'Sort')).toBe(false);
   }, 30000);
 });

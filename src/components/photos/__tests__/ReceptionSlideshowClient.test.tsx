@@ -1983,4 +1983,117 @@ describe('ReceptionSlideshowClient', () => {
     );
     expect(screen.queryByTestId('slideshow-photo-title')).not.toBeInTheDocument();
   });
+
+  it('sends If-None-Match on incremental polls and preserves slides on 304 Not Modified', async () => {
+    const photosWithTimestamps = [
+      {
+        id: '1',
+        url: 'https://example.com/photo1.jpg',
+        title: 'First Dance',
+        createdAt: '2026-06-20T18:00:00.000Z',
+        updatedAt: '2026-06-20T18:00:00.000Z',
+      },
+    ];
+
+    const mockFetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: 'W/"slideshow-etag-1"' }),
+        json: async () => ({
+          success: true,
+          photos: [],
+          activeIds: ['1'],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 304,
+        headers: new Headers({ ETag: 'W/"slideshow-etag-1"' }),
+        json: async () => {
+          throw new Error('304 responses must not be JSON-parsed');
+        },
+      });
+    global.fetch = mockFetch;
+
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={photosWithTimestamps}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    // First 30s poll captures ETag
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // Second 30s poll sends If-None-Match and keeps existing slide on 304
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      2,
+      '/api/photos?since=2026-06-20T18%3A00%3A00.000Z',
+      { headers: { 'If-None-Match': 'W/"slideshow-etag-1"' } }
+    );
+    expect(screen.getByTestId('slideshow-photo-title')).toHaveTextContent('First Dance');
+  });
+
+  it('pauses polling while document is hidden and polls immediately when visible again', async () => {
+    let visibilityState: DocumentVisibilityState = 'hidden';
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibilityState,
+    });
+
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ ETag: 'W/"slideshow-vis-1"' }),
+      json: async () => ({
+        success: true,
+        photos: [],
+        activeIds: ['1'],
+      }),
+    });
+    global.fetch = mockFetch;
+
+    try {
+      render(
+        <ReceptionSlideshowClient
+          initialPhotos={[
+            {
+              id: '1',
+              url: 'https://example.com/photo1.jpg',
+              title: 'First Dance',
+              createdAt: '2026-06-20T18:00:00.000Z',
+            },
+          ]}
+          uploadUrl="https://wedding.example.com/photos"
+        />
+      );
+
+      // While hidden, 60s of interval ticks must not trigger any fetch
+      await act(async () => {
+        jest.advanceTimersByTime(60000);
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+
+      // Returning to visible triggers an immediate poll
+      visibilityState = 'visible';
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      if (visibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
+      }
+    }
+  });
 });

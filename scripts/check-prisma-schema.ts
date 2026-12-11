@@ -44,6 +44,7 @@ export const ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES: ReadonlySet<string> = n
   'ContentNode_photo_mediaId_idx',
   'ContentNode_photo_url_idx',
   'ContentNode_public_photos_createdAt_idx',
+  'ContentNode_public_photos_updatedAt_idx',
 ]);
 
 const DROP_INDEX_STATEMENT_PATTERN =

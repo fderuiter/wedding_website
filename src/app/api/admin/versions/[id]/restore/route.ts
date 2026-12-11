@@ -28,6 +28,7 @@ import {
 import { parseScene3dConfigWithLegacyMigration } from '@/lib/scene3d';
 import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { invalidateAppConfigCache } from '@/lib/appConfigCache';
 
 const BATCH_SUMMARY_IDS = BATCH_SUMMARY_ENTITY_IDS;
@@ -679,6 +680,7 @@ export const POST = withApiMiddleware(
         create: { id: version.entityId, ...data },
       });
       clearUploadAccessCache();
+      invalidatePhotoPollSnapshotCache();
     } else if (version.entityType === 'WeddingPartyMember') {
       if (
         snapshotData.link !== undefined &&
@@ -714,6 +716,7 @@ export const POST = withApiMiddleware(
         update: data,
         create: { id: version.entityId, ...data },
       });
+      invalidatePhotoPollSnapshotCache();
     } else if (version.entityType === 'Attraction') {
       if (
         snapshotData.website !== undefined &&
@@ -788,6 +791,7 @@ export const POST = withApiMiddleware(
         update: data,
         create: { id: version.entityId, ...data },
       });
+      invalidatePhotoPollSnapshotCache();
     } else if (version.entityType === 'RegistryItem') {
       const translated = translateSnapshotToActive(snapshotData);
       if (!translated) {
@@ -815,6 +819,7 @@ export const POST = withApiMiddleware(
         update: data,
         create: { id: version.entityId, ...data },
       });
+      invalidatePhotoPollSnapshotCache();
     } else if (version.entityType === 'ExternalRegistry') {
       const translated = translateExternalRegistrySnapshot(snapshotData);
       if (!translated) {
@@ -883,6 +888,7 @@ export const POST = withApiMiddleware(
         create: { id: version.entityId, ...data },
       });
       clearUploadAccessCache();
+      invalidatePhotoPollSnapshotCache();
     } else if (version.entityType === 'InvitationCode') {
       if (BATCH_SUMMARY_IDS.has(version.entityId)) {
         throw new ApiError(

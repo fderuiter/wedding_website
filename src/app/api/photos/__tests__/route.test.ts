@@ -4,6 +4,7 @@ import { GET } from '../route';
 import { NextRequest } from 'next/server';
 import { contentService } from '@/features/content';
 import { getAppConfig } from '@/lib/config';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 
 jest.mock('@/features/content', () => ({
   contentService: {
@@ -36,6 +37,7 @@ const mockGetAppConfig = getAppConfig as jest.MockedFunction<typeof getAppConfig
 describe('GET /api/photos', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidatePhotoPollSnapshotCache();
     process.env.GUEST_SESSION_SECRET = 'test-photos-route-secret-at-least-32-characters';
     mockGetAppConfig.mockResolvedValue({
       modules: { gallery: true },
@@ -283,5 +285,143 @@ describe('GET /api/photos', () => {
       since: new Date('2026-06-20T18:00:00.000Z'),
     });
     expect(mockGetActivePublicPhotoIds).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent incremental polls into one snapshot query and returns 304 Not Modified when If-None-Match matches', async () => {
+    const mockGetSnapshot = jest.fn(async () => ({
+      activeIds: ['photo-1', 'photo-2'],
+      maxUpdatedAt: new Date('2026-06-20T18:30:00.000Z'),
+    }));
+    (contentService as unknown as { getActivePublicPhotoSnapshot?: typeof mockGetSnapshot }).getActivePublicPhotoSnapshot =
+      mockGetSnapshot;
+
+    try {
+      // 10 concurrent polls with since >= cachedMaxUpdatedAt share a single snapshot query and skip getPublicPhotos
+      const responses = await Promise.all(
+        Array.from({ length: 10 }, () =>
+          GET(
+            new NextRequest(
+              'http://localhost:3000/api/photos?since=2026-06-20T18:30:00.000Z&includeQr=false'
+            )
+          )
+        )
+      );
+
+      expect(mockGetSnapshot).toHaveBeenCalledTimes(1);
+      expect(mockGetPublicPhotos).not.toHaveBeenCalled();
+
+      const firstRes = responses[0];
+      expect(firstRes.status).toBe(200);
+      const etag = firstRes.headers.get('etag');
+      expect(etag).toBeTruthy();
+      expect(firstRes.headers.get('cache-control')).toBe('no-cache');
+
+      const firstJson = await firstRes.json();
+      expect(firstJson.photos).toEqual([]);
+      expect(firstJson.activeIds).toEqual(['photo-1', 'photo-2']);
+
+      // Conditional poll with matching If-None-Match returns 304 with empty body and zero DB queries
+      const conditionalRes = await GET(
+        new NextRequest(
+          'http://localhost:3000/api/photos?since=2026-06-20T18:30:00.000Z&includeQr=false',
+          {
+            headers: { 'if-none-match': etag! },
+          }
+        )
+      );
+
+      expect(conditionalRes.status).toBe(304);
+      expect(conditionalRes.headers.get('etag')).toBe(etag);
+      expect(conditionalRes.headers.get('cache-control')).toBe('no-cache');
+      expect(conditionalRes.headers.get('x-api-version')).toBe('v2');
+      expect(await conditionalRes.text()).toBe('');
+      expect(mockGetSnapshot).toHaveBeenCalledTimes(1);
+      expect(mockGetPublicPhotos).not.toHaveBeenCalled();
+    } finally {
+      delete (contentService as unknown as { getActivePublicPhotoSnapshot?: unknown })
+        .getActivePublicPhotoSnapshot;
+    }
+  });
+
+  it('reloads snapshot and returns 200 OK with a new ETag after cache invalidation or QR token rotation', async () => {
+    const mockGetSnapshot = jest
+      .fn()
+      .mockResolvedValueOnce({
+        activeIds: ['photo-1'],
+        maxUpdatedAt: new Date('2026-06-20T18:00:00.000Z'),
+      })
+      .mockResolvedValueOnce({
+        activeIds: ['photo-1', 'photo-2'],
+        maxUpdatedAt: new Date('2026-06-20T18:10:00.000Z'),
+      });
+    (contentService as unknown as { getActivePublicPhotoSnapshot?: typeof mockGetSnapshot }).getActivePublicPhotoSnapshot =
+      mockGetSnapshot;
+
+    try {
+      mockGetAppConfig.mockResolvedValue({
+        modules: { gallery: true },
+        baseUrl: 'https://wedding.example.com',
+        guestPhotoQrTokenVersion: 1,
+      } as any);
+
+      const initialRes = await GET(
+        new NextRequest('http://localhost:3000/api/photos?since=2026-06-20T18:00:00.000Z')
+      );
+      expect(initialRes.status).toBe(200);
+      const etagV1 = initialRes.headers.get('etag')!;
+      expect(etagV1).toBeTruthy();
+
+      // Rotating guestPhotoQrTokenVersion changes ETag even while snapshot is cached
+      mockGetAppConfig.mockResolvedValue({
+        modules: { gallery: true },
+        baseUrl: 'https://wedding.example.com',
+        guestPhotoQrTokenVersion: 2,
+      } as any);
+      const rotatedRes = await GET(
+        new NextRequest('http://localhost:3000/api/photos?since=2026-06-20T18:00:00.000Z', {
+          headers: { 'if-none-match': etagV1 },
+        })
+      );
+      expect(rotatedRes.status).toBe(200);
+      const etagV2 = rotatedRes.headers.get('etag')!;
+      expect(etagV2).not.toBe(etagV1);
+      const rotatedJson = await rotatedRes.json();
+      expect(rotatedJson.tokenVersion).toBe(2);
+      expect(mockGetSnapshot).toHaveBeenCalledTimes(1);
+
+      // Invalidating the snapshot cache triggers a reload and returns 200 with newly added photo
+      invalidatePhotoPollSnapshotCache();
+      mockGetPublicPhotos.mockResolvedValueOnce([
+        {
+          id: 'photo-2',
+          type: 'Photo',
+          createdAt: new Date('2026-06-20T18:10:00.000Z'),
+          updatedAt: new Date('2026-06-20T18:10:00.000Z'),
+          data: {
+            url: '/uploads/photos/photo-2.jpg',
+            title: 'New Photo',
+            status: 'APPROVED',
+            isVisible: true,
+          },
+        },
+      ] as any);
+
+      const mutatedRes = await GET(
+        new NextRequest('http://localhost:3000/api/photos?since=2026-06-20T18:00:00.000Z', {
+          headers: { 'if-none-match': etagV2 },
+        })
+      );
+      expect(mutatedRes.status).toBe(200);
+      const etagV3 = mutatedRes.headers.get('etag')!;
+      expect(etagV3).not.toBe(etagV2);
+      const mutatedJson = await mutatedRes.json();
+      expect(mutatedJson.activeIds).toEqual(['photo-1', 'photo-2']);
+      expect(mutatedJson.photos).toHaveLength(1);
+      expect(mutatedJson.photos[0].id).toBe('photo-2');
+      expect(mockGetSnapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (contentService as unknown as { getActivePublicPhotoSnapshot?: unknown })
+        .getActivePublicPhotoSnapshot;
+    }
   });
 });

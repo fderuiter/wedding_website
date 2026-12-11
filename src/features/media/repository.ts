@@ -11,6 +11,7 @@ import {
   extractAssetUrlFromNodeData,
   invalidateUploadAccessCacheForUrls,
 } from '@/lib/uploadAccessCache';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { ApiError } from '@/utils/ApiError';
 import {
   applyPhotoMetadataOverrides,
@@ -543,6 +544,7 @@ export class MediaRepository {
     });
 
     invalidateUploadAccessCacheForUrls([created.url]);
+    invalidatePhotoPollSnapshotCache();
     return created;
   }
 
@@ -558,6 +560,7 @@ export class MediaRepository {
       persistGuestPhotosBatchInTx(tx, items, author)
     );
     invalidateUploadAccessCacheForUrls(created.map((item) => item.media.url));
+    invalidatePhotoPollSnapshotCache();
     return created;
   }
 
@@ -657,6 +660,7 @@ export class MediaRepository {
     } else {
       invalidateUploadAccessCacheForUrls(affectedUrls);
     }
+    invalidatePhotoPollSnapshotCache();
 
     return updated;
   }
@@ -763,6 +767,7 @@ export class MediaRepository {
     });
 
     invalidateUploadAccessCacheForUrls([deletedMedia.url]);
+    invalidatePhotoPollSnapshotCache();
 
     if (isManagedStorageAssetUrl(deletedMedia.url)) {
       try {
@@ -924,6 +929,7 @@ export class MediaRepository {
           ...deletedMedia.map((media) => media.url),
           ...deletedLinkedNodeUrls,
         ]);
+        invalidatePhotoPollSnapshotCache();
       }
       return deletedMedia;
     }
@@ -934,6 +940,7 @@ export class MediaRepository {
         ...deletedMedia.map((media) => media.url),
         ...deletedLinkedNodeUrls,
       ]);
+      invalidatePhotoPollSnapshotCache();
     }
     if (!options.skipStorageCleanup && deletedMedia.length > 0) {
       await unlinkManagedStorageUrls(

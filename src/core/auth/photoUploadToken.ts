@@ -420,6 +420,20 @@ export async function buildDualOriginPhotoQrUrls(
 }
 
 /**
+ * Computes a stable origin key for QR upload URLs (combining the resolved request origin and
+ * optional configured `baseUrl`) so conditional ETag checks detect origin or baseUrl changes
+ * without re-signing HMAC tokens on `304 Not Modified` responses.
+ */
+export function resolvePhotoQrOriginKey(
+  req: NextRequest,
+  configuredBaseUrl?: string
+): string {
+  const cleanConfigured = configuredBaseUrl?.trim().replace(/\/+$/, '') || '';
+  const activeOrigin = resolveActiveRequestOrigin(req);
+  return `${cleanConfigured}|${activeOrigin}`;
+}
+
+/**
  * Writes the signed `guest_photo_session` (`__Host-guest_photo_session` over HTTPS in production)
  * HttpOnly cookie onto a `NextResponse`.
  */

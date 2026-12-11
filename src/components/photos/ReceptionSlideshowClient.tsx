@@ -442,13 +442,36 @@ export function ReceptionSlideshowClient({
     return () => clearInterval(intervalTimer);
   }, [shouldAutoAdvance, duration, photos.length, goToNext]);
 
-  // Periodic polling for approved public photos (every 30 seconds, even when visual cycling is paused)
+  const lastEtagRef = useRef<string | null>(null);
+  const isPollingRef = useRef<boolean>(false);
+
+  // Periodic polling for approved public photos (every 30 seconds while visible, even when visual cycling is paused)
   const pollPublicPhotos = useCallback(async () => {
+    if (isPollingRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+
+    isPollingRef.current = true;
     try {
       const cursor = latestTimestampRef.current;
       const endpoint = cursor ? `/api/photos?since=${encodeURIComponent(cursor)}` : '/api/photos';
-      const response = await fetch(withBasePath(endpoint));
+      const targetUrl = withBasePath(endpoint);
+      const etag = cursor ? lastEtagRef.current : null;
+      const response = etag
+        ? await fetch(targetUrl, { headers: { 'If-None-Match': etag } })
+        : await fetch(targetUrl);
+      const responseEtag = response.headers?.get?.('etag');
+      if (response.status === 304) {
+        if (responseEtag) {
+          lastEtagRef.current = responseEtag;
+        }
+        return;
+      }
       if (!response.ok) return;
+      if (responseEtag) {
+        lastEtagRef.current = responseEtag;
+      }
 
       const rawPayload = await response.json();
       const data =
@@ -664,6 +687,8 @@ export function ReceptionSlideshowClient({
     } catch (err) {
       // Network disconnection or failure handled gracefully without crashing
       console.warn('Unable to fetch latest photos from API, continuing with cached photos:', err);
+    } finally {
+      isPollingRef.current = false;
     }
   }, [
     activeUploadUrl,
@@ -675,9 +700,42 @@ export function ReceptionSlideshowClient({
   ]);
 
   useEffect(() => {
-    // 30 seconds background polling to conserve server resources
-    const pollInterval = setInterval(pollPublicPhotos, 30000);
-    return () => clearInterval(pollInterval);
+    // 30 seconds background polling while visible to conserve server resources
+    let pollInterval: ReturnType<typeof setInterval> | null = null;
+
+    const resetPollInterval = () => {
+      if (pollInterval !== null) {
+        clearInterval(pollInterval);
+      }
+      pollInterval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          return;
+        }
+        void pollPublicPhotos();
+      }, 30000);
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') {
+        return;
+      }
+      void pollPublicPhotos();
+      resetPollInterval();
+    };
+
+    resetPollInterval();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      if (pollInterval !== null) {
+        clearInterval(pollInterval);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
   }, [pollPublicPhotos]);
 
   // Fullscreen support

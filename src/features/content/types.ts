@@ -13,6 +13,11 @@ export interface PaginatedPendingPhotosResult {
   totalPages: number;
 }
 
+export interface ActivePublicPhotoSnapshot {
+  activeIds: string[];
+  maxUpdatedAt: Date | null;
+}
+
 export interface GetNodesByTypeOptions {
   since?: Date | string;
   limit?: number;
@@ -31,6 +36,7 @@ export interface IContentRepository {
   getNodesByType(type: string, options?: GetNodesByTypeOptions): Promise<ContentNodeDTO[]>;
   getPublicPhotos?(options?: GetNodesByTypeOptions): Promise<ContentNodeDTO[]>;
   getActivePublicPhotoIds?(): Promise<string[]>;
+  getActivePublicPhotoSnapshot?(): Promise<ActivePublicPhotoSnapshot>;
   getNodeById?(id: string): Promise<ContentNodeDTO | null>;
   createNode?(data: { type: string; tags?: string[]; data: any }, author?: string): Promise<ContentNodeDTO>;
   updateNode?(id: string, data: { tags?: string[]; data?: any }, author?: string): Promise<ContentNodeDTO>;

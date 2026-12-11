@@ -27,6 +27,7 @@ import { resolveModuleConfig } from '@/lib/modules';
 import { deriveHouseholdMembersFromInvitation } from '@/features/registry';
 import { generateSecureUUID } from '@/utils/uuid';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { clearAppConfigCache } from '@/lib/config';
 
 function serializeDatesForJson(value: unknown): Prisma.InputJsonValue {
@@ -657,6 +658,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   );
 
   clearUploadAccessCache();
+  invalidatePhotoPollSnapshotCache();
   clearAppConfigCache();
 
   // Prune only entities whose restored snapshot count exceeds HISTORY_VERSION_LIMIT

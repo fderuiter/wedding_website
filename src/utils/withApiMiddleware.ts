@@ -360,6 +360,39 @@ export function withApiMiddleware(
         }
       };
 
+      // Pass-through null-body 204/304 responses without JSON parsing or envelope wrapping
+      if (response.status === 204 || response.status === 304) {
+        await recordLockoutIfNeeded();
+        if (typeof response.headers?.set === 'function') {
+          response.headers.set('x-api-version', 'v2');
+        }
+        if (shouldClearRevokedInviteCookie) {
+          if (
+            'cookies' in response &&
+            typeof (response as NextResponse).cookies?.set === 'function'
+          ) {
+            expireRevokedInviteCookie(response as NextResponse);
+            return response as NextResponse;
+          }
+          const tempCookieCarrier = NextResponse.json({});
+          expireRevokedInviteCookie(tempCookieCarrier);
+          const clearCookieHeaders =
+            typeof tempCookieCarrier.headers.getSetCookie === 'function'
+              ? tempCookieCarrier.headers.getSetCookie()
+              : [tempCookieCarrier.headers.get('set-cookie')].filter(
+                (header): header is string => Boolean(header)
+              );
+          if (clearCookieHeaders.length > 0 && typeof response.headers?.append === 'function') {
+            clearCookieHeaders.forEach((header) => {
+              response.headers.append('set-cookie', header);
+            });
+          } else if (clearCookieHeaders[0] && typeof response.headers?.set === 'function') {
+            response.headers.set('set-cookie', clearCookieHeaders[0]);
+          }
+        }
+        return response as NextResponse;
+      }
+
       // Pass-through attachments (e.g. backup files) and HTTP redirects
       const contentType = response.headers?.get?.('content-type') || 'application/json';
       const isAttachment = response.headers?.get?.('content-disposition')?.includes('attachment');

@@ -601,6 +601,7 @@ export function PhotoGalleryClient({
     let cancelled = false;
     let isPolling = false;
     let lastPollAt = Date.now();
+    let lastEtag: string | null = null;
     let intervalId: ReturnType<typeof setInterval> | null = null;
 
     const advanceServerCursor = (items: readonly (PublicPhotoItem | string)[]) => {
@@ -619,11 +620,23 @@ export function PhotoGalleryClient({
       const endpoint = cursor
         ? `/api/photos?since=${encodeURIComponent(cursor)}&includeQr=false`
         : '/api/photos?includeQr=false';
-      const response = await fetch(withBasePath(endpoint), {
+      const requestInit: RequestInit = {
         cache: 'no-store',
         credentials: 'same-origin',
-      });
+        ...(cursor && lastEtag ? { headers: { 'If-None-Match': lastEtag } } : {}),
+      };
+      const response = await fetch(withBasePath(endpoint), requestInit);
+      const responseEtag = response.headers?.get?.('etag');
+      if (response.status === 304) {
+        if (responseEtag) {
+          lastEtag = responseEtag;
+        }
+        return null;
+      }
       if (!response.ok || typeof response.json !== 'function') return null;
+      if (responseEtag) {
+        lastEtag = responseEtag;
+      }
       const payload = await response.json();
       if (cancelled) return null;
 

@@ -248,6 +248,9 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
     expect(
       ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES.has('ContentNode_public_photos_createdAt_idx'),
     ).toBe(true);
+    expect(
+      ALLOWLISTED_SCHEMA_UNREPRESENTABLE_INDEXES.has('ContentNode_public_photos_updatedAt_idx'),
+    ).toBe(true);
 
     const onlyAllowlistedDrift = [
       '-- DropIndex',
@@ -258,6 +261,9 @@ describe('check-prisma-schema PGlite migration drift guard', () => {
       '',
       '-- DropIndex',
       'DROP INDEX IF EXISTS "ContentNode_public_photos_createdAt_idx";',
+      '',
+      '-- DropIndex',
+      'DROP INDEX IF EXISTS "ContentNode_public_photos_updatedAt_idx";',
     ].join('\n');
 
     expect(filterAllowlistedDriftSql(onlyAllowlistedDrift)).toBe('');
