@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { Text } from '@react-three/drei';
 import { useTheme } from '../../../components/ThemeProvider';
-import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3d';
+import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3dRuntime';
 import type { Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';
 import { ASSET_REGISTRY, type BuiltAssetResult } from '../registry/assets';

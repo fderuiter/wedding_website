@@ -6,7 +6,7 @@ import type { AttractionDTO } from '@/features/attractions';
 import { Icon } from '@/components/ui/Icon';
 import { Heading, type HeadingLevel } from '@/components/ui/Layout';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
-import { sanitizeUrl } from '@/utils/validation';
+import { sanitizeUrl } from '@/utils/urlSafety';
 import { formatCategoryLabel } from '@/utils/category';
 import {
   resolveDirectionsUrl,

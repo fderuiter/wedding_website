@@ -53,8 +53,6 @@ export const MealOptionSchema = z.object({
   dietaryTags: z.array(z.string().trim().min(1).max(50)).optional().default([]),
 });
 
-export type MealOptionDTO = z.infer<typeof MealOptionSchema>;
-
 export const CustomRsvpQuestionSchema = z
   .object({
     id: z.string().trim().min(1, 'Question ID is required.').max(100),
@@ -73,60 +71,13 @@ export const CustomRsvpQuestionSchema = z
     }
   });
 
-export type CustomRsvpQuestionDTO = z.infer<typeof CustomRsvpQuestionSchema>;
-
-export function normalizeMealOptions(raw: unknown): MealOptionDTO[] {
-  if (!Array.isArray(raw)) return [];
-  const parsed: MealOptionDTO[] = [];
-  const seen = new Set<string>();
-  for (const entry of raw) {
-    const result = MealOptionSchema.safeParse(entry);
-    if (!result.success) continue;
-    const id = result.data.id.trim();
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const uniqueTags = Array.from(
-      new Set(
-        result.data.dietaryTags
-          .map((t) => t.trim().toLowerCase())
-          .filter(Boolean)
-      )
-    );
-    parsed.push({
-      id,
-      label: result.data.label.trim(),
-      description: (result.data.description ?? '').trim(),
-      dietaryTags: uniqueTags,
-    });
-  }
-  return parsed;
-}
-
-export function normalizeCustomQuestions(raw: unknown): CustomRsvpQuestionDTO[] {
-  if (!Array.isArray(raw)) return [];
-  const parsed: CustomRsvpQuestionDTO[] = [];
-  const seen = new Set<string>();
-  for (const entry of raw) {
-    const result = CustomRsvpQuestionSchema.safeParse(entry);
-    if (!result.success) continue;
-    const id = result.data.id.trim();
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const uniqueOptions =
-      result.data.type === 'choice'
-        ? Array.from(new Set(result.data.options.map((o) => o.trim()).filter(Boolean)))
-        : [];
-    if (result.data.type === 'choice' && uniqueOptions.length === 0) continue;
-    parsed.push({
-      id,
-      prompt: result.data.prompt.trim(),
-      type: result.data.type,
-      required: Boolean(result.data.required),
-      options: uniqueOptions,
-    });
-  }
-  return parsed;
-}
+export {
+  normalizeMealOptions,
+  normalizeCustomQuestions,
+  type MealOptionDTO,
+  type CustomRsvpQuestionDTO,
+} from './rsvpPromptsRuntime';
+import type { MealOptionDTO, CustomRsvpQuestionDTO } from './rsvpPromptsRuntime';
 
 export function normalizeMealSelections(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];

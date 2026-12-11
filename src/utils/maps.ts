@@ -1,4 +1,4 @@
-import { sanitizeUrl } from './validation';
+import { sanitizeUrl } from '@/utils/urlSafety';
 
 export interface LocationDirectionsInput {
   directions?: string | null;

@@ -1,5 +1,5 @@
 import React from 'react';
-import { RegistryItem } from '../types';
+import type { RegistryItem } from '../types';
 import {
   getRegistryItemStatus,
   getItemTotalTargetAmount,

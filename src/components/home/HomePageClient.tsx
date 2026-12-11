@@ -12,8 +12,8 @@ import type { AttractionDTO } from '@/features/attractions';
 import {
   compareFaqNodesByOrder,
   isFaqNodeVisible,
-  type ContentNodeDTO,
-} from '@/features/content';
+} from '@/features/content/faqRuntime';
+import type { ContentNodeDTO } from '@/features/content';
 import type { PublicAppConfig } from '@/lib/config';
 import Link from 'next/link';
 import BackToTop from '@/components/BackToTop';
@@ -44,7 +44,7 @@ import {
   type LatLonCoordinates,
 } from '@/utils/maps';
 
-import { isFeatureEnabled } from '@/lib/modules';
+import { isFeatureEnabled } from '@/lib/modulesRuntime';
 import { useTheme } from '@/components/ThemeProvider';
 import { DEFAULT_SCENE_3D } from '@/lib/theme/scene3d';
 import { AssetFallbackSvg } from '@/app/heart/components/AssetFallbackSvg';
@@ -56,7 +56,7 @@ import {
 } from '@/components/heart/ThemedHeartArtwork';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { getPresetTokens, parseMotionEasing, parseDurationSec } from '@/lib/theme/presets';
-import { sanitizeUrl } from '@/utils/validation';
+import { sanitizeUrl } from '@/utils/urlSafety';
 import { isHotelRecommendation } from '@/utils/attractions';
 import { MediaImage } from '@/components/MediaImage';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';

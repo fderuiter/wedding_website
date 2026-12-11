@@ -3,7 +3,7 @@ import {
   computeItemCapacity,
   getItemTotalTargetCents,
 } from '@/lib/registry/capacityMath';
-import { RegistryItem } from '../types';
+import type { RegistryItem } from '../types';
 
 /**
  * @typedef {'available' | 'claimed' | 'fullyFunded'} RegistryItemStatus

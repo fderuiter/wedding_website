@@ -1,6 +1,6 @@
 import type { AttractionDTO } from '@/features/attractions';
 import { normalizeCategoryKey } from '@/utils/category';
-import { sanitizeUrl } from '@/utils/validation';
+import { sanitizeUrl } from '@/utils/urlSafety';
 
 const HOTEL_CATEGORY_KEYS = new Set([
   'hotel',

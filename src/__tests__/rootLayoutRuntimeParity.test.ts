@@ -30,7 +30,6 @@ import {
 import { parseRecoveryIdentifier } from '@/utils/guestSignInRecovery';
 import { sanitizeUrl } from '@/utils/urlSafety';
 import { sanitizeUrl as sanitizeUrlFromPrimitives } from '@/utils/validationPrimitives';
-import { sanitizeUrl as sanitizeUrlFromValidation } from '@/utils/validation';
 import { deriveBrandMonogram } from '@/features/content/brandMonogram';
 import { deriveBrandMonogram as deriveBrandMonogramFromBarrel } from '@/features/content';
 
@@ -76,7 +75,6 @@ describe('Root-layout pure runtime guards parity with authoritative Zod schemas'
   describe('re-export identity', () => {
     it('re-exports identical function references from legacy barrels and schema modules', () => {
       expect(sanitizeUrlFromPrimitives).toBe(sanitizeUrl);
-      expect(sanitizeUrlFromValidation).toBe(sanitizeUrl);
       expect(deriveBrandMonogramFromBarrel).toBe(deriveBrandMonogram);
       expect(resolveModuleConfigFromModules).toBe(resolveModuleConfig);
       expect(isFeatureEnabledFromModules).toBe(isFeatureEnabled);
