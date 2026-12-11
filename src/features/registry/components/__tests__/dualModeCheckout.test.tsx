@@ -4,6 +4,7 @@ import '@testing-library/jest-dom';
 import { Overlay } from '@/components/ui/Overlay';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import RegistryItemCard from '../RegistryItemCard';
+import { GuestSessionProvider } from '../../context/GuestSessionContext';
 import RegistryItemForm from '../RegistryItemForm';
 import type { RegistryItem } from '@/features/registry';
 import { createMockRegistryItem } from '@/testing/factories/registryFactory';
@@ -438,15 +439,17 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     jest.useFakeTimers();
     try {
       render(
-        <Overlay isOpen={true} onClose={mockOnClose}>
-          <RegistryItemCard
-            item={unconfiguredFundItem}
-            onClose={mockOnClose}
-            onContribute={mockOnContribute}
-            cardCheckoutEnabled={true}
-            stripePublishableKey="pk_test_real_publishable_12345"
-          />
-        </Overlay>
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={unconfiguredFundItem}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+              cardCheckoutEnabled={true}
+              stripePublishableKey="pk_test_real_publishable_12345"
+            />
+          </Overlay>
+        </GuestSessionProvider>
       );
 
       fireEvent.change(screen.getByLabelText(/Contribution Amount/i), { target: { value: '100' } });
@@ -483,15 +486,17 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     jest.useFakeTimers();
     try {
       render(
-        <Overlay isOpen={true} onClose={mockOnClose}>
-          <RegistryItemCard
-            item={hybridFundItem}
-            onClose={mockOnClose}
-            onContribute={mockOnContribute}
-            cardCheckoutEnabled={true}
-            stripePublishableKey="pk_test_real_publishable_12345"
-          />
-        </Overlay>
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={hybridFundItem}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+              cardCheckoutEnabled={true}
+              stripePublishableKey="pk_test_real_publishable_12345"
+            />
+          </Overlay>
+        </GuestSessionProvider>
       );
 
       // Switch to Card Checkout mode
@@ -599,15 +604,17 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     });
 
     const { rerender } = render(
-      <Overlay isOpen={true} onClose={mockOnClose}>
-        <RegistryItemCard
-          item={hybridFundItem}
-          onClose={mockOnClose}
-          onContribute={mockOnContribute}
-          cardCheckoutEnabled={true}
-          stripePublishableKey="pk_test_real_publishable_12345"
-        />
-      </Overlay>
+      <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={hybridFundItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            cardCheckoutEnabled={true}
+            stripePublishableKey="pk_test_real_publishable_12345"
+          />
+        </Overlay>
+      </GuestSessionProvider>
     );
 
     // Switch to Card Checkout and let initial $100 background sync complete
@@ -680,15 +687,17 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     // Switching item.id also resets the synced PaymentIntent so the previous item's paymentIntentId is not reused
     postSpy.mockClear();
     rerender(
-      <Overlay isOpen={true} onClose={mockOnClose}>
-        <RegistryItemCard
-          item={secondFundItem}
-          onClose={mockOnClose}
-          onContribute={mockOnContribute}
-          cardCheckoutEnabled={true}
-          stripePublishableKey="pk_test_real_publishable_12345"
-        />
-      </Overlay>
+      <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={secondFundItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            cardCheckoutEnabled={true}
+            stripePublishableKey="pk_test_real_publishable_12345"
+          />
+        </Overlay>
+      </GuestSessionProvider>
     );
 
     fireEvent.click(screen.getByRole('radio', { name: 'Card Checkout (2.5% Fee)' }));
