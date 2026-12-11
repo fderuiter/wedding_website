@@ -87,6 +87,7 @@ describe('src/lib/venueCoordinateBackfill', () => {
       },
     });
     expect(mockRevalidatePath).toHaveBeenCalledWith('/things-to-do');
+    expect(mockRevalidatePath).toHaveBeenCalledWith('/');
   });
 
   it('skips revalidation and does not overwrite when an admin already saved valid coordinates', async () => {
@@ -167,7 +168,9 @@ describe('src/lib/venueCoordinateBackfill', () => {
 
     await Promise.all([first, second]);
     expect(mockUpdateMany).toHaveBeenCalledTimes(1);
-    expect(mockRevalidatePath).toHaveBeenCalledTimes(1);
+    expect(mockRevalidatePath).toHaveBeenCalledTimes(2);
+    expect(mockRevalidatePath).toHaveBeenCalledWith('/things-to-do');
+    expect(mockRevalidatePath).toHaveBeenCalledWith('/');
   });
 
   it('logs a warning and resolves cleanly when DB write or revalidatePath fails', async () => {

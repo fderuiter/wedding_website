@@ -7,13 +7,12 @@ import { withPageQuery } from '@/lib/query-wrapper';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
-import { getCachedGeocodeBestMatch } from '@/lib/geocoding';
-import { scheduleVenueCoordinateBackfill } from '@/lib/venueCoordinateBackfill';
 import {
-  hasValidCoordinates,
-  isNonPlaceholderVenueText,
-  formatVenueStreetAddress,
-} from '@/utils/maps';
+  extractTravelLogisticsCards,
+  loadVisibleHomepageLogistics,
+  resolveVenueLocationFromConfig,
+} from '@/lib/travelLogistics';
+import { isNonPlaceholderVenueText } from '@/utils/maps';
 
 export const metadata: Metadata = {
   title: 'Things to Do',
@@ -24,10 +23,8 @@ export const metadata: Metadata = {
 
 /**
  * @page ThingsToDoPage
- * @description A page that lists recommended local attractions, restaurants, and points of interest.
- *
- * This component renders the `ThingsToDoList`, which provides an interactive, filterable
- * list and map of things for wedding guests to do in the City area.
+ * @description A page that lists recommended local attractions, restaurants, hotel blocks,
+ * travel advice, and shared logistics guidance for wedding guests.
  *
  * @returns {JSX.Element} The rendered "Things to Do" page.
  */
@@ -40,61 +37,19 @@ export default async function ThingsToDoPage() {
     notFound();
   }
 
-  const attractions = await withPageQuery(
-    async () => {
-      const rawAttractions = await attractionsRepository.getVisibleAttractions();
-      return rawAttractions.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    },
-    [] as AttractionDTO[]
-  );
+  const [attractions, visibleLogisticsNodes] = await Promise.all([
+    withPageQuery(
+      async () => {
+        const rawAttractions = await attractionsRepository.getVisibleAttractions();
+        return rawAttractions.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      },
+      [] as AttractionDTO[]
+    ),
+    loadVisibleHomepageLogistics({ includePublicSubEvents: false }),
+  ]);
 
-  let resolvedCenter: [number, number] | undefined;
-  let hasExactVenuePin = false;
-
-  if (hasValidCoordinates(config.latitude, config.longitude)) {
-    resolvedCenter = [config.latitude, config.longitude];
-    hasExactVenuePin = true;
-  } else if (process.env.STATIC_EXPORT !== 'true') {
-    const venueAddressParts = [
-      config.venueName,
-      config.venueAddress,
-      config.venueCity,
-      config.venueState,
-      config.venueZip,
-    ];
-    if (venueAddressParts.some((part) => isNonPlaceholderVenueText(part))) {
-      const cached = getCachedGeocodeBestMatch(venueAddressParts);
-      if (cached.hit) {
-        if (cached.match && hasValidCoordinates(cached.match.latitude, cached.match.longitude)) {
-          resolvedCenter = [cached.match.latitude, cached.match.longitude];
-          hasExactVenuePin =
-            isNonPlaceholderVenueText(config.venueAddress) ||
-            isNonPlaceholderVenueText(config.venueName);
-        }
-      } else {
-        void scheduleVenueCoordinateBackfill({
-          configId: config.id || 'global',
-          venueName: config.venueName,
-          venueAddress: config.venueAddress,
-          venueCity: config.venueCity,
-          venueState: config.venueState,
-          venueZip: config.venueZip,
-        });
-      }
-    }
-  }
-
-  const venuePin =
-    hasExactVenuePin && resolvedCenter
-      ? {
-        name: isNonPlaceholderVenueText(config.venueName)
-          ? config.venueName.trim()
-          : 'Wedding Venue',
-        address: formatVenueStreetAddress(config),
-        latitude: resolvedCenter[0],
-        longitude: resolvedCenter[1],
-      }
-      : null;
+  const { resolvedCenter, venuePin } = resolveVenueLocationFromConfig(config);
+  const travelLogisticsCards = extractTravelLogisticsCards(visibleLogisticsNodes);
 
   const heading = isNonPlaceholderVenueText(config.venueCity)
     ? `Things to Do in ${config.venueCity.trim()}`
@@ -105,25 +60,59 @@ export default async function ThingsToDoPage() {
     .map((paragraph) => paragraph.trim())
     .filter(Boolean);
 
+  const hasTravelGuidance = travelParagraphs.length > 0 || travelLogisticsCards.length > 0;
+
   return (
     <div className="container mx-auto px-4 py-8">
       <h1 className="text-4xl font-bold text-center mb-8 text-primary dark:text-primary">
         {heading}
       </h1>
-      {travelParagraphs.length > 0 && (
+      {hasTravelGuidance && (
         <section
-          aria-label="Getting Here & Travel Advice"
-          className="mx-auto mb-10 max-w-3xl rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-6 sm:p-8 shadow-[var(--shadow-lg)] space-y-4"
+          aria-labelledby="travel-advice-heading"
+          data-testid="getting-here-travel-section"
+          className="mx-auto mb-10 max-w-4xl rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-6 sm:p-8 shadow-[var(--shadow-lg)] space-y-5"
           style={{ boxShadow: 'var(--shadow-lg)' }}
         >
-          <h2 className="text-2xl font-bold text-primary dark:text-primary">
+          <h2
+            id="travel-advice-heading"
+            className="text-2xl font-bold text-primary dark:text-primary"
+          >
             Getting Here &amp; Travel Advice
           </h2>
-          {travelParagraphs.map((paragraph, index) => (
-            <p key={index} className="type-body text-gray-700 dark:text-gray-300 whitespace-pre-line">
-              <SafeLinkifiedText text={paragraph} />
-            </p>
-          ))}
+          {travelParagraphs.length > 0 && (
+            <div className="space-y-3">
+              {travelParagraphs.map((paragraph, index) => (
+                <p key={index} className="type-body text-gray-700 dark:text-gray-300 whitespace-pre-line">
+                  <SafeLinkifiedText text={paragraph} />
+                </p>
+              ))}
+            </div>
+          )}
+          {travelLogisticsCards.length > 0 && (
+            <div
+              data-testid="travel-logistics-cards"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1"
+            >
+              {travelLogisticsCards.map((card) => (
+                <article
+                  key={card.id}
+                  className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/50 p-4 space-y-1.5"
+                >
+                  {card.title && (
+                    <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100 leading-snug">
+                      {card.title}
+                    </h3>
+                  )}
+                  {card.description && (
+                    <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-line">
+                      <SafeLinkifiedText text={card.description} />
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
         </section>
       )}
       <ThingsToDoList

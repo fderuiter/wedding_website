@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { AccommodationsShowcase } from './AccommodationsShowcase';
 import ThingsToDoCard from './ThingsToDoCard';
-import type { VenueMapPin } from './ThingsToDoMap';
+import type { MapSelectionRequest, VenueMapPin } from './ThingsToDoMap';
 import type { AttractionDTO } from '@/features/attractions';
 import { useFilter } from '@/hooks/useFilter';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { CategoryFilter } from '@/components/ui/CategoryFilter';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import EmptyState from '@/components/EmptyState';
@@ -34,7 +35,39 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
 }) => {
   const demo = useOptionalDemo();
   const demoOverrides = useStaticDemoPageOverrides();
+  const prefersReducedMotion = useReducedMotion();
   const [draftAttractions, setDraftAttractions] = useState<AttractionDTO[] | null>(null);
+  const [selectedAttractionId, setSelectedAttractionId] = useState<string | null>(null);
+  const [mapSelectionRequest, setMapSelectionRequest] = useState<MapSelectionRequest | null>(null);
+  const selectionSeqRef = useRef(0);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const handleShowOnMap = useCallback(
+    (attractionId: string) => {
+      selectionSeqRef.current += 1;
+      setSelectedAttractionId(attractionId);
+      setMapSelectionRequest({ id: attractionId, seq: selectionSeqRef.current });
+      mapContainerRef.current?.scrollIntoView?.({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'nearest',
+      });
+    },
+    [prefersReducedMotion]
+  );
+
+  const handleViewCard = useCallback(
+    (attractionId: string) => {
+      setSelectedAttractionId(attractionId);
+      if (typeof document !== 'undefined') {
+        const cardEl = document.getElementById(`attraction-card-${attractionId}`);
+        cardEl?.scrollIntoView?.({
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          block: 'center',
+        });
+      }
+    },
+    [prefersReducedMotion]
+  );
   const rawAttractions =
     draftAttractions ??
     (demo?.isDemoMode
@@ -157,6 +190,8 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
         hotels={hotelAttractions}
         venueCoords={venueCoords}
         timezone={effectiveTimezone}
+        selectedAttractionId={selectedAttractionId}
+        onShowOnMap={handleShowOnMap}
       />
 
       <section aria-labelledby="local-attractions-heading" className="space-y-6">
@@ -183,11 +218,18 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
           />
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-start">
-          <div className="relative h-96 lg:h-[520px] lg:sticky lg:top-24 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden shadow-lg print:hidden">
+          <div
+            ref={mapContainerRef}
+            className="relative h-96 lg:h-[520px] lg:sticky lg:top-24 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden shadow-lg scroll-mt-24 print:hidden"
+          >
             <ThingsToDoMap
               attractions={mapAttractions}
               defaultCenter={effectiveCenter}
               venue={effectiveVenue}
+              selectedAttractionId={selectedAttractionId}
+              selectionRequest={mapSelectionRequest}
+              onSelectAttraction={setSelectedAttractionId}
+              onViewCard={handleViewCard}
             />
           </div>
           <div
@@ -215,6 +257,8 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
                   headingLevel="h3"
                   layout="horizontal"
                   timezone={effectiveTimezone}
+                  isSelected={Boolean(attraction.id && selectedAttractionId === attraction.id)}
+                  onShowOnMap={handleShowOnMap}
                 />
               ))
             )}

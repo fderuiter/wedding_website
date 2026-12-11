@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { FormGroup, Label, Input, Textarea, Select, FormMessage } from '@/components/ui/forms';
 import { Button } from '@/components/ui/Button';
 import {
@@ -546,7 +547,15 @@ export const NarrativeContentSection = React.memo(function NarrativeContentSecti
         <Textarea name="venueDescription" value={venueDescription} onChange={onChange} rows={4} />
       </FormGroup>
       <FormGroup>
-        <Label>Travel Advice</Label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label>Travel Advice</Label>
+          <Link
+            href="/admin/dashboard/attractions?tab=travel"
+            className="text-xs font-semibold text-primary hover:underline"
+          >
+            Manage travel advice, logistics cards &amp; hotels in Attractions Studio →
+          </Link>
+        </div>
         <Textarea name="travelAdvice" value={travelAdvice} onChange={onChange} rows={4} />
       </FormGroup>
     </section>

@@ -3,13 +3,16 @@ import HomePageClient from '@/components/home/HomePageClient';
 import { withBasePath } from '@/lib/basePath';
 import { getAppConfig, toPublicAppConfig } from '@/lib/config';
 import { attractionsRepository, type AttractionDTO } from '@/features/attractions';
-import { logisticsService } from '@/features/logistics';
 import { subEventService } from '@/features/sub-events';
 import { ContentNodeSchema, isPrivateContentNode, type ContentNodeDTO } from '@/features/content';
 import { enforceActiveGuestPageSession, getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { isFeatureEnabled } from '@/lib/modules';
 import { withPageQuery } from '@/lib/query-wrapper';
 import { isStaticExportBuild } from '@/lib/sampleData/builder';
+import {
+  loadVisibleHomepageLogistics,
+  resolveVenueLocationFromConfig,
+} from '@/lib/travelLogistics';
 
 function cleanVenueField(value: string | null | undefined): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -135,14 +138,10 @@ export default async function HomePage() {
   const publicConfig = toPublicAppConfig(config);
   const shouldLoadGuestSchedule = isStaticExport || Boolean(guestScheduleCode);
 
-  const [rawContentNodes, guestSchedule, attractions] = await Promise.all([
-    withPageQuery(
-      () =>
-        logisticsService.getHomepageLogistics({
-          includePublicSubEvents: !shouldLoadGuestSchedule,
-        }),
-      [] as ContentNodeDTO[]
-    ),
+  const [visibleContentNodes, guestSchedule, attractions] = await Promise.all([
+    loadVisibleHomepageLogistics({
+      includePublicSubEvents: !shouldLoadGuestSchedule,
+    }),
     shouldLoadGuestSchedule
       ? withPageQuery(
         () =>
@@ -167,7 +166,8 @@ export default async function HomePage() {
       : Promise.resolve([] as AttractionDTO[]),
   ]);
 
-  let contentNodes = rawContentNodes.filter((n) => !isPrivateContentNode(n));
+  const { venueCoords } = resolveVenueLocationFromConfig(config);
+  let contentNodes = visibleContentNodes;
 
   if (shouldLoadGuestSchedule && guestSchedule.length > 0) {
     const nonScheduleNodes = contentNodes.filter((n) => {
@@ -225,5 +225,12 @@ export default async function HomePage() {
     contentNodes = [...nonScheduleNodes, ...authorizedScheduleNodes];
   }
 
-  return <HomePageClient config={publicConfig} contentNodes={contentNodes} attractions={attractions} />;
+  return (
+    <HomePageClient
+      config={publicConfig}
+      contentNodes={contentNodes}
+      attractions={attractions}
+      venueCoords={venueCoords}
+    />
+  );
 }

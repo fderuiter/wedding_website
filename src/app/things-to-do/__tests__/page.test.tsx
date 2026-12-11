@@ -3,6 +3,7 @@ import ThingsToDoPage from '../page';
 import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
 import { getAppConfig } from '@/lib/config';
 import { attractionsRepository } from '@/features/attractions';
+import { logisticsService } from '@/features/logistics';
 import { getCachedGeocodeBestMatch } from '@/lib/geocoding';
 import { scheduleVenueCoordinateBackfill } from '@/lib/venueCoordinateBackfill';
 
@@ -21,6 +22,12 @@ jest.mock('@/lib/config', () => {
 jest.mock('@/features/attractions', () => ({
   attractionsRepository: {
     getVisibleAttractions: jest.fn(),
+  },
+}));
+
+jest.mock('@/features/logistics', () => ({
+  logisticsService: {
+    getHomepageLogistics: jest.fn(),
   },
 }));
 
@@ -48,6 +55,9 @@ const mockGetAppConfig = getAppConfig as jest.MockedFunction<typeof getAppConfig
 const mockGetVisibleAttractions = attractionsRepository.getVisibleAttractions as jest.MockedFunction<
   typeof attractionsRepository.getVisibleAttractions
 >;
+const mockGetHomepageLogistics = logisticsService.getHomepageLogistics as jest.MockedFunction<
+  typeof logisticsService.getHomepageLogistics
+>;
 const mockGetCachedGeocodeBestMatch = getCachedGeocodeBestMatch as jest.MockedFunction<
   typeof getCachedGeocodeBestMatch
 >;
@@ -64,6 +74,7 @@ describe('ThingsToDoPage SSR parallelization and non-blocking geocoding', () => 
     delete process.env.STATIC_EXPORT;
     mockEnforceActiveGuestPageSession.mockResolvedValue(undefined);
     mockGetVisibleAttractions.mockResolvedValue([]);
+    mockGetHomepageLogistics.mockResolvedValue([]);
     mockGetCachedGeocodeBestMatch.mockReturnValue({ hit: false, match: null });
     mockScheduleVenueCoordinateBackfill.mockReturnValue(null);
   });
@@ -231,5 +242,67 @@ describe('ThingsToDoPage SSR parallelization and non-blocking geocoding', () => 
     expect(capturedListProps[0].venue).toBeNull();
     expect(mockGetCachedGeocodeBestMatch).not.toHaveBeenCalled();
     expect(mockScheduleVenueCoordinateBackfill).not.toHaveBeenCalled();
+  });
+
+  it('renders shared visible Logistics travel cards inside Getting Here & Travel Advice alongside travelAdvice', async () => {
+    mockGetAppConfig.mockResolvedValue({
+      id: 'global',
+      venueName: 'Willow Creek Botanical Arbor',
+      venueAddress: '1120 Silverado Trail',
+      venueCity: 'Napa',
+      venueState: 'CA',
+      venueZip: '94558',
+      latitude: 38.2975,
+      longitude: -122.2869,
+      travelAdvice: 'Fly into SFO or OAK and allow 75 minutes for the drive.',
+      modules: { attractions: true },
+    } as any);
+    mockGetHomepageLogistics.mockResolvedValue([
+      {
+        id: 'log-shuttle',
+        type: 'Logistics',
+        tags: ['Homepage', 'Logistics'],
+        data: {
+          title: 'Airport & Shuttles',
+          description: 'Shuttles depart downtown hotels at 3:30 PM',
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        id: 'log-parking',
+        type: 'Logistics',
+        tags: ['Homepage', 'Logistics'],
+        data: {
+          title: 'Venue Parking',
+          description: 'Complimentary valet at the main gate',
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        id: 'log-ceremony',
+        type: 'Logistics',
+        tags: ['Homepage', 'Logistics'],
+        data: {
+          ceremonyTitle: 'Ceremony',
+          ceremonyTime: '4:00 PM',
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ] as any);
+
+    const element = await ThingsToDoPage();
+    render(element);
+
+    const travelSection = screen.getByTestId('getting-here-travel-section');
+    expect(travelSection).toHaveTextContent('Getting Here & Travel Advice');
+    expect(travelSection).toHaveTextContent('Fly into SFO or OAK');
+    expect(travelSection).toHaveTextContent('Airport & Shuttles');
+    expect(travelSection).toHaveTextContent('Shuttles depart downtown hotels at 3:30 PM');
+    expect(travelSection).toHaveTextContent('Venue Parking');
+    expect(travelSection).toHaveTextContent('Complimentary valet at the main gate');
+    expect(travelSection).not.toHaveTextContent('Ceremony');
   });
 });

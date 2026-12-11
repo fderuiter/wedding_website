@@ -266,4 +266,47 @@ describe('ThingsToDoCard', () => {
     );
     expect(screen.queryByTestId('venue-distance-badge')).not.toBeInTheDocument();
   });
+
+  it('renders Show on map button when valid coordinates exist, applies selected ring, and passes axe checks', async () => {
+    const onShowOnMap = jest.fn();
+    const mappedAttraction: AttractionDTO = {
+      ...mockAttraction,
+      id: 'mapped-1',
+      latitude: 38.4042,
+      longitude: -122.3644,
+    };
+
+    const { container, rerender } = render(
+      <ThingsToDoCard
+        attraction={mappedAttraction}
+        isSelected
+        onShowOnMap={onShowOnMap}
+      />
+    );
+
+    const article = screen.getByRole('article');
+    expect(article).toHaveAttribute('id', 'attraction-card-mapped-1');
+    expect(article).toHaveAttribute('data-selected', 'true');
+    expect(article).toHaveClass('border-primary', 'ring-2');
+
+    const showOnMapBtn = screen.getByRole('button', {
+      name: 'Show on map for Test Attraction',
+    });
+    expect(showOnMapBtn).toBeInTheDocument();
+    fireEvent.click(showOnMapBtn);
+    expect(onShowOnMap).toHaveBeenCalledWith('mapped-1');
+
+    expect(
+      await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
+    ).toHaveNoViolations();
+
+    // Hides Show on map when coordinates are invalid (0, 0)
+    rerender(
+      <ThingsToDoCard
+        attraction={{ ...mappedAttraction, latitude: 0, longitude: 0 }}
+        onShowOnMap={onShowOnMap}
+      />
+    );
+    expect(screen.queryByRole('button', { name: /Show on map/i })).not.toBeInTheDocument();
+  });
 });

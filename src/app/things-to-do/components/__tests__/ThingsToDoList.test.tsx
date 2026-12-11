@@ -309,4 +309,32 @@ describe('ThingsToDoList', () => {
     expect(screen.getByText('Test Food Place')).toBeInTheDocument();
     expect(screen.getByText('Test Park')).toBeInTheDocument();
   });
+
+  it('synchronizes selection bidirectionally between cards and map', async () => {
+    const scrollIntoViewMock = jest.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    render(<ThingsToDoList attractions={attractions as any} />);
+    await screen.findByTestId('things-to-do-map');
+
+    const showOnMapBtn = screen.getByRole('button', { name: 'Show on map for Test Food Place' });
+    fireEvent.click(showOnMapBtn);
+
+    const card = document.getElementById('attraction-card-1');
+    expect(card).toHaveAttribute('data-selected', 'true');
+    const latestMapProps = mapCalls[mapCalls.length - 1];
+    expect(latestMapProps.selectedAttractionId).toBe('1');
+    expect(latestMapProps.selectionRequest).toMatchObject({ id: '1' });
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+
+    // Map "View card" callback highlights and scrolls to the target card
+    scrollIntoViewMock.mockClear();
+    act(() => {
+      latestMapProps.onViewCard('2');
+    });
+
+    expect(document.getElementById('attraction-card-2')).toHaveAttribute('data-selected', 'true');
+    expect(document.getElementById('attraction-card-1')).not.toHaveAttribute('data-selected');
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+  });
 });

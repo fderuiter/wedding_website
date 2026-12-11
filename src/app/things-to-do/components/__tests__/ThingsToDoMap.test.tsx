@@ -2,6 +2,8 @@ import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import ThingsToDoMap, {
   calculateBoundsAndCentroid,
+  createClusterMarkerIcon,
+  createHotelMarkerIcon,
   createMapMarkerIcon,
   createVenueMarkerIcon,
   type VenueMapPin,
@@ -482,6 +484,122 @@ describe('ThingsToDoMap', () => {
       ).not.toThrow();
     } finally {
       typedMockMap.panBy = originalPanBy;
+    }
+  });
+
+  it('renders distinct indigo hotel pins, selected pin highlights, and circular crimson cluster badges', () => {
+    const hotelIcon = createHotelMarkerIcon('Silverado Resort');
+    expect(hotelIcon.options.className).toBe('custom-hotel-map-pin');
+    expect(hotelIcon.options.iconSize).toEqual([44, 44]);
+    expect(hotelIcon.options.html).toContain('aria-label="Silverado Resort"');
+    expect(hotelIcon.options.html).toContain('#4338ca');
+
+    const selectedHotelIcon = createHotelMarkerIcon('Silverado Resort', { isSelected: true });
+    expect(selectedHotelIcon.options.className).toContain('custom-map-pin-selected');
+
+    const selectedLocalIcon = createMapMarkerIcon('Bouchon Bakery', { isSelected: true });
+    expect(selectedLocalIcon.options.className).toContain('custom-map-pin-selected');
+
+    const clusterIcon = createClusterMarkerIcon({ getChildCount: () => 4 });
+    expect(clusterIcon.options.className).toBe('custom-cluster-pin');
+    expect(clusterIcon.options.iconSize).toEqual([40, 40]);
+    expect(clusterIcon.options.html).toContain('>4<');
+    expect(clusterIcon.options.html).toContain('4 nearby locations');
+  });
+
+  it('renders enriched attraction popups with category, distance from venue, room rate, View card, and Directions', () => {
+    const onViewCard = jest.fn();
+    const hotelAndSpot = [
+      {
+        id: 'hotel-1',
+        name: 'Silverado Resort',
+        description: 'Official wedding hotel block',
+        category: 'hotel',
+        roomRate: '$219/night',
+        website: 'https://silverado.example.com',
+        directions: 'https://maps.example.com/silverado',
+        latitude: 38.348,
+        longitude: -122.264,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+      {
+        id: 'spot-1',
+        name: 'Bouchon Bakery',
+        description: 'French bakery',
+        category: 'dining',
+        website: 'https://bouchon.example.com',
+        directions: 'https://maps.example.com/bouchon',
+        latitude: 38.404,
+        longitude: -122.364,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+    ] as any;
+
+    render(
+      <ThingsToDoMap
+        attractions={hotelAndSpot}
+        venue={{ name: 'Willow Creek Arbor', latitude: 38.2975, longitude: -122.2869 }}
+        selectedAttractionId="spot-1"
+        onViewCard={onViewCard}
+      />
+    );
+
+    const markers = screen.getAllByTestId('marker');
+    expect(markers[0]).toHaveAttribute('data-icon-class', 'custom-venue-map-pin');
+    expect(markers[1]).toHaveAttribute('data-icon-class', 'custom-hotel-map-pin');
+    expect(markers[2]).toHaveAttribute('data-icon-class', 'custom-map-pin custom-map-pin-selected');
+
+    expect(screen.getByText('Hotel')).toBeInTheDocument();
+    expect(screen.getByText('$219/night')).toBeInTheDocument();
+    expect(screen.getByText('Dining')).toBeInTheDocument();
+    expect(screen.getAllByText(/mi from venue/i).length).toBeGreaterThanOrEqual(2);
+
+    const viewCardButton = screen.getByRole('button', { name: 'View card for Bouchon Bakery' });
+    fireEvent.click(viewCardButton);
+    expect(onViewCard).toHaveBeenCalledWith('spot-1');
+  });
+
+  it('collapses MapPanControls into a single 44x44px toggle button below 640px and expands directional buttons on tap', () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+
+    try {
+      render(<ThingsToDoMap attractions={attractions} />);
+
+      const toggleButton = screen.getByRole('button', { name: 'Open map pan controls' });
+      expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
+      expect(toggleButton).toHaveClass('h-11', 'w-11');
+      expect(screen.queryByRole('button', { name: 'Pan map north' })).not.toBeInTheDocument();
+
+      fireEvent.click(toggleButton);
+
+      expect(screen.getByRole('button', { name: 'Pan map north' })).toHaveClass('h-11', 'w-11');
+      expect(screen.getByRole('button', { name: 'Pan map south' })).toHaveClass('h-11', 'w-11');
+      expect(screen.getByRole('button', { name: 'Pan map west' })).toHaveClass('h-11', 'w-11');
+      expect(screen.getByRole('button', { name: 'Pan map east' })).toHaveClass('h-11', 'w-11');
+
+      const closeButton = screen.getByRole('button', { name: 'Close map pan controls' });
+      expect(closeButton).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.click(closeButton);
+
+      expect(screen.queryByRole('button', { name: 'Pan map north' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Open map pan controls' })).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
     }
   });
 });
