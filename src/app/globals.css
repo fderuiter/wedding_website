@@ -372,10 +372,35 @@ html {
   outline-offset: 3px;
 }
 
-/* Custom Leaflet Map Pin */
-.custom-map-pin {
+/* Custom Leaflet Map Pins & Clusters */
+.custom-map-pin,
+.custom-venue-map-pin,
+.custom-hotel-map-pin,
+.custom-cluster-pin {
   background: transparent !important;
   border: none !important;
+}
+
+.custom-map-pin-selected .map-marker-wrapper {
+  transform: scale(1.08);
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 0.75rem;
+}
+
+.dark .leaflet-popup-content-wrapper,
+.dark .leaflet-popup-tip {
+  background-color: #1f2937;
+  color: #f3f4f6;
+}
+
+.dark .leaflet-container a.leaflet-popup-close-button {
+  color: #d1d5db;
+}
+
+.dark .leaflet-container a.leaflet-popup-close-button:hover {
+  color: #ffffff;
 }
 
 /* Skip to content link */

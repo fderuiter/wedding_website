@@ -9,6 +9,8 @@ interface AccommodationsShowcaseProps {
   hotels: AttractionDTO[];
   venueCoords?: LatLonCoordinates;
   timezone?: string | null;
+  selectedAttractionId?: string | null;
+  onShowOnMap?: (attractionId: string) => void;
 }
 
 /**
@@ -19,6 +21,8 @@ export const AccommodationsShowcase: React.FC<AccommodationsShowcaseProps> = ({
   hotels,
   venueCoords,
   timezone,
+  selectedAttractionId,
+  onShowOnMap,
 }) => {
   if (hotels.length === 0) {
     return null;
@@ -46,6 +50,8 @@ export const AccommodationsShowcase: React.FC<AccommodationsShowcaseProps> = ({
             venueCoords={venueCoords}
             headingLevel="h3"
             timezone={timezone}
+            isSelected={Boolean(hotel.id && selectedAttractionId === hotel.id)}
+            onShowOnMap={onShowOnMap}
           />
         ))}
       </div>

@@ -39,6 +39,8 @@ import {
   formatVenueStreetAddress,
   formatFullVenueLocation,
   isNonPlaceholderVenueText,
+  hasValidCoordinates,
+  type LatLonCoordinates,
 } from '@/utils/maps';
 
 import { isFeatureEnabled } from '@/lib/modules';
@@ -145,10 +147,12 @@ export default function HomePageClient({
   config: initialConfig,
   contentNodes: initialContentNodes = [],
   attractions: initialAttractions = [],
+  venueCoords: initialVenueCoords,
 }: {
   config: PublicAppConfig;
   contentNodes?: ContentNodeDTO[];
   attractions?: AttractionDTO[];
+  venueCoords?: LatLonCoordinates | null;
 }) {
   const demo = useOptionalDemo();
   const demoOverrides = useStaticDemoPageOverrides();
@@ -519,6 +523,15 @@ export default function HomePageClient({
         const hotelAttractions = isAttractionsEnabled
           ? attractions.filter(isHotelRecommendation)
           : [];
+        const resolvedHotelVenueCoords: LatLonCoordinates = hasValidCoordinates(
+          config.latitude,
+          config.longitude
+        )
+          ? { latitude: config.latitude, longitude: config.longitude }
+          : initialVenueCoords &&
+              hasValidCoordinates(initialVenueCoords.latitude, initialVenueCoords.longitude)
+            ? initialVenueCoords
+            : { latitude: config.latitude, longitude: config.longitude };
         return (
           <motion.section key={feature.id} id={feature.id} className="mx-auto max-w-5xl space-y-8 px-4 py-20 text-center sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
             <h2 className="type-h2 text-primary">{accNode?.title || feature.title || 'Accommodations'}</h2>
@@ -537,10 +550,8 @@ export default function HomePageClient({
                   <ThingsToDoCard
                     key={hotel.id || hotel.name}
                     attraction={hotel}
-                    venueCoords={{
-                      latitude: config.latitude,
-                      longitude: config.longitude,
-                    }}
+                    venueCoords={resolvedHotelVenueCoords}
+                    headingLevel="h3"
                     timezone={config.timezone}
                   />
                 ))}

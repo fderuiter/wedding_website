@@ -11,6 +11,7 @@ import { formatCategoryLabel } from '@/utils/category';
 import {
   resolveDirectionsUrl,
   formatDistanceFromVenue,
+  hasValidCoordinates,
   type LatLonCoordinates,
 } from '@/utils/maps';
 import { HotelBlockDetails } from './HotelBlockDetails';
@@ -21,6 +22,8 @@ import { HotelBlockDetails } from './HotelBlockDetails';
  * @property {AttractionDTO} attraction - The attraction object containing details to display.
  * @property {LatLonCoordinates | null} [venueCoords] - Optional primary wedding venue coordinates for distance display.
  * @property {string | null} [timezone] - Optional venue IANA timezone for evaluating hotel block cutoff expiration.
+ * @property {boolean} [isSelected] - Highlights the card with an active border ring when synced with the map.
+ * @property {(attractionId: string) => void} [onShowOnMap] - Optional callback to focus this attraction's pin on the map.
  */
 interface ThingsToDoCardProps {
   attraction: AttractionDTO;
@@ -28,6 +31,8 @@ interface ThingsToDoCardProps {
   headingLevel?: HeadingLevel;
   timezone?: string | null;
   layout?: 'vertical' | 'horizontal';
+  isSelected?: boolean;
+  onShowOnMap?: (attractionId: string) => void;
 }
 
 const isSafeUrl = (url?: string): url is string => {
@@ -64,6 +69,8 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
   headingLevel = 'h2',
   timezone,
   layout = 'vertical',
+  isSelected = false,
+  onShowOnMap,
 }) => {
   const safeBookingUrl = sanitizeUrl(attraction.bookingUrl);
   const safeWebsiteUrl = sanitizeUrl(attraction.website);
@@ -71,13 +78,22 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
   const distanceLabel = formatDistanceFromVenue(venueCoords, attraction);
   const categoryLabel = formatCategoryLabel(attraction.category);
   const isHorizontal = layout === 'horizontal';
+  const canShowOnMap = Boolean(
+    onShowOnMap && attraction.id && hasValidCoordinates(attraction.latitude, attraction.longitude)
+  );
 
   const validatedBookingUrl = safeBookingUrl && isSafeUrl(safeBookingUrl) ? safeBookingUrl : undefined;
   const isWebsiteUrlSafe = safeWebsiteUrl && isSafeUrl(safeWebsiteUrl);
 
   return (
     <article
-      className={`group bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 shadow-[var(--shadow-lg)] overflow-hidden transition-shadow duration-[var(--motion-duration-normal)] hover:shadow-xl flex ${
+      id={attraction.id ? `attraction-card-${attraction.id}` : undefined}
+      data-selected={isSelected ? 'true' : undefined}
+      className={`group bg-white dark:bg-gray-800 rounded-xl border ${
+        isSelected
+          ? 'border-primary ring-2 ring-primary/30 dark:border-primary dark:ring-primary/40'
+          : 'border-gray-200 dark:border-gray-700'
+      } shadow-[var(--shadow-lg)] overflow-hidden transition-shadow duration-[var(--motion-duration-normal)] hover:shadow-xl flex scroll-mt-24 ${
         isHorizontal ? 'flex-col sm:flex-row' : 'flex-col h-full'
       }`}
       style={{ boxShadow: 'var(--shadow-lg)' }}
@@ -128,17 +144,30 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
           timezone={timezone}
         />
 
-        <div className="mt-auto flex justify-between items-center pt-4 border-t border-gray-200 dark:border-gray-700">
-          {isWebsiteUrlSafe && safeWebsiteUrl ? (
-            <AccessibleExternalLink
-              href={safeWebsiteUrl}
-              srContext={`for ${attraction.name}`}
-              className="min-h-11 min-w-11 inline-flex items-center text-primary dark:text-primary hover:text-primary dark:hover:text-primary transition-colors"
-            >
-              <Icon name="Globe" size={18} className="mr-2" />
-              Website
-            </AccessibleExternalLink>
-          ) : <div />}
+        <div className="mt-auto flex flex-wrap justify-between items-center gap-2 pt-4 border-t border-gray-200 dark:border-gray-700">
+          <div className="flex flex-wrap items-center gap-3">
+            {canShowOnMap && onShowOnMap && attraction.id && (
+              <button
+                type="button"
+                onClick={() => onShowOnMap(attraction.id)}
+                className="min-h-11 min-w-11 inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm font-medium text-gray-800 dark:text-gray-100 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,#B91C1C)] print:hidden"
+              >
+                <Icon name="Map" size={16} />
+                Show on map
+                <span className="sr-only"> for {attraction.name}</span>
+              </button>
+            )}
+            {isWebsiteUrlSafe && safeWebsiteUrl ? (
+              <AccessibleExternalLink
+                href={safeWebsiteUrl}
+                srContext={`for ${attraction.name}`}
+                className="min-h-11 min-w-11 inline-flex items-center text-primary dark:text-primary hover:text-primary dark:hover:text-primary transition-colors"
+              >
+                <Icon name="Globe" size={18} className="mr-2" />
+                Website
+              </AccessibleExternalLink>
+            ) : null}
+          </div>
           {directionsUrl ? (
             <AccessibleExternalLink
               href={directionsUrl}

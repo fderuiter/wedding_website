@@ -1,19 +1,26 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import type { AttractionDTO } from '@/features/attractions';
 import {
   resolveDirectionsUrl,
   hasValidCoordinates,
   isNonPlaceholderVenueText,
+  formatDistanceFromVenue,
+  type LatLonCoordinates,
 } from '@/utils/maps';
+import { formatCategoryLabel } from '@/utils/category';
+import { isHotelRecommendation } from '@/utils/attractions';
 import { useTheme } from '@/components/ThemeProvider';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import 'leaflet/dist/leaflet.css';
+import 'leaflet.markercluster/dist/MarkerCluster.css';
 import L from 'leaflet';
+import 'leaflet.markercluster';
 
 declare module 'react-leaflet' {
   interface MapContainerProps {
@@ -29,21 +36,46 @@ export interface VenueMapPin {
   longitude?: number | null;
 }
 
+export interface MapSelectionRequest {
+  id: string;
+  seq: number;
+}
+
 const TEMPERATE_FALLBACK_CENTER: [number, number] = [40.7128, -74.006];
 const MAP_PAN_STEP_PX = 120;
+const MOBILE_PAN_COLLAPSE_BREAKPOINT_PX = 640;
 
 function escapeHtml(str: string) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-export function createMapMarkerIcon(title: string) {
+export function createMapMarkerIcon(title: string, options?: { isSelected?: boolean }) {
   const safeTitle = escapeHtml(title);
+  const isSelected = Boolean(options?.isSelected);
+  const ringMarkup = isSelected
+    ? '<circle cx="16" cy="16" r="14" stroke="var(--map-marker-pin-color, var(--color-primary, #B91C1C))" stroke-width="2.5" stroke-opacity="0.35" fill="none"/>'
+    : '';
   return L.divIcon({
-    className: 'custom-map-pin',
-    html: `<div class="map-marker-wrapper" role="img" aria-label="${safeTitle}" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer;"><svg width="32" height="42" viewBox="0 0 32 42" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter: drop-shadow(0 2px 4px var(--map-marker-shadow-color, rgba(0, 0, 0, 0.3)));"><path d="M16 0C7.163 0 0 7.163 0 16c0 12 16 26 16 26s16-14 16-26C32 7.163 24.837 0 16 0z" fill="var(--map-marker-pin-color, var(--color-primary, #B91C1C))" stroke="var(--map-marker-border-color, #ffffff)" stroke-width="2"/><circle cx="16" cy="16" r="6" fill="var(--map-marker-border-color, #ffffff)"/></svg></div>`,
+    className: isSelected ? 'custom-map-pin custom-map-pin-selected' : 'custom-map-pin',
+    html: `<div class="map-marker-wrapper" role="img" aria-label="${safeTitle}" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer;"><svg width="32" height="42" viewBox="0 0 32 42" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter: drop-shadow(0 2px 4px var(--map-marker-shadow-color, rgba(0, 0, 0, 0.3)));">${ringMarkup}<path d="M16 0C7.163 0 0 7.163 0 16c0 12 16 26 16 26s16-14 16-26C32 7.163 24.837 0 16 0z" fill="var(--map-marker-pin-color, var(--color-primary, #B91C1C))" stroke="var(--map-marker-border-color, #ffffff)" stroke-width="${isSelected ? '3' : '2'}"/><circle cx="16" cy="16" r="6" fill="var(--map-marker-border-color, #ffffff)"/></svg></div>`,
     iconSize: [44, 44],
     iconAnchor: [22, 44],
     popupAnchor: [0, -42],
+  });
+}
+
+export function createHotelMarkerIcon(title: string, options?: { isSelected?: boolean }) {
+  const safeTitle = escapeHtml(title);
+  const isSelected = Boolean(options?.isSelected);
+  const ringStyle = isSelected
+    ? 'box-shadow: 0 0 0 4px rgba(67, 56, 202, 0.35), 0 4px 12px rgba(31, 41, 55, 0.25);'
+    : 'box-shadow: 0 4px 12px rgba(31, 41, 55, 0.22);';
+  return L.divIcon({
+    className: isSelected ? 'custom-hotel-map-pin custom-map-pin-selected' : 'custom-hotel-map-pin',
+    html: `<div class="map-marker-wrapper" role="img" aria-label="${safeTitle}" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer;"><span style="width: 36px; height: 36px; border-radius: 9999px; background-color: #4338ca; color: #ffffff; border: 2.5px solid var(--map-marker-border-color, #ffffff); display: flex; align-items: center; justify-content: center; ${ringStyle}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/></svg></span></div>`,
+    iconSize: [44, 44],
+    iconAnchor: [22, 22],
+    popupAnchor: [0, -22],
   });
 }
 
@@ -51,11 +83,29 @@ export function createVenueMarkerIcon(title: string) {
   const safeTitle = escapeHtml(title);
   return L.divIcon({
     className: 'custom-venue-map-pin',
-    html: `<div class="map-marker-wrapper" role="img" aria-label="${safeTitle}" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer;"><svg width="34" height="44" viewBox="0 0 34 44" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter: drop-shadow(0 2px 5px var(--map-marker-shadow-color, rgba(0, 0, 0, 0.35)));"><path d="M17 1C8.716 1 2 7.716 2 16c0 11.5 15 26 15 26s15-14.5 15-26C32 7.716 25.284 1 17 1z" fill="var(--color-secondary, #B45309)" stroke="var(--map-marker-border-color, #ffffff)" stroke-width="2.5"/><path d="M17 9.5l2.12 4.3 4.74.69-3.43 3.34.81 4.72L17 20.32l-4.24 2.23.81-4.72-3.43-3.34 4.74-.69L17 9.5z" fill="var(--map-marker-border-color, #ffffff)"/></svg></div>`,
+    html: `<div class="map-marker-wrapper" role="img" aria-label="${safeTitle}" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; cursor: pointer;"><svg width="34" height="44" viewBox="0 0 34 44" fill="none" xmlns="http://www.w3.org/2000/svg" style="filter: drop-shadow(0 2px 5px var(--map-marker-shadow-color, rgba(0, 0, 0, 0.35)));"><path d="M17 1C8.716 1 2 7.716 2 16c0 11.5 15 26 15 26s15-14.5 15-26C32 7.716 25.284 1 17 1z" fill="var(--color-secondary, #D97706)" stroke="var(--map-marker-border-color, #ffffff)" stroke-width="2.5"/><path d="M17 9.5l2.12 4.3 4.74.69-3.43 3.34.81 4.72L17 20.32l-4.24 2.23.81-4.72-3.43-3.34 4.74-.69L17 9.5z" fill="var(--map-marker-border-color, #ffffff)"/></svg></div>`,
     iconSize: [44, 44],
     iconAnchor: [22, 44],
     popupAnchor: [0, -42],
   });
+}
+
+export function createClusterMarkerIcon(cluster: { getChildCount: () => number }) {
+  const count = cluster.getChildCount();
+  const label = `${count} nearby locations, tap to expand`;
+  return L.divIcon({
+    className: 'custom-cluster-pin',
+    html: `<div class="map-cluster-badge" role="img" aria-label="${escapeHtml(label)}" style="width: 40px; height: 40px; border-radius: 9999px; background-color: var(--color-primary, #9e1b32); color: #ffffff; border: 2.5px solid #ffffff; box-shadow: 0 4px 12px rgba(31, 41, 55, 0.25); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; cursor: pointer;">${count}</div>`,
+    iconSize: [40, 40],
+    iconAnchor: [20, 20],
+  });
+}
+
+function getAttractionMarkerIcon(attraction: AttractionDTO, isSelected: boolean) {
+  if (isHotelRecommendation(attraction)) {
+    return createHotelMarkerIcon(attraction.name, { isSelected });
+  }
+  return createMapMarkerIcon(attraction.name, { isSelected });
 }
 
 /**
@@ -130,6 +180,107 @@ export function calculateBoundsAndCentroid(
     validAttractions,
   };
 }
+
+interface AttractionPopupContentProps {
+  attraction: AttractionDTO;
+  venueCoords?: LatLonCoordinates | null;
+  onViewCard?: (attractionId: string) => void;
+}
+
+const AttractionPopupContent: React.FC<AttractionPopupContentProps> = ({
+  attraction,
+  venueCoords,
+  onViewCard,
+}) => {
+  const directionsUrl = resolveDirectionsUrl(attraction);
+  const categoryLabel = formatCategoryLabel(attraction.category);
+  const distanceLabel = formatDistanceFromVenue(venueCoords, attraction);
+  const isHotel = isHotelRecommendation(attraction);
+  const roomRate = attraction.roomRate?.trim();
+
+  return (
+    <div className="min-w-[180px] space-y-1.5 text-left" data-testid={`map-popup-${attraction.id || attraction.name}`}>
+      {categoryLabel && (
+        <span
+          className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+            isHotel
+              ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200'
+              : 'bg-rose-100 text-rose-900 dark:bg-rose-950/70 dark:text-rose-200'
+          }`}
+        >
+          {categoryLabel}
+        </span>
+      )}
+      <div className="text-sm font-bold leading-snug text-gray-900 dark:text-gray-100">
+        {attraction.name}
+      </div>
+      {distanceLabel && (
+        <div className="text-xs text-gray-600 dark:text-gray-300">{distanceLabel}</div>
+      )}
+      {roomRate && (
+        <div className="text-xs font-medium text-indigo-700 dark:text-indigo-300">
+          {roomRate}
+        </div>
+      )}
+      {(onViewCard && attraction.id) || directionsUrl ? (
+        <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-gray-200 pt-2 dark:border-gray-700">
+          {onViewCard && attraction.id && (
+            <button
+              type="button"
+              onClick={() => onViewCard(attraction.id)}
+              className="inline-flex min-h-7 items-center text-xs font-semibold text-primary hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,#B91C1C)] rounded"
+            >
+              View card
+              <span className="sr-only"> for {attraction.name}</span>
+            </button>
+          )}
+          {directionsUrl && (
+            <AccessibleExternalLink
+              href={directionsUrl}
+              aria-label={`Directions to ${attraction.name}`}
+              className="inline-flex min-h-7 items-center text-xs font-semibold text-gray-800 hover:text-primary hover:underline dark:text-gray-200"
+            >
+              Directions
+            </AccessibleExternalLink>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+interface VenuePopupContentProps {
+  venueTitle: string;
+  venueAddress?: string | null;
+  venueDirectionsUrl?: string;
+}
+
+const VenuePopupContent: React.FC<VenuePopupContentProps> = ({
+  venueTitle,
+  venueAddress,
+  venueDirectionsUrl,
+}) => (
+  <div className="space-y-1 text-left">
+    <div className="text-xs font-semibold uppercase tracking-wide text-secondary">
+      Wedding Venue
+    </div>
+    <b className="block text-sm text-gray-900 dark:text-gray-100">{venueTitle}</b>
+    {venueAddress && isNonPlaceholderVenueText(venueAddress) && (
+      <div className="text-xs text-gray-600 dark:text-gray-300">{venueAddress}</div>
+    )}
+    {venueDirectionsUrl && (
+      <div className="pt-1">
+        <AccessibleExternalLink
+          href={venueDirectionsUrl}
+          srContext={`to ${venueTitle}`}
+          className="inline-flex min-h-7 items-center text-xs font-semibold text-primary hover:underline"
+        >
+          Directions
+        </AccessibleExternalLink>
+      </div>
+    )}
+  </div>
+);
 
 interface MapControllerProps {
   attractions: AttractionDTO[];
@@ -435,10 +586,270 @@ const MapController: React.FC<MapControllerProps> = ({ attractions, defaultCente
   return null;
 };
 
+interface ClusteredMarkersProps {
+  attractions: AttractionDTO[];
+  hasValidVenue: boolean;
+  venue?: VenueMapPin | null;
+  venueTitle: string;
+  venueDirectionsUrl?: string;
+  venueCoords?: LatLonCoordinates | null;
+  selectedAttractionId?: string | null;
+  selectionRequest?: MapSelectionRequest | null;
+  onSelectAttraction?: (attractionId: string | null) => void;
+  onViewCard?: (attractionId: string) => void;
+}
+
+interface PortalPopupEntry {
+  key: string;
+  container: HTMLElement;
+  attraction?: AttractionDTO;
+  isVenue?: boolean;
+}
+
+const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
+  attractions,
+  hasValidVenue,
+  venue,
+  venueTitle,
+  venueDirectionsUrl,
+  venueCoords,
+  selectedAttractionId,
+  selectionRequest,
+  onSelectAttraction,
+  onViewCard,
+}) => {
+  const map = useMap();
+  const prefersReducedMotion = useReducedMotion();
+  const clusterGroupRef = useRef<L.MarkerClusterGroup | null>(null);
+  const markersByIdRef = useRef<Map<string, { marker: L.Marker; attraction: AttractionDTO }>>(
+    new Map()
+  );
+  const onSelectAttractionRef = useRef(onSelectAttraction);
+
+  useEffect(() => {
+    onSelectAttractionRef.current = onSelectAttraction;
+  }, [onSelectAttraction]);
+
+  const canCluster = Boolean(
+    map &&
+      typeof map.addLayer === 'function' &&
+      typeof map.removeLayer === 'function' &&
+      typeof L.markerClusterGroup === 'function'
+  );
+
+  const venueLat = venue?.latitude;
+  const venueLng = venue?.longitude;
+
+  const portalEntries = useMemo<PortalPopupEntry[]>(() => {
+    if (!canCluster || typeof document === 'undefined') {
+      return [];
+    }
+    const entries: PortalPopupEntry[] = [];
+    if (hasValidVenue && hasValidCoordinates(venueLat, venueLng)) {
+      entries.push({
+        key: '__wedding_venue_pin__',
+        container: document.createElement('div'),
+        isVenue: true,
+      });
+    }
+    for (const attraction of attractions) {
+      entries.push({
+        key: attraction.id || attraction.name,
+        container: document.createElement('div'),
+        attraction,
+      });
+    }
+    return entries;
+  }, [canCluster, hasValidVenue, venueLat, venueLng, attractions]);
+
+  useEffect(() => {
+    if (!canCluster || !map) {
+      return;
+    }
+
+    const clusterGroup = L.markerClusterGroup({
+      maxClusterRadius: 52,
+      spiderfyOnMaxZoom: true,
+      spiderfyDistanceMultiplier: 1.5,
+      showCoverageOnHover: false,
+      zoomToBoundsOnClick: true,
+      animate: !prefersReducedMotion,
+      animateAddingMarkers: false,
+      iconCreateFunction: createClusterMarkerIcon,
+    });
+
+    const nextMarkersById = new Map<string, { marker: L.Marker; attraction: AttractionDTO }>();
+
+    for (const entry of portalEntries) {
+      if (entry.isVenue && hasValidVenue && hasValidCoordinates(venueLat, venueLng)) {
+        const venueMarker = L.marker([venueLat as number, venueLng as number], {
+          icon: createVenueMarkerIcon(`Wedding Venue: ${venueTitle}`),
+          title: `Wedding Venue: ${venueTitle}`,
+        });
+        venueMarker.bindPopup(entry.container, { maxWidth: 260, minWidth: 180 });
+        clusterGroup.addLayer(venueMarker);
+      } else if (entry.attraction) {
+        const attraction = entry.attraction;
+        const marker = L.marker([attraction.latitude, attraction.longitude], {
+          icon: getAttractionMarkerIcon(attraction, false),
+          title: attraction.name,
+          zIndexOffset: 0,
+        });
+
+        marker.bindPopup(entry.container, { maxWidth: 260, minWidth: 200 });
+        marker.on('click', () => {
+          if (attraction.id) {
+            onSelectAttractionRef.current?.(attraction.id);
+          }
+        });
+
+        clusterGroup.addLayer(marker);
+        if (attraction.id) {
+          nextMarkersById.set(attraction.id, { marker, attraction });
+        }
+      }
+    }
+
+    map.addLayer(clusterGroup);
+    clusterGroupRef.current = clusterGroup;
+    markersByIdRef.current = nextMarkersById;
+
+    return () => {
+      if (typeof map.removeLayer === 'function') {
+        map.removeLayer(clusterGroup);
+      }
+      clusterGroup.clearLayers();
+      clusterGroupRef.current = null;
+      markersByIdRef.current.clear();
+    };
+  }, [
+    canCluster,
+    map,
+    portalEntries,
+    hasValidVenue,
+    venueLat,
+    venueLng,
+    venueTitle,
+    prefersReducedMotion,
+  ]);
+
+  // Update marker icon highlight state without recreating the cluster group
+  useEffect(() => {
+    if (!canCluster) return;
+    for (const [id, entry] of markersByIdRef.current.entries()) {
+      const isSelected = selectedAttractionId === id;
+      if (typeof entry.marker.setIcon === 'function') {
+        entry.marker.setIcon(getAttractionMarkerIcon(entry.attraction, isSelected));
+      }
+      if (typeof entry.marker.setZIndexOffset === 'function') {
+        entry.marker.setZIndexOffset(isSelected ? 1000 : 0);
+      }
+    }
+  }, [canCluster, selectedAttractionId, portalEntries]);
+
+  // Focus pin and expand any cluster when requested from a card's "Show on map" button
+  useEffect(() => {
+    if (!canCluster || !selectionRequest) return;
+    const clusterGroup = clusterGroupRef.current;
+    const entry = markersByIdRef.current.get(selectionRequest.id);
+    if (!clusterGroup || !entry) return;
+
+    if (typeof clusterGroup.zoomToShowLayer === 'function') {
+      clusterGroup.zoomToShowLayer(entry.marker, () => {
+        entry.marker.openPopup();
+      });
+    } else {
+      entry.marker.openPopup();
+    }
+  }, [canCluster, selectionRequest]);
+
+  if (!canCluster) {
+    return (
+      <>
+        {hasValidVenue && (
+          <Marker
+            key="__wedding_venue_pin__"
+            position={[venue!.latitude as number, venue!.longitude as number]}
+            icon={createVenueMarkerIcon(`Wedding Venue: ${venueTitle}`)}
+          >
+            <Popup>
+              <VenuePopupContent
+                venueTitle={venueTitle}
+                venueAddress={venue?.address}
+                venueDirectionsUrl={venueDirectionsUrl}
+              />
+            </Popup>
+          </Marker>
+        )}
+        {attractions.map((attraction) => {
+          const isSelected = Boolean(attraction.id && selectedAttractionId === attraction.id);
+          const icon = getAttractionMarkerIcon(attraction, isSelected);
+          return (
+            <Marker
+              key={attraction.id || attraction.name}
+              position={[attraction.latitude, attraction.longitude]}
+              icon={icon}
+            >
+              <Popup>
+                <AttractionPopupContent
+                  attraction={attraction}
+                  venueCoords={venueCoords}
+                  onViewCard={onViewCard}
+                />
+              </Popup>
+            </Marker>
+          );
+        })}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {portalEntries.map((entry) =>
+        createPortal(
+          entry.isVenue ? (
+            <VenuePopupContent
+              venueTitle={venueTitle}
+              venueAddress={venue?.address}
+              venueDirectionsUrl={venueDirectionsUrl}
+            />
+          ) : entry.attraction ? (
+            <AttractionPopupContent
+              attraction={entry.attraction}
+              venueCoords={venueCoords}
+              onViewCard={onViewCard}
+            />
+          ) : null,
+          entry.container,
+          entry.key
+        )
+      )}
+    </>
+  );
+};
+
 const MapPanControls: React.FC = () => {
   const map = useMap();
   const prefersReducedMotion = useReducedMotion();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth < MOBILE_PAN_COLLAPSE_BREAKPOINT_PX;
+  });
+  const [isExpanded, setIsExpanded] = useState(false);
+
+  useEffect(() => {
+    const handleResize = () => {
+      const narrow = window.innerWidth < MOBILE_PAN_COLLAPSE_BREAKPOINT_PX;
+      setIsNarrowViewport(narrow);
+      if (!narrow) {
+        setIsExpanded(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -449,7 +860,7 @@ const MapPanControls: React.FC = () => {
     if (typeof L.DomEvent.disableScrollPropagation === 'function') {
       L.DomEvent.disableScrollPropagation(container);
     }
-  }, []);
+  }, [isNarrowViewport, isExpanded]);
 
   const stopEventPropagation = (e: React.SyntheticEvent) => {
     e.stopPropagation();
@@ -465,12 +876,39 @@ const MapPanControls: React.FC = () => {
   const buttonClassName =
     'pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg border border-gray-400 bg-white/95 text-gray-900 shadow-md transition-colors hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,#B91C1C)] focus-visible:ring-offset-1 dark:border-gray-500 dark:bg-gray-900/95 dark:text-gray-100 dark:hover:bg-gray-800';
 
+  if (isNarrowViewport && !isExpanded) {
+    return (
+      <div
+        ref={containerRef}
+        className="pointer-events-none absolute top-3 right-3 z-[650]"
+      >
+        <button
+          type="button"
+          aria-label="Open map pan controls"
+          aria-expanded={false}
+          aria-controls="map-pan-controls-panel"
+          className={`${buttonClassName} rounded-full`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsExpanded(true);
+          }}
+          onDoubleClick={stopEventPropagation}
+          onPointerDown={stopEventPropagation}
+          onMouseDown={stopEventPropagation}
+        >
+          <Icon name="Map" size={18} />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={containerRef}
+      id="map-pan-controls-panel"
       role="group"
       aria-label="Map pan controls"
-      className="pointer-events-none absolute top-3 right-3 z-[1000] grid grid-cols-3 gap-1"
+      className="pointer-events-none absolute top-3 right-3 z-[650] grid grid-cols-3 gap-1"
     >
       <div aria-hidden="true" />
       <button
@@ -496,7 +934,26 @@ const MapPanControls: React.FC = () => {
       >
         <Icon name="ArrowLeft" size={18} />
       </button>
-      <div aria-hidden="true" />
+      {isNarrowViewport ? (
+        <button
+          type="button"
+          aria-label="Close map pan controls"
+          aria-expanded={true}
+          aria-controls="map-pan-controls-panel"
+          className={buttonClassName}
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsExpanded(false);
+          }}
+          onDoubleClick={stopEventPropagation}
+          onPointerDown={stopEventPropagation}
+          onMouseDown={stopEventPropagation}
+        >
+          <Icon name="X" size={18} />
+        </button>
+      ) : (
+        <div aria-hidden="true" />
+      )}
       <button
         type="button"
         aria-label="Pan map east"
@@ -531,36 +988,47 @@ const MapPanControls: React.FC = () => {
  * @property {AttractionDTO[]} attractions - An array of attraction objects to be displayed as markers on the map.
  * @property {[number, number]} [defaultCenter] - Default center coordinates [latitude, longitude] fallback.
  * @property {VenueMapPin | null} [venue] - Optional primary wedding venue marker details.
+ * @property {string | null} [selectedAttractionId] - Currently selected attraction ID for pin highlighting.
+ * @property {MapSelectionRequest | null} [selectionRequest] - Imperative request to focus and open a pin's popup.
+ * @property {(attractionId: string | null) => void} [onSelectAttraction] - Callback when a marker is clicked on the map.
+ * @property {(attractionId: string) => void} [onViewCard] - Callback when "View card" is clicked in an attraction popup.
  */
 interface ThingsToDoMapProps {
   attractions: AttractionDTO[];
   defaultCenter?: [number, number];
   venue?: VenueMapPin | null;
+  selectedAttractionId?: string | null;
+  selectionRequest?: MapSelectionRequest | null;
+  onSelectAttraction?: (attractionId: string | null) => void;
+  onViewCard?: (attractionId: string) => void;
 }
 
 /**
  * @function ThingsToDoMap
- * @description A React component that displays a Leaflet map with markers for the wedding venue and attractions.
+ * @description A React component that displays a Leaflet map with clustered markers for the wedding venue and attractions.
  * Filters out invalid (0, 0) coordinates and renders an empty placeholder when no valid coordinates exist.
  */
 const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
   attractions,
   defaultCenter = [0.0, 0.0],
   venue,
+  selectedAttractionId,
+  selectionRequest,
+  onSelectAttraction,
+  onViewCard,
 }) => {
   const { resolvedTheme } = useTheme();
+
+  const hasValidDefaultCenter = hasValidCoordinates(defaultCenter?.[0], defaultCenter?.[1]);
+  const hasValidVenue = Boolean(venue && hasValidCoordinates(venue.latitude, venue.longitude));
+  const { validAttractions, centroid } = useMemo(
+    () => calculateBoundsAndCentroid(attractions, defaultCenter, venue),
+    [attractions, defaultCenter, venue]
+  );
 
   if (typeof window === 'undefined') {
     return null;
   }
-
-  const hasValidDefaultCenter = hasValidCoordinates(defaultCenter?.[0], defaultCenter?.[1]);
-  const hasValidVenue = Boolean(venue && hasValidCoordinates(venue.latitude, venue.longitude));
-  const { validAttractions, centroid } = calculateBoundsAndCentroid(
-    attractions,
-    defaultCenter,
-    venue
-  );
 
   if (validAttractions.length === 0 && !hasValidVenue && !hasValidDefaultCenter) {
     return (
@@ -617,6 +1085,11 @@ const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
       directions: venue?.address || venueTitle,
     })
     : undefined;
+  const venueCoords: LatLonCoordinates | null = hasValidVenue
+    ? { latitude: venue!.latitude, longitude: venue!.longitude }
+    : hasValidDefaultCenter
+      ? { latitude: defaultCenter[0], longitude: defaultCenter[1] }
+      : null;
 
   return (
     <MapContainer
@@ -632,62 +1105,18 @@ const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
         url={tileUrl}
         attribution={tileAttribution}
       />
-      {hasValidVenue && (
-        <Marker
-          key="__wedding_venue_pin__"
-          position={[venue!.latitude as number, venue!.longitude as number]}
-          icon={createVenueMarkerIcon(`Wedding Venue: ${venueTitle}`)}
-        >
-          <Popup>
-            <div className="space-y-1">
-              <div className="text-xs font-semibold uppercase tracking-wide text-secondary">
-                Wedding Venue
-              </div>
-              <b>{venueTitle}</b>
-              {venue?.address && isNonPlaceholderVenueText(venue.address) && (
-                <div>{venue.address}</div>
-              )}
-              {venueDirectionsUrl && (
-                <div>
-                  <AccessibleExternalLink
-                    href={venueDirectionsUrl}
-                    srContext={`to ${venueTitle}`}
-                  >
-                    Directions
-                  </AccessibleExternalLink>
-                </div>
-              )}
-            </div>
-          </Popup>
-        </Marker>
-      )}
-      {validAttractions.map((attraction) => {
-        const directionsUrl = resolveDirectionsUrl(attraction);
-        const icon = createMapMarkerIcon(attraction.name);
-
-        return (
-          <Marker
-            key={attraction.id || attraction.name}
-            position={[attraction.latitude, attraction.longitude]}
-            icon={icon}
-          >
-            <Popup>
-              <b>{attraction.name}</b>
-              {directionsUrl && (
-                <>
-                  <br />
-                  <AccessibleExternalLink
-                    href={directionsUrl}
-                    aria-label={`Directions to ${attraction.name}`}
-                  >
-                    Directions
-                  </AccessibleExternalLink>
-                </>
-              )}
-            </Popup>
-          </Marker>
-        );
-      })}
+      <ClusteredMarkers
+        attractions={validAttractions}
+        hasValidVenue={hasValidVenue}
+        venue={venue}
+        venueTitle={venueTitle}
+        venueDirectionsUrl={venueDirectionsUrl}
+        venueCoords={venueCoords}
+        selectedAttractionId={selectedAttractionId}
+        selectionRequest={selectionRequest}
+        onSelectAttraction={onSelectAttraction}
+        onViewCard={onViewCard}
+      />
     </MapContainer>
   );
 };

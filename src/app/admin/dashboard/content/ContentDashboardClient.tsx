@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
 import {
@@ -1214,6 +1215,15 @@ function ContentDashboardContent({
 
               {selectedType === 'Logistics' && (
                 <div className="space-y-4 p-4 rounded-lg bg-gray-50 dark:bg-gray-700/40 border border-gray-200 dark:border-gray-600">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-300">
+                    <span>Travel logistics cards also appear on the Things to Do page.</span>
+                    <Link
+                      href="/admin/dashboard/attractions?tab=travel"
+                      className="font-semibold text-primary hover:underline"
+                    >
+                      Open unified Travel Advice &amp; Logistics in Attractions Studio →
+                    </Link>
+                  </div>
                   <div className="grid sm:grid-cols-2 gap-4">
                     <FormGroup>
                       <Label htmlFor="logistics-title-input">Section Title</Label>
@@ -1628,6 +1638,20 @@ function ContentDashboardContent({
               );
             })}
           </div>
+
+          {resolvedActiveFilter === 'Logistics' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-4 py-2.5 text-sm">
+              <span className="text-gray-700 dark:text-gray-300">
+                Edit travel advice, logistics cards, hotels, and local attractions together in one place.
+              </span>
+              <Link
+                href="/admin/dashboard/attractions?tab=travel"
+                className="font-semibold text-primary hover:underline"
+              >
+                Manage in Attractions Studio →
+              </Link>
+            </div>
+          )}
 
           {selectableFilteredIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 px-4 py-2.5">

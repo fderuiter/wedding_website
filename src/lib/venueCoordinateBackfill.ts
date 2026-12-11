@@ -83,13 +83,15 @@ export function scheduleVenueCoordinateBackfill(
       });
 
       if (result.count > 0) {
-        try {
-          revalidatePath('/things-to-do');
-        } catch (revalidateErr) {
-          logger.warn(
-            'Failed to revalidate /things-to-do after venue coordinate backfill:',
-            revalidateErr instanceof Error ? revalidateErr.message : String(revalidateErr)
-          );
+        for (const path of ['/things-to-do', '/'] as const) {
+          try {
+            revalidatePath(path);
+          } catch (revalidateErr) {
+            logger.warn(
+              `Failed to revalidate ${path} after venue coordinate backfill:`,
+              revalidateErr instanceof Error ? revalidateErr.message : String(revalidateErr)
+            );
+          }
         }
       }
     } catch (err) {
