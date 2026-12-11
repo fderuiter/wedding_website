@@ -1,6 +1,7 @@
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import RegistryCard from '../RegistryCard';
 import RegistryItemCard from '../RegistryItemCard';
+import { GuestSessionProvider } from '../../context/GuestSessionContext';
 import RegistryItemForm from '../RegistryItemForm';
 import { RegistryPreviewTable, type PreviewRegistryItem } from '../RegistryPreviewTable';
 import RegistryPage from '../../pages/index';
@@ -145,20 +146,22 @@ describe('Group Gifting Disabled UI Projection & Admin Warnings', () => {
       );
 
       render(
-        <RegistryItemCard
-          item={{
-            ...baseCashFundItem,
-            paymentHandle: null,
-            paymentHandleType: null,
-          }}
-          onClose={jest.fn()}
-          onContribute={jest.fn().mockResolvedValue(undefined)}
-          groupGiftingEnabled={true}
-          cardCheckoutEnabled={true}
-          stripePublishableKey="pk_test_valid_publishable_key_1234567890"
-          defaultPaymentHandleType={null}
-          defaultPaymentHandle={null}
-        />
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+          <RegistryItemCard
+            item={{
+              ...baseCashFundItem,
+              paymentHandle: null,
+              paymentHandleType: null,
+            }}
+            onClose={jest.fn()}
+            onContribute={jest.fn().mockResolvedValue(undefined)}
+            groupGiftingEnabled={true}
+            cardCheckoutEnabled={true}
+            stripePublishableKey="pk_test_valid_publishable_key_1234567890"
+            defaultPaymentHandleType={null}
+            defaultPaymentHandle={null}
+          />
+        </GuestSessionProvider>
       );
 
       fireEvent.click(screen.getByRole('button', { name: '$100' }));

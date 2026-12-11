@@ -10,7 +10,7 @@ import { ThemeProvider } from '@/components/ThemeProvider';
 import RegistryItemCard from '../RegistryItemCard'; // Adjust the import path as necessary
 import { RegistryItem } from '@/features/registry';
 import { GuestSessionProvider } from '../../context/GuestSessionContext';
-import { apiClient } from '@/lib/apiClient';
+import { apiClient, ApiError } from '@/lib/apiClient';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { createMockMedia } from '@/testing/factories/mediaFactory';
 import { createMockContributor, createMockRegistryItem } from '@/testing/factories/registryFactory';
@@ -2853,6 +2853,444 @@ describe('RegistryItemCard Component', () => {
       await waitFor(() => {
         expect(onClose).toHaveBeenCalledTimes(1);
       });
+    });
+  });
+
+  describe('PaymentIntent sync gating and inline sign-in recovery', () => {
+    const createCardContributeSpy = () => {
+      const spy = jest.fn().mockResolvedValue(undefined);
+      const handler = (
+        itemId: string,
+        name: string,
+        amount: number,
+        code?: string,
+        message?: string,
+        coverFee?: boolean,
+        email?: string,
+        paymentIntentId?: string,
+        orderDetails?: unknown,
+        addressDetails?: unknown,
+        clientSecret?: string
+      ) =>
+        spy(
+          itemId,
+          name,
+          amount,
+          code,
+          message,
+          coverFee,
+          email,
+          paymentIntentId,
+          orderDetails,
+          addressDetails,
+          clientSecret
+        );
+      return { spy, handler };
+    };
+
+    const dualModeCashFund: RegistryItem = createMockRegistryItem({
+      id: 'honeymoon-fund-card',
+      name: 'Honeymoon Fund',
+      description: 'Contribute toward our coastal getaway.',
+      price: 2500,
+      itemType: 'CASH_FUND',
+      isGroupGift: true,
+      purchased: false,
+      amountContributed: 1200,
+      contributors: [],
+      paymentHandleType: 'Venmo',
+      paymentHandle: '@couple-venmo',
+    });
+
+    it('triggers zero premature POST /api/registry/payment-intent requests when unauthenticated in card mode', async () => {
+      jest.useFakeTimers();
+      try {
+        (apiClient.post as jest.Mock).mockResolvedValue({
+          paymentIntentId: 'pi_should_not_fire',
+          clientSecret: 'pi_should_not_fire_secret',
+          amount: 100,
+          feeAmount: 0,
+        });
+
+        render(
+          <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: false }}>
+            <Overlay isOpen={true} onClose={mockOnClose}>
+              <RegistryItemCard
+                item={dualModeCashFund}
+                onClose={mockOnClose}
+                onContribute={mockOnContribute}
+                cardCheckoutEnabled={true}
+                stripePublishableKey="pk_test_51MockValidPublishableKey1234567890"
+                giftAccessTier="PASSCODE_GUESTS"
+              />
+            </Overlay>
+          </GuestSessionProvider>
+        );
+
+        fireEvent.click(screen.getByRole('radio', { name: /Card Checkout/i }));
+        fireEvent.click(screen.getByRole('button', { name: '$100' }));
+
+        jest.advanceTimersByTime(500);
+        await Promise.resolve();
+
+        expect(apiClient.post).not.toHaveBeenCalledWith(
+          '/api/registry/payment-intent',
+          expect.anything()
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('shows upfront PASSCODE_GUESTS access notice with sign-in link on both cash funds and physical gifts and hides it for authorized guests', async () => {
+      const { container, rerender } = render(
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: false }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={dualModeCashFund}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+              cardCheckoutEnabled={true}
+              stripePublishableKey="pk_test_51MockValidPublishableKey1234567890"
+              giftAccessTier="PASSCODE_GUESTS"
+            />
+          </Overlay>
+        </GuestSessionProvider>
+      );
+
+      fireEvent.click(screen.getByRole('radio', { name: /Card Checkout/i }));
+
+      const cashNotice = screen.getByTestId('passcode-guests-access-notice');
+      expect(cashNotice).toHaveAttribute('role', 'status');
+      expect(cashNotice).toHaveTextContent(
+        /Sign in or verify your invitation code to pay by card/i
+      );
+      const cashLink = within(cashNotice).getByRole('link', {
+        name: /Sign in with Wedding Passcode/i,
+      });
+      expect(cashLink).toHaveAttribute('href', '/guest/login?callbackUrl=/registry');
+      expect(await axe(container)).toHaveNoViolations();
+
+      // Physical gift also renders the upfront notice when unauthenticated
+      rerender(
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: false }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={mockSingleItem}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+              giftAccessTier="PASSCODE_GUESTS"
+            />
+          </Overlay>
+        </GuestSessionProvider>
+      );
+
+      const physicalNotice = screen.getByTestId('passcode-guests-access-notice');
+      expect(physicalNotice).toHaveAttribute('role', 'status');
+      expect(
+        within(physicalNotice).getByRole('link', { name: /Sign in with Wedding Passcode/i })
+      ).toHaveAttribute('href', '/guest/login?callbackUrl=/registry');
+
+      // Hidden when guest has an active passcode session (mount fresh provider since initialSession initializes on mount)
+      rerender(
+        <GuestSessionProvider
+          key="passcode-session"
+          initialSession={{ isVerified: false, hasPasscodeSession: true }}
+        >
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={mockSingleItem}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+              giftAccessTier="PASSCODE_GUESTS"
+            />
+          </Overlay>
+        </GuestSessionProvider>
+      );
+
+      expect(screen.queryByTestId('passcode-guests-access-notice')).not.toBeInTheDocument();
+    });
+
+    it('gates sync under INVITED_HOUSEHOLDS until invitation code verifies, then syncs PaymentIntent and completes card checkout', async () => {
+      const cardOnlyFund: RegistryItem = {
+        ...dualModeCashFund,
+        id: 'invited-households-fund',
+        paymentHandleType: null,
+        paymentHandle: null,
+      };
+      const { spy: onCardContributeSpy, handler: onCardContribute } = createCardContributeSpy();
+
+      (apiClient.post as jest.Mock).mockImplementation((url: string) => {
+        if (url === '/api/registry/validate-code') {
+          return Promise.resolve({
+            valid: true,
+            code: 'HOUSE123',
+            guestName: 'Morgan Household',
+            email: 'morgan@example.com',
+          });
+        }
+        if (url === '/api/registry/payment-intent') {
+          return Promise.resolve({
+            paymentIntentId: 'pi_invited_123',
+            clientSecret: 'pi_invited_123_secret',
+            amount: 100,
+            feeAmount: 0,
+          });
+        }
+        return Promise.resolve({});
+      });
+
+      render(
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={cardOnlyFund}
+              onClose={mockOnClose}
+              onContribute={onCardContribute}
+              cardCheckoutEnabled={true}
+              stripePublishableKey="pk_test_51MockValidPublishableKey1234567890"
+              giftAccessTier="INVITED_HOUSEHOLDS"
+            />
+          </Overlay>
+        </GuestSessionProvider>
+      );
+
+      // Even with a passcode session, INVITED_HOUSEHOLDS must not sync PaymentIntent prematurely
+      expect(screen.getByTestId('invited-households-access-notice')).toBeInTheDocument();
+      expect(screen.queryByTestId('passcode-guests-access-notice')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: '$100' }));
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(apiClient.post).not.toHaveBeenCalledWith(
+        '/api/registry/payment-intent',
+        expect.anything()
+      );
+
+      // Verify invitation code -> locks code and triggers PaymentIntent sync
+      fireEvent.change(screen.getByPlaceholderText('ABCDEF12'), {
+        target: { value: 'HOUSE123' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+      await screen.findByText(/Code verified!/i);
+
+      await waitFor(() => {
+        expect(apiClient.post).toHaveBeenCalledWith(
+          '/api/registry/payment-intent',
+          expect.objectContaining({
+            itemId: 'invited-households-fund',
+            amount: 100,
+          })
+        );
+      });
+
+      const submitBtn = screen.getByRole('button', { name: 'Submit Contribution' });
+      expect(submitBtn).not.toBeDisabled();
+      fireEvent.click(submitBtn);
+
+      await waitFor(() => {
+        expect(onCardContributeSpy).toHaveBeenCalledWith(
+          'invited-households-fund',
+          'Morgan Household',
+          100,
+          'HOUSE123',
+          undefined,
+          false,
+          'morgan@example.com',
+          'pi_test_mock_intent',
+          undefined,
+          undefined,
+          'pi_invited_123_secret'
+        );
+      });
+    });
+
+    it('displays server 403 message with keyboard-focusable sign-in link and clears stale 403 error after invitation code verification', async () => {
+      const cardOnlyFund: RegistryItem = {
+        ...dualModeCashFund,
+        id: 'passcode-403-recovery-fund',
+        paymentHandleType: null,
+        paymentHandle: null,
+      };
+      const { spy: onCardContributeSpy, handler: onCardContribute } = createCardContributeSpy();
+
+      const server403Message =
+        'Please sign in with the wedding passcode or verify your household invitation code before making a card contribution.';
+      let allowPaymentIntent = false;
+
+      (apiClient.post as jest.Mock).mockImplementation((url: string) => {
+        if (url === '/api/registry/validate-code') {
+          allowPaymentIntent = true;
+          return Promise.resolve({
+            valid: true,
+            code: 'RECOVER9',
+            guestName: 'Taylor Guest',
+            email: 'taylor@example.com',
+          });
+        }
+        if (url === '/api/registry/payment-intent') {
+          if (!allowPaymentIntent) {
+            return Promise.reject(new ApiError(403, server403Message));
+          }
+          return Promise.resolve({
+            paymentIntentId: 'pi_recovered_456',
+            clientSecret: 'pi_recovered_456_secret',
+            amount: 100,
+            feeAmount: 0,
+          });
+        }
+        return Promise.resolve({});
+      });
+
+      render(
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={cardOnlyFund}
+              onClose={mockOnClose}
+              onContribute={onCardContribute}
+              cardCheckoutEnabled={true}
+              stripePublishableKey="pk_test_51MockValidPublishableKey1234567890"
+              giftAccessTier="PASSCODE_GUESTS"
+            />
+          </Overlay>
+        </GuestSessionProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '$100' }));
+
+      // Server rejects PaymentIntent sync with 403 -> alert message + sign-in link shown, submit disabled
+      const alertMessage = await screen.findByRole('alert');
+      expect(alertMessage).toHaveTextContent(server403Message);
+
+      const recoveryLink = screen.getByTestId('submission-error-passcode-signin-link');
+      expect(recoveryLink).toHaveTextContent('Sign in with Wedding Passcode');
+      expect(recoveryLink).toHaveAttribute('href', '/guest/login?callbackUrl=/registry');
+      recoveryLink.focus();
+      expect(document.activeElement).toBe(recoveryLink);
+
+      expect(screen.getByRole('button', { name: 'Submit Contribution' })).toBeDisabled();
+
+      // Verifying an invitation code clears paymentIntentError, retries PaymentIntent sync, and re-enables Submit
+      fireEvent.change(screen.getByPlaceholderText('ABCDEF12'), {
+        target: { value: 'RECOVER9' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+      await screen.findByText(/Code verified!/i);
+
+      await waitFor(() => {
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Submit Contribution' })).not.toBeDisabled();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Submit Contribution' }));
+
+      await waitFor(() => {
+        expect(onCardContributeSpy).toHaveBeenCalledWith(
+          'passcode-403-recovery-fund',
+          'Taylor Guest',
+          100,
+          'RECOVER9',
+          undefined,
+          false,
+          'taylor@example.com',
+          'pi_test_mock_intent',
+          undefined,
+          undefined,
+          'pi_recovered_456_secret'
+        );
+      });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('verifies an unverified invitation code on direct card submit before stale paymentIntentError blocks submission', async () => {
+      const cardOnlyFund: RegistryItem = {
+        ...dualModeCashFund,
+        id: 'direct-submit-verify-fund',
+        paymentHandleType: null,
+        paymentHandle: null,
+      };
+      const { spy: onCardContributeSpy, handler: onCardContribute } = createCardContributeSpy();
+
+      const server403Message =
+        'Please sign in with the wedding passcode or verify your household invitation code before making a card contribution.';
+      let codeVerified = false;
+
+      (apiClient.post as jest.Mock).mockImplementation((url: string) => {
+        if (url === '/api/registry/validate-code') {
+          codeVerified = true;
+          return Promise.resolve({
+            valid: true,
+            code: 'DIRECT77',
+            guestName: 'Jordan Direct',
+            email: 'jordan@example.com',
+          });
+        }
+        if (url === '/api/registry/payment-intent') {
+          if (!codeVerified) {
+            return Promise.reject(new ApiError(403, server403Message));
+          }
+          return Promise.resolve({
+            paymentIntentId: 'pi_direct_789',
+            clientSecret: 'pi_direct_789_secret',
+            amount: 50,
+            feeAmount: 0,
+          });
+        }
+        return Promise.resolve({});
+      });
+
+      render(
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={cardOnlyFund}
+              onClose={mockOnClose}
+              onContribute={onCardContribute}
+              cardCheckoutEnabled={true}
+              stripePublishableKey="pk_test_51MockValidPublishableKey1234567890"
+              giftAccessTier="PASSCODE_GUESTS"
+            />
+          </Overlay>
+        </GuestSessionProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '$50' }));
+      const alertMessage = await screen.findByRole('alert');
+      expect(alertMessage).toHaveTextContent(server403Message);
+
+      // Type invitation code WITHOUT clicking Verify, then click Submit directly
+      fireEvent.change(screen.getByPlaceholderText('ABCDEF12'), {
+        target: { value: 'DIRECT77' },
+      });
+
+      const submitBtn = screen.getByRole('button', { name: 'Submit Contribution' });
+      expect(submitBtn).not.toBeDisabled();
+      fireEvent.click(submitBtn);
+
+      await waitFor(() => {
+        expect(apiClient.post).toHaveBeenCalledWith(
+          '/api/registry/validate-code',
+          { code: 'DIRECT77' },
+          expect.anything()
+        );
+      });
+
+      await waitFor(() => {
+        expect(onCardContributeSpy).toHaveBeenCalledWith(
+          'direct-submit-verify-fund',
+          'Jordan Direct',
+          50,
+          'DIRECT77',
+          undefined,
+          false,
+          'jordan@example.com',
+          'pi_test_mock_intent',
+          undefined,
+          undefined,
+          'pi_direct_789_secret'
+        );
+      });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   });
 });

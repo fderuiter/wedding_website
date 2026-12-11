@@ -149,6 +149,26 @@ function isUnmockedFetchError(err: unknown): boolean {
   );
 }
 
+function isHttp403Error(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'status' in err &&
+    (err as { status?: unknown }).status === 403
+  );
+}
+
+function isPasscodeOrAccessSubmissionError(
+  errorMessage: string | null,
+  has403Status: boolean
+): boolean {
+  if (!errorMessage) return false;
+  if (has403Status) return true;
+  return /wedding passcode|sign in with.*passcode|household invitation code|access denied|forbidden/i.test(
+    errorMessage
+  );
+}
+
 /**
  * Child component rendered strictly inside <Elements> when Card Checkout mode is active.
  */
@@ -607,11 +627,34 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       ? redirectRecoveryError
       : null;
 
-  const [paymentIntentError, setPaymentIntentError] = useState<string | null>(null);
+  const canSyncCardPaymentIntent =
+    isDemoMode ||
+    isAdmin ||
+    isCodeLocked ||
+    (effectiveGiftAccessTier === 'PASSCODE_GUESTS' && hasPasscodeSession);
+  const guestVerificationKey = `${item.id}:${isCardMode ? 'card' : 'other'}:${isCodeLocked}:${hasPasscodeSession}:${canSyncCardPaymentIntent}`;
+  const [paymentIntentErrorState, setPaymentIntentErrorState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const paymentIntentError =
+    paymentIntentErrorState && paymentIntentErrorState.key === guestVerificationKey
+      ? paymentIntentErrorState.message
+      : null;
+  const setPaymentIntentError = React.useCallback(
+    (message: string | null) => {
+      setPaymentIntentErrorState(message ? { key: guestVerificationKey, message } : null);
+    },
+    [guestVerificationKey]
+  );
   const paymentIntentErrorRef = useRef<string | null>(null);
+  const [isSubmissionAccessDenied, setIsSubmissionAccessDenied] = useState(false);
+  const hasUnverifiedInvitationCode = Boolean(invitationCode.trim()) && !isCodeLocked;
   const isBusy = isSubmitting || isCardProcessing;
   const isEffectiveSubmitDisabled =
-    isSubmitDisabled || isCardProcessing || (isCardMode && Boolean(paymentIntentError));
+    isSubmitDisabled ||
+    isCardProcessing ||
+    (isCardMode && Boolean(paymentIntentError) && !hasUnverifiedInvitationCode);
 
   // Stripe PaymentIntent state (only used in Card Checkout mode, scoped by item.id)
   const [paymentIntentData, setPaymentIntentData] = useState<{
@@ -626,6 +669,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     setSelectedModeOverride({ key: modeBaseKey, mode });
     paymentIntentErrorRef.current = null;
     setPaymentIntentError(null);
+    setIsSubmissionAccessDenied(false);
     setSubmissionError(null);
     if (redirectRecoveryError) {
       setDismissedRecoveryMessage(redirectRecoveryError);
@@ -737,14 +781,32 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       setPaymentIntentData((prev) => (prev === null ? prev : null));
       paymentIntentErrorRef.current = null;
       setPaymentIntentError(null);
+      setIsSubmissionAccessDenied(false);
     }
-  }, [item.id, isCardMode]);
+  }, [item.id, isCardMode, setPaymentIntentError]);
 
-  // Sync PaymentIntent pricing dynamically only when Card Checkout mode is active
+  // Clear stale PaymentIntent refs and submission error whenever guest verification state changes
+  const prevGuestVerificationKeyRef = useRef(guestVerificationKey);
+  useEffect(() => {
+    if (prevGuestVerificationKeyRef.current !== guestVerificationKey) {
+      prevGuestVerificationKeyRef.current = guestVerificationKey;
+      const hadPaymentIntentError = Boolean(paymentIntentErrorRef.current);
+      paymentIntentErrorRef.current = null;
+      if (hadPaymentIntentError) {
+        setSubmissionError(null);
+      }
+      if (!canSyncCardPaymentIntent) {
+        syncedPaymentIntentRef.current = null;
+      }
+    }
+  }, [guestVerificationKey, canSyncCardPaymentIntent, setSubmissionError]);
+
+  // Sync PaymentIntent pricing dynamically only when Card Checkout mode is active and guest is authorized
   useEffect(() => {
     if (
       isDemoMode ||
       !isCardMode ||
+      !canSyncCardPaymentIntent ||
       isSampleLocked ||
       item.purchased ||
       isSubmitting ||
@@ -799,6 +861,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
           const prevIntentError = paymentIntentErrorRef.current;
           paymentIntentErrorRef.current = null;
           setPaymentIntentError(null);
+          setIsSubmissionAccessDenied(false);
           if (prevIntentError) {
             setSubmissionError(null);
           }
@@ -875,6 +938,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               : 'Unable to initialize card checkout right now. Please try again.';
           paymentIntentErrorRef.current = errorMessage;
           setPaymentIntentError(errorMessage);
+          setIsSubmissionAccessDenied(isHttp403Error(err));
           setSubmissionError(errorMessage);
           setModalStatusMessage(errorMessage);
         }
@@ -899,8 +963,12 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     isSubmitting,
     isConfirmedSuccess,
     isCardMode,
+    canSyncCardPaymentIntent,
+    isCodeLocked,
+    hasPasscodeSession,
     baseContributionAmount,
     effectiveCoverFee,
+    setPaymentIntentError,
     setSubmissionError,
   ]);
 
@@ -924,12 +992,6 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       return;
     }
 
-    if (isCardMode && paymentIntentError) {
-      setSubmissionError(paymentIntentError);
-      setModalStatusMessage(paymentIntentError);
-      return;
-    }
-
     if (isDirectMode) {
       const wasConfirmed = transferConfirmed;
       setConfirmedDirectTransferKey(wasConfirmed ? item.id : null);
@@ -940,7 +1002,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       return;
     }
 
-    // Card Checkout mode: verify any unverified invitation code first, then validate fields
+    // Card Checkout mode: verify any unverified invitation code first, then clear stale access errors and validate fields
     const trimmedCardCode = invitationCode.trim().toUpperCase();
     if (requireInvitationCode && !isCodeLocked && !trimmedCardCode) {
       setCodeError(
@@ -960,6 +1022,18 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
           email,
         };
     if (!verifiedIdentity.ok) {
+      return;
+    }
+
+    if (trimmedCardCode && !isCodeLocked) {
+      paymentIntentErrorRef.current = null;
+      setPaymentIntentError(null);
+      setIsSubmissionAccessDenied(false);
+    }
+
+    if (isCardMode && paymentIntentErrorRef.current) {
+      setSubmissionError(paymentIntentErrorRef.current);
+      setModalStatusMessage(paymentIntentErrorRef.current);
       return;
     }
 
@@ -1022,6 +1096,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       syncTimerRef.current = null;
     }
 
+    setIsSubmissionAccessDenied(false);
     setSubmissionError(null);
     setIsCardProcessing(true);
 
@@ -1218,6 +1293,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               (err as { message: string }).message
             ? (err as { message: string }).message
             : 'Payment processing failed. Please try again.';
+      setIsSubmissionAccessDenied(isHttp403Error(err));
       setSubmissionError(errorMessage);
     } finally {
       setIsCardProcessing(false);
@@ -1505,6 +1581,31 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   };
 
   const isClaimedReadOnly = (item.purchased || isFullyFunded) && !isConfirmedSuccess;
+  const showShippingPasscodeSignInPrompt =
+    !isFund &&
+    !isClaimedReadOnly &&
+    !isSampleLocked &&
+    !hasFormattedShipping &&
+    resolvedHasShippingAddress &&
+    effectiveShippingDisclosureTier === 'PASSCODE_GUESTS';
+  const hasUpfrontShippingSignInLink =
+    showShippingPasscodeSignInPrompt ||
+    (!isFund &&
+      !isClaimedReadOnly &&
+      !isSampleLocked &&
+      !hasFormattedShipping &&
+      resolvedHasShippingAddress &&
+      effectiveShippingDisclosureTier === 'POST_CLAIM_ONLY' &&
+      !hasPasscodeSession &&
+      !isCodeLocked &&
+      effectiveGiftAccessTier === 'PASSCODE_GUESTS');
+  const showPasscodeGuestsAccessNotice =
+    !isDemoMode &&
+    !isAdmin &&
+    !isCodeLocked &&
+    !hasPasscodeSession &&
+    effectiveGiftAccessTier === 'PASSCODE_GUESTS' &&
+    !hasUpfrontShippingSignInLink;
   const showDirectTransferDetails =
     effectiveGroupGiftingEnabled &&
     hasPaymentHandle &&
@@ -2292,6 +2393,38 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
               </p>
             </div>
           )}
+          {showPasscodeGuestsAccessNotice && (
+            <div
+              role="status"
+              data-testid="passcode-guests-access-notice"
+              className="mb-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2">
+                <Icon
+                  name="Info"
+                  className="w-4 h-4 shrink-0 mt-0.5 text-amber-800 dark:text-amber-300"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5">
+                  <p className="font-semibold">
+                    {isCardMode
+                      ? 'Sign in or verify your invitation code to pay by card'
+                      : 'Sign in or verify your invitation code to claim or contribute'}
+                  </p>
+                  <p className="text-amber-900/90 dark:text-amber-200">
+                    Helps us keep guest contributions secure and tied to your RSVP.
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/guest/login?callbackUrl=/registry"
+                data-testid="passcode-guests-signin-link"
+                className="inline-flex items-center font-semibold text-primary underline underline-offset-2 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded whitespace-nowrap shrink-0"
+              >
+                Sign in with Wedding Passcode
+              </Link>
+            </div>
+          )}
           <FormGroup
             required={requireInvitationCode}
             state={codeError ? 'error' : isCodeLocked ? 'success' : 'default'}
@@ -2892,6 +3025,17 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
           {submissionError && (
             <FormGroup state="error" className="mb-3">
               <FormMessage>{submissionError}</FormMessage>
+              {isPasscodeOrAccessSubmissionError(submissionError, isSubmissionAccessDenied) && (
+                <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+                  <Link
+                    href="/guest/login?callbackUrl=/registry"
+                    data-testid="submission-error-passcode-signin-link"
+                    className="inline-flex items-center gap-1 font-semibold text-primary underline underline-offset-2 hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
+                  >
+                    Sign in with Wedding Passcode
+                  </Link>
+                </div>
+              )}
               {(submissionError.includes('/guest/claim') ||
                 /pending.*reservation/i.test(submissionError)) && (
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
