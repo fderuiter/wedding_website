@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { ARCHETYPE_PRESETS, type ArchetypeId } from './archetypes';
 import {
   SAMPLE_SUBEVENT_ID_PREFIX,
@@ -177,6 +178,7 @@ export async function purgeSampleData() {
   });
 
   clearUploadAccessCache();
+  invalidatePhotoPollSnapshotCache();
 
   return {
     success: true,
@@ -664,6 +666,7 @@ export async function generateSampleData(
   });
 
   clearUploadAccessCache();
+  invalidatePhotoPollSnapshotCache();
 
   return {
     success: true,

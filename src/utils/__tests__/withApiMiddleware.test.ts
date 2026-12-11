@@ -1125,4 +1125,46 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
       expect(lockedRes.status).toBe(429);
     });
   });
+
+  describe('Null-body 304/204 response pass-through', () => {
+    test('passes through 304 Not Modified with empty body while preserving ETag and setting x-api-version', async () => {
+      const handler = jest.fn().mockImplementation(async () => {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ETag: 'W/"abc123"',
+            'Cache-Control': 'no-cache',
+          },
+        });
+      });
+
+      const middleware = withApiMiddleware(handler);
+      const res = await middleware(new NextRequest('http://localhost/api/photos'), {});
+
+      expect(res.status).toBe(304);
+      expect(res.headers.get('etag')).toBe('W/"abc123"');
+      expect(res.headers.get('cache-control')).toBe('no-cache');
+      expect(res.headers.get('x-api-version')).toBe('v2');
+      expect(await res.text()).toBe('');
+    });
+
+    test('passes through 204 No Content with empty body and sets x-api-version', async () => {
+      const handler = jest.fn().mockImplementation(async () => {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'x-custom-header': 'preserved',
+          },
+        });
+      });
+
+      const middleware = withApiMiddleware(handler);
+      const res = await middleware(new NextRequest('http://localhost/api/photos'), {});
+
+      expect(res.status).toBe(204);
+      expect(res.headers.get('x-custom-header')).toBe('preserved');
+      expect(res.headers.get('x-api-version')).toBe('v2');
+      expect(await res.text()).toBe('');
+    });
+  });
 });

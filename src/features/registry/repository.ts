@@ -8,6 +8,7 @@ import {
   clearUploadAccessCache,
   invalidateUploadAccessCacheForUrls,
 } from '@/lib/uploadAccessCache';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { ApiError } from '@/utils/ApiError';
 import {
   REGISTRY_DEFAULT_PAGE_LIMIT,
@@ -365,6 +366,9 @@ class RegistryRepository implements IRegistryRepository {
     });
 
     await createAuditSnapshot('RegistryItem', item.id, item, options.auditAuthor, client);
+    if (item.imageId) {
+      invalidatePhotoPollSnapshotCache();
+    }
     return RegistryItemSchema.parse(item);
   }
 
@@ -418,7 +422,10 @@ class RegistryRepository implements IRegistryRepository {
 
     const touchesLedger = touchesRegistryLedgerFields(rawUpdateData);
 
-    return runInRegistryTransaction(this.client, async (txClient: any) => {
+    const hasImageBindingChange =
+      imageId !== undefined || Boolean(imageUrl);
+
+    const updatedItem = await runInRegistryTransaction(this.client, async (txClient: any) => {
       if (touchesLedger) {
         await lockRegistryItemRows(txClient, [id]);
       }
@@ -509,6 +516,12 @@ class RegistryRepository implements IRegistryRepository {
       await createAuditSnapshot('RegistryItem', finalItem.id, finalItem, 'Guest/User', txClient);
       return finalItem;
     });
+
+    if (hasImageBindingChange) {
+      invalidatePhotoPollSnapshotCache();
+    }
+
+    return updatedItem;
   }
 
   /**
@@ -520,6 +533,9 @@ class RegistryRepository implements IRegistryRepository {
       where: { id }
     });
     await createAuditSnapshot('RegistryItem', item.id, { deleted: true, ...item }, author, this.client);
+    if (item.imageId) {
+      invalidatePhotoPollSnapshotCache();
+    }
     return RegistryItemSchema.parse(item);
   }
 

@@ -5,7 +5,20 @@ import { getAppConfig } from '@/lib/config';
 import { geocodeBestMatch } from '@/lib/geocoding';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { parseHotelCutoffDate } from '@/utils/hotelCutoff';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { AttractionInputSchema, AttractionDTO } from './schemas';
+
+function hasImageBindingInput(data: any): boolean {
+  if (!data || typeof data !== 'object') {
+    return false;
+  }
+  return (
+    'imageId' in data ||
+    'imageUrl' in data ||
+    'imageAlt' in data ||
+    'imageDecorative' in data
+  );
+}
 
 async function mapAttractionData(
   data: any,
@@ -108,14 +121,24 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
     return await mapAttractionData(data, client, author);
   }
 
+  override async create(data: any, author: string = 'Admin'): Promise<AttractionDTO> {
+    const record = await super.create(data, author);
+    if (record?.imageId || hasImageBindingInput(data)) {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return record;
+  }
+
   override async update(id: string, data: any, author: string = 'Admin'): Promise<AttractionDTO> {
-    return this.repo.transaction(async (txRepo) => {
+    let previousImageId: string | null | undefined;
+    const record = await this.repo.transaction(async (txRepo) => {
       const existing =
         typeof txRepo.findUnique === 'function'
           ? await txRepo.findUnique(id)
           : typeof this.repo.findUnique === 'function'
             ? await this.repo.findUnique(id)
             : null;
+      previousImageId = existing?.imageId;
       let updatePayload = data;
       if (
         data &&
@@ -137,9 +160,37 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
       }
       await this.validate(updatePayload, txRepo.client);
       const processedData = await mapAttractionData(updatePayload, txRepo.client, author, existing);
-      const record = await txRepo.update(id, processedData);
-      await this.createSnapshot(record.id, record, author, txRepo.client);
-      return record;
+      const updated = await txRepo.update(id, processedData);
+      await this.createSnapshot(updated.id, updated, author, txRepo.client);
+      return updated;
     });
+    if (hasImageBindingInput(data) || record?.imageId !== previousImageId) {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return record;
+  }
+
+  override async updateBatch(ids: string[], data: any, author: string = 'Admin'): Promise<AttractionDTO[]> {
+    const records = await super.updateBatch(ids, data, author);
+    if (hasImageBindingInput(data)) {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return records;
+  }
+
+  override async delete(id: string, author: string = 'Admin'): Promise<AttractionDTO> {
+    const record = await super.delete(id, author);
+    if (record?.imageId) {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return record;
+  }
+
+  override async deleteBatch(ids: string[], author: string = 'Admin'): Promise<AttractionDTO[]> {
+    const records = await super.deleteBatch(ids, author);
+    if (records.some((record) => Boolean(record?.imageId))) {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return records;
   }
 }

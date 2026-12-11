@@ -9,6 +9,7 @@ import {
   recomputeRegistryItemLedgersBatch,
   touchesRegistryLedgerFields,
 } from './repository';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 
 function hasMediaFields(data: Record<string, unknown>): boolean {
   return (
@@ -80,8 +81,14 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
     );
   }
 
+  override async create(data: any, author: string = 'Admin'): Promise<RegistryItemDTO> {
+    const result = await super.create(data, author);
+    invalidatePhotoPollSnapshotCache();
+    return result;
+  }
+
   async update(id: string, data: any, author: string = 'Admin'): Promise<RegistryItemDTO> {
-    return this.repo.transaction(async (txRepo) => {
+    const result = await this.repo.transaction(async (txRepo) => {
       await this.validate(data, txRepo.client);
 
       const rawPatch = (data ?? {}) as Record<string, unknown>;
@@ -150,6 +157,8 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
       await this.createSnapshot(syncedRecord.id, syncedRecord, author, txRepo.client);
       return syncedRecord;
     });
+    invalidatePhotoPollSnapshotCache();
+    return result;
   }
 
   async updateBatch(ids: string[], data: any, author: string = 'Admin'): Promise<RegistryItemDTO[]> {
@@ -159,7 +168,7 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
     if (ids.length > 100) {
       throw new Error('Validation Error: Maximum of 100 items allowed per batch request.');
     }
-    return this.repo.transaction(async (txRepo) => {
+    const result = await this.repo.transaction(async (txRepo) => {
       await this.validate(data, txRepo.client);
 
       const rawPatch = (data ?? {}) as Record<string, unknown>;
@@ -224,5 +233,19 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
       await this.createBatchSnapshots(syncedRecords, author, txRepo.client);
       return syncedRecords;
     });
+    invalidatePhotoPollSnapshotCache();
+    return result;
+  }
+
+  override async delete(id: string): Promise<RegistryItemDTO> {
+    const result = await super.delete(id);
+    invalidatePhotoPollSnapshotCache();
+    return result;
+  }
+
+  override async deleteBatch(ids: string[], author: string = 'Admin'): Promise<RegistryItemDTO[]> {
+    const result = await super.deleteBatch(ids, author);
+    invalidatePhotoPollSnapshotCache();
+    return result;
   }
 }

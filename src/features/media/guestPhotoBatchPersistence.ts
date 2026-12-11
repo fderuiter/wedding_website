@@ -5,6 +5,7 @@ import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { generateSecureUUID } from '@/utils/uuid';
 import { formatGuestPhotoFallbackLabel, normalizeRawRecordDates } from '@/utils/photoMetadata';
 import { invalidateUploadAccessCacheForUrls } from '@/lib/uploadAccessCache';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { isMockDelegateFn } from './photoMetadataHelpers';
 
 export interface GuestPhotoBatchItemInput {
@@ -181,6 +182,7 @@ export async function persistGuestPhotosBatchInTx(
   }
 
   invalidateUploadAccessCacheForUrls(items.map((item) => item.url));
+  invalidatePhotoPollSnapshotCache();
 
   return preparedEntries.map((entry, index) => {
     const parsedMedia = MediaSchema.parse({

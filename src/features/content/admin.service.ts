@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { BaseService } from '@/core/infrastructure/service';
 import { BaseRepository } from '@/core/infrastructure/repository';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { ContentNodeInputSchema } from './schemas';
 
 export class ContentNodeAdminService extends BaseService<any> {
@@ -13,6 +14,46 @@ export class ContentNodeAdminService extends BaseService<any> {
       'ContentNode',
       ContentNodeInputSchema
     );
+  }
+
+  override async create(data: any, author: string = 'Admin'): Promise<any> {
+    const record = await super.create(data, author);
+    if (record?.type === 'Photo') {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return record;
+  }
+
+  override async update(id: string, data: any, author: string = 'Admin'): Promise<any> {
+    const record = await super.update(id, data, author);
+    if (record?.type === 'Photo' || data?.type === 'Photo') {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return record;
+  }
+
+  override async updateBatch(ids: string[], data: any, author: string = 'Admin'): Promise<any[]> {
+    const records = await super.updateBatch(ids, data, author);
+    if (data?.type === 'Photo' || records.some((record) => record?.type === 'Photo')) {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return records;
+  }
+
+  override async delete(id: string, author: string = 'Admin'): Promise<any> {
+    const record = await super.delete(id, author);
+    if (record?.type === 'Photo') {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return record;
+  }
+
+  override async deleteBatch(ids: string[], author: string = 'Admin'): Promise<any[]> {
+    const records = await super.deleteBatch(ids, author);
+    if (records.some((record) => record?.type === 'Photo')) {
+      invalidatePhotoPollSnapshotCache();
+    }
+    return records;
   }
 
   override async reorder(orderedIds: string[], author: string = 'Admin'): Promise<void> {
@@ -95,5 +136,6 @@ export class ContentNodeAdminService extends BaseService<any> {
         await this.createBatchSnapshots(updatedRecords, author, txRepo.client);
       }
     });
+    invalidatePhotoPollSnapshotCache();
   }
 }

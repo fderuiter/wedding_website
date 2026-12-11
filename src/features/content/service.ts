@@ -1,4 +1,5 @@
 import {
+  ActivePublicPhotoSnapshot,
   IContentRepository,
   PendingPhotosOptions,
   PaginatedPendingPhotosResult,
@@ -113,6 +114,29 @@ export class ContentService {
     }
     const activePhotos = await this.getPublicPhotos();
     return activePhotos.map((node) => node.id);
+  }
+
+  async getActivePublicPhotoSnapshot(): Promise<ActivePublicPhotoSnapshot> {
+    if (typeof this.repo.getActivePublicPhotoSnapshot === 'function') {
+      return await this.repo.getActivePublicPhotoSnapshot();
+    }
+    const activePhotos = await this.getPublicPhotos();
+    let maxMs = -Infinity;
+    const activeIds: string[] = [];
+    for (const node of activePhotos) {
+      activeIds.push(node.id);
+      const ts = node.updatedAt ?? node.createdAt;
+      if (ts) {
+        const ms = new Date(ts).getTime();
+        if (!Number.isNaN(ms) && ms > maxMs) {
+          maxMs = ms;
+        }
+      }
+    }
+    return {
+      activeIds,
+      maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+    };
   }
 
   async getPendingPhotos(options: PendingPhotosOptions = {}): Promise<ContentNodeDTO[] & PaginatedPendingPhotosResult> {

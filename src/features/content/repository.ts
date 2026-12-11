@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { Prisma } from '@prisma/client';
-import type { IContentRepository, PendingPhotosOptions, PaginatedPendingPhotosResult, GetNodesByTypeOptions } from './types';
+import type {
+  ActivePublicPhotoSnapshot,
+  IContentRepository,
+  PendingPhotosOptions,
+  PaginatedPendingPhotosResult,
+  GetNodesByTypeOptions,
+} from './types';
 import { ContentNodeSchema, PhotoNodeSchema, PhotoDataSchema, AppConfigSchema, ContentNodeDTO, AppConfigDTO } from './schemas';
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
@@ -13,6 +19,7 @@ import {
   invalidateUploadAccessCacheForUrls,
 } from '@/lib/uploadAccessCache';
 import { invalidateAppConfigCache } from '@/lib/appConfigCache';
+import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import {
   buildApprovedPhotoNodeData,
   formatGuestPhotoFallbackLabel,
@@ -270,6 +277,10 @@ export class ContentRepository implements IContentRepository {
       const sinceClause = sinceDate
         ? Prisma.sql`AND cn."updatedAt" > ${sinceDate}`
         : Prisma.empty;
+      const orderByClause =
+        sinceDate && take === undefined
+          ? Prisma.sql`ORDER BY cn."updatedAt" DESC`
+          : Prisma.sql`ORDER BY cn."createdAt" DESC`;
       const limitClause = take !== undefined
         ? Prisma.sql`LIMIT ${take}`
         : Prisma.empty;
@@ -307,11 +318,15 @@ export class ContentRepository implements IContentRepository {
               )
             )
           )
-        ORDER BY cn."createdAt" DESC
+        ${orderByClause}
         ${limitClause}
       `);
 
-      return Array.isArray(rows) ? rows.map((n: any) => parseStoredPhotoNode(n)) : [];
+      const parsed = Array.isArray(rows) ? rows.map((n: any) => parseStoredPhotoNode(n)) : [];
+      if (sinceDate && take === undefined && parsed.length > 1) {
+        parsed.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      }
+      return parsed;
     }
 
     const andFilters: any[] = [
@@ -555,6 +570,206 @@ export class ContentRepository implements IContentRepository {
     return validNodes.map((node) => node.id);
   }
 
+  async getActivePublicPhotoSnapshot(): Promise<ActivePublicPhotoSnapshot> {
+    if (isStaticExportBuild()) {
+      const publicPhotos = buildArchetypeSeedData('classic').publicPhotos;
+      let maxMs = -Infinity;
+      const activeIds: string[] = [];
+      for (const node of publicPhotos) {
+        activeIds.push(node.id);
+        const ts = node.updatedAt ?? node.createdAt;
+        if (ts) {
+          const ms = new Date(ts).getTime();
+          if (!Number.isNaN(ms) && ms > maxMs) {
+            maxMs = ms;
+          }
+        }
+      }
+      return {
+        activeIds,
+        maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+      };
+    }
+
+    if (typeof this.client?.$queryRaw === 'function') {
+      const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+      const weddingPartyMemberTable = Prisma.raw(qualifyPostgresTable('WeddingPartyMember'));
+      const attractionTable = Prisma.raw(qualifyPostgresTable('Attraction'));
+      const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+
+      const rows = await this.client.$queryRaw(Prisma.sql`
+        SELECT cn."id", cn."updatedAt"
+        FROM ${contentNodeTable} AS cn
+        WHERE cn."type" = 'Photo'
+          AND jsonb_typeof(cn."data") = 'object'
+          AND (cn."data"->>'status') = 'APPROVED'
+          AND (cn."data"->>'isVisible') = 'true'
+          AND cn."data"->'status' = '"APPROVED"'::jsonb
+          AND cn."data"->'isVisible' = 'true'::jsonb
+          AND (
+            COALESCE(jsonb_typeof(cn."data"->'mediaId') <> 'string', true)
+            OR (cn."data"->>'mediaId') = ''
+            OR COALESCE(cn."data"->'publishToGallery' = 'true'::jsonb, false)
+            OR COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)
+            OR (
+              NOT EXISTS (
+                SELECT 1
+                FROM ${weddingPartyMemberTable} AS wpm
+                WHERE wpm."photoId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${attractionTable} AS a
+                WHERE a."imageId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${registryItemTable} AS ri
+                WHERE ri."imageId" = (cn."data"->>'mediaId')
+              )
+            )
+          )
+        ORDER BY cn."createdAt" DESC
+      `);
+
+      if (!Array.isArray(rows)) {
+        return { activeIds: [], maxUpdatedAt: null };
+      }
+
+      const activeIds: string[] = [];
+      let maxMs = -Infinity;
+      for (const row of rows as Array<{ id?: unknown; updatedAt?: unknown }>) {
+        if (typeof row?.id === 'string' && row.id.length > 0) {
+          activeIds.push(row.id);
+          if (row.updatedAt !== undefined && row.updatedAt !== null) {
+            const ms =
+              row.updatedAt instanceof Date
+                ? row.updatedAt.getTime()
+                : new Date(String(row.updatedAt)).getTime();
+            if (!Number.isNaN(ms) && ms > maxMs) {
+              maxMs = ms;
+            }
+          }
+        }
+      }
+
+      return {
+        activeIds,
+        maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+      };
+    }
+
+    if (typeof this.client?.contentNode?.findMany !== 'function') {
+      return { activeIds: [], maxUpdatedAt: null };
+    }
+
+    const nodes = await this.client.contentNode.findMany({
+      where: {
+        type: 'Photo',
+        AND: [
+          { data: { path: ['status'], equals: 'APPROVED' } },
+          { data: { path: ['isVisible'], equals: true } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        tags: true,
+        data: true,
+        updatedAt: true,
+      },
+    });
+
+    if (!Array.isArray(nodes) || nodes.length === 0) {
+      return { activeIds: [], maxUpdatedAt: null };
+    }
+
+    const validNodes = nodes.filter(
+      (
+        node: unknown
+      ): node is {
+        id: string;
+        tags?: string[] | null;
+        data: Record<string, unknown>;
+        updatedAt?: Date | string | null;
+      } =>
+        Boolean(
+          node &&
+          typeof node === 'object' &&
+          typeof (node as { id?: unknown }).id === 'string' &&
+          (node as { id: string }).id.length > 0 &&
+          (node as { data?: unknown }).data !== null &&
+          typeof (node as { data?: unknown }).data === 'object' &&
+          !Array.isArray((node as { data?: unknown }).data)
+        )
+    );
+
+    if (validNodes.length === 0) {
+      return { activeIds: [], maxUpdatedAt: null };
+    }
+
+    const candidateMediaIds = Array.from(
+      new Set<string>(
+        validNodes
+          .map((node) => {
+            const mediaId =
+              typeof node.data.mediaId === 'string' && node.data.mediaId.length > 0
+                ? node.data.mediaId
+                : null;
+            const tags = Array.isArray(node.tags) ? node.tags : [];
+            if (!mediaId || node.data.publishToGallery === true || tags.includes('guest-upload')) {
+              return null;
+            }
+            return mediaId;
+          })
+          .filter((id: string | null): id is string => Boolean(id))
+      )
+    );
+
+    let retainedNodes = validNodes;
+    if (candidateMediaIds.length > 0) {
+      const excludedMediaIds = await this.getEntityBoundMediaIds(candidateMediaIds);
+      if (excludedMediaIds.size > 0) {
+        retainedNodes = validNodes.filter((node) => {
+          const mediaId =
+            typeof node.data.mediaId === 'string' && node.data.mediaId.length > 0
+              ? node.data.mediaId
+              : null;
+          const tags = Array.isArray(node.tags) ? node.tags : [];
+          if (
+            mediaId &&
+            node.data.publishToGallery !== true &&
+            !tags.includes('guest-upload') &&
+            excludedMediaIds.has(mediaId)
+          ) {
+            return false;
+          }
+          return true;
+        });
+      }
+    }
+
+    let maxMs = -Infinity;
+    const activeIds: string[] = [];
+    for (const node of retainedNodes) {
+      activeIds.push(node.id);
+      if (node.updatedAt) {
+        const ms =
+          node.updatedAt instanceof Date
+            ? node.updatedAt.getTime()
+            : new Date(node.updatedAt).getTime();
+        if (!Number.isNaN(ms) && ms > maxMs) {
+          maxMs = ms;
+        }
+      }
+    }
+
+    return {
+      activeIds,
+      maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+    };
+  }
+
   async getEntityBoundMediaIds(
     mediaIds: string[],
     client: any = this.client
@@ -606,6 +821,7 @@ export class ContentRepository implements IContentRepository {
       } else {
         clearUploadAccessCache();
       }
+      invalidatePhotoPollSnapshotCache();
     }
     return created;
   }
@@ -647,6 +863,7 @@ export class ContentRepository implements IContentRepository {
       } else {
         clearUploadAccessCache();
       }
+      invalidatePhotoPollSnapshotCache();
     }
     return updated;
   }
@@ -667,6 +884,7 @@ export class ContentRepository implements IContentRepository {
       } else {
         clearUploadAccessCache();
       }
+      invalidatePhotoPollSnapshotCache();
     }
   }
 
@@ -820,6 +1038,7 @@ export class ContentRepository implements IContentRepository {
       invalidateUploadAccessCacheForUrls(
         approvedNodes.map((node) => extractAssetUrlFromNodeData(node.data))
       );
+      invalidatePhotoPollSnapshotCache();
     }
 
     return approvedNodes;
@@ -998,6 +1217,9 @@ export class ContentRepository implements IContentRepository {
 
     if (urlsToUnlink.length > 0 || deletedNodeUrls.length > 0) {
       invalidateUploadAccessCacheForUrls([...urlsToUnlink, ...deletedNodeUrls]);
+    }
+    if (deletedIds.length > 0) {
+      invalidatePhotoPollSnapshotCache();
     }
 
     if (urlsToUnlink.length > 0) {

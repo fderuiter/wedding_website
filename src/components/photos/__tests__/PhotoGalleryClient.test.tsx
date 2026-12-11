@@ -2163,5 +2163,72 @@ describe('PhotoGalleryClient', () => {
         getItemSpy.mockRestore();
       }
     });
+
+    it('sends If-None-Match on incremental polls and preserves existing photos on 304 Not Modified', async () => {
+      jest.useFakeTimers();
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers({ ETag: 'W/"gallery-etag-1"' }),
+          json: async () => ({
+            success: true,
+            photos: [],
+            activeIds: ['curated-1'],
+          }),
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 304,
+          headers: new Headers({ ETag: 'W/"gallery-etag-1"' }),
+          json: async () => {
+            throw new Error('304 responses must not be JSON-parsed');
+          },
+        } as unknown as Response);
+
+      try {
+        render(
+          <PhotoGalleryClient
+            initialPhotos={[
+              {
+                id: 'curated-1',
+                url: 'https://example.com/curated-1.jpg',
+                title: 'Ceremony Kiss',
+                createdAt: '2026-06-20T18:00:00.000Z',
+                updatedAt: '2026-06-20T18:00:00.000Z',
+              },
+            ]}
+          />
+        );
+
+        // First 30s poll receives 200 OK with ETag
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(30_000);
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        // Second 30s poll sends If-None-Match and handles 304 without clearing photos
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(30_000);
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenNthCalledWith(
+          2,
+          `/api/photos?since=${encodeURIComponent('2026-06-20T18:00:00.000Z')}&includeQr=false`,
+          expect.objectContaining({
+            credentials: 'same-origin',
+            headers: { 'If-None-Match': 'W/"gallery-etag-1"' },
+          })
+        );
+        expect(screen.getByTestId('photo-thumbnail-0')).toHaveAttribute(
+          'aria-label',
+          'View Ceremony Kiss'
+        );
+      } finally {
+        fetchSpy.mockRestore();
+        jest.useRealTimers();
+      }
+    });
   });
 });
