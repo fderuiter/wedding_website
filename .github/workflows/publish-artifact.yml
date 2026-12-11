@@ -865,7 +865,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to Docker Hub (optional)
-        if: secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        if: needs.preflight.outputs.dockerhub_repository != ''
         timeout-minutes: 2
         env:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}

@@ -1953,6 +1953,7 @@ process.exit(0);
     });
     expect(oidcStagingRes.status).toBe(0);
     expect(parseOutputs()).toEqual({
+      gcp_auth_mode: 'oidc',
       cloud_run_service: 'wedding-website-staging',
       cloud_run_region: 'us-central1',
       gcp_project_id: 'wedding-staging-proj',
@@ -1974,6 +1975,7 @@ process.exit(0);
     });
     expect(keyProdRes.status).toBe(0);
     expect(parseOutputs()).toEqual({
+      gcp_auth_mode: 'key',
       cloud_run_service: 'wedding-website',
       cloud_run_region: 'us-east1',
       gcp_project_id: 'legacy-prod-proj',
@@ -1994,6 +1996,7 @@ process.exit(0);
     });
     expect(inputOverrideRes.status).toBe(0);
     expect(parseOutputs()).toEqual({
+      gcp_auth_mode: 'key',
       cloud_run_service: 'custom-input-svc',
       cloud_run_region: 'europe-west4',
       gcp_project_id: 'explicit-proj',
@@ -2094,6 +2097,7 @@ dns.promises.lookup = async (hostname, options) => {
     const verifyStep = steps.find((s) => s.id === 'verify-credentials');
     const oidcStep = steps.find((s) => s.id === 'gcp-auth-oidc');
     const keyStep = steps.find((s) => s.id === 'gcp-auth-key');
+    const cloudrunStep = steps.find((s) => s.id === 'cloudrun');
     const dryRunStep = steps.find((s) => s.id === 'dry-run-adapter');
 
     expect(verifyStep?.if).toContain('always()');
@@ -2103,7 +2107,11 @@ dns.promises.lookup = async (hostname, options) => {
     expect(oidcStep?.if).toContain('vars.GCP_SERVICE_ACCOUNT !=');
     expect(oidcStep?.with?.workload_identity_provider).toBe('${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}');
     expect(keyStep?.if).toContain("vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == ''");
-    expect(keyStep?.if).toContain("secrets.GCP_SA_KEY != ''");
+    expect(keyStep?.if).toContain("steps.verify-credentials.outputs.gcp_auth_mode == 'key'");
+    expect(keyStep?.if).not.toContain('secrets.');
+    expect(cloudrunStep?.if).toContain("steps.verify-credentials.outputs.gcp_auth_mode == 'oidc'");
+    expect(cloudrunStep?.if).toContain("steps.verify-credentials.outputs.gcp_auth_mode == 'key'");
+    expect(cloudrunStep?.if).not.toContain('secrets.');
     expect(dryRunStep).toBeDefined();
     expect(dryRunStep?.if).toContain('always()');
     expect(dryRunStep?.if).toContain("steps.capture-previous.outcome == 'success'");

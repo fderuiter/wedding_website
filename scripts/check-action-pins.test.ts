@@ -1138,4 +1138,38 @@ describe('check-action-pins', () => {
       'workflow_run (via workflow_call from scoped-caller.yml)'
     );
   });
+
+  it('rejects secrets context references inside job-level and step-level if conditionals', () => {
+    fs.writeFileSync(
+      path.join(workflowsDir, 'invalid-secrets-if.yml'),
+      [
+        'name: Invalid Secrets If',
+        'on:',
+        '  workflow_dispatch:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  bad-job:',
+        "    if: secrets.DEPLOY_TOKEN != ''",
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 5',
+        '    steps:',
+        '      - name: Bad Step',
+        "        if: secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''",
+        '        run: echo "bad"',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+    const messages = violations.map((v) => v.reason);
+    expect(
+      messages.some((m) => m.includes('Job "bad-job" references the "secrets" context inside "if:"'))
+    ).toBe(true);
+    expect(
+      messages.some((m) =>
+        m.includes('Step 1 in job "bad-job" references the "secrets" context inside "if:"')
+      )
+    ).toBe(true);
+  });
 });

@@ -1049,6 +1049,11 @@ jobs:
               RESOLVED_PROJECT=$(printf '%s' "$GCP_SA_KEY" | jq -r '.project_id // empty' 2>/dev/null || true)
             fi
 
+            if [ "$HAS_WIF" = "true" ]; then
+              echo "gcp_auth_mode=oidc" >> "$GITHUB_OUTPUT"
+            else
+              echo "gcp_auth_mode=key" >> "$GITHUB_OUTPUT"
+            fi
             echo "cloud_run_service=${RESOLVED_SERVICE}" >> "$GITHUB_OUTPUT"
             echo "cloud_run_region=${RESOLVED_REGION}" >> "$GITHUB_OUTPUT"
             echo "gcp_project_id=${RESOLVED_PROJECT}" >> "$GITHUB_OUTPUT"
@@ -1203,7 +1208,7 @@ jobs:
           (!inputs.dry_run) &&
           (inputs.provider == 'google-cloud-run' || inputs.provider == '') &&
           (vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') &&
-          secrets.GCP_SA_KEY != ''
+          steps.verify-credentials.outputs.gcp_auth_mode == 'key'
         timeout-minutes: 2
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -1921,7 +1926,7 @@ jobs:
           steps.capture-previous.outcome == 'success' &&
           (!inputs.dry_run) &&
           (inputs.provider == 'google-cloud-run' || inputs.provider == '') &&
-          ((vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '') || secrets.GCP_SA_KEY != '')
+          (steps.verify-credentials.outputs.gcp_auth_mode == 'oidc' || steps.verify-credentials.outputs.gcp_auth_mode == 'key')
         timeout-minutes: 5
         uses: google-github-actions/deploy-cloudrun@2028e2d7d30a78c6910e0632e48dd561b064884d # v3.0.1
         with:
