@@ -107,45 +107,138 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
 
   protected override reorderColumn = null;
 
+  static getGuestRelationalInclude(client: any) {
+    if (typeof client?.householdMember?.findMany !== 'function') {
+      return undefined;
+    }
+    return {
+      members: { orderBy: { displayOrder: 'asc' as const } },
+      subEventRsvps: {
+        include: {
+          memberRsvps: true,
+          subEvent: { select: { id: true, title: true, mealOptions: true } },
+        },
+      },
+    };
+  }
+
+  static async hydrateTableOccupants<
+    T extends { id?: string; invitationCodes?: any[]; householdMembers?: any[] },
+  >(
+    client: any,
+    tables: T[],
+    options?: {
+      guestFilter?: (guest: any) => boolean;
+    }
+  ): Promise<Array<Omit<T, 'householdMembers'>>> {
+    if (!Array.isArray(tables) || tables.length === 0) {
+      return [];
+    }
+
+    const guestFilter = options?.guestFilter;
+    const knownById = new Map<string, any>();
+
+    for (const table of tables) {
+      if (!table) continue;
+      for (const ic of table.invitationCodes || []) {
+        if (ic?.id && !knownById.has(ic.id)) {
+          knownById.set(ic.id, ic);
+        }
+      }
+      if (Array.isArray(table.householdMembers)) {
+        for (const hm of table.householdMembers) {
+          const inlineIc = hm?.invitationCode;
+          if (inlineIc?.id && !knownById.has(inlineIc.id)) {
+            knownById.set(inlineIc.id, inlineIc);
+          }
+        }
+      }
+    }
+
+    const missingIds = new Set<string>();
+    for (const table of tables) {
+      if (!table || !Array.isArray(table.householdMembers)) continue;
+      for (const hm of table.householdMembers) {
+        const id =
+          typeof hm?.invitationCodeId === 'string' && hm.invitationCodeId.length > 0
+            ? hm.invitationCodeId
+            : typeof hm?.invitationCode?.id === 'string' && hm.invitationCode.id.length > 0
+              ? hm.invitationCode.id
+              : null;
+        if (id && !knownById.has(id)) {
+          missingIds.add(id);
+        }
+      }
+    }
+
+    if (missingIds.size > 0 && typeof client?.invitationCode?.findMany === 'function') {
+      const relInclude = SeatingTableAdminService.getGuestRelationalInclude(client);
+      const fetched = await client.invitationCode.findMany({
+        where: { id: { in: Array.from(missingIds) } },
+        ...(relInclude ? { include: relInclude } : {}),
+      });
+      for (const ic of fetched || []) {
+        if (ic?.id) {
+          knownById.set(ic.id, ic);
+        }
+      }
+    }
+
+    return tables.map((table) => {
+      if (!table) {
+        return table as Omit<T, 'householdMembers'>;
+      }
+      const { householdMembers, ...tableWithoutMembers } = table;
+      const hasMembers = Array.isArray(householdMembers) && householdMembers.length > 0;
+
+      if (!Array.isArray(table.invitationCodes) && !hasMembers) {
+        return tableWithoutMembers as Omit<T, 'householdMembers'>;
+      }
+
+      const byId = new Map<string, any>();
+      for (const ic of table.invitationCodes || []) {
+        if (ic?.id && (!guestFilter || guestFilter(ic))) {
+          byId.set(ic.id, ic);
+        }
+      }
+
+      if (hasMembers) {
+        for (const hm of householdMembers) {
+          const inlineIc = hm?.invitationCode;
+          const id =
+            typeof hm?.invitationCodeId === 'string' && hm.invitationCodeId.length > 0
+              ? hm.invitationCodeId
+              : typeof inlineIc?.id === 'string' && inlineIc.id.length > 0
+                ? inlineIc.id
+                : null;
+          const resolved = (id ? knownById.get(id) : null) ?? inlineIc ?? null;
+          if (resolved?.id && !byId.has(resolved.id) && (!guestFilter || guestFilter(resolved))) {
+            byId.set(resolved.id, resolved);
+          }
+        }
+      }
+
+      return {
+        ...tableWithoutMembers,
+        invitationCodes: Array.from(byId.values()),
+      } as Omit<T, 'householdMembers'>;
+    });
+  }
+
   constructor() {
     super(new BaseRepository<SeatingTableDTO>('seatingTable'), 'SeatingTable');
-    const hasRelational =
-      typeof (this.repo.client as any)?.householdMember?.findMany === 'function';
+    const relInclude = SeatingTableAdminService.getGuestRelationalInclude(this.repo.client);
     this.defaultQueryArgs = {
       include: {
         invitationCodes: {
           orderBy: { seatNumber: 'asc' },
-          ...(hasRelational
-            ? {
-              include: {
-                members: { orderBy: { displayOrder: 'asc' } },
-                subEventRsvps: {
-                  include: {
-                    memberRsvps: true,
-                    subEvent: { select: { id: true, title: true, mealOptions: true } },
-                  },
-                },
-              },
-            }
-            : {}),
+          ...(relInclude ? { include: relInclude } : {}),
         },
-        ...(hasRelational
+        ...(relInclude
           ? {
             householdMembers: {
               orderBy: { seatNumber: 'asc' },
-              include: {
-                invitationCode: {
-                  include: {
-                    members: { orderBy: { displayOrder: 'asc' } },
-                    subEventRsvps: {
-                      include: {
-                        memberRsvps: true,
-                        subEvent: { select: { id: true, title: true, mealOptions: true } },
-                      },
-                    },
-                  },
-                },
-              },
+              select: { invitationCodeId: true },
             },
           }
           : {}),
@@ -153,38 +246,24 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
     };
   }
 
-  private normalizeTableOccupants<T extends { id?: string; invitationCodes?: any[]; householdMembers?: any[] }>(
-    table: T
-  ): T {
-    if (!table || !Array.isArray(table.householdMembers) || table.householdMembers.length === 0) {
-      return table;
-    }
-    const byId = new Map<string, any>();
-    for (const ic of table.invitationCodes || []) {
-      if (ic?.id) {
-        byId.set(ic.id, ic);
-      }
-    }
-    for (const hm of table.householdMembers) {
-      const ic = hm?.invitationCode;
-      if (ic?.id && !byId.has(ic.id)) {
-        byId.set(ic.id, ic);
-      }
-    }
-    return {
-      ...table,
-      invitationCodes: Array.from(byId.values()),
-    };
-  }
-
   override async findMany(args?: any): Promise<SeatingTableDTO[]> {
     const tables = await super.findMany(args);
-    return tables.map((table) => this.normalizeTableOccupants(table as any));
+    return SeatingTableAdminService.hydrateTableOccupants(
+      this.repo.client,
+      tables as any[]
+    ) as Promise<SeatingTableDTO[]>;
   }
 
   override async findById(id: string): Promise<SeatingTableDTO | null> {
     const table = await super.findById(id);
-    return table ? this.normalizeTableOccupants(table as any) : null;
+    if (!table) {
+      return null;
+    }
+    const [hydrated] = await SeatingTableAdminService.hydrateTableOccupants(
+      this.repo.client,
+      [table as any]
+    );
+    return hydrated as SeatingTableDTO;
   }
 
   private resolveAttendingTargetMember(
@@ -289,18 +368,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
   }
 
   private getGuestRelationalInclude(client: any) {
-    if (typeof client?.householdMember?.findMany !== 'function') {
-      return undefined;
-    }
-    return {
-      members: { orderBy: { displayOrder: 'asc' as const } },
-      subEventRsvps: {
-        include: {
-          memberRsvps: true,
-          subEvent: { select: { id: true, title: true, mealOptions: true } },
-        },
-      },
-    };
+    return SeatingTableAdminService.getGuestRelationalInclude(client);
   }
 
   private async syncHouseholdMemberSeatsForBatch(
@@ -427,11 +495,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           ? {
             householdMembers: {
               orderBy: { seatNumber: 'asc' as const },
-              include: {
-                invitationCode: {
-                  include: relInclude,
-                },
-              },
+              select: { invitationCodeId: true },
             },
           }
           : {}),
@@ -442,7 +506,8 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       throw new Error('Validation Error: Table not found.');
     }
 
-    return this.normalizeTableOccupants(table);
+    const [hydrated] = await SeatingTableAdminService.hydrateTableOccupants(client, [table]);
+    return hydrated;
   }
 
   private filterOtherOccupantsAndAssertCapacity(
@@ -2283,18 +2348,17 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
               ? {
                 householdMembers: {
                   orderBy: { seatNumber: 'asc' as const },
-                  include: {
-                    invitationCode: {
-                      include: relInclude,
-                    },
-                  },
+                  select: { invitationCodeId: true },
                 },
               }
               : {}),
           },
         });
 
-        const tables = (rawTables || []).map((t: any) => this.normalizeTableOccupants(t));
+        const tables = await SeatingTableAdminService.hydrateTableOccupants(
+          client,
+          rawTables || []
+        );
         const tableMap = new Map<string, any>(tables.map((t: any) => [t.id, t]));
 
         for (const tid of targetTableIds) {

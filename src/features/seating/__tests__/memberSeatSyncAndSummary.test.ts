@@ -1458,4 +1458,343 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
     expect(txMock.invitationCode.update).not.toHaveBeenCalled();
     expect(txMock.householdMember.update).not.toHaveBeenCalled();
   });
+
+  describe('Scalar householdMembers projection and lazy split-household hydration', () => {
+    const makeRelationalSplitFamily = () => ({
+      id: 'inv-split-fam',
+      code: 'RIV26',
+      guestName: 'Elena Rivera',
+      householdName: 'Rivera Family',
+      tableId: 'tbl-main',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      plusOneAllocations: 2,
+      used: true,
+      isSample: false,
+      partyTags: [],
+      extraFields: { attending: true },
+      members: [
+        {
+          id: 'mem-elena',
+          invitationCodeId: 'inv-split-fam',
+          fullName: 'Elena Rivera',
+          role: 'PRIMARY',
+          displayOrder: 0,
+          tableId: 'tbl-main',
+          seatNumber: 1,
+        },
+        {
+          id: 'mem-mateo',
+          invitationCodeId: 'inv-split-fam',
+          fullName: 'Mateo Rivera',
+          role: 'PARTNER',
+          displayOrder: 1,
+          tableId: 'tbl-main',
+          seatNumber: 2,
+        },
+        {
+          id: 'mem-lucas',
+          invitationCodeId: 'inv-split-fam',
+          fullName: 'Lucas Rivera',
+          role: 'CHILD',
+          displayOrder: 2,
+          tableId: 'tbl-kids',
+          seatNumber: 1,
+        },
+      ],
+      subEventRsvps: [
+        {
+          id: 'rsvp-riv',
+          subEventId: 'ev-rec',
+          status: 'attending',
+          memberRsvps: [
+            { householdMemberId: 'mem-elena', status: 'attending', mealOptionId: 'salmon' },
+            { householdMemberId: 'mem-mateo', status: 'attending', mealOptionId: 'steak' },
+            { householdMemberId: 'mem-lucas', status: 'attending', mealOptionId: 'pasta' },
+          ],
+          subEvent: {
+            id: 'ev-rec',
+            title: 'Reception',
+            mealOptions: [
+              { id: 'salmon', label: 'Salmon' },
+              { id: 'steak', label: 'Steak' },
+              { id: 'pasta', label: 'Kids Pasta' },
+            ],
+          },
+        },
+      ],
+    });
+
+    afterEach(() => {
+      delete (mockedPrisma.householdMember as { findMany?: jest.Mock }).findMany;
+    });
+
+    it('projects only invitationCodeId in defaultQueryArgs, reuses sibling-table households with zero fallback queries, and strips householdMembers', async () => {
+      (mockedPrisma.householdMember as { findMany?: jest.Mock }).findMany = jest.fn();
+      const splitFamily = makeRelationalSplitFamily();
+
+      mockedPrisma.seatingTable.findMany.mockResolvedValue([
+        {
+          id: 'tbl-main',
+          name: 'Main Table',
+          shape: 'round',
+          capacity: 8,
+          isSample: false,
+          invitationCodes: [splitFamily],
+          householdMembers: [
+            { invitationCodeId: 'inv-split-fam' },
+            { invitationCodeId: 'inv-split-fam' },
+          ],
+        },
+        {
+          id: 'tbl-kids',
+          name: 'Kids Table',
+          shape: 'round',
+          capacity: 6,
+          isSample: false,
+          invitationCodes: [],
+          householdMembers: [
+            { invitationCodeId: 'inv-split-fam' },
+            { invitationCodeId: 'inv-split-fam' },
+          ],
+        },
+      ]);
+
+      const service = new SeatingTableAdminService();
+      const tables = await service.findMany({ take: 20, skip: 0, orderBy: { name: 'asc' } });
+
+      // Assert scalar select projection (no nested invitationCode include) and preserved pagination/sorting
+      expect(mockedPrisma.seatingTable.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          take: 20,
+          skip: 0,
+          orderBy: { name: 'asc' },
+          include: expect.objectContaining({
+            householdMembers: {
+              orderBy: { seatNumber: 'asc' },
+              select: { invitationCodeId: true },
+            },
+          }),
+        })
+      );
+      const queryArgs = mockedPrisma.seatingTable.findMany.mock.calls[0][0];
+      expect(queryArgs.include.householdMembers).not.toHaveProperty('include');
+
+      // Sibling table already loaded inv-split-fam -> zero fallback invitationCode.findMany calls
+      expect(mockedPrisma.invitationCode.findMany).not.toHaveBeenCalled();
+
+      // Secondary table receives hydrated split household without duplicates
+      expect(tables).toHaveLength(2);
+      expect(tables[0].invitationCodes?.map((g) => g.id)).toEqual(['inv-split-fam']);
+      expect(tables[1].invitationCodes?.map((g) => g.id)).toEqual(['inv-split-fam']);
+      expect(tables[1].invitationCodes?.[0]?.members).toHaveLength(3);
+      expect((tables[1].invitationCodes?.[0] as { subEventRsvps?: unknown[] } | undefined)?.subEventRsvps).toHaveLength(1);
+
+      // householdMembers must never leak into returned or serialized table payloads
+      for (const table of tables) {
+        expect('householdMembers' in table).toBe(false);
+      }
+      expect(JSON.stringify(tables)).not.toContain('householdMembers');
+    });
+
+    it('lazily batch-fetches only truly missing split households for paginated findMany and single-table findById and strips householdMembers', async () => {
+      (mockedPrisma.householdMember as { findMany?: jest.Mock }).findMany = jest.fn();
+      const splitFamily = makeRelationalSplitFamily();
+      const secondSplitFamily = {
+        ...splitFamily,
+        id: 'inv-split-2',
+        code: 'KIM26',
+        guestName: 'Sora Kim',
+      };
+
+      // Paginated findMany returning only the secondary table where primary tables were on another page
+      mockedPrisma.seatingTable.findMany.mockResolvedValue([
+        {
+          id: 'tbl-kids',
+          name: 'Kids Table',
+          shape: 'round',
+          capacity: 6,
+          isSample: false,
+          invitationCodes: [],
+          householdMembers: [
+            { invitationCodeId: 'inv-split-fam' },
+            { invitationCodeId: 'inv-split-2' },
+            { invitationCodeId: 'inv-split-fam' },
+          ],
+        },
+      ]);
+      mockedPrisma.invitationCode.findMany.mockResolvedValue([splitFamily, secondSplitFamily]);
+
+      const service = new SeatingTableAdminService();
+      const pageTables = await service.findMany({ take: 1, skip: 1 });
+
+      expect(mockedPrisma.invitationCode.findMany).toHaveBeenCalledTimes(1);
+      expect(mockedPrisma.invitationCode.findMany).toHaveBeenCalledWith({
+        where: { id: { in: ['inv-split-fam', 'inv-split-2'] } },
+        include: expect.objectContaining({
+          members: { orderBy: { displayOrder: 'asc' } },
+          subEventRsvps: expect.any(Object),
+        }),
+      });
+      expect(pageTables[0].invitationCodes?.map((g) => g.id)).toEqual([
+        'inv-split-fam',
+        'inv-split-2',
+      ]);
+      expect('householdMembers' in pageTables[0]).toBe(false);
+
+      // Single-table findById
+      jest.clearAllMocks();
+      mockedPrisma.seatingTable.findUnique.mockResolvedValue({
+        id: 'tbl-kids',
+        name: 'Kids Table',
+        shape: 'round',
+        capacity: 6,
+        isSample: false,
+        invitationCodes: [],
+        householdMembers: [{ invitationCodeId: 'inv-split-fam' }],
+      });
+      mockedPrisma.invitationCode.findMany.mockResolvedValue([splitFamily]);
+
+      const singleTable = await service.findById('tbl-kids');
+      expect(mockedPrisma.invitationCode.findMany).toHaveBeenCalledTimes(1);
+      expect(singleTable?.invitationCodes?.map((g) => g.id)).toEqual(['inv-split-fam']);
+      expect(singleTable && 'householdMembers' in singleTable).toBe(false);
+    });
+
+    it('uses scalar householdMembers projection and lazy hydration in findTableWithOccupants and restoreSeatAssignments', async () => {
+      const splitFamily = makeRelationalSplitFamily();
+      const incomingGuest = {
+        id: 'inv-incoming',
+        code: 'IN01',
+        guestName: 'Noah Brooks',
+        used: true,
+        tableId: null,
+        seatNumber: null,
+        plusOneSeatNumbers: [],
+        plusOneAllocations: 0,
+        extraFields: { attending: true },
+        members: [
+          {
+            id: 'mem-noah',
+            invitationCodeId: 'inv-incoming',
+            fullName: 'Noah Brooks',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+        subEventRsvps: [],
+      };
+
+      const txMock = {
+        invitationCode: {
+          findUnique: jest.fn().mockResolvedValue(incomingGuest),
+          findMany: jest.fn().mockImplementation((args: { where?: { id?: { in?: string[] } } }) => {
+            const ids = args?.where?.id?.in ?? [];
+            const all = [splitFamily, incomingGuest];
+            return Promise.resolve(all.filter((g) => ids.includes(g.id)));
+          }),
+          update: jest.fn(),
+        },
+        seatingTable: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'tbl-kids',
+            name: 'Kids Table',
+            shape: 'round',
+            capacity: 1,
+            isSample: false,
+            invitationCodes: [],
+            householdMembers: [{ invitationCodeId: 'inv-split-fam' }],
+          }),
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'tbl-kids',
+              name: 'Kids Table',
+              shape: 'round',
+              capacity: 4,
+              isSample: false,
+              invitationCodes: [],
+              householdMembers: [{ invitationCodeId: 'inv-split-fam' }],
+            },
+          ]),
+        },
+        householdMember: {
+          findMany: jest.fn().mockResolvedValue(incomingGuest.members),
+          update: jest.fn(),
+          updateMany: jest.fn(),
+        },
+      };
+
+      mockedPrisma.$transaction.mockImplementation(
+        async (cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)
+      );
+
+      const service = new SeatingTableAdminService();
+
+      // 1. findTableWithOccupants (via assignSeat): capacity 1 is full due to lazily hydrated Lucas at tbl-kids
+      await expect(service.assignSeat('inv-incoming', 'tbl-kids', 1)).rejects.toThrow(
+        /maximum capacity of 1/i
+      );
+      const findUniqueArgs = txMock.seatingTable.findUnique.mock.calls[0][0];
+      expect(findUniqueArgs.include.householdMembers).toEqual({
+        orderBy: { seatNumber: 'asc' },
+        select: { invitationCodeId: true },
+      });
+      expect(findUniqueArgs.include.householdMembers).not.toHaveProperty('include');
+
+      // 2. restoreSeatAssignments: Seat 1 at tbl-kids is occupied by lazily hydrated Lucas
+      await expect(
+        service.restoreSeatAssignments([
+          {
+            invitationCodeId: 'inv-incoming',
+            tableId: 'tbl-kids',
+            seatNumber: 1,
+            memberAssignments: [{ memberId: 'mem-noah', tableId: 'tbl-kids', seatNumber: 1 }],
+          },
+        ])
+      ).rejects.toThrow(/Seat 1 at table "Kids Table" is already occupied/i);
+
+      const findManyArgs = txMock.seatingTable.findMany.mock.calls[0][0];
+      expect(findManyArgs.include.householdMembers).toEqual({
+        orderBy: { seatNumber: 'asc' },
+        select: { invitationCodeId: true },
+      });
+      expect(findManyArgs.include.householdMembers).not.toHaveProperty('include');
+    });
+
+    it('handles legacy mocks omitting householdMember.findMany or providing inline householdMembers.invitationCode safely', async () => {
+      // Ensure householdMember.findMany is absent (legacy mock client)
+      delete (mockedPrisma.householdMember as { findMany?: jest.Mock }).findMany;
+      const splitFamily = makeRelationalSplitFamily();
+
+      mockedPrisma.seatingTable.findMany.mockResolvedValue([
+        {
+          id: 'tbl-kids',
+          name: 'Kids Table',
+          shape: 'round',
+          capacity: 6,
+          isSample: false,
+          invitationCodes: [],
+          householdMembers: [
+            {
+              id: 'mem-lucas',
+              tableId: 'tbl-kids',
+              seatNumber: 1,
+              invitationCode: splitFamily,
+            },
+          ],
+        },
+      ]);
+
+      const service = new SeatingTableAdminService();
+      const tables = await service.findMany();
+
+      const queryArgs = mockedPrisma.seatingTable.findMany.mock.calls[0][0];
+      expect(queryArgs.include.householdMembers).toBeUndefined();
+      expect(mockedPrisma.invitationCode.findMany).not.toHaveBeenCalled();
+      expect(tables[0].invitationCodes?.map((g) => g.id)).toEqual(['inv-split-fam']);
+      expect('householdMembers' in tables[0]).toBe(false);
+    });
+  });
 });

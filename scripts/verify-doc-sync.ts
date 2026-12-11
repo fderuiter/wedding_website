@@ -1,4 +1,7 @@
 import { execSync, spawnSync } from 'child_process';
+import { createRequire } from 'module';
+import path from 'path';
+import { pathToFileURL } from 'url';
 
 export const DEFAULT_DOC_FILES = [
   'public/openapi.json',
@@ -92,10 +95,10 @@ Promise.all(
         const stdoutChunks = [];
         const stderrChunks = [];
         let settled = false;
-        const child = spawn('npx', cmd.args, {
+        const child = spawn(cmd.command, cmd.args, {
           cwd: process.cwd(),
           env: process.env,
-          shell: isWin,
+          shell: isWin && cmd.command === 'npx',
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         if (child.stdout) {
@@ -138,6 +141,19 @@ interface ParallelCheckSpawnResult {
   errorMessage: string | null;
 }
 
+function resolveTsxCliPath(cwd: string): string | null {
+  const candidateBases = cwd === process.cwd() ? [cwd] : [cwd, process.cwd()];
+  for (const baseDir of candidateBases) {
+    try {
+      const localRequire = createRequire(pathToFileURL(path.join(baseDir, 'package.json')).href);
+      return localRequire.resolve('tsx/cli');
+    } catch {
+      // Try next candidate base directory
+    }
+  }
+  return null;
+}
+
 /**
  * Executes the OpenAPI schema and architectural documentation generators in parallel read-only --check mode,
  * returning any drifted documentation paths without modifying files on disk.
@@ -147,15 +163,24 @@ export function runDocGeneration(
   files: string[] = DEFAULT_DOC_FILES
 ): string[] {
   const driftedSet = new Set<string>();
-  const checkCommands: Array<{ args: string[]; label: string }> = [
-    {
-      args: ['tsx', 'scripts/generate-openapi.ts', '--check'],
-      label: 'scripts/generate-openapi.ts --check',
-    },
-    {
-      args: ['tsx', 'scripts/generate-docs.ts', '--skip-openapi', '--check'],
-      label: 'scripts/generate-docs.ts --skip-openapi --check',
-    },
+  const tsxCliPath = resolveTsxCliPath(cwd);
+  const buildCheckCommand = (
+    scriptArgs: string[],
+    label: string
+  ): { command: string; args: string[]; label: string } =>
+    tsxCliPath
+      ? { command: process.execPath, args: [tsxCliPath, ...scriptArgs], label }
+      : { command: 'npx', args: ['tsx', ...scriptArgs], label };
+
+  const checkCommands: Array<{ command: string; args: string[]; label: string }> = [
+    buildCheckCommand(
+      ['scripts/generate-openapi.ts', '--check'],
+      'scripts/generate-openapi.ts --check'
+    ),
+    buildCheckCommand(
+      ['scripts/generate-docs.ts', '--skip-openapi', '--check'],
+      'scripts/generate-docs.ts --skip-openapi --check'
+    ),
   ];
 
   const coordinatorRes = spawnSync(

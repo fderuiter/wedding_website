@@ -11,6 +11,7 @@ import {
   isGuestEligibleForSeating,
   isLandmarkTable,
   resolveDetailedSeatAssignments,
+  SeatingTableAdminService,
   summarizeAttendeeMeals,
   type SeatingTableDTO,
 } from '@/features/seating';
@@ -108,21 +109,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     ? new URL(request.url).searchParams.get('format')?.toLowerCase()
     : null;
 
-  const hasRelationalMembers =
-    typeof (prisma as unknown as { householdMember?: { findMany?: unknown } }).householdMember
-      ?.findMany === 'function';
-
-  const relationalGuestInclude = hasRelationalMembers
-    ? {
-      members: { orderBy: { displayOrder: 'asc' as const } },
-      subEventRsvps: {
-        include: {
-          memberRsvps: true,
-          subEvent: { select: { id: true, title: true, mealOptions: true } },
-        },
-      },
-    }
-    : undefined;
+  const relationalGuestInclude = SeatingTableAdminService.getGuestRelationalInclude(prisma);
 
   const [rawTables, rawUnassignedGuests] = await Promise.all([
     prisma.seatingTable.findMany({
@@ -135,11 +122,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
           ? {
             householdMembers: {
               orderBy: { seatNumber: 'asc' as const },
-              include: {
-                invitationCode: {
-                  include: relationalGuestInclude,
-                },
-              },
+              select: { invitationCodeId: true },
             },
           }
           : {}),
@@ -153,29 +136,12 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     }),
   ]);
 
-  const tables = rawTables
-    .filter((table) => !table.isSample)
-    .map((table) => {
-      const byId = new Map<string, (typeof table.invitationCodes)[number]>();
-      for (const guest of table.invitationCodes || []) {
-        if (isGuestEligibleForSeating(guest)) {
-          byId.set(guest.id, guest);
-        }
-      }
-      const rawMembers = (table as { householdMembers?: Array<{ invitationCode?: (typeof table.invitationCodes)[number] }> }).householdMembers;
-      if (Array.isArray(rawMembers)) {
-        for (const hm of rawMembers) {
-          const ic = hm?.invitationCode;
-          if (ic && isGuestEligibleForSeating(ic) && !byId.has(ic.id)) {
-            byId.set(ic.id, ic);
-          }
-        }
-      }
-      return {
-        ...table,
-        invitationCodes: Array.from(byId.values()),
-      };
-    });
+  const nonSampleTables = rawTables.filter((table) => !table.isSample);
+  const tables = await SeatingTableAdminService.hydrateTableOccupants(
+    prisma,
+    nonSampleTables,
+    { guestFilter: isGuestEligibleForSeating }
+  );
   const unassignedGuests = rawUnassignedGuests.filter((guest) =>
     isGuestEligibleForSeating(guest)
   );
