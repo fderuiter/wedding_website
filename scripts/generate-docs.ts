@@ -9,7 +9,7 @@ import {
   DEFAULT_MODULE_CONFIG,
   FEATURE_METADATA,
   type FeatureMetadata,
-} from '../src/lib/modules';
+} from '../src/lib/modulesRuntime';
 import { isProtectedRoute } from '../src/lib/routes';
 
 const scriptDir = typeof __dirname !== 'undefined'

@@ -1,4 +1,4 @@
-import { sanitizeUrl } from './validation';
+import { sanitizeUrl } from './urlSafety';
 
 export type SafeLinkToken =
   | { type: 'text'; value: string }

@@ -1,5 +1,5 @@
 import { getAssetMetadata } from '@/app/heart/registry/assetMetadata';
-import { FeatureId, isFeatureEnabled } from './modules';
+import { type FeatureId, isFeatureEnabled } from './modulesRuntime';
 import type { Scene3DAssetId } from './theme/scene3d';
 
 /**

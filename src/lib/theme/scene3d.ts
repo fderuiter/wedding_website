@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   DEFAULT_SCENE3D_CONFIG,
   SCENE3D_ANIMATION_IDS,
@@ -15,7 +14,7 @@ import {
   type Scene3DBackdropId,
   type Scene3DLightingId,
   type Scene3dConfig,
-} from '../scene3d';
+} from '../scene3dRuntime';
 import { getPresetTokens } from './presets';
 
 export type {
@@ -25,10 +24,10 @@ export type {
   Scene3DBackdropId,
 };
 
-const Scene3DAssetSchema = z.enum(SCENE3D_ASSET_IDS);
-const Scene3DAnimationSchema = z.enum(SCENE3D_ANIMATION_IDS);
-const Scene3DLightingSchema = z.enum(SCENE3D_LIGHTING_IDS);
-const Scene3DBackdropSchema = z.enum(SCENE3D_BACKDROP_IDS);
+const SCENE_3D_ASSET_ALLOWLIST: ReadonlySet<string> = new Set<string>(SCENE3D_ASSET_IDS);
+const SCENE_3D_ANIMATION_ALLOWLIST: ReadonlySet<string> = new Set<string>(SCENE3D_ANIMATION_IDS);
+const SCENE_3D_LIGHTING_ALLOWLIST: ReadonlySet<string> = new Set<string>(SCENE3D_LIGHTING_IDS);
+const SCENE_3D_BACKDROP_ALLOWLIST: ReadonlySet<string> = new Set<string>(SCENE3D_BACKDROP_IDS);
 
 export const SCENE_3D_TOKEN_KEYS = {
   asset: '--3d-scene-asset',
@@ -37,11 +36,11 @@ export const SCENE_3D_TOKEN_KEYS = {
   backdrop: '--3d-scene-backdrop',
 } as const;
 
-const SCENE_3D_ENUM_VALIDATORS: Record<string, z.ZodType<string>> = {
-  [SCENE_3D_TOKEN_KEYS.asset]: Scene3DAssetSchema,
-  [SCENE_3D_TOKEN_KEYS.animation]: Scene3DAnimationSchema,
-  [SCENE_3D_TOKEN_KEYS.lighting]: Scene3DLightingSchema,
-  [SCENE_3D_TOKEN_KEYS.backdrop]: Scene3DBackdropSchema,
+const SCENE_3D_ENUM_ALLOWLISTS: Record<string, ReadonlySet<string>> = {
+  [SCENE_3D_TOKEN_KEYS.asset]: SCENE_3D_ASSET_ALLOWLIST,
+  [SCENE_3D_TOKEN_KEYS.animation]: SCENE_3D_ANIMATION_ALLOWLIST,
+  [SCENE_3D_TOKEN_KEYS.lighting]: SCENE_3D_LIGHTING_ALLOWLIST,
+  [SCENE_3D_TOKEN_KEYS.backdrop]: SCENE_3D_BACKDROP_ALLOWLIST,
 };
 
 export type ThemeScene3D = {
@@ -59,14 +58,13 @@ export const DEFAULT_SCENE_3D: ThemeScene3D = {
 };
 
 function parseEnumOrFallback<T extends string>(
-  schema: z.ZodType<T>,
+  allowlist: ReadonlySet<string>,
   raw: unknown,
   fallback: T,
 ): T {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
-  const parsed = schema.safeParse(trimmed);
-  return parsed.success ? parsed.data : fallback;
+  return allowlist.has(trimmed) ? (trimmed as T) : fallback;
 }
 
 export type Scene3DTokenSource = {
@@ -82,22 +80,22 @@ export function resolveScene3DConfig(
 ): ThemeScene3D {
   return {
     asset: parseEnumOrFallback(
-      Scene3DAssetSchema,
+      SCENE_3D_ASSET_ALLOWLIST,
       tokens?.[SCENE_3D_TOKEN_KEYS.asset],
       fallbackDefaults.asset,
     ),
     animation: parseEnumOrFallback(
-      Scene3DAnimationSchema,
+      SCENE_3D_ANIMATION_ALLOWLIST,
       tokens?.[SCENE_3D_TOKEN_KEYS.animation],
       fallbackDefaults.animation,
     ),
     lighting: parseEnumOrFallback(
-      Scene3DLightingSchema,
+      SCENE_3D_LIGHTING_ALLOWLIST,
       tokens?.[SCENE_3D_TOKEN_KEYS.lighting],
       fallbackDefaults.lighting,
     ),
     backdrop: parseEnumOrFallback(
-      Scene3DBackdropSchema,
+      SCENE_3D_BACKDROP_ALLOWLIST,
       tokens?.[SCENE_3D_TOKEN_KEYS.backdrop],
       fallbackDefaults.backdrop,
     ),
@@ -456,16 +454,15 @@ export function is3DAppearanceTokenKey(key: string): boolean {
 }
 
 function is3DScenePresetTokenKey(key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(SCENE_3D_ENUM_VALIDATORS, key);
+  return Object.prototype.hasOwnProperty.call(SCENE_3D_ENUM_ALLOWLISTS, key);
 }
 
 export function validate3DTokenValue(key: string, value: string): string | null {
   if (!is3DTokenKey(key)) return null;
 
-  const enumValidator = SCENE_3D_ENUM_VALIDATORS[key];
-  if (enumValidator) {
-    const result = enumValidator.safeParse(value.trim());
-    if (!result.success) {
+  const enumAllowlist = SCENE_3D_ENUM_ALLOWLISTS[key];
+  if (enumAllowlist) {
+    if (!enumAllowlist.has(value.trim())) {
       return `Invalid 3D scene preset value for ${key}.`;
     }
     return null;

@@ -14,7 +14,7 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { Icon, type IconName } from '@/components/ui/Icon';
 import { useTheme } from '@/components/ThemeProvider';
-import { sanitizeUrl } from '@/utils/validation';
+import { sanitizeUrl } from '@/utils/urlSafety';
 import {
   DEFAULT_RSVP_CLOSED_MESSAGE,
   evaluateRsvpCutoff,

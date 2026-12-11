@@ -35,7 +35,7 @@ import {
   invalidateOnboardingMilestones,
   invalidateSampleDataCaches,
 } from '@/lib/adminCacheSync';
-import { isFeatureEnabled } from '@/lib/modules';
+import { isFeatureEnabled } from '@/lib/modulesRuntime';
 
 if (
   typeof window !== 'undefined' &&

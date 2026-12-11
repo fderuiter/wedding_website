@@ -1,4 +1,9 @@
-import { z } from 'zod';
+const RECOVERY_EMAIL_PATTERN =
+  /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
+
+function isValidRecoveryEmail(email: string): boolean {
+  return email.length <= 254 && RECOVERY_EMAIL_PATTERN.test(email);
+}
 
 export const RECOVERY_CONFIRMATION_MESSAGE =
   "If your details match an invited household with saved contact information, we've sent a personal one-click sign-in link.";
@@ -175,7 +180,7 @@ export function parseRecoveryIdentifier(input: {
   const prefersEmailLookup = input.mode === 'email' && Boolean(rawEmail || rawUnified.includes('@'));
   if (prefersEmailLookup || rawEmail || rawUnified.includes('@')) {
     const candidateEmail = (rawEmail || rawUnified).trim().toLowerCase();
-    if (candidateEmail.length > 254 || !z.email().safeParse(candidateEmail).success) {
+    if (!isValidRecoveryEmail(candidateEmail)) {
       return {
         ok: false,
         error: 'Please enter a valid email address or your full first and last name.',

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { getAssetMetadata } from '@/app/heart/registry';
 import { useTheme } from '@/components/ThemeProvider';
 import type { PublicAppConfig } from '@/lib/config';
-import { isFeatureEnabled } from '@/lib/modules';
+import { isFeatureEnabled } from '@/lib/modulesRuntime';
 import { cleanOptionalSetupText } from '@/lib/setupCopy';
 
 export interface HomeFooterContentProps {
