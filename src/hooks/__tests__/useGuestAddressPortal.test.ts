@@ -1289,4 +1289,148 @@ describe('useGuestAddressPortal hook', () => {
     });
     expect(result.current.rosterError).toBeNull();
   });
+
+  it('delegates notifyGuestSessionChanged to preloadedSession when preloadedSession is null and enableAddressForm is false without flashing isInitialLoading', async () => {
+    globalFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: {
+          status: 'invitation',
+          guestName: 'Clara Bennet',
+          invitationCode: 'A11Y1',
+          hasPasscodeSession: true,
+          bootstrap: {
+            address: {
+              addressLine1: '',
+              addressLine2: '',
+              city: '',
+              state: '',
+              zipCode: '',
+              country: '',
+            },
+            householdName: 'Bennet Household',
+            members: [],
+            rsvpDraft: null,
+            schedule: null,
+          },
+        },
+      }),
+    });
+
+    const { result, rerender } = renderHook(
+      ({ preloadedSession }: { preloadedSession: import('@/types/guestBootstrap').HomepageScheduleSessionSnapshot | null }) =>
+        useGuestAddressPortal({ preloadedSession, enableAddressForm: false }),
+      {
+        initialProps: {
+          preloadedSession: null as import('@/types/guestBootstrap').HomepageScheduleSessionSnapshot | null,
+        },
+      }
+    );
+
+    await waitFor(() => {
+      expect(result.current.isAuthenticated).toBe(true);
+    });
+    expect(result.current.isLoading).toBe(false);
+    expect(globalFetch).toHaveBeenCalledTimes(1);
+
+    globalFetch.mockClear();
+    act(() => {
+      notifyGuestSessionChanged();
+    });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isAuthenticated).toBe(true);
+    expect(globalFetch).not.toHaveBeenCalled();
+
+    // External logout propagates when InteractiveTimeline updates preloadedSession
+    rerender({
+      preloadedSession: {
+        isGuest: false,
+        invitationCode: null,
+        guestName: null,
+        householdName: null,
+        members: [],
+        rsvpDraft: null,
+        schedule: null,
+        hasPasscodeSession: true,
+      },
+    });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(result.current.state.sessionType).toBe('passcode');
+  });
+
+  it('runs background session refresh without flipping isInitialLoading to true on external notifyGuestSessionChanged', async () => {
+    let resolveBackgroundRefresh: ((value: unknown) => void) | undefined;
+    const pendingRefresh = new Promise((resolve) => {
+      resolveBackgroundRefresh = resolve;
+    });
+
+    globalFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            status: 'invitation',
+            guestName: 'Elizabeth Bennet',
+            invitationCode: 'LONG2026',
+            bootstrap: {
+              address: {
+                addressLine1: 'Longbourn',
+                addressLine2: '',
+                city: 'Hertfordshire',
+                state: '',
+                zipCode: '',
+                country: '',
+              },
+              householdName: 'Bennet Household',
+              members: [],
+              rsvpDraft: null,
+              schedule: null,
+            },
+          },
+        }),
+      })
+      .mockImplementationOnce(() => pendingRefresh);
+
+    const { result } = renderHook(() => useGuestAddressPortal());
+
+    await waitFor(() => {
+      expect(result.current.isAuthenticated).toBe(true);
+    });
+    expect(result.current.isLoading).toBe(false);
+
+    act(() => {
+      notifyGuestSessionChanged();
+    });
+
+    // Must not flip back to initial loading while background check is in flight
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isAuthenticated).toBe(true);
+
+    await act(async () => {
+      resolveBackgroundRefresh?.({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            status: 'none',
+            hasPasscodeSession: false,
+          },
+        }),
+      });
+      await pendingRefresh;
+    });
+
+    await waitFor(() => {
+      expect(result.current.isAuthenticated).toBe(false);
+    });
+    expect(result.current.isLoading).toBe(false);
+  });
 });
