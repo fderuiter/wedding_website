@@ -27,7 +27,7 @@ import {
   resolveHelpCategoryForPath,
   useGuestHelp,
 } from '@/components/guest/GuestHelpModal';
-import { deriveBrandMonogram } from '@/features/content';
+import { deriveBrandMonogram } from '@/features/content/brandMonogram';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import {
   clearAllGuestSurfaceDirty,

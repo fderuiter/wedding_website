@@ -267,6 +267,8 @@ const eslintConfig = [
             {
               group: [
                 '@/features/*/*',
+                // Zod-free leaf helper imported by Navbar.tsx to keep features/content/schemas.ts out of the root layout bundle.
+                '!@/features/content/brandMonogram',
                 '../features/*/*',
                 '../../features/*/*',
                 '../../../features/*/*',

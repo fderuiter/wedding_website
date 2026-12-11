@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import type { FeatureMetadata } from '../src/lib/modules';
+import type { FeatureMetadata } from '../src/lib/modulesRuntime';
 import {
   collectApiRouteEntries,
   extractFeatureRuntimeEnforcement,

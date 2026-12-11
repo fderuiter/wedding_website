@@ -1,0 +1,163 @@
+import fs from 'fs';
+import path from 'path';
+import ts from 'typescript';
+
+const REPO_ROOT = process.cwd();
+const SRC_ROOT = path.join(REPO_ROOT, 'src');
+
+// Mirrors next.config.ts production `turbopack.resolveAlias` / webpack aliases when
+// `shouldStripStaticDemoRuntime` is true (non-STATIC_EXPORT production builds).
+const PRODUCTION_STATIC_DEMO_ALIASES: Readonly<Record<string, string>> = {
+  '@/lib/staticDemo/runtime': path.join(SRC_ROOT, 'lib/staticDemo/runtime.noop.ts'),
+  '@/components/demo/DemoContext': path.join(SRC_ROOT, 'components/demo/DemoContext.noop.ts'),
+  '@/components/demo/DemoToolbar': path.join(SRC_ROOT, 'components/demo/DemoToolbar.noop.ts'),
+  '@/components/demo/DemoSetupSlot': path.join(SRC_ROOT, 'components/demo/DemoSetupSlot.noop.ts'),
+};
+
+function resolveLocalModule(fromFile: string, specifier: string): string | null {
+  if (Object.prototype.hasOwnProperty.call(PRODUCTION_STATIC_DEMO_ALIASES, specifier)) {
+    return PRODUCTION_STATIC_DEMO_ALIASES[specifier];
+  }
+
+  let basePath: string;
+  if (specifier.startsWith('@/')) {
+    basePath = path.join(SRC_ROOT, specifier.slice(2));
+  } else if (specifier.startsWith('.')) {
+    basePath = path.resolve(path.dirname(fromFile), specifier);
+  } else {
+    return null;
+  }
+
+  const candidates = [
+    basePath,
+    `${basePath}.ts`,
+    `${basePath}.tsx`,
+    `${basePath}.js`,
+    `${basePath}.jsx`,
+    `${basePath}.mjs`,
+    path.join(basePath, 'index.ts'),
+    path.join(basePath, 'index.tsx'),
+    path.join(basePath, 'index.js'),
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+function collectStaticValueImports(filePath: string): string[] {
+  const sourceText = fs.readFileSync(filePath, 'utf8');
+  const scriptKind = filePath.endsWith('.tsx') || filePath.endsWith('.jsx')
+    ? ts.ScriptKind.TSX
+    : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind);
+  const specifiers: string[] = [];
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const clause = node.importClause;
+      if (!clause) {
+        // Side-effect import: `import 'foo'`
+        specifiers.push(node.moduleSpecifier.text);
+      } else if (!clause.isTypeOnly) {
+        const hasDefault = Boolean(clause.name);
+        const hasNamespace = Boolean(
+          clause.namedBindings && ts.isNamespaceImport(clause.namedBindings),
+        );
+        const hasValueNamed = Boolean(
+          clause.namedBindings &&
+            ts.isNamedImports(clause.namedBindings) &&
+            clause.namedBindings.elements.some((el) => !el.isTypeOnly),
+        );
+        if (hasDefault || hasNamespace || hasValueNamed) {
+          specifiers.push(node.moduleSpecifier.text);
+        }
+      }
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      !node.isTypeOnly
+    ) {
+      if (
+        !node.exportClause ||
+        ts.isNamespaceExport(node.exportClause) ||
+        node.exportClause.elements.some((el) => !el.isTypeOnly)
+      ) {
+        specifiers.push(node.moduleSpecifier.text);
+      }
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'require' &&
+      node.arguments.length === 1 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      specifiers.push(node.arguments[0].text);
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+  return specifiers;
+}
+
+function findStaticZodImportChains(entryRelativePath: string): string[][] {
+  const entryAbsolutePath = path.join(REPO_ROOT, entryRelativePath);
+  const visited = new Set<string>();
+  const chains: string[][] = [];
+
+  const dfs = (currentFile: string, trail: string[]): void => {
+    if (visited.has(currentFile)) {
+      return;
+    }
+    visited.add(currentFile);
+
+    for (const specifier of collectStaticValueImports(currentFile)) {
+      if (specifier === 'zod' || specifier.startsWith('zod/')) {
+        chains.push([...trail, specifier]);
+        continue;
+      }
+
+      const resolved = resolveLocalModule(currentFile, specifier);
+      if (resolved && resolved.startsWith(REPO_ROOT)) {
+        dfs(resolved, [...trail, path.relative(REPO_ROOT, resolved)]);
+      }
+    }
+  };
+
+  dfs(entryAbsolutePath, [entryRelativePath]);
+  return chains;
+}
+
+describe('Root-layout client bundle Zod exclusion guard', () => {
+  it('reaches zero modules importing zod from src/components/ThemeProvider.tsx', () => {
+    const chains = findStaticZodImportChains('src/components/ThemeProvider.tsx');
+    expect(chains).toEqual([]);
+  });
+
+  it('reaches zero modules importing zod from src/components/layout/RootLayoutClient.tsx', () => {
+    const chains = findStaticZodImportChains('src/components/layout/RootLayoutClient.tsx');
+    expect(chains).toEqual([]);
+  });
+
+  it('keeps extracted runtime leaf modules free of zod imports', () => {
+    const leafModules = [
+      'src/utils/urlSafety.ts',
+      'src/features/content/brandMonogram.ts',
+      'src/lib/modulesRuntime.ts',
+      'src/lib/scene3dRuntime.ts',
+      'src/lib/theme/scene3d.ts',
+      'src/utils/guestSignInRecovery.ts',
+    ];
+
+    for (const leafModule of leafModules) {
+      expect(findStaticZodImportChains(leafModule)).toEqual([]);
+    }
+  });
+});

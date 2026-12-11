@@ -13,7 +13,7 @@ import {
   type ThemeScene3D,
 } from '@/lib/theme/scene3d';
 import { PHYSICS_CONSTANTS } from '@/app/heart/constants';
-import { isFeatureEnabled } from '@/lib/modules';
+import { isFeatureEnabled } from '@/lib/modulesRuntime';
 import {
   DEFAULT_SCENE3D_CONFIG,
   SCENE3D_BOUNDS,
@@ -21,7 +21,7 @@ import {
   normalizeScene3dConfig,
   type NumericRange,
   type Scene3dConfig,
-} from '@/lib/scene3d';
+} from '@/lib/scene3dRuntime';
 import {
   sanitizeColor,
   sanitizePreset,
