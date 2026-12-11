@@ -36,10 +36,12 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
     clearAuthError,
     handleSaveAddress,
     handleSaveRoster,
+    clearRosterError,
     handleSwitchHousehold,
     handleRetry,
     setField,
     setCode,
+    rosterError,
     isLoading,
     isValidating,
     isSaving,
@@ -767,6 +769,8 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
             onRsvpStatusChange={setRsvpStatus}
             onDraftStatusChange={setDraftStatusLabel}
             onSaveRoster={handleSaveRoster}
+            rosterError={rosterError}
+            onClearRosterError={clearRosterError}
           />
         </div>
 

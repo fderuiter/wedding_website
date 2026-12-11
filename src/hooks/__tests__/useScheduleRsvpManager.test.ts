@@ -18,6 +18,7 @@ describe('useScheduleRsvpManager', () => {
       userRsvp: {
         status: 'attending' as const,
         plusOneCount: 1,
+        plusOneNames: ['Jordan Taylor'],
         dietaryNotes: 'Vegetarian',
       },
     },
@@ -108,6 +109,7 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-1', {
         status: 'attending',
         plusOneCount: 2,
+        plusOneNames: ['Jordan Taylor', 'Morgan Reed'],
         dietaryNotes: 'No nuts',
       });
     });
@@ -128,12 +130,14 @@ describe('useScheduleRsvpManager', () => {
             status: 'attending',
             plusOneCount: 2,
             dietaryNotes: 'No nuts',
+            plusOneNames: ['Jordan Taylor', 'Morgan Reed'],
           },
           {
             subEventId: 'event-2',
             status: 'attending',
             plusOneCount: 1,
             dietaryNotes: 'Vegetarian',
+            plusOneNames: ['Jordan Taylor'],
           },
         ],
       }),
@@ -207,6 +211,7 @@ describe('useScheduleRsvpManager', () => {
             status: 'declined',
             plusOneCount: 0,
             dietaryNotes: '',
+            plusOneNames: [],
           },
         ],
       }),
@@ -374,7 +379,11 @@ describe('useScheduleRsvpManager', () => {
 
     // Valid submission at exact cap (2)
     act(() => {
-      result.current.updateRsvp('event-1', { status: 'attending', plusOneCount: 2 });
+      result.current.updateRsvp('event-1', {
+        status: 'attending',
+        plusOneCount: 2,
+        plusOneNames: ['Jordan Taylor', 'Morgan Reed'],
+      });
     });
 
     let ok: Awaited<ReturnType<typeof result.current.submitAll>> = null;
@@ -386,7 +395,11 @@ describe('useScheduleRsvpManager', () => {
 
     // Exceeding cap (3) surfaces error and preserves unsaved input without hitting network
     act(() => {
-      result.current.updateRsvp('event-1', { status: 'attending', plusOneCount: 3 });
+      result.current.updateRsvp('event-1', {
+        status: 'attending',
+        plusOneCount: 3,
+        plusOneNames: ['Jordan Taylor', 'Morgan Reed', 'Casey Kim'],
+      });
     });
 
     let blocked: Awaited<ReturnType<typeof result.current.submitAll>> = null;
@@ -666,7 +679,12 @@ describe('useScheduleRsvpManager', () => {
           {
             id: 'event-attending',
             title: 'Reception',
-            userRsvp: { status: 'attending', plusOneCount: 1, dietaryNotes: 'No shellfish' },
+            userRsvp: {
+              status: 'attending',
+              plusOneCount: 1,
+              plusOneNames: ['Jordan Taylor'],
+              dietaryNotes: 'No shellfish',
+            },
           },
         ],
       })
@@ -699,6 +717,7 @@ describe('useScheduleRsvpManager', () => {
             plusOneCount: 1,
             dietaryNotes: '',
             clearDietaryNotes: true,
+            plusOneNames: ['Jordan Taylor'],
           },
         ],
       }),
@@ -1192,5 +1211,102 @@ describe('useScheduleRsvpManager', () => {
       }),
     ]);
     expect(result.current.lastReceipt).toEqual(resolvedReceipt);
+  });
+
+  it('requires real non-placeholder plusOneNames on non-meal scalar events and serializes them on submit', async () => {
+    const nonMealEvents = [
+      {
+        id: 'se-ceremony',
+        title: 'Garden Ceremony',
+        mealOptions: [],
+        userRsvp: null,
+      },
+    ];
+
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        initialEvents: nonMealEvents,
+        maxPlusOnes: 1,
+      })
+    );
+
+    // 1. Omitted plusOneNames fails client validation
+    act(() => {
+      result.current.updateRsvp('se-ceremony', {
+        status: 'attending',
+        plusOneCount: 1,
+      });
+    });
+
+    let blocked: Awaited<ReturnType<typeof result.current.submitAll>> = null;
+    await act(async () => {
+      blocked = await result.current.submitAll();
+    });
+    expect(blocked).toBeNull();
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(result.current.getRsvpState('se-ceremony').fieldErrors['plusOneNames.0']).toMatch(
+      /full name for this plus-one guest/i
+    );
+
+    // 2. Placeholder plusOneNames fails client validation
+    act(() => {
+      result.current.updateRsvp('se-ceremony', {
+        plusOneNames: ['Plus-One #1'],
+      });
+    });
+
+    await act(async () => {
+      blocked = await result.current.submitAll();
+    });
+    expect(blocked).toBeNull();
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(result.current.getRsvpState('se-ceremony').fieldErrors['plusOneNames.0']).toMatch(
+      /real full name instead of a placeholder/i
+    );
+
+    // 3. Real companion name passes validation and serializes plusOneNames
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'r-ceremony',
+            subEventId: 'se-ceremony',
+            status: 'attending',
+            plusOneCount: 1,
+            plusOneNames: ['Jordan Taylor'],
+            dietaryNotes: '',
+          },
+        ],
+      }),
+    });
+
+    act(() => {
+      result.current.updateRsvp('se-ceremony', {
+        plusOneNames: ['Jordan Taylor'],
+      });
+    });
+
+    let receipt: Awaited<ReturnType<typeof result.current.submitAll>> = null;
+    await act(async () => {
+      receipt = await result.current.submitAll();
+    });
+    expect(receipt).not.toBeNull();
+    expect(global.fetch).toHaveBeenCalledWith('/api/rsvp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rsvps: [
+          {
+            subEventId: 'se-ceremony',
+            status: 'attending',
+            plusOneCount: 1,
+            dietaryNotes: '',
+            plusOneNames: ['Jordan Taylor'],
+          },
+        ],
+      }),
+    });
   });
 });

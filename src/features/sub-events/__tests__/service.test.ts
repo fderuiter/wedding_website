@@ -693,7 +693,13 @@ describe('SubEventService', () => {
       });
 
       const results = await service.submitSubEventRsvps('MYCODE', [
-        { subEventId: 'se-private', status: 'attending', plusOneCount: 1, dietaryNotes: 'Gluten-Free' },
+        {
+          subEventId: 'se-private',
+          status: 'attending',
+          plusOneCount: 1,
+          plusOneNames: ['Jordan Taylor'],
+          dietaryNotes: 'Gluten-Free',
+        },
       ]);
 
       expect(mockPrisma.subEvent.findMany).toHaveBeenCalledWith({
@@ -725,7 +731,7 @@ describe('SubEventService', () => {
           dietaryNotes: 'Gluten-Free',
           mealSelections: [],
           customAnswers: {},
-          plusOneNames: [],
+          plusOneNames: ['Jordan Taylor'],
         },
         update: {
           status: 'attending',
@@ -733,7 +739,7 @@ describe('SubEventService', () => {
           dietaryNotes: 'Gluten-Free',
           mealSelections: [],
           customAnswers: {},
-          plusOneNames: [],
+          plusOneNames: ['Jordan Taylor'],
         },
       });
     });
@@ -905,7 +911,13 @@ describe('SubEventService', () => {
       });
 
       const okResult = await service.submitSubEventRsvps('PARTY2', [
-        { subEventId: 'se-1', status: 'attending', plusOneCount: 2, dietaryNotes: '' },
+        {
+          subEventId: 'se-1',
+          status: 'attending',
+          plusOneCount: 2,
+          plusOneNames: ['Jordan Taylor', 'Morgan Reed'],
+          dietaryNotes: '',
+        },
       ]);
       expect(okResult).toHaveLength(1);
       expect(okResult[0].plusOneCount).toBe(2);
@@ -959,7 +971,13 @@ describe('SubEventService', () => {
 
       await expect(
         service.submitSubEventRsvps('BATCHCODE', [
-          { subEventId: 'se-1', status: 'attending', plusOneCount: 1, dietaryNotes: '' },
+          {
+            subEventId: 'se-1',
+            status: 'attending',
+            plusOneCount: 1,
+            plusOneNames: ['Jordan Taylor'],
+            dietaryNotes: '',
+          },
           { subEventId: 'se-2', status: 'attending', plusOneCount: 2, dietaryNotes: '' },
         ])
       ).rejects.toMatchObject({
@@ -1648,7 +1666,15 @@ describe('SubEventService', () => {
       const duringGrace = new Date('2026-08-16T17:00:00.000Z');
       const saved = await service.submitSubEventRsvps(
         'GUEST1',
-        [{ subEventId: 'se-1', status: 'attending', plusOneCount: 1, dietaryNotes: 'Vegan' }],
+        [
+          {
+            subEventId: 'se-1',
+            status: 'attending',
+            plusOneCount: 1,
+            plusOneNames: ['Jordan Taylor'],
+            dietaryNotes: 'Vegan',
+          },
+        ],
         duringGrace
       );
       expect(saved).toHaveLength(1);
@@ -2591,6 +2617,221 @@ describe('SubEventService', () => {
       expect(mockPrisma.subEventRsvp.upsert).toHaveBeenCalledTimes(2);
       expect(mockPrisma.invitationCode.update).toHaveBeenCalledTimes(2);
       expect(result.updatedCount).toBe(2);
+    });
+
+    it('rejects scalar non-meal attending RSVPs with plusOneCount > 0 when plusOneNames is omitted, empty, or placeholder', async () => {
+      mockPrisma.invitationCode.findUnique.mockResolvedValue({
+        id: 'inv-scalar',
+        guestName: 'Alex Rivera',
+        plusOneAllocations: 1,
+        extraFields: {},
+      });
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-ceremony',
+          title: 'Garden Ceremony',
+          isPrivate: false,
+          accesses: [],
+          mealOptions: [],
+          customQuestions: [],
+        },
+      ]);
+
+      await expect(
+        service.submitSubEventRsvps('SCALAR1', [
+          { subEventId: 'se-ceremony', status: 'attending', plusOneCount: 1, dietaryNotes: '' },
+        ])
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Please provide full names for all plus-one guests attending "Garden Ceremony".',
+      });
+
+      await expect(
+        service.submitSubEventRsvps('SCALAR1', [
+          {
+            subEventId: 'se-ceremony',
+            status: 'attending',
+            plusOneCount: 1,
+            plusOneNames: [''],
+            dietaryNotes: '',
+          },
+        ])
+      ).rejects.toMatchObject({ statusCode: 400 });
+
+      await expect(
+        service.submitSubEventRsvps('SCALAR1', [
+          {
+            subEventId: 'se-ceremony',
+            status: 'attending',
+            plusOneCount: 1,
+            plusOneNames: ['Plus-One #1'],
+            dietaryNotes: '',
+          },
+        ])
+      ).rejects.toMatchObject({ statusCode: 400 });
+
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('replaces prevEvents wholesale on saveRsvpDraftForGuest and preserves address on clearWorkspace', async () => {
+      mockPrisma.invitationCode.findUnique.mockResolvedValue({
+        id: 'inv-draft',
+        code: 'DRAFT26',
+        isSample: false,
+        partyTags: [],
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-08-01T00:00:00.000Z',
+            partyMembers: [{ id: 'm-1', fullName: 'Alex Rivera', dietaryNotes: 'Nut-Free' }],
+            events: {
+              'se-1': { status: 'attending' },
+              'se-2': { status: 'declined' },
+            },
+            address: {
+              addressLine1: '123 Maple St',
+              city: 'Minneapolis',
+            },
+          },
+        },
+      });
+      mockPrisma.invitationCode.update.mockResolvedValue({});
+
+      // 1. Replacing events removes reverted key 'se-2' while preserving address
+      const replaced = await service.saveRsvpDraftForGuest('DRAFT26', {
+        events: {
+          'se-1': { status: 'attending' },
+        },
+      });
+      expect(replaced?.events).toEqual({ 'se-1': { status: 'attending' } });
+      expect(replaced?.address).toEqual({ addressLine1: '123 Maple St', city: 'Minneapolis' });
+
+      // 2. clearWorkspace clears partyMembers and events without wiping address
+      const clearedWithAddress = await service.saveRsvpDraftForGuest('DRAFT26', {
+        clearWorkspace: true,
+      });
+      expect(clearedWithAddress?.partyMembers).toBeUndefined();
+      expect(clearedWithAddress?.events).toBeUndefined();
+      expect(clearedWithAddress?.address).toEqual({
+        addressLine1: '123 Maple St',
+        city: 'Minneapolis',
+      });
+
+      // 3. clearWorkspace with no address deletes rsvpDraft completely
+      mockPrisma.invitationCode.findUnique.mockResolvedValueOnce({
+        id: 'inv-draft-no-addr',
+        code: 'DRAFTNOADDR',
+        isSample: false,
+        partyTags: [],
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-08-01T00:00:00.000Z',
+            events: { 'se-1': { status: 'attending' } },
+          },
+        },
+      });
+      const clearedCompletely = await service.saveRsvpDraftForGuest('DRAFTNOADDR', {
+        clearWorkspace: true,
+      });
+      expect(clearedCompletely).toBeNull();
+      const lastUpdateArgs =
+        mockPrisma.invitationCode.update.mock.calls[
+          mockPrisma.invitationCode.update.mock.calls.length - 1
+        ][0];
+      expect(lastUpdateArgs.data.extraFields.rsvpDraft).toBeUndefined();
+    });
+
+    it('updates InvitationCode.guestName to primaryMember.fullName when options.partyMembers renames primary member', async () => {
+      mockPrisma.invitationCode.findUnique.mockResolvedValue({
+        id: 'inv-rename',
+        code: 'RENAME26',
+        guestName: 'Old Primary Name',
+        plusOneAllocations: 0,
+        extraFields: {},
+        members: [
+          {
+            id: 'm-primary',
+            invitationCodeId: 'inv-rename',
+            fullName: 'Old Primary Name',
+            firstName: 'Old',
+            lastName: 'Primary Name',
+            role: 'PRIMARY',
+            email: 'alex@example.com',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: null,
+          },
+        ],
+      });
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-1',
+          title: 'Ceremony',
+          isPrivate: false,
+          accesses: [],
+          mealOptions: [],
+          customQuestions: [],
+        },
+      ]);
+      mockPrisma.subEventRsvp.upsert.mockResolvedValue({
+        id: 'rsvp-rename',
+        subEventId: 'se-1',
+        invitationCodeId: 'inv-rename',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        mealSelections: [],
+        customAnswers: {},
+        plusOneNames: [],
+      });
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([
+        {
+          id: 'rsvp-rename',
+          subEventId: 'se-1',
+          invitationCodeId: 'inv-rename',
+          status: 'attending',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          subEvent: { id: 'se-1', title: 'Ceremony', mealOptions: [], customQuestions: [] },
+          memberRsvps: [],
+        },
+      ]);
+      mockPrisma.invitationCode.update.mockResolvedValue({});
+
+      await service.submitSubEventRsvps(
+        'RENAME26',
+        [
+          {
+            subEventId: 'se-1',
+            plusOneCount: 0,
+            memberRsvps: [{ householdMemberId: 'm-primary', status: 'attending' }],
+            dietaryNotes: '',
+          },
+        ],
+        new Date('2026-08-01T12:00:00.000Z'),
+        {
+          partyMembers: [
+            {
+              id: 'm-primary',
+              fullName: 'Alex Rivera-Renamed',
+              dietaryNotes: null,
+            },
+          ],
+        }
+      );
+
+      expect(mockPrisma.invitationCode.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'inv-rename' },
+          data: expect.objectContaining({
+            guestName: 'Alex Rivera-Renamed',
+          }),
+        })
+      );
     });
   });
 });

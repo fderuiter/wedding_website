@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import GuestAddressPage from '../GuestPortalClient';
@@ -1511,5 +1511,173 @@ describe('GuestAddressPage (/guest)', () => {
     expect(screen.queryByTestId('guest-rsvp-deadline-banner')).not.toBeInTheDocument();
     expect(screen.getByText('4:00 PM – 5:00 PM EDT')).toBeInTheDocument();
     expect(await axe(passcodeContainer)).toHaveNoViolations();
+  });
+
+  it('renders roster 500 save error with Retry Save inside WorkspacePartyRail while leaving guest-address-save-error-alert hidden', async () => {
+    let rosterAttempt = 0;
+    globalFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              isVerified: true,
+              invitationCode: 'ROSTERFAIL26',
+              code: 'ROSTERFAIL26',
+              guestName: 'Alex Rivera',
+              householdName: 'Rivera Household',
+              members: [
+                {
+                  id: 'm-1',
+                  fullName: 'Alex Rivera',
+                  firstName: 'Alex',
+                  lastName: 'Rivera',
+                  role: 'PRIMARY',
+                  email: 'alex@example.com',
+                  phone: null,
+                  dietaryNotes: '',
+                  tags: [],
+                  displayOrder: 0,
+                  seatNumber: null,
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address') && init?.method === 'PUT') {
+        rosterAttempt += 1;
+        if (rosterAttempt === 1) {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => ({
+              success: false,
+              error: 'Could not save party details. Please try again.',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              guestName: 'Alex Rivera',
+              householdName: 'Rivera Household',
+              members: [
+                {
+                  id: 'm-1',
+                  fullName: 'Alex Rivera',
+                  firstName: 'Alex',
+                  lastName: 'Rivera',
+                  role: 'PRIMARY',
+                  email: 'alex@example.com',
+                  phone: null,
+                  dietaryNotes: 'Nut-Free',
+                  tags: [],
+                  displayOrder: 0,
+                  seatNumber: null,
+                },
+              ],
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              guestName: 'Alex Rivera',
+              code: 'ROSTERFAIL26',
+              householdName: 'Rivera Household',
+              members: [
+                {
+                  id: 'm-1',
+                  fullName: 'Alex Rivera',
+                  firstName: 'Alex',
+                  lastName: 'Rivera',
+                  role: 'PRIMARY',
+                  email: 'alex@example.com',
+                  phone: null,
+                  dietaryNotes: '',
+                  tags: [],
+                  displayOrder: 0,
+                  seatNumber: null,
+                },
+              ],
+              addressLine1: '100 Main St',
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: true,
+            guestName: 'Alex Rivera',
+            rsvpOpen: true,
+            timezone: 'America/Chicago',
+            householdMembers: [
+              {
+                id: 'm-1',
+                fullName: 'Alex Rivera',
+                firstName: 'Alex',
+                lastName: 'Rivera',
+                role: 'PRIMARY',
+                email: 'alex@example.com',
+                phone: null,
+                dietaryNotes: '',
+                tags: [],
+                displayOrder: 0,
+              },
+            ],
+            data: [
+              {
+                id: 'se-1',
+                title: 'Wedding Ceremony',
+                startTime: '2026-09-19T20:00:00.000Z',
+                endTime: '2026-09-19T21:00:00.000Z',
+                isPrivate: false,
+                isReadOnly: false,
+                userRsvp: null,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+    });
+
+    const { container } = render(<GuestAddressPage />);
+
+    const partyRail = await screen.findByTestId('household-party-rail');
+    const dietaryInput = within(partyRail).getByLabelText(/Standing Allergies/i);
+    fireEvent.change(dietaryInput, { target: { value: 'Nut-Free' } });
+
+    const savePartyBtn = within(partyRail).getByTestId('save-party-roster-button');
+    fireEvent.click(savePartyBtn);
+
+    const rosterAlert = await within(partyRail).findByTestId('household-roster-save-error-alert');
+    expect(rosterAlert).toHaveTextContent(/Could not save party details\. Please try again\./i);
+    expect(screen.queryByTestId('guest-address-save-error-alert')).not.toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Retry Save succeeds and clears the inline alert
+    fireEvent.click(within(rosterAlert).getByTestId('retry-save-party-roster-button'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('household-roster-save-error-alert')).not.toBeInTheDocument();
+    });
+    expect(rosterAttempt).toBe(2);
   });
 });

@@ -25,7 +25,9 @@ export function ScheduleRsvpDrawerBody({
     state,
     handleValidateCode,
     handleSaveRoster,
+    clearRosterError,
     setCode,
+    rosterError,
     isLoading,
     isValidating,
     isAuthenticated,
@@ -128,6 +130,8 @@ export function ScheduleRsvpDrawerBody({
       mode="drawer"
       onDirtyChange={onDirtyChange}
       onSaveRoster={handleSaveRoster}
+      rosterError={rosterError}
+      onClearRosterError={clearRosterError}
       onSubmitted={notifyGuestSessionChanged}
     />
   );

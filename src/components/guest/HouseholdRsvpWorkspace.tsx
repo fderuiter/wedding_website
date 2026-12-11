@@ -78,6 +78,8 @@ export interface HouseholdRsvpWorkspaceProps {
   onDraftStatusChange?: (_label: string | null) => void;
   onDirtyChange?: (_isDirty: boolean) => void;
   onSaveRoster?: (_members: GuestPartyRosterMemberInput[]) => Promise<boolean>;
+  rosterError?: string | null;
+  onClearRosterError?: () => void;
   onSubmitted?: () => void;
 }
 
@@ -94,6 +96,8 @@ function HouseholdRsvpWorkspaceComponent({
   onDraftStatusChange,
   onDirtyChange,
   onSaveRoster,
+  rosterError = null,
+  onClearRosterError,
   onSubmitted,
 }: HouseholdRsvpWorkspaceProps) {
   const theme = useTheme();
@@ -793,14 +797,63 @@ function HouseholdRsvpWorkspaceComponent({
     if (
       !hasHydratedDraftRef.current ||
       hydratedCodeRef.current !== normalizedInviteKey ||
-      !effectiveRsvpOpen ||
-      !currentDraftPatch
+      !effectiveRsvpOpen
     ) {
       if (serverDraftTimerRef.current !== null) {
         clearTimeout(serverDraftTimerRef.current);
         serverDraftTimerRef.current = null;
       }
       return;
+    }
+
+    if (!currentDraftPatch) {
+      if (serverDraftTimerRef.current !== null) {
+        clearTimeout(serverDraftTimerRef.current);
+        serverDraftTimerRef.current = null;
+      }
+      if (!lastServerSyncedJsonRef.current) {
+        return;
+      }
+      const expectedEpoch = draftSyncEpochRef.current;
+      serverDraftTimerRef.current = setTimeout(async () => {
+        serverDraftTimerRef.current = null;
+        if (
+          !isMountedRef.current ||
+          expectedEpoch !== draftSyncEpochRef.current ||
+          hydratedCodeRef.current !== normalizedInviteKey ||
+          !lastServerSyncedJsonRef.current
+        ) {
+          return;
+        }
+        try {
+          const res = await fetch(withBasePath('/api/rsvp/draft'), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clearWorkspace: true }),
+          });
+          if (
+            !isMountedRef.current ||
+            expectedEpoch !== draftSyncEpochRef.current ||
+            hydratedCodeRef.current !== normalizedInviteKey
+          ) {
+            return;
+          }
+          if (res && res.ok) {
+            lastServerSyncedJsonRef.current = '';
+            setDraftSyncStatus(null);
+            onDraftStatusChangeRef.current?.(null);
+          }
+        } catch {
+          // Best-effort clear of reverted server draft
+        }
+      }, 600);
+
+      return () => {
+        if (serverDraftTimerRef.current !== null) {
+          clearTimeout(serverDraftTimerRef.current);
+          serverDraftTimerRef.current = null;
+        }
+      };
     }
 
     if (serverDraftTimerRef.current !== null) {
@@ -921,6 +974,7 @@ function HouseholdRsvpWorkspaceComponent({
   const updatePartyDraft = useCallback(
     (memberId: string, field: PartyDraftEditableField, value: string) => {
       clearBatchFeedback();
+      onClearRosterError?.();
       if (field === 'fullName') {
         setPartyFieldErrors((prev) => {
           if (!prev[memberId]) return prev;
@@ -950,7 +1004,7 @@ function HouseholdRsvpWorkspaceComponent({
       setPartyDrafts(nextDrafts);
       syncHouseholdMembers(toScheduleHouseholdMembers(nextDrafts));
     },
-    [clearBatchFeedback, syncHouseholdMembers]
+    [clearBatchFeedback, onClearRosterError, syncHouseholdMembers]
   );
 
   const toggleMemberExpanded = useCallback((memberId: string) => {
@@ -984,9 +1038,12 @@ function HouseholdRsvpWorkspaceComponent({
       if (member.role !== 'PLUS_ONE' && !trimmed) {
         nextErrors[member.id] = 'Please enter a full name for this household member.';
         memberIdsToExpand.push(member.id);
-      } else if (trimmed && member.role === 'PLUS_ONE' && isPlaceholderPlusOneName(trimmed)) {
+      } else if (trimmed && isPlaceholderPlusOneName(trimmed)) {
         nextErrors[member.id] =
           'Please enter a real full name instead of a placeholder like "Plus-One #1".';
+        if (member.role !== 'PLUS_ONE') {
+          memberIdsToExpand.push(member.id);
+        }
       }
       if (member.role !== 'CHILD') {
         const emailError = validateOptionalContactEmail(member.email);
@@ -1109,6 +1166,11 @@ function HouseholdRsvpWorkspaceComponent({
             }
           } else if (!trimmedName) {
             nextPartyErrors[member.id] = 'Please enter a full name for this household member.';
+            externalIssues.push('household member full name in Household Party');
+            memberIdsToExpand.push(member.id);
+          } else if (isPlaceholderPlusOneName(trimmedName)) {
+            nextPartyErrors[member.id] =
+              'Please enter a real full name instead of a placeholder like "Plus-One #1".';
             externalIssues.push('household member full name in Household Party');
             memberIdsToExpand.push(member.id);
           }
@@ -1255,6 +1317,11 @@ function HouseholdRsvpWorkspaceComponent({
           nextPartyErrors[member.id] = 'Please enter a full name for this household member.';
           externalIssues.push('household member full name in Household Party');
           memberIdsToExpand.push(member.id);
+        } else if (isPlaceholderPlusOneName(trimmedName)) {
+          nextPartyErrors[member.id] =
+            'Please enter a real full name instead of a placeholder like "Plus-One #1".';
+          externalIssues.push('household member full name in Household Party');
+          memberIdsToExpand.push(member.id);
         }
 
         if (member.role !== 'CHILD') {
@@ -1383,7 +1450,6 @@ function HouseholdRsvpWorkspaceComponent({
     const attendingById: Record<string, boolean> = {};
     const errorById: Record<string, string | undefined> = {};
     for (const member of partyDrafts) {
-      if (member.role !== 'PLUS_ONE') continue;
       let isAttendingAny = false;
       let firstError: string | undefined;
       for (const ev of invitedEvents) {
@@ -1564,6 +1630,7 @@ function HouseholdRsvpWorkspaceComponent({
           canSaveRoster={Boolean(onSaveRoster)}
           isPartyDirty={isPartyDirty}
           isSavingRosterOnly={isSavingRosterOnly}
+          rosterError={rosterError}
           resolvedGuestName={resolvedGuestName}
           legacyStandingDietary={legacyStandingDietary}
           onUpdatePartyDraft={updatePartyDraft}
