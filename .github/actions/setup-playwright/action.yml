@@ -1,0 +1,26 @@
+name: Setup Playwright Chromium
+description: Restores cached Playwright Chromium binaries, configures APT resilience, and installs Chromium or OS dependencies.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Playwright Chromium browser
+      id: playwright-chromium-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
+
+    - name: Configure APT resilience for Playwright OS dependencies
+      shell: bash
+      run: bash scripts/configure-playwright-apt.sh
+
+    - name: Install Playwright Chromium Browser
+      if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: npx playwright install --with-deps chromium
+
+    - name: Install Playwright Chromium OS Dependencies
+      if: steps.playwright-chromium-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: npx playwright install-deps chromium

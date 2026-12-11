@@ -182,13 +182,17 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       "group: ${{ inputs.caller_holds_lock && format('caller-storybook-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) || format('storybook-{0}', github.ref) }}"
     );
     expect(storybookConcurrency).toContain('cancel-in-progress: false');
-    expect(storybookConcurrency).toContain('queue: max');
+    expect(storybookConcurrency).not.toContain('queue:');
     expect(storybookConcurrency).not.toContain('pull_request');
 
     for (const jobId of [
+      'changes:',
       'verify:',
+      'docs-build:',
       'doc-drift-comment:',
       'unit-test:',
+      'unit-test-db:',
+      'next-build:',
       'build:',
       'container-arm64:',
       'storybook-build:',
@@ -213,7 +217,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(verifyJobBlock).not.toContain('issues: write');
     expect(verifyJobBlock).toContain('run: npm run check:static -- --skip-doc-sync --skip-action-pins');
     expect(verifyJobBlock).toContain('run: npm run check:action-pins -- --verify-upstream');
-    expect(verifyJobBlock).toContain('name: docs-portal-static');
+    const docsBuildJobBlock = extractJobSection(ciWorkflow, 'docs-build');
+    expect(docsBuildJobBlock).toContain('name: docs-portal-static');
 
     const docDriftCommentBlock = extractJobSection(ciWorkflow, 'doc-drift-comment');
     expect(docDriftCommentBlock).toContain('needs: [verify]');
@@ -222,7 +227,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(docDriftCommentBlock).not.toContain('actions/checkout');
     expect(docDriftCommentBlock).not.toContain('npm ci');
     expect(ciJobs['prepare-docs']?.needs).toEqual([
-      'verify',
+      'changes',
       'ci-complete',
       'static-export-build',
       'storybook-build',
@@ -252,7 +257,6 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(ciJobs['deploy-docs']?.concurrency).toEqual({
       group: 'github-pages',
       'cancel-in-progress': false,
-      queue: 'max',
     });
     expect(ciWorkflow).not.toContain("github.event_name == 'release'");
     const prepareDocsSection = extractJobSection(ciWorkflow, 'prepare-docs');
@@ -293,7 +297,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     }
 
     const staticExportJob = extractJobSection(ciWorkflow, 'static-export-build');
-    expect(staticExportJob).toContain('needs: verify');
+    expect(staticExportJob).toContain('needs: [changes]');
     expect(staticExportJob).toMatch(/permissions:\n\s+contents: read/);
     expect(staticExportJob).not.toContain('services:');
     expect(staticExportJob).toContain('path: .next-export/cache');
@@ -310,12 +314,16 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     const a11yReportSection = extractJobSection(ciWorkflow, 'a11y-report');
     expect(ciJobs['a11y-report']?.needs).toEqual([
+      'changes',
       'unit-test',
+      'unit-test-db',
       'e2e-test',
       'static-export-build',
       'storybook-build',
     ]);
-    expect(ciJobs['a11y-report']?.if).toBe('always() && !cancelled()');
+    expect(ciJobs['a11y-report']?.if).toBe(
+      "always() && !cancelled() && needs.changes.outputs.app_or_tests == 'true'"
+    );
     expect(ciJobs['a11y-report']?.['timeout-minutes']).toBe(5);
     expect(ciJobs['a11y-report']?.permissions).toEqual({ contents: 'read' });
     expect(a11yReportSection).toContain('name: static-a11y-violations');
@@ -325,10 +333,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     );
     expect(a11yReportSection).toContain('name: a11y-summary');
     expect(a11yReportSection).not.toContain('actions/github-script');
-    expect(a11yReportSection).toContain('Verify Upstream Accessibility Suite Jobs');
+    expect(a11yReportSection).toContain('Verify Upstream Accessibility Suite and Coverage Gates');
 
     const a11yReportCommentSection = extractJobSection(ciWorkflow, 'a11y-report-comment');
-    expect(ciJobs['a11y-report-comment']?.needs).toEqual(['a11y-report']);
+    expect(ciJobs['a11y-report-comment']?.needs).toEqual(['changes', 'a11y-report']);
     expect(ciJobs['a11y-report-comment']?.['timeout-minutes']).toBe(5);
     expect(ciJobs['a11y-report-comment']?.permissions).toEqual({
       contents: 'read',
@@ -341,8 +349,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(a11yReportCommentSection).toContain('actions/github-script');
 
     const pagesVerifySection = extractJobSection(ciWorkflow, 'pages-verify');
-    expect(pagesVerifySection).toContain('needs: [verify, static-export-build, storybook-build]');
-    expect(pagesVerifySection).toContain('run: npm ci --ignore-scripts');
+    expect(pagesVerifySection).toContain(
+      'needs: [changes, docs-build, static-export-build, storybook-build]'
+    );
+    expect(pagesVerifySection).toContain('uses: ./.github/actions/setup-node-deps');
+    expect(pagesVerifySection).toContain("ignore-scripts: 'true'");
     expect(pagesVerifySection).toContain('name: docs-portal-static');
     expect(pagesVerifySection).toContain('name: demo-static');
     expect(pagesVerifySection).toContain('name: storybook-static');
@@ -398,8 +409,12 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     const ciCompleteSection = extractJobSection(ciWorkflow, 'ci-complete');
     const expectedVerificationJobs = [
+      'changes',
       'verify',
+      'docs-build',
       'unit-test',
+      'unit-test-db',
+      'next-build',
       'build',
       'container-arm64',
       'storybook-build',
@@ -432,17 +447,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const fallbackGuard =
       "steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'";
 
-    const fallbackCacheIdx = prepareDocsSteps.findIndex(
-      (step) => step.id === 'playwright-chromium-cache'
-    );
-    const fallbackAptIdx = prepareDocsSteps.findIndex(
-      (step) => step.run === 'bash scripts/configure-playwright-apt.sh'
-    );
-    const fallbackInstallIdx = prepareDocsSteps.findIndex(
-      (step) => step.run === 'npx playwright install --with-deps chromium'
-    );
-    const fallbackInstallDepsIdx = prepareDocsSteps.findIndex(
-      (step) => step.run === 'npx playwright install-deps chromium'
+    const fallbackPlaywrightIdx = prepareDocsSteps.findIndex(
+      (step) => step.uses === './.github/actions/setup-playwright'
     );
     const alignDemoIdx = prepareDocsSteps.findIndex(
       (step) => step.name === 'Align demo base path with Pages configuration'
@@ -464,27 +470,53 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         step.uses.startsWith('actions/upload-pages-artifact@')
     );
 
-    expect(fallbackCacheIdx).toBeGreaterThan(-1);
-    expect(prepareDocsSteps[fallbackCacheIdx]?.if).toBe(fallbackGuard);
-    expect(prepareDocsSteps[fallbackCacheIdx]?.uses).toBe(
+    expect(fallbackPlaywrightIdx).toBeGreaterThan(-1);
+    expect(prepareDocsSteps[fallbackPlaywrightIdx]?.if).toBe(fallbackGuard);
+
+    const setupPlaywrightAction = parseDocument(
+      fs.readFileSync(path.join(process.cwd(), '.github/actions/setup-playwright/action.yml'), 'utf8'),
+      { version: '1.2', strict: true }
+    ).toJS() as {
+      runs?: {
+        steps?: Array<{
+          id?: string;
+          if?: string;
+          uses?: string;
+          run?: string;
+          with?: Record<string, string>;
+        }>;
+      };
+    };
+    const playwrightActionSteps = setupPlaywrightAction.runs?.steps ?? [];
+    const actionCacheIdx = playwrightActionSteps.findIndex((step) => step.id === 'playwright-chromium-cache');
+    const actionAptIdx = playwrightActionSteps.findIndex(
+      (step) => step.run === 'bash scripts/configure-playwright-apt.sh'
+    );
+    const actionInstallIdx = playwrightActionSteps.findIndex(
+      (step) => step.run === 'npx playwright install --with-deps chromium'
+    );
+    const actionInstallDepsIdx = playwrightActionSteps.findIndex(
+      (step) => step.run === 'npx playwright install-deps chromium'
+    );
+    expect(actionCacheIdx).toBeGreaterThan(-1);
+    expect(playwrightActionSteps[actionCacheIdx]?.uses).toBe(
       'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
     );
-    expect(prepareDocsSteps[fallbackCacheIdx]?.with?.path).toBe('~/.cache/ms-playwright');
-    expect(prepareDocsSteps[fallbackCacheIdx]?.with?.key).toBe(
+    expect(playwrightActionSteps[actionCacheIdx]?.with?.path).toBe('~/.cache/ms-playwright');
+    expect(playwrightActionSteps[actionCacheIdx]?.with?.key).toBe(
       "${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}"
     );
-    expect(fallbackAptIdx).toBeGreaterThan(fallbackCacheIdx);
-    expect(prepareDocsSteps[fallbackAptIdx]?.if).toBe(fallbackGuard);
-    expect(fallbackInstallIdx).toBeGreaterThan(fallbackAptIdx);
-    expect(prepareDocsSteps[fallbackInstallIdx]?.if).toBe(
-      `${fallbackGuard} && steps.playwright-chromium-cache.outputs.cache-hit != 'true'`
+    expect(actionAptIdx).toBeGreaterThan(actionCacheIdx);
+    expect(actionInstallIdx).toBeGreaterThan(actionAptIdx);
+    expect(playwrightActionSteps[actionInstallIdx]?.if).toBe(
+      "steps.playwright-chromium-cache.outputs.cache-hit != 'true'"
     );
-    expect(fallbackInstallDepsIdx).toBeGreaterThan(fallbackInstallIdx);
-    expect(prepareDocsSteps[fallbackInstallDepsIdx]?.if).toBe(
-      `${fallbackGuard} && steps.playwright-chromium-cache.outputs.cache-hit == 'true'`
+    expect(actionInstallDepsIdx).toBeGreaterThan(actionInstallIdx);
+    expect(playwrightActionSteps[actionInstallDepsIdx]?.if).toBe(
+      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
     );
 
-    expect(alignDemoIdx).toBeGreaterThan(fallbackInstallDepsIdx);
+    expect(alignDemoIdx).toBeGreaterThan(fallbackPlaywrightIdx);
     const alignDemoRun = prepareDocsSteps[alignDemoIdx]?.run ?? '';
     expect(alignDemoRun).toContain('set -o pipefail');
     expect(alignDemoRun).toContain(
@@ -508,8 +540,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       '${{ steps.base-check.outputs.expected_portal_base }}'
     );
 
-    // e2e-test does not depend on static-export-build so static export checks never delay Playwright runs
-    expect(ciWorkflow).toMatch(/  e2e-test:\n\s+needs: \[verify, build\]\n/);
+    // e2e-test depends on lightweight next-build (not static-export-build or Docker build) so Playwright runs immediately after Next.js builds
+    expect(ciWorkflow).toMatch(/  e2e-test:\n\s+needs: \[changes, next-build\]\n/);
   });
 
   it('removes standalone main branch push trigger from publish-artifact.yml while retaining v* tags, workflow_dispatch, and workflow_call', () => {
@@ -547,7 +579,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(releaseOnSection).toContain('workflow_dispatch:');
     const releaseConcurrency = extractTopLevelSection(releaseWorkflow, 'concurrency');
     expect(releaseConcurrency).toContain('cancel-in-progress: false');
-    expect(releaseConcurrency).toContain('queue: max');
+    expect(releaseConcurrency).not.toContain('queue:');
 
     const releaseJobs = parseWorkflowJobs(releaseWorkflow);
     const prepareReleaseSection = extractJobSection(releaseWorkflow, 'prepare-release');
@@ -632,7 +664,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       /preflight:[\s\S]*?permissions:\n\s+contents: read\n\s+actions: read\n\s+packages: read\n\s+attestations: read/
     );
     expect(migrateWorkflow).toMatch(/migrate:\n\s+name: Execute Database Migrations\n\s+needs: \[preflight\]/);
-    expect(migrateWorkflow).toContain('npm ci --ignore-scripts');
+    expect(migrateWorkflow).toContain('uses: ./.github/actions/setup-node-deps');
+    expect(migrateWorkflow).toContain("ignore-scripts: 'true'");
     const schemaJobChunk = deployWorkflow.split('  schema-compatibility:\n')[1]?.split(/\n  [a-z-]+:\n/)[0] ?? '';
     expect(schemaJobChunk).toContain('deployments: read');
     expect(schemaJobChunk).not.toContain('actions: read');
@@ -653,15 +686,15 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const publishConcurrency = extractTopLevelSection(publishWorkflow, 'concurrency');
     expect(publishConcurrency).toContain('group: publish-artifact-release');
     expect(publishConcurrency).toContain('cancel-in-progress: false');
-    expect(publishConcurrency).toContain('queue: max');
+    expect(publishConcurrency).not.toContain('queue:');
     expect(publishConcurrency).not.toContain('github.ref');
 
-    // deploy.yml omits workflow-root concurrency while deploy-stage.yml scopes FIFO concurrency per environment
+    // deploy.yml omits workflow-root concurrency while deploy-stage.yml scopes concurrency per environment
     expect(extractTopLevelSection(deployWorkflow, 'concurrency')).toBe('');
     const deployStageConcurrency = extractTopLevelSection(deployStageWorkflow, 'concurrency');
     expect(deployStageConcurrency).toContain('group: deploy-env-${{ inputs.environment }}');
     expect(deployStageConcurrency).toContain('cancel-in-progress: false');
-    expect(deployStageConcurrency).toContain('queue: max');
+    expect(deployStageConcurrency).not.toContain('queue:');
   });
 
   it('triggers deploy.yml via workflow_run on CI completion for main instead of push', () => {
@@ -1414,9 +1447,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     for (const mountTarget of ['/var/cache/apt', '/var/lib/apt', '/root/.npm', '/app/.next/cache']) {
       expect(ciWorkflow).toContain(`target=${mountTarget}`);
     }
-    expect(ciWorkflow).not.toContain('run: npm run build\n');
-    expect(ciWorkflow).toContain('docker create wedding-website:latest');
-    expect(ciWorkflow).toContain('docker cp "$CID:/app/." .next/standalone/');
+    expect(ciWorkflow).toContain('run: npm run build\n');
     expect(ciWorkflow).not.toContain('docker tag wedding-website:latest wedding-website:latest');
     expect(ciWorkflow).not.toContain('wedding-website-image.tar.zst');
     expect(ciWorkflow).not.toContain('wedding-website-container');
@@ -2298,66 +2329,78 @@ process.exit(1);
       fs.rmSync(tsTempDir, { recursive: true, force: true });
     }
     expect(verifySection).toContain('npx tsx scripts/generate-docs.ts --skip-openapi');
-    expect(verifySection).toContain("SKIP_DOC_SYNC: 'true'");
-    expect(verifySection).toContain('name: docs-portal-static');
+    const docsBuildSection = extractJobSection(ciWorkflow, 'docs-build');
+    expect(docsBuildSection).toContain("SKIP_DOC_SYNC: 'true'");
+    expect(docsBuildSection).toContain('name: docs-portal-static');
 
     const parsedCiJobs = parseWorkflowJobs(ciWorkflow);
     const verifyJob = parsedCiJobs.verify;
     expect(verifyJob).toBeDefined();
     expect(verifyJob?.env?.SKIP_NEXT_TYPEGEN).toBeUndefined();
-    const verifyInstallStep = verifyJob?.steps?.find((step) => step.name === 'Install dependencies');
+    const verifyInstallStep = verifyJob?.steps?.find(
+      (step) => step.uses === './.github/actions/setup-node-deps'
+    );
     expect(verifyInstallStep).toBeDefined();
-    expect(verifyInstallStep?.run?.trim()).toBe('npm ci');
-    expect(verifyInstallStep?.env?.SKIP_NEXT_TYPEGEN).toBe('true');
+    expect(
+      (verifyInstallStep as { with?: Record<string, unknown> } | undefined)?.with?.[
+        'skip-next-typegen'
+      ]
+    ).toBe('true');
     const verifyParallelStep = verifyJob?.steps?.find(
       (step) => step.name === 'Run Parallel Typecheck, ESLint, and Knip Analysis'
     );
     expect(verifyParallelStep).toBeDefined();
     expect(verifyParallelStep?.env?.SKIP_NEXT_TYPEGEN).toBeUndefined();
 
-    const unitTestSection = (ciWorkflow.split(/\n  unit-test:\n/)[1] ?? '').split(/\n  build:\n/)[0] ?? '';
-    expect(unitTestSection).toContain('image: ${{ needs.verify.outputs.db_image }}');
-    expect(unitTestSection).toContain("SKIP_NEXT_TYPEGEN: 'true'");
+    const unitTestSection = extractJobSection(ciWorkflow, 'unit-test');
+    expect(unitTestSection).toContain('uses: ./.github/actions/setup-node-deps');
+    expect(unitTestSection).toContain("skip-next-typegen: 'true'");
     expect(unitTestSection).toContain('uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0');
     expect(unitTestSection).toContain('path: node_modules/.cache/jest');
-    const unitNpmCiIdx = unitTestSection.indexOf('run: npm ci');
+    const unitSetupIdx = unitTestSection.indexOf('uses: ./.github/actions/setup-node-deps');
     const unitJestCacheIdx = unitTestSection.indexOf('path: node_modules/.cache/jest');
     const unitRunTestsIdx = unitTestSection.indexOf('run: npm run test:cov');
-    expect(unitNpmCiIdx).toBeGreaterThan(-1);
-    expect(unitJestCacheIdx).toBeGreaterThan(unitNpmCiIdx);
+    expect(unitSetupIdx).toBeGreaterThan(-1);
+    expect(unitJestCacheIdx).toBeGreaterThan(unitSetupIdx);
     expect(unitRunTestsIdx).toBeGreaterThan(unitJestCacheIdx);
 
-    const buildSection = (ciWorkflow.split(/\n  build:\n/)[1] ?? '').split(/\n  container-arm64:\n/)[0] ?? '';
-    expect(buildSection).toContain("SKIP_NEXT_TYPEGEN: 'true'");
+    const unitTestDbSection = extractJobSection(ciWorkflow, 'unit-test-db');
+    expect(unitTestDbSection).toContain('image: ${{ needs.changes.outputs.db_image }}');
+    expect(unitTestDbSection).toContain('--selectProjects db-serial');
+
+    const nextBuildSection = extractJobSection(ciWorkflow, 'next-build');
+    const checkStandaloneIdx = nextBuildSection.indexOf('run: npm run check:standalone -- --standalone-only');
+    const testStandaloneIdx = nextBuildSection.indexOf('run: npm run test:standalone');
+    const uploadNextArtifactIdx = nextBuildSection.indexOf('name: next-build-artifact');
+    expect(checkStandaloneIdx).toBeGreaterThan(-1);
+    expect(testStandaloneIdx).toBeGreaterThan(checkStandaloneIdx);
+    expect(uploadNextArtifactIdx).toBeGreaterThan(testStandaloneIdx);
+    expect(nextBuildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/.prisma');
+    expect(nextBuildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/@prisma');
+
+    const buildSection = extractJobSection(ciWorkflow, 'build');
+    expect(buildSection).toContain('uses: ./.github/actions/setup-node-deps');
     expect(buildSection).not.toContain('npm run check:audit');
     expect(buildSection).not.toContain('npm run build:export');
     expect(buildSection).not.toContain('wedding-website-container');
-    const checkStandaloneIdx = buildSection.indexOf('run: npm run check:standalone -- --standalone-only');
-    const testStandaloneIdx = buildSection.indexOf('run: npm run test:standalone');
-    const testContainerIdx = buildSection.indexOf('run: npm run test:container -- --container-migration');
-    const uploadNextArtifactIdx = buildSection.indexOf('name: next-build-artifact');
-    expect(checkStandaloneIdx).toBeGreaterThan(-1);
-    expect(testStandaloneIdx).toBeGreaterThan(checkStandaloneIdx);
-    expect(testContainerIdx).toBeGreaterThan(testStandaloneIdx);
-    expect(uploadNextArtifactIdx).toBeGreaterThan(testContainerIdx);
-    expect(buildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/.prisma');
-    expect(buildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/@prisma');
+    expect(buildSection).toContain('run: npm run test:container -- --container-migration');
 
-    const storybookCiSection =
-      (ciWorkflow.split(/\n  storybook-build:\n/)[1] ?? '').split(/\n  static-export-build:\n/)[0] ?? '';
+    const storybookCiSection = extractJobSection(ciWorkflow, 'storybook-build');
     expect(storybookCiSection).toContain('uses: ./.github/workflows/storybook.yml');
     expect(storybookCiSection).toContain('caller_holds_lock: true');
 
     const storybookWorkflow = readWorkflow('storybook.yml');
-    expect(storybookWorkflow).toContain('run: npm ci --ignore-scripts');
+    expect(storybookWorkflow).toContain('uses: ./.github/actions/setup-node-deps');
+    expect(storybookWorkflow).toContain("ignore-scripts: 'true'");
 
     const e2eSection = extractJobSection(ciWorkflow, 'e2e-test');
-    expect(e2eSection).toContain('needs: [verify, build]');
-    expect(e2eSection).toContain('run: npm ci --ignore-scripts');
+    expect(e2eSection).toContain('needs: [changes, next-build]');
+    expect(e2eSection).toContain('uses: ./.github/actions/setup-node-deps');
+    expect(e2eSection).toContain("ignore-scripts: 'true'");
     expect(e2eSection).toContain('name: next-build-artifact');
     expect(e2eSection).toContain('test -d node_modules/.prisma/client');
     expect(e2eSection).toContain('test -d node_modules/@prisma/client');
-    expect(e2eSection).toContain('image: ${{ needs.verify.outputs.db_image }}');
+    expect(e2eSection).toContain('image: ${{ needs.changes.outputs.db_image }}');
     expect(e2eSection).toContain('run: npx playwright test');
     expect(e2eSection).toContain('name: playwright-traces');
     expect(e2eSection).toContain('path: test-results/playwright/');
@@ -2627,17 +2670,19 @@ process.exit(1);
   it('executes ci-complete and a11y-report upstream result gates and fails closed whenever any required job does not succeed', () => {
     const runBlocks = extractRunBlocks(ciWorkflow);
     const a11yUpstreamScript = runBlocks.find((block) =>
-      block.includes('Upstream accessibility suite job(s) did not succeed:')
+      block.includes('Upstream accessibility suite or coverage gate did not succeed:')
     );
     const ciCompleteScript = runBlocks.find((block) =>
-      block.includes('All 9 CI verification jobs succeeded.')
+      block.includes('All required CI verification gates passed.')
     );
 
     expect(a11yUpstreamScript).toBeDefined();
     expect(ciCompleteScript).toBeDefined();
 
     const baseA11yEnv: Record<string, string> = {
+      MERGE_JEST_OUTCOME: 'success',
       UNIT_TEST_RESULT: 'success',
+      UNIT_TEST_DB_RESULT: 'success',
       E2E_TEST_RESULT: 'success',
       STATIC_EXPORT_BUILD_RESULT: 'success',
       STORYBOOK_BUILD_RESULT: 'success',
@@ -2650,9 +2695,11 @@ process.exit(1);
 
     for (const [envKey, jobName] of [
       ['UNIT_TEST_RESULT', 'unit-test'],
+      ['UNIT_TEST_DB_RESULT', 'unit-test-db'],
       ['E2E_TEST_RESULT', 'e2e-test'],
       ['STATIC_EXPORT_BUILD_RESULT', 'static-export-build'],
       ['STORYBOOK_BUILD_RESULT', 'storybook-build'],
+      ['MERGE_JEST_OUTCOME', 'jest-coverage-merge'],
     ] as const) {
       const failA11y = spawnSync('bash', ['-eo', 'pipefail', '-c', a11yUpstreamScript!], {
         encoding: 'utf8',
@@ -2663,8 +2710,14 @@ process.exit(1);
     }
 
     const baseCiEnv: Record<string, string> = {
+      APP_OR_TESTS: 'true',
+      DOCKER_OR_DEPS: 'true',
+      CHANGES_RESULT: 'success',
       VERIFY_RESULT: 'success',
+      DOCS_BUILD_RESULT: 'success',
       UNIT_TEST_RESULT: 'success',
+      UNIT_TEST_DB_RESULT: 'success',
+      NEXT_BUILD_RESULT: 'success',
       BUILD_RESULT: 'success',
       CONTAINER_ARM64_RESULT: 'success',
       STORYBOOK_BUILD_RESULT: 'success',
@@ -2678,11 +2731,37 @@ process.exit(1);
       env: { ...process.env, ...baseCiEnv },
     });
     expect(passCi.status).toBe(0);
-    expect(passCi.stdout).toContain('All 9 CI verification jobs succeeded.');
+    expect(passCi.stdout).toContain('All required CI verification gates passed.');
+
+    // Docs-only PR skips app/test/container jobs cleanly while requiring changes/verify/docs-build
+    const passDocsOnly = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...baseCiEnv,
+        APP_OR_TESTS: 'false',
+        DOCKER_OR_DEPS: 'false',
+        UNIT_TEST_RESULT: 'skipped',
+        UNIT_TEST_DB_RESULT: 'skipped',
+        NEXT_BUILD_RESULT: 'skipped',
+        BUILD_RESULT: 'skipped',
+        CONTAINER_ARM64_RESULT: 'skipped',
+        STORYBOOK_BUILD_RESULT: 'skipped',
+        STATIC_EXPORT_BUILD_RESULT: 'skipped',
+        E2E_TEST_RESULT: 'skipped',
+        A11Y_REPORT_RESULT: 'skipped',
+        PAGES_VERIFY_RESULT: 'skipped',
+      },
+    });
+    expect(passDocsOnly.status).toBe(0);
 
     for (const [envKey, jobName] of [
+      ['CHANGES_RESULT', 'changes'],
       ['VERIFY_RESULT', 'verify'],
+      ['DOCS_BUILD_RESULT', 'docs-build'],
       ['UNIT_TEST_RESULT', 'unit-test'],
+      ['UNIT_TEST_DB_RESULT', 'unit-test-db'],
+      ['NEXT_BUILD_RESULT', 'next-build'],
       ['BUILD_RESULT', 'build'],
       ['CONTAINER_ARM64_RESULT', 'container-arm64'],
       ['STORYBOOK_BUILD_RESULT', 'storybook-build'],
@@ -3819,5 +3898,266 @@ process.exit(1);
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('fails closed in ci-complete when APP_OR_TESTS or DOCKER_OR_DEPS is missing, invalid, or expected-but-skipped while permitting intentional false skips', async () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const gateStep = ciJobs['ci-complete']?.steps?.find(
+      (step) => step.name === 'Verify All Required CI Quality Gates Succeeded'
+    );
+    expect(gateStep?.run).toBeDefined();
+    const gateScript = gateStep!.run!;
+
+    const baseSuccessEnv: Record<string, string> = {
+      APP_OR_TESTS: 'true',
+      DOCKER_OR_DEPS: 'true',
+      CHANGES_RESULT: 'success',
+      VERIFY_RESULT: 'success',
+      DOCS_BUILD_RESULT: 'success',
+      UNIT_TEST_RESULT: 'success',
+      UNIT_TEST_DB_RESULT: 'success',
+      NEXT_BUILD_RESULT: 'success',
+      BUILD_RESULT: 'success',
+      CONTAINER_ARM64_RESULT: 'success',
+      STORYBOOK_BUILD_RESULT: 'success',
+      STATIC_EXPORT_BUILD_RESULT: 'success',
+      E2E_TEST_RESULT: 'success',
+      A11Y_REPORT_RESULT: 'success',
+      PAGES_VERIFY_RESULT: 'success',
+    };
+
+    const runGate = (overrides: Record<string, string | undefined>) => {
+      const env: NodeJS.ProcessEnv = {
+        NODE_ENV: process.env.NODE_ENV,
+        PATH: process.env.PATH,
+        ...baseSuccessEnv,
+      };
+      for (const [key, value] of Object.entries(overrides)) {
+        if (value === undefined) {
+          delete env[key];
+        } else {
+          env[key] = value;
+        }
+      }
+      return runBashAsync(gateScript, { env });
+    };
+
+    // 1. Full run (all flags true, all jobs success) -> passes
+    const fullPass = await runGate({});
+    expect(fullPass.status).toBe(0);
+    expect(fullPass.stdout).toContain('All required CI verification gates passed.');
+
+    // 2. Missing APP_OR_TESTS or DOCKER_OR_DEPS -> fails closed even if conditional jobs are skipped
+    const missingAppFlag = await runGate({
+      APP_OR_TESTS: '',
+      UNIT_TEST_RESULT: 'skipped',
+      UNIT_TEST_DB_RESULT: 'skipped',
+      NEXT_BUILD_RESULT: 'skipped',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      E2E_TEST_RESULT: 'skipped',
+      A11Y_REPORT_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+    });
+    expect(missingAppFlag.status).not.toBe(0);
+    expect(missingAppFlag.stdout + missingAppFlag.stderr).toContain('APP_OR_TESTS=<missing>');
+
+    const unsetDockerFlag = await runGate({
+      DOCKER_OR_DEPS: undefined,
+      BUILD_RESULT: 'skipped',
+      CONTAINER_ARM64_RESULT: 'skipped',
+    });
+    expect(unsetDockerFlag.status).not.toBe(0);
+    expect(unsetDockerFlag.stdout + unsetDockerFlag.stderr).toContain('DOCKER_OR_DEPS=<missing>');
+
+    // 3. Invalid flag values -> fails closed even if conditional jobs are skipped
+    for (const badValue of ['yes', '1', 'TRUE', 'false ', 'null']) {
+      const invalidApp = await runGate({
+        APP_OR_TESTS: badValue,
+        UNIT_TEST_RESULT: 'skipped',
+      });
+      expect(invalidApp.status).not.toBe(0);
+      expect(invalidApp.stdout + invalidApp.stderr).toContain('failed closed');
+
+      const invalidDocker = await runGate({
+        DOCKER_OR_DEPS: badValue,
+        BUILD_RESULT: 'skipped',
+        CONTAINER_ARM64_RESULT: 'skipped',
+      });
+      expect(invalidDocker.status).not.toBe(0);
+      expect(invalidDocker.stdout + invalidDocker.stderr).toContain('failed closed');
+    }
+
+    // 4. Intentional false -> passes when filtered jobs are skipped, fails if a filtered job failed
+    const intentionalDocsOnly = await runGate({
+      APP_OR_TESTS: 'false',
+      DOCKER_OR_DEPS: 'false',
+      UNIT_TEST_RESULT: 'skipped',
+      UNIT_TEST_DB_RESULT: 'skipped',
+      NEXT_BUILD_RESULT: 'skipped',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      E2E_TEST_RESULT: 'skipped',
+      A11Y_REPORT_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+      BUILD_RESULT: 'skipped',
+      CONTAINER_ARM64_RESULT: 'skipped',
+    });
+    expect(intentionalDocsOnly.status).toBe(0);
+    expect(intentionalDocsOnly.stdout).toContain('All required CI verification gates passed.');
+
+    const intentionalFalseWithFailure = await runGate({
+      DOCKER_OR_DEPS: 'false',
+      BUILD_RESULT: 'failure',
+      CONTAINER_ARM64_RESULT: 'skipped',
+    });
+    expect(intentionalFalseWithFailure.status).not.toBe(0);
+    expect(intentionalFalseWithFailure.stdout + intentionalFalseWithFailure.stderr).toContain(
+      'build (failure)'
+    );
+
+    // 5. Expected-but-skipped (flag is true, but gated job was skipped) -> fails closed
+    const expectedAppSkipped = await runGate({
+      APP_OR_TESTS: 'true',
+      UNIT_TEST_RESULT: 'skipped',
+    });
+    expect(expectedAppSkipped.status).not.toBe(0);
+    expect(expectedAppSkipped.stdout + expectedAppSkipped.stderr).toContain('unit-test (skipped)');
+
+    const expectedDockerSkipped = await runGate({
+      DOCKER_OR_DEPS: 'true',
+      BUILD_RESULT: 'skipped',
+    });
+    expect(expectedDockerSkipped.status).not.toBe(0);
+    expect(expectedDockerSkipped.stdout + expectedDockerSkipped.stderr).toContain('build (skipped)');
+  });
+
+  it('validates deploy-provider.yml and publish-artifact.yml reusable caller contracts, schema concurrency, and OIDC/permissions across authorized callers', () => {
+    const parseFull = (yaml: string) =>
+      parseDocument(yaml, { version: '1.2', strict: true }).toJS() as {
+        on?: {
+          workflow_call?: {
+            inputs?: Record<string, { required?: boolean }>;
+            secrets?: Record<string, { required?: boolean }>;
+            outputs?: Record<string, { value?: string }>;
+          };
+        };
+        concurrency?: { group?: string; 'cancel-in-progress'?: boolean; queue?: string };
+        permissions?: Record<string, string>;
+        jobs?: Record<
+          string,
+          ParsedWorkflowJob & {
+            uses?: string;
+            with?: Record<string, unknown>;
+            secrets?: Record<string, unknown> | string;
+          }
+        >;
+      };
+
+    const deployProviderDoc = parseFull(deployProviderWorkflow);
+    const publishArtifactDoc = parseFull(publishWorkflow);
+    const deployDoc = parseFull(deployWorkflow);
+    const deployStageDoc = parseFull(deployStageWorkflow);
+    const rollbackDoc = parseFull(rollbackWorkflow);
+
+    // Neither reusable workflow uses the invalid concurrency.queue key that caused 0-job parse failures
+    expect(deployProviderDoc.concurrency?.queue).toBeUndefined();
+    expect(publishArtifactDoc.concurrency?.queue).toBeUndefined();
+    expect(deployStageDoc.concurrency?.queue).toBeUndefined();
+    expect(rollbackDoc.concurrency?.queue).toBeUndefined();
+
+    // Top-level least-privilege read-only permissions on both reusable workflows
+    expect(deployProviderDoc.permissions).toEqual({ contents: 'read' });
+    expect(publishArtifactDoc.permissions).toEqual({ contents: 'read' });
+
+    // Verify OIDC / attestation / package / deployment job permissions inside both reusable workflows
+    expect(publishArtifactDoc.jobs?.publish?.permissions).toEqual({
+      contents: 'read',
+      packages: 'write',
+      'id-token': 'write',
+      attestations: 'write',
+    });
+    expect(deployProviderDoc.jobs?.deploy?.permissions).toEqual({
+      actions: 'read',
+      contents: 'read',
+      packages: 'read',
+      attestations: 'read',
+      deployments: 'write',
+      'id-token': 'write',
+    });
+
+    const permRank: Record<string, number> = { none: 0, read: 1, write: 2 };
+
+    const verifyCallerContract = (
+      callerRaw: string,
+      callerDoc: ReturnType<typeof parseFull>,
+      callerJobId: string,
+      expectedUses: string,
+      calleeDoc: ReturnType<typeof parseFull>
+    ) => {
+      const callerJob = callerDoc.jobs?.[callerJobId];
+      expect(callerJob?.uses).toBe(expectedUses);
+
+      const wc = calleeDoc.on?.workflow_call;
+      const declaredInputs = wc?.inputs ?? {};
+      const declaredSecrets = wc?.secrets ?? {};
+      const declaredOutputs = Object.keys(wc?.outputs ?? {});
+
+      // All passed inputs/secrets must be declared on workflow_call, and all required inputs provided
+      const passedInputs = callerJob?.with ?? {};
+      for (const key of Object.keys(passedInputs)) {
+        expect(declaredInputs).toHaveProperty(key);
+      }
+      for (const [key, spec] of Object.entries(declaredInputs)) {
+        if (spec?.required) {
+          expect(passedInputs).toHaveProperty(key);
+        }
+      }
+
+      if (callerJob?.secrets && typeof callerJob.secrets === 'object') {
+        for (const key of Object.keys(callerJob.secrets)) {
+          expect(declaredSecrets).toHaveProperty(key);
+        }
+      }
+
+      // All referenced needs.<callerJobId>.outputs.<name> must be declared on workflow_call.outputs
+      const outputRefPattern = new RegExp(`needs\\.${callerJobId}\\.outputs\\.([a-zA-Z0-9_-]+)`, 'g');
+      let match: RegExpExecArray | null;
+      while ((match = outputRefPattern.exec(callerRaw)) !== null) {
+        expect(declaredOutputs).toContain(match[1]);
+      }
+
+      // Caller job permissions must cover every callee job's required permissions (including OIDC)
+      const callerPerms = callerJob?.permissions ?? callerDoc.permissions ?? {};
+      for (const calleeJob of Object.values(calleeDoc.jobs ?? {})) {
+        const calleePerms = calleeJob.permissions ?? calleeDoc.permissions ?? {};
+        for (const [scope, level] of Object.entries(calleePerms)) {
+          const callerLevel = callerPerms[scope] ?? 'none';
+          expect(permRank[callerLevel] ?? 0).toBeGreaterThanOrEqual(permRank[level] ?? 0);
+        }
+      }
+    };
+
+    verifyCallerContract(
+      deployWorkflow,
+      deployDoc,
+      'publish-artifact',
+      './.github/workflows/publish-artifact.yml',
+      publishArtifactDoc
+    );
+    verifyCallerContract(
+      deployStageWorkflow,
+      deployStageDoc,
+      'deploy-provider',
+      './.github/workflows/deploy-provider.yml',
+      deployProviderDoc
+    );
+    verifyCallerContract(
+      rollbackWorkflow,
+      rollbackDoc,
+      'redeploy',
+      './.github/workflows/deploy-provider.yml',
+      deployProviderDoc
+    );
   });
 });

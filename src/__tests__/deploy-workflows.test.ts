@@ -469,11 +469,10 @@ process.exit(1);
       commit_sha: '${{ needs.ci-gate.outputs.target_sha }}',
     });
 
-    // 2. deploy-stage.yml holds deploy-env-<environment> with queue: max, passes caller_holds_lock: true, and isolates DATABASE_URL strictly to db-migrate.yml
+    // 2. deploy-stage.yml holds deploy-env-<environment> without unsupported queue key, passes caller_holds_lock: true, and isolates DATABASE_URL strictly to db-migrate.yml
     expect(deployStageDoc.concurrency).toEqual({
       group: 'deploy-env-${{ inputs.environment }}',
       'cancel-in-progress': false,
-      queue: 'max',
     });
     for (const stageChildJob of ['database-migration', 'deploy-provider', 'rollback']) {
       expect(deployStageDoc.jobs?.[stageChildJob]?.secrets).not.toBe('inherit');
@@ -509,7 +508,7 @@ process.exit(1);
         input: expect.objectContaining({ type: 'boolean', default: false }),
       });
       expect(doc.concurrency?.['cancel-in-progress']).toBe(false);
-      expect(doc.concurrency?.queue).toBe('max');
+      expect(doc.concurrency?.queue).toBeUndefined();
       const groupExpr = doc.concurrency?.group ?? '';
       expect(groupExpr).toContain("format('deploy-env-{0}', inputs.environment || 'production')");
       expect(groupExpr).toContain(callerPrefix);
@@ -551,7 +550,6 @@ process.exit(1);
       group:
         "${{ inputs.caller_holds_lock && format('caller-storybook-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) || format('storybook-{0}', github.ref) }}",
       'cancel-in-progress': false,
-      queue: 'max',
     });
     for (const forbiddenCtx of ['needs.', 'steps.', 'secrets.', 'strategy.', 'matrix.']) {
       expect(ciDoc.concurrency?.group ?? '').not.toContain(forbiddenCtx);
@@ -566,7 +564,6 @@ process.exit(1);
     expect(ciDoc.jobs?.['deploy-docs']?.concurrency).toEqual({
       group: 'github-pages',
       'cancel-in-progress': false,
-      queue: 'max',
     });
   });
 
@@ -1272,7 +1269,7 @@ process.exit(1);
     expect(cloudRunDoc).toContain('deployments: write');
     for (const doc of [deploymentDoc, cloudRunDoc]) {
       expect(doc).toContain('deploy-stage.yml');
-      expect(doc).toContain('queue: max');
+      expect(doc).not.toContain('queue: max');
       expect(doc).toContain('caller_holds_lock');
       expect(doc).toContain('deploy-env-staging');
       expect(doc).toContain('deploy-env-production');
@@ -3891,7 +3888,11 @@ exit 0
     const parsedDbMigrate = parseDocument(dbMigrateYml, { version: '1.2', strict: true }).toJS() as {
       jobs?: {
         preflight?: { environment?: unknown; permissions?: Record<string, string> };
-        migrate?: { needs?: string[]; environment?: string; steps?: Array<{ run?: string }> };
+        migrate?: {
+          needs?: string[];
+          environment?: string;
+          steps?: Array<{ run?: string; uses?: string; with?: Record<string, unknown> }>;
+        };
       };
     };
     expect(parsedDbMigrate.jobs?.preflight?.environment).toBeUndefined();
@@ -3903,7 +3904,12 @@ exit 0
     });
     expect(parsedDbMigrate.jobs?.migrate?.needs).toEqual(['preflight']);
     expect(
-      parsedDbMigrate.jobs?.migrate?.steps?.some((step) => step.run === 'npm ci --ignore-scripts')
+      parsedDbMigrate.jobs?.migrate?.steps?.some(
+        (step) =>
+          step.run === 'npm ci --ignore-scripts' ||
+          (step.uses === './.github/actions/setup-node-deps' &&
+            (step as { with?: Record<string, unknown> }).with?.['ignore-scripts'] === 'true')
+      )
     ).toBe(true);
     expect(parsedDbMigrate.jobs?.migrate?.steps?.some((step) => step.run === 'npm ci')).toBe(false);
 

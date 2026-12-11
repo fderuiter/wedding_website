@@ -468,14 +468,14 @@ describe('check-action-pins', () => {
     expect(reasons.some((r) => r.includes('--no-same-owner --no-same-permissions'))).toBe(true);
   });
 
-  it('rejects non-cancelling concurrency blocks without queue: max and actions/deploy-pages jobs without github-pages FIFO concurrency', () => {
+  it('rejects unsupported concurrency.queue keys and actions/deploy-pages jobs without github-pages concurrency', () => {
     const validCheckoutSha = '3d3c42e5aac5ba805825da76410c181273ba90b1';
     const validDeployPagesSha = '368f82528645a54fb793d4d04e342629a3f51346';
 
     fs.writeFileSync(
-      path.join(workflowsDir, 'missing-queues.yml'),
+      path.join(workflowsDir, 'invalid-queues.yml'),
       [
-        'name: Missing Queue Policies',
+        'name: Unsupported Queue Policies',
         'on:',
         '  push:',
         '    branches: [ main ]',
@@ -483,15 +483,21 @@ describe('check-action-pins', () => {
         '  contents: read',
         'concurrency:',
         '  group: ${{ github.workflow }}-${{ github.ref }}',
-        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+        '  cancel-in-progress: false',
+        '  queue: max',
         'jobs:',
-        '  scalar-lock:',
+        '  job-with-queue:',
         '    runs-on: ubuntu-latest',
-        '    concurrency: custom-job-lock',
+        '    timeout-minutes: 10',
+        '    concurrency:',
+        '      group: custom-job-lock',
+        '      cancel-in-progress: false',
+        '      queue: single',
         '    steps:',
-        '      - run: echo "scalar"',
+        '      - run: echo "bad"',
         '  deploy-docs:',
         '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
         '    concurrency:',
         '      group: wrong-pages-group',
         '      cancel-in-progress: false',
@@ -508,29 +514,20 @@ describe('check-action-pins', () => {
     expect(violations).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          filePath: '.github/workflows/missing-queues.yml',
+          filePath: '.github/workflows/invalid-queues.yml',
           actionRef: 'concurrency',
-          reason: expect.stringContaining('Non-cancelling concurrency block must set "queue: max"'),
+          reason: expect.stringContaining('Unsupported concurrency.queue key'),
         }),
         expect.objectContaining({
-          filePath: '.github/workflows/missing-queues.yml',
-          actionRef: 'jobs.scalar-lock.concurrency',
-          reason: expect.stringContaining(
-            'Non-cancelling jobs.scalar-lock.concurrency block must set "queue: max"'
-          ),
+          filePath: '.github/workflows/invalid-queues.yml',
+          actionRef: 'jobs.job-with-queue.concurrency',
+          reason: expect.stringContaining('Unsupported jobs.job-with-queue.concurrency.queue key'),
         }),
         expect.objectContaining({
-          filePath: '.github/workflows/missing-queues.yml',
-          actionRef: 'jobs.deploy-docs.concurrency',
-          reason: expect.stringContaining(
-            'Non-cancelling jobs.deploy-docs.concurrency block must set "queue: max"'
-          ),
-        }),
-        expect.objectContaining({
-          filePath: '.github/workflows/missing-queues.yml',
+          filePath: '.github/workflows/invalid-queues.yml',
           actionRef: `actions/deploy-pages@${validDeployPagesSha}`,
           reason: expect.stringContaining(
-            'Job "deploy-docs" uses actions/deploy-pages without "github-pages" FIFO concurrency'
+            'Job "deploy-docs" uses actions/deploy-pages without "github-pages" concurrency'
           ),
         }),
       ])
@@ -564,113 +561,21 @@ describe('check-action-pins', () => {
     const cancellingFileViolations = cancellingRes.violations.filter(
       (v) => v.filePath === '.github/workflows/cancelling-pages.yml'
     );
-    // Top-level cancel-in-progress: true does not require queue: max, while actions/deploy-pages still rejects cancel-in-progress: true
     expect(cancellingFileViolations).toHaveLength(1);
     expect(cancellingFileViolations[0]).toMatchObject({
       actionRef: `actions/deploy-pages@${validDeployPagesSha}`,
       reason: expect.stringContaining(
-        'Job "deploy-docs" uses actions/deploy-pages without "github-pages" FIFO concurrency'
+        'Job "deploy-docs" uses actions/deploy-pages without "github-pages" concurrency'
       ),
     });
 
-    fs.rmSync(path.join(workflowsDir, 'missing-queues.yml'));
+    fs.rmSync(path.join(workflowsDir, 'invalid-queues.yml'));
     fs.rmSync(path.join(workflowsDir, 'cancelling-pages.yml'));
 
     fs.writeFileSync(
-      path.join(workflowsDir, 'invalid-queues.yml'),
-      [
-        'name: Invalid Queue & Cancelling Combinations',
-        'on:',
-        '  push:',
-        '    branches: [ main ]',
-        '  pull_request:',
-        'permissions:',
-        '  contents: read',
-        'concurrency:',
-        '  group: ${{ github.workflow }}-${{ github.ref }}',
-        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-        '  queue: max',
-        'jobs:',
-        '  true-cancel-max:',
-        '    runs-on: ubuntu-latest',
-        '    timeout-minutes: 10',
-        '    concurrency:',
-        '      group: pr-${{ github.ref }}',
-        '      cancel-in-progress: true',
-        '      queue: max',
-        '    steps:',
-        '      - run: echo "bad"',
-        '  bogus-queue-name:',
-        '    runs-on: ubuntu-latest',
-        '    timeout-minutes: 10',
-        '    concurrency:',
-        '      group: fifo-${{ github.ref }}',
-        '      cancel-in-progress: false',
-        '      queue: fifo',
-        '    steps:',
-        '      - run: echo "bad"',
-        '  expr-queue-value:',
-        '    runs-on: ubuntu-latest',
-        '    timeout-minutes: 10',
-        '    concurrency:',
-        '      group: expr-${{ github.ref }}',
-        '      cancel-in-progress: false',
-        "      queue: ${{ github.event_name == 'push' && 'max' || 'single' }}",
-        '    steps:',
-        '      - run: echo "bad"',
-        '  inverted-run-id-branch:',
-        '    runs-on: ubuntu-latest',
-        '    timeout-minutes: 10',
-        '    concurrency:',
-        "      group: ${{ github.event_name == 'pull_request' && format('CI-{0}-{1}', github.ref, github.run_id) || format('CI-{0}', github.ref) }}",
-        "      cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-        '    steps:',
-        '      - run: echo "bad"',
-        '',
-      ].join('\n')
-    );
-
-    const invalidQueueViolations = checkActionPins(workflowsDir).violations.filter(
-      (v) => v.filePath === '.github/workflows/invalid-queues.yml'
-    );
-    expect(invalidQueueViolations).toEqual([
-      expect.objectContaining({
-        actionRef: 'concurrency',
-        reason: expect.stringContaining(
-          'concurrency block cannot combine "queue: max" with "cancel-in-progress: true" or a conditional "cancel-in-progress" expression'
-        ),
-      }),
-      expect.objectContaining({
-        actionRef: 'jobs.true-cancel-max.concurrency',
-        reason: expect.stringContaining(
-          'jobs.true-cancel-max.concurrency block cannot combine "queue: max" with "cancel-in-progress: true"'
-        ),
-      }),
-      expect.objectContaining({
-        actionRef: 'jobs.bogus-queue-name.concurrency',
-        reason: expect.stringContaining(
-          'Invalid jobs.bogus-queue-name.concurrency.queue value ("fifo")'
-        ),
-      }),
-      expect.objectContaining({
-        actionRef: 'jobs.expr-queue-value.concurrency',
-        reason: expect.stringContaining(
-          'GitHub Actions allows only static "single" or "max" values for concurrency.queue'
-        ),
-      }),
-      expect.objectContaining({
-        actionRef: 'jobs.inverted-run-id-branch.concurrency',
-        reason: expect.stringContaining(
-          'Non-cancelling jobs.inverted-run-id-branch.concurrency block must set "queue: max"'
-        ),
-      }),
-    ]);
-
-    fs.rmSync(path.join(workflowsDir, 'invalid-queues.yml'));
-    fs.writeFileSync(
       path.join(workflowsDir, 'compliant-queues.yml'),
       [
-        'name: Compliant Queue & Pages Workflow',
+        'name: Compliant Concurrency & Pages Workflow',
         'on:',
         '  push:',
         '    branches: [ main ]',
@@ -687,7 +592,6 @@ describe('check-action-pins', () => {
         '    concurrency:',
         '      group: pr-lint-${{ github.ref }}',
         '      cancel-in-progress: true',
-        '      queue: single',
         '    steps:',
         '      - run: echo "ok"',
         '  isolated-run:',
@@ -705,7 +609,6 @@ describe('check-action-pins', () => {
         '    concurrency:',
         '      group: github-pages',
         '      cancel-in-progress: false',
-        '      queue: max',
         '    steps:',
         `      - uses: actions/checkout@${validCheckoutSha} # v7.0.1`,
         '        with:',

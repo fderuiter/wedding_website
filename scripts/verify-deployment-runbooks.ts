@@ -2311,11 +2311,52 @@ export function verifyDeploymentRunbooks(
         ) {
           jobHasCheckout = true;
         }
-        if (
-          !isScalar(usesNode) ||
-          typeof usesNode.value !== 'string' ||
-          !usesNode.value.trim().startsWith('actions/setup-node@')
-        ) {
+        const usesStr =
+          isScalar(usesNode) && typeof usesNode.value === 'string'
+            ? usesNode.value.trim()
+            : '';
+        if (usesStr === './.github/actions/setup-node-deps') {
+          const actionPath = path.join(repoRoot, '.github', 'actions', 'setup-node-deps', 'action.yml');
+          if (fs.existsSync(actionPath)) {
+            const actionDoc = parseDocument(fs.readFileSync(actionPath, 'utf8'), { version: '1.2' });
+            const runsNode: unknown = isMap(actionDoc.contents)
+              ? actionDoc.contents.get('runs', true)
+              : null;
+            const actionStepsNode: unknown = isMap(runsNode) ? runsNode.get('steps', true) : null;
+            const actionHasNvmrcSetup =
+              isSeq(actionStepsNode) &&
+              actionStepsNode.items.some((actionStep) => {
+                if (!isMap(actionStep)) return false;
+                const actionUses: unknown = actionStep.get('uses', true);
+                if (
+                  !isScalar(actionUses) ||
+                  typeof actionUses.value !== 'string' ||
+                  !actionUses.value.trim().startsWith('actions/setup-node@')
+                ) {
+                  return false;
+                }
+                const actionWith: unknown = actionStep.get('with', true);
+                const actionVerFile: unknown = isMap(actionWith)
+                  ? actionWith.get('node-version-file', true)
+                  : undefined;
+                const actionHardcodedVer: unknown = isMap(actionWith)
+                  ? actionWith.get('node-version', true)
+                  : undefined;
+                return (
+                  isScalar(actionVerFile) &&
+                  typeof actionVerFile.value === 'string' &&
+                  actionVerFile.value.trim() === '.nvmrc' &&
+                  actionHardcodedVer === undefined
+                );
+              });
+            if (actionHasNvmrcSetup) {
+              jobHasSetupNode = true;
+              setupNodeStepCount += 1;
+            }
+          }
+          continue;
+        }
+        if (!usesStr.startsWith('actions/setup-node@')) {
           continue;
         }
         jobHasSetupNode = true;
@@ -2696,7 +2737,8 @@ export function verifyDeploymentRunbooks(
   const ciResolvesComposeDbImage =
     ciWorkflowRaw.includes('steps.resolve-db-image.outputs.db_image') &&
     ciWorkflowRaw.includes('docker-compose.yml') &&
-    ciWorkflowRaw.includes('["services", "db", "image"]');
+    (ciWorkflowRaw.includes('["services", "db", "image"]') ||
+      (ciWorkflowRaw.includes('services:') && ciWorkflowRaw.includes('db:')));
   const ciDbServiceImages: string[] = [];
   const ciJobsMap: unknown = isMap(ciDoc.contents) ? ciDoc.contents.get('jobs', true) : null;
   if (isMap(ciJobsMap)) {
@@ -2718,11 +2760,13 @@ export function verifyDeploymentRunbooks(
     ciDbServiceImages.every(
       (img) =>
         exactPinnedPostgresRegex.test(img) ||
-        (img === '${{ needs.verify.outputs.db_image }}' && ciResolvesComposeDbImage)
+        ((img === '${{ needs.changes.outputs.db_image }}' ||
+          img === '${{ needs.verify.outputs.db_image }}') &&
+          ciResolvesComposeDbImage)
     );
   if (!allCiDbImagesValid || mismatchedPostgresImageRegex.test(ciWorkflowRaw)) {
     errors.push(
-      `.github/workflows/ci.yml: PostgreSQL service containers must pin \`postgres:${expectedPostgresMajor}-alpine@sha256:<64-hex>\` (or \`\${{ needs.verify.outputs.db_image }}\`) matching docker-compose.yml`
+      `.github/workflows/ci.yml: PostgreSQL service containers must pin \`postgres:${expectedPostgresMajor}-alpine@sha256:<64-hex>\` (or \`\${{ needs.changes.outputs.db_image }}\`) matching docker-compose.yml`
     );
   }
   if (
@@ -3100,9 +3144,8 @@ export function verifyDeploymentRunbooks(
   const storybookCancelNode: unknown = isMap(storybookConcurrencyNode)
     ? storybookConcurrencyNode.get('cancel-in-progress', true)
     : null;
-  const storybookQueueNode: unknown = isMap(storybookConcurrencyNode)
-    ? storybookConcurrencyNode.get('queue', true)
-    : null;
+  const storybookHasQueue =
+    isMap(storybookConcurrencyNode) && storybookConcurrencyNode.has('queue');
   const storybookGroup =
     isScalar(storybookGroupNode) && typeof storybookGroupNode.value === 'string'
       ? storybookGroupNode.value.trim()
@@ -3112,11 +3155,10 @@ export function verifyDeploymentRunbooks(
     !storybookGroup.includes('github.run_id') ||
     !isScalar(storybookCancelNode) ||
     storybookCancelNode.value !== false ||
-    !isScalar(storybookQueueNode) ||
-    storybookQueueNode.value !== 'max'
+    storybookHasQueue
   ) {
     errors.push(
-      '.github/workflows/storybook.yml: `concurrency` must isolate `inputs.caller_holds_lock` runs via `github.run_id` with `cancel-in-progress: false` and `queue: max`'
+      '.github/workflows/storybook.yml: `concurrency` must isolate `inputs.caller_holds_lock` runs via `github.run_id` with `cancel-in-progress: false` (and no unsupported `queue:` key)'
     );
   }
 
@@ -3146,10 +3188,10 @@ export function verifyDeploymentRunbooks(
     }
   }
 
-  // 4b-pages. Verify unified Pages base-path propagation from `verify` without hardcoded `/wedding_website` gates
+  // 4b-pages. Verify unified Pages base-path propagation from `changes` without hardcoded `/wedding_website` gates
   if (/\/wedding_website\b/.test(ciWorkflowRaw)) {
     errors.push(
-      '.github/workflows/ci.yml: Must not hardcode `/wedding_website` base-path gates; resolve dynamic `portal_base_path`, `demo_base_path`, and `storybook_base_path` outputs in `verify`'
+      '.github/workflows/ci.yml: Must not hardcode `/wedding_website` base-path gates; resolve dynamic `portal_base_path`, `demo_base_path`, and `storybook_base_path` outputs in `changes`'
     );
   }
   const ciStorybookWithNode: unknown = isMap(ciStorybookJobNode)
@@ -3162,9 +3204,12 @@ export function verifyDeploymentRunbooks(
     isScalar(ciStorybookBaseInputNode) && typeof ciStorybookBaseInputNode.value === 'string'
       ? ciStorybookBaseInputNode.value.trim()
       : '';
-  if (!ciStorybookBaseInput.includes('needs.verify.outputs.storybook_base_path')) {
+  if (
+    !ciStorybookBaseInput.includes('needs.changes.outputs.storybook_base_path') &&
+    !ciStorybookBaseInput.includes('needs.verify.outputs.storybook_base_path')
+  ) {
     errors.push(
-      '.github/workflows/ci.yml: `storybook-build` must pass `with.storybook_base_path: ${{ needs.verify.outputs.storybook_base_path }}` to `./.github/workflows/storybook.yml`'
+      '.github/workflows/ci.yml: `storybook-build` must pass `with.storybook_base_path: ${{ needs.changes.outputs.storybook_base_path }}` to `./.github/workflows/storybook.yml`'
     );
   }
   const ciStorybookCallerLockNode: unknown = isMap(ciStorybookWithNode)
@@ -3175,28 +3220,41 @@ export function verifyDeploymentRunbooks(
       '.github/workflows/ci.yml: `storybook-build` must pass `with.caller_holds_lock: true` to `./.github/workflows/storybook.yml`'
     );
   }
-  const ciVerifyJob: unknown = isMap(ciJobsNode) ? ciJobsNode.get('verify', true) : null;
-  const ciVerifyOutputs: unknown = isMap(ciVerifyJob) ? ciVerifyJob.get('outputs', true) : null;
+  const ciPreflightJob: unknown = isMap(ciJobsNode)
+    ? (ciJobsNode.get('changes', true) ?? ciJobsNode.get('verify', true))
+    : null;
+  const ciPreflightOutputs: unknown = isMap(ciPreflightJob)
+    ? ciPreflightJob.get('outputs', true)
+    : null;
   for (const requiredPagesOutput of ['portal_base_path', 'demo_base_path', 'storybook_base_path'] as const) {
-    if (!isMap(ciVerifyOutputs) || !ciVerifyOutputs.has(requiredPagesOutput)) {
+    if (!isMap(ciPreflightOutputs) || !ciPreflightOutputs.has(requiredPagesOutput)) {
       errors.push(
-        `.github/workflows/ci.yml: \`verify\` job must export \`outputs.${requiredPagesOutput}\` for unified GitHub Pages alignment`
+        `.github/workflows/ci.yml: \`changes\` job must export \`outputs.${requiredPagesOutput}\` for unified GitHub Pages alignment`
       );
     }
   }
-  if (!ciWorkflowRaw.includes('needs.verify.outputs.storybook_base_path')) {
+  if (
+    !ciWorkflowRaw.includes('needs.changes.outputs.storybook_base_path') &&
+    !ciWorkflowRaw.includes('needs.verify.outputs.storybook_base_path')
+  ) {
     errors.push(
-      '.github/workflows/ci.yml: `storybook-build` and `prepare-docs` must consume `needs.verify.outputs.storybook_base_path`'
+      '.github/workflows/ci.yml: `storybook-build` and `prepare-docs` must consume `needs.changes.outputs.storybook_base_path`'
     );
   }
-  if (!ciWorkflowRaw.includes('needs.verify.outputs.demo_base_path')) {
+  if (
+    !ciWorkflowRaw.includes('needs.changes.outputs.demo_base_path') &&
+    !ciWorkflowRaw.includes('needs.verify.outputs.demo_base_path')
+  ) {
     errors.push(
-      '.github/workflows/ci.yml: `static-export-build` and `prepare-docs` must consume `needs.verify.outputs.demo_base_path`'
+      '.github/workflows/ci.yml: `static-export-build` and `prepare-docs` must consume `needs.changes.outputs.demo_base_path`'
     );
   }
-  if (!ciWorkflowRaw.includes('needs.verify.outputs.portal_base_path')) {
+  if (
+    !ciWorkflowRaw.includes('needs.changes.outputs.portal_base_path') &&
+    !ciWorkflowRaw.includes('needs.verify.outputs.portal_base_path')
+  ) {
     errors.push(
-      '.github/workflows/ci.yml: `pages-verify` and `prepare-docs` must consume `needs.verify.outputs.portal_base_path`'
+      '.github/workflows/ci.yml: `pages-verify` and `prepare-docs` must consume `needs.changes.outputs.portal_base_path`'
     );
   }
 

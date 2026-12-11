@@ -128,7 +128,6 @@ on:
 concurrency:
   group: ${{ inputs.caller_holds_lock && format('caller-rollback-{0}-{1}-{2}', inputs.target_environment || 'production', github.run_id, github.run_attempt) || format('deploy-env-{0}', inputs.target_environment || 'production') }}
   cancel-in-progress: false
-  queue: max
 
 jobs:
   preflight:

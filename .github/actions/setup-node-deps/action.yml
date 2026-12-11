@@ -1,0 +1,37 @@
+name: Setup Node.js and Install Dependencies
+description: Sets up Node.js from .nvmrc with npm cache and runs npm ci with configurable lifecycle script options.
+
+inputs:
+  cache:
+    description: 'Package manager cache setting passed to actions/setup-node (defaults to npm)'
+    required: false
+    default: 'npm'
+  ignore-scripts:
+    description: 'Run npm ci --ignore-scripts when lifecycle scripts are not needed'
+    required: false
+    default: 'false'
+  skip-next-typegen:
+    description: 'Set SKIP_NEXT_TYPEGEN=true during npm ci (ignored when ignore-scripts is true)'
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version-file: '.nvmrc'
+        cache: ${{ inputs.cache }}
+
+    - name: Install dependencies
+      shell: bash
+      env:
+        IGNORE_SCRIPTS: ${{ inputs.ignore-scripts }}
+        SKIP_NEXT_TYPEGEN: ${{ inputs.skip-next-typegen }}
+      run: |
+        if [ "$IGNORE_SCRIPTS" = "true" ]; then
+          npm ci --ignore-scripts
+        else
+          npm ci
+        fi

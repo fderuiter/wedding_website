@@ -42,16 +42,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-
-      - name: Install dependencies
+      - name: Setup Node.js and install dependencies
         timeout-minutes: 5
-        env:
-          SKIP_NEXT_TYPEGEN: 'true'
-        run: npm ci
+        uses: ./.github/actions/setup-node-deps
+        with:
+          skip-next-typegen: 'true'
 
       - name: Lint Markdown documentation
         timeout-minutes: 3
@@ -85,20 +80,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Node.js and install dependencies
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-node-deps
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
+          skip-next-typegen: 'true'
 
-      - name: Install dependencies
-        timeout-minutes: 5
-        env:
-          SKIP_NEXT_TYPEGEN: 'true'
-        run: npm ci
-
-      - name: Install Playwright Chromium browser
-        timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
+      - name: Setup Playwright Chromium
+        timeout-minutes: 8
+        uses: ./.github/actions/setup-playwright
 
       - name: Build static showcase and capture light/dark README assets
         timeout-minutes: 10

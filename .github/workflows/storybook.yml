@@ -24,7 +24,6 @@ on:
 concurrency:
   group: ${{ inputs.caller_holds_lock && format('caller-storybook-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) || format('storybook-{0}', github.ref) }}
   cancel-in-progress: false
-  queue: max
 
 jobs:
   build:
@@ -40,13 +39,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Setup Node.js and install dependencies
+        uses: ./.github/actions/setup-node-deps
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
+          ignore-scripts: 'true'
 
       - name: Resolve Pages base path
         id: base-path
@@ -95,26 +91,9 @@ jobs:
           NEXT_PUBLIC_BASE_PATH: ${{ steps.base-path.outputs.storybook_base }}
         run: npm run build-storybook
 
-      - name: Cache Playwright Chromium browser
-        id: playwright-chromium-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
-
-      - name: Configure APT resilience for Playwright OS dependencies
-        timeout-minutes: 2
-        run: bash scripts/configure-playwright-apt.sh
-
-      - name: Install Playwright Chromium Browser
-        if: steps.playwright-chromium-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        run: npx playwright install --with-deps chromium
-
-      - name: Install Playwright Chromium OS Dependencies
-        if: steps.playwright-chromium-cache.outputs.cache-hit == 'true'
-        timeout-minutes: 5
-        run: npx playwright install-deps chromium
+      - name: Setup Playwright Chromium
+        timeout-minutes: 8
+        uses: ./.github/actions/setup-playwright
 
       - name: Audit Storybook stories runtime and WCAG 2.2 AA accessibility
         timeout-minutes: 10

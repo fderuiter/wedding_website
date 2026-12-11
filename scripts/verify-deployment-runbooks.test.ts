@@ -64,6 +64,11 @@ function copyRepoFixture(srcRoot: string, destRoot: string): void {
     }
   }
 
+  const actionsSrc = path.join(srcRoot, '.github/actions');
+  if (fs.existsSync(actionsSrc)) {
+    fs.cpSync(actionsSrc, path.join(destRoot, '.github/actions'), { recursive: true });
+  }
+
   const migrationsSrc = path.join(srcRoot, 'prisma/migrations');
   const migrationsDest = path.join(destRoot, 'prisma/migrations');
   fs.mkdirSync(migrationsDest, { recursive: true });
@@ -485,15 +490,15 @@ describe('verify-deployment-runbooks', () => {
       fs
         .readFileSync(ciWorkflowPath, 'utf8')
         .replace(
-          'image: ${{ needs.verify.outputs.db_image }}',
+          'image: ${{ needs.changes.outputs.db_image }}',
           'image: postgres:18-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d'
         )
     );
 
-    const storybookWorkflowPath = path.join(tempDir, '.github/workflows/storybook.yml');
+    const setupNodeDepsActionPath = path.join(tempDir, '.github/actions/setup-node-deps/action.yml');
     fs.writeFileSync(
-      storybookWorkflowPath,
-      fs.readFileSync(storybookWorkflowPath, 'utf8').replace("node-version-file: '.nvmrc'", 'node-version: 22')
+      setupNodeDepsActionPath,
+      fs.readFileSync(setupNodeDepsActionPath, 'utf8').replace("node-version-file: '.nvmrc'", 'node-version: 22')
     );
 
     const publishWorkflowPath = path.join(tempDir, '.github/workflows/publish-artifact.yml');
@@ -542,10 +547,10 @@ describe('verify-deployment-runbooks', () => {
           'docker-compose.yml: `db` service must pin `postgres:15-alpine@sha256:<64-hex>` to preserve `db_data` volume compatibility'
         ),
         expect.stringContaining(
-          '.github/workflows/ci.yml: PostgreSQL service containers must pin `postgres:15-alpine@sha256:<64-hex>` (or `${{ needs.verify.outputs.db_image }}`) matching docker-compose.yml'
+          '.github/workflows/ci.yml: PostgreSQL service containers must pin `postgres:15-alpine@sha256:<64-hex>` (or `${{ needs.changes.outputs.db_image }}`) matching docker-compose.yml'
         ),
         expect.stringContaining(
-          ".github/workflows/storybook.yml (job \"build\"): `actions/setup-node` must set `node-version-file: '.nvmrc'`"
+          '.github/workflows/storybook.yml (job "build"): Workflow job invokes node/npm/npx without `actions/setup-node` bound to `.nvmrc`'
         ),
         expect.stringContaining(
           '.github/workflows/publish-artifact.yml (job "build"): Workflow job invokes node/npm/npx without `actions/setup-node` bound to `.nvmrc`'
@@ -1396,12 +1401,12 @@ describe('verify-deployment-runbooks', () => {
     );
   });
 
-  it('rejects hardcoded /wedding_website base-path gates in .github/workflows/ci.yml and e2e/pages-showcase.spec.ts or missing verify Pages outputs', () => {
+  it('rejects hardcoded /wedding_website base-path gates in .github/workflows/ci.yml and e2e/pages-showcase.spec.ts or missing changes Pages outputs', () => {
     const ciPath = path.join(tempDir, '.github/workflows/ci.yml');
     const brokenCi = fs
       .readFileSync(ciPath, 'utf8')
       .replace(
-        'VITEPRESS_BASE: ${{ steps.resolve-pages-base-paths.outputs.portal_base_path }}',
+        'VITEPRESS_BASE: ${{ needs.changes.outputs.portal_base_path }}',
         'VITEPRESS_BASE: /wedding_website/'
       )
       .replace(/portal_base_path:/g, 'removed_portal_output:');
@@ -1418,7 +1423,7 @@ describe('verify-deployment-runbooks', () => {
           '.github/workflows/ci.yml: Must not hardcode `/wedding_website` base-path gates'
         ),
         expect.stringContaining(
-          '.github/workflows/ci.yml: `verify` job must export `outputs.portal_base_path`'
+          '.github/workflows/ci.yml: `changes` job must export `outputs.portal_base_path`'
         ),
         expect.stringContaining(
           'e2e/pages-showcase.spec.ts: Must not hardcode `/wedding_website` base-path strings'
