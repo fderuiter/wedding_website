@@ -2,6 +2,7 @@ import { render, screen, fireEvent, act, waitFor, within } from '@testing-librar
 import { axe } from 'jest-axe';
 import Navbar from '../Navbar';
 import { ThemeProvider } from '@/components/ThemeProvider';
+import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 import React from 'react';
 
 let currentPathname = '/';
@@ -948,5 +949,160 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
       'href',
       '/heart'
     );
+  });
+
+  it('hydrates Switch Household immediately from initialGuestSessionStatus="invitation" with 0 /api/guest/session calls on mount or across route navigations', () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      currentPathname = '/';
+      const { rerender } = render(
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={mockConfig}
+          initialGuestSessionStatus="invitation"
+        />
+      );
+
+      expect(screen.getByTestId('navbar-switch-household-button')).toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      for (const nextPath of ['/photos', '/registry', '/things-to-do', '/']) {
+        currentPathname = nextPath;
+        rerender(
+          <Navbar
+            isAdmin={false}
+            handleLogout={jest.fn()}
+            headerRef={headerRef}
+            config={mockConfig}
+            initialGuestSessionStatus="invitation"
+          />
+        );
+      }
+
+      expect(screen.getByTestId('navbar-switch-household-button')).toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('hydrates scoped photo QR navigation immediately from initialGuestSessionStatus="photo_qr" with 0 fetches and synchronizes when prop updates after router.refresh()', () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      currentPathname = '/photos';
+      const { rerender } = render(
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={mockConfig}
+          initialGuestSessionStatus="photo_qr"
+        />
+      );
+
+      expect(screen.getByRole('link', { name: 'Enter Invite Code' })).toBeInTheDocument();
+      expect(screen.queryByTestId('navbar-switch-household-button')).not.toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Simulate router.refresh() updating SSR prop after guest signs in with invitation code
+      rerender(
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={mockConfig}
+          initialGuestSessionStatus="invitation"
+        />
+      );
+
+      expect(screen.getByTestId('navbar-switch-household-button')).toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Enter Invite Code' })).not.toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('refreshes guest session when notifyGuestSessionChanged fires externally while keeping 0 mount fetches when initialGuestSessionStatus is provided', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'invitation', isVerified: true, code: 'LIVE2026' }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      currentPathname = '/';
+      render(
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={mockConfig}
+          initialGuestSessionStatus="none"
+        />
+      );
+
+      expect(screen.queryByTestId('navbar-switch-household-button')).not.toBeInTheDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      act(() => {
+        notifyGuestSessionChanged();
+      });
+
+      expect(await screen.findByTestId('navbar-switch-household-button')).toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith('/api/guest/session', undefined);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('fetches /api/guest/session once on mount when initialGuestSessionStatus is omitted (static export / demo fallback) and does not refetch on route navigation', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'invitation', isVerified: true, code: 'DEMO2026' }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      currentPathname = '/';
+      const { rerender } = render(
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={mockConfig}
+        />
+      );
+
+      expect(await screen.findByTestId('navbar-switch-household-button')).toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      currentPathname = '/registry';
+      rerender(
+        <Navbar
+          isAdmin={false}
+          handleLogout={jest.fn()}
+          headerRef={headerRef}
+          config={mockConfig}
+        />
+      );
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      global.fetch = originalFetch;
+    }
   });
 });

@@ -61,7 +61,10 @@ import { isHotelRecommendation } from '@/utils/attractions';
 import { MediaImage } from '@/components/MediaImage';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import { withBasePath } from '@/lib/basePath';
-import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
+import type {
+  HomepageScheduleSessionSnapshot,
+  InitialScheduleMeta,
+} from '@/types/guestBootstrap';
 import {
   cleanOptionalSetupText,
   formatCleanVenueParts,
@@ -149,11 +152,13 @@ export default function HomePageClient({
   contentNodes: initialContentNodes = [],
   attractions: initialAttractions = [],
   venueCoords: initialVenueCoords,
+  initialScheduleMeta,
 }: {
   config: PublicAppConfig;
   contentNodes?: ContentNodeDTO[];
   attractions?: AttractionDTO[];
   venueCoords?: LatLonCoordinates | null;
+  initialScheduleMeta?: InitialScheduleMeta;
 }) {
   const demo = useOptionalDemo();
   const demoOverrides = useStaticDemoPageOverrides();
@@ -454,8 +459,13 @@ export default function HomePageClient({
                   events={contentNodes}
                   timezone={config.timezone}
                   title={feature.title || 'Wedding Day Details'}
-                  isPreview={hasDraftContent}
+                  isPreview={isAdminPreview || hasDraftContent}
                   readOnlyRsvps
+                  initialScheduleMeta={
+                    isDemoMode || demoOverrides || isAdminPreview || hasDraftContent
+                      ? undefined
+                      : initialScheduleMeta
+                  }
                   onScheduleLoaded={setSharedScheduleSession}
                   showAddToCalendar={
                     config.showAddToCalendar &&

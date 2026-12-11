@@ -9,6 +9,8 @@ import { enforceActiveGuestPageSession, getGuestInviteSession } from '@/core/aut
 import { isFeatureEnabled } from '@/lib/modules';
 import { withPageQuery } from '@/lib/query-wrapper';
 import { isStaticExportBuild } from '@/lib/sampleData/builder';
+import type { InitialScheduleMeta } from '@/types/guestBootstrap';
+import { evaluateRsvpCutoff } from '@/utils/rsvpDeadline';
 import {
   loadVisibleHomepageLogistics,
   resolveVenueLocationFromConfig,
@@ -225,12 +227,35 @@ export default async function HomePage() {
     contentNodes = [...nonScheduleNodes, ...authorizedScheduleNodes];
   }
 
+  let initialScheduleMeta: InitialScheduleMeta | undefined;
+  if (!isStaticExport) {
+    const rsvpCutoff = evaluateRsvpCutoff({
+      rsvpOpen: config.rsvpOpen,
+      rsvpDeadlineDate: config.rsvpDeadlineDate,
+      rsvpGracePeriodHours: config.rsvpGracePeriodHours,
+      rsvpClosedMessage: config.rsvpClosedMessage,
+      timezone: config.timezone,
+    });
+    initialScheduleMeta = {
+      isGuest: Boolean(guestScheduleCode),
+      rsvpOpen: rsvpCutoff.isOpen,
+      rsvpDeadlineDate: rsvpCutoff.deadlineDate,
+      rsvpFormattedDeadline: rsvpCutoff.formattedDeadline,
+      timezone: rsvpCutoff.timezone,
+      rsvpClosedMessage: rsvpCutoff.closedMessage,
+      showAddToCalendar:
+        config.showAddToCalendar !== false &&
+        isFeatureEnabled('addToCalendar', config.modules),
+    };
+  }
+
   return (
     <HomePageClient
       config={publicConfig}
       contentNodes={contentNodes}
       attractions={attractions}
       venueCoords={venueCoords}
+      initialScheduleMeta={initialScheduleMeta}
     />
   );
 }

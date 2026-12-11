@@ -841,8 +841,10 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   );
 
   const checkInitialSession = useCallback(
-    async (signal: AbortSignal) => {
-      dispatch({ type: 'INIT_START' });
+    async (signal: AbortSignal, { background = false }: { background?: boolean } = {}) => {
+      if (!background) {
+        dispatch({ type: 'INIT_START' });
+      }
       const result = await inspectSessionAndHydrate(signal);
       if (result.kind === 'aborted' || signal.aborted) return;
 
@@ -1695,7 +1697,6 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       locallyValidatedSessionRef.current = false;
       if (
         optionsRef.current?.preloadedSession !== undefined &&
-        optionsRef.current?.preloadedSession !== null &&
         optionsRef.current?.enableAddressForm === false
       ) {
         return;
@@ -1703,7 +1704,9 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       cancelInFlightValidation();
       const controller = new AbortController();
       validationAbortControllerRef.current = controller;
-      void checkInitialSession(controller.signal);
+      void checkInitialSession(controller.signal, {
+        background: !stateRef.current.isInitialLoading,
+      });
     });
   }, [cancelInFlightValidation, checkInitialSession]);
 

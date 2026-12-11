@@ -1,8 +1,11 @@
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import InteractiveTimeline from '../InteractiveTimeline';
+import { DemoContext, type DemoContextValue } from '@/components/demo/DemoContext';
 import type { ContentNodeDTO } from '@/features/content';
+import type { InitialScheduleMeta } from '@/types/guestBootstrap';
+import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 
 expect.extend(toHaveNoViolations);
 
@@ -1074,6 +1077,166 @@ describe('InteractiveTimeline Component', () => {
         window.matchMedia = originalMatchMedia;
         replaceStateSpy.mockRestore();
         window.history.replaceState(null, '', window.location.pathname);
+      }
+    });
+  });
+
+  describe('SSR initialScheduleMeta hydration and live session updates', () => {
+    const hydratedMeta: InitialScheduleMeta = {
+      isGuest: true,
+      rsvpOpen: true,
+      rsvpDeadlineDate: '2099-08-15',
+      rsvpFormattedDeadline: 'August 15, 2099',
+      timezone: 'America/New_York',
+      rsvpClosedMessage: 'Online RSVPs are closed.',
+      showAddToCalendar: true,
+    };
+
+    it('skips mount /api/schedule fetch when initialScheduleMeta is supplied, hydrates metadata immediately, and refetches on guest-session-changed', async () => {
+      const originalFetch = global.fetch;
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          isGuest: true,
+          invitationCode: 'FAM2026',
+          guestName: 'Alice',
+          rsvpOpen: true,
+          rsvpDeadlineDate: '2099-08-15',
+          rsvpFormattedDeadline: 'August 15, 2099',
+          timezone: 'America/New_York',
+          rsvpClosedMessage: 'Online RSVPs are closed.',
+          showAddToCalendar: true,
+          data: [
+            {
+              id: 'event-2',
+              title: 'Wedding Ceremony',
+              startTime: '2026-06-20T15:00:00.000Z',
+              endTime: '2026-06-20T16:00:00.000Z',
+              category: 'Ceremony',
+              locationName: 'St. Mary Church',
+              userRsvp: { status: 'attending' },
+            },
+          ],
+        }),
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      try {
+        render(
+          <InteractiveTimeline
+            events={sampleEvents}
+            readOnlyRsvps
+            initialScheduleMeta={hydratedMeta}
+          />
+        );
+
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+
+        // 0 mount fetches when SSR initialScheduleMeta is provided
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(screen.getByTestId('schedule-rsvp-deadline-banner')).toHaveTextContent(
+          'August 15, 2099'
+        );
+
+        // Live refresh when RSVP is submitted or household switches
+        act(() => {
+          notifyGuestSessionChanged();
+        });
+
+        await waitFor(() => {
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          expect(fetchMock).toHaveBeenCalledWith('/api/schedule');
+        });
+        expect(await screen.findByTestId('rsvp-readonly-summary-event-2')).toHaveTextContent(
+          'Attending'
+        );
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('falls back to mount /api/schedule fetch when initialScheduleMeta is absent', async () => {
+      const originalFetch = global.fetch;
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          isGuest: false,
+          rsvpOpen: true,
+          data: [],
+        }),
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      try {
+        render(<InteractiveTimeline events={sampleEvents} timezone="UTC" />);
+
+        await waitFor(() => {
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          expect(fetchMock).toHaveBeenCalledWith('/api/schedule');
+        });
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('still fetches /api/schedule on mount in demo mode even if initialScheduleMeta is passed', async () => {
+      const originalFetch = global.fetch;
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          isGuest: false,
+          rsvpOpen: true,
+          data: [],
+        }),
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      try {
+        const mockDemoValue = { isDemoMode: true } as DemoContextValue;
+        render(
+          <DemoContext.Provider value={mockDemoValue}>
+            <InteractiveTimeline
+              events={sampleEvents}
+              initialScheduleMeta={hydratedMeta}
+            />
+          </DemoContext.Provider>
+        );
+
+        await waitFor(() => {
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+      } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it('skips both mount and guest-session-changed /api/schedule fetches when isPreview is true', async () => {
+      const originalFetch = global.fetch;
+      const fetchMock = jest.fn();
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      try {
+        render(<InteractiveTimeline events={sampleEvents} isPreview />);
+
+        await act(async () => {
+          await Promise.resolve();
+          notifyGuestSessionChanged();
+          await Promise.resolve();
+        });
+
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(screen.getByText('Wedding Ceremony')).toBeInTheDocument();
+      } finally {
+        global.fetch = originalFetch;
       }
     });
   });

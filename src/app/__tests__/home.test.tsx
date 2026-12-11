@@ -807,12 +807,76 @@ describe('Home Page', () => {
       expect(screen.getByText('Static Showcase Ceremony')).toBeInTheDocument();
       expect(screen.getByText('Static Shuttle Stop')).toBeInTheDocument();
       expect(screen.queryByText('Stale Static Node Schedule')).not.toBeInTheDocument();
+      expect(Component.props.initialScheduleMeta).toBeUndefined();
     } finally {
       if (prevStaticExport === undefined) {
         delete process.env.STATIC_EXPORT;
       } else {
         process.env.STATIC_EXPORT = prevStaticExport;
       }
+    }
+  });
+
+  it('hydrates initialScheduleMeta from config via evaluateRsvpCutoff so invited guest homepage loads execute 0 /api/schedule fetches on mount', async () => {
+    const originalFetch = global.fetch;
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      (getAppConfig as jest.Mock).mockResolvedValue({
+        ...defaultMockConfig,
+        rsvpOpen: true,
+        rsvpDeadlineDate: '2099-08-15',
+        rsvpGracePeriodHours: 0,
+        rsvpClosedMessage: 'Custom closed notice',
+        timezone: 'America/Chicago',
+        showAddToCalendar: true,
+        modules: { addToCalendar: true },
+      });
+      mockGetGuestInviteSession.mockResolvedValue({
+        code: 'FAM2026',
+        guestName: 'Alice',
+      });
+      mockGetScheduleForGuest.mockResolvedValue([
+        {
+          id: 'se-ceremony',
+          title: 'Garden Ceremony',
+          description: 'Join us in the garden.',
+          startTime: '2026-06-20T15:00:00.000Z',
+          endTime: '2026-06-20T16:00:00.000Z',
+          locationName: 'Rose Garden',
+          isPrivate: false,
+          isReadOnly: false,
+          userRsvp: { status: 'attending' },
+        },
+      ]);
+
+      const Component = await HomePage();
+      expect(Component.props.initialScheduleMeta).toEqual({
+        isGuest: true,
+        rsvpOpen: true,
+        rsvpDeadlineDate: '2099-08-15',
+        rsvpFormattedDeadline: 'August 15, 2099',
+        timezone: 'America/Chicago',
+        rsvpClosedMessage: 'Custom closed notice',
+        showAddToCalendar: true,
+      });
+
+      render(Component);
+      // Flush microtasks to verify no mount /api/schedule fetch runs
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(screen.getByText('Garden Ceremony')).toBeInTheDocument();
+      expect(screen.getByTestId('schedule-rsvp-deadline-banner')).toHaveTextContent(
+        'August 15, 2099'
+      );
+      expect(screen.getByTestId('rsvp-readonly-summary-se-ceremony')).toHaveTextContent(
+        'Attending'
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      global.fetch = originalFetch;
     }
   });
 });

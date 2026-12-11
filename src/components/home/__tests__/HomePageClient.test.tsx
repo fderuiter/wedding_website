@@ -1264,6 +1264,259 @@ describe('HomePageClient', () => {
     }
   });
 
+  test('preserves rsvp-workspace-success-banner on drawer RSVP submit when InteractiveTimeline is hydrated via initialScheduleMeta (sharedScheduleSession starts null) and still logs out on external Switch Household', async () => {
+    const originalFetch = global.fetch;
+    let activeHousehold: 'BENNET' | 'NONE' = 'BENNET';
+    let savedStatus: 'pending' | 'declined' = 'pending';
+
+    const bennetMember = {
+      id: 'm-clara',
+      fullName: 'Clara Bennet',
+      firstName: 'Clara',
+      lastName: 'Bennet',
+      role: 'PRIMARY' as const,
+      email: 'clara@example.com',
+      phone: null,
+      dietaryNotes: 'Vegetarian',
+      tags: [],
+      displayOrder: 0,
+      seatNumber: null,
+    };
+
+    const buildCeremonyEvent = () => ({
+      id: 'se-ceremony',
+      title: 'Garden Ceremony',
+      startTime: '2026-12-31T17:00:00Z',
+      endTime: '2026-12-31T18:00:00Z',
+      category: 'Ceremony',
+      locationName: 'Rose Lawn',
+      location: '',
+      attireRules: null,
+      description: '',
+      isPrivate: false,
+      isReadOnly: false,
+      mealOptions: [],
+      customQuestions: [],
+      userRsvp:
+        savedStatus === 'declined'
+          ? {
+            status: 'declined',
+            plusOneCount: 0,
+            memberRsvps: [
+              {
+                householdMemberId: 'm-clara',
+                status: 'declined',
+                mealSelection: null,
+                dietaryNotes: 'Vegetarian',
+              },
+            ],
+          }
+          : null,
+    });
+
+    const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+
+      if (url.includes('/api/guest/session?bootstrap=1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              status: 'invitation',
+              isVerified: true,
+              hasPasscodeSession: true,
+              guestName: 'Clara Bennet',
+              invitationCode: 'A11YTEST',
+              bootstrap: {
+                address: {
+                  addressLine1: '',
+                  addressLine2: '',
+                  city: '',
+                  state: '',
+                  zipCode: '',
+                  country: '',
+                },
+                householdName: 'The Bennet Household',
+                members: [bennetMember],
+                rsvpDraft: null,
+                schedule: {
+                  events: [buildCeremonyEvent()],
+                  plusOneAllocations: 0,
+                  savedPlusOneNames: [],
+                  rsvpOpen: true,
+                  rsvpDeadlineDate: '2026-12-01',
+                  rsvpFormattedDeadline: 'December 1, 2026',
+                  timezone: 'UTC',
+                  rsvpClosedMessage: null,
+                  showAddToCalendar: false,
+                },
+              },
+            },
+          }),
+        } as any;
+      }
+
+      if (url.includes('/api/rsvp') && init?.method === 'POST') {
+        savedStatus = 'declined';
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                subEventId: 'se-ceremony',
+                status: 'declined',
+                plusOneCount: 0,
+                memberRsvps: [
+                  {
+                    householdMemberId: 'm-clara',
+                    status: 'declined',
+                    mealSelection: null,
+                    dietaryNotes: 'Vegetarian',
+                  },
+                ],
+              },
+            ],
+          }),
+        } as any;
+      }
+
+      if (url.includes('/api/schedule')) {
+        if (activeHousehold === 'BENNET') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              isGuest: true,
+              invitationCode: 'A11YTEST',
+              guestName: 'Clara Bennet',
+              householdName: 'The Bennet Household',
+              householdMembers: [bennetMember],
+              plusOneAllocations: 0,
+              savedPlusOneNames: [],
+              rsvpDraft: null,
+              rsvpOpen: true,
+              rsvpDeadlineDate: '2026-12-01',
+              rsvpFormattedDeadline: 'December 1, 2026',
+              timezone: 'UTC',
+              rsvpClosedMessage: null,
+              showAddToCalendar: false,
+              data: [buildCeremonyEvent()],
+            }),
+          } as any;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            isGuest: false,
+            invitationCode: null,
+            guestName: null,
+            householdName: null,
+            householdMembers: [],
+            plusOneAllocations: null,
+            savedPlusOneNames: [],
+            rsvpDraft: null,
+            rsvpOpen: true,
+            timezone: 'UTC',
+            data: [buildCeremonyEvent()],
+          }),
+        } as any;
+      }
+
+      throw new Error(`Unexpected network request: ${url}`);
+    });
+    global.fetch = fetchMock;
+
+    const scheduleNodes = [
+      {
+        id: 'se-ceremony',
+        type: 'Schedule' as const,
+        tags: ['Homepage', 'Schedule'],
+        data: {
+          title: 'Garden Ceremony',
+          startTime: '2026-12-31T17:00:00Z',
+          endTime: '2026-12-31T18:00:00Z',
+          locationName: 'Rose Lawn',
+          categoryTags: ['Ceremony'],
+        },
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ];
+
+    try {
+      render(
+        <ToastProvider>
+          <HomePageClient
+            config={mockConfig}
+            contentNodes={scheduleNodes as any}
+            initialScheduleMeta={{
+              isGuest: true,
+              rsvpOpen: true,
+              rsvpDeadlineDate: '2026-12-01',
+              rsvpFormattedDeadline: 'December 1, 2026',
+              timezone: 'UTC',
+              rsvpClosedMessage: '',
+              showAddToCalendar: false,
+            }}
+          />
+        </ToastProvider>
+      );
+
+      // Hydrated via initialScheduleMeta: 0 /api/schedule fetches on mount (sharedScheduleSession starts null)
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Open Respond to Events drawer -> lazily hydrates via /api/guest/session?bootstrap=1 once
+      fireEvent.click(screen.getByTestId('schedule-respond-to-events-button'));
+      const workspace = await screen.findByTestId('household-rsvp-workspace');
+      expect(
+        fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/guest/session?bootstrap=1'))
+      ).toHaveLength(1);
+
+      // Select Declined and submit all RSVPs
+      fetchMock.mockClear();
+      const memberRow = within(workspace).getByTestId('rsvp-member-row-se-ceremony-m-clara');
+      fireEvent.click(within(memberRow).getByRole('radio', { name: 'Declined' }));
+      fireEvent.click(within(workspace).getByTestId('rsvp-workspace-submit-all'));
+
+      // Receipt banner stays visible (HouseholdRsvpWorkspace is never unmounted by isInitialLoading)
+      expect(await screen.findByTestId('rsvp-workspace-success-banner')).toBeInTheDocument();
+      expect(screen.queryByText(/Checking your household invitation/i)).not.toBeInTheDocument();
+
+      // InteractiveTimeline refreshed /api/schedule on notifyGuestSessionChanged(), with zero redundant /api/guest/session calls
+      await waitFor(() => {
+        expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/api/schedule'))).toBe(true);
+      });
+      expect(
+        fetchMock.mock.calls.some((c) => String(c[0]).includes('/api/guest/session'))
+      ).toBe(false);
+      // Receipt banner remains mounted even after InteractiveTimeline updates sharedScheduleSession
+      expect(screen.getByTestId('rsvp-workspace-success-banner')).toBeInTheDocument();
+
+      // External Switch Household still logs the drawer out cleanly via InteractiveTimeline's sharedScheduleSession update
+      fetchMock.mockClear();
+      const { notifyGuestSessionChanged } = await import('@/utils/guestSessionEvents');
+      activeHousehold = 'NONE';
+      await act(async () => {
+        notifyGuestSessionChanged();
+      });
+
+      expect(await screen.findByTestId('schedule-rsvp-drawer-signin')).toBeInTheDocument();
+      expect(screen.queryByTestId('household-rsvp-workspace')).not.toBeInTheDocument();
+      expect(
+        fetchMock.mock.calls.some((c) => String(c[0]).includes('/api/guest/session'))
+      ).toBe(false);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
   test('renders the themed Interactive 3D Keepsake showcase card with /heart CTA when interactive3D is enabled and hides it when disabled', () => {
     const { rerender } = render(
       <HomePageClient

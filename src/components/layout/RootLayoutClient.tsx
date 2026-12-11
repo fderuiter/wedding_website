@@ -37,6 +37,7 @@ import {
 import { isFeatureEnabled } from '@/lib/modulesRuntime';
 
 import type { PublicAppConfig } from '@/lib/config';
+import type { GuestPortalSessionStatus } from '@/types/guestBootstrap';
 import { withBasePath } from '@/lib/basePath';
 import { DemoProvider, useOptionalDemo } from '@/components/demo/DemoContext';
 
@@ -82,6 +83,7 @@ interface RootLayoutClientProps {
   hasVisibleFaqs?: boolean;
   isStaticExport?: boolean;
   isPreview?: boolean;
+  initialGuestSessionStatus?: GuestPortalSessionStatus;
 }
 
 function subscribeToPreviewLocation(onStoreChange: () => void) {
@@ -112,6 +114,7 @@ function RootLayoutInner({
   hasVisibleFaqs: baseHasVisibleFaqs,
   isStaticExport = false,
   isPreview: isPreviewProp,
+  initialGuestSessionStatus,
 }: RootLayoutClientProps) {
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);
@@ -352,6 +355,9 @@ function RootLayoutInner({
                 config={effectiveConfig}
                 hasVisibleFaqs={effectiveFaqs ? effectiveFaqs.length > 0 : baseHasVisibleFaqs}
                 isPreview={isPreview}
+                initialGuestSessionStatus={
+                  isStaticExport || isDemoMode ? undefined : initialGuestSessionStatus
+                }
               />
             )}
             {delegatesMainLandmark ? (
@@ -427,6 +433,7 @@ export default function RootLayoutClient({
   hasVisibleFaqs,
   isStaticExport = false,
   isPreview,
+  initialGuestSessionStatus,
 }: RootLayoutClientProps) {
   useEffect(() => {
     if (!isStaticExport) {
@@ -482,6 +489,7 @@ export default function RootLayoutClient({
         hasVisibleFaqs={hasVisibleFaqs}
         isStaticExport={isStaticExport}
         isPreview={isPreview}
+        initialGuestSessionStatus={initialGuestSessionStatus}
       >
         {children}
       </RootLayoutInner>

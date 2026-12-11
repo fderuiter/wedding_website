@@ -3,6 +3,7 @@
 import { useReducer, useState, useEffect, useRef, useCallback, type SubmitEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { getSafeCallbackUrl } from '@/utils/safeCallbackUrl';
+import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 import { withBasePath } from '@/lib/basePath';
 
 type GuestLoginMachineStatus =
@@ -267,6 +268,7 @@ export function useGuestLoginMachine(options?: UseGuestLoginMachineOptions) {
         } else {
           stripCodeFromBrowserHistory();
           dispatch({ type: 'LOGIN_SUCCESS' });
+          notifyGuestSessionChanged();
           navigateToDestination(getTargetCallbackUrl());
         }
       } catch (err: unknown) {

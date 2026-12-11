@@ -3,6 +3,7 @@ import RootLayout from '../layout';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { GUEST_INVITE_COOKIE, signGuestInviteSessionToken } from '@/core/auth/guestInviteSession';
+import { GUEST_PHOTO_COOKIE, signPhotoUploadSessionToken } from '@/core/auth/photoUploadToken';
 import {
   GUEST_CALLBACK_URL_HEADER,
   GUEST_GATED_PAGE_HEADER,
@@ -50,11 +51,13 @@ jest.mock('@/components/layout/RootLayoutClient', () => {
     config,
     faqs,
     hasVisibleFaqs,
+    initialGuestSessionStatus,
   }: {
     children: React.ReactNode;
     config?: unknown;
     faqs?: unknown;
     hasVisibleFaqs?: boolean;
+    initialGuestSessionStatus?: string;
   }) {
     return (
       <div
@@ -62,6 +65,7 @@ jest.mock('@/components/layout/RootLayoutClient', () => {
         data-config={JSON.stringify(config)}
         data-faqs={JSON.stringify(faqs)}
         data-has-visible-faqs={String(hasVisibleFaqs)}
+        data-initial-guest-session-status={String(initialGuestSessionStatus)}
       >
         {children}
       </div>
@@ -934,6 +938,130 @@ describe('RootLayout Server Component Cookie Hydration', () => {
           subtleSignSpy.mockRestore();
         }
       });
+    });
+  });
+
+  describe('initialGuestSessionStatus SSR resolution', () => {
+    const extractRootLayoutClientProps = (jsx: React.ReactElement<any>) => {
+      const body = jsx.props.children[1];
+      const themeProvider = React.Children.toArray(body.props.children).find(
+        (child): child is React.ReactElement<any> =>
+          React.isValidElement(child) &&
+          (child.props as { hasServerStylesheet?: boolean }).hasServerStylesheet === true
+      );
+      const toastProvider = themeProvider?.props.children as React.ReactElement<any>;
+      const clientEl = toastProvider?.props.children as React.ReactElement<any>;
+      return clientEl?.props as { initialGuestSessionStatus?: string; isStaticExport?: boolean };
+    };
+
+    const mockHeaders = headers as unknown as jest.Mock;
+
+    beforeEach(() => {
+      mockHeaders.mockResolvedValue({ get: () => null });
+    });
+
+    it('passes initialGuestSessionStatus="invitation" when an active invitation cookie is present (taking precedence over passcode)', async () => {
+      const originalInviteDelegate = (prisma as unknown as Record<string, unknown>).invitationCode;
+      (prisma as unknown as Record<string, unknown>).invitationCode = {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'inv-ssr-status',
+          code: 'SSR2026',
+          guestName: 'Invited Guest',
+          isSample: false,
+        }),
+      };
+
+      try {
+        const [inviteToken, passcodeToken] = await Promise.all([
+          signGuestInviteSessionToken({ code: 'SSR2026', guestName: 'Invited Guest' }),
+          signGuestToken({ guest: true, exp: Date.now() + 60_000 }),
+        ]);
+        mockCookies.mockResolvedValue({
+          get: (name: string) => {
+            if (name === GUEST_INVITE_COOKIE) return { value: inviteToken };
+            if (name === GUEST_COOKIE) return { value: passcodeToken };
+            return undefined;
+          },
+        });
+
+        const jsx = await RootLayout({ children: <div>Home</div> });
+        const clientProps = extractRootLayoutClientProps(jsx);
+        expect(clientProps.initialGuestSessionStatus).toBe('invitation');
+      } finally {
+        (prisma as unknown as Record<string, unknown>).invitationCode = originalInviteDelegate;
+      }
+    });
+
+    it('passes initialGuestSessionStatus="passcode" when only a valid guest passcode cookie is present', async () => {
+      const passcodeToken = await signGuestToken({ guest: true, exp: Date.now() + 60_000 });
+      mockCookies.mockResolvedValue({
+        get: (name: string) => (name === GUEST_COOKIE ? { value: passcodeToken } : undefined),
+      });
+
+      const jsx = await RootLayout({ children: <div>Home</div> });
+      const clientProps = extractRootLayoutClientProps(jsx);
+      expect(clientProps.initialGuestSessionStatus).toBe('passcode');
+    });
+
+    it('passes initialGuestSessionStatus="photo_qr" when an active photo QR cookie is present on a photo route', async () => {
+      const configMod = await import('@/lib/config');
+      (configMod.getAppConfig as jest.Mock).mockResolvedValueOnce({
+        partner1Name: 'Alice',
+        partner2Name: 'Bob',
+        photoUploadTokenVersion: 1,
+      });
+
+      const photoToken = await signPhotoUploadSessionToken({ v: 1 });
+      mockCookies.mockResolvedValue({
+        get: (name: string) => (name === GUEST_PHOTO_COOKIE ? { value: photoToken } : undefined),
+      });
+      const validSig = await signGuestInternalHeaders('1', '/photos');
+      mockHeaders.mockResolvedValue({
+        get: (name: string) => {
+          if (name === GUEST_GATED_PAGE_HEADER) return '1';
+          if (name === GUEST_CALLBACK_URL_HEADER) return '/photos';
+          if (name === GUEST_HEADER_SIGNATURE_HEADER) return validSig;
+          return null;
+        },
+      });
+
+      const jsx = await RootLayout({ children: <div>Photos</div> });
+      const clientProps = extractRootLayoutClientProps(jsx);
+      expect(clientProps.initialGuestSessionStatus).toBe('photo_qr');
+    });
+
+    it('passes initialGuestSessionStatus="none" when unauthenticated or when admin session is active', async () => {
+      mockCookies.mockResolvedValue({ get: () => undefined });
+      const unauthJsx = await RootLayout({ children: <div>Login</div> });
+      expect(extractRootLayoutClientProps(unauthJsx).initialGuestSessionStatus).toBe('none');
+
+      const adminToken = await signAdminToken({
+        isAdmin: true,
+        iat: Date.now(),
+        exp: Date.now() + 60_000,
+      });
+      mockCookies.mockResolvedValue({
+        get: (name: string) => (name === ADMIN_COOKIE ? { value: adminToken } : undefined),
+      });
+      const adminJsx = await RootLayout({ children: <div>Admin</div> });
+      expect(extractRootLayoutClientProps(adminJsx).initialGuestSessionStatus).toBe('none');
+    });
+
+    it('omits initialGuestSessionStatus when STATIC_EXPORT=true', async () => {
+      const prevStaticExport = process.env.STATIC_EXPORT;
+      process.env.STATIC_EXPORT = 'true';
+      try {
+        const jsx = await RootLayout({ children: <div>Demo</div> });
+        const clientProps = extractRootLayoutClientProps(jsx);
+        expect(clientProps.isStaticExport).toBe(true);
+        expect(clientProps.initialGuestSessionStatus).toBeUndefined();
+      } finally {
+        if (prevStaticExport === undefined) {
+          delete process.env.STATIC_EXPORT;
+        } else {
+          process.env.STATIC_EXPORT = prevStaticExport;
+        }
+      }
     });
   });
 });

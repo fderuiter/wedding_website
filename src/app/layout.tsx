@@ -27,9 +27,11 @@ import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { verifyGuestInternalHeaders } from '@/core/auth/guestHeaderSignature';
 import {
+  getActivePhotoUploadSession,
   getGuestInviteSession,
   resolveEnforcedGuestPageSession,
 } from '@/core/auth/guestInviteSession';
+import type { GuestPortalSessionStatus } from '@/types/guestBootstrap';
 import { logisticsService } from '@/features/logistics';
 import { isFeatureEnabled } from '@/lib/modules';
 import { withPageQuery } from '@/lib/query-wrapper';
@@ -114,6 +116,7 @@ export default async function RootLayout({
   let initialThemeMode: ThemeMode = 'system';
   let isAdminSession = false;
   let isAuthenticated = isStaticExport;
+  let initialGuestSessionStatus: GuestPortalSessionStatus | undefined;
   let cspNonce: string | undefined;
   let requestPathname: string | null = null;
   if (!isStaticExport) {
@@ -126,24 +129,36 @@ export default async function RootLayout({
           : await isAdminRequest();
       if (isAdminSession) {
         isAuthenticated = true;
+        initialGuestSessionStatus = 'none';
       } else {
         const isGuestSession =
           enforcedSession.isGuest !== undefined
             ? enforcedSession.isGuest
             : await isGuestRequest();
-        if (isGuestSession) {
+        const inviteSession =
+          enforcedSession.inviteSession !== undefined
+            ? enforcedSession.inviteSession
+            : await getGuestInviteSession();
+
+        if (inviteSession) {
           isAuthenticated = true;
+          initialGuestSessionStatus = 'invitation';
+        } else if (isGuestSession) {
+          isAuthenticated = true;
+          initialGuestSessionStatus = 'passcode';
         } else {
-          const inviteSession =
-            enforcedSession.inviteSession !== undefined
-              ? enforcedSession.inviteSession
-              : await getGuestInviteSession();
-          isAuthenticated = Boolean(inviteSession);
+          const photoSession =
+            typeof getActivePhotoUploadSession === 'function'
+              ? await getActivePhotoUploadSession()
+              : null;
+          isAuthenticated = false;
+          initialGuestSessionStatus = photoSession ? 'photo_qr' : 'none';
         }
       }
     } catch {
       isAdminSession = false;
       isAuthenticated = false;
+      initialGuestSessionStatus = 'none';
     }
 
     try {
@@ -235,6 +250,7 @@ export default async function RootLayout({
                 config={layoutConfig}
                 hasVisibleFaqs={hasVisibleFaqs}
                 isStaticExport={isStaticExport}
+                initialGuestSessionStatus={initialGuestSessionStatus}
               >
                 {children}
               </RootLayoutClient>

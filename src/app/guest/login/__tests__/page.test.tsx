@@ -6,6 +6,7 @@ import GuestLoginServerPage from '../page';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { getAppConfig } from '@/lib/config';
+import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 
 expect.extend(toHaveNoViolations);
 
@@ -825,6 +826,92 @@ describe('GuestLoginPage Server Component scoped contactEmail validation', () =>
       expect(screen.queryByRole('link', { name: /contact host/i })).not.toBeInTheDocument();
       expect(container.innerHTML).not.toContain('hosts@wedding.example');
       unmount();
+    }
+  });
+
+  it('emits guest-session-changed alongside router.refresh() on successful invitation code and name-lookup sign-in, and keeps /api/guest/session fetch for clearPhotoSession=1', async () => {
+    const mockRefresh = jest.fn();
+    (useRouter as jest.Mock).mockReturnValue({ push: mockPush, refresh: mockRefresh });
+    mockGetParam.mockImplementation((key: string) =>
+      key === 'clearPhotoSession' ? '1' : null
+    );
+
+    const sessionListener = jest.fn();
+    const unsubscribe = subscribeGuestSessionChanged(sessionListener);
+
+    const fetchMock = jest.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'none', hasPasscodeSession: false }),
+        };
+      }
+      if (url.includes('/api/guest/login')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, status: 'invitation' }),
+        };
+      }
+      if (url.includes('/api/guest/name-lookup')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, valid: true, status: 'authenticated' }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+    globalWithFetch.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const { unmount } = render(
+        <ThemeProvider config={{ rsvpAccessMode: 'OPEN_NAME_LOOKUP' }}>
+          <GuestLoginPage />
+        </ThemeProvider>
+      );
+
+      // Verify /guest/login?clearPhotoSession=1 still calls /api/guest/session
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledWith(
+          '/api/guest/session',
+          expect.objectContaining({ signal: expect.any(AbortSignal) })
+        );
+      });
+
+      // 1. Invitation code login emits notifyGuestSessionChanged + router.refresh()
+      fireEvent.change(screen.getByLabelText(/passcode or invitation code/i), {
+        target: { value: 'INVITE2026' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /access portal/i }));
+
+      await waitFor(() => {
+        expect(sessionListener).toHaveBeenCalledTimes(1);
+        expect(mockRefresh).toHaveBeenCalledTimes(1);
+      });
+      unmount();
+
+      // 2. Name-lookup login emits notifyGuestSessionChanged + router.refresh()
+      render(
+        <ThemeProvider config={{ rsvpAccessMode: 'OPEN_NAME_LOOKUP' }}>
+          <GuestLoginPage />
+        </ThemeProvider>
+      );
+
+      fireEvent.click(screen.getByRole('tab', { name: /find by name/i }));
+      fireEvent.change(screen.getByLabelText(/full name on invitation/i), {
+        target: { value: 'Eleanor Vance' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: /find my household/i }));
+
+      await waitFor(() => {
+        expect(sessionListener).toHaveBeenCalledTimes(2);
+        expect(mockRefresh).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      unsubscribe();
     }
   });
 });
