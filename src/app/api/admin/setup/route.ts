@@ -20,6 +20,13 @@ import {
   toAppConfigDbPayload,
 } from '@/features/content';
 import { stripPresetDefaultTokens } from '@/lib/theme/presets';
+import {
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+} from '@/lib/scene3d';
+import { is3DTokenKey } from '@/lib/theme/scene3d';
 import { resolveModuleConfig } from '@/lib/modules';
 import { AdminSetupSchema, formatZodError } from '@/utils/validation';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
@@ -416,6 +423,9 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       body.themePreset ?? 'classic',
       config.themePreset,
     ),
+    ...(body.scene3dConfig !== undefined
+      ? { scene3dConfig: body.scene3dConfig }
+      : {}),
     layoutContainerMaxWidth: body.layoutContainerMaxWidth,
     layoutGridGap: body.layoutGridGap,
     layoutCardPadding: body.layoutCardPadding,
@@ -507,7 +517,33 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   }
 
   const targetId = config.id || 'global';
-  const fullDbPayload = toAppConfigDbPayload(resolvedSetupData);
+  const existingScene3d = normalizeScene3dConfig(config.scene3dConfig);
+  const incoming3dFromTokens = extractScene3dConfigFromTokens(
+    resolvedSetupData.themeTokens,
+  );
+  const hasIncoming3DTokens = Object.keys(resolvedSetupData.themeTokens).some(
+    is3DTokenKey,
+  );
+  const existingHasLegacy3DTokens = Object.keys(config.themeTokens ?? {}).some(
+    is3DTokenKey,
+  );
+  const nextThemeTokens =
+    body.themeTokens !== undefined
+      ? stripAll3DThemeTokens(resolvedSetupData.themeTokens)
+      : existingHasLegacy3DTokens
+        ? stripAll3DThemeTokens(config.themeTokens ?? {})
+        : stripAll3DThemeTokens(resolvedSetupData.themeTokens);
+  const nextScene3dConfig =
+    resolvedSetupData.scene3dConfig !== undefined
+      ? mergeScene3dConfigs(resolvedSetupData.scene3dConfig, incoming3dFromTokens)
+      : hasIncoming3DTokens
+        ? mergeScene3dConfigs(incoming3dFromTokens, existingScene3d)
+        : existingScene3d;
+  const fullDbPayload = toAppConfigDbPayload({
+    ...resolvedSetupData,
+    themeTokens: nextThemeTokens,
+    scene3dConfig: nextScene3dConfig,
+  });
 
   const updatePayload: Prisma.AppConfigUpdateInput = initialized
     ? {
@@ -544,7 +580,12 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       ...(body.colorSecondary !== undefined
         ? { colorSecondary: fullDbPayload.colorSecondary }
         : {}),
-      ...(body.themeTokens !== undefined ? { themeTokens: fullDbPayload.themeTokens } : {}),
+      ...(body.themeTokens !== undefined || hasIncoming3DTokens || (body.scene3dConfig !== undefined && existingHasLegacy3DTokens)
+        ? { themeTokens: fullDbPayload.themeTokens }
+        : {}),
+      ...(body.scene3dConfig !== undefined || hasIncoming3DTokens
+        ? { scene3dConfig: fullDbPayload.scene3dConfig }
+        : {}),
       ...(body.modules !== undefined ||
         typeof body.showCountdown === 'boolean' ||
         typeof body.showAddToCalendar === 'boolean'

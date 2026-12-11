@@ -486,6 +486,90 @@ describe('useSetupWizardMachine Hook', () => {
     });
     expect(remounted.current.state.ceremonyTime).toBe('18:45');
   });
+
+  it('persists and hydrates canonical scene3dConfig and clean themeTokens across reloads', async () => {
+    (authClient.checkAdminClient as jest.Mock).mockResolvedValue(true);
+    const { result, unmount } = renderHook(() => useSetupWizardMachine());
+
+    await waitFor(() => {
+      expect(result.current.state.isAuthenticated).toBe(true);
+    });
+
+    act(() => {
+      result.current.updateDraft({
+        scene3dConfig: {
+          schemaVersion: 1,
+          material: { metalness: 0.35, roughness: 0.45, envMapIntensity: 1.0 },
+          lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+        },
+        themeTokens: {
+          '--print-bg': '#ffffff',
+          '--3d-metalness': '0.99',
+        },
+      });
+    });
+
+    expect(result.current.state.themeTokens).toEqual({ '--print-bg': '#ffffff' });
+    expect(result.current.state.scene3dConfig).toEqual({
+      schemaVersion: 1,
+      material: { metalness: 0.35, roughness: 0.45, envMapIntensity: 1.0 },
+      lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+    });
+
+    await waitFor(() => {
+      const storedRaw = window.sessionStorage.getItem(SETUP_WIZARD_STORAGE_KEY);
+      expect(storedRaw).not.toBeNull();
+      const parsed = JSON.parse(storedRaw as string);
+      expect(parsed.scene3dConfig).toEqual({
+        schemaVersion: 1,
+        material: { metalness: 0.35, roughness: 0.45, envMapIntensity: 1.0 },
+        lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+      });
+      expect(parsed.themeTokens).toEqual({ '--print-bg': '#ffffff' });
+    });
+
+    unmount();
+
+    const { result: remounted } = renderHook(() => useSetupWizardMachine());
+    await waitFor(() => {
+      expect(remounted.current.state.isAuthenticated).toBe(true);
+    });
+    expect(remounted.current.state.scene3dConfig).toEqual({
+      schemaVersion: 1,
+      material: { metalness: 0.35, roughness: 0.45, envMapIntensity: 1.0 },
+      lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+    });
+    expect(remounted.current.state.themeTokens).toEqual({ '--print-bg': '#ffffff' });
+  });
+
+  it('migrates legacy --3d-* tokens from sessionStorage drafts into scene3dConfig and strips them from themeTokens', async () => {
+    (authClient.checkAdminClient as jest.Mock).mockResolvedValue(true);
+    window.sessionStorage.setItem(
+      SETUP_WIZARD_STORAGE_KEY,
+      JSON.stringify({
+        step: 2,
+        themeTokens: {
+          '--print-bg': '#fafafa',
+          '--3d-metalness': '0.35',
+          '--3d-roughness': '0.45',
+        },
+      }),
+    );
+
+    const { result } = renderHook(() => useSetupWizardMachine());
+    await waitFor(() => {
+      expect(result.current.state.isAuthenticated).toBe(true);
+    });
+
+    expect(result.current.state.themeTokens).toEqual({ '--print-bg': '#fafafa' });
+    expect(result.current.state.scene3dConfig).toMatchObject({
+      schemaVersion: 1,
+      material: expect.objectContaining({
+        metalness: 0.35,
+        roughness: 0.45,
+      }),
+    });
+  });
 });
 
 describe('Timezone detection helpers', () => {

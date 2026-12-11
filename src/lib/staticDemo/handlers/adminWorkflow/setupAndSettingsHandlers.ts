@@ -105,6 +105,43 @@ export async function handleSetupAndSettingsWorkflowRoutes(
 
     if (method === 'POST') {
       const body = await readJsonBody(request);
+      let validatedScene3d: Scene3dConfig | undefined;
+      if (body.scene3dConfig !== undefined) {
+        const parsedScene3d = Scene3dConfigSchema.safeParse(body.scene3dConfig);
+        if (!parsedScene3d.success) {
+          const firstIssue = parsedScene3d.error.issues[0];
+          const issuePath = firstIssue?.path?.length ? `${firstIssue.path.join('.')}: ` : '';
+          return errorJson(
+            400,
+            `Validation Error: ${issuePath}${firstIssue?.message || 'Invalid 3D scene configuration'}`,
+          );
+        }
+        validatedScene3d = parsedScene3d.data;
+      }
+      let incoming3dFromTokens: Scene3dConfig | undefined;
+      let hasIncoming3DTokens = false;
+      let cleanedIncomingThemeTokens: Record<string, string> | undefined;
+      if (
+        body.themeTokens &&
+        typeof body.themeTokens === 'object' &&
+        !Array.isArray(body.themeTokens)
+      ) {
+        const rawTokens: Record<string, string> = {};
+        for (const [k, v] of Object.entries(body.themeTokens as Record<string, unknown>)) {
+          if (typeof v === 'string') {
+            if (is3DTokenKey(k)) {
+              const tokenErr = validate3DTokenValue(k, v);
+              if (tokenErr) {
+                return errorJson(400, `Validation Error: ${tokenErr}`);
+              }
+              hasIncoming3DTokens = true;
+            }
+            rawTokens[k] = v;
+          }
+        }
+        incoming3dFromTokens = extractScene3dConfigFromTokens(rawTokens);
+        cleanedIncomingThemeTokens = stripAll3DThemeTokens(rawTokens);
+      }
       const hasConfigPayload =
         body.partner1Name !== undefined ||
         body.partner2Name !== undefined ||
@@ -270,6 +307,18 @@ export async function handleSetupAndSettingsWorkflowRoutes(
         }
         if (typeof body.colorSecondary === 'string' && body.colorSecondary.trim()) {
           config.colorSecondary = body.colorSecondary.trim();
+        }
+        if (cleanedIncomingThemeTokens !== undefined) {
+          config.themeTokens = cleanedIncomingThemeTokens;
+        } else if (validatedScene3d !== undefined && config.themeTokens) {
+          config.themeTokens = stripAll3DThemeTokens(config.themeTokens);
+        }
+        if (validatedScene3d !== undefined || hasIncoming3DTokens) {
+          const existingScene3d = normalizeScene3dConfig(config.scene3dConfig);
+          config.scene3dConfig =
+            validatedScene3d !== undefined
+              ? mergeScene3dConfigs(validatedScene3d, incoming3dFromTokens)
+              : mergeScene3dConfigs(incoming3dFromTokens, existingScene3d);
         }
         if (
           body.modules !== undefined ||

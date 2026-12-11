@@ -288,7 +288,15 @@ function evaluateAstPolicies(
 
     const jobEnvNode: unknown = jobMap.get('env', true);
 
-    const jobIf = getConditionString(jobMap.get('if', true));
+    const jobIfNode: unknown = jobMap.get('if', true);
+    const jobIf = getConditionString(jobIfNode);
+    if (jobIf && /\bsecrets(?:\.[A-Za-z0-9_]+|\[)/.test(jobIf)) {
+      addAstViolation(
+        jobIfNode ?? jobPair.key,
+        `jobs.${jobId}.if`,
+        `Job "${jobId}" references the "secrets" context inside "if:", which GitHub Actions rejects at workflow parse time; pass secrets through a step env/output instead.`
+      );
+    }
     const jobPermissionsNode: unknown = jobMap.has('permissions')
       ? jobMap.get('permissions', true)
       : topPermissionsNode;
@@ -415,7 +423,15 @@ function evaluateAstPolicies(
         )
         : '';
 
-      const stepIf = getConditionString(stepNode.get('if', true));
+      const stepIfNode: unknown = stepNode.get('if', true);
+      const stepIf = getConditionString(stepIfNode);
+      if (stepIf && /\bsecrets(?:\.[A-Za-z0-9_]+|\[)/.test(stepIf)) {
+        addAstViolation(
+          stepIfNode ?? stepNode,
+          `jobs.${jobId}.steps[${stepIdx}].if`,
+          `Step ${stepIdx + 1} in job "${jobId}" references the "secrets" context inside "if:", which GitHub Actions rejects at workflow parse time; pass secrets through a step env/output instead.`
+        );
+      }
       const stepExcludesAllUntrustedTriggers =
         hasUntrustedTrigger &&
         triggerInfos.every(

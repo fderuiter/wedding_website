@@ -3,6 +3,11 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { PublicAppConfig } from '@/lib/config';
 import { resolveModuleConfig, type ModuleConfig } from '@/lib/modules';
+import {
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+  type Scene3dConfig,
+} from '@/lib/scene3dRuntime';
 import type { ContentNodeDTO } from '@/features/content';
 import type { AttractionDTO } from '@/features/attractions';
 import type { InvitationCodeDTO } from '@/features/registry';
@@ -347,6 +352,8 @@ export interface StaticDemoSavedSetupConfig {
   themePreset?: PublicAppConfig['themePreset'];
   colorPrimary?: string;
   colorSecondary?: string;
+  themeTokens?: Record<string, string>;
+  scene3dConfig?: Scene3dConfig;
   enabledFeatures?: ModuleConfig;
 }
 
@@ -412,6 +419,16 @@ export function getStaticDemoSavedSetupConfig():
     themePreset: publicCfg.themePreset as PublicAppConfig['themePreset'],
     colorPrimary: rawConfig.colorPrimary || undefined,
     colorSecondary: rawConfig.colorSecondary || undefined,
+    themeTokens: stripAll3DThemeTokens(
+      rawConfig.themeTokens && typeof rawConfig.themeTokens === 'object' && !Array.isArray(rawConfig.themeTokens)
+        ? Object.fromEntries(
+          Object.entries(rawConfig.themeTokens).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          ),
+        )
+        : {},
+    ),
+    scene3dConfig: normalizeScene3dConfig(rawConfig.scene3dConfig),
     enabledFeatures: resolveModuleConfig(publicCfg.modules),
   };
 }

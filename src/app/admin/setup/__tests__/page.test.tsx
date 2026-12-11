@@ -143,6 +143,8 @@ describe('AdminSetupPage (/admin/setup)', () => {
         themePreset: 'romantic',
         colorPrimary: '#be123c',
         colorSecondary: '#14532d',
+        themeTokens: {},
+        scene3dConfig: { schemaVersion: 1 },
       },
     });
   });
@@ -278,6 +280,60 @@ describe('AdminSetupPage (/admin/setup)', () => {
           countdown: false,
           addToCalendar: true,
           interactive3D: false,
+        },
+      }),
+    });
+  });
+
+  it('hydrates normalized scene3dConfig and strips legacy --3d-* keys from themeTokens', async () => {
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      id: 'global',
+      partner1Name: 'Alex',
+      partner2Name: 'Sam',
+      brideName: 'Alex',
+      groomName: 'Sam',
+      baseUrl: 'https://alexandsam.example.org',
+      weddingDate: new Date('2027-06-20T16:00:00.000Z'),
+      timezone: 'America/New_York',
+      venueName: 'The Conservatory',
+      venueAddress: '100 Park Ave',
+      venueCity: 'New York',
+      venueState: 'NY',
+      venueZip: '10001',
+      latitude: 40.75,
+      longitude: -73.98,
+      contactEmail: 'hosts@alexandsam.example.org',
+      themePreset: 'romantic',
+      colorPrimary: '#be123c',
+      colorSecondary: '#14532d',
+      themeTokens: {
+        '--radius-card': '1.25rem',
+        '--3d-heart-color': '#e11d48',
+      },
+      scene3dConfig: {
+        schemaVersion: 1,
+        material: {
+          metalness: 0.4,
+          roughness: 0.35,
+        },
+      },
+      setupCompleted: false,
+    });
+
+    const element = await AdminSetupPage();
+    render(element);
+
+    expect(mockSetupWizard).toHaveBeenCalledWith({
+      initialSavedConfig: expect.objectContaining({
+        themeTokens: {
+          '--radius-card': '1.25rem',
+        },
+        scene3dConfig: {
+          schemaVersion: 1,
+          material: {
+            metalness: 0.4,
+            roughness: 0.35,
+          },
         },
       }),
     });

@@ -20369,6 +20369,226 @@
                       "type": "string"
                     }
                   },
+                  "scene3dConfig": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "default": 1,
+                        "type": "number",
+                        "enum": [
+                          1
+                        ]
+                      },
+                      "asset": {
+                        "type": "string",
+                        "enum": [
+                          "extruded-heart",
+                          "interlocked-rings",
+                          "floral-crest",
+                          "monogram-medallion",
+                          "champagne-flutes"
+                        ]
+                      },
+                      "animation": {
+                        "type": "string",
+                        "enum": [
+                          "classic-spin",
+                          "gentle-float",
+                          "heartbeat-pulse",
+                          "waltz-orbit",
+                          "still-monument"
+                        ]
+                      },
+                      "lightingPreset": {
+                        "type": "string",
+                        "enum": [
+                          "candlelight-studio",
+                          "golden-hour-garden",
+                          "moonlit-ballroom",
+                          "minimal-gallery"
+                        ]
+                      },
+                      "backdrop": {
+                        "type": "string",
+                        "enum": [
+                          "starlight-noir",
+                          "blush-velvet",
+                          "champagne-mist",
+                          "midnight-petals"
+                        ]
+                      },
+                      "material": {
+                        "type": "object",
+                        "properties": {
+                          "metalness": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          },
+                          "roughness": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          },
+                          "envMapIntensity": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 3
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "extrusion": {
+                        "type": "object",
+                        "properties": {
+                          "depth": {
+                            "type": "number",
+                            "minimum": 0.5,
+                            "maximum": 2.5
+                          },
+                          "bevelEnabled": {
+                            "type": "boolean"
+                          },
+                          "bevelThickness": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.6
+                          },
+                          "bevelSize": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.5
+                          },
+                          "bevelSegments": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 8
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "lighting": {
+                        "type": "object",
+                        "properties": {
+                          "ambientIntensity": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 2
+                          },
+                          "directionalIntensity": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 3
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "physics": {
+                        "type": "object",
+                        "properties": {
+                          "accessibilityImpulse": {
+                            "type": "number",
+                            "minimum": 5,
+                            "maximum": 50
+                          },
+                          "dragVelocityMultiplier": {
+                            "type": "number",
+                            "minimum": 5,
+                            "maximum": 50
+                          },
+                          "bumpImpulseY": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 30
+                          },
+                          "bumpImpulseRandomMultiplier": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 30
+                          },
+                          "breakForceThreshold": {
+                            "type": "number",
+                            "minimum": 50,
+                            "maximum": 500
+                          },
+                          "explosionImpulseLeft": {
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number",
+                                "minimum": -50,
+                                "maximum": 50
+                              },
+                              "y": {
+                                "type": "number",
+                                "minimum": -50,
+                                "maximum": 50
+                              },
+                              "z": {
+                                "type": "number",
+                                "minimum": -50,
+                                "maximum": 50
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "explosionImpulseRight": {
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number",
+                                "minimum": -50,
+                                "maximum": 50
+                              },
+                              "y": {
+                                "type": "number",
+                                "minimum": -50,
+                                "maximum": 50
+                              },
+                              "z": {
+                                "type": "number",
+                                "minimum": -50,
+                                "maximum": 50
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "explosionTorqueStrength": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 100
+                          },
+                          "returnForceMultiplier": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 50
+                          },
+                          "pulseSpeedDragging": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 10
+                          },
+                          "pulseSpeedIdle": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 3
+                          },
+                          "pulseScaleMultiplier": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.2
+                          },
+                          "idleRotationSpeed": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 0.02
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "additionalProperties": false
+                  },
                   "layoutContainerMaxWidth": {
                     "type": "string"
                   },

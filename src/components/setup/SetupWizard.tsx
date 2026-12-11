@@ -48,6 +48,11 @@ import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { ThemeProvider, useTheme } from '@/components/ThemeProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { ThemePreset, getPresetTokens, getServerExportTokens } from '@/lib/theme/presets';
+import {
+  DEFAULT_SCENE3D_CONFIG,
+  stripAll3DThemeTokens,
+  type Scene3dConfig,
+} from '@/lib/scene3dRuntime';
 import { ARCHETYPE_PRESETS, ArchetypeId } from '@/lib/sampleData/archetypes';
 import { Icon } from '@/components/ui/Icon';
 import Countdown from '@/components/Countdown';
@@ -359,6 +364,7 @@ function SetupWizardContent({
     colorPrimary,
     colorSecondary,
     themeTokens = {},
+    scene3dConfig = DEFAULT_SCENE3D_CONFIG,
     enabledFeatures,
     sampleArchetype,
     selectedModules,
@@ -590,9 +596,10 @@ function SetupWizardContent({
         colorPrimary,
         colorSecondary,
         themeTokens,
+        scene3dConfig,
       });
     }
-  }, [step, themePreset, colorPrimary, colorSecondary, themeTokens, setPreviewConfig]);
+  }, [step, themePreset, colorPrimary, colorSecondary, themeTokens, scene3dConfig, setPreviewConfig]);
 
   const handleThemeChange = (
     fields: Partial<{
@@ -600,6 +607,7 @@ function SetupWizardContent({
       colorPrimary: string;
       colorSecondary: string;
       themeTokens: Record<string, string>;
+      scene3dConfig: Scene3dConfig;
     }>
   ) => {
     const patch: Partial<SetupWizardPersistedState> = {};
@@ -613,7 +621,10 @@ function SetupWizardContent({
       patch.colorSecondary = fields.colorSecondary;
     }
     if (fields.themeTokens !== undefined) {
-      patch.themeTokens = fields.themeTokens;
+      patch.themeTokens = stripAll3DThemeTokens(fields.themeTokens);
+    }
+    if (fields.scene3dConfig !== undefined) {
+      patch.scene3dConfig = fields.scene3dConfig;
     }
     if (Object.keys(patch).length > 0) {
       updateDraft(patch);
@@ -782,7 +793,8 @@ function SetupWizardContent({
         themePreset,
         colorPrimary,
         colorSecondary,
-        themeTokens,
+        themeTokens: stripAll3DThemeTokens(themeTokens),
+        scene3dConfig,
         modules: resolvedModules,
         showCountdown: resolvedModules.countdown,
         showAddToCalendar: resolvedModules.addToCalendar,
@@ -822,7 +834,10 @@ function SetupWizardContent({
           themePreset,
           colorPrimary,
           colorSecondary,
-          ...(Object.keys(themeTokens).length > 0 ? { themeTokens } : {}),
+          ...(Object.keys(stripAll3DThemeTokens(themeTokens)).length > 0
+            ? { themeTokens: stripAll3DThemeTokens(themeTokens) }
+            : {}),
+          scene3dConfig,
           modules: resolvedModules,
           showCountdown: resolvedModules.countdown,
           showAddToCalendar: resolvedModules.addToCalendar,
@@ -1460,6 +1475,7 @@ function SetupWizardContent({
                     colorPrimary,
                     colorSecondary,
                     themeTokens,
+                    scene3dConfig,
                   }}
                   errors={
                     error && step === 2 && step2ErrorField === 'colorPrimary'

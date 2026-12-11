@@ -6,6 +6,7 @@ import SetupWizard, { type SetupWizardSavedConfig } from '@/components/setup/Set
 import { enforceAdminPageSession, isStaticExportBuild } from '@/core/auth/adminPageGuard';
 import { getAppConfig, isSiteInitialized, isSetupCompleted } from '@/lib/config';
 import { resolveModuleConfig } from '@/lib/modules';
+import { normalizeScene3dConfig, stripAll3DThemeTokens } from '@/lib/scene3d';
 import { isNonPlaceholderVenueText } from '@/utils/maps';
 import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 
@@ -82,6 +83,8 @@ export default async function AdminSetupPage() {
       themePreset: config.themePreset,
       colorPrimary: config.colorPrimary,
       colorSecondary: config.colorSecondary,
+      themeTokens: stripAll3DThemeTokens(config.themeTokens ?? {}),
+      scene3dConfig: normalizeScene3dConfig(config.scene3dConfig),
       ...(hydratedEnabledFeatures ? { enabledFeatures: hydratedEnabledFeatures } : {}),
     };
   }
