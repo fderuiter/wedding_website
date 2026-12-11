@@ -637,6 +637,42 @@ export class SubEventService {
         ? (existingExtra.rsvpDraft as Record<string, unknown>)
         : {};
 
+    if (patch.clearWorkspace) {
+      const prevAddress =
+        prevDraft.address &&
+        typeof prevDraft.address === 'object' &&
+        !Array.isArray(prevDraft.address) &&
+        Object.keys(prevDraft.address as Record<string, unknown>).length > 0
+          ? (prevDraft.address as RsvpDraftData['address'])
+          : undefined;
+      const nextAddress =
+        patch.address === null
+          ? undefined
+          : patch.address !== undefined
+            ? patch.address
+            : prevAddress;
+      const preservedDraft: RsvpDraftData | null =
+        nextAddress && Object.keys(nextAddress).length > 0
+          ? {
+            updatedAt: now.toISOString(),
+            address: nextAddress,
+          }
+          : null;
+      if (preservedDraft) {
+        nextExtra.rsvpDraft = preservedDraft;
+      } else {
+        delete nextExtra.rsvpDraft;
+      }
+      await this.client.invitationCode.update({
+        where: { id: invite.id },
+        data: {
+          extraFields: nextExtra as Prisma.InputJsonValue,
+        },
+      });
+      updateHydratedGuestInvitation(normalizedCode, { extraFields: nextExtra });
+      return preservedDraft;
+    }
+
     const mergedDraft: RsvpDraftData = {
       updatedAt: now.toISOString(),
     };
@@ -653,10 +689,7 @@ export class SubEventService {
       prevDraft.events && typeof prevDraft.events === 'object' && !Array.isArray(prevDraft.events)
         ? (prevDraft.events as NonNullable<RsvpDraftData['events']>)
         : undefined;
-    const nextEvents =
-      patch.events !== undefined
-        ? { ...(prevEvents ?? {}), ...patch.events }
-        : prevEvents;
+    const nextEvents = patch.events !== undefined ? patch.events : prevEvents;
     if (nextEvents && Object.keys(nextEvents).length > 0) {
       mergedDraft.events = nextEvents;
     }
@@ -1332,6 +1365,7 @@ export class SubEventService {
       phone?: string | null;
       dietaryNotes: string | null;
     }> = [];
+    let primaryNameUpdated = false;
     let primaryEmailUpdated = false;
     let primaryPhoneUpdated = false;
 
@@ -1400,6 +1434,7 @@ export class SubEventService {
       if (resolvedPrimary && resolvedPrimary.role !== 'CHILD') {
         const primaryIncoming = updateById.get(resolvedPrimary.id);
         if (primaryIncoming) {
+          primaryNameUpdated = Boolean(primaryIncoming.fullName?.trim());
           primaryEmailUpdated = primaryIncoming.email !== undefined;
           primaryPhoneUpdated = primaryIncoming.phone !== undefined;
         }
@@ -1750,19 +1785,45 @@ export class SubEventService {
               `Please select a meal option for all ${expectedPartySize} attending guest${expectedPartySize === 1 ? '' : 's'} for "${subEvent.title}".`
             );
           }
-          if (
-            requestedPlusOnes > 0 &&
-            (normalizedPlusOneNames.length < requestedPlusOnes ||
-              normalizedPlusOneNames.some((n) => !n.trim() || isPlaceholderPlusOneName(n)))
-          ) {
-            throw new ApiError(
-              400,
-              `Please provide full names for all plus-one guests attending "${subEvent.title}".`
-            );
-          }
           normalizedMeals = partyMeals;
         } else {
           normalizedMeals = rawMeals.slice(0, expectedPartySize);
+        }
+      }
+
+      if (
+        effectiveStatus === 'attending' &&
+        requestedPlusOnes > 0 &&
+        (normalizedPlusOneNames.length < requestedPlusOnes ||
+          normalizedPlusOneNames.some((n) => !n.trim() || isPlaceholderPlusOneName(n)))
+      ) {
+        throw new ApiError(
+          400,
+          `Please provide full names for all plus-one guests attending "${subEvent.title}".`
+        );
+      }
+
+      if (effectiveStatus === 'attending' && requestedPlusOnes > 0 && householdMembers.length > 1) {
+        for (let idx = 1; idx <= requestedPlusOnes && idx < householdMembers.length; idx++) {
+          const slotMember = householdMembers[idx];
+          const companionName = normalizedPlusOneNames[idx - 1];
+          if (
+            slotMember &&
+            companionName &&
+            isPlaceholderPlusOneName(slotMember.fullName) &&
+            !isPlaceholderPlusOneName(companionName)
+          ) {
+            const parts = splitFullName(companionName);
+            slotMember.fullName = companionName;
+            slotMember.firstName = parts.firstName;
+            slotMember.lastName = parts.lastName;
+            if (
+              !slotMember.id.includes(':member:') &&
+              !slotMember.id.startsWith(`${invite.id}-member-`)
+            ) {
+              claimedMemberNames.set(slotMember.id, companionName);
+            }
+          }
         }
       }
 
@@ -2196,8 +2257,12 @@ export class SubEventService {
           let memberWrites = item.memberRsvps;
           if (!memberWrites && householdMembers.length > 0) {
             memberWrites = householdMembers.map((m, idx) => {
+              const hasRealMemberName =
+                Boolean(m.fullName?.trim()) && !isPlaceholderPlusOneName(m.fullName);
               const isAttending =
-                item.status === 'attending' && idx <= item.plusOneCount;
+                item.status === 'attending' &&
+                idx <= item.plusOneCount &&
+                (idx === 0 || hasRealMemberName);
               return {
                 householdMemberId: m.id,
                 status: isAttending ? 'attending' : 'declined',
@@ -2632,8 +2697,8 @@ export class SubEventService {
         await tx.invitationCode.update({
           where: { id: invite.id },
           data: {
-            ...(options?.partyMembers && invite.guestName
-              ? { guestName: invite.guestName }
+            ...(options?.partyMembers && primaryMember?.fullName
+              ? { guestName: primaryMember.fullName }
               : {}),
             ...(primaryEmailUpdated && primaryMember
               ? { email: primaryMember.email ?? null }
@@ -2648,6 +2713,9 @@ export class SubEventService {
         });
 
         syncedHydrationPatch = {
+          ...(primaryNameUpdated && primaryMember?.fullName
+            ? { guestName: primaryMember.fullName }
+            : {}),
           ...(primaryEmailUpdated && primaryMember
             ? { email: primaryMember.email ?? null }
             : {}),

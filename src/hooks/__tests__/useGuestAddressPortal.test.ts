@@ -1228,4 +1228,65 @@ describe('useGuestAddressPortal hook', () => {
       window.sessionStorage.removeItem(storageKey);
     }
   });
+
+  it('isolates roster save 500 failures into rosterError without polluting address error', async () => {
+    const preloadedSession = {
+      isGuest: true,
+      invitationCode: 'ROSTER500',
+      guestName: 'Alex Rivera',
+      householdName: 'Rivera Household',
+      members: [
+        {
+          id: 'm-1',
+          fullName: 'Alex Rivera',
+          firstName: 'Alex',
+          lastName: 'Rivera',
+          role: 'PRIMARY' as const,
+          email: 'alex@example.com',
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 0,
+          seatNumber: null,
+        },
+      ],
+      rsvpDraft: null,
+      schedule: null,
+      address: {
+        addressLine1: '10 Main St',
+        addressLine2: '',
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+        country: 'United States',
+      },
+      hasPasscodeSession: false,
+    };
+
+    globalFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false, error: 'Database timeout saving roster.' }),
+    });
+
+    const { result } = renderHook(() => useGuestAddressPortal({ preloadedSession }));
+
+    let ok = true;
+    await act(async () => {
+      ok = await result.current.handleSaveRoster([
+        { id: 'm-1', fullName: 'Alex Rivera', dietaryNotes: 'Nut-Free' },
+      ]);
+    });
+
+    expect(ok).toBe(false);
+    expect(result.current.rosterError).toBe('Database timeout saving roster.');
+    expect(result.current.state.rosterError).toBe('Database timeout saving roster.');
+    expect(result.current.state.error).toBeNull();
+    expect(result.current.state.status).toBe('authenticated');
+
+    act(() => {
+      result.current.clearRosterError();
+    });
+    expect(result.current.rosterError).toBeNull();
+  });
 });

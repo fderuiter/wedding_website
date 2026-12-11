@@ -2504,4 +2504,248 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       HTMLElement.prototype.scrollIntoView = origScrollIntoView;
     }
   });
+
+  it('auto-expands collapsed PARTNER card with placeholder name, shows inline error, and focuses Full Name on Save Party Details, Save Event RSVP, and Submit All RSVPs', async () => {
+    const onSaveRoster = jest.fn().mockResolvedValue(true);
+    const partnerPlaceholderSchedule = {
+      ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+      householdMembers: [
+        {
+          id: 'm-primary',
+          fullName: 'Alex Rivera',
+          firstName: 'Alex',
+          lastName: 'Rivera',
+          role: 'PRIMARY' as const,
+          email: 'alex@example.com',
+          phone: null,
+          dietaryNotes: '',
+          tags: [],
+          displayOrder: 0,
+        },
+        {
+          id: 'm-partner',
+          fullName: 'Plus-One #1',
+          firstName: 'Plus-One',
+          lastName: '#1',
+          role: 'PARTNER' as const,
+          email: 'sam@example.com',
+          phone: null,
+          dietaryNotes: '',
+          tags: [],
+          displayOrder: 1,
+        },
+      ],
+      data: [
+        {
+          ...BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0],
+          userRsvp: {
+            status: 'attending' as const,
+            plusOneCount: 1,
+            dietaryNotes: '',
+            memberRsvps: [
+              { householdMemberId: 'm-primary', status: 'attending' as const, mealOptionId: null, dietaryNotes: null },
+              { householdMemberId: 'm-partner', status: 'attending' as const, mealOptionId: null, dietaryNotes: null },
+            ],
+          },
+        },
+      ],
+    };
+
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => partnerPlaceholderSchedule,
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="PARTNER26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          onSaveRoster={onSaveRoster}
+        />
+      </ToastProvider>
+    );
+
+    const partnerCard = await screen.findByTestId('household-member-card-m-partner');
+    // Card starts collapsed (Full Name input unmounted)
+    expect(within(partnerCard).queryByLabelText(/^Full Name/i)).not.toBeInTheDocument();
+
+    // Make party dirty by editing partner dietary note while card remains collapsed
+    fireEvent.change(within(partnerCard).getByLabelText(/Standing Allergies/i), {
+      target: { value: 'Nut-Free' },
+    });
+
+    // 1. Save Party Details auto-expands collapsed PARTNER card, displays inline error, and focuses Full Name
+    fireEvent.click(screen.getByTestId('save-party-roster-button'));
+
+    await waitFor(() => {
+      const fullNameInput = within(partnerCard).getByLabelText(/^Full Name/i);
+      expect(fullNameInput).toBeInTheDocument();
+      expect(fullNameInput).toHaveFocus();
+    });
+    expect(
+      within(partnerCard).getByText(
+        /Please enter a real full name instead of a placeholder like "Plus-One #1"\./i
+      )
+    ).toBeInTheDocument();
+    expect(onSaveRoster).not.toHaveBeenCalled();
+
+    // Collapse card again and test Save Event RSVP
+    fireEvent.click(within(partnerCard).getByRole('button', { name: /Hide Details/i }));
+    expect(within(partnerCard).queryByLabelText(/^Full Name/i)).not.toBeInTheDocument();
+
+    const welcomeCard = screen.getByTestId('rsvp-card-se-welcome');
+    fireEvent.click(within(welcomeCard).getByRole('button', { name: /Save Event RSVP/i }));
+
+    await waitFor(() => {
+      const fullNameInput = within(partnerCard).getByLabelText(/^Full Name/i);
+      expect(fullNameInput).toBeInTheDocument();
+      expect(fullNameInput).toHaveFocus();
+    });
+    expect(
+      within(partnerCard).getByText(
+        /Please enter a real full name instead of a placeholder like "Plus-One #1"\./i
+      )
+    ).toBeInTheDocument();
+
+    // Collapse card again and test Submit All RSVPs
+    fireEvent.click(within(partnerCard).getByRole('button', { name: /Hide Details/i }));
+    expect(within(partnerCard).queryByLabelText(/^Full Name/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+    await waitFor(() => {
+      const fullNameInput = within(partnerCard).getByLabelText(/^Full Name/i);
+      expect(fullNameInput).toBeInTheDocument();
+      expect(fullNameInput).toHaveFocus();
+    });
+    expect(
+      within(partnerCard).getByText(
+        /Please enter a real full name instead of a placeholder like "Plus-One #1"\./i
+      )
+    ).toBeInTheDocument();
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('renders inline rosterError alert with Retry Save button inside WorkspacePartyRail', async () => {
+    const onSaveRoster = jest.fn().mockResolvedValue(false);
+
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+    });
+
+    render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="ROSTERERR26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          onSaveRoster={onSaveRoster}
+          rosterError="Server error occurred while updating party roster."
+        />
+      </ToastProvider>
+    );
+
+    const partyRail = await screen.findByTestId('household-party-rail');
+    const alert = within(partyRail).getByTestId('household-roster-save-error-alert');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent(/Server error occurred while updating party roster\./i);
+
+    const retryBtn = within(alert).getByTestId('retry-save-party-roster-button');
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(onSaveRoster).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('clears server draft with clearWorkspace when edited responses are reverted to baseline', async () => {
+    jest.useFakeTimers();
+    const draftBodies: Array<Record<string, unknown>> = [];
+
+    mockFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+            data: [
+              {
+                ...BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0],
+                userRsvp: {
+                  status: 'attending',
+                  plusOneCount: 0,
+                  dietaryNotes: '',
+                  memberRsvps: [
+                    { householdMemberId: 'm-primary', status: 'attending', mealOptionId: null, dietaryNotes: null },
+                    { householdMemberId: 'm-partner', status: 'attending', mealOptionId: null, dietaryNotes: null },
+                    { householdMemberId: 'm-plus1', status: 'declined', mealOptionId: null, dietaryNotes: null },
+                  ],
+                },
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes('/api/rsvp/draft') && init?.method === 'PATCH') {
+        const parsed = JSON.parse(String(init.body || '{}')) as Record<string, unknown>;
+        draftBodies.push(parsed);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { rsvpDraft: parsed.clearWorkspace ? null : parsed } }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    });
+
+    try {
+      render(
+        <ToastProvider>
+          <HouseholdRsvpWorkspace
+            invitationCode="REVERT26"
+            guestName="Alex Rivera"
+            householdName="Rivera Household"
+          />
+        </ToastProvider>
+      );
+
+      const welcomeCard = await screen.findByTestId('rsvp-card-se-welcome');
+      const primaryRow = within(welcomeCard).getByTestId('rsvp-member-row-se-welcome-m-primary');
+
+      // Change Alex from Attending -> Declined and wait for Draft auto-saved
+      fireEvent.click(within(primaryRow).getByRole('radio', { name: /Declin/i }));
+      await act(async () => {
+        jest.advanceTimersByTime(650);
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('rsvp-draft-sync-badge')).toHaveTextContent(/Draft auto-saved/i);
+      });
+      expect(draftBodies).toHaveLength(1);
+      expect(draftBodies[0].events).toBeDefined();
+
+      // Revert Alex back to Attending -> should send { clearWorkspace: true } and hide draft badge
+      fireEvent.click(within(primaryRow).getByRole('radio', { name: /Attend/i }));
+      await act(async () => {
+        jest.advanceTimersByTime(650);
+      });
+
+      await waitFor(() => {
+        expect(draftBodies).toHaveLength(2);
+      });
+      expect(draftBodies[1]).toEqual({ clearWorkspace: true });
+      await waitFor(() => {
+        expect(screen.queryByTestId('rsvp-draft-sync-badge')).not.toBeInTheDocument();
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

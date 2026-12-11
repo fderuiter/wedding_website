@@ -74,6 +74,7 @@ interface GuestAddressPortalState {
   form: AddressFormData;
   baseline: AddressFormData;
   error: string | null;
+  rosterError: string | null;
   codeGuidance: string | null;
 }
 
@@ -105,6 +106,7 @@ type GuestAddressPortalAction =
     hasPasscodeSession: boolean;
   }
   | { type: 'SAVE_START' }
+  | { type: 'SAVE_ROSTER_START' }
   | {
     type: 'SAVE_SUCCESS';
     address: AddressFormData;
@@ -119,6 +121,8 @@ type GuestAddressPortalAction =
     members: GuestHouseholdMemberItem[];
   }
   | { type: 'SAVE_FAILURE'; error: string; isAuthError: boolean }
+  | { type: 'SAVE_ROSTER_FAILURE'; error: string; isAuthError: boolean }
+  | { type: 'CLEAR_ROSTER_ERROR' }
   | { type: 'SET_FIELD'; field: keyof AddressFormData; value: string }
   | { type: 'SET_CODE'; code: string }
   | { type: 'CLEAR_AUTH_ERROR' };
@@ -147,6 +151,7 @@ const initialGuestPortalState: GuestAddressPortalState = {
   form: { ...initialAddressData },
   baseline: { ...initialAddressData },
   error: null,
+  rosterError: null,
   codeGuidance: null,
 };
 
@@ -182,6 +187,7 @@ function guestAddressPortalReducer(
         status: 'validating',
         isInitialLoading: true,
         error: null,
+        rosterError: null,
         codeGuidance: null,
       };
 
@@ -210,6 +216,7 @@ function guestAddressPortalReducer(
             schedule: null,
           }),
         error: null,
+        rosterError: null,
         codeGuidance: null,
       };
     }
@@ -220,6 +227,7 @@ function guestAddressPortalReducer(
         status: 'validating',
         code: action.code !== undefined ? action.code : state.code,
         error: null,
+        rosterError: null,
         codeGuidance: null,
       };
 
@@ -258,6 +266,7 @@ function guestAddressPortalReducer(
         form: nextForm,
         baseline: nextBaseline,
         error: null,
+        rosterError: null,
         codeGuidance: null,
       };
     }
@@ -311,6 +320,7 @@ function guestAddressPortalReducer(
         form: { ...initialAddressData },
         baseline: { ...initialAddressData },
         error: null,
+        rosterError: null,
         codeGuidance: null,
       };
 
@@ -319,6 +329,12 @@ function guestAddressPortalReducer(
         ...state,
         status: 'saving',
         error: null,
+      };
+
+    case 'SAVE_ROSTER_START':
+      return {
+        ...state,
+        rosterError: null,
       };
 
     case 'SAVE_SUCCESS':
@@ -337,12 +353,11 @@ function guestAddressPortalReducer(
     case 'SAVE_ROSTER_SUCCESS':
       return {
         ...state,
-        status: 'authenticated',
         guestName: action.guestName ?? state.guestName,
         householdName:
           action.householdName !== undefined ? (action.householdName ?? '') : state.householdName,
         members: action.members,
-        error: null,
+        rosterError: null,
       };
 
     case 'SAVE_FAILURE': {
@@ -354,6 +369,7 @@ function guestAddressPortalReducer(
           sessionType: state.hasPasscodeSession ? 'passcode' : 'none',
           schedule: null,
           error: action.error,
+          rosterError: null,
         };
       }
       // Preserve sessionActive and form inputs on transient network / 5xx errors
@@ -363,6 +379,31 @@ function guestAddressPortalReducer(
         error: action.error,
       };
     }
+
+    case 'SAVE_ROSTER_FAILURE': {
+      if (action.isAuthError) {
+        return {
+          ...state,
+          status: 'idle',
+          sessionActive: false,
+          sessionType: state.hasPasscodeSession ? 'passcode' : 'none',
+          schedule: null,
+          error: action.error,
+          rosterError: null,
+        };
+      }
+      // Keep roster errors isolated from Mailing Address error state
+      return {
+        ...state,
+        rosterError: action.error,
+      };
+    }
+
+    case 'CLEAR_ROSTER_ERROR':
+      return {
+        ...state,
+        rosterError: null,
+      };
 
     case 'SET_FIELD':
       return {
@@ -1568,7 +1609,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       }
 
       isSavingRef.current = true;
-      dispatch({ type: 'SAVE_START' });
+      dispatch({ type: 'SAVE_ROSTER_START' });
 
       try {
         const res = await fetch(withBasePath('/api/guest/address'), {
@@ -1579,7 +1620,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
 
         if (isAuthError(res.status)) {
           dispatch({
-            type: 'SAVE_FAILURE',
+            type: 'SAVE_ROSTER_FAILURE',
             error: 'Session expired. Please enter your invitation code.',
             isAuthError: true,
           });
@@ -1596,7 +1637,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
               ? 'Server error occurred while updating party roster.'
               : 'Failed to update party roster.');
           dispatch({
-            type: 'SAVE_FAILURE',
+            type: 'SAVE_ROSTER_FAILURE',
             error: errMsg,
             isAuthError: false,
           });
@@ -1623,7 +1664,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         const errorMsg =
           err instanceof Error ? err.message : 'An error occurred while updating party roster.';
         dispatch({
-          type: 'SAVE_FAILURE',
+          type: 'SAVE_ROSTER_FAILURE',
           error: errorMsg,
           isAuthError: false,
         });
@@ -1635,6 +1676,10 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     },
     [addToast, dispatch, emitSessionChanged, requestCodeInputFocus]
   );
+
+  const clearRosterError = useCallback(() => {
+    dispatch({ type: 'CLEAR_ROSTER_ERROR' });
+  }, [dispatch]);
 
   const setField = useCallback((field: keyof AddressFormData, value: string) => {
     dispatch({ type: 'SET_FIELD', field, value });
@@ -1835,10 +1880,12 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
     clearAuthError,
     handleSaveAddress,
     handleSaveRoster,
+    clearRosterError,
     handleSwitchHousehold,
     handleRetry,
     setField,
     setCode,
+    rosterError: state.rosterError,
     isLoading: state.isInitialLoading,
     isValidating: state.status === 'validating',
     isSaving: state.status === 'saving',

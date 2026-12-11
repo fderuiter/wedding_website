@@ -32350,6 +32350,9 @@
                   },
                   "clear": {
                     "type": "boolean"
+                  },
+                  "clearWorkspace": {
+                    "type": "boolean"
                   }
                 }
               }

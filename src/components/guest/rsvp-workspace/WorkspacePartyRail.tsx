@@ -126,10 +126,16 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
     );
   }
 
+  const hasNonPlusOneError = Boolean(memberError || contactErrors?.email || contactErrors?.phone);
+
   return (
     <div
       data-testid={`household-member-card-${member.id}`}
-      className="rounded-xl border border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 p-4 space-y-3"
+      className={`rounded-xl border p-4 space-y-3 transition-colors ${
+        hasNonPlusOneError
+          ? 'border-rose-300 dark:border-rose-800 bg-rose-50/30 dark:bg-rose-950/20'
+          : 'border-gray-200 dark:border-zinc-700 bg-white dark:bg-zinc-800'
+      }`}
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
@@ -311,6 +317,7 @@ interface WorkspacePartyRailProps {
   canSaveRoster: boolean;
   isPartyDirty: boolean;
   isSavingRosterOnly: boolean;
+  rosterError?: string | null;
   resolvedGuestName: string;
   legacyStandingDietary: string;
   onUpdatePartyDraft: (
@@ -344,6 +351,7 @@ function areWorkspacePartyRailPropsEqual(
     prev.canSaveRoster === next.canSaveRoster &&
     prev.isPartyDirty === next.isPartyDirty &&
     prev.isSavingRosterOnly === next.isSavingRosterOnly &&
+    prev.rosterError === next.rosterError &&
     prev.resolvedGuestName === next.resolvedGuestName &&
     prev.legacyStandingDietary === next.legacyStandingDietary &&
     prev.onUpdatePartyDraft === next.onUpdatePartyDraft &&
@@ -370,6 +378,7 @@ export const WorkspacePartyRail = memo(function WorkspacePartyRail({
   canSaveRoster,
   isPartyDirty,
   isSavingRosterOnly,
+  rosterError,
   resolvedGuestName,
   legacyStandingDietary,
   onUpdatePartyDraft,
@@ -408,10 +417,7 @@ export const WorkspacePartyRail = memo(function WorkspacePartyRail({
       {isRelationalMode ? (
         <div className="space-y-3.5">
           {partyDrafts.map((member) => {
-            const memberError =
-              member.role === 'PLUS_ONE'
-                ? partyFieldErrors[member.id] || plusOneEventErrorById[member.id]
-                : partyFieldErrors[member.id];
+            const memberError = partyFieldErrors[member.id] || plusOneEventErrorById[member.id];
             return (
               <WorkspacePartyMemberCard
                 key={member.id}
@@ -428,6 +434,29 @@ export const WorkspacePartyRail = memo(function WorkspacePartyRail({
               />
             );
           })}
+
+          {rosterError && (
+            <div
+              role="alert"
+              data-testid="household-roster-save-error-alert"
+              className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3"
+            >
+              <span className="font-medium leading-snug">{rosterError}</span>
+              {effectiveRsvpOpen && canSaveRoster && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  busy={isSavingRosterOnly}
+                  onClick={onSaveRosterOnly}
+                  data-testid="retry-save-party-roster-button"
+                  className="shrink-0"
+                >
+                  Retry Save
+                </Button>
+              )}
+            </div>
+          )}
 
           {effectiveRsvpOpen && canSaveRoster && isPartyDirty && (
             <div className="pt-1 flex justify-end">

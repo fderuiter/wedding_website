@@ -191,6 +191,7 @@ export const RsvpDraftPatchSchema = z.object({
   events: z.record(z.string().max(100), RsvpDraftEventItemSchema).optional(),
   address: RsvpDraftAddressSchema.nullable().optional(),
   clear: z.boolean().optional(),
+  clearWorkspace: z.boolean().optional(),
 });
 
 export type RsvpDraftPatchInput = z.infer<typeof RsvpDraftPatchSchema>;
@@ -332,13 +333,27 @@ export function applyRsvpDraftPatch(
   }
 
   const prev = extractRsvpDraft(baseExtra);
-  const mergedEvents =
-    patch.events !== undefined
-      ? {
-        ...(prev?.events ?? {}),
-        ...patch.events,
-      }
-      : prev?.events;
+
+  if (patch.clearWorkspace) {
+    const preservedAddress =
+      patch.address === null
+        ? undefined
+        : patch.address !== undefined
+          ? patch.address
+          : prev?.address;
+    if (preservedAddress && Object.keys(preservedAddress).length > 0) {
+      const nextDraft: RsvpDraftData = {
+        updatedAt: nowIso,
+        address: preservedAddress,
+      };
+      baseExtra.rsvpDraft = nextDraft;
+      return { nextExtraFields: baseExtra, draft: nextDraft };
+    }
+    delete baseExtra.rsvpDraft;
+    return { nextExtraFields: baseExtra, draft: null };
+  }
+
+  const mergedEvents = patch.events !== undefined ? patch.events : prev?.events;
 
   const nextAddress =
     patch.address === null

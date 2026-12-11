@@ -312,30 +312,24 @@ function validateEventRsvp(
   }
 
   if (current.status === 'attending' && effectivePlusOneCount > 0) {
-    const requiresAllCompanionNames = Boolean(meta && meta.mealOptions.length > 0);
-    const hasExplicitCompanionEntries = current.plusOneNames.length > 0;
-    if (requiresAllCompanionNames || hasExplicitCompanionEntries) {
-      for (let pIdx = 0; pIdx < effectivePlusOneCount; pIdx++) {
-        const rawCompanionName = (current.plusOneNames[pIdx] ?? '').trim();
-        if (!rawCompanionName) {
-          if (requiresAllCompanionNames || hasExplicitCompanionEntries) {
-            fieldErrors[`plusOneNames.${pIdx}`] = 'Please enter the full name for this plus-one guest.';
-            namedIssues.push(`plus-one guest full name in ${eventLabel}`);
-            if (!summaryError) {
-              summaryError =
-                effectivePlusOneCount === 1
-                  ? 'Please enter the full name for your attending plus-one guest.'
-                  : `Please enter full names for all ${effectivePlusOneCount} attending plus-one guests.`;
-            }
-          }
-        } else if (isPlaceholderPlusOneName(rawCompanionName)) {
-          const placeholderMsg =
-            'Please enter a real full name instead of a placeholder like "Plus-One #1".';
-          fieldErrors[`plusOneNames.${pIdx}`] = placeholderMsg;
-          namedIssues.push(`plus-one guest full name in ${eventLabel}`);
-          if (!summaryError) {
-            summaryError = placeholderMsg;
-          }
+    for (let pIdx = 0; pIdx < effectivePlusOneCount; pIdx++) {
+      const rawCompanionName = (current.plusOneNames[pIdx] ?? '').trim();
+      if (!rawCompanionName) {
+        fieldErrors[`plusOneNames.${pIdx}`] = 'Please enter the full name for this plus-one guest.';
+        namedIssues.push(`plus-one guest full name in ${eventLabel}`);
+        if (!summaryError) {
+          summaryError =
+            effectivePlusOneCount === 1
+              ? 'Please enter the full name for your attending plus-one guest.'
+              : `Please enter full names for all ${effectivePlusOneCount} attending plus-one guests.`;
+        }
+      } else if (isPlaceholderPlusOneName(rawCompanionName)) {
+        const placeholderMsg =
+          'Please enter a real full name instead of a placeholder like "Plus-One #1".';
+        fieldErrors[`plusOneNames.${pIdx}`] = placeholderMsg;
+        namedIssues.push(`plus-one guest full name in ${eventLabel}`);
+        if (!summaryError) {
+          summaryError = placeholderMsg;
         }
       }
     }
@@ -860,13 +854,13 @@ function buildSubmissionPayloadItem(
   const hasPlusOneNames =
     item.current.plusOneNames.some((n) => n.trim().length > 0) ||
     item.baseline.plusOneNames.some((n) => n.trim().length > 0);
-  if (hasPlusOneNames) {
+  if ((!isDeclined && effectivePlusOneCount > 0) || hasPlusOneNames) {
     payloadItem.plusOneNames =
       isDeclined || effectivePlusOneCount === 0
         ? []
-        : item.current.plusOneNames
-          .slice(0, effectivePlusOneCount)
-          .map((s) => s.trim());
+        : Array.from({ length: effectivePlusOneCount }, (_, idx) =>
+          (item.current.plusOneNames[idx] ?? '').trim()
+        );
   }
 
   return payloadItem;
