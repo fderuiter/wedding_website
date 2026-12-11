@@ -2,6 +2,7 @@
 
 import React, { useRef, useEffect, useCallback, type ElementType, type ComponentPropsWithRef } from 'react';
 import { motion, useMotionValue, useSpring, useTransform } from 'framer-motion';
+import { MotionProvider } from './MotionProvider';
 import { useUnified3DInput } from '../../hooks/useUnified3DInput';
 import { useTheme } from '../ThemeProvider';
 import { getPresetTokens } from '@/lib/theme/presets';
@@ -188,37 +189,39 @@ export function Interactive3DCard<T extends ElementType = 'div'>({
     : undefined;
 
   return (
-    <MotionComponentWrapper
-      asComponent={Component}
-      ref={setRef}
-      {...restProps}
-      role={cardRole}
-      tabIndex={cardTabIndex}
-      aria-describedby={combinedDescribedBy}
-      className={cn(
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-all',
-        className
-      )}
-      {...restMixedHandlers}
-      onClick={handleCardClick}
-      onKeyDown={handleCardKeyDown}
-      onFocus={handleFocus}
-      onBlur={handleBlur}
-      style={{
-        ...(reduceMotion
-          ? {}
-          : {
-            transformPerspective: cardPerspective,
-            rotateX,
-            rotateY,
-            transformStyle: 'preserve-3d',
-            willChange: 'transform',
-          }),
-        ...(propStyle || {}),
-      }}
-    >
-      {AccessibleElements}
-      {children}
-    </MotionComponentWrapper>
+    <MotionProvider>
+      <MotionComponentWrapper
+        asComponent={Component}
+        ref={setRef}
+        {...restProps}
+        role={cardRole}
+        tabIndex={cardTabIndex}
+        aria-describedby={combinedDescribedBy}
+        className={cn(
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-all',
+          className
+        )}
+        {...restMixedHandlers}
+        onClick={handleCardClick}
+        onKeyDown={handleCardKeyDown}
+        onFocus={handleFocus}
+        onBlur={handleBlur}
+        style={{
+          ...(reduceMotion
+            ? {}
+            : {
+              transformPerspective: cardPerspective,
+              rotateX,
+              rotateY,
+              transformStyle: 'preserve-3d',
+              willChange: 'transform',
+            }),
+          ...(propStyle || {}),
+        }}
+      >
+        {AccessibleElements}
+        {children}
+      </MotionComponentWrapper>
+    </MotionProvider>
   );
 }

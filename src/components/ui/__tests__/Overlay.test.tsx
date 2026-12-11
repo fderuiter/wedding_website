@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { Overlay } from '../Overlay';
@@ -128,6 +128,266 @@ describe('Overlay', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  test.each(['scale', 'slide-down', 'fade'] as const)(
+    'applies CSS transition classes, data-animation="%s", and theme --overlay-duration token',
+    (animationType) => {
+      const panelRef = React.createRef<HTMLDivElement>();
+      render(
+        <Overlay
+          ref={panelRef}
+          isOpen={true}
+          onClose={() => {}}
+          animationType={animationType}
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Test ${animationType} dialog`}
+        >
+          <div>Panel content</div>
+        </Overlay>
+      );
+
+      const backdrop = screen.getByRole('dialog', { name: `Test ${animationType} dialog` });
+      expect(backdrop).toHaveClass('overlay-backdrop');
+      expect(backdrop).toHaveAttribute('data-state', 'open');
+      expect(backdrop.style.getPropertyValue('--overlay-duration')).toMatch(/^\d+(\.\d+)?s$/);
+
+      expect(panelRef.current).toHaveClass('overlay-panel');
+      expect(panelRef.current).toHaveAttribute('data-animation', animationType);
+      expect(panelRef.current).toHaveAttribute('data-state', 'open');
+    }
+  );
+
+  describe('exit transition lifecycle and reduced-motion guards', () => {
+    const originalUserAgentDescriptor = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      'userAgent'
+    );
+    const originalWebdriverDescriptor = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      'webdriver'
+    );
+    const originalMatchMedia = window.matchMedia;
+
+    function mockBrowserEnvironment({
+      userAgent = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+      webdriver = false,
+      reducedMotion = false,
+    }: {
+      userAgent?: string;
+      webdriver?: boolean;
+      reducedMotion?: boolean;
+    } = {}) {
+      Object.defineProperty(window.navigator, 'userAgent', {
+        configurable: true,
+        value: userAgent,
+      });
+      Object.defineProperty(window.navigator, 'webdriver', {
+        configurable: true,
+        value: webdriver,
+      });
+      window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' ? reducedMotion : false,
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      }));
+    }
+
+    afterEach(() => {
+      jest.useRealTimers();
+      if (originalUserAgentDescriptor) {
+        Object.defineProperty(window.navigator, 'userAgent', originalUserAgentDescriptor);
+      }
+      if (originalWebdriverDescriptor) {
+        Object.defineProperty(window.navigator, 'webdriver', originalWebdriverDescriptor);
+      }
+      window.matchMedia = originalMatchMedia;
+    });
+
+    test('unmounts immediately without waiting for timers when prefers-reduced-motion: reduce matches', () => {
+      jest.useFakeTimers();
+      mockBrowserEnvironment({ reducedMotion: true });
+
+      const { rerender } = render(
+        <Overlay isOpen={true} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Reduced motion modal">
+          <div>Reduced motion content</div>
+        </Overlay>
+      );
+
+      expect(screen.getByRole('dialog', { name: 'Reduced motion modal' })).toHaveAttribute(
+        'data-state',
+        'open'
+      );
+
+      rerender(
+        <Overlay isOpen={false} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Reduced motion modal">
+          <div>Reduced motion content</div>
+        </Overlay>
+      );
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText('Reduced motion content')).not.toBeInTheDocument();
+    });
+
+    test.each([
+      { label: 'navigator.webdriver is true', env: { webdriver: true } },
+      { label: 'HeadlessChrome userAgent', env: { userAgent: 'Mozilla/5.0 HeadlessChrome/120.0.0.0' } },
+    ])('skips exit delay when $label', ({ env }) => {
+      jest.useFakeTimers();
+      mockBrowserEnvironment(env);
+
+      const { rerender } = render(
+        <Overlay isOpen={true} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Automation modal">
+          <div>Automation content</div>
+        </Overlay>
+      );
+
+      rerender(
+        <Overlay isOpen={false} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Automation modal">
+          <div>Automation content</div>
+        </Overlay>
+      );
+
+      expect(screen.queryByText('Automation content')).not.toBeInTheDocument();
+    });
+
+    test('unmounts cleanly on backdrop transitionEnd and ignores bubbled child transitionEnd', () => {
+      jest.useFakeTimers();
+      mockBrowserEnvironment();
+
+      const { rerender } = render(
+        <Overlay isOpen={true} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Animated modal">
+          <div data-testid="inner-child">Animated content</div>
+        </Overlay>
+      );
+
+      // Promote entering -> open across double rAF
+      act(() => {
+        jest.advanceTimersByTime(50);
+      });
+      const backdrop = screen.getByRole('dialog', { name: 'Animated modal' });
+      expect(backdrop).toHaveAttribute('data-state', 'open');
+
+      // Begin exit
+      rerender(
+        <Overlay isOpen={false} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Animated modal">
+          <div data-testid="inner-child">Animated content</div>
+        </Overlay>
+      );
+
+      expect(backdrop).toHaveAttribute('data-state', 'exiting');
+      expect(backdrop).toHaveAttribute('aria-hidden', 'true');
+
+      // Bubbled child transitionEnd should NOT unmount the overlay
+      fireEvent.transitionEnd(screen.getByTestId('inner-child'));
+      expect(screen.getByTestId('inner-child')).toBeInTheDocument();
+
+      // Backdrop transitionEnd completes the exit and unmounts
+      fireEvent.transitionEnd(backdrop);
+      expect(screen.queryByTestId('inner-child')).not.toBeInTheDocument();
+    });
+
+    test('unmounts via deterministic fallback timeout if transitionEnd does not fire', () => {
+      jest.useFakeTimers();
+      mockBrowserEnvironment();
+
+      const { rerender } = render(
+        <Overlay isOpen={true} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Fallback modal">
+          <div>Fallback content</div>
+        </Overlay>
+      );
+
+      act(() => {
+        jest.advanceTimersByTime(50);
+      });
+      expect(screen.getByRole('dialog', { name: 'Fallback modal' })).toHaveAttribute(
+        'data-state',
+        'open'
+      );
+
+      rerender(
+        <Overlay isOpen={false} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Fallback modal">
+          <div>Fallback content</div>
+        </Overlay>
+      );
+
+      expect(screen.getByText('Fallback content')).toBeInTheDocument();
+
+      // Advance past duration + 50ms fallback buffer
+      act(() => {
+        jest.advanceTimersByTime(400);
+      });
+      expect(screen.queryByText('Fallback content')).not.toBeInTheDocument();
+    });
+
+    test('handles rapid open, close, and reopen cycles without stale unmount timers or orphaned portals', () => {
+      jest.useFakeTimers();
+      mockBrowserEnvironment();
+
+      const { rerender } = render(
+        <Overlay isOpen={false} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Rapid modal">
+          <div>Rapid content</div>
+        </Overlay>
+      );
+
+      // Open
+      rerender(
+        <Overlay isOpen={true} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Rapid modal">
+          <div>Rapid content</div>
+        </Overlay>
+      );
+      act(() => {
+        jest.advanceTimersByTime(50);
+      });
+      expect(screen.getByRole('dialog', { name: 'Rapid modal' })).toHaveAttribute(
+        'data-state',
+        'open'
+      );
+
+      // Close (starts exiting timer)
+      rerender(
+        <Overlay isOpen={false} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Rapid modal">
+          <div>Rapid content</div>
+        </Overlay>
+      );
+      expect(screen.getByText('Rapid content')).toBeInTheDocument();
+
+      // Reopen before exit timer fires
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+      rerender(
+        <Overlay isOpen={true} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Rapid modal">
+          <div>Rapid content</div>
+        </Overlay>
+      );
+
+      // Advance well past original fallback timeout — overlay must remain mounted and open
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      const dialogs = screen.getAllByRole('dialog', { name: 'Rapid modal' });
+      expect(dialogs).toHaveLength(1);
+      expect(dialogs[0]).toHaveAttribute('data-state', 'open');
+
+      // Final close unmounts cleanly with zero orphaned portals
+      rerender(
+        <Overlay isOpen={false} onClose={() => {}} role="dialog" aria-modal="true" aria-label="Rapid modal">
+          <div>Rapid content</div>
+        </Overlay>
+      );
+      act(() => {
+        jest.advanceTimersByTime(400);
+      });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(document.body.querySelectorAll('.overlay-backdrop')).toHaveLength(0);
     });
   });
 });

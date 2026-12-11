@@ -439,6 +439,53 @@ a.skip-link:focus {
 .animate-pulse-scale {
   animation: pulse-scale var(--motion-duration-slow, 14s) infinite var(--motion-ease-default, ease-in-out);
 }
+
+/* Overlay backdrop and panel transitions */
+.overlay-backdrop {
+  opacity: 0;
+  transition-property: opacity;
+  transition-duration: var(--overlay-duration, var(--motion-duration-normal, 0.2s));
+  transition-timing-function: var(--motion-ease-default, ease-in-out);
+}
+
+.overlay-backdrop[data-state="open"] {
+  opacity: 1;
+}
+
+.overlay-backdrop[data-state="exiting"] {
+  pointer-events: none;
+}
+
+.overlay-panel {
+  opacity: 0;
+  transition-property: opacity, transform;
+  transition-duration: var(--overlay-duration, var(--motion-duration-normal, 0.2s));
+  transition-timing-function: var(--motion-ease-default, ease-in-out);
+}
+
+.overlay-panel[data-animation="scale"] {
+  transform: scale(0.95);
+}
+
+.overlay-panel[data-animation="slide-down"] {
+  transform: translateY(-20px);
+}
+
+.overlay-panel[data-animation="fade"] {
+  transition-property: opacity;
+}
+
+.overlay-panel[data-state="open"] {
+  opacity: 1;
+}
+
+.overlay-panel[data-animation="scale"][data-state="open"] {
+  transform: scale(1);
+}
+
+.overlay-panel[data-animation="slide-down"][data-state="open"] {
+  transform: translateY(0);
+}
 @layer utilities {
   .type-display {
     font-size: var(--font-size-display);

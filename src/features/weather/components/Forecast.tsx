@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
+import { MotionProvider } from '@/components/ui/MotionProvider';
 import { Icon, IconName } from '@/components/ui/Icon';
 import { apiClient } from '@/lib/apiClient';
 import { Button } from '@/components/ui/Button';
@@ -162,63 +163,65 @@ const Forecast: React.FC = () => {
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 'calc(20px * var(--scale-factor, 1))' }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration, ease: parseMotionEasing(presetTokens['--motion-ease-default']) }}
-      className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-lg rounded-[var(--radius-card)] shadow-[var(--shadow-lg)] p-[var(--card-padding)] border border-gray-200/70 dark:border-gray-700/70 max-w-[var(--container-max-w)] mx-auto"
-      style={{ boxShadow: 'var(--shadow-lg)' }}
-    >
-      {!isLiveForecast && (
-        <div
-          data-testid="seasonal-badge"
-          className="mb-6 p-3 bg-[var(--color-warning-bg,rgba(245,158,11,0.1))] border border-[var(--color-warning-border,rgba(245,158,11,0.3))] rounded-lg text-center text-sm font-medium text-[var(--color-warning-text,#78350f)] flex flex-col sm:flex-row items-center justify-center gap-2"
-        >
-          <Icon name="Info" className="w-4 h-4 text-[var(--color-warning-text,#78350f)] shrink-0" />
-          <span>
-            Seasonal Climate Averages
-            {liveForecastAvailableDate && (
-              <span className="ml-1">
-                (Live forecast available on {liveForecastAvailableDate})
-              </span>
-            )}
-          </span>
-        </div>
-      )}
+    <MotionProvider>
+      <motion.div
+        initial={{ opacity: 0, y: 'calc(20px * var(--scale-factor, 1))' }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration, ease: parseMotionEasing(presetTokens['--motion-ease-default']) }}
+        className="bg-white/80 dark:bg-gray-900/80 backdrop-blur-lg rounded-[var(--radius-card)] shadow-[var(--shadow-lg)] p-[var(--card-padding)] border border-gray-200/70 dark:border-gray-700/70 max-w-[var(--container-max-w)] mx-auto"
+        style={{ boxShadow: 'var(--shadow-lg)' }}
+      >
+        {!isLiveForecast && (
+          <div
+            data-testid="seasonal-badge"
+            className="mb-6 p-3 bg-[var(--color-warning-bg,rgba(245,158,11,0.1))] border border-[var(--color-warning-border,rgba(245,158,11,0.3))] rounded-lg text-center text-sm font-medium text-[var(--color-warning-text,#78350f)] flex flex-col sm:flex-row items-center justify-center gap-2"
+          >
+            <Icon name="Info" className="w-4 h-4 text-[var(--color-warning-text,#78350f)] shrink-0" />
+            <span>
+              Seasonal Climate Averages
+              {liveForecastAvailableDate && (
+                <span className="ml-1">
+                  (Live forecast available on {liveForecastAvailableDate})
+                </span>
+              )}
+            </span>
+          </div>
+        )}
 
-      <div className="flex flex-col md:flex-row items-center justify-between gap-[var(--grid-gap)]">
-        <div className="text-center md:text-left">
-          <Icon name={today.icon.name} className={today.icon.color} style={{ width: 'calc(64px * var(--scale-factor, 1))', height: 'calc(64px * var(--scale-factor, 1))' }} />
-          <p className="text-2xl font-bold mt-2">{today.description}</p>
+        <div className="flex flex-col md:flex-row items-center justify-between gap-[var(--grid-gap)]">
+          <div className="text-center md:text-left">
+            <Icon name={today.icon.name} className={today.icon.color} style={{ width: 'calc(64px * var(--scale-factor, 1))', height: 'calc(64px * var(--scale-factor, 1))' }} />
+            <p className="text-2xl font-bold mt-2">{today.description}</p>
+          </div>
+          <div className="text-center">
+            <p data-testid="temperature" className="text-6xl md:text-7xl font-extrabold tracking-tight">
+              {today.high}°<span className="text-4xl md:text-5xl opacity-70">/{today.low}°</span>
+            </p>
+            <p className="text-sm opacity-80 mt-1">
+              Feels like {today.feelsLikeHigh}°
+            </p>
+          </div>
         </div>
-        <div className="text-center">
-          <p data-testid="temperature" className="text-6xl md:text-7xl font-extrabold tracking-tight">
-            {today.high}°<span className="text-4xl md:text-5xl opacity-70">/{today.low}°</span>
-          </p>
-          <p className="text-sm opacity-80 mt-1">
-            Feels like {today.feelsLikeHigh}°
-          </p>
-        </div>
-      </div>
 
-      <div className="mt-8 pt-6 border-t border-white/20 grid grid-cols-1 sm:grid-cols-3 gap-[var(--grid-gap)] text-center">
-        <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
-          <Icon name="Droplets" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
-          <p className="font-bold mt-1">Precipitation</p>
-          <p className="text-lg">{today.precipitation}%</p>
-        </motion.div>
-        <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
-          <Icon name="Wind" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
-          <p className="font-bold mt-1">Wind</p>
-          <p className="text-lg">{today.windSpeed} mph</p>
-        </motion.div>
-        <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
-          <Icon name="Thermometer" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
-          <p className="font-bold mt-1">Feels Like</p>
-          <p className="text-lg">{today.feelsLikeHigh}°</p>
-        </motion.div>
-      </div>
-    </motion.div>
+        <div className="mt-8 pt-6 border-t border-white/20 grid grid-cols-1 sm:grid-cols-3 gap-[var(--grid-gap)] text-center">
+          <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
+            <Icon name="Droplets" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
+            <p className="font-bold mt-1">Precipitation</p>
+            <p className="text-lg">{today.precipitation}%</p>
+          </motion.div>
+          <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
+            <Icon name="Wind" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
+            <p className="font-bold mt-1">Wind</p>
+            <p className="text-lg">{today.windSpeed} mph</p>
+          </motion.div>
+          <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
+            <Icon name="Thermometer" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
+            <p className="font-bold mt-1">Feels Like</p>
+            <p className="text-lg">{today.feelsLikeHigh}°</p>
+          </motion.div>
+        </div>
+      </motion.div>
+    </MotionProvider>
   );
 };
 

@@ -28,7 +28,6 @@ import { useStickyOffset } from '@/components/ui/useStickyOffset';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import type { ThemePreset } from '@/lib/theme/presets';
-import { MotionConfig, MotionGlobalConfig } from 'framer-motion';
 import type { ContentNodeDTO } from '@/features/content';
 import type { StaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import {
@@ -36,17 +35,6 @@ import {
   invalidateSampleDataCaches,
 } from '@/lib/adminCacheSync';
 import { isFeatureEnabled } from '@/lib/modulesRuntime';
-
-if (
-  typeof window !== 'undefined' &&
-  MotionGlobalConfig &&
-  (window.navigator.userAgent.includes('HeadlessChrome') ||
-    window.navigator.webdriver === true ||
-    (typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches))
-) {
-  MotionGlobalConfig.skipAnimations = true;
-}
 
 import type { PublicAppConfig } from '@/lib/config';
 import { withBasePath } from '@/lib/basePath';
@@ -502,11 +490,7 @@ export default function RootLayoutClient({
 
   return (
     <QueryClientProvider client={queryClient}>
-      {typeof MotionConfig === 'function' ? (
-        <MotionConfig reducedMotion="user">{layoutTree}</MotionConfig>
-      ) : (
-        layoutTree
-      )}
+      {layoutTree}
     </QueryClientProvider>
   );
 }

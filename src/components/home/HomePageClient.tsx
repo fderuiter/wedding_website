@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import { motion } from 'framer-motion';
+import { MotionProvider } from '@/components/ui/MotionProvider';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { Icon } from '@/components/ui/Icon';
@@ -751,7 +752,7 @@ export default function HomePageClient({
   const safeBadgeUrl = sanitizeUrl(config.badgeGraphicUrl);
 
   return (
-    <>
+    <MotionProvider>
       <div id="top" />
       <div className="min-h-screen bg-[var(--color-background)] text-[var(--color-foreground)] selection:bg-primary selection:text-[var(--color-text-on-primary)] dark:selection:bg-primary"
       >
@@ -930,6 +931,6 @@ export default function HomePageClient({
             ))}
         </Dialog>
       </div>
-    </>
+    </MotionProvider>
   );
 }
