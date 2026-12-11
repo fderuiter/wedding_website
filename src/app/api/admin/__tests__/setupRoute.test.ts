@@ -1320,5 +1320,81 @@ describe('Setup API Route (/api/admin/setup)', () => {
       );
       expect(laUpsertArg.update.heroSubtitle).toContain('June 20, 2027');
     });
+
+    test('persists canonical scene3dConfig, migrates and strips legacy --3d-* tokens, and rejects invalid scene3dConfig with 400', async () => {
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...initializedConfig,
+        setupCompleted: false,
+      });
+      (mockPrisma.appConfig.upsert as jest.Mock).mockImplementation(async (args) => ({
+        ...initializedConfig,
+        ...args.update,
+      }));
+
+      const adminToken = await signAdminToken({ isAdmin: true, iat: Date.now() });
+
+      // Out-of-bounds / invalid scene3dConfig returns HTTP 400
+      const invalidReq = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: `admin_auth=${adminToken}`,
+        },
+        body: JSON.stringify({
+          partner1Name: 'Alex',
+          partner2Name: 'Taylor',
+          weddingDate: '2027-10-18',
+          timezone: 'America/Chicago',
+          baseUrl: 'https://alexandtaylor.org',
+          scene3dConfig: {
+            schemaVersion: 1,
+            extrusion: { bevelSegments: 99 },
+          },
+        }),
+      });
+      const invalidRes = await POST(invalidReq);
+      expect(invalidRes.status).toBe(400);
+      expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+
+      // Valid canonical scene3dConfig + legacy --3d-* token persists canonical scene3dConfig and strips --3d-* from themeTokens
+      const validReq = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: `admin_auth=${adminToken}`,
+        },
+        body: JSON.stringify({
+          partner1Name: 'Alex',
+          partner2Name: 'Taylor',
+          weddingDate: '2027-10-18',
+          timezone: 'America/Chicago',
+          baseUrl: 'https://alexandtaylor.org',
+          themeTokens: {
+            '--print-bg': '#f8fafc',
+            '--3d-roughness': '0.45',
+          },
+          scene3dConfig: {
+            schemaVersion: 1,
+            material: { metalness: 0.35, envMapIntensity: 1.0 },
+            lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+          },
+          setupCompleted: false,
+        }),
+      });
+      const validRes = await POST(validReq);
+      expect(validRes.status).toBe(200);
+      expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            themeTokens: { '--print-bg': '#f8fafc' },
+            scene3dConfig: {
+              schemaVersion: 1,
+              material: { metalness: 0.35, roughness: 0.45, envMapIntensity: 1.0 },
+              lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+            },
+          }),
+        }),
+      );
+    });
   });
 });

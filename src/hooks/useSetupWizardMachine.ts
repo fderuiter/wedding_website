@@ -14,6 +14,14 @@ import {
   type ThemePreset,
 } from '@/lib/theme/presets';
 import {
+  DEFAULT_SCENE3D_CONFIG,
+  extractScene3dConfigFromTokens,
+  mergeScene3dConfigs,
+  normalizeScene3dConfig,
+  stripAll3DThemeTokens,
+  type Scene3dConfig,
+} from '@/lib/scene3dRuntime';
+import {
   DEFAULT_CEREMONY_TIME,
   normalizeCeremonyTime,
 } from '@/utils/venueDateTime';
@@ -72,6 +80,7 @@ export interface SetupWizardPersistedState {
   colorPrimary: string;
   colorSecondary: string;
   themeTokens?: Record<string, string>;
+  scene3dConfig?: Scene3dConfig;
   enabledFeatures: ModuleConfig;
   sampleArchetype: ArchetypeId;
   selectedModules: string[];
@@ -98,6 +107,7 @@ export const initialSetupWizardState: SetupWizardPersistedState = {
   colorPrimary: '#4A5568',
   colorSecondary: '#2D3748',
   themeTokens: {},
+  scene3dConfig: { ...DEFAULT_SCENE3D_CONFIG },
   enabledFeatures: { ...DEFAULT_MODULE_CONFIG },
   sampleArchetype: 'classic',
   selectedModules: ['registry', 'guests', 'seating', 'weddingParty', 'attractions', 'faqs'],
@@ -144,6 +154,27 @@ export function createInitialMachineState(
     typeof initialDraft?.colorSecondary === 'string' && initialDraft.colorSecondary.length > 0
       ? initialDraft.colorSecondary
       : initialSetupWizardState.colorSecondary;
+  const rawDraftThemeTokens: Record<string, string> = {};
+  if (
+    initialDraft?.themeTokens &&
+    typeof initialDraft.themeTokens === 'object' &&
+    !Array.isArray(initialDraft.themeTokens)
+  ) {
+    for (const [k, v] of Object.entries(initialDraft.themeTokens)) {
+      if (typeof v === 'string') {
+        rawDraftThemeTokens[k] = v;
+      }
+    }
+  }
+  const resolvedThemeTokens = stripAll3DThemeTokens(rawDraftThemeTokens);
+  const migrated3dFromTokens = extractScene3dConfigFromTokens(rawDraftThemeTokens);
+  const resolvedScene3dConfig =
+    initialDraft?.scene3dConfig !== undefined
+      ? mergeScene3dConfigs(
+        normalizeScene3dConfig(initialDraft.scene3dConfig),
+        migrated3dFromTokens,
+      )
+      : mergeScene3dConfigs(migrated3dFromTokens, DEFAULT_SCENE3D_CONFIG);
   const resolvedEnabledFeatures = resolveModuleConfig(initialDraft?.enabledFeatures);
   const rawSelectedModules = Array.isArray(mergedDraft.selectedModules)
     ? mergedDraft.selectedModules
@@ -171,6 +202,8 @@ export function createInitialMachineState(
     themePreset: resolvedThemePreset,
     colorPrimary: resolvedColorPrimary,
     colorSecondary: resolvedColorSecondary,
+    themeTokens: resolvedThemeTokens,
+    scene3dConfig: resolvedScene3dConfig,
     enabledFeatures: resolvedEnabledFeatures,
     selectedModules: resolvedSelectedModules,
     contactEmail: mergedDraft.contactEmail ?? '',
@@ -303,10 +336,21 @@ export function setupWizardReducer(
         ? baseSelectedModules
         : baseSelectedModules.filter((m) => m !== 'registry');
 
+      const nextThemeTokens =
+        action.payload.themeTokens !== undefined
+          ? stripAll3DThemeTokens(action.payload.themeTokens)
+          : state.themeTokens;
+      const nextScene3dConfig =
+        action.payload.scene3dConfig !== undefined
+          ? normalizeScene3dConfig(action.payload.scene3dConfig)
+          : state.scene3dConfig;
+
       return {
         ...state,
         ...action.payload,
         themePreset: nextThemePreset,
+        themeTokens: nextThemeTokens,
+        scene3dConfig: nextScene3dConfig,
         enabledFeatures: nextEnabledFeatures,
         selectedModules: nextSelectedModules,
         contactEmail:
@@ -433,6 +477,8 @@ export function useSetupWizardMachine(initialValues?: Partial<SetupWizardPersist
         themePreset: state.themePreset,
         colorPrimary: state.colorPrimary,
         colorSecondary: state.colorSecondary,
+        themeTokens: state.themeTokens,
+        scene3dConfig: state.scene3dConfig,
         enabledFeatures: state.enabledFeatures,
         sampleArchetype: state.sampleArchetype,
         selectedModules: state.selectedModules,
@@ -463,6 +509,8 @@ export function useSetupWizardMachine(initialValues?: Partial<SetupWizardPersist
     state.themePreset,
     state.colorPrimary,
     state.colorSecondary,
+    state.themeTokens,
+    state.scene3dConfig,
     state.enabledFeatures,
     state.sampleArchetype,
     state.selectedModules,

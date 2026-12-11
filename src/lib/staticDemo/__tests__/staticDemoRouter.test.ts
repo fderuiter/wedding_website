@@ -2081,4 +2081,59 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
       material: { metalness: 0.75, roughness: 0.35 },
     });
   });
+
+  it('validates and persists canonical scene3dConfig on POST /api/admin/setup and strips legacy --3d-* tokens', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    // Rejects out-of-bounds and unsafe scene3dConfig with 400
+    for (const badScene3d of [
+      { schemaVersion: 1, extrusion: { bevelSegments: 42 } },
+      { schemaVersion: 1, meshUrl: 'https://evil.example/model.glb' },
+    ]) {
+      const badRes = await router('http://localhost:3000/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          partner1Name: 'Alex',
+          partner2Name: 'Taylor',
+          baseUrl: 'https://alexandtaylor.org',
+          scene3dConfig: badScene3d,
+        }),
+      });
+      expect(badRes?.status).toBe(400);
+    }
+
+    // Persists canonical scene3dConfig, migrates legacy --3d-* tokens, and strips --3d-* from themeTokens
+    const validRes = await router('http://localhost:3000/api/admin/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        partner1Name: 'Alex',
+        partner2Name: 'Taylor',
+        weddingDate: '2027-10-18',
+        timezone: 'America/Chicago',
+        baseUrl: 'https://alexandtaylor.org',
+        themeTokens: {
+          '--print-bg': '#ffffff',
+          '--3d-roughness': '0.45',
+        },
+        scene3dConfig: {
+          schemaVersion: 1,
+          material: { metalness: 0.35, envMapIntensity: 1.0 },
+          lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+        },
+        setupCompleted: false,
+      }),
+    });
+    expect(validRes?.status).toBe(200);
+    const body = await validRes!.json();
+    const saved = body.data?.config ?? body.config ?? body;
+    expect(saved.themeTokens).toEqual({ '--print-bg': '#ffffff' });
+    expect(saved.scene3dConfig).toEqual({
+      schemaVersion: 1,
+      material: { metalness: 0.35, roughness: 0.45, envMapIntensity: 1.0 },
+      lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
+    });
+  });
 });

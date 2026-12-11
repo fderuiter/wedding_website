@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ModuleConfigSchema } from '@/lib/modules';
+import { Scene3dConfigSchema } from '@/lib/scene3d';
 import {
   ACCEPTED_IMAGE_TYPES,
   ALLOWED_EXTENSIONS,
@@ -314,6 +315,7 @@ export const AdminSetupSchema = z.object({
   colorSecondary: z.string().optional(),
   themePreset: z.enum(['classic', 'modern', 'romantic', 'minimal', 'editorial']).optional(),
   themeTokens: z.record(z.string(), z.string()).optional(),
+  scene3dConfig: Scene3dConfigSchema.optional(),
   layoutContainerMaxWidth: z.string().optional(),
   layoutGridGap: z.string().optional(),
   layoutCardPadding: z.string().optional(),

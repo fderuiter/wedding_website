@@ -2241,4 +2241,110 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     expect(guestsCheckbox.checked).toBe(true);
     expect(faqsCheckbox.checked).toBe(true);
   });
+
+  test('Step 2 selects curated 3D look, enables Reset Style, restores across draft reload, and submits canonical scene3dConfig', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+    const submittedPayloads: Record<string, unknown>[] = [];
+    global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
+      if (url.toString().includes('/api/admin/setup') && init?.method === 'POST') {
+        submittedPayloads.push(JSON.parse(String(init.body || '{}')));
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ success: true }),
+      } as Response);
+    }) as jest.Mock;
+
+    const { unmount } = renderWithProviders(<SetupWizard />);
+    await waitFor(() => expect(screen.getByText('Step 2: The Essentials')).toBeInTheDocument());
+
+    const softRoseBtn = screen.getByRole('button', { name: /Soft Rose/i });
+    const resetStyleBtn = screen.getByRole('button', { name: /Reset Style/i });
+    expect(softRoseBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(resetStyleBtn).toBeDisabled();
+
+    fireEvent.click(softRoseBtn);
+    expect(softRoseBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(resetStyleBtn).toBeEnabled();
+
+    // Unmount and remount to simulate browser tab reload from sessionStorage draft
+    unmount();
+    renderWithProviders(<SetupWizard />);
+    await waitFor(() => expect(screen.getByText('Step 2: The Essentials')).toBeInTheDocument());
+
+    const reloadedSoftRoseBtn = screen.getByRole('button', { name: /Soft Rose/i });
+    const reloadedResetStyleBtn = screen.getByRole('button', { name: /Reset Style/i });
+    expect(reloadedSoftRoseBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(reloadedResetStyleBtn).toBeEnabled();
+
+    // Reset Style clears custom appearance overrides and disables Reset Style
+    fireEvent.click(reloadedResetStyleBtn);
+    expect(reloadedSoftRoseBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(reloadedResetStyleBtn).toBeDisabled();
+
+    // Re-select Soft Rose and submit Step 2
+    fireEvent.click(reloadedSoftRoseBtn);
+    expect(reloadedSoftRoseBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(screen.getByLabelText(/Partner 1/i), { target: { value: 'Alex' } });
+    fireEvent.change(screen.getByLabelText(/Partner 2/i), { target: { value: 'Taylor' } });
+    fireEvent.change(screen.getByLabelText(/Wedding Date/i), { target: { value: '2028-10-18' } });
+    fireEvent.change(screen.getByLabelText(/Site URL/i), { target: { value: 'https://alexandtaylor.wedding' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Next Step/i }));
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+    expect(submittedPayloads[0].scene3dConfig).toEqual(
+      expect.objectContaining({
+        schemaVersion: 1,
+        material: expect.objectContaining({
+          metalness: 0.35,
+          roughness: 0.45,
+        }),
+      }),
+    );
+    expect(submittedPayloads[0].themeTokens).toBeUndefined();
+  });
+
+  test('Step 2 hydrates selected curated 3D look from initialSavedConfig on resumed setup', async () => {
+    (checkAdminClient as jest.Mock).mockResolvedValue(true);
+
+    renderWithProviders(
+      <SetupWizard
+        initialSavedConfig={{
+          step: 2,
+          partner1Name: 'Alex',
+          partner2Name: 'Taylor',
+          weddingDate: '2028-10-18',
+          baseUrl: 'https://alexandtaylor.wedding',
+          themePreset: 'classic',
+          colorPrimary: '#E11D48',
+          colorSecondary: '#FE932C',
+          scene3dConfig: {
+            schemaVersion: 1,
+            material: { metalness: 0.35, roughness: 0.45, envMapIntensity: 1 },
+            lighting: { ambientIntensity: 1, directionalIntensity: 1.3 },
+            extrusion: {
+              depth: 1.4,
+              bevelEnabled: true,
+              bevelThickness: 0.3,
+              bevelSize: 0.22,
+              bevelSegments: 5,
+            },
+            physics: {
+              idleRotationSpeed: 0.0015,
+              pulseSpeedIdle: 0.8,
+              breakForceThreshold: 240,
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('Step 2: The Essentials')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Soft Rose/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Reset Style/i })).toBeEnabled();
+  });
 });
