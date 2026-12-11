@@ -9,6 +9,7 @@ import { server } from '@/mocks/server';
 import { http, HttpResponse } from 'msw';
 import { createMockRegistryItem } from '@/testing/factories/registryFactory';
 import { setStaticDemoRuntimeFlagForTests } from '@/lib/staticDemo/runtime';
+import { REGISTRY_MAX_CATALOG_LIMIT } from '@/utils/registryPagination';
 
 // Mock next/navigation
 const mockPush = jest.fn();
@@ -934,6 +935,82 @@ describe('useRegistry', () => {
 
       expect(storeRequestUrls).toHaveLength(1);
       expect(storeRequestUrls[0]).toContain('includeSample=true');
+    });
+  });
+
+  describe('React Query cache source of truth after syncItemInCache and refetch', () => {
+    it('replaces a higher synced balance with a lower refunded or cancelled balance in both grid and open modal after refetch', async () => {
+      let currentServerItem: RegistryItem = createMockRegistryItem({
+        id: 'item-refund-1',
+        name: 'Artisan Ceramic Dinner Plates',
+        category: 'Kitchen',
+        price: 75,
+        quantity: 4,
+        itemType: 'PHYSICAL',
+        isGroupGift: false,
+        purchased: false,
+        amountContributed: 150,
+        contributors: [],
+      });
+
+      server.use(
+        http.get('/api/registry/items', () =>
+          HttpResponse.json({
+            success: true,
+            data: {
+              items: [currentServerItem],
+              total: 1,
+              page: 1,
+              limit: 1000,
+              totalPages: 1,
+            },
+          })
+        )
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      act(() => {
+        result.current.handleCardClick(result.current.items[0]);
+      });
+      expect(result.current.selectedItem?.amountContributed).toBe(150);
+
+      // Simulate claim confirmation or Stripe redirect reconciliation writing a higher balance into cache
+      const higherSyncedItem: RegistryItem = {
+        ...currentServerItem,
+        amountContributed: 300,
+        purchased: true,
+      };
+      act(() => {
+        result.current.syncItemInCache(higherSyncedItem);
+      });
+
+      expect(result.current.items[0].amountContributed).toBe(300);
+      expect(result.current.items[0].purchased).toBe(true);
+      expect(result.current.selectedItem?.amountContributed).toBe(300);
+      expect(result.current.selectedItem?.purchased).toBe(true);
+      expect(
+        queryClient.getQueryState(['registry-items', 1, REGISTRY_MAX_CATALOG_LIMIT])?.isInvalidated
+      ).toBe(true);
+
+      // Server now reflects a refund / cancellation / admin void with a lower balance
+      currentServerItem = {
+        ...currentServerItem,
+        amountContributed: 75,
+        purchased: false,
+      };
+
+      await act(async () => {
+        await result.current.refetch();
+      });
+
+      await waitFor(() => {
+        expect(result.current.items[0].amountContributed).toBe(75);
+      });
+      expect(result.current.items[0].purchased).toBe(false);
+      expect(result.current.selectedItem?.amountContributed).toBe(75);
+      expect(result.current.selectedItem?.purchased).toBe(false);
     });
   });
 });

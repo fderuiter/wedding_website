@@ -11,12 +11,13 @@ import {
 import { useDialogRequestClose } from '@/components/ui/Dialog';
 import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
-import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
+import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { apiClient, ApiError } from '@/lib/apiClient';
 import { formatCurrency } from '@/utils/intl';
 import { useGuestSession } from '../context/GuestSessionContext';
+import { ClaimUnitConfirmationSelect } from './ClaimUnitConfirmationSelect';
 import { ContributorLifecycleBadge } from './ContributorLifecycleBadge';
 import {
   readStoredSessionClaimHolds,
@@ -1192,58 +1193,19 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
                                 selectedUnitCount !== null &&
                                 selectedUnitCount > 1 &&
                                 selectedUnitsToConfirm !== null && (
-                                  <FormGroup busy={isSubmitting} className="mb-0">
-                                    <Label htmlFor={`units-to-confirm-${selectedHold.contributorId}`}>
-                                      Units to Confirm
-                                    </Label>
-                                    <Select
-                                      id={`units-to-confirm-${selectedHold.contributorId}`}
-                                      data-testid="claim-units-to-confirm-select"
-                                      busy={isSubmitting}
-                                      value={String(selectedUnitsToConfirm)}
-                                      onChange={(e) => {
-                                        const nextUnits = Number(e.target.value);
-                                        if (Number.isInteger(nextUnits) && nextUnits >= 1) {
-                                          setUnitsToConfirmByHold((prev) => ({
-                                            ...prev,
-                                            [selectedHold.contributorId]: nextUnits,
-                                          }));
-                                        }
-                                      }}
-                                    >
-                                      {Array.from(
-                                        { length: selectedUnitCount },
-                                        (_, idx) => selectedUnitCount - idx
-                                      ).map((optionUnits) => {
-                                        const optionTotal =
-                                          Math.round(selectedUnitPrice * optionUnits * 100) / 100;
-                                        return (
-                                          <option key={optionUnits} value={optionUnits}>
-                                            {optionUnits} of {selectedUnitCount} reserved units (
-                                            {formatCurrency(optionTotal)})
-                                          </option>
-                                        );
-                                      })}
-                                    </Select>
-                                    <p
-                                      data-testid="claim-units-helper-text"
-                                      className="text-xs text-gray-700 dark:text-gray-300 mt-1.5"
-                                    >
-                                      {selectedUnitsToConfirm === selectedUnitCount
-                                        ? `All ${selectedUnitCount} reserved units will be confirmed.`
-                                        : `Release remaining ${selectedUnitCount - selectedUnitsToConfirm} ${
-                                          selectedUnitCount - selectedUnitsToConfirm === 1
-                                            ? 'unit'
-                                            : 'units'
-                                        } (${formatCurrency(
-                                          Math.round(
-                                            (selectedUnitCount - selectedUnitsToConfirm) *
-                                            selectedUnitPrice *
-                                            100
-                                          ) / 100
-                                        )}) back to the registry.`}
-                                    </p>
-                                  </FormGroup>
+                                  <ClaimUnitConfirmationSelect
+                                    id={`units-to-confirm-${selectedHold.contributorId}`}
+                                    reservedUnitCount={selectedUnitCount}
+                                    unitPrice={selectedUnitPrice}
+                                    value={selectedUnitsToConfirm}
+                                    busy={isSubmitting}
+                                    onChange={(nextUnits) => {
+                                      setUnitsToConfirmByHold((prev) => ({
+                                        ...prev,
+                                        [selectedHold.contributorId]: nextUnits,
+                                      }));
+                                    }}
+                                  />
                                 )}
                               </div>
                             </div>

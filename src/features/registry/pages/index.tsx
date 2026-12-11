@@ -29,7 +29,9 @@ import { Button } from '@/components/ui/Button';
 import { FormGroup, Checkbox, Label, Input, Select } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useStickyOffset } from '@/components/ui/useStickyOffset';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import {
   REGISTRY_INITIAL_VISIBLE_ITEMS,
   REGISTRY_LOAD_MORE_INCREMENT,
@@ -411,11 +413,12 @@ function RegistryPageContent({
   }, [formattedShippingAddress]);
 
   const [isLoadingMoreState, setIsLoadingMoreState] = useState(false);
+  const [suppressedCounterKey, setSuppressedCounterKey] = useState<string | null>(null);
   const isLoadingMore = useRef(false);
   const loadMoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const counterRef = useRef<HTMLParagraphElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const wasButtonFocused = useRef(false);
+  const { requestFocusHandoff } = useFocusHandoff();
   const filterNavRef = useStickyOffset<HTMLElement>({
     edge: 'top',
     scope: 'document',
@@ -435,21 +438,34 @@ function RegistryPageContent({
   const handleLoadMore = useCallback(() => {
     if (isLoadingMore.current) return;
     if (visibleItems.length >= filteredItems.length) return;
-    
-    wasButtonFocused.current = document.activeElement === buttonRef.current;
-    
+
+    const wasLoadMoreButtonFocused = document.activeElement === buttonRef.current;
+
     isLoadingMore.current = true;
     setIsLoadingMoreState(true);
-    
+
     loadMoreTimerRef.current = setTimeout(() => {
-      setVisibleItemsCount(prevCount =>
+      const nextCount = Math.min(
+        visibleItems.length + REGISTRY_LOAD_MORE_INCREMENT,
+        filteredItems.length
+      );
+      const isFinalPageTransition =
+        nextCount >= filteredItems.length && filteredItems.length > 0;
+
+      setVisibleItemsCount((prevCount) =>
         Math.min(prevCount + REGISTRY_LOAD_MORE_INCREMENT, filteredItems.length)
       );
+      if (wasLoadMoreButtonFocused && isFinalPageTransition) {
+        setSuppressedCounterKey(`${nextCount}:${filteredItems.length}`);
+        requestFocusHandoff(() => counterRef.current);
+      } else {
+        setSuppressedCounterKey(null);
+      }
       isLoadingMore.current = false;
       setIsLoadingMoreState(false);
       loadMoreTimerRef.current = null;
     }, 500);
-  }, [setVisibleItemsCount, visibleItems.length, filteredItems.length]);
+  }, [setVisibleItemsCount, visibleItems.length, filteredItems.length, requestFocusHandoff]);
 
   const hasCategorySelection = Array.isArray(categoryFilter)
     ? categoryFilter.length > 0
@@ -475,21 +491,17 @@ function RegistryPageContent({
       activeSecondaryFilterCount > 0
   );
 
+  const counterAnnouncementKey = `${visibleItems.length}:${filteredItems.length}`;
+  const isCounterFocusHandedOff = suppressedCounterKey === counterAnnouncementKey;
   const liveAnnouncement = isLoadingMoreState
     ? 'Loading more gifts...'
     : visibleItems.length > 0
-      ? `Showing ${visibleItems.length} of ${filteredItems.length} gifts`
+      ? isCounterFocusHandedOff
+        ? ''
+        : `Showing ${visibleItems.length} of ${filteredItems.length} gifts`
       : !isLoading && !error && items.length > 0
         ? 'Showing 0 of 0 gifts'
         : '';
-
-  useEffect(() => {
-    if (isLoadingMore.current) return;
-    if (visibleItems.length > 0 && wasButtonFocused.current && visibleItems.length >= filteredItems.length) {
-      counterRef.current?.focus();
-      wasButtonFocused.current = false;
-    }
-  }, [visibleItems.length, filteredItems.length]);
 
   const handleClearFilters = useCallback(() => {
     setCategoryFilter([]);
@@ -551,9 +563,9 @@ function RegistryPageContent({
   return (
     <ErrorBoundary title="Registry Error" message="An unexpected error occurred while displaying the registry.">
       <div className="min-h-screen bg-[var(--color-background)] text-[var(--color-foreground)] selection:bg-primary selection:text-[var(--color-text-on-primary)] dark:selection:bg-primary pb-32 px-2 sm:px-4">
-        <div aria-live="polite" className="sr-only">
+        <LiveStatusRegion data-testid="registry-pagination-live-status">
           {liveAnnouncement}
-        </div>
+        </LiveStatusRegion>
         <motion.h1
           className={`text-5xl font-extrabold text-center ${
             hasVisibleExternalStores ? 'mb-8' : 'mb-12'
@@ -1147,11 +1159,10 @@ function RegistryPageContent({
 
         {!isLoading && !error && visibleItems.length > 0 && (
           <div className="flex flex-col items-center justify-center p-8 gap-4 max-w-7xl mx-auto">
-            <p 
+            <p
               ref={counterRef}
               tabIndex={-1}
-              className="text-sm text-gray-600 dark:text-gray-400 font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-2" 
-              aria-hidden="true"
+              className="text-sm text-gray-600 dark:text-gray-400 font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-2"
             >
               Showing {visibleItems.length} of {filteredItems.length} gifts
             </p>
