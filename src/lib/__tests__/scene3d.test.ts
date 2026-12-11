@@ -2,13 +2,13 @@ import {
   DEFAULT_SCENE3D_CONFIG,
   SCENE3D_BOUNDS,
   Scene3dConfigSchema,
-  clampScene3dNumber,
   extractScene3dConfigFromTokens,
   mergeScene3dConfigs,
   normalizeScene3dConfig,
   parseScene3dConfigWithLegacyMigration,
   stripAll3DThemeTokens,
 } from '@/lib/scene3d';
+import { clampScene3dNumber } from '@/lib/scene3dRuntime';
 
 describe('Scene3dConfigSchema', () => {
   it('accepts an empty object and defaults schemaVersion to 1 for legacy rows', () => {

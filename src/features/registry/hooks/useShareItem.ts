@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
-import { RegistryItem } from '../types';
+import type { RegistryItem } from '../types';
 
 export interface UseShareItemReturn {
   handleShare: (e?: { stopPropagation?: () => void; preventDefault?: () => void }) => Promise<void>;

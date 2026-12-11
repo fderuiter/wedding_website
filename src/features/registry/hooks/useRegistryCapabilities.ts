@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { apiClient } from '@/lib/apiClient';
 import { isValidStripePublishableKey, type StripeCapability } from '@/lib/stripe.client';
-import { isFeatureEnabled } from '@/lib/modules';
+import { isFeatureEnabled } from '@/lib/modulesRuntime';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import { useGuestSession } from '../context/GuestSessionContext';

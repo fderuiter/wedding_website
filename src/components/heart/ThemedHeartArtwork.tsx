@@ -2,7 +2,7 @@
 
 import { useId } from 'react';
 import type { ThemeLighting } from '@/components/ThemeProvider';
-import { clampScene3dNumber, SCENE3D_BOUNDS } from '@/lib/scene3d';
+import { clampScene3dNumber, SCENE3D_BOUNDS } from '@/lib/scene3dRuntime';
 import { DEFAULT_THEME_PRESET, type ThemePreset } from '@/lib/theme/presets';
 
 export interface Heart2DSceneTokens {

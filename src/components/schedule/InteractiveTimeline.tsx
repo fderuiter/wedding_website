@@ -17,7 +17,7 @@ import { subscribeGuestSessionChanged } from '@/utils/guestSessionEvents';
 import {
   normalizeMealOptions,
   normalizeCustomQuestions,
-} from '@/utils/rsvpPrompts';
+} from '@/utils/rsvpPromptsRuntime';
 import type {
   MealOptionDTO,
   CustomRsvpQuestionDTO,

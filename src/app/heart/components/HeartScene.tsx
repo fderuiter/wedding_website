@@ -9,7 +9,7 @@ import { CuboidCollider, Physics, type RapierRigidBody, RigidBody } from '@react
 import { ActiveCollisionTypes, RigidBodyType } from '@dimforge/rapier3d-compat';
 
 import { type ThemeLighting, type ThemeScene3D, useTheme } from '@/components/ThemeProvider';
-import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3d';
+import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3dRuntime';
 import { useUnified3DInput } from '@/hooks/useUnified3DInput';
 import type { Scene3DAnimationId, Scene3DAssetId } from '@/lib/theme/scene3d';
 import { resolveHeartFontUrl } from '../constants';

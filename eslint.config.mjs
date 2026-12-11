@@ -269,6 +269,8 @@ const eslintConfig = [
                 '@/features/*/*',
                 // Zod-free leaf helper imported by Navbar.tsx to keep features/content/schemas.ts out of the root layout bundle.
                 '!@/features/content/brandMonogram',
+                // Zod-free leaf helper imported by public guest FAQ views to keep features/content/schemas.ts out of public route bundles.
+                '!@/features/content/faqRuntime',
                 '../features/*/*',
                 '../../features/*/*',
                 '../../../features/*/*',

@@ -29,9 +29,13 @@ jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
 }));
 
-jest.mock('@/lib/modules', () => ({
-  isFeatureEnabled: jest.fn(),
-}));
+jest.mock('@/lib/modules', () => {
+  const actual = jest.requireActual('@/lib/modules') as typeof import('@/lib/modules');
+  return {
+    ...actual,
+    isFeatureEnabled: jest.fn(),
+  };
+});
 
 jest.mock('@/core/auth/auth.server', () => ({
   isAdminRequest: jest.fn(),

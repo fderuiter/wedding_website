@@ -6,9 +6,9 @@ import {
   GuestPhotoBatchEnvelopeSchema,
   ScrapeUrlSchema,
   safeUrlSchema,
-  sanitizeUrl,
   validateSingleGuestPhotoFile,
 } from '../validation';
+import { sanitizeUrl } from '../urlSafety';
 import { isHeicExtension } from '../validationPrimitives';
 
 test('AdminLoginSchema is defined', () => {

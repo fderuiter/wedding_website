@@ -7,7 +7,8 @@ import { CategoryFilter } from '@/components/ui/CategoryFilter';
 import { Input, FormGroup, Label } from '@/components/ui/forms';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
-import { isFaqNodeVisible, type ContentNodeDTO } from '@/features/content';
+import { isFaqNodeVisible } from '@/features/content/faqRuntime';
+import type { ContentNodeDTO } from '@/features/content';
 import { tokenizeSafeLinks, type SafeLinkToken } from '@/utils/linkifyText';
 import { withBasePath } from '@/lib/basePath';
 

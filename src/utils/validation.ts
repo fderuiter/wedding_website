@@ -15,7 +15,6 @@ import {
   getNormalizedExtension,
   isSafeMediaOrPhotoUrl,
   safeUrlSchema,
-  sanitizeUrl,
   validateSingleGuestPhotoFile,
 } from './validationPrimitives';
 
@@ -30,7 +29,6 @@ export {
   getNormalizedExtension,
   isSafeMediaOrPhotoUrl,
   safeUrlSchema,
-  sanitizeUrl,
   validateSingleGuestPhotoFile,
 };
 

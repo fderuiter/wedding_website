@@ -21,7 +21,7 @@ import {
   normalizeScene3dConfig,
   stripAll3DThemeTokens,
   type Scene3dConfig,
-} from '@/lib/scene3d';
+} from '@/lib/scene3dRuntime';
 import {
   DEFAULT_SCENE_3D,
   resolveScene3DConfig,

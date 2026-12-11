@@ -135,7 +135,7 @@ function findStaticZodImportChains(entryRelativePath: string): string[][] {
   return chains;
 }
 
-describe('Root-layout client bundle Zod exclusion guard', () => {
+describe('Root-layout and public-route client bundle Zod exclusion guard', () => {
   it('reaches zero modules importing zod from src/components/ThemeProvider.tsx', () => {
     const chains = findStaticZodImportChains('src/components/ThemeProvider.tsx');
     expect(chains).toEqual([]);
@@ -146,14 +146,28 @@ describe('Root-layout client bundle Zod exclusion guard', () => {
     expect(chains).toEqual([]);
   });
 
+  it.each([
+    'src/components/home/HomePageClient.tsx',
+    'src/app/things-to-do/components/ThingsToDoList.tsx',
+    'src/features/registry/pages/index.tsx',
+    'src/app/heart/HeartClient.tsx',
+    'src/app/heart/components/HeartScene.tsx',
+    'src/app/heart/components/Heart3D.tsx',
+  ])('reaches zero modules importing zod from public route entrypoint %s', (entrypoint) => {
+    const chains = findStaticZodImportChains(entrypoint);
+    expect(chains).toEqual([]);
+  });
+
   it('keeps extracted runtime leaf modules free of zod imports', () => {
     const leafModules = [
       'src/utils/urlSafety.ts',
       'src/features/content/brandMonogram.ts',
+      'src/features/content/faqRuntime.ts',
       'src/lib/modulesRuntime.ts',
       'src/lib/scene3dRuntime.ts',
       'src/lib/theme/scene3d.ts',
       'src/utils/guestSignInRecovery.ts',
+      'src/utils/rsvpPromptsRuntime.ts',
     ];
 
     for (const leafModule of leafModules) {

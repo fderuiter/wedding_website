@@ -5,7 +5,7 @@ import type { SetStateAction } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient, useMutation, useQuery } from '@tanstack/react-query';
 import { useToast } from '@/components/ui/ToastProvider';
-import {
+import type {
   RegistryItem,
   ExternalRegistry,
   PaginatedRegistryItems,
