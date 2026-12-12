@@ -260,12 +260,10 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
     expect(sentBody.themeTokens).toEqual({
       '--existing-token': '#fff',
     });
+    // Untouched presets matching active 'classic' theme defaults are omitted so future theme switches update them
     expect(sentBody.scene3dConfig).toEqual({
       schemaVersion: 1,
       asset: 'monogram-medallion',
-      animation: 'classic-spin',
-      lightingPreset: 'candlelight-studio',
-      backdrop: 'starlight-noir',
     });
   });
 

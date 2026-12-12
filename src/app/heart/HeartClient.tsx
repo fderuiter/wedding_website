@@ -20,11 +20,11 @@ import {
   mergeScene3dConfigs,
   normalizeScene3dConfig,
   stripAll3DThemeTokens,
-  type Scene3dConfig,
 } from '@/lib/scene3dRuntime';
 import {
   DEFAULT_SCENE_3D,
   resolveScene3DConfig,
+  stripPresetDefaultScenePresetsFromConfig,
   type Scene3DAnimationId,
   type Scene3DAssetId,
   type Scene3DBackdropId,
@@ -162,6 +162,7 @@ function WebGLFallback({
   secondaryColor,
   accentColor,
   assetPreset = 'extruded-heart',
+  animationPreset = 'classic-spin',
   backdropPreset = 'starlight-noir',
   themePreset,
   lighting,
@@ -181,6 +182,7 @@ function WebGLFallback({
   secondaryColor: string;
   accentColor: string;
   assetPreset?: Scene3DAssetId;
+  animationPreset?: Scene3DAnimationId;
   backdropPreset?: Scene3DBackdropId;
   themePreset?: ThemePreset | string;
   lighting?: Partial<ThemeLighting>;
@@ -193,6 +195,7 @@ function WebGLFallback({
   controlsRightClass?: string;
 }) {
   const theme = useTheme();
+  const isMotionPaused = isPaused || animationPreset === 'still-monument';
   const asset = getAssetMetadata(assetPreset);
   const assetTitle = formatAssetTitle(asset);
   const backdrop = BACKDROP_REGISTRY[backdropPreset] ?? BACKDROP_REGISTRY['starlight-noir'];
@@ -300,7 +303,7 @@ function WebGLFallback({
           sceneStyle.backdropBackground,
       }}
     >
-      <ThemedHeartBackdrop sceneStyle={sceneStyle} isPaused={isPaused} variant="fullscreen" />
+      <ThemedHeartBackdrop sceneStyle={sceneStyle} isPaused={isMotionPaused} variant="fullscreen" />
       <div className="sr-only" role="status" aria-live="polite">
         {announcement}
       </div>
@@ -319,7 +322,7 @@ function WebGLFallback({
         onKeyDown={handleKeyDown}
       >
         {assetPreset === 'extruded-heart' ? (
-          <SculptedHeartSvg sceneStyle={sceneStyle} isPaused={isPaused} width={240} height={228} />
+          <SculptedHeartSvg sceneStyle={sceneStyle} isPaused={isMotionPaused} width={240} height={228} />
         ) : (
           <AssetFallbackSvg
             assetPreset={assetPreset}
@@ -327,7 +330,7 @@ function WebGLFallback({
             secondaryColor={secondaryColor}
             width={240}
             height={220}
-            className={isPaused ? 'animate-none' : 'animate-pulse motion-reduce:animate-none'}
+            className={isMotionPaused ? 'animate-none' : 'animate-pulse motion-reduce:animate-none'}
             style={{
               filter:
                 glowFilter ||
@@ -462,7 +465,6 @@ export default function HeartClient({
   const [hasSceneError, setHasSceneError] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [sceneOverrides, setSceneOverrides] = useState<Partial<ThemeScene3D>>({});
-  const [pendingSceneReset, setPendingSceneReset] = useState(false);
   const [detectedAdmin, setDetectedAdmin] = useState(false);
   const [isSavingScene, setIsSavingScene] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{
@@ -545,27 +547,22 @@ export default function HeartClient({
   }, []);
   const handleSelectAsset = useCallback((asset: Scene3DAssetId) => {
     setSceneOverrides((prev) => ({ ...prev, asset }));
-    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleSelectAnimation = useCallback((animation: Scene3DAnimationId) => {
     setSceneOverrides((prev) => ({ ...prev, animation }));
-    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleSelectLighting = useCallback((lightingId: Scene3DLightingId) => {
     setSceneOverrides((prev) => ({ ...prev, lighting: lightingId }));
-    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleSelectBackdrop = useCallback((backdrop: Scene3DBackdropId) => {
     setSceneOverrides((prev) => ({ ...prev, backdrop }));
-    setPendingSceneReset(false);
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
   const handleResetSceneDefaults = useCallback(() => {
     setSceneOverrides(themePresetDefaults);
-    setPendingSceneReset(true);
     setSaveStatus({ type: 'success', message: 'Reset to theme defaults.' });
   }, [themePresetDefaults]);
 
@@ -592,35 +589,22 @@ export default function HeartClient({
         normalizeScene3dConfig(currentSettings?.scene3dConfig),
         extractScene3dConfigFromTokens(existingTokens),
       );
-      const isAtThemeDefaults =
-        activeScene3d.asset === themePresetDefaults.asset &&
-        activeScene3d.animation === themePresetDefaults.animation &&
-        activeScene3d.lighting === themePresetDefaults.lighting &&
-        activeScene3d.backdrop === themePresetDefaults.backdrop;
       const nextThemeTokens = stripAll3DThemeTokens(existingTokens);
-      let nextScene3dConfig: Scene3dConfig;
-      if (pendingSceneReset && isAtThemeDefaults) {
-        const {
-          asset: _asset,
-          animation: _animation,
-          lightingPreset: _lightingPreset,
-          backdrop: _backdrop,
-          ...appearanceOnly
-        } = existingScene3dConfig;
-        nextScene3dConfig = {
-          ...appearanceOnly,
-          schemaVersion: 1,
-        };
-      } else {
-        nextScene3dConfig = {
+      const effectiveThemePreset =
+        typeof currentSettings?.themePreset === 'string' && currentSettings.themePreset.trim()
+          ? currentSettings.themePreset
+          : themePreset;
+      const nextScene3dConfig = stripPresetDefaultScenePresetsFromConfig(
+        {
           ...existingScene3dConfig,
           schemaVersion: 1,
           asset: activeScene3d.asset,
           animation: activeScene3d.animation,
           lightingPreset: activeScene3d.lighting,
           backdrop: activeScene3d.backdrop,
-        };
-      }
+        },
+        effectiveThemePreset,
+      );
       const putRes = await fetch(settingsUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -638,7 +622,6 @@ export default function HeartClient({
         scene3dConfig: nextScene3dConfig,
       });
       setSceneOverrides({});
-      setPendingSceneReset(false);
       setSaveStatus({ type: 'success', message: 'Scene presets saved for guests.' });
     } catch (error) {
       setSaveStatus({
@@ -652,8 +635,7 @@ export default function HeartClient({
     isAdmin,
     isSavingScene,
     activeScene3d,
-    themePresetDefaults,
-    pendingSceneReset,
+    themePreset,
     setPreviewConfig,
   ]);
 
@@ -756,6 +738,7 @@ export default function HeartClient({
           secondaryColor={themeSecondary}
           accentColor={themeAccent}
           assetPreset={activeScene3d.asset}
+          animationPreset={activeScene3d.animation}
           backdropPreset={activeScene3d.backdrop}
           themePreset={themePreset}
           lighting={lighting}

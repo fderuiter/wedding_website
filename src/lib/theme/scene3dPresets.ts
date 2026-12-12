@@ -11,12 +11,15 @@ export interface Scene3DAssetPresetMeta {
   readonly description: string;
   readonly supportsExtrusionDepth: boolean;
   readonly supportsBevel: boolean;
+  readonly breakable: boolean;
 }
 
 export interface Scene3DAnimationPresetMeta {
   readonly id: Scene3DAnimationId;
   readonly label: string;
   readonly description: string;
+  readonly supportsIdleSpin: boolean;
+  readonly supportsPulseSpeed: boolean;
 }
 
 export interface Scene3DLightingPresetMeta {
@@ -40,6 +43,7 @@ export const SCENE_3D_ASSET_METADATA: Record<Scene3DAssetId, Scene3DAssetPresetM
     description: 'Sculpted dual-tone heart with break-apart shards.',
     supportsExtrusionDepth: true,
     supportsBevel: true,
+    breakable: true,
   },
   'interlocked-rings': {
     id: 'interlocked-rings',
@@ -47,6 +51,7 @@ export const SCENE_3D_ASSET_METADATA: Record<Scene3DAssetId, Scene3DAssetPresetM
     description: 'Twin metallic bands symbolizing eternal union.',
     supportsExtrusionDepth: false,
     supportsBevel: false,
+    breakable: true,
   },
   'floral-crest': {
     id: 'floral-crest',
@@ -54,6 +59,7 @@ export const SCENE_3D_ASSET_METADATA: Record<Scene3DAssetId, Scene3DAssetPresetM
     description: 'Scalloped botanical medallion in layered relief.',
     supportsExtrusionDepth: true,
     supportsBevel: true,
+    breakable: false,
   },
   'monogram-medallion': {
     id: 'monogram-medallion',
@@ -61,6 +67,7 @@ export const SCENE_3D_ASSET_METADATA: Record<Scene3DAssetId, Scene3DAssetPresetM
     description: 'Architectural wax-seal disc with framed rim.',
     supportsExtrusionDepth: true,
     supportsBevel: true,
+    breakable: false,
   },
   'champagne-flutes': {
     id: 'champagne-flutes',
@@ -68,6 +75,7 @@ export const SCENE_3D_ASSET_METADATA: Record<Scene3DAssetId, Scene3DAssetPresetM
     description: 'Toasting crystal flutes turned on a procedural lathe.',
     supportsExtrusionDepth: false,
     supportsBevel: false,
+    breakable: true,
   },
 };
 
@@ -79,26 +87,36 @@ export const SCENE_3D_ANIMATION_METADATA: Record<Scene3DAnimationId, Scene3DAnim
     id: 'classic-spin',
     label: 'Classic Spin',
     description: 'Steady showcase rotation with a gentle rhythmic pulse.',
+    supportsIdleSpin: true,
+    supportsPulseSpeed: true,
   },
   'gentle-float': {
     id: 'gentle-float',
     label: 'Gentle Float',
     description: 'Weightless vertical hover with slow contemplative drift.',
+    supportsIdleSpin: true,
+    supportsPulseSpeed: false,
   },
   'heartbeat-pulse': {
     id: 'heartbeat-pulse',
     label: 'Heartbeat Pulse',
     description: 'Double-beat romantic cadence with subtle shimmer tilt.',
+    supportsIdleSpin: true,
+    supportsPulseSpeed: true,
   },
   'waltz-orbit': {
     id: 'waltz-orbit',
     label: 'Waltz Orbit',
     description: 'Graceful three-axis dance sway with orbital elevation.',
+    supportsIdleSpin: true,
+    supportsPulseSpeed: false,
   },
   'still-monument': {
     id: 'still-monument',
     label: 'Still Monument',
     description: 'Serene gallery poise that moves only when you interact.',
+    supportsIdleSpin: false,
+    supportsPulseSpeed: false,
   },
 };
 

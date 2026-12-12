@@ -776,6 +776,20 @@ export default function AdminSettingsPage() {
     setMobilePane('preview');
   }, []);
 
+  const handleStudioLinkClick = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (!isDirtyRef.current) return;
+      e.preventDefault();
+      const targetHref = isInteractive3DEnabled ? '/heart' : '/heart?preview=true';
+      void confirmDiscardChanges().then((ok) => {
+        if (ok) {
+          router.push(targetHref);
+        }
+      });
+    },
+    [confirmDiscardChanges, isInteractive3DEnabled, router]
+  );
+
   const previewRoutes = useMemo<AdminPreviewRoute[]>(
     () => [
       {
@@ -1136,6 +1150,7 @@ export default function AdminSettingsPage() {
                 themeTokensError={themeTokensError}
                 interactive3DEnabled={isInteractive3DEnabled}
                 onPreview3DScene={handlePreview3DScene}
+                onStudioLinkClick={handleStudioLinkClick}
                 onThemeConfigChange={handleThemeConfigChange}
                 onAddThemeOverride={handleAddThemeOverride}
                 onUpdateThemeOverride={handleUpdateThemeOverride}

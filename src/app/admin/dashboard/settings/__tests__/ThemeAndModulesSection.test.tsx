@@ -324,16 +324,125 @@ describe('ThemeCustomizationSection with Scene3DCustomizationPanel', () => {
     });
   });
 
-  it('shows an informative note when interactive3D module is disabled', () => {
+  it('shows Preview in 3D Studio preview link and admin-preview amber notice when interactive3D module is disabled', () => {
+    const onStudioLinkClick = jest.fn((e: React.MouseEvent<HTMLAnchorElement>) => {
+      e.preventDefault();
+    });
     render(
       <ThemeCustomizationSection
         {...baseProps}
         interactive3DEnabled={false}
+        onStudioLinkClick={onStudioLinkClick}
       />
     );
 
+    const previewLink = screen.getByRole('link', { name: /Preview in 3D Studio/i });
+    expect(previewLink).toHaveAttribute('href', '/heart?preview=true');
+    fireEvent.click(previewLink);
+    expect(onStudioLinkClick).toHaveBeenCalledTimes(1);
+
     expect(
-      screen.getByText(/Interactive 3D is currently turned off/i)
+      screen.getByText(/Interactive 3D is currently turned off for guests/i)
     ).toBeInTheDocument();
+    expect(screen.getByText(/Guests cannot open/i)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['floral-crest', 'Floral Crest'],
+    ['monogram-medallion', 'Monogram Medallion'],
+  ] as const)(
+    'disables Break Sensitivity with an aria-describedby note for non-breakable asset %s',
+    (assetId, assetLabel) => {
+      render(
+        <ThemeCustomizationSection
+          {...baseProps}
+          scene3dConfig={{
+            schemaVersion: 1,
+            asset: assetId,
+          }}
+        />,
+      );
+
+      const breakSlider = screen.getByLabelText('Break Sensitivity');
+      expect(breakSlider).toBeDisabled();
+      expect(breakSlider).toHaveAttribute(
+        'aria-describedby',
+        'scene3d-break-sensitivity-unsupported-note',
+      );
+      expect(
+        screen.getByText(new RegExp(`Not available for ${assetLabel}\\. Break sensitivity`, 'i')),
+      ).toBeInTheDocument();
+
+      fireEvent.change(breakSlider, { target: { value: '25' } });
+      expect(baseProps.onThemeConfigChange).not.toHaveBeenCalled();
+    },
+  );
+
+  it('disables Idle Spin and Pulse Speed for Still Monument and Pulse Speed only for Gentle Float and Waltz Orbit', async () => {
+    const { container, rerender } = render(
+      <ThemeCustomizationSection
+        {...baseProps}
+        scene3dConfig={{
+          schemaVersion: 1,
+          asset: 'floral-crest',
+          animation: 'still-monument',
+        }}
+      />,
+    );
+
+    const idleSpinSlider = screen.getByLabelText('Idle Spin');
+    const pulseSpeedSlider = screen.getByLabelText('Pulse Speed');
+    const breakSlider = screen.getByLabelText('Break Sensitivity');
+
+    expect(idleSpinSlider).toBeDisabled();
+    expect(idleSpinSlider).toHaveAttribute(
+      'aria-describedby',
+      'scene3d-idle-spin-unsupported-note',
+    );
+    expect(
+      screen.getByText(/Not available for Still Monument\. Idle spin applies only to animated motion presets\./i),
+    ).toBeInTheDocument();
+
+    expect(pulseSpeedSlider).toBeDisabled();
+    expect(pulseSpeedSlider).toHaveAttribute(
+      'aria-describedby',
+      'scene3d-pulse-speed-unsupported-note',
+    );
+    expect(
+      screen.getByText(/Not available for Still Monument\. Pulse speed applies to Classic Spin and Heartbeat Pulse\./i),
+    ).toBeInTheDocument();
+
+    expect(breakSlider).toBeDisabled();
+
+    fireEvent.change(idleSpinSlider, { target: { value: '0.02' } });
+    fireEvent.change(pulseSpeedSlider, { target: { value: '2.0' } });
+    expect(baseProps.onThemeConfigChange).not.toHaveBeenCalled();
+
+    const axeResults = await axe(container);
+    expect(axeResults).toHaveNoViolations();
+
+    for (const [animId, animLabel] of [
+      ['gentle-float', 'Gentle Float'],
+      ['waltz-orbit', 'Waltz Orbit'],
+    ] as const) {
+      rerender(
+        <ThemeCustomizationSection
+          {...baseProps}
+          scene3dConfig={{
+            schemaVersion: 1,
+            asset: 'extruded-heart',
+            animation: animId,
+          }}
+        />,
+      );
+
+      expect(screen.getByLabelText('Idle Spin')).toBeEnabled();
+      expect(screen.getByLabelText('Idle Spin')).not.toHaveAttribute('aria-describedby');
+      expect(screen.getByLabelText('Break Sensitivity')).toBeEnabled();
+      expect(screen.getByLabelText('Pulse Speed')).toBeDisabled();
+      expect(
+        screen.getByText(new RegExp(`Not available for ${animLabel}\\. Pulse speed`, 'i')),
+      ).toBeInTheDocument();
+    }
   });
 });

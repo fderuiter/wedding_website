@@ -840,6 +840,31 @@ describe('AdminSettingsPage Unsaved Draft Guard & Secret Storage Safety', () => 
     });
     expect(mockPush).not.toHaveBeenCalled();
 
+    // Dirty 3D Studio link click prompts; Cancel stays on settings, Confirm navigates to /heart
+    const studioLink = screen.getByRole('link', { name: /Edit in 3D Studio/i });
+    expect(studioLink).toHaveAttribute('href', '/heart');
+    fireEvent.click(studioLink);
+    const studioDialog = await screen.findByRole('alertdialog');
+    expect(mockPush).not.toHaveBeenCalled();
+    fireEvent.click(within(studioDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Turning Interactive 3D off routes studio link to /heart?preview=true and still guards dirty draft
+    fireEvent.click(screen.getByRole('checkbox', { name: /Interactive 3D/i }));
+    const previewStudioLink = screen.getByRole('link', { name: /Preview in 3D Studio/i });
+    expect(previewStudioLink).toHaveAttribute('href', '/heart?preview=true');
+    fireEvent.click(previewStudioLink);
+    const previewStudioDialog = await screen.findByRole('alertdialog');
+    expect(mockPush).not.toHaveBeenCalled();
+    fireEvent.click(within(previewStudioDialog).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith('/heart?preview=true');
+    });
+    mockPush.mockClear();
+
     // Dirty Back to Dashboard prompts; Cancel stays on settings, Confirm navigates
     fireEvent.click(screen.getByRole('button', { name: /Back to Dashboard/i }));
     const navDialog = await screen.findByRole('alertdialog');

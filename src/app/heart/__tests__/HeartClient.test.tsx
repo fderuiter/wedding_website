@@ -1465,4 +1465,84 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
       delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
     }
   });
+
+  it('halts 2D WebGLFallback sparkle and artwork CSS animations when still-monument is active', () => {
+    (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    try {
+      // Case 1: Default extruded-heart (SculptedHeartSvg) with still-monument
+      const { unmount } = render(
+        <ThemeProvider
+          config={{
+            themePreset: 'classic',
+            scene3dConfig: {
+              schemaVersion: 1,
+              asset: 'extruded-heart',
+              animation: 'still-monument',
+            },
+          }}
+        >
+          <HeartClient partner1Name="Abbi" partner2Name="Fred" />
+        </ThemeProvider>,
+      );
+
+      const heartSvg = screen.getByTestId('webgl-fallback-heart').querySelector('svg');
+      expect(heartSvg).toHaveClass('animate-none');
+      expect(heartSvg).not.toHaveClass('animate-pulse');
+
+      const sparkles = screen.getAllByTestId('heart-ambient-sparkle');
+      expect(sparkles.length).toBeGreaterThan(0);
+      for (const sparkle of sparkles) {
+        expect(sparkle).toHaveClass('animate-none');
+      }
+      unmount();
+
+      // Case 2: Non-heart asset (AssetFallbackSvg) with still-monument
+      const { unmount: unmountFloral } = render(
+        <ThemeProvider
+          config={{
+            themePreset: 'romantic',
+            scene3dConfig: {
+              schemaVersion: 1,
+              asset: 'floral-crest',
+              animation: 'still-monument',
+            },
+          }}
+        >
+          <HeartClient partner1Name="Abbi" partner2Name="Fred" />
+        </ThemeProvider>,
+      );
+
+      const floralSvg = screen.getByTestId('webgl-fallback-heart').querySelector('svg');
+      expect(floralSvg).toHaveAttribute('data-asset-preset', 'floral-crest');
+      expect(floralSvg).toHaveClass('animate-none');
+      expect(floralSvg).not.toHaveClass('animate-pulse');
+
+      for (const sparkle of screen.getAllByTestId('heart-ambient-sparkle')) {
+        expect(sparkle).toHaveClass('animate-none');
+      }
+      unmountFloral();
+
+      // Case 3: Animated preset keeps pulse/float classes active when not paused
+      render(
+        <ThemeProvider
+          config={{
+            themePreset: 'classic',
+            scene3dConfig: {
+              schemaVersion: 1,
+              asset: 'floral-crest',
+              animation: 'classic-spin',
+            },
+          }}
+        >
+          <HeartClient partner1Name="Abbi" partner2Name="Fred" />
+        </ThemeProvider>,
+      );
+
+      const animatedSvg = screen.getByTestId('webgl-fallback-heart').querySelector('svg');
+      expect(animatedSvg).toHaveClass('animate-pulse');
+      expect(animatedSvg).not.toHaveClass('animate-none');
+    } finally {
+      delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
+    }
+  });
 });
