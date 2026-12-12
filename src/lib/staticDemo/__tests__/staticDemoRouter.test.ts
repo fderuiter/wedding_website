@@ -901,6 +901,59 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
       date: 'Anonymous',
     });
 
+    // Public GET /api/registry/items?mode=lookup returns projected { id, name, category } items
+    const lookupPublicRes = await router(
+      'http://localhost:3000/api/registry/items?limit=500&mode=lookup',
+    );
+    expect(lookupPublicRes?.status).toBe(200);
+    const lookupPublicJson = await lookupPublicRes!.json();
+    const lookupPublicItems = (lookupPublicJson.data ?? lookupPublicJson) as Array<
+      Record<string, unknown>
+    >;
+    expect(lookupPublicItems.length).toBeGreaterThan(0);
+    for (const entry of lookupPublicItems) {
+      expect(Object.keys(entry).sort()).toEqual(['category', 'id', 'name']);
+    }
+
+    // Invalid mode query param returns HTTP 400
+    const invalidModeRes = await router(
+      'http://localhost:3000/api/registry/items?mode=invalid',
+    );
+    expect(invalidModeRes?.status).toBe(400);
+
+    // Public GET /api/registry/items?mode=lookup hides funds when groupGifting is disabled
+    const prevModules = store.getSnapshot().appConfig[0]?.modules;
+    store.mutate((draft) => {
+      if (draft.appConfig[0]) {
+        draft.appConfig[0].modules = {
+          ...(draft.appConfig[0].modules ?? {}),
+          groupGifting: false,
+        };
+      }
+    });
+    const fundIds = new Set(
+      store
+        .getSnapshot()
+        .registryItem.filter(
+          (item) => item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND',
+        )
+        .map((item) => item.id),
+    );
+    const lookupRestrictedRes = await router(
+      'http://localhost:3000/api/registry/items?limit=500&mode=lookup',
+    );
+    expect(lookupRestrictedRes?.status).toBe(200);
+    const lookupRestrictedJson = await lookupRestrictedRes!.json();
+    const lookupRestrictedItems = (lookupRestrictedJson.data ?? lookupRestrictedJson) as Array<{
+      id: string;
+    }>;
+    expect(lookupRestrictedItems.some((item) => fundIds.has(item.id))).toBe(false);
+    store.mutate((draft) => {
+      if (draft.appConfig[0]) {
+        draft.appConfig[0].modules = prevModules;
+      }
+    });
+
     // Confirming via claim link then trying to cancel via claim link returns 409
     const confirmClaimRes = await router('http://localhost:3000/api/registry/claim', {
       method: 'POST',

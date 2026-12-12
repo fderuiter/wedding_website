@@ -123,6 +123,11 @@ export async function handleRegistryCatalogAndScrapeRoutes(
   }
 
   if (pathname === '/api/registry/items' && method === 'GET') {
+    const modeParam = searchParams.get('mode');
+    if (modeParam !== null && modeParam !== 'full' && modeParam !== 'lookup') {
+      return errorJson(400, 'Invalid query parameters: mode must be "full" or "lookup".');
+    }
+
     const snapshot = store.getSnapshot();
     const category = searchParams.get('category')?.trim();
     const minPriceRaw = searchParams.get('minPrice');
@@ -143,7 +148,7 @@ export async function handleRegistryCatalogAndScrapeRoutes(
       .trim()
       .toLowerCase();
 
-    const items = snapshot.registryItem
+    const filteredAndSorted = snapshot.registryItem
       .filter((item) => {
         if (category && category !== 'All') {
           if (item.category.toLowerCase() !== category.toLowerCase()) {
@@ -170,15 +175,34 @@ export async function handleRegistryCatalogAndScrapeRoutes(
           a.displayOrder - b.displayOrder ||
           b.createdAt.localeCompare(a.createdAt)
         );
-      })
-      .map((item) =>
-        toRegistryItemDto(snapshot, item, {
-          maskPublic: !snapshot.isAdminAuthenticated,
-        }),
-      );
+      });
+
     const groupGiftingEnabled = isFeatureEnabled(
       'groupGifting',
       getActiveAppConfig(snapshot).modules,
+    );
+
+    if (modeParam === 'lookup') {
+      const visibleItems =
+        !snapshot.isAdminAuthenticated && !groupGiftingEnabled
+          ? projectGuestRegistryItems(filteredAndSorted, false)
+          : filteredAndSorted;
+      const lookupItems = visibleItems.map((item) => ({
+        id: item.id,
+        name: item.name,
+        category: item.category,
+      }));
+      return wrapMiddlewareJson({
+        success: true,
+        data: lookupItems,
+        items: lookupItems,
+      });
+    }
+
+    const items = filteredAndSorted.map((item) =>
+      toRegistryItemDto(snapshot, item, {
+        maskPublic: !snapshot.isAdminAuthenticated,
+      }),
     );
     const responseItems =
       !snapshot.isAdminAuthenticated && !groupGiftingEnabled
