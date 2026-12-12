@@ -19,6 +19,8 @@ import {
 } from '@/utils/rsvpPrompts';
 import { SubEventService } from './service';
 
+const DRAFT_UPDATE_BATCH_SIZE = 25;
+
 interface SubEventTxClient {
   $executeRaw?: (query: Prisma.Sql) => Promise<number>;
   $queryRaw?: <T = unknown>(query: Prisma.Sql) => Promise<T>;
@@ -560,16 +562,22 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
           }
 
           if (hasPromptOrChoiceRemovals || hasMealRemovals) {
+            const draftContainmentFilter = JSON.stringify({
+              rsvpDraft: { events: { [id]: {} } },
+            });
             const draftRows = await txClient.$queryRaw<
               Array<{ id: string; extraFields: unknown }>
             >(Prisma.sql`
               SELECT "id", "extraFields"
               FROM ${invitationCodeTable}
-              WHERE jsonb_typeof("extraFields") = 'object'
+              WHERE "extraFields" @> ${draftContainmentFilter}::jsonb
+                AND jsonb_typeof("extraFields") = 'object'
                 AND jsonb_typeof("extraFields"->'rsvpDraft'->'events') = 'object'
                 AND ("extraFields"->'rsvpDraft'->'events') ? ${id}
             `);
             if (Array.isArray(draftRows)) {
+              const mutatedDraftIds: string[] = [];
+              const mutatedDraftPayloads: string[] = [];
               for (const row of draftRows) {
                 const prunedDraft = pruneRsvpDraftForSubEvent(
                   row.extraFields,
@@ -582,14 +590,22 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
                   nowIso
                 );
                 if (prunedDraft.mutated) {
-                  await txClient.$executeRaw(Prisma.sql`
-                    UPDATE ${invitationCodeTable}
-                    SET
-                      "extraFields" = ${JSON.stringify(prunedDraft.nextExtraFields)}::jsonb,
-                      "updatedAt" = (${nowIso}::timestamptz AT TIME ZONE 'UTC')
-                    WHERE "id" = ${row.id}
-                  `);
+                  mutatedDraftIds.push(row.id);
+                  mutatedDraftPayloads.push(JSON.stringify(prunedDraft.nextExtraFields));
                 }
+              }
+              if (mutatedDraftIds.length > 0) {
+                await txClient.$executeRaw(Prisma.sql`
+                  UPDATE ${invitationCodeTable} AS ic
+                  SET
+                    "extraFields" = u."extraFields",
+                    "updatedAt" = (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+                  FROM UNNEST(
+                    ${mutatedDraftIds}::text[],
+                    ${mutatedDraftPayloads}::jsonb[]
+                  ) AS u("id", "extraFields")
+                  WHERE ic."id" = u."id"
+                `);
               }
             }
           }
@@ -673,10 +689,15 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
             typeof txClient.invitationCode?.findMany === 'function' &&
             typeof txClient.invitationCode?.update === 'function'
           ) {
+            const updateInvitationCode = txClient.invitationCode.update;
             const invites = await txClient.invitationCode.findMany({
               select: { id: true, extraFields: true },
             });
             if (Array.isArray(invites)) {
+              const mutatedDraftUpdates: Array<{
+                id: string;
+                nextExtraFields: Record<string, unknown>;
+              }> = [];
               for (const inv of invites) {
                 const prunedDraft = pruneRsvpDraftForSubEvent(
                   inv.extraFields,
@@ -689,11 +710,22 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
                   nowIso
                 );
                 if (prunedDraft.mutated) {
-                  await txClient.invitationCode.update({
-                    where: { id: inv.id },
-                    data: { extraFields: prunedDraft.nextExtraFields },
+                  mutatedDraftUpdates.push({
+                    id: inv.id,
+                    nextExtraFields: prunedDraft.nextExtraFields,
                   });
                 }
+              }
+              for (let i = 0; i < mutatedDraftUpdates.length; i += DRAFT_UPDATE_BATCH_SIZE) {
+                const batch = mutatedDraftUpdates.slice(i, i + DRAFT_UPDATE_BATCH_SIZE);
+                await Promise.all(
+                  batch.map((entry) =>
+                    updateInvitationCode({
+                      where: { id: entry.id },
+                      data: { extraFields: entry.nextExtraFields },
+                    })
+                  )
+                );
               }
             }
           }
