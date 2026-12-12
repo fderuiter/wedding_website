@@ -769,6 +769,35 @@ export function applyScene3DPresetToConfig(
   return stripPresetDefaultAppearanceFromConfig(merged, activeThemePreset);
 }
 
+export function stripPresetDefaultScenePresetsFromConfig(
+  config: Scene3dConfig,
+  activeThemePreset?: string | null,
+): Scene3dConfig {
+  const presetSceneDefaults = resolveScene3DConfig(
+    getPresetTokens(activeThemePreset, 'light'),
+    DEFAULT_SCENE_3D,
+  );
+  const {
+    asset,
+    animation,
+    lightingPreset,
+    backdrop,
+    ...rest
+  } = config;
+  return {
+    ...rest,
+    schemaVersion: 1,
+    ...(asset !== undefined && asset !== presetSceneDefaults.asset ? { asset } : {}),
+    ...(animation !== undefined && animation !== presetSceneDefaults.animation
+      ? { animation }
+      : {}),
+    ...(lightingPreset !== undefined && lightingPreset !== presetSceneDefaults.lighting
+      ? { lightingPreset }
+      : {}),
+    ...(backdrop !== undefined && backdrop !== presetSceneDefaults.backdrop ? { backdrop } : {}),
+  };
+}
+
 export function updateScene3dConfigFromTokenKey(
   currentConfig: Scene3dConfig | null | undefined,
   tokenKey: string,
@@ -788,28 +817,7 @@ export function updateScene3dConfigFromTokenKey(
     return stripped;
   }
 
-  const presetSceneDefaults = resolveScene3DConfig(
-    getPresetTokens(activeThemePreset, 'light'),
-    DEFAULT_SCENE_3D,
-  );
-  const {
-    asset,
-    animation,
-    lightingPreset,
-    backdrop,
-    ...rest
-  } = stripped;
-  return {
-    ...rest,
-    ...(asset !== undefined && asset !== presetSceneDefaults.asset ? { asset } : {}),
-    ...(animation !== undefined && animation !== presetSceneDefaults.animation
-      ? { animation }
-      : {}),
-    ...(lightingPreset !== undefined && lightingPreset !== presetSceneDefaults.lighting
-      ? { lightingPreset }
-      : {}),
-    ...(backdrop !== undefined && backdrop !== presetSceneDefaults.backdrop ? { backdrop } : {}),
-  };
+  return stripPresetDefaultScenePresetsFromConfig(stripped, activeThemePreset);
 }
 
 export function clearScene3dAppearanceConfig(

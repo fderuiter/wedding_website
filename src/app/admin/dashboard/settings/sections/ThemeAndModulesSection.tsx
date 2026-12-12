@@ -29,6 +29,7 @@ interface ThemeCustomizationSectionProps {
   themeTokensError: string;
   interactive3DEnabled?: boolean;
   onPreview3DScene?: () => void;
+  onStudioLinkClick?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   onThemeConfigChange: (updated: Record<string, unknown>) => void;
   onAddThemeOverride: () => void;
   onUpdateThemeOverride: (rowId: string, field: 'key' | 'value', val: string) => void;
@@ -54,6 +55,7 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
   themeTokensError,
   interactive3DEnabled = true,
   onPreview3DScene,
+  onStudioLinkClick,
   onThemeConfigChange,
   onAddThemeOverride,
   onUpdateThemeOverride,
@@ -104,6 +106,7 @@ export const ThemeCustomizationSection = React.memo(function ThemeCustomizationS
         scene3dConfig={scene3dConfig}
         interactive3DEnabled={interactive3DEnabled}
         onPreview3DScene={onPreview3DScene}
+        onStudioLinkClick={onStudioLinkClick}
         onChange={onThemeConfigChange}
       />
       <div

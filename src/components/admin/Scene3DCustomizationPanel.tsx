@@ -29,6 +29,7 @@ import {
   updateScene3dConfigFromTokenKey,
 } from '@/lib/theme/scene3d';
 import {
+  SCENE_3D_ANIMATION_METADATA,
   SCENE_3D_ANIMATION_METADATA_LIST,
   SCENE_3D_ASSET_METADATA,
   SCENE_3D_ASSET_METADATA_LIST,
@@ -47,6 +48,7 @@ interface Scene3DCustomizationPanelProps {
     themeTokens?: Record<string, string>;
   }) => void;
   onPreview3DScene?: () => void;
+  onStudioLinkClick?: (e: React.MouseEvent<HTMLAnchorElement>) => void;
   interactive3DEnabled?: boolean;
   mode?: 'full' | 'compact';
   className?: string;
@@ -58,6 +60,7 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
   scene3dConfig,
   onChange,
   onPreview3DScene,
+  onStudioLinkClick,
   interactive3DEnabled = true,
   mode = 'full',
   className = '',
@@ -104,12 +107,31 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
   const activeAssetMeta =
     SCENE_3D_ASSET_METADATA[activeScene.asset] ??
     SCENE_3D_ASSET_METADATA['extruded-heart'];
+  const activeAnimationMeta =
+    SCENE_3D_ANIMATION_METADATA[activeScene.animation] ??
+    SCENE_3D_ANIMATION_METADATA['classic-spin'];
   const activeLightingMeta =
     SCENE_3D_LIGHTING_METADATA[activeScene.lighting] ??
     SCENE_3D_LIGHTING_METADATA['candlelight-studio'];
   const activeBackdropMeta =
     SCENE_3D_BACKDROP_METADATA[activeScene.backdrop] ??
     SCENE_3D_BACKDROP_METADATA['starlight-noir'];
+
+  const getSliderUnsupportedReason = (tokenKey: string): string | null => {
+    if (tokenKey === '--3d-extrusion-depth' && !activeAssetMeta.supportsExtrusionDepth) {
+      return `Not available for ${activeAssetMeta.label}. Extrusion depth only applies to extruded 3D shapes.`;
+    }
+    if (tokenKey === '--3d-physics-break-force-threshold' && !activeAssetMeta.breakable) {
+      return `Not available for ${activeAssetMeta.label}. Break sensitivity applies only to breakable 3D shapes.`;
+    }
+    if (tokenKey === '--3d-physics-idle-rotation-speed' && !activeAnimationMeta.supportsIdleSpin) {
+      return `Not available for ${activeAnimationMeta.label}. Idle spin applies only to animated motion presets.`;
+    }
+    if (tokenKey === '--3d-physics-pulse-speed-idle' && !activeAnimationMeta.supportsPulseSpeed) {
+      return `Not available for ${activeAnimationMeta.label}. Pulse speed applies to Classic Spin and Heartbeat Pulse.`;
+    }
+    return null;
+  };
 
   const bevelEnabled =
     (effectiveTokens['--3d-extrusion-bevel-enabled'] ?? 'true').trim().toLowerCase() !== 'false';
@@ -165,7 +187,7 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
   };
 
   const handleSliderChange = (tokenKey: string, rawValue: string) => {
-    if (tokenKey === '--3d-extrusion-depth' && !activeAssetMeta.supportsExtrusionDepth) {
+    if (getSliderUnsupportedReason(tokenKey)) {
       return;
     }
     const parsed = Number(rawValue);
@@ -285,10 +307,11 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
               Scene Presets
             </span>
             <Link
-              href="/heart"
+              href={interactive3DEnabled ? '/heart' : '/heart?preview=true'}
+              onClick={onStudioLinkClick}
               className="text-xs font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
             >
-              Edit in 3D Studio
+              {interactive3DEnabled ? 'Edit in 3D Studio' : 'Preview in 3D Studio'}
             </Link>
           </div>
 
@@ -498,9 +521,10 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
         >
           <Icon name="AlertTriangle" size={16} className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
           <p>
-            Interactive 3D is currently turned off in <strong>Feature &amp; Module Management</strong>.
-            You can still adjust your 3D style here, and re-enable Interactive 3D when you are ready
-            to preview or publish <code className="font-mono">/heart</code>.
+            Interactive 3D is currently turned off for guests in{' '}
+            <strong>Feature &amp; Module Management</strong>. Guests cannot open{' '}
+            <code className="font-mono">/heart</code>, but you can still adjust styles here or open{' '}
+            <strong>Preview in 3D Studio</strong> as an admin.
           </p>
         </div>
       )}
@@ -600,9 +624,8 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                     slider.unitLabel
                   );
 
-                  const isSliderDisabled =
-                    slider.tokenKey === '--3d-extrusion-depth' &&
-                    !activeAssetMeta.supportsExtrusionDepth;
+                  const unsupportedReason = getSliderUnsupportedReason(slider.tokenKey);
+                  const isSliderDisabled = unsupportedReason !== null;
                   const sliderUnsupportedNoteId = `${slider.id}-unsupported-note`;
 
                   return (
@@ -641,8 +664,7 @@ export const Scene3DCustomizationPanel = React.memo(function Scene3DCustomizatio
                           id={sliderUnsupportedNoteId}
                           className="text-xs text-gray-600 dark:text-gray-300"
                         >
-                          Not available for {activeAssetMeta.label}. Extrusion depth only applies to
-                          extruded 3D shapes.
+                          {unsupportedReason}
                         </p>
                       )}
                     </div>

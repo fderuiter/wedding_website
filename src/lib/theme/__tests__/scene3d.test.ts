@@ -17,9 +17,15 @@ import {
   matchScene3DPreset,
   resolveActiveScene3D,
   resolveEffective3DTokens,
+  stripPresetDefaultScenePresetsFromConfig,
   updateScene3dConfigFromTokenKey,
   validate3DTokenValue,
 } from '../scene3d';
+import {
+  SCENE_3D_ANIMATION_METADATA,
+  SCENE_3D_ASSET_METADATA,
+} from '../scene3dPresets';
+import { ASSET_CAPABILITY_REGISTRY } from '@/app/heart/registry/assetCapabilities';
 import { THEME_PRESET_KEYS, getPresetTokens } from '../presets';
 
 describe('scene3d token bounds, presets, and validation', () => {
@@ -206,6 +212,69 @@ describe('scene3d token bounds, presets, and validation', () => {
       animation: 'classic-spin',
       lighting: 'candlelight-studio',
       backdrop: 'midnight-petals',
+    });
+  });
+
+  it('strips preset-default scene presets while preserving custom overrides and appearance fields', () => {
+    const stripped = stripPresetDefaultScenePresetsFromConfig(
+      {
+        schemaVersion: 1,
+        asset: 'extruded-heart',
+        animation: 'classic-spin',
+        lightingPreset: 'candlelight-studio',
+        backdrop: 'blush-velvet',
+        material: { metalness: 0.45 },
+      },
+      'classic',
+    );
+
+    expect(stripped).toEqual({
+      schemaVersion: 1,
+      backdrop: 'blush-velvet',
+      material: { metalness: 0.45 },
+    });
+
+    // Switching Theme Preset later updates the three omitted presets automatically
+    expect(resolveActiveScene3D(stripped, undefined, 'romantic')).toEqual({
+      asset: 'floral-crest',
+      animation: 'heartbeat-pulse',
+      lighting: 'golden-hour-garden',
+      backdrop: 'blush-velvet',
+    });
+  });
+
+  it('exposes unified breakable and motion capability flags matching runtime registries', () => {
+    expect(SCENE_3D_ASSET_METADATA['extruded-heart'].breakable).toBe(true);
+    expect(SCENE_3D_ASSET_METADATA['interlocked-rings'].breakable).toBe(true);
+    expect(SCENE_3D_ASSET_METADATA['champagne-flutes'].breakable).toBe(true);
+    expect(SCENE_3D_ASSET_METADATA['floral-crest'].breakable).toBe(false);
+    expect(SCENE_3D_ASSET_METADATA['monogram-medallion'].breakable).toBe(false);
+
+    for (const assetId of Object.keys(SCENE_3D_ASSET_METADATA) as Array<keyof typeof SCENE_3D_ASSET_METADATA>) {
+      expect(ASSET_CAPABILITY_REGISTRY[assetId].breakable).toBe(
+        SCENE_3D_ASSET_METADATA[assetId].breakable,
+      );
+    }
+
+    expect(SCENE_3D_ANIMATION_METADATA['classic-spin']).toMatchObject({
+      supportsIdleSpin: true,
+      supportsPulseSpeed: true,
+    });
+    expect(SCENE_3D_ANIMATION_METADATA['heartbeat-pulse']).toMatchObject({
+      supportsIdleSpin: true,
+      supportsPulseSpeed: true,
+    });
+    expect(SCENE_3D_ANIMATION_METADATA['gentle-float']).toMatchObject({
+      supportsIdleSpin: true,
+      supportsPulseSpeed: false,
+    });
+    expect(SCENE_3D_ANIMATION_METADATA['waltz-orbit']).toMatchObject({
+      supportsIdleSpin: true,
+      supportsPulseSpeed: false,
+    });
+    expect(SCENE_3D_ANIMATION_METADATA['still-monument']).toMatchObject({
+      supportsIdleSpin: false,
+      supportsPulseSpeed: false,
     });
   });
 });
