@@ -1146,7 +1146,11 @@ function SeatingChartAdminContent() {
           guestLabel = matched.attendeeName;
         }
       }
-      handleUnassignGuest(guestId, options);
+      if (options) {
+        handleUnassignGuest(guestId, options);
+      } else {
+        handleUnassignGuest(guestId);
+      }
       setInspectorAnnouncement(`Unassigned ${guestLabel}.`);
     },
     [allGuests, handleUnassignGuest]
@@ -1586,12 +1590,20 @@ function SeatingChartAdminContent() {
                 occupant={occupiedSeatEntry}
                 tables={tables}
                 onSubmit={(guestId, targetTableId, targetSeatNumber, options, announcement) => {
-                  handleAssignGuestToTable(guestId, targetTableId, targetSeatNumber, options);
+                  if (options) {
+                    handleAssignGuestToTable(guestId, targetTableId, targetSeatNumber, options);
+                  } else {
+                    handleAssignGuestToTable(guestId, targetTableId, targetSeatNumber);
+                  }
                   setInspectorAnnouncement(announcement);
                   setAssignSeatTarget(null);
                 }}
                 onUnassign={(guestId, announcement, options) => {
-                  handleUnassignGuest(guestId, options);
+                  if (options) {
+                    handleUnassignGuest(guestId, options);
+                  } else {
+                    handleUnassignGuest(guestId);
+                  }
                   setInspectorAnnouncement(announcement);
                   setAssignSeatTarget(null);
                 }}
@@ -1794,12 +1806,20 @@ function SeatingChartAdminContent() {
                       const chosen = optionByValue.get(selectedValue);
                       const guestId = chosen ? chosen.guestId : selectedValue;
                       const guestLabel = chosen ? chosen.guestLabel : 'Guest';
-                      handleAssignGuestToTable(
-                        guestId,
-                        assignSeatTarget.tableId,
-                        assignSeatTarget.seatNumber,
-                        chosen?.options
-                      );
+                      if (chosen?.options) {
+                        handleAssignGuestToTable(
+                          guestId,
+                          assignSeatTarget.tableId,
+                          assignSeatTarget.seatNumber,
+                          chosen.options
+                        );
+                      } else {
+                        handleAssignGuestToTable(
+                          guestId,
+                          assignSeatTarget.tableId,
+                          assignSeatTarget.seatNumber
+                        );
+                      }
                       setInspectorAnnouncement(
                         `Assigned ${guestLabel} to ${modalTable?.name || 'Table'} (Seat ${assignSeatTarget.seatNumber}).`
                       );
