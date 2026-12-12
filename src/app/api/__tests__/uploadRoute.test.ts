@@ -30,6 +30,7 @@ const mockWriteFile = writeFile as jest.MockedFunction<typeof writeFile>;
 
 const VALID_PNG_BUF = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const VALID_JPEG_BUF = Buffer.from('/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABgj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCdABykX//Z', 'base64');
+const VALID_WEBP_BUF = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64');
 const VALID_ICO_BUF = (() => {
   const ico = Buffer.alloc(22 + VALID_PNG_BUF.length);
   ico.writeUInt16LE(0, 0);
@@ -181,22 +182,41 @@ describe('POST /api/admin/upload', () => {
 
       expect(res.status).toBe(400);
       const json = await res.json();
-      expect(json.error).toBe('Invalid file format. Only JPG, PNG, and ICO are supported');
+      expect(json.error).toBe('Invalid file format. Only JPG, PNG, WebP, and ICO are supported');
     });
 
-    it('returns 400 for unsupported file type (webp)', async () => {
-      const webpFile = {
-        name: 'image.webp',
+    it('returns 400 for unsupported file type (svg)', async () => {
+      const svgFile = {
+        name: 'vector.svg',
         size: 1024,
-        type: 'image/webp',
+        type: 'image/svg+xml',
         arrayBuffer: async () => new ArrayBuffer(0),
       };
-      const req = makeRequest({ file: webpFile as any });
+      const req = makeRequest({ file: svgFile as any });
       const res = await POST(req);
 
       expect(res.status).toBe(400);
       const json = await res.json();
-      expect(json.error).toBe('Invalid file format. Only JPG, PNG, and ICO are supported');
+      expect(json.error).toBe('Invalid file format. Only JPG, PNG, WebP, and ICO are supported');
+    });
+
+    it('accepts image/webp files and returns a .webp URL', async () => {
+      const webpFile = {
+        name: 'brand-logo.webp',
+        size: VALID_WEBP_BUF.byteLength,
+        type: 'image/webp',
+        arrayBuffer: async () =>
+          VALID_WEBP_BUF.buffer.slice(
+            VALID_WEBP_BUF.byteOffset,
+            VALID_WEBP_BUF.byteOffset + VALID_WEBP_BUF.byteLength
+          ),
+      };
+      const req = makeRequest({ file: webpFile as any });
+      const res = await POST(req);
+
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.data.url).toMatch(/^\/uploads\/.+\.webp$/);
     });
 
     it('returns 400 for unapproved file extension (index.html)', async () => {
@@ -211,7 +231,7 @@ describe('POST /api/admin/upload', () => {
 
       expect(res.status).toBe(400);
       const json = await res.json();
-      expect(json.error).toBe('Invalid file extension. Only JPG, PNG, and ICO are supported');
+      expect(json.error).toBe('Invalid file extension. Only JPG, PNG, WebP, and ICO are supported');
     });
 
     it('returns 400 when file extension does not match MIME type', async () => {

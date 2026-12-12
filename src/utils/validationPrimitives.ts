@@ -35,9 +35,9 @@ export const coordinateSchema = z.union([z.number(), z.string()]).superRefine((v
 
 export const MAX_UPLOAD_SIZE = 5 * 1024 * 1024;
 
-export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/x-icon', 'image/vnd.microsoft.icon'];
+export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/x-icon', 'image/vnd.microsoft.icon'];
 
-export const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.ico'];
+export const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.ico'];
 
 export const MIME_TO_EXTENSIONS: Record<string, string[]> = {
   'image/jpeg': ['.jpg', '.jpeg'],
