@@ -96,6 +96,14 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      storybook:
+        patterns:
+          - "storybook"
+          - "@storybook/*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
       production-dependencies:
         dependency-type: "production"
         update-types:

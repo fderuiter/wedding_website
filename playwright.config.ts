@@ -35,6 +35,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   workers: 1,
   retries: process.env.CI ? 2 : 0,
+  reporter: process.env.CI ? [['list'], ['github']] : 'list',
   webServer: runWebServer ? {
     command: process.env.CI ? 'node .next/standalone/server.js' : localWebServerCommand,
     url: 'http://localhost:3000/api/ready',
