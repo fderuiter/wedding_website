@@ -724,30 +724,29 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
             aria-live="polite"
             className="flex flex-wrap items-center gap-2 pt-0.5"
           >
-            {isCountPending ? (
+            {audienceStats !== null && (
+              <>
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-white dark:bg-zinc-800 border border-gray-300 dark:border-zinc-600 font-semibold text-gray-800 dark:text-zinc-100">
+                  {audienceStats.matchedCount} matched {audienceStats.matchedCount === 1 ? 'guest' : 'guests'}
+                </span>
+                <span
+                  className={
+                    audienceStats.missingContactCount > 0
+                      ? 'inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 border border-amber-400 dark:border-amber-700 font-semibold text-amber-900 dark:text-amber-200'
+                      : 'inline-flex items-center px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 font-semibold text-emerald-900 dark:text-emerald-200'
+                  }
+                >
+                  {audienceStats.missingContactCount} missing {missingContactLabel}
+                </span>
+              </>
+            )}
+            {isCountPending && (
               <span
                 data-testid="broadcast-audience-loading"
                 className="inline-flex items-center px-2 py-0.5 rounded bg-white dark:bg-zinc-800 border border-gray-300 dark:border-zinc-600 font-medium text-gray-700 dark:text-zinc-200"
               >
                 Updating {missingContactLabel} counts...
               </span>
-            ) : (
-              audienceStats !== null && (
-                <>
-                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-white dark:bg-zinc-800 border border-gray-300 dark:border-zinc-600 font-semibold text-gray-800 dark:text-zinc-100">
-                    {audienceStats.matchedCount} matched {audienceStats.matchedCount === 1 ? 'guest' : 'guests'}
-                  </span>
-                  <span
-                    className={
-                      audienceStats.missingContactCount > 0
-                        ? 'inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 border border-amber-400 dark:border-amber-700 font-semibold text-amber-900 dark:text-amber-200'
-                        : 'inline-flex items-center px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 font-semibold text-emerald-900 dark:text-emerald-200'
-                    }
-                  >
-                    {audienceStats.missingContactCount} missing {missingContactLabel}
-                  </span>
-                </>
-              )
             )}
           </div>
         )}
