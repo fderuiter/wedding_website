@@ -699,5 +699,223 @@ describe('SubEventAdminService', () => {
         ])
       );
     });
+
+    it('batches multiple mutated raw draft updates into a single UNNEST $executeRaw call with JSONB containment lookup', async () => {
+      mockPrismaClient.subEvent.findUnique.mockResolvedValue({
+        id: 'se-1',
+        title: 'Evening Reception',
+        isPrivate: false,
+        mealOptions: [{ id: 'm-salmon', label: 'Salmon', dietaryTags: [] }],
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM', '6:00 PM'],
+          },
+        ],
+      });
+      mockPrismaClient.subEvent.update.mockImplementation(({ where, data }: any) =>
+        Promise.resolve({ id: where.id, ...data })
+      );
+
+      const queryCalls: Array<{ sql: string; values: unknown[] }> = [];
+      const executeCalls: Array<{ sql: string; values: unknown[] }> = [];
+
+      mockPrismaClient.$queryRaw = jest.fn().mockImplementation((query: any) => {
+        const sql = Array.isArray(query?.strings) ? query.strings.join('?') : String(query);
+        queryCalls.push({ sql, values: Array.isArray(query?.values) ? query.values : [] });
+        if (sql.includes('SELECT "id", "extraFields"')) {
+          return Promise.resolve([
+            {
+              id: 'inv-1',
+              extraFields: {
+                rsvpDraft: {
+                  updatedAt: '2026-08-01T00:00:00.000Z',
+                  events: { 'se-1': { status: 'attending', customAnswers: { 'q-shuttle': '6:00 PM' } } },
+                },
+              },
+            },
+            {
+              id: 'inv-2',
+              extraFields: {
+                rsvpDraft: {
+                  updatedAt: '2026-08-01T00:00:00.000Z',
+                  events: { 'se-1': { status: 'attending', customAnswers: { 'q-shuttle': '5:30 PM' } } },
+                },
+              },
+            },
+            {
+              id: 'inv-3',
+              extraFields: {
+                rsvpDraft: {
+                  updatedAt: '2026-08-01T00:00:00.000Z',
+                  events: { 'se-1': { status: 'attending', customAnswers: { 'q-shuttle': '6:00 PM' } } },
+                },
+              },
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+      mockPrismaClient.$executeRaw = jest.fn().mockImplementation((query: any) => {
+        const sql = Array.isArray(query?.strings) ? query.strings.join('?') : String(query);
+        executeCalls.push({ sql, values: Array.isArray(query?.values) ? query.values : [] });
+        return Promise.resolve(2);
+      });
+
+      await service.update('se-1', {
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM'],
+          },
+        ],
+      } as any);
+
+      const draftLookupCall = queryCalls.find((c) => c.sql.includes('SELECT "id", "extraFields"'));
+      expect(draftLookupCall).toBeDefined();
+      expect(draftLookupCall!.sql).toContain('"extraFields" @>');
+      expect(draftLookupCall!.values).toContain(
+        JSON.stringify({ rsvpDraft: { events: { 'se-1': {} } } })
+      );
+
+      expect(executeCalls).toHaveLength(1);
+      expect(executeCalls[0].sql).toContain('FROM UNNEST(');
+      expect(executeCalls[0].sql).toContain('::text[]');
+      expect(executeCalls[0].sql).toContain('::jsonb[]');
+      expect(executeCalls[0].values).toContainEqual(['inv-1', 'inv-3']);
+    });
+
+    it('skips bulk draft $executeRaw UPDATE when no returned drafts mutate', async () => {
+      mockPrismaClient.subEvent.findUnique.mockResolvedValue({
+        id: 'se-1',
+        title: 'Evening Reception',
+        isPrivate: false,
+        mealOptions: [],
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM', '6:00 PM'],
+          },
+        ],
+      });
+      mockPrismaClient.subEvent.update.mockImplementation(({ where, data }: any) =>
+        Promise.resolve({ id: where.id, ...data })
+      );
+      mockPrismaClient.$queryRaw = jest.fn().mockImplementation((query: any) => {
+        const sql = Array.isArray(query?.strings) ? query.strings.join('?') : String(query);
+        if (sql.includes('SELECT "id", "extraFields"')) {
+          return Promise.resolve([
+            {
+              id: 'inv-1',
+              extraFields: {
+                rsvpDraft: {
+                  updatedAt: '2026-08-01T00:00:00.000Z',
+                  events: { 'se-1': { status: 'attending', customAnswers: { 'q-shuttle': '5:30 PM' } } },
+                },
+              },
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+      mockPrismaClient.$executeRaw = jest.fn().mockResolvedValue(0);
+
+      await service.update('se-1', {
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM'],
+          },
+        ],
+      } as any);
+
+      expect(mockPrismaClient.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('runs ORM fallback draft updates in bounded concurrent batches', async () => {
+      mockPrismaClient.subEvent.findUnique.mockResolvedValue({
+        id: 'se-1',
+        title: 'Evening Reception',
+        isPrivate: false,
+        mealOptions: [],
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM', '6:00 PM'],
+          },
+        ],
+      });
+      mockPrismaClient.subEvent.update.mockImplementation(({ where, data }: any) =>
+        Promise.resolve({ id: where.id, ...data })
+      );
+      mockPrismaClient.subEventRsvp = {
+        findMany: jest.fn().mockResolvedValue([]),
+        update: jest.fn(),
+      };
+
+      const invites = Array.from({ length: 60 }, (_, idx) => ({
+        id: `inv-batch-${idx + 1}`,
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-08-01T00:00:00.000Z',
+            events: {
+              'se-1': {
+                status: 'attending',
+                customAnswers: {
+                  'q-shuttle': idx < 55 ? '6:00 PM' : '5:30 PM',
+                },
+              },
+            },
+          },
+        },
+      }));
+
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const updatedIds: string[] = [];
+
+      mockPrismaClient.invitationCode = {
+        findMany: jest.fn().mockResolvedValue(invites),
+        update: jest.fn().mockImplementation(async ({ where }: any) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          updatedIds.push(where.id);
+          inFlight -= 1;
+          return { id: where.id };
+        }),
+      };
+
+      await service.update('se-1', {
+        customQuestions: [
+          {
+            id: 'q-shuttle',
+            prompt: 'Shuttle?',
+            type: 'choice',
+            required: false,
+            options: ['5:30 PM'],
+          },
+        ],
+      } as any);
+
+      expect(updatedIds).toHaveLength(55);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(25);
+    });
   });
 });

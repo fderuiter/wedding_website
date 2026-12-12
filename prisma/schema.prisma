@@ -299,6 +299,7 @@ model InvitationCode {
   @@index([guestName])
   @@index([tableId])
   @@index([partyTags], type: Gin)
+  @@index([extraFields], type: Gin)
 }
 
 model HouseholdMember {

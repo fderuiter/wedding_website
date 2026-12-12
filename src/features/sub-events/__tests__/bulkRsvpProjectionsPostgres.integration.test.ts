@@ -81,6 +81,22 @@ function createFallbackClientWithoutRaw(prismaClient: PrismaClient) {
   };
 }
 
+function normalizeExtraFieldsForParity(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return raw;
+  }
+  const cloned = { ...(raw as Record<string, unknown>) };
+  if (cloned.rsvpDraft && typeof cloned.rsvpDraft === 'object' && !Array.isArray(cloned.rsvpDraft)) {
+    const draft = { ...(cloned.rsvpDraft as Record<string, unknown>) };
+    if ('updatedAt' in draft) {
+      draft.hasUpdatedAt = Boolean(draft.updatedAt);
+      delete draft.updatedAt;
+    }
+    cloned.rsvpDraft = draft;
+  }
+  return cloned;
+}
+
 function normalizeInviteStateForParity(rows: any[]) {
   return rows.map((row) => ({
     id: row.id,
@@ -92,7 +108,7 @@ function normalizeInviteStateForParity(rows: any[]) {
     plusOneFirstName: row.plusOneFirstName,
     plusOneLastName: row.plusOneLastName,
     dietaryNotes: row.dietaryNotes,
-    extraFields: row.extraFields,
+    extraFields: normalizeExtraFieldsForParity(row.extraFields),
   }));
 }
 
@@ -117,6 +133,9 @@ function normalizeSnapshotStateForParity(rows: any[]) {
     if ('usedAt' in data) {
       data.hasUsedAt = Boolean(data.usedAt);
       delete data.usedAt;
+    }
+    if ('extraFields' in data) {
+      data.extraFields = normalizeExtraFieldsForParity(data.extraFields);
     }
     return {
       entityType: row.entityType,
@@ -348,7 +367,7 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
     expect(clearedGuest.extraFields).toEqual({ tableNote: 'Window seat' });
   }, 30_000);
 
-  it('executes <= 10 wire SQL statements under 5,000 ms for SubEventAdminService.update choice renames and SubEventAdminService.delete across 750 RSVPs, while skipping RSVP/InvitationCode queries on metadata-only edits', async () => {
+  it('executes <= 12 wire SQL statements (<= 10 data statements) under 5,000 ms for SubEventAdminService.update choice renames across 750 RSVPs and 750 rsvpDraft blobs and SubEventAdminService.delete, while skipping RSVP/InvitationCode queries on metadata-only edits', async () => {
     const adminService = new SubEventAdminService();
     adminService.repo.client = testPrisma;
 
@@ -396,6 +415,20 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
         guestName: `Household ${padded}`,
         used: true,
         usedAt: new Date('2026-07-01T12:00:00.000Z'),
+        extraFields: {
+          rsvpDraft: {
+            updatedAt: '2026-07-01T12:00:00.000Z',
+            events: {
+              [reception.id]: {
+                status: 'attending',
+                mealSelections: ['m-salmon'],
+                customAnswers: {
+                  'q-shuttle': idx % 2 === 0 ? 'Downtown 4:00 PM' : 'Driving myself',
+                },
+              },
+            },
+          },
+        },
       };
     });
     await testPrisma.invitationCode.createMany({ data: invites });
@@ -500,8 +533,8 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
     );
 
     expect(choiceRenameRun.elapsedMs).toBeLessThan(5000);
-    expect(choiceRenameRun.allStatements.length).toBeLessThanOrEqual(11);
-    expect(choiceRenameRun.dataStatements.length).toBeLessThanOrEqual(9);
+    expect(choiceRenameRun.allStatements.length).toBeLessThanOrEqual(12);
+    expect(choiceRenameRun.dataStatements.length).toBeLessThanOrEqual(10);
 
     const migratedRsvp = await testPrisma.subEventRsvp.findUniqueOrThrow({
       where: { id: 'rsvp-rec-1' },
@@ -511,12 +544,25 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
     const syncedHousehold = await testPrisma.invitationCode.findUniqueOrThrow({
       where: { id: 'inv-rsvp-0001' },
     });
-    expect((syncedHousehold.extraFields as Record<string, any>).customAnswersSummary).toBe(
+    const syncedExtra = syncedHousehold.extraFields as Record<string, any>;
+    expect(syncedExtra.customAnswersSummary).toBe(
       'Shuttle route?: Hotel Plaza 4:30 PM'
     );
-    expect((syncedHousehold.extraFields as Record<string, any>).mealSummary).toContain(
+    expect(syncedExtra.mealSummary).toContain(
       'Cedar Plank Salmon'
     );
+    expect(syncedExtra.rsvpDraft?.events?.[reception.id]?.customAnswers).toEqual({
+      'q-shuttle': 'Hotel Plaza 4:30 PM',
+    });
+
+    const unmutatedDraftHousehold = await testPrisma.invitationCode.findUniqueOrThrow({
+      where: { id: 'inv-rsvp-0002' },
+    });
+    const unmutatedExtra = unmutatedDraftHousehold.extraFields as Record<string, any>;
+    expect(unmutatedExtra.rsvpDraft?.events?.[reception.id]?.customAnswers).toEqual({
+      'q-shuttle': 'Driving myself',
+    });
+    expect(unmutatedExtra.rsvpDraft?.updatedAt).toBe('2026-07-01T12:00:00.000Z');
     expect(
       await testPrisma.snapshotVersion.count({
         where: { entityType: 'InvitationCode', author: 'AdminChoiceRename' },
@@ -554,7 +600,14 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
     });
     expect(singleEventHousehold.used).toBe(false);
     expect(singleEventHousehold.usedAt).toBeNull();
-    expect(singleEventHousehold.extraFields).toEqual({});
+    const singleEventExtra = singleEventHousehold.extraFields as Record<string, any>;
+    expect(singleEventExtra.attendanceStatus).toBeUndefined();
+    expect(singleEventExtra.eventRsvps).toBeUndefined();
+    expect(singleEventExtra.mealSummary).toBeUndefined();
+    expect(singleEventExtra.customAnswersSummary).toBeUndefined();
+    expect(singleEventExtra.rsvpDraft?.events?.[reception.id]?.customAnswers).toEqual({
+      'q-shuttle': 'Driving myself',
+    });
   }, 30_000);
 
   it('maintains exact database and return-value parity between $executeRaw path and mocked-client fallback path', async () => {
@@ -603,7 +656,19 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
             plusOneFirstName: 'Alex',
             plusOneLastName: 'Partner',
             dietaryNotes: 'No shellfish',
-            extraFields: { customGuestTag: 'bridal-table' },
+            extraFields: {
+              customGuestTag: 'bridal-table',
+              rsvpDraft: {
+                updatedAt: '2026-05-10T00:00:00.000Z',
+                events: {
+                  'se-parity-private': {
+                    status: 'attending',
+                    mealSelections: ['m-1'],
+                    customAnswers: { 'q-1': 'Valet Yes' },
+                  },
+                },
+              },
+            },
           },
           {
             id: 'inv-p-2',
@@ -613,7 +678,18 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
             usedAt: null,
             plusOneAllocations: 0,
             dietaryNotes: null,
-            extraFields: {},
+            extraFields: {
+              rsvpDraft: {
+                updatedAt: '2026-05-10T00:00:00.000Z',
+                events: {
+                  'se-parity-private': {
+                    status: 'attending',
+                    mealSelections: ['m-1'],
+                    customAnswers: { 'q-1': 'Valet No' },
+                  },
+                },
+              },
+            },
           },
           {
             id: 'inv-p-3',
