@@ -33010,6 +33010,7 @@
                           "enum": [
                             "failed",
                             "sent",
+                            "queued",
                             "skipped_no_email",
                             "skipped_unconfigured"
                           ]

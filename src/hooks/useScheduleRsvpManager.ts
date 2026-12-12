@@ -2071,6 +2071,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     const status = rec.status;
     if (
       status !== 'sent' &&
+      status !== 'queued' &&
       status !== 'skipped_no_email' &&
       status !== 'skipped_unconfigured' &&
       status !== 'failed'

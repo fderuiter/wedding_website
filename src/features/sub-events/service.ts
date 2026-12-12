@@ -53,6 +53,7 @@ import {
   normalizeCustomAnswers,
   normalizePlusOneNames,
 } from './schemas';
+import type { InvitationWithReceiptData } from './notifications';
 
 export interface ScheduleEventWithRsvp {
   id: string;
@@ -1157,18 +1158,25 @@ export class SubEventService {
     code: string,
     submissions: SubEventRsvpSubmissionItem[],
     now: Date = new Date(),
-    options?: { partyMembers?: SubEventRsvpPartyMemberUpdate[] }
+    options?: {
+      partyMembers?: SubEventRsvpPartyMemberUpdate[];
+      onReceiptSnapshot?: (snapshot: InvitationWithReceiptData) => void;
+    }
   ) {
     if (!code || typeof code !== 'string') {
       throw new ApiError(401, 'Invitation code is required.');
     }
 
+    const normalizedCode = code.trim().toUpperCase();
     const hydrated = this.getHydratedInvitation(code);
     const invite =
       hydrated && hydrated.id
         ? {
           id: hydrated.id,
+          code: hydrated.code,
           guestName: hydrated.guestName,
+          householdName: hydrated.householdName,
+          email: hydrated.email,
           plusOneAllocations: hydrated.plusOneAllocations,
           partyTags: hydrated.partyTags,
           used: hydrated.used,
@@ -1180,10 +1188,13 @@ export class SubEventService {
           isSample: false,
         }
         : await this.client.invitationCode.findUnique({
-          where: { code: code.trim().toUpperCase(), isSample: false },
+          where: { code: normalizedCode, isSample: false },
           select: {
             id: true,
+            code: true,
             guestName: true,
+            householdName: true,
+            email: true,
             plusOneAllocations: true,
             partyTags: true,
             used: true,
@@ -1217,6 +1228,8 @@ export class SubEventService {
           SELECT
             se."id",
             se."title",
+            se."startTime",
+            se."locationName",
             se."isPrivate",
             se."mealOptions",
             se."customQuestions",
@@ -1877,6 +1890,7 @@ export class SubEventService {
     }
 
     let syncedHydrationPatch: Partial<HydratedGuestInvitation> | null = null;
+    let receiptSnapshot: InvitationWithReceiptData | null = null;
 
     // Execute all upsert operations and InvitationCode sync within a single Prisma transaction
     const hasRelationalSubmission = normalizedSubmissions.some((s) => Array.isArray(s.memberRsvps));
@@ -2011,6 +2025,7 @@ export class SubEventService {
                   'id', se."id",
                   'title', se."title",
                   'startTime', se."startTime",
+                  'locationName', se."locationName",
                   'mealOptions', se."mealOptions",
                   'customQuestions', se."customQuestions"
                 )
@@ -2297,6 +2312,100 @@ export class SubEventService {
         }
       }
 
+      const upsertedBySubEventForReceipt = new Map<string, any>();
+      for (const rec of upserted) {
+        if (rec?.subEventId) {
+          upsertedBySubEventForReceipt.set(rec.subEventId, rec);
+        }
+      }
+
+      const mergedByEvent = new Map<string, any>(priorByEvent);
+      for (const item of normalizedSubmissions) {
+        const prevRow = mergedByEvent.get(item.subEventId);
+        const resolvedMemberRsvps =
+          item.memberRsvps ?? upsertedBySubEventForReceipt.get(item.subEventId)?.memberRsvps;
+        mergedByEvent.set(item.subEventId, {
+          ...(prevRow || {}),
+          subEventId: item.subEventId,
+          status: item.status,
+          plusOneCount: item.plusOneCount,
+          dietaryNotes: item.dietaryNotes,
+          mealSelections: item.mealSelections,
+          customAnswers: item.customAnswers,
+          plusOneNames: item.plusOneNames,
+          ...(resolvedMemberRsvps ? { memberRsvps: resolvedMemberRsvps } : {}),
+          subEvent: prevRow?.subEvent ?? subEventMap.get(item.subEventId),
+        });
+      }
+
+      const effectiveRsvps = Array.from(mergedByEvent.values()).sort((a, b) => {
+        const aEvt = a.subEvent ?? subEventMap.get(a.subEventId);
+        const bEvt = b.subEvent ?? subEventMap.get(b.subEventId);
+        const aTime = aEvt?.startTime ? new Date(aEvt.startTime).getTime() : Number.MAX_SAFE_INTEGER;
+        const bTime = bEvt?.startTime ? new Date(bEvt.startTime).getTime() : Number.MAX_SAFE_INTEGER;
+        if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) {
+          return aTime - bTime;
+        }
+        const aTitle = typeof aEvt?.title === 'string' ? aEvt.title : '';
+        const bTitle = typeof bEvt?.title === 'string' ? bEvt.title : '';
+        if (aTitle !== bTitle) return aTitle.localeCompare(bTitle);
+        return String(a.subEventId ?? '').localeCompare(String(b.subEventId ?? ''));
+      });
+
+      const primaryMember =
+        householdMembers.find((m) => m.role === 'PRIMARY') ?? householdMembers[0] ?? null;
+
+      if (typeof options?.onReceiptSnapshot === 'function') {
+        const resolvedInviteCode =
+          'code' in invite && typeof invite.code === 'string' && invite.code
+            ? invite.code
+            : normalizedCode;
+        receiptSnapshot = {
+          id: invite.id,
+          code: resolvedInviteCode,
+          guestName:
+            options?.partyMembers && primaryMember?.fullName
+              ? primaryMember.fullName
+              : invite.guestName,
+          householdName: 'householdName' in invite ? (invite.householdName ?? null) : null,
+          email:
+            primaryEmailUpdated && primaryMember
+              ? (primaryMember.email ?? null)
+              : ('email' in invite ? (invite.email ?? null) : null),
+          members: householdMembers.map((m) => ({
+            id: m.id,
+            fullName: m.fullName,
+            role: m.role,
+            email: m.email ?? null,
+          })),
+          subEventRsvps: effectiveRsvps.map((r) => {
+            const evtObj = r.subEvent ?? subEventMap.get(r.subEventId) ?? null;
+            return {
+              subEventId: r.subEventId,
+              status: r.status,
+              plusOneCount: r.plusOneCount,
+              mealSelections: r.mealSelections,
+              subEvent: evtObj
+                ? {
+                  id: evtObj.id,
+                  title: evtObj.title,
+                  startTime: evtObj.startTime ?? null,
+                  locationName: evtObj.locationName ?? null,
+                  mealOptions: evtObj.mealOptions,
+                }
+                : null,
+              memberRsvps: Array.isArray(r.memberRsvps)
+                ? r.memberRsvps.map((mr: any) => ({
+                  householdMemberId: mr.householdMemberId,
+                  status: mr.status,
+                  mealOptionId: mr.mealOptionId ?? null,
+                }))
+                : [],
+            };
+          }),
+        };
+      }
+
       if (typeof tx.invitationCode?.update === 'function') {
         const hasProjectedInviteFields =
           'used' in invite ||
@@ -2338,36 +2447,6 @@ export class SubEventService {
                 })
                 : null;
 
-        const mergedByEvent = new Map<string, any>(priorByEvent);
-        for (const item of normalizedSubmissions) {
-          const prevRow = mergedByEvent.get(item.subEventId);
-          mergedByEvent.set(item.subEventId, {
-            ...(prevRow || {}),
-            subEventId: item.subEventId,
-            status: item.status,
-            plusOneCount: item.plusOneCount,
-            dietaryNotes: item.dietaryNotes,
-            mealSelections: item.mealSelections,
-            customAnswers: item.customAnswers,
-            plusOneNames: item.plusOneNames,
-            ...(item.memberRsvps ? { memberRsvps: item.memberRsvps } : {}),
-            subEvent: prevRow?.subEvent ?? subEventMap.get(item.subEventId),
-          });
-        }
-
-        const effectiveRsvps = Array.from(mergedByEvent.values()).sort((a, b) => {
-          const aEvt = a.subEvent ?? subEventMap.get(a.subEventId);
-          const bEvt = b.subEvent ?? subEventMap.get(b.subEventId);
-          const aTime = aEvt?.startTime ? new Date(aEvt.startTime).getTime() : Number.MAX_SAFE_INTEGER;
-          const bTime = bEvt?.startTime ? new Date(bEvt.startTime).getTime() : Number.MAX_SAFE_INTEGER;
-          if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) {
-            return aTime - bTime;
-          }
-          const aTitle = typeof aEvt?.title === 'string' ? aEvt.title : '';
-          const bTitle = typeof bEvt?.title === 'string' ? bEvt.title : '';
-          if (aTitle !== bTitle) return aTitle.localeCompare(bTitle);
-          return String(a.subEventId ?? '').localeCompare(String(b.subEventId ?? ''));
-        });
         const hasAttending = effectiveRsvps.some((r) => r.status === 'attending');
         const hasDeclined = effectiveRsvps.some((r) => r.status === 'declined');
         const attendanceStatus: 'attending' | 'declined' | 'pending' = hasAttending
@@ -2671,8 +2750,6 @@ export class SubEventService {
           }
         }
 
-        const primaryMember =
-          householdMembers.find((m) => m.role === 'PRIMARY') ?? householdMembers[0] ?? null;
         if (primaryPhoneUpdated && primaryMember) {
           if (primaryMember.phone) {
             cleanedExtra.phone = primaryMember.phone;
@@ -2752,6 +2829,10 @@ export class SubEventService {
 
     if (syncedHydrationPatch && this.client === prisma) {
       updateHydratedGuestInvitation(code, syncedHydrationPatch);
+    }
+
+    if (receiptSnapshot && typeof options?.onReceiptSnapshot === 'function') {
+      options.onReceiptSnapshot(receiptSnapshot);
     }
 
     return results;

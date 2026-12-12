@@ -193,4 +193,59 @@ describe('RsvpConfirmationReceiptCard calendar export', () => {
     );
     expect(screen.queryByTestId('rsvp-receipt-export-ics-button')).not.toBeInTheDocument();
   });
+
+  it('renders queued confirmation email subtitle with and without maskedEmail', () => {
+    const queuedWithEmail: RsvpSubmissionReceipt = {
+      ...attendingReceipt,
+      emailReceipt: {
+        status: 'queued',
+        maskedEmail: 'e***a@example.com',
+      },
+    };
+
+    const { rerender } = render(
+      <RsvpConfirmationReceiptCard
+        surfaceId="test"
+        receipt={queuedWithEmail}
+        events={baseEvents}
+        effectiveTimezone="America/Chicago"
+        showAddToCalendar
+        isCollapsed={false}
+        onToggleCollapse={jest.fn()}
+        onEditResponses={jest.fn()}
+        cardRef={createRef()}
+        headingRef={createRef()}
+      />
+    );
+
+    expect(screen.getByTestId('rsvp-receipt-email-status')).toHaveTextContent(
+      'Confirmation email is being sent to e***a@example.com'
+    );
+
+    const queuedWithoutEmail: RsvpSubmissionReceipt = {
+      ...attendingReceipt,
+      emailReceipt: {
+        status: 'queued',
+      },
+    };
+
+    rerender(
+      <RsvpConfirmationReceiptCard
+        surfaceId="test"
+        receipt={queuedWithoutEmail}
+        events={baseEvents}
+        effectiveTimezone="America/Chicago"
+        showAddToCalendar
+        isCollapsed={false}
+        onToggleCollapse={jest.fn()}
+        onEditResponses={jest.fn()}
+        cardRef={createRef()}
+        headingRef={createRef()}
+      />
+    );
+
+    expect(screen.getByTestId('rsvp-receipt-email-status')).toHaveTextContent(
+      'Confirmation email is being sent'
+    );
+  });
 });

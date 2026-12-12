@@ -6,6 +6,7 @@ import {
   sendRsvpConfirmationEmail,
   SubEventRsvpBatchSubmissionSchema,
   SubEventRsvpSubmissionItemSchema,
+  type InvitationWithReceiptData,
   type RsvpEmailReceipt,
   type SubEventRsvpPartyMemberUpdate,
 } from '@/features/sub-events';
@@ -41,16 +42,24 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     throw new ApiError(400, 'Invalid RSVP payload format. Expected { subEventId, status } or { rsvps: [...] }.');
   }
 
-  const updatedRsvps =
-    partyMembers && partyMembers.length > 0
-      ? await subEventService.submitSubEventRsvps(session.code, submissions, undefined, {
-        partyMembers,
-      })
-      : await subEventService.submitSubEventRsvps(session.code, submissions);
+  let receiptSnapshot: InvitationWithReceiptData | undefined;
+  const updatedRsvps = await subEventService.submitSubEventRsvps(
+    session.code,
+    submissions,
+    undefined,
+    {
+      ...(partyMembers && partyMembers.length > 0 ? { partyMembers } : {}),
+      onReceiptSnapshot: (snapshot) => {
+        receiptSnapshot = snapshot;
+      },
+    }
+  );
 
   const emailReceipt: RsvpEmailReceipt = await sendRsvpConfirmationEmail({
     invitationCode: session.code,
     submittedRsvps: updatedRsvps,
+    receiptSnapshot,
+    deliveryMode: 'after',
   }).catch(() => ({ status: 'failed' as const }));
 
   return NextResponse.json({

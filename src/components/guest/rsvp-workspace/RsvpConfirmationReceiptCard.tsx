@@ -30,6 +30,10 @@ function getEmailReceiptSubtitle(receipt: RsvpSubmissionReceipt): string | null 
       return email.maskedEmail
         ? `Confirmation email sent to ${email.maskedEmail}`
         : 'Confirmation email sent';
+    case 'queued':
+      return email.maskedEmail
+        ? `Confirmation email is being sent to ${email.maskedEmail}`
+        : 'Confirmation email is being sent';
     case 'skipped_no_email':
       return 'No email address on file — use Print Receipt to keep a copy';
     case 'skipped_unconfigured':

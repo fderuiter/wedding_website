@@ -1,3 +1,4 @@
+import { after } from 'next/server';
 import { getAppConfig } from '@/lib/config';
 import { logger } from '@/lib/logger';
 import { prisma } from '@/lib/prisma';
@@ -11,6 +12,7 @@ import { normalizeMealOptions } from '@/utils/rsvpPrompts';
 
 type RsvpEmailReceiptStatusCode =
   | 'sent'
+  | 'queued'
   | 'skipped_no_email'
   | 'skipped_unconfigured'
   | 'failed';
@@ -75,7 +77,7 @@ interface SubmittedRsvpSnapshot {
   }>;
 }
 
-interface InvitationWithReceiptData {
+export interface InvitationWithReceiptData {
   id: string;
   code: string;
   guestName: string;
@@ -111,6 +113,8 @@ export interface SendRsvpConfirmationEmailParams {
   invitationCode: string;
   submittedRsvps?: SubmittedRsvpSnapshot[];
   config?: Record<string, unknown> | null;
+  receiptSnapshot?: InvitationWithReceiptData | null;
+  deliveryMode?: 'inline' | 'after';
 }
 
 /**
@@ -120,7 +124,12 @@ export interface SendRsvpConfirmationEmailParams {
 export async function sendRsvpConfirmationEmail(
   params: SendRsvpConfirmationEmailParams
 ): Promise<RsvpEmailReceipt> {
-  const { invitationCode, submittedRsvps = [] } = params;
+  const {
+    invitationCode,
+    submittedRsvps = [],
+    receiptSnapshot,
+    deliveryMode = 'inline',
+  } = params;
 
   try {
     const activeConfig =
@@ -132,20 +141,22 @@ export async function sendRsvpConfirmationEmail(
     }
 
     const normalizedCode = invitationCode.trim().toUpperCase();
-    const invite = (await prisma.invitationCode.findFirst({
-      where: { code: normalizedCode },
-      include: {
-        members: {
-          orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
-        },
-        subEventRsvps: {
-          include: {
-            subEvent: true,
-            memberRsvps: true,
+    const invite =
+      receiptSnapshot ??
+      ((await prisma.invitationCode.findFirst({
+        where: { code: normalizedCode },
+        include: {
+          members: {
+            orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }],
+          },
+          subEventRsvps: {
+            include: {
+              subEvent: true,
+              memberRsvps: true,
+            },
           },
         },
-      },
-    })) as InvitationWithReceiptData | null;
+      })) as InvitationWithReceiptData | null);
 
     if (!invite) {
       return { status: 'skipped_no_email' };
@@ -160,87 +171,104 @@ export async function sendRsvpConfirmationEmail(
       return { status: 'skipped_no_email' };
     }
 
-    const { MultiChannelMessagingProvider, escapeHtmlEntities, sanitizeEmailSubject } =
-      await preloadBroadcastMessagingHelpers();
+    const maskedEmail = maskEmailAddress(candidateEmail);
 
-    const coupleNames =
-      typeof activeConfig?.coupleNames === 'string' && activeConfig.coupleNames.trim()
-        ? activeConfig.coupleNames.trim()
-        : 'Wedding';
-    const timezone =
-      typeof activeConfig?.timezone === 'string' && activeConfig.timezone.trim()
-        ? activeConfig.timezone.trim()
-        : 'UTC';
-    const householdLabel = (invite.householdName || invite.guestName || 'Guest').trim();
+    const deliverEmail = async (): Promise<RsvpEmailReceipt> => {
+      try {
+        const { MultiChannelMessagingProvider, escapeHtmlEntities, sanitizeEmailSubject } =
+          await preloadBroadcastMessagingHelpers();
 
-    const memberNameById = new Map(orderedMembers.map((m) => [m.id, m.fullName.trim() || 'Guest']));
-    const submittedByEventId = new Map(
-      submittedRsvps
-        .filter((r) => typeof r?.subEventId === 'string')
-        .map((r) => [r.subEventId as string, r])
-    );
+        const coupleNames =
+          typeof activeConfig?.coupleNames === 'string' && activeConfig.coupleNames.trim()
+            ? activeConfig.coupleNames.trim()
+            : 'Wedding';
+        const timezone =
+          typeof activeConfig?.timezone === 'string' && activeConfig.timezone.trim()
+            ? activeConfig.timezone.trim()
+            : 'UTC';
+        const householdLabel = (invite.householdName || invite.guestName || 'Guest').trim();
 
-    const savedEventRsvps = Array.isArray(invite.subEventRsvps)
-      ? invite.subEventRsvps
-        .filter((r) => r.status === 'attending' || r.status === 'declined' || submittedByEventId.has(r.subEventId))
-        .sort((a, b) => {
-          const aTime = a.subEvent?.startTime ? new Date(a.subEvent.startTime).getTime() : Number.MAX_SAFE_INTEGER;
-          const bTime = b.subEvent?.startTime ? new Date(b.subEvent.startTime).getTime() : Number.MAX_SAFE_INTEGER;
-          return aTime - bTime;
-        })
-      : [];
+        const memberNameById = new Map(
+          orderedMembers.map((m) => [m.id, m.fullName.trim() || 'Guest'])
+        );
+        const submittedByEventId = new Map(
+          submittedRsvps
+            .filter((r) => typeof r?.subEventId === 'string')
+            .map((r) => [r.subEventId as string, r])
+        );
 
-    const eventRowsHtml = savedEventRsvps
-      .map((evRsvp) => {
-        const title = escapeHtmlEntities(evRsvp.subEvent?.title || 'Wedding Event');
-        const dateText = formatEventDateForEmail(evRsvp.subEvent?.startTime, timezone);
-        const locationText = evRsvp.subEvent?.locationName?.trim() || '';
-        const metaText = escapeHtmlEntities([dateText, locationText].filter(Boolean).join(' · '));
-        const mealOptions = normalizeMealOptions(evRsvp.subEvent?.mealOptions);
-        const mealMap = new Map(mealOptions.map((m) => [m.id, m.label]));
-
-        const memberRows =
-          Array.isArray(evRsvp.memberRsvps) && evRsvp.memberRsvps.length > 0
-            ? evRsvp.memberRsvps
-            : submittedByEventId.get(evRsvp.subEventId)?.memberRsvps ?? [];
-
-        let summaryHtml = '';
-        if (memberRows.length > 0) {
-          const items = memberRows
-            .map((mr) => {
-              const memberName = escapeHtmlEntities(
-                memberNameById.get(mr.householdMemberId) || 'Household Member'
-              );
-              const statusLabel =
-                mr.status === 'attending'
-                  ? 'Attending'
-                  : mr.status === 'declined'
-                    ? 'Declined'
-                    : 'Pending';
-              const mealLabel =
-                mr.status === 'attending' && mr.mealOptionId
-                  ? mealMap.get(mr.mealOptionId) || mr.mealOptionId
-                  : null;
-              const mealSuffix = mealLabel ? ` — ${escapeHtmlEntities(mealLabel)}` : '';
-              return `<li style="margin:2px 0;"><strong>${memberName}:</strong> ${statusLabel}${mealSuffix}</li>`;
+        const savedEventRsvps = Array.isArray(invite.subEventRsvps)
+          ? invite.subEventRsvps
+            .filter(
+              (r) =>
+                r.status === 'attending' ||
+                  r.status === 'declined' ||
+                  submittedByEventId.has(r.subEventId)
+            )
+            .sort((a, b) => {
+              const aTime = a.subEvent?.startTime
+                ? new Date(a.subEvent.startTime).getTime()
+                : Number.MAX_SAFE_INTEGER;
+              const bTime = b.subEvent?.startTime
+                ? new Date(b.subEvent.startTime).getTime()
+                : Number.MAX_SAFE_INTEGER;
+              return aTime - bTime;
             })
-            .join('');
-          summaryHtml = `<ul style="margin:6px 0 0 18px;padding:0;color:#374151;font-size:14px;">${items}</ul>`;
-        } else {
-          const statusLabel = evRsvp.status === 'attending' ? 'Attending' : 'Declined';
-          const legacyMeals = Array.isArray(evRsvp.mealSelections)
-            ? evRsvp.mealSelections
-              .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-              .map((id) => mealMap.get(id) || id)
-            : [];
-          const mealSuffix =
-            evRsvp.status === 'attending' && legacyMeals.length > 0
-              ? ` — ${escapeHtmlEntities(legacyMeals.join(', '))}`
-              : '';
-          summaryHtml = `<p style="margin:6px 0 0;color:#374151;font-size:14px;">${statusLabel}${mealSuffix}</p>`;
-        }
+          : [];
 
-        return `
+        const eventRowsHtml = savedEventRsvps
+          .map((evRsvp) => {
+            const title = escapeHtmlEntities(evRsvp.subEvent?.title || 'Wedding Event');
+            const dateText = formatEventDateForEmail(evRsvp.subEvent?.startTime, timezone);
+            const locationText = evRsvp.subEvent?.locationName?.trim() || '';
+            const metaText = escapeHtmlEntities(
+              [dateText, locationText].filter(Boolean).join(' · ')
+            );
+            const mealOptions = normalizeMealOptions(evRsvp.subEvent?.mealOptions);
+            const mealMap = new Map(mealOptions.map((m) => [m.id, m.label]));
+
+            const memberRows =
+              Array.isArray(evRsvp.memberRsvps) && evRsvp.memberRsvps.length > 0
+                ? evRsvp.memberRsvps
+                : submittedByEventId.get(evRsvp.subEventId)?.memberRsvps ?? [];
+
+            let summaryHtml = '';
+            if (memberRows.length > 0) {
+              const items = memberRows
+                .map((mr) => {
+                  const memberName = escapeHtmlEntities(
+                    memberNameById.get(mr.householdMemberId) || 'Household Member'
+                  );
+                  const statusLabel =
+                    mr.status === 'attending'
+                      ? 'Attending'
+                      : mr.status === 'declined'
+                        ? 'Declined'
+                        : 'Pending';
+                  const mealLabel =
+                    mr.status === 'attending' && mr.mealOptionId
+                      ? mealMap.get(mr.mealOptionId) || mr.mealOptionId
+                      : null;
+                  const mealSuffix = mealLabel ? ` — ${escapeHtmlEntities(mealLabel)}` : '';
+                  return `<li style="margin:2px 0;"><strong>${memberName}:</strong> ${statusLabel}${mealSuffix}</li>`;
+                })
+                .join('');
+              summaryHtml = `<ul style="margin:6px 0 0 18px;padding:0;color:#374151;font-size:14px;">${items}</ul>`;
+            } else {
+              const statusLabel = evRsvp.status === 'attending' ? 'Attending' : 'Declined';
+              const legacyMeals = Array.isArray(evRsvp.mealSelections)
+                ? evRsvp.mealSelections
+                  .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+                  .map((id) => mealMap.get(id) || id)
+                : [];
+              const mealSuffix =
+                evRsvp.status === 'attending' && legacyMeals.length > 0
+                  ? ` — ${escapeHtmlEntities(legacyMeals.join(', '))}`
+                  : '';
+              summaryHtml = `<p style="margin:6px 0 0;color:#374151;font-size:14px;">${statusLabel}${mealSuffix}</p>`;
+            }
+
+            return `
           <tr>
             <td style="padding:12px 0;border-bottom:1px solid #e5e7eb;">
               <div style="font-weight:600;font-size:15px;color:#111827;">${title}</div>
@@ -249,11 +277,11 @@ export async function sendRsvpConfirmationEmail(
             </td>
           </tr>
         `;
-      })
-      .join('');
+          })
+          .join('');
 
-    const subject = sanitizeEmailSubject(`${coupleNames} — RSVP Confirmation Receipt`);
-    const body = `<!doctype html>
+        const subject = sanitizeEmailSubject(`${coupleNames} — RSVP Confirmation Receipt`);
+        const body = `<!doctype html>
 <html lang="en">
   <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#faf9f6;color:#111827;margin:0;padding:24px;">
     <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;">
@@ -273,32 +301,59 @@ export async function sendRsvpConfirmationEmail(
   </body>
 </html>`;
 
-    const messagingProvider = new MultiChannelMessagingProvider(activeConfig);
-    const result = await messagingProvider.sendEmail({
-      to: candidateEmail,
-      subject,
-      body,
-      isHtml: true,
-      format: 'html',
-    });
+        const messagingProvider = new MultiChannelMessagingProvider(activeConfig);
+        const result = await messagingProvider.sendEmail({
+          to: candidateEmail,
+          subject,
+          body,
+          isHtml: true,
+          format: 'html',
+        });
 
-    if (!result.success) {
-      logger.warn('Failed to send RSVP confirmation receipt email', {
-        invitationCodeId: invite.id,
-        provider: String(activeConfig?.emailProvider || 'smtp').toLowerCase(),
-        reason: sanitizeEmailFailureReason(
-          result.error,
-          [candidateEmail, invite.guestName, invite.code],
-          240,
-        ),
-      });
-      return { status: 'failed' };
+        if (!result.success) {
+          logger.warn('Failed to send RSVP confirmation receipt email', {
+            invitationCodeId: invite.id,
+            provider: String(activeConfig?.emailProvider || 'smtp').toLowerCase(),
+            reason: sanitizeEmailFailureReason(
+              result.error,
+              [candidateEmail, invite.guestName, invite.code],
+              240,
+            ),
+          });
+          return { status: 'failed' };
+        }
+
+        return {
+          status: 'sent',
+          maskedEmail,
+        };
+      } catch (err: unknown) {
+        logger.warn('Unexpected error sending RSVP confirmation receipt email', {
+          reason: sanitizeEmailFailureReason(
+            err,
+            [candidateEmail, invite.guestName, invite.code, invitationCode],
+            240,
+          ),
+        });
+        return { status: 'failed' };
+      }
+    };
+
+    if (deliveryMode === 'after' && typeof after === 'function') {
+      try {
+        after(async () => {
+          await deliverEmail();
+        });
+        return {
+          status: 'queued',
+          maskedEmail,
+        };
+      } catch {
+        // Fall back to inline delivery when called outside an active Next.js request scope
+      }
     }
 
-    return {
-      status: 'sent',
-      maskedEmail: maskEmailAddress(candidateEmail),
-    };
+    return await deliverEmail();
   } catch (err: unknown) {
     logger.warn('Unexpected error sending RSVP confirmation receipt email', {
       reason: sanitizeEmailFailureReason(err, [invitationCode], 240),

@@ -585,7 +585,10 @@ describe('SubEventService', () => {
         where: { code: 'SMITH2026', isSample: false },
         select: {
           id: true,
+          code: true,
           guestName: true,
+          householdName: true,
+          email: true,
           plusOneAllocations: true,
           partyTags: true,
           used: true,
@@ -596,6 +599,84 @@ describe('SubEventService', () => {
           extraFields: true,
         },
       });
+    });
+
+    it('emits receipt snapshot via onReceiptSnapshot after transaction commits', async () => {
+      mockPrisma.invitationCode.findUnique.mockResolvedValue({
+        id: 'inv-snap-1',
+        code: 'SNAP26',
+        guestName: 'Elena Rivera',
+        householdName: 'The Rivera Family',
+        email: 'elena@example.com',
+        plusOneAllocations: 0,
+        partyTags: [],
+        used: false,
+        usedAt: null,
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        dietaryNotes: null,
+        extraFields: null,
+      });
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-dinner',
+          title: 'Wedding Reception',
+          startTime: new Date('2026-10-17T23:00:00.000Z'),
+          locationName: 'Grand Conservatory',
+          isPrivate: false,
+          mealOptions: [{ id: 'meal-salmon', label: 'Herb-Crusted Salmon', dietaryTags: [] }],
+          customQuestions: [],
+          accesses: [],
+        },
+      ]);
+      mockPrisma.subEventRsvp.upsert.mockResolvedValue({
+        id: 'rsvp-snap-1',
+        subEventId: 'se-dinner',
+        invitationCodeId: 'inv-snap-1',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        mealSelections: ['meal-salmon'],
+      });
+
+      const onReceiptSnapshot = jest.fn();
+      const results = await service.submitSubEventRsvps(
+        'SNAP26',
+        [
+          {
+            subEventId: 'se-dinner',
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            mealSelections: ['meal-salmon'],
+          },
+        ],
+        new Date('2026-06-01T12:00:00.000Z'),
+        { onReceiptSnapshot }
+      );
+
+      expect(results).toHaveLength(1);
+      expect(onReceiptSnapshot).toHaveBeenCalledTimes(1);
+      expect(onReceiptSnapshot).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'inv-snap-1',
+          code: 'SNAP26',
+          guestName: 'Elena Rivera',
+          householdName: 'The Rivera Family',
+          email: 'elena@example.com',
+          subEventRsvps: [
+            expect.objectContaining({
+              subEventId: 'se-dinner',
+              status: 'attending',
+              subEvent: expect.objectContaining({
+                id: 'se-dinner',
+                title: 'Wedding Reception',
+                locationName: 'Grand Conservatory',
+              }),
+            }),
+          ],
+        })
+      );
     });
 
     it('returns an empty array immediately if submission list is empty', async () => {

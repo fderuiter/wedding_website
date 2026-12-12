@@ -93,14 +93,21 @@ describe('POST /api/rsvp Route', () => {
     expect(json.success).toBe(true);
     expect(json.data).toHaveLength(1);
     expect(json.data[0].status).toBe('attending');
-    expect(mockSubmitSubEventRsvps).toHaveBeenCalledWith('VALIDCODE', [
+    expect(mockSubmitSubEventRsvps).toHaveBeenCalledWith(
+      'VALIDCODE',
+      [
+        {
+          subEventId: 'se-1',
+          status: 'attending',
+          plusOneCount: 1,
+          dietaryNotes: 'Gluten-free',
+        },
+      ],
+      undefined,
       {
-        subEventId: 'se-1',
-        status: 'attending',
-        plusOneCount: 1,
-        dietaryNotes: 'Gluten-free',
-      },
-    ]);
+        onReceiptSnapshot: expect.any(Function),
+      }
+    );
   });
 
   it('returns 400 when plusOneCount exceeds guest allocation or targets read-only fallback', async () => {
@@ -422,7 +429,84 @@ describe('POST /api/rsvp Route', () => {
             dietaryNotes: 'Vegetarian',
           },
         ],
+        onReceiptSnapshot: expect.any(Function),
       }
     );
+  });
+
+  it('captures receiptSnapshot from submitSubEventRsvps and passes deliveryMode: after to sendRsvpConfirmationEmail', async () => {
+    mockGetGuestInviteSession.mockResolvedValue({
+      code: 'SNAP26',
+      guestName: 'Elena Rivera',
+    });
+
+    const emittedSnapshot = {
+      id: 'inv-snap',
+      code: 'SNAP26',
+      guestName: 'Elena Rivera',
+      householdName: 'The Rivera Family',
+      email: 'elena@example.com',
+      members: [
+        { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY', email: 'elena@example.com' },
+      ],
+      subEventRsvps: [
+        {
+          subEventId: 'se-1',
+          status: 'attending',
+          subEvent: {
+            id: 'se-1',
+            title: 'Wedding Ceremony',
+            startTime: '2026-10-17T20:00:00.000Z',
+            locationName: 'Conservatory',
+          },
+          memberRsvps: [{ householdMemberId: 'm-1', status: 'attending', mealOptionId: null }],
+        },
+      ],
+    };
+
+    const savedRows = [
+      {
+        id: 'rsvp-1',
+        subEventId: 'se-1',
+        invitationCodeId: 'inv-snap',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ];
+
+    mockSubmitSubEventRsvps.mockImplementationOnce(async (_code, _subs, _now, options) => {
+      options?.onReceiptSnapshot?.(emittedSnapshot);
+      return savedRows;
+    });
+    mockSendRsvpConfirmationEmail.mockResolvedValueOnce({
+      status: 'queued',
+      maskedEmail: 'e***a@example.com',
+    });
+
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subEventId: 'se-1', status: 'attending' }),
+      }),
+      {}
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(json.emailReceipt).toEqual({
+      status: 'queued',
+      maskedEmail: 'e***a@example.com',
+    });
+    expect(mockSendRsvpConfirmationEmail).toHaveBeenCalledWith({
+      invitationCode: 'SNAP26',
+      submittedRsvps: savedRows,
+      receiptSnapshot: emittedSnapshot,
+      deliveryMode: 'after',
+    });
   });
 });

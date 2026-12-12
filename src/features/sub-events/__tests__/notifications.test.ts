@@ -1,8 +1,12 @@
+import { after } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import { logger } from '@/lib/logger';
 import { MultiChannelMessagingProvider } from '@/features/broadcast';
-import { sendRsvpConfirmationEmail } from '../notifications';
+import {
+  sendRsvpConfirmationEmail,
+  type InvitationWithReceiptData,
+} from '../notifications';
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
@@ -234,6 +238,245 @@ describe('RSVP confirmation email notifications', () => {
         submittedRsvps: [],
       });
       expect(resThrown).toEqual({ status: 'failed' });
+    });
+
+    it('reuses receiptSnapshot without querying prisma.invitationCode.findFirst', async () => {
+      mockGetAppConfig.mockResolvedValue({
+        emailProvider: 'resend',
+        resendApiKey: 're_test_key',
+        coupleNames: 'Elena & Marcus',
+        timezone: 'America/Los_Angeles',
+      } as never);
+      sendEmailSpy.mockResolvedValue({ success: true });
+
+      const snapshot: InvitationWithReceiptData = {
+        id: 'inv-snap-1',
+        code: 'SNAP26',
+        guestName: 'Elena Rivera',
+        householdName: 'The Rivera Family',
+        email: 'fallback@example.com',
+        members: [
+          { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY', email: 'elena@example.com' },
+        ],
+        subEventRsvps: [
+          {
+            subEventId: 'se-dinner',
+            status: 'attending',
+            subEvent: {
+              id: 'se-dinner',
+              title: 'Wedding Reception',
+              startTime: '2026-10-17T23:00:00.000Z',
+              locationName: 'Grand Conservatory',
+              mealOptions: [
+                { id: 'meal-salmon', label: 'Herb-Crusted Salmon', dietaryTags: [] },
+              ],
+            },
+            memberRsvps: [
+              { householdMemberId: 'm-1', status: 'attending', mealOptionId: 'meal-salmon' },
+            ],
+          },
+        ],
+      };
+
+      const res = await sendRsvpConfirmationEmail({
+        invitationCode: 'SNAP26',
+        submittedRsvps: [{ subEventId: 'se-dinner', status: 'attending' }],
+        receiptSnapshot: snapshot,
+      });
+
+      expect(res).toEqual({ status: 'sent', maskedEmail: 'e***a@example.com' });
+      expect(mockFindFirst).not.toHaveBeenCalled();
+      expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+      const payload = sendEmailSpy.mock.calls[0][0];
+      expect(payload.to).toBe('elena@example.com');
+      expect(payload.body).toContain('Wedding Reception');
+      expect(payload.body).toContain('Grand Conservatory');
+      expect(payload.body).toContain('Herb-Crusted Salmon');
+    });
+
+    it('queues delivery via Next.js after() when deliveryMode is after inside a request scope', async () => {
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      mockGetAppConfig.mockResolvedValue({
+        emailProvider: 'resend',
+        resendApiKey: 're_test_key',
+        coupleNames: 'Elena & Marcus',
+      } as never);
+      sendEmailSpy.mockResolvedValue({ success: true });
+
+      const snapshot: InvitationWithReceiptData = {
+        id: 'inv-after-1',
+        code: 'AFTER26',
+        guestName: 'Elena Rivera',
+        email: 'elena@example.com',
+        members: [
+          { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY', email: 'elena@example.com' },
+        ],
+        subEventRsvps: [
+          {
+            subEventId: 'se-ceremony',
+            status: 'attending',
+            subEvent: {
+              id: 'se-ceremony',
+              title: 'Ceremony',
+              startTime: '2026-10-17T20:00:00.000Z',
+              locationName: 'Rose Garden',
+            },
+            memberRsvps: [
+              { householdMemberId: 'm-1', status: 'attending', mealOptionId: null },
+            ],
+          },
+        ],
+      };
+
+      const { result, flush, pendingCount } = await runWithAfterScope(() =>
+        sendRsvpConfirmationEmail({
+          invitationCode: 'AFTER26',
+          submittedRsvps: [{ subEventId: 'se-ceremony', status: 'attending' }],
+          receiptSnapshot: snapshot,
+          deliveryMode: 'after',
+        })
+      );
+
+      expect(result).toEqual({ status: 'queued', maskedEmail: 'e***a@example.com' });
+      expect(mockFindFirst).not.toHaveBeenCalled();
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(pendingCount()).toBe(1);
+      expect(sendEmailSpy).not.toHaveBeenCalled();
+
+      await flush();
+      expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+      expect(sendEmailSpy.mock.calls[0][0].to).toBe('elena@example.com');
+      expect(sendEmailSpy.mock.calls[0][0].body).toContain('Rose Garden');
+    });
+
+    it('falls back to inline delivery when deliveryMode is after outside a Next.js request scope', async () => {
+      mockGetAppConfig.mockResolvedValue({
+        emailProvider: 'resend',
+        resendApiKey: 're_test_key',
+        coupleNames: 'Elena & Marcus',
+      } as never);
+      sendEmailSpy.mockResolvedValue({ success: true });
+
+      const snapshot: InvitationWithReceiptData = {
+        id: 'inv-fallback-1',
+        code: 'FALLBACK26',
+        guestName: 'Elena Rivera',
+        email: 'elena@example.com',
+        members: [
+          { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY', email: 'elena@example.com' },
+        ],
+        subEventRsvps: [],
+      };
+
+      const res = await sendRsvpConfirmationEmail({
+        invitationCode: 'FALLBACK26',
+        submittedRsvps: [],
+        receiptSnapshot: snapshot,
+        deliveryMode: 'after',
+      });
+
+      expect(res).toEqual({ status: 'sent', maskedEmail: 'e***a@example.com' });
+      expect(mockFindFirst).not.toHaveBeenCalled();
+      expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips synchronously without scheduling after() when unconfigured or missing email', async () => {
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      mockGetAppConfig.mockResolvedValue({ emailProvider: 'none' } as never);
+      const unconfigured = await runWithAfterScope(() =>
+        sendRsvpConfirmationEmail({
+          invitationCode: 'SKIP26',
+          deliveryMode: 'after',
+        })
+      );
+      expect(unconfigured.result).toEqual({ status: 'skipped_unconfigured' });
+      expect(unconfigured.pendingCount()).toBe(0);
+      expect(after).not.toHaveBeenCalled();
+
+      mockGetAppConfig.mockResolvedValue({
+        emailProvider: 'resend',
+        resendApiKey: 're_test_key',
+      } as never);
+      const noEmail = await runWithAfterScope(() =>
+        sendRsvpConfirmationEmail({
+          invitationCode: 'SKIP26',
+          deliveryMode: 'after',
+          receiptSnapshot: {
+            id: 'inv-no-email',
+            code: 'SKIP26',
+            guestName: 'No Email Guest',
+            email: null,
+            members: [{ id: 'm-1', fullName: 'No Email Guest', role: 'PRIMARY', email: null }],
+            subEventRsvps: [],
+          },
+        })
+      );
+      expect(noEmail.result).toEqual({ status: 'skipped_no_email' });
+      expect(noEmail.pendingCount()).toBe(0);
+      expect(after).not.toHaveBeenCalled();
+    });
+
+    it('catches and logs sanitized background send errors inside after() without unhandled rejection', async () => {
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      mockGetAppConfig.mockResolvedValue({
+        emailProvider: 'sendgrid',
+        sendgridApiKey: 'sg_test_key',
+        coupleNames: 'Elena & Marcus',
+      } as never);
+      sendEmailSpy.mockRejectedValueOnce(new Error('SMTP timeout for elena@example.com'));
+
+      const { result, flush } = await runWithAfterScope(() =>
+        sendRsvpConfirmationEmail({
+          invitationCode: 'ERR26',
+          deliveryMode: 'after',
+          receiptSnapshot: {
+            id: 'inv-err-1',
+            code: 'ERR26',
+            guestName: 'Elena Rivera',
+            email: 'elena@example.com',
+            members: [
+              { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY', email: 'elena@example.com' },
+            ],
+            subEventRsvps: [],
+          },
+        })
+      );
+
+      expect(result).toEqual({ status: 'queued', maskedEmail: 'e***a@example.com' });
+      await expect(flush()).resolves.toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Unexpected error sending RSVP confirmation receipt email',
+        expect.objectContaining({
+          reason: expect.not.stringContaining('elena@example.com'),
+        })
+      );
     });
   });
 });
