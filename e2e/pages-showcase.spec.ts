@@ -263,11 +263,13 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
 
     await page.goto(`${origin}${STORYBOOK_BASE_PATH}/`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#root')).toBeVisible({ timeout: 15_000 });
-    const firstStoryLink = page
-      .locator('#storybook-explorer-tree [data-nodetype="story"] a, #storybook-explorer-tree a[href*="/story/"]')
+    const firstStoryItem = page
+      .locator(
+        '#storybook-explorer-tree [data-nodetype="story"] a, #storybook-explorer-tree [data-nodetype="story"], #storybook-explorer-tree a[href*="/story/"]'
+      )
       .first();
-    await expect(firstStoryLink).toBeVisible({ timeout: 15_000 });
-    await firstStoryLink.click();
+    await expect(firstStoryItem).toBeVisible({ timeout: 15_000 });
+    await firstStoryItem.click();
 
     const storybookPreviewFrame = page.frameLocator('iframe#storybook-preview-iframe');
     await expect(storybookPreviewFrame.locator('#storybook-root')).toBeVisible({ timeout: 15_000 });
