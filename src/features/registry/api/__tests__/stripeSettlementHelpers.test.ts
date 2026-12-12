@@ -10,6 +10,7 @@ import {
   mapStripeMetadataToContributor,
   projectViewerRegistryItem,
   resolveStripeClient,
+  runAfterOrInline,
   runContributionNotifications,
   serializeStripePaymentIntentMetadata,
   validateSettlementPaymentIntent,
@@ -455,6 +456,41 @@ describe('stripeSettlementHelpers', () => {
 
       await runContributionNotifications(baseParams, { mode: 'after' });
       expect(dispatchContributionNotifications).toHaveBeenCalledTimes(1);
+    });
+
+    it('runAfterOrInline schedules via after() in request scope, falls back inline outside it, and memoizes execution', async () => {
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      const deferredTask = jest.fn().mockResolvedValue(undefined);
+      const { flush, pendingCount } = await runWithAfterScope(() =>
+        runAfterOrInline(deferredTask)
+      );
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(pendingCount()).toBe(1);
+      expect(deferredTask).not.toHaveBeenCalled();
+
+      await flush();
+      expect(deferredTask).toHaveBeenCalledTimes(1);
+
+      const inlineTask = jest.fn().mockResolvedValue(undefined);
+      await runAfterOrInline(inlineTask);
+      expect(inlineTask).toHaveBeenCalledTimes(1);
+
+      const memoizedTask = jest.fn().mockResolvedValue(undefined);
+      (after as jest.Mock).mockImplementationOnce((cb: () => Promise<void>) => {
+        void cb();
+        throw new Error('after() threw after invoking callback');
+      });
+      await runAfterOrInline(memoizedTask);
+      expect(memoizedTask).toHaveBeenCalledTimes(1);
     });
   });
 

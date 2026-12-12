@@ -289,13 +289,9 @@ export function mapStripeMetadataToContributor(metadata: Record<string, string |
   };
 }
 
-export async function runContributionNotifications(params: ContributionNotificationParams, options: { mode: 'after' | 'inline' }): Promise<void> {
-  let dispatchPromise: Promise<void> | undefined;
-  const run = () => (dispatchPromise ??= dispatchContributionNotifications(params));
-  if (options.mode === 'inline') {
-    await run();
-    return;
-  }
+export async function runAfterOrInline(task: () => Promise<void>): Promise<void> {
+  let taskPromise: Promise<void> | undefined;
+  const run = () => (taskPromise ??= task());
   if (typeof after === 'function') {
     try {
       after(run);
@@ -305,6 +301,14 @@ export async function runContributionNotifications(params: ContributionNotificat
     }
   }
   await run();
+}
+
+export async function runContributionNotifications(params: ContributionNotificationParams, options: { mode: 'after' | 'inline' }): Promise<void> {
+  if (options.mode === 'inline') {
+    await dispatchContributionNotifications(params);
+    return;
+  }
+  await runAfterOrInline(() => dispatchContributionNotifications(params));
 }
 
 export function projectViewerRegistryItem(item: RegistryItem, isAdmin: boolean, claimActions?: GuestClaimActions): unknown {

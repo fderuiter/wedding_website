@@ -99,6 +99,7 @@ export { default as RegistryPage } from './pages/index';
 export type { RegistryPageProps } from './pages/index';
 export { buildRegistryCapabilities } from './api/capabilities';
 export { formatRegistryItemsForViewer } from './api/get-items';
+export { runAfterOrInline } from './api/stripeSettlementHelpers';
 export { POST as registryAddItemPOST } from './api/add-item';
 export { POST as registryBatchAddPOST } from './api/batch-add';
 export { POST as registryBatchScrapePOST } from './api/batch-scrape';
