@@ -1373,5 +1373,96 @@ describe('SeatingTableAdminService', () => {
         })
       );
     });
+
+    it('batches multi-occupant displacement in assignSeat into 1 bulk write while keeping single-occupant displacement on invitationCode.update', async () => {
+      // Clear any leftover mockResolvedValueOnce entries queued by earlier tests
+      mockTxSeatingTableFindUnique.mockReset();
+      mockTxInvitationCodeUpdate.mockReset();
+      mockTxExecuteRaw.mockReset();
+
+      // 1. Multi-occupant collision (K = 3 colliding occupants at seat 2)
+      const collidingPrimary = {
+        id: 'occ-1',
+        guestName: 'Primary Collider',
+        tableId: 'tbl-1',
+        seatNumber: 2,
+        plusOneSeatNumbers: [],
+      };
+      const collidingPlusOne = {
+        id: 'occ-2',
+        guestName: 'PlusOne Collider',
+        tableId: 'tbl-1',
+        seatNumber: 1,
+        plusOneSeatNumbers: [2, 4],
+      };
+      const collidingMember = {
+        id: 'occ-3',
+        guestName: 'Member Collider',
+        tableId: 'tbl-1',
+        seatNumber: 3,
+        plusOneSeatNumbers: [],
+        members: [{ id: 'm-occ-3', displayOrder: 0, tableId: 'tbl-1', seatNumber: 2 }],
+      };
+
+      mockTxSeatingTableFindUnique.mockResolvedValueOnce({
+        id: 'tbl-1',
+        name: 'Table 1',
+        shape: 'round',
+        capacity: 8,
+        invitationCodes: [collidingPrimary, collidingPlusOne, collidingMember],
+      });
+      mockTxExecuteRaw.mockResolvedValueOnce(3);
+      mockTxInvitationCodeUpdate.mockResolvedValueOnce({
+        id: 'guest-incoming',
+        guestName: 'Incoming Guest',
+        tableId: 'tbl-1',
+        seatNumber: 2,
+      });
+
+      const multiResult = await service.assignSeat('guest-incoming', 'tbl-1', 2, 'Admin');
+
+      // 1 bulk $executeRaw for all K=3 colliding occupants + 1 invitationCode.update for the incoming guest
+      expect(mockTxExecuteRaw).toHaveBeenCalledTimes(1);
+      expect(mockTxInvitationCodeUpdate).toHaveBeenCalledTimes(1);
+      expect(mockTxInvitationCodeUpdate).toHaveBeenCalledWith({
+        where: { id: 'guest-incoming' },
+        data: { tableId: 'tbl-1', seatNumber: 2 },
+      });
+      expect(multiResult.displacedGuests).toHaveLength(3);
+      expect(multiResult.displacedGuests.map((g: any) => [g.id, g.seatNumber, g.plusOneSeatNumbers])).toEqual([
+        ['occ-1', null, []],
+        ['occ-2', 1, [4]],
+        ['occ-3', 3, []],
+      ]);
+      expect(multiResult.updatedGuests).toHaveLength(4);
+
+      jest.clearAllMocks();
+
+      // 2. Single-occupant collision (K = 1 colliding occupant at seat 2)
+      mockTxSeatingTableFindUnique.mockResolvedValueOnce({
+        id: 'tbl-1',
+        name: 'Table 1',
+        shape: 'round',
+        capacity: 8,
+        invitationCodes: [collidingPrimary],
+      });
+      mockTxInvitationCodeUpdate
+        .mockResolvedValueOnce({ ...collidingPrimary, seatNumber: null })
+        .mockResolvedValueOnce({
+          id: 'guest-incoming',
+          guestName: 'Incoming Guest',
+          tableId: 'tbl-1',
+          seatNumber: 2,
+        });
+
+      const singleResult = await service.assignSeat('guest-incoming', 'tbl-1', 2, 'Admin');
+
+      expect(mockTxExecuteRaw).not.toHaveBeenCalled();
+      expect(mockTxInvitationCodeUpdate).toHaveBeenCalledTimes(2);
+      expect(singleResult.displacedGuests).toHaveLength(1);
+      expect(singleResult.displacedGuests[0]).toEqual(
+        expect.objectContaining({ id: 'occ-1', seatNumber: null })
+      );
+    });
   });
 });

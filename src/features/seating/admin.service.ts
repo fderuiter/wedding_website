@@ -721,6 +721,63 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
     return { usedSeats, nextSeat, takePartySeats, allocatePartySeats };
   }
 
+  private async bulkUpdateInvitationCodeSeats(
+    client: any,
+    updates: PlannedSeatUpdate[]
+  ): Promise<void> {
+    if (updates.length === 0) {
+      return;
+    }
+
+    if (typeof client?.$executeRaw === 'function') {
+      const rows = updates.map((item) => {
+        const plusOneArraySql =
+          item.plusOneSeatNumbers.length > 0
+            ? Prisma.sql`ARRAY[${Prisma.join(
+              item.plusOneSeatNumbers.map((s) => Prisma.sql`${s}::integer`),
+              ', '
+            )}]::integer[]`
+            : Prisma.sql`ARRAY[]::integer[]`;
+
+        return Prisma.sql`(${item.guestId}::text, ${item.tableId}::text, ${item.seatNumber}::integer, ${plusOneArraySql})`;
+      });
+      const values = Prisma.join(rows, ', ');
+      const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
+
+      const bulkUpdateQuery = Prisma.sql`
+        UPDATE ${invitationCodeTable} AS t
+        SET
+          "tableId" = v."tableId",
+          "seatNumber" = v."seatNumber",
+          "plusOneSeatNumbers" = v."plusOneSeatNumbers",
+          "updatedAt" = NOW()
+        FROM (VALUES ${values}) AS v(
+          "id",
+          "tableId",
+          "seatNumber",
+          "plusOneSeatNumbers"
+        )
+        WHERE t."id" = v."id"
+      `;
+
+      await client.$executeRaw(bulkUpdateQuery);
+      return;
+    }
+
+    if (typeof client?.invitationCode?.update === 'function') {
+      for (const item of updates) {
+        await client.invitationCode.update({
+          where: { id: item.guestId },
+          data: {
+            tableId: item.tableId,
+            seatNumber: item.seatNumber,
+            plusOneSeatNumbers: item.plusOneSeatNumbers,
+          },
+        });
+      }
+    }
+  }
+
   private async applyBatchSeatUpdates(
     client: any,
     updates: PlannedSeatUpdate[],
@@ -732,37 +789,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       return [];
     }
 
-    const rows = updates.map((item) => {
-      const plusOneArraySql =
-        item.plusOneSeatNumbers.length > 0
-          ? Prisma.sql`ARRAY[${Prisma.join(
-            item.plusOneSeatNumbers.map((s) => Prisma.sql`${s}::integer`),
-            ', '
-          )}]::integer[]`
-          : Prisma.sql`ARRAY[]::integer[]`;
-
-      return Prisma.sql`(${item.guestId}::text, ${item.tableId}::text, ${item.seatNumber}::integer, ${plusOneArraySql})`;
-    });
-    const values = Prisma.join(rows, ', ');
-    const invitationCodeTable = Prisma.raw(qualifyPostgresTable('InvitationCode'));
-
-    const bulkUpdateQuery = Prisma.sql`
-      UPDATE ${invitationCodeTable} AS t
-      SET
-        "tableId" = v."tableId",
-        "seatNumber" = v."seatNumber",
-        "plusOneSeatNumbers" = v."plusOneSeatNumbers",
-        "updatedAt" = NOW()
-      FROM (VALUES ${values}) AS v(
-        "id",
-        "tableId",
-        "seatNumber",
-        "plusOneSeatNumbers"
-      )
-      WHERE t."id" = v."id"
-    `;
-
-    await client.$executeRaw(bulkUpdateQuery);
+    await this.bulkUpdateInvitationCodeSeats(client, updates);
     await this.syncHouseholdMemberSeatsForBatch(client, updates, guestById);
 
     const auditRecords = updates.map((item) => ({
@@ -979,36 +1006,43 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           ])
         );
 
-        const relInclude = this.getGuestRelationalInclude(client);
+        const deleteSyncInclude = {
+          members: { orderBy: { displayOrder: 'asc' as const } },
+          subEventRsvps: {
+            select: {
+              memberRsvps: {
+                select: {
+                  householdMemberId: true,
+                  status: true,
+                },
+              },
+            },
+          },
+        };
         const affectedGuests =
           affectedInviteIds.length > 0
             ? await client.invitationCode.findMany({
               where: { id: { in: affectedInviteIds } },
-              ...(relInclude ? { include: relInclude } : {}),
+              include: deleteSyncInclude,
             })
             : [];
 
-        for (const guest of affectedGuests || []) {
+        const affectedUpdates: PlannedSeatUpdate[] = (affectedGuests || []).map((guest: any) => {
           const nextMembers = Array.isArray(guest.members)
             ? guest.members.map((m: any) =>
               m.tableId === id ? { ...m, tableId: null, seatNumber: null } : m
             )
             : [];
           const synced = this.computeSyncedInvitationLegacyFields(guest, nextMembers);
-          const hadPlusOnes =
-            Array.isArray(guest.plusOneSeatNumbers) && guest.plusOneSeatNumbers.length > 0;
-          await client.invitationCode.update({
-            where: { id: guest.id },
-            data:
-              synced.tableId !== null || hadPlusOnes
-                ? {
-                  tableId: synced.tableId,
-                  seatNumber: synced.seatNumber,
-                  plusOneSeatNumbers: synced.plusOneSeatNumbers,
-                }
-                : { tableId: null, seatNumber: null },
-          });
-        }
+          return {
+            guestId: guest.id,
+            tableId: synced.tableId,
+            seatNumber: synced.seatNumber,
+            plusOneSeatNumbers: synced.plusOneSeatNumbers,
+          };
+        });
+
+        await this.bulkUpdateInvitationCodeSeats(client, affectedUpdates);
       } else {
         const hasPlusOneSeats =
           Array.isArray(existingAtTable) &&
@@ -1810,7 +1844,8 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           }
 
           const displacedById = new Map<string, TableOccupantRecord>();
-          for (const occupant of collidingOccupants) {
+          if (collidingOccupants.length === 1) {
+            const occupant = collidingOccupants[0];
             const primaryCollides = occupant.seatNumber === requestedSeatInRange;
             const prevPlusOnes = Array.isArray(occupant.plusOneSeatNumbers)
               ? occupant.plusOneSeatNumbers
@@ -1851,6 +1886,39 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             );
             displacedById.set(occupant.id, refreshedDisplaced as TableOccupantRecord);
             displacedPeerDtos.push(refreshedDisplaced);
+          } else if (collidingOccupants.length > 1) {
+            for (const occupant of collidingOccupants) {
+              const primaryCollides = occupant.seatNumber === requestedSeatInRange;
+              const prevPlusOnes = Array.isArray(occupant.plusOneSeatNumbers)
+                ? occupant.plusOneSeatNumbers
+                : [];
+              const nextPlusOnes = prevPlusOnes.filter((s) => s !== requestedSeatInRange);
+              const nextPrimary = primaryCollides ? null : (occupant.seatNumber ?? null);
+
+              displacedBatchUpdates.push({
+                guestId: occupant.id,
+                tableId,
+                seatNumber: nextPrimary,
+                plusOneSeatNumbers: nextPlusOnes,
+              });
+              displacedGuestById.set(occupant.id, occupant);
+
+              const refreshedDisplaced = syncGuestMemberSeatNumbers(
+                {
+                  ...occupant,
+                  tableId,
+                  seatNumber: nextPrimary,
+                  plusOneSeatNumbers: nextPlusOnes,
+                },
+                tableId,
+                nextPrimary,
+                nextPlusOnes
+              );
+              displacedById.set(occupant.id, refreshedDisplaced as TableOccupantRecord);
+              displacedPeerDtos.push(refreshedDisplaced);
+            }
+
+            await this.bulkUpdateInvitationCodeSeats(client, displacedBatchUpdates);
           }
 
           if (displacedById.size > 0) {
@@ -2535,39 +2603,49 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       // 3. Persist validated per-member tableId/seatNumber restorations and sync legacy invitation fields
       if (memberEntries.length > 0) {
         await this.persistMemberTableSeats(client, explicitMemberRows);
+        const memberLegacyUpdates: PlannedSeatUpdate[] = [];
+        const memberAuditRecords: Array<{
+          entityId: string;
+          data: {
+            tableId: string | null;
+            seatNumber: number | null;
+            plusOneSeatNumbers: number[];
+            action: BatchSeatAuditAction;
+          };
+        }> = [];
+        const restoredMemberGuests: any[] = [];
+
         for (const entry of memberEntries) {
           const g = guestById.get(entry.invitationCodeId);
           const nextMembers = plannedMembersByGuestId.get(entry.invitationCodeId) ?? [];
           const synced = this.computeSyncedInvitationLegacyFields(g, nextMembers);
-          const updatedGuest = await client.invitationCode.update({
-            where: { id: g.id },
-            data: {
-              tableId: synced.tableId,
-              seatNumber: synced.seatNumber,
-              plusOneSeatNumbers: synced.plusOneSeatNumbers,
-            },
+          memberLegacyUpdates.push({
+            guestId: g.id,
+            tableId: synced.tableId,
+            seatNumber: synced.seatNumber,
+            plusOneSeatNumbers: synced.plusOneSeatNumbers,
           });
-          await createAuditSnapshot(
-            'InvitationCode',
-            g.id,
-            {
+          memberAuditRecords.push({
+            entityId: g.id,
+            data: {
               tableId: synced.tableId,
               seatNumber: synced.seatNumber,
               plusOneSeatNumbers: synced.plusOneSeatNumbers,
               action: actionLabel,
             },
-            author,
-            client
-          );
-          updatedGuests.push({
+          });
+          restoredMemberGuests.push({
             ...g,
-            ...updatedGuest,
             tableId: synced.tableId,
             seatNumber: synced.seatNumber,
             plusOneSeatNumbers: synced.plusOneSeatNumbers,
             members: nextMembers,
           });
         }
+
+        await this.bulkUpdateInvitationCodeSeats(client, memberLegacyUpdates);
+        await createBatchAuditSnapshots('InvitationCode', memberAuditRecords, author, client);
+        updatedGuests.push(...restoredMemberGuests);
       }
 
       return {

@@ -36,9 +36,11 @@ jest.mock('@/lib/audit', () => ({
   logAdminAction: jest.fn().mockResolvedValue(undefined),
   createVersionSnapshot: jest.fn().mockResolvedValue(undefined),
   createAuditSnapshot: jest.fn().mockResolvedValue(undefined),
+  createBatchAuditSnapshots: jest.fn().mockResolvedValue(undefined),
 }));
 
 import { prisma } from '@/lib/prisma';
+import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 
 const mockedPrisma = prisma as unknown as {
   invitationCode: {
@@ -990,13 +992,7 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
     expect(txMock.$executeRaw).not.toHaveBeenCalled();
 
     // Valid split-household restore to unoccupied chair (Kids Table Seat 3) succeeds
-    txMock.$executeRaw.mockResolvedValueOnce(2);
-    txMock.invitationCode.update.mockResolvedValueOnce({
-      ...familyRecord,
-      tableId: 'tbl-4',
-      seatNumber: 1,
-      plusOneSeatNumbers: [],
-    });
+    txMock.$executeRaw.mockResolvedValueOnce(2).mockResolvedValueOnce(1);
 
     const restored = await service.restoreSeatAssignments([
       {
@@ -1010,8 +1006,25 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
       },
     ]);
 
-    expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
-    expect(txMock.invitationCode.update).toHaveBeenCalledTimes(1);
+    expect(txMock.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+    expect(createBatchAuditSnapshots).toHaveBeenCalledTimes(1);
+    expect(createBatchAuditSnapshots).toHaveBeenCalledWith(
+      'InvitationCode',
+      [
+        {
+          entityId: 'g-riv',
+          data: {
+            tableId: 'tbl-4',
+            seatNumber: 1,
+            plusOneSeatNumbers: [],
+            action: 'undo',
+          },
+        },
+      ],
+      'Admin',
+      txMock
+    );
     expect(restored.updatedGuests).toHaveLength(1);
     expect(
       restored.updatedGuests[0].members.map(
@@ -1795,6 +1808,305 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
       expect(mockedPrisma.invitationCode.findMany).not.toHaveBeenCalled();
       expect(tables[0].invitationCodes?.map((g) => g.id)).toEqual(['inv-split-fam']);
       expect('householdMembers' in tables[0]).toBe(false);
+    });
+  });
+
+  describe('Batched write query-count regressions', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    it('batches restoreSeatAssignments memberEntries into constant 3 writes for N households without calling syncHouseholdMemberSeatsForBatch', async () => {
+      const households = [1, 2, 3, 4].map((idx) => ({
+        id: `inv-fam-${idx}`,
+        code: `FAM0${idx}`,
+        guestName: `Parent ${idx}`,
+        used: true,
+        tableId: null,
+        seatNumber: null,
+        plusOneSeatNumbers: [],
+        members: [
+          {
+            id: `mem-p-${idx}`,
+            invitationCodeId: `inv-fam-${idx}`,
+            fullName: `Parent ${idx}`,
+            role: 'primary',
+            displayOrder: 0,
+            tableId: null,
+            seatNumber: null,
+          },
+          {
+            id: `mem-c-${idx}`,
+            invitationCodeId: `inv-fam-${idx}`,
+            fullName: `Child ${idx}`,
+            role: 'child',
+            displayOrder: 1,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+        subEventRsvps: [],
+      }));
+
+      const txMock = {
+        invitationCode: {
+          findMany: jest.fn().mockResolvedValue(households),
+          update: jest.fn(),
+        },
+        seatingTable: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'tbl-adults',
+              name: 'Adults Table',
+              shape: 'round',
+              capacity: 8,
+              isSample: false,
+              invitationCodes: [],
+              householdMembers: [],
+            },
+            {
+              id: 'tbl-kids',
+              name: 'Kids Table',
+              shape: 'round',
+              capacity: 8,
+              isSample: false,
+              invitationCodes: [],
+              householdMembers: [],
+            },
+          ]),
+        },
+        householdMember: {
+          findMany: jest.fn(),
+          update: jest.fn(),
+          updateMany: jest.fn(),
+        },
+        $executeRaw: jest.fn().mockResolvedValue(4),
+      };
+
+      mockedPrisma.$transaction.mockImplementation(
+        async (cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)
+      );
+
+      const service = new SeatingTableAdminService();
+      const restored = await service.restoreSeatAssignments(
+        households.map((fam, i) => ({
+          invitationCodeId: fam.id,
+          tableId: 'tbl-adults',
+          seatNumber: i + 1,
+          memberAssignments: [
+            { memberId: fam.members[0].id, tableId: 'tbl-adults', seatNumber: i + 1 },
+            { memberId: fam.members[1].id, tableId: 'tbl-kids', seatNumber: i + 1 },
+          ],
+        })),
+        { author: 'Admin' }
+      );
+
+      // Constant 3 writes regardless of N=4 households:
+      // 1) persistMemberTableSeats ($executeRaw)
+      // 2) bulkUpdateInvitationCodeSeats ($executeRaw)
+      // 3) createBatchAuditSnapshots
+      expect(txMock.$executeRaw).toHaveBeenCalledTimes(2);
+      expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+      expect(txMock.householdMember.findMany).not.toHaveBeenCalled();
+      expect(txMock.householdMember.update).not.toHaveBeenCalled();
+      expect(txMock.householdMember.updateMany).not.toHaveBeenCalled();
+      expect(createAuditSnapshot).not.toHaveBeenCalled();
+      expect(createBatchAuditSnapshots).toHaveBeenCalledTimes(1);
+      expect(createBatchAuditSnapshots).toHaveBeenCalledWith(
+        'InvitationCode',
+        households.map((fam, i) => ({
+          entityId: fam.id,
+          data: {
+            tableId: 'tbl-adults',
+            seatNumber: i + 1,
+            plusOneSeatNumbers: [],
+            action: 'undo',
+          },
+        })),
+        'Admin',
+        txMock
+      );
+
+      expect(restored.updatedGuests).toHaveLength(4);
+      expect(
+        restored.updatedGuests.map((g: { id: string; tableId: string | null; seatNumber: number | null; members: Array<{ id: string; tableId?: string | null; seatNumber: number | null }> }) => ({
+          id: g.id,
+          tableId: g.tableId,
+          seatNumber: g.seatNumber,
+          memberSeats: g.members.map((m) => [m.id, m.tableId, m.seatNumber]),
+        }))
+      ).toEqual([
+        {
+          id: 'inv-fam-1',
+          tableId: 'tbl-adults',
+          seatNumber: 1,
+          memberSeats: [
+            ['mem-p-1', 'tbl-adults', 1],
+            ['mem-c-1', 'tbl-kids', 1],
+          ],
+        },
+        {
+          id: 'inv-fam-2',
+          tableId: 'tbl-adults',
+          seatNumber: 2,
+          memberSeats: [
+            ['mem-p-2', 'tbl-adults', 2],
+            ['mem-c-2', 'tbl-kids', 2],
+          ],
+        },
+        {
+          id: 'inv-fam-3',
+          tableId: 'tbl-adults',
+          seatNumber: 3,
+          memberSeats: [
+            ['mem-p-3', 'tbl-adults', 3],
+            ['mem-c-3', 'tbl-kids', 3],
+          ],
+        },
+        {
+          id: 'inv-fam-4',
+          tableId: 'tbl-adults',
+          seatNumber: 4,
+          memberSeats: [
+            ['mem-p-4', 'tbl-adults', 4],
+            ['mem-c-4', 'tbl-kids', 4],
+          ],
+        },
+      ]);
+    });
+
+    it('narrows relational include and batches affectedGuests into constant 2 writes in SeatingTableAdminService.delete for N households', async () => {
+      const affectedGuests = [
+        // Household 1: split across tbl-4 (attending) and tbl-kids (deleted) -> stays on tbl-4
+        {
+          id: 'inv-del-1',
+          used: true,
+          tableId: 'tbl-4',
+          seatNumber: 1,
+          plusOneSeatNumbers: [],
+          members: [
+            { id: 'm-1a', invitationCodeId: 'inv-del-1', displayOrder: 0, tableId: 'tbl-4', seatNumber: 1 },
+            { id: 'm-1b', invitationCodeId: 'inv-del-1', displayOrder: 1, tableId: 'tbl-kids', seatNumber: 1 },
+          ],
+          subEventRsvps: [
+            {
+              memberRsvps: [
+                { householdMemberId: 'm-1a', status: 'attending' },
+                { householdMemberId: 'm-1b', status: 'attending' },
+              ],
+            },
+          ],
+        },
+        // Household 2: remaining member on tbl-4 is DECLINED, attending member was on tbl-kids -> becomes unseated (null)
+        {
+          id: 'inv-del-2',
+          used: true,
+          tableId: 'tbl-kids',
+          seatNumber: 2,
+          plusOneSeatNumbers: [],
+          members: [
+            { id: 'm-2a', invitationCodeId: 'inv-del-2', displayOrder: 0, tableId: 'tbl-4', seatNumber: 2 },
+            { id: 'm-2b', invitationCodeId: 'inv-del-2', displayOrder: 1, tableId: 'tbl-kids', seatNumber: 2 },
+          ],
+          subEventRsvps: [
+            {
+              memberRsvps: [
+                { householdMemberId: 'm-2a', status: 'declined' },
+                { householdMemberId: 'm-2b', status: 'attending' },
+              ],
+            },
+          ],
+        },
+        // Households 3 & 4: solely on tbl-kids -> become unseated
+        {
+          id: 'inv-del-3',
+          used: true,
+          tableId: 'tbl-kids',
+          seatNumber: 3,
+          plusOneSeatNumbers: [],
+          members: [
+            { id: 'm-3a', invitationCodeId: 'inv-del-3', displayOrder: 0, tableId: 'tbl-kids', seatNumber: 3 },
+          ],
+          subEventRsvps: [],
+        },
+        {
+          id: 'inv-del-4',
+          used: true,
+          tableId: 'tbl-kids',
+          seatNumber: 4,
+          plusOneSeatNumbers: [],
+          members: [
+            { id: 'm-4a', invitationCodeId: 'inv-del-4', displayOrder: 0, tableId: 'tbl-kids', seatNumber: 4 },
+          ],
+          subEventRsvps: [],
+        },
+      ];
+
+      const txMock = {
+        invitationCode: {
+          findMany: jest
+            .fn()
+            .mockResolvedValueOnce(affectedGuests.slice(1))
+            .mockResolvedValueOnce(affectedGuests),
+          update: jest.fn(),
+        },
+        householdMember: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'm-1b', invitationCodeId: 'inv-del-1', tableId: 'tbl-kids', seatNumber: 1 },
+            { id: 'm-2b', invitationCodeId: 'inv-del-2', tableId: 'tbl-kids', seatNumber: 2 },
+            { id: 'm-3a', invitationCodeId: 'inv-del-3', tableId: 'tbl-kids', seatNumber: 3 },
+            { id: 'm-4a', invitationCodeId: 'inv-del-4', tableId: 'tbl-kids', seatNumber: 4 },
+          ]),
+          updateMany: jest.fn().mockResolvedValue({ count: 4 }),
+        },
+        seatingTable: {
+          delete: jest.fn().mockResolvedValue({ id: 'tbl-kids', name: 'Kids Table', capacity: 6 }),
+        },
+        $executeRaw: jest.fn().mockResolvedValue(4),
+      };
+
+      mockedPrisma.$transaction.mockImplementation(
+        async (cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock)
+      );
+
+      const service = new SeatingTableAdminService();
+      const deleted = await service.delete('tbl-kids', 'Admin');
+
+      expect(deleted.id).toBe('tbl-kids');
+
+      // Minimal include drops unused subEvent metadata while preserving memberRsvps attendance filtering
+      const affectedQueryArgs = txMock.invitationCode.findMany.mock.calls[1][0];
+      expect(affectedQueryArgs.include).toEqual({
+        members: { orderBy: { displayOrder: 'asc' } },
+        subEventRsvps: {
+          select: {
+            memberRsvps: {
+              select: {
+                householdMemberId: true,
+                status: true,
+              },
+            },
+          },
+        },
+      });
+      expect(affectedQueryArgs.include.subEventRsvps).not.toHaveProperty('include');
+
+      // Constant 2 writes for N=4 affected households:
+      // 1) householdMember.updateMany
+      // 2) bulkUpdateInvitationCodeSeats ($executeRaw)
+      expect(txMock.householdMember.updateMany).toHaveBeenCalledTimes(1);
+      expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+
+      // Verify declined-member attendance filtering in the bulk SQL parameters:
+      // inv-del-1 retains tbl-4 / seat 1; inv-del-2 is cleared to null / null because m-2a declined
+      const sqlArg = txMock.$executeRaw.mock.calls[0][0] as { values?: unknown[] };
+      expect(sqlArg.values).toEqual([
+        'inv-del-1', 'tbl-4', 1,
+        'inv-del-2', null, null,
+        'inv-del-3', null, null,
+        'inv-del-4', null, null,
+      ]);
     });
   });
 });
