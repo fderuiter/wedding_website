@@ -526,11 +526,28 @@ describe('POST /api/guest/name-lookup', () => {
       expect(accentJson.success).toBe(true);
       expect(accentJson.code).toBe('GARCIA26');
       expect(mockFindMany).toHaveBeenCalledTimes(2);
+      expect(mockFindMany.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          include: {
+            members: expect.objectContaining({
+              where: { role: { not: 'CHILD' } },
+              orderBy: { displayOrder: 'asc' },
+            }),
+          },
+          take: 50,
+        })
+      );
       expect(mockFindMany.mock.calls[1][0]).toEqual(
         expect.objectContaining({
           where: {
             isSample: false,
             NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+          },
+          include: {
+            members: expect.objectContaining({
+              where: { role: { not: 'CHILD' } },
+              orderBy: { displayOrder: 'asc' },
+            }),
           },
           take: 500,
         })
@@ -554,6 +571,78 @@ describe('POST /api/guest/name-lookup', () => {
       const hyphenJson = await hyphenRes.json();
       expect(hyphenJson.success).toBe(true);
       expect(hyphenJson.code).toBe('AMSMITH26');
+    });
+
+    it('uses schema-qualified $queryRaw fallback with CHILD exclusion when $queryRaw is available', async () => {
+      const cookie = await createPasscodeCookie();
+      const accentedHousehold = {
+        id: 'inv-accent-raw-1',
+        code: 'GARCIA26',
+        guestName: 'José García',
+        email: 'jose@example.com',
+        zipCode: '94102',
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        isSample: false,
+        partyTags: [],
+        members: [],
+      };
+      const originalDatabaseUrl = process.env.DATABASE_URL;
+      const mockQueryRaw = jest.fn().mockResolvedValueOnce([{ id: 'inv-accent-raw-1' }]);
+      (prisma as unknown as { $queryRaw?: jest.Mock }).$queryRaw = mockQueryRaw;
+      process.env.DATABASE_URL =
+        'postgresql://wedding:secret@localhost:5432/wedding_db?schema=custom_schema';
+
+      try {
+        mockFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([accentedHousehold]);
+
+        const req = new NextRequest('http://localhost/api/guest/name-lookup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie,
+          },
+          body: JSON.stringify({ fullName: 'Jose Garcia' }),
+        });
+
+        const res = await nameLookupRoute(req);
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.success).toBe(true);
+        expect(json.code).toBe('GARCIA26');
+
+        expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+        const sqlArg = mockQueryRaw.mock.calls[0][0] as { sql: string; values: unknown[] };
+        expect(sqlArg.sql).toContain('FROM "custom_schema"."InvitationCode" ic');
+        expect(sqlArg.sql).toContain('FROM "custom_schema"."HouseholdMember" hm');
+        expect(sqlArg.sql).toContain("AND hm.role <> 'CHILD'");
+        expect(sqlArg.values).toEqual([500]);
+
+        expect(mockFindMany).toHaveBeenCalledTimes(2);
+        expect(mockFindMany.mock.calls[1][0]).toEqual(
+          expect.objectContaining({
+            where: {
+              isSample: false,
+              NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+              id: { in: ['inv-accent-raw-1'] },
+            },
+            include: {
+              members: expect.objectContaining({
+                where: { role: { not: 'CHILD' } },
+                orderBy: { displayOrder: 'asc' },
+              }),
+            },
+            take: 500,
+          })
+        );
+      } finally {
+        delete (prisma as unknown as { $queryRaw?: jest.Mock }).$queryRaw;
+        if (originalDatabaseUrl === undefined) {
+          delete process.env.DATABASE_URL;
+        } else {
+          process.env.DATABASE_URL = originalDatabaseUrl;
+        }
+      }
     });
 
     it('does not burn AuthLockout quota on HTTP 400 validation errors or initial disambiguation_required responses', async () => {
