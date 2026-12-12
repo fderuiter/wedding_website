@@ -24,9 +24,12 @@ import type {
   ActiveCatalogCapabilitiesSummary,
   IRegistryRepository,
   GetClaimHubContributionsParams,
+  GetItemLookupsOptions,
   GetItemsOptions,
   GetExternalRegistriesOptions,
+  PaginatedRegistryItemLookups,
   PaginatedRegistryItems,
+  RegistryItemLookup,
   CreateRegistryItemInput,
   ContributorDeleteResult,
   ContributorLifecycleResult,
@@ -34,6 +37,7 @@ import type {
   OrderTrackingDetails,
   StripeLedgerReconciliationResult,
 } from './types';
+import { projectGuestRegistryItems } from '@/lib/registry/groupGiftingProjection';
 import {
   AdminUpdateContributorInput,
   ContributorSchema,
@@ -63,19 +67,20 @@ const MAX_ACTIVE_HOUSEHOLD_RESERVATIONS = 5;
 class RegistryRepository implements IRegistryRepository {
   constructor(public client: any = prisma) {}
 
-  /**
-   * Retrieves paginated registry items from the database with optional filtering.
-   * @param {GetItemsOptions} [options] - Options for pagination, relation loading, and filters.
-   * @returns {Promise<PaginatedRegistryItems>} A promise that resolves to paginated registry items with metadata.
-   */
-  async getAllItems(options: GetItemsOptions = {}): Promise<PaginatedRegistryItems> {
+  private buildItemQueryParams(options: {
+    page?: number;
+    limit?: number;
+    category?: string;
+    minPrice?: number;
+    maxPrice?: number;
+    sortBy?: string;
+  }) {
     const {
       page = 1,
       limit = REGISTRY_DEFAULT_PAGE_LIMIT,
       category,
       minPrice,
       maxPrice,
-      includeContributors = false,
       sortBy,
     } = options;
 
@@ -87,33 +92,120 @@ class RegistryRepository implements IRegistryRepository {
     const skip = (normalizedPage - 1) * normalizedLimit;
     const take = normalizedLimit;
 
-    if (isStaticExportBuild()) {
-      let seeded = buildArchetypeSeedData('classic').registryItems.map((item) =>
-        includeContributors ? item : { ...item, contributors: [] }
-      );
-
-      if (category && category.trim()) {
-        const targetCategory = category.trim();
-        seeded = seeded.filter((item) => item.category === targetCategory);
-      }
+    const where: Record<string, unknown> = {};
+    if (category && category.trim()) {
+      where.category = category.trim();
+    }
+    if (minPrice !== undefined || maxPrice !== undefined) {
+      const priceFilter: { gte?: number; lte?: number } = {};
       if (minPrice !== undefined) {
-        seeded = seeded.filter((item) => item.price >= minPrice);
+        priceFilter.gte = minPrice;
       }
       if (maxPrice !== undefined) {
-        seeded = seeded.filter((item) => item.price <= maxPrice);
+        priceFilter.lte = maxPrice;
       }
+      where.price = priceFilter;
+    }
 
-      if (sortBy === 'price-asc') {
-        seeded.sort((a, b) => a.price - b.price);
-      } else if (sortBy === 'price-desc') {
-        seeded.sort((a, b) => b.price - a.price);
-      } else {
-        seeded.sort((a, b) => {
-          const priorityDiff = Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted));
-          if (priorityDiff !== 0) return priorityDiff;
-          return (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
-        });
-      }
+    let orderBy: Array<Record<string, 'asc' | 'desc'>> = [];
+    if (sortBy === 'price-asc') {
+      orderBy = [{ price: 'asc' }];
+    } else if (sortBy === 'price-desc') {
+      orderBy = [{ price: 'desc' }];
+    } else {
+      orderBy = [
+        { isMostWanted: 'desc' },
+        { displayOrder: 'asc' },
+        { createdAt: 'desc' },
+      ];
+    }
+
+    const queryWhere = Object.keys(where).length > 0 ? { where } : {};
+
+    return {
+      normalizedPage,
+      normalizedLimit,
+      skip,
+      take,
+      category,
+      minPrice,
+      maxPrice,
+      sortBy,
+      queryWhere,
+      orderBy,
+    };
+  }
+
+  private filterAndSortSeededItems<
+    T extends {
+      category: string;
+      price: number;
+      isMostWanted?: boolean;
+      displayOrder?: number;
+    },
+  >(
+    items: T[],
+    options: {
+      category?: string;
+      minPrice?: number;
+      maxPrice?: number;
+      sortBy?: string;
+    }
+  ): T[] {
+    let seeded = items;
+    if (options.category && options.category.trim()) {
+      const targetCategory = options.category.trim();
+      seeded = seeded.filter((item) => item.category === targetCategory);
+    }
+    if (options.minPrice !== undefined) {
+      seeded = seeded.filter((item) => item.price >= options.minPrice!);
+    }
+    if (options.maxPrice !== undefined) {
+      seeded = seeded.filter((item) => item.price <= options.maxPrice!);
+    }
+
+    if (options.sortBy === 'price-asc') {
+      seeded.sort((a, b) => a.price - b.price);
+    } else if (options.sortBy === 'price-desc') {
+      seeded.sort((a, b) => b.price - a.price);
+    } else {
+      seeded.sort((a, b) => {
+        const priorityDiff = Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted));
+        if (priorityDiff !== 0) return priorityDiff;
+        return (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+      });
+    }
+
+    return seeded;
+  }
+
+  /**
+   * Retrieves paginated registry items from the database with optional filtering.
+   * @param {GetItemsOptions} [options] - Options for pagination, relation loading, and filters.
+   * @returns {Promise<PaginatedRegistryItems>} A promise that resolves to paginated registry items with metadata.
+   */
+  async getAllItems(options: GetItemsOptions = {}): Promise<PaginatedRegistryItems> {
+    const { includeContributors = false } = options;
+    const {
+      normalizedPage,
+      normalizedLimit,
+      skip,
+      take,
+      category,
+      minPrice,
+      maxPrice,
+      sortBy,
+      queryWhere,
+      orderBy,
+    } = this.buildItemQueryParams(options);
+
+    if (isStaticExportBuild()) {
+      const seeded = this.filterAndSortSeededItems(
+        buildArchetypeSeedData('classic').registryItems.map((item) =>
+          includeContributors ? item : { ...item, contributors: [] }
+        ),
+        { category, minPrice, maxPrice, sortBy }
+      );
 
       const total = seeded.length;
       const items = seeded
@@ -130,39 +222,10 @@ class RegistryRepository implements IRegistryRepository {
       };
     }
 
-    const where: any = {};
-    if (category && category.trim()) {
-      where.category = category.trim();
-    }
-    if (minPrice !== undefined || maxPrice !== undefined) {
-      where.price = {};
-      if (minPrice !== undefined) {
-        where.price.gte = minPrice;
-      }
-      if (maxPrice !== undefined) {
-        where.price.lte = maxPrice;
-      }
-    }
-
-    let orderBy: any[] = [];
-    if (sortBy === 'price-asc') {
-      orderBy = [{ price: 'asc' }];
-    } else if (sortBy === 'price-desc') {
-      orderBy = [{ price: 'desc' }];
-    } else {
-      orderBy = [
-        { isMostWanted: 'desc' },
-        { displayOrder: 'asc' },
-        { createdAt: 'desc' },
-      ];
-    }
-
     const include: { image: boolean; contributors?: boolean } = { image: true };
     if (includeContributors) {
       include.contributors = true;
     }
-
-    const queryWhere = Object.keys(where).length > 0 ? { where } : {};
 
     const rawTotal = typeof this.client.registryItem?.count === 'function'
       ? await this.client.registryItem.count(queryWhere)
@@ -182,6 +245,133 @@ class RegistryRepository implements IRegistryRepository {
 
     return {
       items: parsedItems,
+      total,
+      page: normalizedPage,
+      limit: normalizedLimit,
+      totalPages,
+    };
+  }
+
+  /**
+   * Retrieves lightweight paginated registry item lookups (`id`, `name`, `category`)
+   * without relation joins or full schema parsing.
+   */
+  async getItemLookups(options: GetItemLookupsOptions = {}): Promise<PaginatedRegistryItemLookups> {
+    const { excludeGroupGiftingRestricted = false } = options;
+    const {
+      normalizedPage,
+      normalizedLimit,
+      skip,
+      take,
+      category,
+      minPrice,
+      maxPrice,
+      sortBy,
+      queryWhere,
+      orderBy,
+    } = this.buildItemQueryParams(options);
+
+    if (isStaticExportBuild()) {
+      let seeded = this.filterAndSortSeededItems(
+        [...buildArchetypeSeedData('classic').registryItems],
+        { category, minPrice, maxPrice, sortBy }
+      );
+
+      if (excludeGroupGiftingRestricted) {
+        seeded = projectGuestRegistryItems(seeded, false);
+      }
+
+      const total = seeded.length;
+      const items: RegistryItemLookup[] = seeded
+        .slice(skip, skip + take)
+        .map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          category: entry.category,
+        }));
+      const totalPages = Math.ceil(total / normalizedLimit);
+
+      return {
+        items,
+        total,
+        page: normalizedPage,
+        limit: normalizedLimit,
+        totalPages,
+      };
+    }
+
+    const rawTotal = typeof this.client.registryItem?.count === 'function'
+      ? await this.client.registryItem.count(queryWhere)
+      : undefined;
+
+    if (excludeGroupGiftingRestricted) {
+      const rows = (await this.client.registryItem.findMany({
+        ...queryWhere,
+        select: {
+          id: true,
+          name: true,
+          category: true,
+          itemType: true,
+          isGroupGift: true,
+          price: true,
+          amountContributed: true,
+        },
+        orderBy,
+        skip,
+        take,
+      })) as Array<{
+        id: string;
+        name: string;
+        category: string;
+        itemType?: string | null;
+        isGroupGift?: boolean | null;
+        price?: number | null;
+        amountContributed?: number | null;
+      }>;
+
+      const projected = projectGuestRegistryItems(rows, false);
+      const removedCount = rows.length - projected.length;
+      const total =
+        typeof rawTotal === 'number'
+          ? Math.max(projected.length, rawTotal - removedCount)
+          : projected.length;
+      const totalPages = Math.ceil(total / normalizedLimit);
+
+      return {
+        items: projected.map(({ id, name, category: itemCategory }) => ({
+          id,
+          name,
+          category: itemCategory,
+        })),
+        total,
+        page: normalizedPage,
+        limit: normalizedLimit,
+        totalPages,
+      };
+    }
+
+    const rows = (await this.client.registryItem.findMany({
+      ...queryWhere,
+      select: {
+        id: true,
+        name: true,
+        category: true,
+      },
+      orderBy,
+      skip,
+      take,
+    })) as RegistryItemLookup[];
+
+    const items: RegistryItemLookup[] = rows.map(({ id, name, category: itemCategory }) => ({
+      id,
+      name,
+      category: itemCategory,
+    }));
+    const total = typeof rawTotal === 'number' ? rawTotal : items.length;
+    const totalPages = Math.ceil(total / normalizedLimit);
+
+    return {
+      items,
       total,
       page: normalizedPage,
       limit: normalizedLimit,

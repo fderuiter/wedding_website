@@ -169,6 +169,30 @@ export interface PaginatedRegistryItems {
   totalPages: number;
 }
 
+export interface RegistryItemLookup {
+  id: string;
+  name: string;
+  category: string;
+}
+
+export interface PaginatedRegistryItemLookups {
+  items: RegistryItemLookup[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+export interface GetItemLookupsOptions {
+  page?: number;
+  limit?: number;
+  category?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  sortBy?: string;
+  excludeGroupGiftingRestricted?: boolean;
+}
+
 export type CreateRegistryItemInput = Omit<
   RegistryItemDTO,
   'id' | 'contributors' | 'createdAt' | 'updatedAt' | 'amountContributed' | 'purchased' | 'isSample'
@@ -226,6 +250,7 @@ export interface GetClaimHubContributionsParams {
 
 export interface IRegistryRepository {
   getAllItems(options?: GetItemsOptions): Promise<PaginatedRegistryItems>;
+  getItemLookups?(options?: GetItemLookupsOptions): Promise<PaginatedRegistryItemLookups>;
   getItemById(id: string, options?: { includeContributors?: boolean }): Promise<RegistryItemDTO | null>;
   getActiveCatalogCapabilitiesSummary?(): Promise<ActiveCatalogCapabilitiesSummary>;
   getExternalRegistries?(options?: GetExternalRegistriesOptions): Promise<ExternalRegistryDTO[]>;

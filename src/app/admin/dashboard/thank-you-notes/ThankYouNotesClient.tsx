@@ -417,27 +417,29 @@ export default function ThankYouNotesPage() {
     return requestPromise;
   }, []);
 
-  const ensureLookupOptionsLoaded = useCallback(async () => {
-    void loadInvitationCatalog();
+  const loadRegistryItemLookups = useCallback(async () => {
     if (registryLookupRequestedRef.current) return;
     registryLookupRequestedRef.current = true;
 
     try {
-      const regRes = await fetch(withBasePath('/api/registry/items?limit=500'));
-      if (regRes.ok) {
-        const regJson = await regRes.json();
-        const regPayload = regJson?.data ?? regJson;
-        const rawItems = Array.isArray(regPayload)
-          ? regPayload
-          : Array.isArray(regPayload?.items)
-            ? regPayload.items
-            : [];
-        setRegistryItemOptions(rawItems);
+      const regRes = await fetch(withBasePath('/api/registry/items?limit=500&mode=lookup'));
+      if (!regRes.ok) {
+        registryLookupRequestedRef.current = false;
+        return;
       }
+      const regJson = await regRes.json();
+      const regPayload = regJson?.data ?? regJson;
+      const rawItems = Array.isArray(regPayload)
+        ? regPayload
+        : Array.isArray(regPayload?.items)
+          ? regPayload.items
+          : [];
+      setRegistryItemOptions(rawItems);
     } catch {
+      registryLookupRequestedRef.current = false;
       // Optional lookup in isolated environments
     }
-  }, [loadInvitationCatalog]);
+  }, []);
 
   const invitedHouseholdOptions = useMemo(
     () => invitationOptions.filter((inv) => !hasAddressCollectionTag(inv.partyTags)),
@@ -709,7 +711,7 @@ export default function ThankYouNotesPage() {
   const startEditing = (item: ThankYouContributorItem) => {
     abortHouseholdSearch();
     setIsSearchingHouseholds(false);
-    void ensureLookupOptionsLoaded();
+    void loadInvitationCatalog();
     setEditingId(item.id);
     setSelectedTemplate('');
     setEditStatus((item.thankYouStatus as any) || 'Unsent');
@@ -936,7 +938,8 @@ export default function ThankYouNotesPage() {
   };
 
   const openOfflineGiftForm = () => {
-    void ensureLookupOptionsLoaded();
+    void loadInvitationCatalog();
+    void loadRegistryItemLookups();
     setIsOfflineFormOpen(true);
   };
 

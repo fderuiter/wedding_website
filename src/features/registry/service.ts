@@ -12,9 +12,11 @@ import type {
   CreateRegistryItemInput,
   GetClaimHubContributionsParams,
   GetExternalRegistriesOptions,
+  GetItemLookupsOptions,
   GetItemsOptions,
   IRegistryRepository,
   OrderTrackingDetails,
+  PaginatedRegistryItemLookups,
   PaginatedRegistryItems,
   RegistryItem,
   StripeLedgerReconciliationResult,
@@ -38,6 +40,16 @@ class RegistryService {
    */
   async getAllItems(options?: GetItemsOptions): Promise<PaginatedRegistryItems> {
     return this.repository.getAllItems(options);
+  }
+
+  /**
+   * Retrieves lightweight paginated registry item lookups (`id`, `name`, `category`).
+   */
+  async getItemLookups(options?: GetItemLookupsOptions): Promise<PaginatedRegistryItemLookups> {
+    if (typeof this.repository.getItemLookups === 'function') {
+      return this.repository.getItemLookups(options);
+    }
+    return registryRepository.getItemLookups!(options);
   }
 
   /**

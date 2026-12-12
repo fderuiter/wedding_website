@@ -70,7 +70,7 @@ export default function AddRegistryItemPage() {
   } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSubmittingStore, setIsSubmittingStore] = useState(false);
-  const { create, createStoreRegistry } = useAdminRegistry();
+  const { create, createStoreRegistry } = useAdminRegistry({ enabled: false });
   const { addToast } = useToast();
 
   const handleSwitchToStoreLink = (prefill: {

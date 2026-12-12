@@ -210,6 +210,113 @@ describe('RegistryRepository', () => {
     });
   });
 
+  describe('getItemLookups', () => {
+    it('selects only id, name, and category without relation joins or full schema parsing', async () => {
+      (prisma.registryItem.findMany as jest.Mock).mockResolvedValue([
+        { id: 'item-1', name: 'Espresso Machine', category: 'Kitchen' },
+        { id: 'item-2', name: 'Honeymoon Fund', category: 'Funds' },
+      ]);
+      (prisma.registryItem.count as jest.Mock).mockResolvedValue(2);
+
+      const res = await registryRepository.getItemLookups!({
+        page: 1,
+        limit: 500,
+        category: 'Kitchen',
+        minPrice: 50,
+        maxPrice: 500,
+        sortBy: 'price-asc',
+      });
+
+      expect(res).toEqual({
+        items: [
+          { id: 'item-1', name: 'Espresso Machine', category: 'Kitchen' },
+          { id: 'item-2', name: 'Honeymoon Fund', category: 'Funds' },
+        ],
+        total: 2,
+        page: 1,
+        limit: 500,
+        totalPages: 1,
+      });
+      expect(prisma.registryItem.findMany).toHaveBeenCalledWith({
+        where: {
+          category: 'Kitchen',
+          price: {
+            gte: 50,
+            lte: 500,
+          },
+        },
+        select: {
+          id: true,
+          name: true,
+          category: true,
+        },
+        orderBy: [{ price: 'asc' }],
+        skip: 0,
+        take: 500,
+      });
+      const callArg = (prisma.registryItem.findMany as jest.Mock).mock.calls[0][0];
+      expect(callArg.include).toBeUndefined();
+    });
+
+    it('filters hidden funds and fractional group gifts when excludeGroupGiftingRestricted is true', async () => {
+      (prisma.registryItem.findMany as jest.Mock).mockResolvedValue([
+        {
+          id: 'fund-1',
+          name: 'Honeymoon Fund',
+          category: 'Funds',
+          itemType: 'CASH_FUND',
+          isGroupGift: true,
+          price: 1000,
+          amountContributed: 0,
+        },
+        {
+          id: 'phys-partial',
+          name: 'Espresso Machine',
+          category: 'Kitchen',
+          itemType: 'PHYSICAL',
+          isGroupGift: true,
+          price: 300,
+          amountContributed: 75,
+        },
+        {
+          id: 'phys-whole',
+          name: 'Stand Mixer',
+          category: 'Kitchen',
+          itemType: 'PHYSICAL',
+          isGroupGift: true,
+          price: 300,
+          amountContributed: 0,
+        },
+      ]);
+      (prisma.registryItem.count as jest.Mock).mockResolvedValue(3);
+
+      const res = await registryRepository.getItemLookups!({
+        page: 1,
+        limit: 20,
+        excludeGroupGiftingRestricted: true,
+      });
+
+      expect(res).toEqual({
+        items: [{ id: 'phys-whole', name: 'Stand Mixer', category: 'Kitchen' }],
+        total: 1,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      });
+      const callArg = (prisma.registryItem.findMany as jest.Mock).mock.calls[0][0];
+      expect(callArg.include).toBeUndefined();
+      expect(callArg.select).toEqual({
+        id: true,
+        name: true,
+        category: true,
+        itemType: true,
+        isGroupGift: true,
+        price: true,
+        amountContributed: true,
+      });
+    });
+  });
+
   describe('getItemById', () => {
     it('should return a single item by id without joining contributors by default', async () => {
       const itemWithoutRel = { ...mockRegistryItem };

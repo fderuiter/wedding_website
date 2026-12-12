@@ -1969,24 +1969,108 @@ describe('ThankYouNotesPage', () => {
       (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
         String(url).includes('/api/admin/invitation-codes/catalog?limit=500')
       );
+    const getRegistryCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(([url]) =>
+        String(url).includes('/api/registry/items')
+      );
 
-    // Zero catalog fetches on initial mount
+    // Zero catalog or registry fetches on initial mount
     expect(getCatalogCalls()).toHaveLength(0);
+    expect(getRegistryCalls()).toHaveLength(0);
 
-    // First edit opens linking workflow -> triggers 1 catalog fetch
+    // First edit opens linking workflow -> triggers 1 catalog fetch and 0 registry fetches
     fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
     await waitFor(() => {
       expect(getCatalogCalls()).toHaveLength(1);
     });
     expect(getCatalogCalls()[0][1]).toEqual({ signal: expect.any(AbortSignal) });
+    expect(getRegistryCalls()).toHaveLength(0);
 
-    // Cancel and open edit on another row, then open offline gift form -> still only 1 catalog fetch
+    // Cancel and open edit on another row -> still 0 registry fetches
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Bob Smith' }));
+    expect(getRegistryCalls()).toHaveLength(0);
+
+    // Opening offline gift form triggers 1 lookup-mode registry fetch while reusing catalog
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Record Offline Gift' }));
 
     await screen.findByLabelText('Contributor Name');
     expect(getCatalogCalls()).toHaveLength(1);
+    await waitFor(() => {
+      expect(getRegistryCalls()).toHaveLength(1);
+    });
+    expect(String(getRegistryCalls()[0][0])).toMatch(
+      /\/api\/registry\/items\?limit=500&mode=lookup$/
+    );
+  });
+
+  it('resets registry lookup guard on non-OK or network errors so reopening the offline gift form retries', async () => {
+    let registryAttempt = 0;
+
+    (global.fetch as jest.Mock).mockImplementation((url: string) => {
+      if (url.includes('/api/admin/invitation-codes/catalog')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { items: [] } }),
+        });
+      }
+      if (url.includes('/api/registry/items')) {
+        registryAttempt += 1;
+        if (registryAttempt === 1) {
+          return Promise.resolve({ ok: false, status: 500, json: async () => ({}) });
+        }
+        if (registryAttempt === 2) {
+          return Promise.reject(new Error('Network failure'));
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: {
+              items: [{ id: 'reg-retry-1', name: 'Stand Mixer', category: 'Kitchen' }],
+            },
+          }),
+        });
+      }
+      if (url.includes('/api/admin/thank-you-notes')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => mockData,
+        });
+      }
+      return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+    });
+
+    render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+    });
+
+    // Attempt 1: non-OK response
+    fireEvent.click(screen.getByRole('button', { name: 'Record Offline Gift' }));
+    await waitFor(() => {
+      expect(registryAttempt).toBe(1);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Attempt 2: network error
+    fireEvent.click(screen.getByRole('button', { name: 'Record Offline Gift' }));
+    await waitFor(() => {
+      expect(registryAttempt).toBe(2);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Attempt 3: succeeds and populates registry select options
+    fireEvent.click(screen.getByRole('button', { name: 'Record Offline Gift' }));
+    await waitFor(() => {
+      expect(registryAttempt).toBe(3);
+    });
+    expect(await screen.findByRole('option', { name: 'Stand Mixer (Kitchen)' })).toBeInTheDocument();
   });
 });

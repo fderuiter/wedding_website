@@ -13,6 +13,7 @@ import { isAdminRequest } from '@/core/auth/auth.server';
 jest.mock('../../service', () => ({
   registryService: {
     getAllItems: jest.fn(),
+    getItemLookups: jest.fn(),
     getItemById: jest.fn(),
     contributeToItem: jest.fn(),
     getActiveCatalogCapabilitiesSummary: jest.fn().mockResolvedValue({
@@ -180,6 +181,76 @@ describe('Group Gifting Disabled Runtime Projection & Checkout Guardrails', () =
       expect(payload.items).toHaveLength(2);
       expect(payload.items[0].itemType).toBe('CASH_FUND');
       expect(payload.items[1].isGroupGift).toBe(true);
+    });
+
+    it('uses getItemLookups with excludeGroupGiftingRestricted=true for non-admin mode=lookup when groupGifting is disabled', async () => {
+      (registryService.getItemLookups as jest.Mock).mockResolvedValue({
+        items: [{ id: 'phys-group-whole', name: 'KitchenAid Stand Mixer', category: 'Kitchen' }],
+        total: 1,
+        page: 1,
+        limit: 500,
+        totalPages: 1,
+      });
+
+      const req = new NextRequest('http://localhost:3000/api/registry/items?limit=500&mode=lookup');
+      const res = await getItems(req);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      const payload = body.data ?? body;
+
+      expect(registryService.getItemLookups).toHaveBeenCalledWith({
+        page: 1,
+        limit: 500,
+        category: undefined,
+        minPrice: undefined,
+        maxPrice: undefined,
+        sortBy: undefined,
+        excludeGroupGiftingRestricted: true,
+      });
+      expect(registryService.getAllItems).not.toHaveBeenCalled();
+      expect(payload.items).toEqual([
+        { id: 'phys-group-whole', name: 'KitchenAid Stand Mixer', category: 'Kitchen' },
+      ]);
+    });
+
+    it('uses getItemLookups with excludeGroupGiftingRestricted=false for admin mode=lookup', async () => {
+      (isAdminRequest as jest.Mock).mockResolvedValue(true);
+      (registryService.getItemLookups as jest.Mock).mockResolvedValue({
+        items: [
+          { id: 'fund-cash-1', name: 'Honeymoon Fund', category: 'Funds' },
+          { id: 'phys-group-whole', name: 'KitchenAid Stand Mixer', category: 'Kitchen' },
+        ],
+        total: 2,
+        page: 1,
+        limit: 500,
+        totalPages: 1,
+      });
+
+      const req = new NextRequest('http://localhost:3000/api/registry/items?limit=500&mode=lookup');
+      const res = await getItems(req);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      const payload = body.data ?? body;
+
+      expect(registryService.getItemLookups).toHaveBeenCalledWith({
+        page: 1,
+        limit: 500,
+        category: undefined,
+        minPrice: undefined,
+        maxPrice: undefined,
+        sortBy: undefined,
+        excludeGroupGiftingRestricted: false,
+      });
+      expect(registryService.getAllItems).not.toHaveBeenCalled();
+      expect(payload.items).toHaveLength(2);
+    });
+
+    it('returns HTTP 400 when mode query parameter is unknown', async () => {
+      const req = new NextRequest('http://localhost:3000/api/registry/items?mode=invalid');
+      const res = await getItems(req);
+      expect(res.status).toBe(400);
+      expect(registryService.getAllItems).not.toHaveBeenCalled();
+      expect(registryService.getItemLookups).not.toHaveBeenCalled();
     });
   });
 

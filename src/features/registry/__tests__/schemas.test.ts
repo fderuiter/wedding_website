@@ -57,6 +57,30 @@ describe('Registry Zod v4 Schema Validation', () => {
       expect(exceededParsed.error.issues[0].message).toBe('Limit cannot exceed 500.');
     }
   });
+
+  it('validates optional mode enum on RegistryQuerySchema and rejects unknown values', () => {
+    const omitted = RegistryQuerySchema.safeParse({});
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.mode).toBeUndefined();
+    }
+
+    const fullMode = RegistryQuerySchema.safeParse({ mode: 'full' });
+    expect(fullMode.success).toBe(true);
+    if (fullMode.success) {
+      expect(fullMode.data.mode).toBe('full');
+    }
+
+    const lookupMode = RegistryQuerySchema.safeParse({ mode: 'lookup', limit: '500' });
+    expect(lookupMode.success).toBe(true);
+    if (lookupMode.success) {
+      expect(lookupMode.data.mode).toBe('lookup');
+      expect(lookupMode.data.limit).toBe(500);
+    }
+
+    const invalidMode = RegistryQuerySchema.safeParse({ mode: 'compact' });
+    expect(invalidMode.success).toBe(false);
+  });
   it('trims surrounding whitespace before validating emails across registry schemas', () => {
     const contribution = ContributionSchema.safeParse({
       itemId: 'item-1',

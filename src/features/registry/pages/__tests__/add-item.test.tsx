@@ -28,10 +28,15 @@ jest.mock('@/components/ui/ToastProvider', () => ({
   }),
 }));
 
+const mockCreate = jest.fn();
+const mockCreateStoreRegistry = jest.fn();
+const mockUseAdminRegistry = jest.fn((_options?: { enabled?: boolean }) => ({
+  create: mockCreate,
+  createStoreRegistry: mockCreateStoreRegistry,
+}));
+
 jest.mock('@/hooks/admin/useAdminRegistry', () => ({
-  useAdminRegistry: () => ({
-    create: jest.fn(),
-  }),
+  useAdminRegistry: (options?: { enabled?: boolean }) => mockUseAdminRegistry(options),
 }));
 
 describe('AddRegistryItemPage Tabbed Navigation', () => {
@@ -241,5 +246,10 @@ describe('AddRegistryItemPage Tabbed Navigation', () => {
 
     expect(window.sessionStorage.getItem('registry_item_form_add')).toBeNull();
     expect(mockPush).toHaveBeenCalledWith('/admin/dashboard/registry');
+  });
+
+  it('passes { enabled: false } to useAdminRegistry so unused catalog list queries are skipped on mount', () => {
+    render(<AddRegistryItemPage />);
+    expect(mockUseAdminRegistry).toHaveBeenCalledWith({ enabled: false });
   });
 });

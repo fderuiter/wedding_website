@@ -100,6 +100,7 @@ export const RegistryQuerySchema = z.object({
     .optional(),
   sortBy: z.string().optional(),
   sort: z.string().optional(),
+  mode: z.enum(['full', 'lookup']).optional(),
 });
 
 export type RegistryQueryParams = z.infer<typeof RegistryQuerySchema>;
