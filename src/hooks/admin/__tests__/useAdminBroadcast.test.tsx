@@ -107,4 +107,52 @@ describe('useAdminBroadcast', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-broadcast-history'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-broadcast-detail'] });
   });
+
+  it('defaults countRecipients channel to EMAIL and sends SMS when specified', async () => {
+    const queryClient = createTestQueryClient();
+    mockPost
+      .mockResolvedValueOnce({
+        recipientCount: 120,
+        matchedCount: 120,
+        missingContactCount: 5,
+      })
+      .mockResolvedValueOnce({
+        recipientCount: 120,
+        matchedCount: 120,
+        missingContactCount: 18,
+        baseUrlWarning: 'Base URL warning',
+      });
+
+    const { result } = renderHook(() => useAdminBroadcast(), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    const emailCounts = await result.current.countRecipients({ attendanceStatus: 'attending' });
+    expect(mockPost).toHaveBeenNthCalledWith(1, '/api/admin/broadcast/preview', {
+      channel: 'EMAIL',
+      body: '{{guestName}}',
+      targetFilters: { attendanceStatus: 'attending' },
+    });
+    expect(emailCounts).toEqual({
+      recipientCount: 120,
+      matchedCount: 120,
+      missingContactCount: 5,
+      baseUrlWarning: undefined,
+    });
+
+    const smsCounts = await result.current.countRecipients({ attendanceStatus: 'attending' }, 'SMS');
+    expect(mockPost).toHaveBeenNthCalledWith(2, '/api/admin/broadcast/preview', {
+      channel: 'SMS',
+      body: '{{guestName}}',
+      targetFilters: { attendanceStatus: 'attending' },
+    });
+    expect(smsCounts).toEqual({
+      recipientCount: 120,
+      matchedCount: 120,
+      missingContactCount: 18,
+      baseUrlWarning: 'Base URL warning',
+    });
+
+    queryClient.clear();
+  });
 });

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 // eslint-disable-next-line no-restricted-imports
 import { apiClient } from '@/features/admin/apiClient';
 import type {
+  BroadcastChannel,
   SendBroadcastInput,
   PreviewBroadcastInput,
   SendTestBroadcastInput,
@@ -69,7 +70,8 @@ export function useAdminBroadcast(options: UseAdminBroadcastOptions = {}) {
 
   const countRecipients = useCallback(
     async (
-      targetFilters?: BroadcastTargetFilters
+      targetFilters?: BroadcastTargetFilters,
+      channel: BroadcastChannel = 'EMAIL'
     ): Promise<{
       recipientCount: number;
       matchedCount?: number;
@@ -82,7 +84,7 @@ export function useAdminBroadcast(options: UseAdminBroadcastOptions = {}) {
         missingContactCount?: number;
         baseUrlWarning?: string;
       }>('/api/admin/broadcast/preview', {
-        channel: 'EMAIL',
+        channel,
         body: '{{guestName}}',
         targetFilters,
       });
