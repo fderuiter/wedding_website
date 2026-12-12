@@ -403,9 +403,14 @@ describe('Guest Session Security Integration', () => {
       expect(res.status).toBe(200);
       const json = await res.json();
       expect(json.success).toBe(true);
-      expect(mockSubEventService.submitSubEventRsvps).toHaveBeenCalledWith('VALIDGUEST', [
-        { subEventId: 'se-100', status: 'attending', plusOneCount: 0, dietaryNotes: '' },
-      ]);
+      expect(mockSubEventService.submitSubEventRsvps).toHaveBeenCalledWith(
+        'VALIDGUEST',
+        [{ subEventId: 'se-100', status: 'attending', plusOneCount: 0, dietaryNotes: '' }],
+        undefined,
+        expect.objectContaining({
+          onReceiptSnapshot: expect.any(Function),
+        })
+      );
     });
 
     test('rejects forged token signed with shared GUEST_PASSCODE with 401 response', async () => {

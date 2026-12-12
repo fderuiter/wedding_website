@@ -1309,4 +1309,45 @@ describe('useScheduleRsvpManager', () => {
       }),
     });
   });
+
+  it('preserves queued emailReceipt status from POST /api/rsvp responses', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'rsvp-1',
+            subEventId: 'event-1',
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: '',
+          },
+        ],
+        emailReceipt: {
+          status: 'queued',
+          maskedEmail: 'e***a@example.com',
+        },
+      }),
+    });
+
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({ initialEvents: sampleEvents })
+    );
+
+    act(() => {
+      result.current.updateRsvp('event-1', { status: 'attending' });
+    });
+
+    let receipt: Awaited<ReturnType<typeof result.current.submitAll>> = null;
+    await act(async () => {
+      receipt = await result.current.submitAll();
+    });
+
+    expect(receipt).not.toBeNull();
+    expect(receipt!.emailReceipt).toEqual({
+      status: 'queued',
+      maskedEmail: 'e***a@example.com',
+    });
+  });
 });
