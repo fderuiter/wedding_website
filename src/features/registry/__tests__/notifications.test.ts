@@ -706,4 +706,107 @@ describe('Registry Transactional HTML Notifications & Plain-Text Thank-You Escap
       }
     }
   );
+
+  it('skips cleanly without invoking sendEmail for default unconfigured SMTP settings', async () => {
+    const { MultiChannelMessagingProvider } = await import('@/features/broadcast');
+    const sendEmailSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail');
+    const defaultUnconfiguredSmtpConfig = {
+      emailProvider: 'smtp',
+      smtpHost: '',
+      smtpPort: 587,
+      smtpUser: '',
+      smtpPass: '',
+      contactEmail: 'couple@wedding.example',
+      baseUrl: 'https://wedding.example',
+    };
+    const mockRepo = {
+      claimContributorEmailSend: jest.fn().mockResolvedValue(true),
+      releaseContributorEmailSend: jest.fn().mockResolvedValue(undefined),
+    } as any;
+
+    try {
+      await dispatchContributionNotifications({
+        itemId: 'fund-default-smtp',
+        updatedItem: {
+          id: 'fund-default-smtp',
+          name: 'Honeymoon Fund',
+          itemType: 'CASH_FUND',
+          contributors: [
+            {
+              id: 'contrib-default-smtp',
+              name: 'Alex Guest',
+              email: 'alex@example.com',
+              amount: 50,
+              status: 'CONFIRMED',
+            },
+          ],
+        },
+        contribution: {
+          name: 'Alex Guest',
+          email: 'alex@example.com',
+          amount: 50,
+        },
+        config: defaultUnconfiguredSmtpConfig,
+        repository: mockRepo,
+      });
+
+      await dispatchConfirmedContributionAlert({
+        contributor: {
+          id: 'contrib-default-smtp-2',
+          name: 'Jordan Guest',
+          email: 'jordan@example.com',
+          amount: 75,
+        },
+        item: {
+          id: 'gift-default-smtp',
+          name: 'Espresso Machine',
+          itemType: 'PHYSICAL',
+        },
+        config: defaultUnconfiguredSmtpConfig,
+        repository: mockRepo,
+      });
+
+      const reminderRes = await dispatchPoliteReminderNotification({
+        contributor: {
+          id: 'contrib-default-smtp-3',
+          name: 'Casey Guest',
+          email: 'casey@example.com',
+          amount: 60,
+        },
+        item: {
+          id: 'gift-default-smtp',
+          name: 'Espresso Machine',
+          itemType: 'PHYSICAL',
+        },
+        config: defaultUnconfiguredSmtpConfig,
+      });
+
+      await dispatchLedgerAdjustmentNotification({
+        eventType: 'refund',
+        contributor: {
+          id: 'contrib-default-smtp-4',
+          name: 'Taylor Guest',
+          email: 'taylor@example.com',
+          amount: 100,
+        },
+        item: {
+          id: 'fund-default-smtp',
+          name: 'Honeymoon Fund',
+          amountContributed: 0,
+          purchased: false,
+        },
+        refundedAmount: 100,
+        config: defaultUnconfiguredSmtpConfig,
+      });
+
+      expect(reminderRes).toEqual({
+        sent: false,
+        error: 'Email provider is not configured on this deployment.',
+      });
+      expect(sendEmailSpy).not.toHaveBeenCalled();
+      expect(mockRepo.claimContributorEmailSend).not.toHaveBeenCalled();
+    } finally {
+      sendEmailSpy.mockRestore();
+    }
+  });
 });

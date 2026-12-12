@@ -81,6 +81,9 @@ describe('RSVP confirmation email notifications', () => {
       mockGetAppConfig.mockResolvedValue({
         emailProvider: 'smtp',
         smtpHost: '',
+        smtpPort: 587,
+        smtpUser: '',
+        smtpPass: '',
       } as never);
 
       const resEmptySmtp = await sendRsvpConfirmationEmail({
@@ -88,6 +91,21 @@ describe('RSVP confirmation email notifications', () => {
         submittedRsvps: [],
       });
       expect(resEmptySmtp).toEqual({ status: 'skipped_unconfigured' });
+      expect(sendEmailSpy).not.toHaveBeenCalled();
+
+      mockGetAppConfig.mockResolvedValue({
+        emailProvider: 'smtp',
+        smtpHost: 'smtp.example.org',
+        smtpPort: 587,
+        smtpUser: 'mailer',
+        smtpPass: '',
+      } as never);
+
+      const resIncompleteSmtpAuth = await sendRsvpConfirmationEmail({
+        invitationCode: 'RIVERA26',
+        submittedRsvps: [],
+      });
+      expect(resIncompleteSmtpAuth).toEqual({ status: 'skipped_unconfigured' });
       expect(sendEmailSpy).not.toHaveBeenCalled();
     });
 
