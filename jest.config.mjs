@@ -28,7 +28,7 @@ const resolvedTestTimeout = isCoverageRun ? 15000 : 10000;
 const defaultMaxWorkers = resolveDefaultMaxWorkers({ args: cliArgs, env: process.env });
 
 const TRANSFORM_IGNORE_PATTERNS = [
-  'node_modules/(?!.*(three|@react-three|@dimforge|archiver|is-stream|zip-stream|compress-commons|async|crc32-stream|readdir-glob|node-fetch|data-uri-to-buffer|fetch-blob|formdata-polyfill|metascraper|metascraper-title|metascraper-description|metascraper-image|cheerio|ics|nanoid|node-html-parser|entities|msw|@msw|@mswjs|until-promise|until-async|@open-draft|strict-event-emitter|rettime|cookie|yaml|fontkit|linebreak|png-js|@noble/ciphers|@noble/hashes|brotli|dfa|restructure|unicode-properties|unicode-trie|tiny-inflate|clone))',
+  'node_modules/(?!.*(three|@react-three|@dimforge|archiver|is-stream|zip-stream|compress-commons|async|crc32-stream|readdir-glob|node-fetch|data-uri-to-buffer|fetch-blob|formdata-polyfill|metascraper|metascraper-title|metascraper-description|metascraper-image|cheerio|ics|nanoid|node-html-parser|entities|msw|@msw|@mswjs|until-promise|until-async|@open-draft|strict-event-emitter|rettime|cookie|yaml|fontkit|linebreak|png-js|@noble/ciphers|@noble/hashes|brotli|dfa|restructure|unicode-properties|unicode-trie|tiny-inflate|clone|leaflet\\.markercluster))',
 ];
 
 const NON_INTEGRATION_DB_SUITES = [

@@ -45,11 +45,13 @@ const preview: Preview = {
       );
     },
   ],
+  initialGlobals: {
+    themeMode: 'light',
+  },
   globalTypes: {
     themeMode: {
       name: 'Theme Mode',
       description: 'Global theme for components',
-      defaultValue: 'light',
       toolbar: {
         title: 'Theme Mode',
         icon: 'circlehollow',

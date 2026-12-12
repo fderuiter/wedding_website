@@ -18,9 +18,8 @@ import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import 'leaflet/dist/leaflet.css';
-import 'leaflet.markercluster/dist/MarkerCluster.css';
 import L from 'leaflet';
-import 'leaflet.markercluster';
+import { MarkerClusterGroup } from 'leaflet.markercluster';
 
 declare module 'react-leaflet' {
   interface MapContainerProps {
@@ -620,7 +619,7 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
 }) => {
   const map = useMap();
   const prefersReducedMotion = useReducedMotion();
-  const clusterGroupRef = useRef<L.MarkerClusterGroup | null>(null);
+  const clusterGroupRef = useRef<MarkerClusterGroup | null>(null);
   const markersByIdRef = useRef<Map<string, { marker: L.Marker; attraction: AttractionDTO }>>(
     new Map()
   );
@@ -634,7 +633,7 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
     map &&
       typeof map.addLayer === 'function' &&
       typeof map.removeLayer === 'function' &&
-      typeof L.markerClusterGroup === 'function'
+      typeof MarkerClusterGroup === 'function'
   );
 
   const venueLat = venue?.latitude;
@@ -667,7 +666,7 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
       return;
     }
 
-    const clusterGroup = L.markerClusterGroup({
+    const clusterGroup = new MarkerClusterGroup({
       maxClusterRadius: 52,
       spiderfyOnMaxZoom: true,
       spiderfyDistanceMultiplier: 1.5,
@@ -710,13 +709,15 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
       }
     }
 
-    map.addLayer(clusterGroup);
+    // leaflet.markercluster v2 types target Leaflet 2's FeatureGroup class while runtime supports Leaflet 1.9
+    const clusterLayer = clusterGroup as unknown as L.Layer;
+    map.addLayer(clusterLayer);
     clusterGroupRef.current = clusterGroup;
     markersByIdRef.current = nextMarkersById;
 
     return () => {
       if (typeof map.removeLayer === 'function') {
-        map.removeLayer(clusterGroup);
+        map.removeLayer(clusterLayer);
       }
       clusterGroup.clearLayers();
       clusterGroupRef.current = null;
