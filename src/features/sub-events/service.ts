@@ -6958,14 +6958,18 @@ export class SubEventService {
       directPlusOneNames?: string[];
       author: string;
       skipIndividualAudit?: boolean;
-    }
+    },
+    prefetchedDbRsvps?: any[]
   ) {
     const now = new Date();
-    const dbRsvps = await tx.subEventRsvp.findMany({
-      where: { invitationCodeId: invite.id },
-      include: { subEvent: true },
-      orderBy: { createdAt: 'asc' },
-    });
+    const dbRsvps =
+      prefetchedDbRsvps !== undefined
+        ? prefetchedDbRsvps
+        : await tx.subEventRsvp.findMany({
+          where: { invitationCodeId: invite.id },
+          include: { subEvent: true },
+          orderBy: { createdAt: 'asc' },
+        });
 
     const projection = this.computeInvitationCodeProjection(invite, dbRsvps, options, now);
     const updated = await tx.invitationCode.update({
@@ -7261,24 +7265,24 @@ export class SubEventService {
       throw new ApiError(404, 'Invitation code not found.');
     }
 
-    const subEvents = await this.client.subEvent.findMany({
-      orderBy: [{ startTime: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        accesses: {
-          where: { invitationCodeId: invite.id },
-          select: { id: true },
+    const [subEvents, dbMembers] = await Promise.all([
+      this.client.subEvent.findMany({
+        orderBy: [{ startTime: 'asc' }, { createdAt: 'asc' }],
+        include: {
+          accesses: {
+            where: { invitationCodeId: invite.id },
+            select: { id: true },
+          },
         },
-      },
-    });
-    const subEventMap = new Map<string, any>((subEvents || []).map((se: any) => [se.id, se]));
-
-    const dbMembers =
+      }),
       typeof this.client?.householdMember?.findMany === 'function'
-        ? await this.client.householdMember.findMany({
+        ? this.client.householdMember.findMany({
           where: { invitationCodeId: invite.id },
           orderBy: { displayOrder: 'asc' },
         })
-        : undefined;
+        : Promise.resolve(undefined),
+    ]);
+    const subEventMap = new Map<string, any>((subEvents || []).map((se: any) => [se.id, se]));
     const householdMembers = deriveHouseholdMembersFromInvitation({
       ...invite,
       members: Array.isArray(dbMembers) && dbMembers.length > 0 ? dbMembers : undefined,
@@ -7351,31 +7355,39 @@ export class SubEventService {
           where: { invitationCodeId: invite.id },
         });
       } else if (items.length > 0) {
+        const dedupedItemsMap = new Map<string, (typeof items)[number]>();
         for (const item of items) {
+          if (dedupedItemsMap.has(item.subEventId)) {
+            dedupedItemsMap.delete(item.subEventId);
+          }
+          dedupedItemsMap.set(item.subEventId, item);
+        }
+        const dedupedItems = Array.from(dedupedItemsMap.values());
+
+        const clearSubEventIds: string[] = [];
+        const accessGrants: Array<{ subEventId: string; invitationCodeId: string }> = [];
+        const upsertItems: Array<{
+          subEventId: string;
+          status: 'attending' | 'declined' | 'pending';
+          plusOneCount: number;
+          plusOneNames: string[];
+          mealSelections: string[];
+          customAnswers: Record<string, string>;
+          dietaryNotes: string;
+          memberRsvps?: NonNullable<(typeof items)[number]['memberRsvps']>;
+        }> = [];
+
+        for (const item of dedupedItems) {
           if (item.status === 'clear') {
-            await tx.subEventRsvp.deleteMany({
-              where: {
-                invitationCodeId: invite.id,
-                subEventId: item.subEventId,
-              },
-            });
+            clearSubEventIds.push(item.subEventId);
             continue;
           }
 
           const se = subEventMap.get(item.subEventId);
           if (se?.isPrivate && (!se.accesses || se.accesses.length === 0) && item.status !== 'pending') {
-            await tx.subEventAccess.upsert({
-              where: {
-                subEventId_invitationCodeId: {
-                  subEventId: se.id,
-                  invitationCodeId: invite.id,
-                },
-              },
-              create: {
-                subEventId: se.id,
-                invitationCodeId: invite.id,
-              },
-              update: {},
+            accessGrants.push({
+              subEventId: se.id,
+              invitationCodeId: invite.id,
             });
           }
 
@@ -7418,56 +7430,207 @@ export class SubEventService {
               ? item.dietaryNotes.trim()
               : '';
 
-          const upsertedRsvp = await tx.subEventRsvp.upsert({
+          upsertItems.push({
+            subEventId: item.subEventId,
+            status: resolvedStatus,
+            plusOneCount: effectivePlusOnes,
+            plusOneNames,
+            mealSelections,
+            customAnswers,
+            dietaryNotes,
+            memberRsvps:
+              Array.isArray(item.memberRsvps) && item.memberRsvps.length > 0
+                ? item.memberRsvps
+                : undefined,
+          });
+        }
+
+        if (clearSubEventIds.length > 0) {
+          await tx.subEventRsvp.deleteMany({
             where: {
-              subEventId_invitationCodeId: {
-                subEventId: item.subEventId,
-                invitationCodeId: invite.id,
-              },
-            },
-            create: {
-              subEventId: item.subEventId,
               invitationCodeId: invite.id,
-              status: resolvedStatus,
-              plusOneCount: effectivePlusOnes,
-              plusOneNames,
-              mealSelections,
-              customAnswers,
-              dietaryNotes,
-            },
-            update: {
-              status: resolvedStatus,
-              plusOneCount: effectivePlusOnes,
-              plusOneNames,
-              mealSelections,
-              customAnswers,
-              dietaryNotes,
+              subEventId: { in: clearSubEventIds },
             },
           });
+        }
+
+        if (accessGrants.length > 0) {
+          if (typeof tx.subEventAccess?.createMany === 'function') {
+            await tx.subEventAccess.createMany({
+              data: accessGrants,
+              skipDuplicates: true,
+            });
+          } else if (typeof tx.subEventAccess?.upsert === 'function') {
+            for (const grant of accessGrants) {
+              await tx.subEventAccess.upsert({
+                where: {
+                  subEventId_invitationCodeId: {
+                    subEventId: grant.subEventId,
+                    invitationCodeId: grant.invitationCodeId,
+                  },
+                },
+                create: grant,
+                update: {},
+              });
+            }
+          }
+        }
+
+        if (upsertItems.length > 0) {
+          const upsertedIdBySubEventId = new Map<string, string>();
+
+          if (typeof tx.$queryRaw === 'function') {
+            const now = new Date();
+            const nowIso = now.toISOString();
+            const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+            const upsertSubEventIds = upsertItems.map((u) => u.subEventId);
+            const upsertStatuses = upsertItems.map((u) => u.status);
+            const upsertPlusOneCounts = upsertItems.map((u) => u.plusOneCount);
+            const upsertDietaryNotes = upsertItems.map((u) => u.dietaryNotes);
+            const upsertMealSelections = upsertItems.map((u) => JSON.stringify(u.mealSelections));
+            const upsertCustomAnswers = upsertItems.map((u) => JSON.stringify(u.customAnswers));
+            const upsertPlusOneNames = upsertItems.map((u) => JSON.stringify(u.plusOneNames));
+            const upsertCreatedAtIsos = upsertItems.map((_, idx) =>
+              new Date(now.getTime() + idx).toISOString()
+            );
+
+            const returnedRows = (await tx.$queryRaw(Prisma.sql`
+              INSERT INTO ${subEventRsvpTable} (
+                "id",
+                "subEventId",
+                "invitationCodeId",
+                "status",
+                "plusOneCount",
+                "dietaryNotes",
+                "mealSelections",
+                "customAnswers",
+                "plusOneNames",
+                "createdAt",
+                "updatedAt"
+              )
+              SELECT
+                gen_random_uuid()::text,
+                u."subEventId",
+                ${invite.id}::text,
+                u."status",
+                u."plusOneCount",
+                u."dietaryNotes",
+                u."mealSelections"::jsonb,
+                u."customAnswers"::jsonb,
+                u."plusOneNames"::jsonb,
+                (u."createdAtIso"::timestamptz AT TIME ZONE 'UTC'),
+                (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+              FROM UNNEST(
+                ${upsertSubEventIds}::text[],
+                ${upsertStatuses}::text[],
+                ${upsertPlusOneCounts}::integer[],
+                ${upsertDietaryNotes}::text[],
+                ${upsertMealSelections}::text[],
+                ${upsertCustomAnswers}::text[],
+                ${upsertPlusOneNames}::text[],
+                ${upsertCreatedAtIsos}::text[]
+              ) AS u(
+                "subEventId",
+                "status",
+                "plusOneCount",
+                "dietaryNotes",
+                "mealSelections",
+                "customAnswers",
+                "plusOneNames",
+                "createdAtIso"
+              )
+              ON CONFLICT ("subEventId", "invitationCodeId") DO UPDATE SET
+                "status" = EXCLUDED."status",
+                "plusOneCount" = EXCLUDED."plusOneCount",
+                "dietaryNotes" = EXCLUDED."dietaryNotes",
+                "mealSelections" = EXCLUDED."mealSelections",
+                "customAnswers" = EXCLUDED."customAnswers",
+                "plusOneNames" = EXCLUDED."plusOneNames",
+                "updatedAt" = EXCLUDED."updatedAt"
+              RETURNING "id", "subEventId"
+            `)) as Array<{ id?: string; subEventId?: string }>;
+
+            for (const row of Array.isArray(returnedRows) ? returnedRows : []) {
+              if (row?.id && row?.subEventId) {
+                upsertedIdBySubEventId.set(row.subEventId, row.id);
+              }
+            }
+          } else {
+            for (const item of upsertItems) {
+              const upsertedRsvp = await tx.subEventRsvp.upsert({
+                where: {
+                  subEventId_invitationCodeId: {
+                    subEventId: item.subEventId,
+                    invitationCodeId: invite.id,
+                  },
+                },
+                create: {
+                  subEventId: item.subEventId,
+                  invitationCodeId: invite.id,
+                  status: item.status,
+                  plusOneCount: item.plusOneCount,
+                  plusOneNames: item.plusOneNames,
+                  mealSelections: item.mealSelections,
+                  customAnswers: item.customAnswers,
+                  dietaryNotes: item.dietaryNotes,
+                },
+                update: {
+                  status: item.status,
+                  plusOneCount: item.plusOneCount,
+                  plusOneNames: item.plusOneNames,
+                  mealSelections: item.mealSelections,
+                  customAnswers: item.customAnswers,
+                  dietaryNotes: item.dietaryNotes,
+                },
+              });
+              if (upsertedRsvp?.id) {
+                upsertedIdBySubEventId.set(item.subEventId, upsertedRsvp.id);
+              }
+            }
+          }
 
           if (
-            upsertedRsvp?.id &&
-            Array.isArray(item.memberRsvps) &&
-            item.memberRsvps.length > 0 &&
             typeof tx.subEventMemberRsvp?.deleteMany === 'function' &&
             typeof tx.subEventMemberRsvp?.createMany === 'function'
           ) {
-            await tx.subEventMemberRsvp.deleteMany({
-              where: { subEventRsvpId: upsertedRsvp.id },
-            });
-            await tx.subEventMemberRsvp.createMany({
-              data: item.memberRsvps.map((mr) => ({
-                subEventRsvpId: upsertedRsvp.id,
-                householdMemberId: mr.householdMemberId,
-                status: mr.status,
-                mealOptionId:
-                  mr.status === 'attending' && mr.mealOptionId && mr.mealOptionId.trim()
-                    ? mr.mealOptionId.trim()
-                    : null,
-                dietaryNotes:
-                  mr.dietaryNotes && mr.dietaryNotes.trim() ? mr.dietaryNotes.trim() : null,
-              })),
-            });
+            const rsvpIdsToReplace: string[] = [];
+            const allMemberRsvpRows: Array<{
+              subEventRsvpId: string;
+              householdMemberId: string;
+              status: 'attending' | 'declined' | 'pending';
+              mealOptionId: string | null;
+              dietaryNotes: string | null;
+            }> = [];
+
+            for (const item of upsertItems) {
+              if (!item.memberRsvps || item.memberRsvps.length === 0) continue;
+              const rsvpId = upsertedIdBySubEventId.get(item.subEventId);
+              if (!rsvpId) continue;
+
+              rsvpIdsToReplace.push(rsvpId);
+              for (const mr of item.memberRsvps) {
+                allMemberRsvpRows.push({
+                  subEventRsvpId: rsvpId,
+                  householdMemberId: mr.householdMemberId,
+                  status: mr.status,
+                  mealOptionId:
+                    mr.status === 'attending' && mr.mealOptionId && mr.mealOptionId.trim()
+                      ? mr.mealOptionId.trim()
+                      : null,
+                  dietaryNotes:
+                    mr.dietaryNotes && mr.dietaryNotes.trim() ? mr.dietaryNotes.trim() : null,
+                });
+              }
+            }
+
+            if (rsvpIdsToReplace.length > 0) {
+              await tx.subEventMemberRsvp.deleteMany({
+                where: { subEventRsvpId: { in: rsvpIdsToReplace } },
+              });
+              await tx.subEventMemberRsvp.createMany({
+                data: allMemberRsvpRows,
+              });
+            }
           }
         }
       } else if (input.overallAttendanceStatus && subEventMap.size > 0) {
@@ -7482,51 +7645,180 @@ export class SubEventService {
         const plusOneNames =
           plusOnes > 0 ? normalizePlusOneNames(input.plusOneNames).slice(0, plusOnes) : [];
 
-        for (const se of accessibleEvents) {
-          await tx.subEventRsvp.upsert({
-            where: {
-              subEventId_invitationCodeId: {
-                subEventId: se.id,
-                invitationCodeId: invite.id,
-              },
-            },
-            create: {
-              subEventId: se.id,
-              invitationCodeId: invite.id,
-              status: input.overallAttendanceStatus,
-              plusOneCount: plusOnes,
-              plusOneNames,
-              mealSelections: [],
-              customAnswers: {},
-              dietaryNotes: '',
-            },
-            update: {
-              status: input.overallAttendanceStatus,
-              plusOneCount: plusOnes,
-              plusOneNames,
-              ...(input.overallAttendanceStatus === 'declined'
-                ? { mealSelections: [], customAnswers: {} }
-                : {}),
-            },
-          });
+        if (accessibleEvents.length > 0) {
+          if (typeof tx.$executeRaw === 'function') {
+            const now = new Date();
+            const updatedAtIso = now.toISOString();
+            const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+            const eventIds = accessibleEvents.map((se: any) => se.id);
+            const createdAtIsos = accessibleEvents.map((_: any, idx: number) =>
+              new Date(now.getTime() + idx).toISOString()
+            );
+            const plusOneNamesJson = JSON.stringify(plusOneNames);
+
+            const onConflictUpdateSql =
+              input.overallAttendanceStatus === 'declined'
+                ? Prisma.sql`
+                    "status" = EXCLUDED."status",
+                    "plusOneCount" = EXCLUDED."plusOneCount",
+                    "plusOneNames" = EXCLUDED."plusOneNames",
+                    "mealSelections" = '[]'::jsonb,
+                    "customAnswers" = '{}'::jsonb,
+                    "updatedAt" = EXCLUDED."updatedAt"
+                  `
+                : Prisma.sql`
+                    "status" = EXCLUDED."status",
+                    "plusOneCount" = EXCLUDED."plusOneCount",
+                    "plusOneNames" = EXCLUDED."plusOneNames",
+                    "updatedAt" = EXCLUDED."updatedAt"
+                  `;
+
+            await tx.$executeRaw(Prisma.sql`
+              INSERT INTO ${subEventRsvpTable} (
+                "id",
+                "subEventId",
+                "invitationCodeId",
+                "status",
+                "plusOneCount",
+                "dietaryNotes",
+                "mealSelections",
+                "customAnswers",
+                "plusOneNames",
+                "createdAt",
+                "updatedAt"
+              )
+              SELECT
+                gen_random_uuid()::text,
+                u."subEventId",
+                ${invite.id}::text,
+                ${input.overallAttendanceStatus}::text,
+                ${plusOnes}::integer,
+                '',
+                '[]'::jsonb,
+                '{}'::jsonb,
+                ${plusOneNamesJson}::jsonb,
+                (u."createdAtIso"::timestamptz AT TIME ZONE 'UTC'),
+                (${updatedAtIso}::timestamptz AT TIME ZONE 'UTC')
+              FROM UNNEST(
+                ${eventIds}::text[],
+                ${createdAtIsos}::text[]
+              ) AS u("subEventId", "createdAtIso")
+              ON CONFLICT ("subEventId", "invitationCodeId") DO UPDATE SET
+                ${onConflictUpdateSql}
+            `);
+          } else {
+            for (const se of accessibleEvents) {
+              await tx.subEventRsvp.upsert({
+                where: {
+                  subEventId_invitationCodeId: {
+                    subEventId: se.id,
+                    invitationCodeId: invite.id,
+                  },
+                },
+                create: {
+                  subEventId: se.id,
+                  invitationCodeId: invite.id,
+                  status: input.overallAttendanceStatus,
+                  plusOneCount: plusOnes,
+                  plusOneNames,
+                  mealSelections: [],
+                  customAnswers: {},
+                  dietaryNotes: '',
+                },
+                update: {
+                  status: input.overallAttendanceStatus,
+                  plusOneCount: plusOnes,
+                  plusOneNames,
+                  ...(input.overallAttendanceStatus === 'declined'
+                    ? { mealSelections: [], customAnswers: {} }
+                    : {}),
+                },
+              });
+            }
+          }
         }
       }
 
-      const updatedInvite = await this.syncInvitationCodeFromDbRsvps(tx, invite, {
-        clearedAll: Boolean(input.clearAll),
-        overallAttendanceStatus: input.overallAttendanceStatus,
-        directPlusOneCount: input.plusOneCount,
-        directPlusOneNames: input.plusOneNames,
-        author,
-      });
+      const currentRsvps =
+        typeof tx.$queryRaw === 'function' && typeof tx.subEventMemberRsvp?.findMany === 'function'
+          ? await (async () => {
+            const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+            const subEventMemberRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventMemberRsvp'));
+            const rows = (await tx.$queryRaw(Prisma.sql`
+              SELECT
+                r."id",
+                r."subEventId",
+                r."invitationCodeId",
+                r."status",
+                r."plusOneCount",
+                r."dietaryNotes",
+                r."mealSelections",
+                r."customAnswers",
+                r."plusOneNames",
+                r."createdAt",
+                r."updatedAt",
+                COALESCE(mr_agg."memberRsvps", '[]'::json) AS "memberRsvps"
+              FROM ${subEventRsvpTable} AS r
+              LEFT JOIN LATERAL (
+                SELECT COALESCE(
+                  json_agg(
+                    json_build_object(
+                      'id', mr."id",
+                      'subEventRsvpId', mr."subEventRsvpId",
+                      'householdMemberId', mr."householdMemberId",
+                      'status', mr."status",
+                      'mealOptionId', mr."mealOptionId",
+                      'dietaryNotes', mr."dietaryNotes",
+                      'createdAt', (mr."createdAt" AT TIME ZONE 'UTC'),
+                      'updatedAt', (mr."updatedAt" AT TIME ZONE 'UTC')
+                    )
+                  ),
+                  '[]'::json
+                ) AS "memberRsvps"
+                FROM ${subEventMemberRsvpTable} AS mr
+                WHERE mr."subEventRsvpId" = r."id"
+              ) AS mr_agg ON TRUE
+              WHERE r."invitationCodeId" = ${invite.id}::text
+              ORDER BY r."createdAt" ASC
+            `)) as any[];
+            return (Array.isArray(rows) ? rows : []).map((row) => ({
+              ...row,
+              memberRsvps: Array.isArray(row.memberRsvps)
+                ? row.memberRsvps.map((mr: any) => ({
+                  ...mr,
+                  createdAt: mr.createdAt ? new Date(mr.createdAt) : undefined,
+                  updatedAt: mr.updatedAt ? new Date(mr.updatedAt) : undefined,
+                }))
+                : [],
+            }));
+          })()
+          : await tx.subEventRsvp.findMany({
+            where: { invitationCodeId: invite.id },
+            ...(typeof tx.subEventMemberRsvp?.findMany === 'function'
+              ? { include: { memberRsvps: true } }
+              : {}),
+            orderBy: { createdAt: 'asc' },
+          });
 
-      const currentRsvps = await tx.subEventRsvp.findMany({
-        where: { invitationCodeId: invite.id },
-        ...(typeof tx.subEventMemberRsvp?.findMany === 'function'
-          ? { include: { memberRsvps: true } }
-          : {}),
-        orderBy: { createdAt: 'asc' },
-      });
+      const rsvpsWithSubEvent = (Array.isArray(currentRsvps) ? currentRsvps : []).map(
+        (rsvp: any) => ({
+          ...rsvp,
+          subEvent: rsvp.subEvent ?? subEventMap.get(rsvp.subEventId) ?? null,
+        })
+      );
+
+      const updatedInvite = await this.syncInvitationCodeFromDbRsvps(
+        tx,
+        invite,
+        {
+          clearedAll: Boolean(input.clearAll),
+          overallAttendanceStatus: input.overallAttendanceStatus,
+          directPlusOneCount: input.plusOneCount,
+          directPlusOneNames: input.plusOneNames,
+          author,
+        },
+        rsvpsWithSubEvent
+      );
 
       return {
         invitationCode: updatedInvite,

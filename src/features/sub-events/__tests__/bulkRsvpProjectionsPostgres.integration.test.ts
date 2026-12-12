@@ -818,4 +818,237 @@ describe('Bulk SubEvent RSVP & InvitationCode projection PostgreSQL wire-level i
     expect(rawState.snapshots).toEqual(fallbackState.snapshots);
     expect(rawState.postDeleteInvites).toEqual(fallbackState.postDeleteInvites);
   }, 30_000);
+
+  it('executes constant O(1) wire SQL statements in adminUpdateInvitationRsvps across multiple sub-events for items and overallAttendanceStatus', async () => {
+    const subEventData = [
+      {
+        id: 'se-ov-1',
+        title: 'Welcome Drinks',
+        startTime: new Date('2026-09-18T18:00:00.000Z'),
+        isPrivate: true,
+        mealOptions: [{ id: 'm-1', label: 'Herb Chicken', description: '', dietaryTags: ['gluten-free'] }],
+        customQuestions: [
+          { id: 'q-1', prompt: 'Shuttle needed?', type: 'choice', required: false, options: ['Yes', 'No'] },
+        ],
+      },
+      {
+        id: 'se-ov-2',
+        title: 'Ceremony',
+        startTime: new Date('2026-09-19T15:00:00.000Z'),
+        isPrivate: false,
+        mealOptions: [],
+        customQuestions: [],
+      },
+      {
+        id: 'se-ov-3',
+        title: 'Reception Dinner',
+        startTime: new Date('2026-09-19T18:00:00.000Z'),
+        isPrivate: false,
+        mealOptions: [{ id: 'm-2', label: 'Wild Mushroom Risotto', description: '', dietaryTags: ['vegetarian'] }],
+        customQuestions: [
+          { id: 'q-2', prompt: 'Song request?', type: 'text', required: false, options: [] },
+        ],
+      },
+      {
+        id: 'se-ov-4',
+        title: 'After Party',
+        startTime: new Date('2026-09-19T22:00:00.000Z'),
+        isPrivate: true,
+        mealOptions: [],
+        customQuestions: [],
+      },
+      {
+        id: 'se-ov-5',
+        title: 'Farewell Brunch',
+        startTime: new Date('2026-09-20T10:00:00.000Z'),
+        isPrivate: false,
+        mealOptions: [],
+        customQuestions: [],
+      },
+    ];
+    await testPrisma.subEvent.createMany({ data: subEventData });
+
+    await testPrisma.invitationCode.create({
+      data: {
+        id: 'inv-ov-1',
+        code: 'OVRD01',
+        guestName: 'Jordan Taylor',
+        plusOneAllocations: 1,
+        dietaryNotes: 'No peanuts',
+        extraFields: { tableNote: 'Window' },
+      },
+    });
+
+    await testPrisma.householdMember.createMany({
+      data: [
+        {
+          id: 'hm-ov-1',
+          invitationCodeId: 'inv-ov-1',
+          fullName: 'Jordan Taylor',
+          firstName: 'Jordan',
+          lastName: 'Taylor',
+          role: 'PRIMARY',
+          displayOrder: 0,
+        },
+        {
+          id: 'hm-ov-2',
+          invitationCodeId: 'inv-ov-1',
+          fullName: 'Casey Taylor',
+          firstName: 'Casey',
+          lastName: 'Taylor',
+          role: 'PLUS_ONE',
+          displayOrder: 1,
+        },
+      ],
+    });
+
+    // Seed an existing RSVP on se-ov-5 that will be cleared in the mixed payload
+    await testPrisma.subEventRsvp.create({
+      data: {
+        id: 'rsvp-ov-clear-target',
+        subEventId: 'se-ov-5',
+        invitationCodeId: 'inv-ov-1',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        mealSelections: [],
+        customAnswers: {},
+        plusOneNames: [],
+      },
+    });
+
+    const countInTxDataStatements = (allStatements: RecordedWireStatement[]) => {
+      let inTx = false;
+      const txData: RecordedWireStatement[] = [];
+      for (const stmt of allStatements) {
+        const trimmed = stmt.sql.trim();
+        if (/^BEGIN\b/i.test(trimmed)) {
+          inTx = true;
+          continue;
+        }
+        if (/^(COMMIT|ROLLBACK)\b/i.test(trimmed)) {
+          inTx = false;
+          continue;
+        }
+        if (inTx && /^(WITH\b|SELECT\b|INSERT\b|UPDATE\b|DELETE\b)/i.test(trimmed)) {
+          txData.push(stmt);
+        }
+      }
+      return txData;
+    };
+
+    const service = new SubEventService(testPrisma);
+    await testPrisma.$queryRaw`SELECT 1`;
+
+    // 1. Mixed items override across 5 sub-events (clear + private access grants + UNNEST upsert + memberRsvps + duplicate subEventId)
+    const itemsRun = await captureWireStatements(() =>
+      service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-ov-1',
+          rsvps: [
+            { subEventId: 'se-ov-5', status: 'clear' },
+            {
+              subEventId: 'se-ov-1',
+              status: 'attending',
+              customAnswers: { 'q-1': 'No' },
+              dietaryNotes: 'Initial',
+            },
+            {
+              subEventId: 'se-ov-1',
+              status: 'attending',
+              customAnswers: { 'q-1': 'Yes' },
+              dietaryNotes: 'Gluten-free',
+              memberRsvps: [
+                { householdMemberId: 'hm-ov-1', status: 'attending', mealOptionId: 'm-1' },
+                { householdMemberId: 'hm-ov-2', status: 'attending' },
+              ],
+            },
+            {
+              subEventId: 'se-ov-2',
+              status: 'attending',
+              plusOneCount: 1,
+              plusOneNames: ['Casey Taylor'],
+            },
+            {
+              subEventId: 'se-ov-3',
+              status: 'attending',
+              customAnswers: { 'q-2': 'September' },
+              memberRsvps: [
+                { householdMemberId: 'hm-ov-1', status: 'attending', mealOptionId: 'm-2' },
+              ],
+            },
+            {
+              subEventId: 'se-ov-4',
+              status: 'declined',
+            },
+          ],
+        },
+        'AdminOverrideTest'
+      )
+    );
+
+    const itemsTxQueries = countInTxDataStatements(itemsRun.allStatements);
+    expect(itemsRun.dataStatements.length).toBeLessThanOrEqual(12);
+    expect(itemsTxQueries.length).toBeLessThanOrEqual(8);
+    expect(itemsRun.result.rsvps).toHaveLength(4);
+
+    // Verify private access granted for both se-ov-1 and se-ov-4, and se-ov-5 cleared
+    const accessRows = await testPrisma.subEventAccess.findMany({
+      where: { invitationCodeId: 'inv-ov-1' },
+      orderBy: { subEventId: 'asc' },
+    });
+    expect(accessRows.map((a) => a.subEventId)).toEqual(['se-ov-1', 'se-ov-4']);
+
+    const se1Rsvp = await testPrisma.subEventRsvp.findUniqueOrThrow({
+      where: { subEventId_invitationCodeId: { subEventId: 'se-ov-1', invitationCodeId: 'inv-ov-1' } },
+      include: { memberRsvps: true },
+    });
+    expect(se1Rsvp.customAnswers).toEqual({ 'q-1': 'Yes' });
+    expect(se1Rsvp.dietaryNotes).toBe('Gluten-free');
+    expect(se1Rsvp.memberRsvps).toHaveLength(2);
+
+    // 2. overallAttendanceStatus = 'pending' preserves existing mealSelections, customAnswers, and dietaryNotes
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const pendingOverallRun = await captureWireStatements(() =>
+      service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-ov-1',
+          overallAttendanceStatus: 'pending',
+        },
+        'AdminOverrideTest'
+      )
+    );
+    const pendingTxQueries = countInTxDataStatements(pendingOverallRun.allStatements);
+    expect(pendingTxQueries.length).toBeLessThanOrEqual(4);
+
+    const se1Pending = await testPrisma.subEventRsvp.findUniqueOrThrow({
+      where: { subEventId_invitationCodeId: { subEventId: 'se-ov-1', invitationCodeId: 'inv-ov-1' } },
+    });
+    expect(se1Pending.status).toBe('pending');
+    expect(se1Pending.mealSelections).toEqual(['m-1']);
+    expect(se1Pending.customAnswers).toEqual({ 'q-1': 'Yes' });
+    expect(se1Pending.dietaryNotes).toBe('Gluten-free');
+
+    // 3. overallAttendanceStatus = 'declined' clears mealSelections and customAnswers while preserving dietaryNotes
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const declinedOverallRun = await captureWireStatements(() =>
+      service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-ov-1',
+          overallAttendanceStatus: 'declined',
+        },
+        'AdminOverrideTest'
+      )
+    );
+    const declinedTxQueries = countInTxDataStatements(declinedOverallRun.allStatements);
+    expect(declinedTxQueries.length).toBeLessThanOrEqual(4);
+
+    const se1Declined = await testPrisma.subEventRsvp.findUniqueOrThrow({
+      where: { subEventId_invitationCodeId: { subEventId: 'se-ov-1', invitationCodeId: 'inv-ov-1' } },
+    });
+    expect(se1Declined.status).toBe('declined');
+    expect(se1Declined.mealSelections).toEqual([]);
+    expect(se1Declined.customAnswers).toEqual({});
+    expect(se1Declined.dietaryNotes).toBe('Gluten-free');
+  }, 30_000);
 });

@@ -2915,4 +2915,386 @@ describe('SubEventService', () => {
       );
     });
   });
+
+  describe('adminUpdateInvitationRsvps', () => {
+    const baseInvite = {
+      id: 'inv-admin-1',
+      code: 'ADMIN01',
+      guestName: 'Jordan Taylor',
+      used: false,
+      usedAt: null,
+      plusOneAllocations: 1,
+      plusOneFirstName: null,
+      plusOneLastName: null,
+      dietaryNotes: 'No peanuts',
+      extraFields: { tableNote: 'Front table' },
+    };
+
+    const baseSubEvents = [
+      {
+        id: 'se-public',
+        title: 'Ceremony',
+        isPrivate: false,
+        accesses: [],
+        mealOptions: [{ id: 'm-chicken', label: 'Herb Chicken', dietaryTags: ['gluten-free'] }],
+        customQuestions: [
+          { id: 'q-song', prompt: 'Song request?', type: 'text', required: false, options: [] },
+        ],
+      },
+      {
+        id: 'se-private-new',
+        title: 'VIP Rehearsal',
+        isPrivate: true,
+        accesses: [],
+        mealOptions: [{ id: 'm-fish', label: 'Roasted Salmon', dietaryTags: [] }],
+        customQuestions: [],
+      },
+      {
+        id: 'se-private-pending',
+        title: 'After Party',
+        isPrivate: true,
+        accesses: [],
+        mealOptions: [],
+        customQuestions: [],
+      },
+      {
+        id: 'se-private-granted',
+        title: 'Family Brunch',
+        isPrivate: true,
+        accesses: [{ id: 'acc-existing' }],
+        mealOptions: [],
+        customQuestions: [],
+      },
+    ];
+
+    const baseHouseholdMembers = [
+      {
+        id: 'hm-primary',
+        invitationCodeId: 'inv-admin-1',
+        fullName: 'Jordan Taylor',
+        firstName: 'Jordan',
+        lastName: 'Taylor',
+        role: 'PRIMARY',
+        displayOrder: 0,
+      },
+      {
+        id: 'hm-plus1',
+        invitationCodeId: 'inv-admin-1',
+        fullName: 'Casey Taylor',
+        firstName: 'Casey',
+        lastName: 'Taylor',
+        role: 'PLUS_ONE',
+        displayOrder: 1,
+      },
+    ];
+
+    beforeEach(() => {
+      mockPrisma.subEventRsvp.deleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      mockPrisma.subEventAccess.upsert = jest.fn().mockResolvedValue({});
+      mockPrisma.subEventMemberRsvp = {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+      mockPrisma.householdMember = {
+        findMany: jest.fn().mockResolvedValue(baseHouseholdMembers),
+      };
+      mockPrisma.snapshotVersion = {
+        create: jest.fn().mockResolvedValue({ id: 'snap-1' }),
+      };
+      mockPrisma.invitationCode.findUnique.mockResolvedValue(baseInvite);
+      mockPrisma.subEvent.findMany.mockResolvedValue(baseSubEvents);
+      mockPrisma.invitationCode.update.mockImplementation(({ where, data }: any) =>
+        Promise.resolve({ ...baseInvite, id: where.id, ...data })
+      );
+    });
+
+    it('batches clear, access grants, memberRsvps replacement, and uses single post-sync read on mocked fallback without $queryRaw', async () => {
+      mockPrisma.subEventRsvp.upsert
+        .mockResolvedValueOnce({ id: 'rsvp-pub', subEventId: 'se-public' })
+        .mockResolvedValueOnce({ id: 'rsvp-vip', subEventId: 'se-private-new' })
+        .mockResolvedValueOnce({ id: 'rsvp-pend', subEventId: 'se-private-pending' });
+
+      const postSyncRows = [
+        {
+          id: 'rsvp-pub',
+          subEventId: 'se-public',
+          invitationCodeId: 'inv-admin-1',
+          status: 'attending',
+          plusOneCount: 1,
+          plusOneNames: ['Casey Taylor'],
+          mealSelections: ['m-chicken'],
+          customAnswers: { 'q-song': 'September' },
+          dietaryNotes: 'Gluten-free',
+          memberRsvps: [
+            { householdMemberId: 'hm-primary', status: 'attending', mealOptionId: 'm-chicken', dietaryNotes: null },
+            { householdMemberId: 'hm-plus1', status: 'attending', mealOptionId: null, dietaryNotes: null },
+          ],
+        },
+        {
+          id: 'rsvp-vip',
+          subEventId: 'se-private-new',
+          invitationCodeId: 'inv-admin-1',
+          status: 'attending',
+          plusOneCount: 0,
+          plusOneNames: [],
+          mealSelections: ['m-fish'],
+          customAnswers: {},
+          dietaryNotes: '',
+          memberRsvps: [
+            { householdMemberId: 'hm-primary', status: 'attending', mealOptionId: 'm-fish', dietaryNotes: 'No dairy' },
+          ],
+        },
+      ];
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue(postSyncRows);
+
+      const result = await service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-admin-1',
+          rsvps: [
+            { subEventId: 'se-private-granted', status: 'clear' },
+            {
+              subEventId: 'se-public',
+              status: 'attending',
+              customAnswers: { 'q-song': 'September' },
+              dietaryNotes: '  Gluten-free  ',
+              memberRsvps: [
+                { householdMemberId: 'hm-primary', status: 'attending', mealOptionId: 'm-chicken' },
+                { householdMemberId: 'hm-plus1', status: 'attending' },
+              ],
+            },
+            {
+              subEventId: 'se-private-new',
+              status: 'attending',
+              memberRsvps: [
+                {
+                  householdMemberId: 'hm-primary',
+                  status: 'attending',
+                  mealOptionId: 'm-fish',
+                  dietaryNotes: ' No dairy ',
+                },
+              ],
+            },
+            {
+              subEventId: 'se-private-pending',
+              status: 'pending',
+            },
+          ],
+        },
+        'AdminTester'
+      );
+
+      // Single batched deleteMany for cleared sub-events
+      expect(mockPrisma.subEventRsvp.deleteMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventRsvp.deleteMany).toHaveBeenCalledWith({
+        where: {
+          invitationCodeId: 'inv-admin-1',
+          subEventId: { in: ['se-private-granted'] },
+        },
+      });
+
+      // Single batched createMany for missing private access (excludes pending private event)
+      expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledWith({
+        data: [{ subEventId: 'se-private-new', invitationCodeId: 'inv-admin-1' }],
+        skipDuplicates: true,
+      });
+
+      // Fallback sequential upserts when $queryRaw is absent
+      expect(mockPrisma.subEventRsvp.upsert).toHaveBeenCalledTimes(3);
+
+      // Single batched deleteMany + createMany for memberRsvps across all affected RSVPs
+      expect(mockPrisma.subEventMemberRsvp.deleteMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventMemberRsvp.deleteMany).toHaveBeenCalledWith({
+        where: { subEventRsvpId: { in: ['rsvp-pub', 'rsvp-vip'] } },
+      });
+      expect(mockPrisma.subEventMemberRsvp.createMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventMemberRsvp.createMany).toHaveBeenCalledWith({
+        data: [
+          {
+            subEventRsvpId: 'rsvp-pub',
+            householdMemberId: 'hm-primary',
+            status: 'attending',
+            mealOptionId: 'm-chicken',
+            dietaryNotes: null,
+          },
+          {
+            subEventRsvpId: 'rsvp-pub',
+            householdMemberId: 'hm-plus1',
+            status: 'attending',
+            mealOptionId: null,
+            dietaryNotes: null,
+          },
+          {
+            subEventRsvpId: 'rsvp-vip',
+            householdMemberId: 'hm-primary',
+            status: 'attending',
+            mealOptionId: 'm-fish',
+            dietaryNotes: 'No dairy',
+          },
+        ],
+      });
+
+      // Post-sync subEventRsvp.findMany is called exactly once (no duplicate read in syncInvitationCodeFromDbRsvps)
+      expect(mockPrisma.subEventRsvp.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventRsvp.findMany).toHaveBeenCalledWith({
+        where: { invitationCodeId: 'inv-admin-1' },
+        include: { memberRsvps: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      expect(result.rsvps).toEqual(postSyncRows);
+      expect(result.invitationCode.extraFields.eventRsvps).toEqual([
+        { subEventId: 'se-public', subEventTitle: 'Ceremony', status: 'attending', plusOneCount: 1 },
+        { subEventId: 'se-private-new', subEventTitle: 'VIP Rehearsal', status: 'attending', plusOneCount: 0 },
+      ]);
+      expect(mockPrisma.snapshotVersion.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('deduplicates items by subEventId with last-write-wins semantics and uses one $queryRaw UNNEST upsert when available', async () => {
+      mockPrisma.$queryRaw = jest
+        .fn()
+        .mockResolvedValueOnce([
+          { id: 'rsvp-pub', subEventId: 'se-public' },
+          { id: 'rsvp-vip', subEventId: 'se-private-new' },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'rsvp-pub',
+            subEventId: 'se-public',
+            invitationCodeId: 'inv-admin-1',
+            status: 'declined',
+            plusOneCount: 0,
+            plusOneNames: [],
+            mealSelections: [],
+            customAnswers: {},
+            dietaryNotes: '',
+            memberRsvps: [],
+          },
+        ]);
+
+      await service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-admin-1',
+          rsvps: [
+            // First clear se-public, then upsert attending, then finally decline -> last write wins (declined)
+            { subEventId: 'se-public', status: 'clear' },
+            { subEventId: 'se-public', status: 'attending', plusOneCount: 1, plusOneNames: ['Casey Taylor'] },
+            // First upsert se-private-granted, then clear -> last write wins (clear)
+            { subEventId: 'se-private-granted', status: 'attending' },
+            { subEventId: 'se-private-new', status: 'attending', dietaryNotes: 'Vegan' },
+            { subEventId: 'se-public', status: 'declined', dietaryNotes: 'Still vegan' },
+            { subEventId: 'se-private-granted', status: 'clear' },
+          ],
+        },
+        'AdminTester'
+      );
+
+      // Only se-private-granted should be cleared
+      expect(mockPrisma.subEventRsvp.deleteMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventRsvp.deleteMany).toHaveBeenCalledWith({
+        where: {
+          invitationCodeId: 'inv-admin-1',
+          subEventId: { in: ['se-private-granted'] },
+        },
+      });
+
+      // One $queryRaw for UNNEST upsert + one $queryRaw for LATERAL post-sync read; no sequential upsert or duplicate findMany
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.subEventRsvp.upsert).not.toHaveBeenCalled();
+      expect(mockPrisma.subEventRsvp.findMany).not.toHaveBeenCalled();
+
+      const sqlArg = mockPrisma.$queryRaw.mock.calls[0][0];
+      expect(sqlArg.values).toEqual(
+        expect.arrayContaining([
+          ['se-private-new', 'se-public'],
+          ['attending', 'declined'],
+          [0, 0],
+          ['Vegan', 'Still vegan'],
+        ])
+      );
+    });
+
+    it('batches overallAttendanceStatus fallback with $executeRaw and preserves vs clears fields appropriately', async () => {
+      mockPrisma.$executeRaw = jest.fn().mockResolvedValue(2);
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([]);
+
+      // 1. Attending: preserves mealSelections, customAnswers, dietaryNotes on conflict
+      await service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-admin-1',
+          overallAttendanceStatus: 'attending',
+          plusOneCount: 1,
+          plusOneNames: ['Casey Taylor'],
+        },
+        'AdminTester'
+      );
+
+      expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventRsvp.upsert).not.toHaveBeenCalled();
+      const attendingSql = mockPrisma.$executeRaw.mock.calls[0][0];
+      const attendingText = attendingSql.strings.join(' ');
+      expect(attendingText).toContain('FROM UNNEST');
+      expect(attendingText).not.toContain('"mealSelections" = \'[]\'::jsonb');
+      expect(attendingText).not.toContain('"customAnswers" = \'{}\'::jsonb');
+      // Targets only accessible events: se-public and se-private-granted
+      expect(attendingSql.values).toEqual(
+        expect.arrayContaining([['se-public', 'se-private-granted']])
+      );
+      expect(mockPrisma.subEventRsvp.findMany).toHaveBeenCalledTimes(1);
+
+      // 2. Declined: clears mealSelections and customAnswers on conflict while preserving dietaryNotes
+      mockPrisma.$executeRaw.mockClear();
+      mockPrisma.subEventRsvp.findMany.mockClear();
+
+      await service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-admin-1',
+          overallAttendanceStatus: 'declined',
+        },
+        'AdminTester'
+      );
+
+      expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1);
+      const declinedSql = mockPrisma.$executeRaw.mock.calls[0][0];
+      const declinedText = declinedSql.strings.join(' ');
+      expect(declinedText).toContain('"mealSelections" = \'[]\'::jsonb');
+      expect(declinedText).toContain('"customAnswers" = \'{}\'::jsonb');
+      expect(declinedText).not.toContain('"dietaryNotes" = \'\'');
+      expect(mockPrisma.subEventRsvp.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to sequential subEventRsvp.upsert for overallAttendanceStatus when $executeRaw is absent', async () => {
+      mockPrisma.subEventRsvp.upsert.mockResolvedValue({});
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([]);
+
+      await service.adminUpdateInvitationRsvps(
+        {
+          invitationCodeId: 'inv-admin-1',
+          overallAttendanceStatus: 'declined',
+        },
+        'AdminTester'
+      );
+
+      expect(mockPrisma.subEventRsvp.upsert).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.subEventRsvp.upsert).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          where: {
+            subEventId_invitationCodeId: {
+              subEventId: 'se-public',
+              invitationCodeId: 'inv-admin-1',
+            },
+          },
+          update: expect.objectContaining({
+            status: 'declined',
+            plusOneCount: 0,
+            plusOneNames: [],
+            mealSelections: [],
+            customAnswers: {},
+          }),
+        })
+      );
+      expect(mockPrisma.subEventRsvp.findMany).toHaveBeenCalledTimes(1);
+    });
+  });
 });
