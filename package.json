@@ -111,7 +111,7 @@
     "heic-decode": "^2.1.0",
     "ics": "^3.12.1",
     "leaflet": "^1.9.4",
-    "leaflet.markercluster": "^1.5.3",
+    "leaflet.markercluster": "^2.0.0",
     "next": "^16.4.6",
     "node-html-parser": "^9.0.7",
     "pdfkit": "^0.21.0",
