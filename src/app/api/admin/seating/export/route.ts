@@ -6,6 +6,7 @@ import {
   computeTableMealCounts,
   generateAveryCardsPdf,
   generateSeatingChartPdf,
+  getHouseholdSeatingProgress,
   getInvitationPartyMembers,
   getTableOccupiedChairCount,
   isGuestEligibleForSeating,
@@ -130,7 +131,14 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       orderBy: { name: 'asc' },
     }),
     prisma.invitationCode.findMany({
-      where: { tableId: null },
+      where: relationalGuestInclude
+        ? {
+          OR: [
+            { tableId: null },
+            { members: { some: { tableId: null } } },
+          ],
+        }
+        : { tableId: null },
       orderBy: { guestName: 'asc' },
       ...(relationalGuestInclude ? { include: relationalGuestInclude } : {}),
     }),
@@ -142,9 +150,14 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     nonSampleTables,
     { guestFilter: isGuestEligibleForSeating }
   );
-  const unassignedGuests = rawUnassignedGuests.filter((guest) =>
-    isGuestEligibleForSeating(guest)
-  );
+  const unassignedGuests = rawUnassignedGuests.filter((guest) => {
+    if (!isGuestEligibleForSeating(guest)) return false;
+    const progress = getHouseholdSeatingProgress(guest as unknown as InvitationCodeDTO);
+    if (progress.totalCount > 0) {
+      return progress.unseatedCount > 0;
+    }
+    return !guest.tableId;
+  });
   const guestTables = tables.filter((table) => !isLandmarkTable(table));
 
   if (format === 'pdf') {
@@ -333,7 +346,12 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   }
 
   for (const guest of unassignedGuests) {
-    const partyMembers = getInvitationPartyMembers(guest as unknown as InvitationCodeDTO);
+    const allPartyMembers = getInvitationPartyMembers(guest as unknown as InvitationCodeDTO);
+    const hasPartiallySeatedMembers = allPartyMembers.some((m) => Boolean(m.tableId));
+    const partyMembers = hasPartiallySeatedMembers
+      ? allPartyMembers.filter((m) => !m.tableId)
+      : allPartyMembers;
+    if (partyMembers.length === 0) continue;
     const hasMemberBindings = partyMembers.some((m) => Boolean(m.memberId));
     const primaryDisplayName = hasMemberBindings
       ? partyMembers[0]?.attendeeName || guest.guestName
@@ -361,7 +379,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       ? partyMembers
         .filter((m) => Boolean(m.mealChoice))
         .map((m) => `${m.attendeeName}: ${m.mealChoice}`)
-        .join('; ') || formatGuestMealSelections(guest)
+        .join('; ') || (hasPartiallySeatedMembers ? '' : formatGuestMealSelections(guest))
       : formatGuestMealSelections(guest);
 
     exportRecords.push({

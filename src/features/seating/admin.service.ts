@@ -17,6 +17,7 @@ import {
   getGuestAttendanceStatus,
   getGuestPartySize,
   getGuestsHeadcount,
+  getHouseholdSeatingProgress,
   isGuestEligibleForSeating,
   isLandmarkTable,
   isLandmarkTableShape,
@@ -374,7 +375,8 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
   private async syncHouseholdMemberSeatsForBatch(
     client: any,
     updates: PlannedSeatUpdate[],
-    guestById: Map<string, any>
+    guestById: Map<string, any>,
+    sourceTableId?: string
   ): Promise<void> {
     if (updates.length === 0 || typeof client?.householdMember?.findMany !== 'function') {
       return;
@@ -385,7 +387,10 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       .map((u) => u.guestId);
     if (clearedGuestIds.length > 0 && typeof client.householdMember.updateMany === 'function') {
       await client.householdMember.updateMany({
-        where: { invitationCodeId: { in: clearedGuestIds } },
+        where: {
+          invitationCodeId: { in: clearedGuestIds },
+          ...(sourceTableId ? { tableId: sourceTableId } : {}),
+        },
         data: { tableId: null, seatNumber: null },
       });
     }
@@ -898,70 +903,264 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
               ...(relInclude ? { include: relInclude } : {}),
             })
             : undefined;
-        const occupants =
+        const queriedMemberRefs =
+          relInclude && typeof client?.householdMember?.findMany === 'function'
+            ? await client.householdMember.findMany({
+              where: { tableId: id },
+              orderBy: { seatNumber: 'asc' },
+              select: { invitationCodeId: true },
+            })
+            : undefined;
+        const baseOccupants =
           Array.isArray(queriedOccupants) &&
           (queriedOccupants.length === 0
             ? !Array.isArray(repackedInvitationCodes)
             : queriedOccupants.every((o: any) => o?.tableId === id))
             ? queriedOccupants
             : repackedInvitationCodes;
+        let occupants = baseOccupants;
+        if (Array.isArray(queriedMemberRefs) && queriedMemberRefs.length > 0) {
+          const [hydratedTable] = await SeatingTableAdminService.hydrateTableOccupants(client, [
+            {
+              id,
+              invitationCodes: Array.isArray(baseOccupants) ? baseOccupants : [],
+              householdMembers: queriedMemberRefs,
+            },
+          ]);
+          occupants = hydratedTable?.invitationCodes ?? baseOccupants;
+        }
 
         if (Array.isArray(occupants) && occupants.length > 0) {
-          const repackedSeats = repackTableSeatNumbers(
-            occupants as InvitationCodeDTO[],
-            newCapacity
+          const hasRelationalOccupants = occupants.some(
+            (occ: any) => Array.isArray(occ?.members) && occ.members.length > 0
           );
-          const guestById = new Map<string, any>(occupants.map((g: any) => [g.id, g]));
-          const updates: PlannedSeatUpdate[] = [];
-
-          for (const occ of occupants) {
-            const nextSeat = repackedSeats.get(occ.id) ?? occ.seatNumber ?? null;
-            const prevPlusOnes: number[] = Array.isArray(occ.plusOneSeatNumbers)
-              ? occ.plusOneSeatNumbers
-              : [];
-            const clampedPlusOnes = prevPlusOnes.filter(
-              (s: number) => typeof s === 'number' && s >= 1 && s <= newCapacity && s !== nextSeat
-            );
-            const plusOnesChanged = clampedPlusOnes.length !== prevPlusOnes.length;
-            if (
-              typeof nextSeat === 'number' &&
-              nextSeat <= newCapacity &&
-              (occ.seatNumber !== nextSeat || plusOnesChanged)
-            ) {
-              updates.push({
-                guestId: occ.id,
-                tableId: id,
-                seatNumber: nextSeat,
-                plusOneSeatNumbers: clampedPlusOnes,
-              });
+          if (hasRelationalOccupants) {
+            let maxObservedSeat = newCapacity;
+            for (const occ of occupants) {
+              if (typeof occ.seatNumber === 'number' && occ.seatNumber > maxObservedSeat) {
+                maxObservedSeat = occ.seatNumber;
+              }
+              if (Array.isArray(occ.plusOneSeatNumbers)) {
+                for (const s of occ.plusOneSeatNumbers) {
+                  if (typeof s === 'number' && s > maxObservedSeat) maxObservedSeat = s;
+                }
+              }
+              if (Array.isArray(occ.members)) {
+                for (const m of occ.members) {
+                  if (m?.tableId === id && typeof m.seatNumber === 'number' && m.seatNumber > maxObservedSeat) {
+                    maxObservedSeat = m.seatNumber;
+                  }
+                }
+              }
             }
-          }
 
-          if (updates.length > 0) {
-            await this.applyBatchSeatUpdates(
-              client,
-              updates,
-              guestById,
-              'repackSeats',
-              author
+            const detailed = Array.from(
+              resolveDetailedSeatAssignments(
+                occupants as InvitationCodeDTO[],
+                maxObservedSeat,
+                id
+              ).values()
+            ).sort((a, b) => a.seatNumber - b.seatNumber);
+
+            const usedSeats = new Set<number>();
+            const overflowing: typeof detailed = [];
+            const assignedSeatByKey = new Map<string, number>();
+            const seatKeyForEntry = (entry: (typeof detailed)[number]) =>
+              entry.memberId ? `m:${entry.memberId}` : `g:${entry.guest.id}:${entry.companionIndex}`;
+
+            for (const entry of detailed) {
+              if (entry.seatNumber >= 1 && entry.seatNumber <= newCapacity && !usedSeats.has(entry.seatNumber)) {
+                usedSeats.add(entry.seatNumber);
+                assignedSeatByKey.set(seatKeyForEntry(entry), entry.seatNumber);
+              } else {
+                overflowing.push(entry);
+              }
+            }
+
+            let candidateSeat = 1;
+            for (const entry of overflowing) {
+              while (usedSeats.has(candidateSeat) && candidateSeat <= newCapacity) {
+                candidateSeat++;
+              }
+              if (candidateSeat <= newCapacity) {
+                usedSeats.add(candidateSeat);
+                assignedSeatByKey.set(seatKeyForEntry(entry), candidateSeat);
+                candidateSeat++;
+              }
+            }
+
+            const memberSeatRows: Array<{ id: string; tableId: string | null; seatNumber: number | null }> = [];
+            const legacyUpdates: PlannedSeatUpdate[] = [];
+            const updatedByGuestId = new Map<string, any>();
+
+            for (const occ of occupants) {
+              if (Array.isArray(occ.members) && occ.members.length > 0) {
+                const hasExplicitMemberTables = occ.members.some(
+                  (m: any) => typeof m?.tableId === 'string' && m.tableId.length > 0
+                );
+                let anyMemberChanged = false;
+                const nextMembers = occ.members.map((m: any) => {
+                  const effectiveTid = hasExplicitMemberTables
+                    ? (typeof m?.tableId === 'string' && m.tableId.length > 0 ? m.tableId : null)
+                    : (occ.tableId ?? null);
+                  if (effectiveTid !== id || !m?.id) {
+                    return m;
+                  }
+                  const nextSeat = assignedSeatByKey.get(`m:${m.id}`);
+                  if (typeof nextSeat === 'number' && nextSeat <= newCapacity && m.seatNumber !== nextSeat) {
+                    anyMemberChanged = true;
+                    memberSeatRows.push({ id: m.id, tableId: id, seatNumber: nextSeat });
+                    return { ...m, tableId: id, seatNumber: nextSeat };
+                  }
+                  return m;
+                });
+
+                if (anyMemberChanged) {
+                  const synced = this.computeSyncedInvitationLegacyFields(occ, nextMembers);
+                  const prevPlus = Array.isArray(occ.plusOneSeatNumbers) ? occ.plusOneSeatNumbers : [];
+                  const legacyChanged =
+                    occ.tableId !== synced.tableId ||
+                    occ.seatNumber !== synced.seatNumber ||
+                    prevPlus.length !== synced.plusOneSeatNumbers.length ||
+                    prevPlus.some((s: number, idx: number) => s !== synced.plusOneSeatNumbers[idx]);
+                  if (legacyChanged) {
+                    legacyUpdates.push({
+                      guestId: occ.id,
+                      tableId: synced.tableId,
+                      seatNumber: synced.seatNumber,
+                      plusOneSeatNumbers: synced.plusOneSeatNumbers,
+                    });
+                  }
+                  updatedByGuestId.set(occ.id, {
+                    ...occ,
+                    tableId: synced.tableId,
+                    seatNumber: synced.seatNumber,
+                    plusOneSeatNumbers: synced.plusOneSeatNumbers,
+                    members: nextMembers,
+                  });
+                }
+              } else {
+                const primaryKey = `g:${occ.id}:-1`;
+                const nextSeat = assignedSeatByKey.get(primaryKey) ?? occ.seatNumber ?? null;
+                const prevPlusOnes: number[] = Array.isArray(occ.plusOneSeatNumbers)
+                  ? occ.plusOneSeatNumbers
+                  : [];
+                const nextPlusOnes: number[] = [];
+                for (let idx = 0; idx < prevPlusOnes.length; idx++) {
+                  const mapped = assignedSeatByKey.get(`g:${occ.id}:${idx}`);
+                  if (typeof mapped === 'number' && mapped >= 1 && mapped <= newCapacity && mapped !== nextSeat) {
+                    nextPlusOnes.push(mapped);
+                  } else if (
+                    typeof prevPlusOnes[idx] === 'number' &&
+                    prevPlusOnes[idx] >= 1 &&
+                    prevPlusOnes[idx] <= newCapacity &&
+                    prevPlusOnes[idx] !== nextSeat
+                  ) {
+                    nextPlusOnes.push(prevPlusOnes[idx]);
+                  }
+                }
+                const plusChanged =
+                  nextPlusOnes.length !== prevPlusOnes.length ||
+                  nextPlusOnes.some((s, idx) => s !== prevPlusOnes[idx]);
+                if (typeof nextSeat === 'number' && nextSeat <= newCapacity && (occ.seatNumber !== nextSeat || plusChanged)) {
+                  legacyUpdates.push({
+                    guestId: occ.id,
+                    tableId: id,
+                    seatNumber: nextSeat,
+                    plusOneSeatNumbers: nextPlusOnes,
+                  });
+                  updatedByGuestId.set(occ.id, {
+                    ...occ,
+                    seatNumber: nextSeat,
+                    plusOneSeatNumbers: nextPlusOnes,
+                  });
+                }
+              }
+            }
+
+            if (memberSeatRows.length > 0) {
+              await this.persistMemberTableSeats(client, memberSeatRows);
+            }
+            if (legacyUpdates.length > 0) {
+              await this.bulkUpdateInvitationCodeSeats(client, legacyUpdates);
+              await createBatchAuditSnapshots(
+                'InvitationCode',
+                legacyUpdates.map((item) => ({
+                  entityId: item.guestId,
+                  data: {
+                    tableId: item.tableId,
+                    seatNumber: item.seatNumber,
+                    ...(item.plusOneSeatNumbers.length > 0
+                      ? { plusOneSeatNumbers: item.plusOneSeatNumbers }
+                      : {}),
+                    action: 'repackSeats' as const,
+                  },
+                })),
+                author,
+                client
+              );
+            }
+
+            repackedInvitationCodes = occupants
+              .map((occ: any) => updatedByGuestId.get(occ.id) ?? occ)
+              .sort((a: any, b: any) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999));
+          } else {
+            const repackedSeats = repackTableSeatNumbers(
+              occupants as InvitationCodeDTO[],
+              newCapacity
             );
-          }
+            const guestById = new Map<string, any>(occupants.map((g: any) => [g.id, g]));
+            const updates: PlannedSeatUpdate[] = [];
 
-          const updateLookup = new Map(updates.map((u) => [u.guestId, u]));
-          repackedInvitationCodes = occupants
-            .map((occ: any) => {
-              const upd = updateLookup.get(occ.id);
-              if (!upd) return occ;
-              const merged = {
-                ...occ,
-                seatNumber: upd.seatNumber,
-                ...(Array.isArray(occ.plusOneSeatNumbers)
-                  ? { plusOneSeatNumbers: upd.plusOneSeatNumbers }
-                  : {}),
-              };
-              return syncGuestMemberSeatNumbers(merged, id, upd.seatNumber, upd.plusOneSeatNumbers);
-            })
-            .sort((a: any, b: any) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999));
+            for (const occ of occupants) {
+              const nextSeat = repackedSeats.get(occ.id) ?? occ.seatNumber ?? null;
+              const prevPlusOnes: number[] = Array.isArray(occ.plusOneSeatNumbers)
+                ? occ.plusOneSeatNumbers
+                : [];
+              const clampedPlusOnes = prevPlusOnes.filter(
+                (s: number) => typeof s === 'number' && s >= 1 && s <= newCapacity && s !== nextSeat
+              );
+              const plusOnesChanged = clampedPlusOnes.length !== prevPlusOnes.length;
+              if (
+                typeof nextSeat === 'number' &&
+                nextSeat <= newCapacity &&
+                (occ.seatNumber !== nextSeat || plusOnesChanged)
+              ) {
+                updates.push({
+                  guestId: occ.id,
+                  tableId: id,
+                  seatNumber: nextSeat,
+                  plusOneSeatNumbers: clampedPlusOnes,
+                });
+              }
+            }
+
+            if (updates.length > 0) {
+              await this.applyBatchSeatUpdates(
+                client,
+                updates,
+                guestById,
+                'repackSeats',
+                author
+              );
+            }
+
+            const updateLookup = new Map(updates.map((u) => [u.guestId, u]));
+            repackedInvitationCodes = occupants
+              .map((occ: any) => {
+                const upd = updateLookup.get(occ.id);
+                if (!upd) return occ;
+                const merged = {
+                  ...occ,
+                  seatNumber: upd.seatNumber,
+                  ...(Array.isArray(occ.plusOneSeatNumbers)
+                    ? { plusOneSeatNumbers: upd.plusOneSeatNumbers }
+                    : {}),
+                };
+                return syncGuestMemberSeatNumbers(merged, id, upd.seatNumber, upd.plusOneSeatNumbers);
+              })
+              .sort((a: any, b: any) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999));
+          }
         }
       }
 
@@ -2156,6 +2355,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
     options?: {
       action?: 'assignBatch' | 'clearTable' | 'undo';
       author?: string;
+      sourceTableId?: string;
     }
   ) {
     const uniqueIds = Array.from(
@@ -2167,6 +2367,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
 
     const author = options?.author?.trim() || 'Admin';
     const actionLabel = options?.action || (tableId ? 'assignBatch' : 'clearTable');
+    const sourceTableId = options?.sourceTableId?.trim() || undefined;
 
     return this.repo.transaction(async (txRepo) => {
       const client = txRepo.client;
@@ -2224,6 +2425,135 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             tableId,
             seatNumber: allocation.primarySeat,
             plusOneSeatNumbers: allocation.plusOneSeats,
+          });
+        }
+      } else if (sourceTableId) {
+        const hasAnyRelationalMembers = targetGuests.some(
+          (g: any) => Array.isArray(g?.members) && g.members.length > 0
+        );
+        if (hasAnyRelationalMembers) {
+          const explicitMemberGuestIds: string[] = [];
+          const legacyMemberGuestIds: string[] = [];
+          const updatedGuests: any[] = [];
+          const auditRecords: Array<{
+            entityId: string;
+            data: {
+              tableId: string | null;
+              seatNumber: number | null;
+              plusOneSeatNumbers?: number[];
+              action: BatchSeatAuditAction;
+            };
+          }> = [];
+
+          for (const guestId of uniqueIds) {
+            const guest = guestById.get(guestId);
+            if (!guest) continue;
+            const roster: any[] = Array.isArray(guest.members) ? guest.members : [];
+            if (roster.length > 0) {
+              const hasExplicitMemberTableIds = roster.some(
+                (m: any) => typeof m?.tableId === 'string' && m.tableId.length > 0
+              );
+              if (hasExplicitMemberTableIds) {
+                explicitMemberGuestIds.push(guestId);
+              } else if (guest.tableId === sourceTableId) {
+                legacyMemberGuestIds.push(guestId);
+              }
+              const nextMembers = roster.map((m: any) => {
+                const effectiveTid = hasExplicitMemberTableIds
+                  ? (typeof m?.tableId === 'string' && m.tableId.length > 0 ? m.tableId : null)
+                  : (guest.tableId ?? null);
+                if (effectiveTid === sourceTableId) {
+                  return { ...m, tableId: null, seatNumber: null };
+                }
+                return m;
+              });
+              const synced = this.computeSyncedInvitationLegacyFields(guest, nextMembers);
+              plannedUpdates.push({
+                guestId,
+                tableId: synced.tableId,
+                seatNumber: synced.seatNumber,
+                plusOneSeatNumbers: synced.plusOneSeatNumbers,
+              });
+              auditRecords.push({
+                entityId: guestId,
+                data: {
+                  tableId: synced.tableId,
+                  seatNumber: synced.seatNumber,
+                  ...(synced.plusOneSeatNumbers.length > 0
+                    ? { plusOneSeatNumbers: synced.plusOneSeatNumbers }
+                    : {}),
+                  action: actionLabel,
+                },
+              });
+              updatedGuests.push({
+                ...guest,
+                tableId: synced.tableId,
+                seatNumber: synced.seatNumber,
+                plusOneSeatNumbers: synced.plusOneSeatNumbers,
+                members: nextMembers,
+              });
+            } else if (guest.tableId === sourceTableId) {
+              plannedUpdates.push({
+                guestId,
+                tableId: null,
+                seatNumber: null,
+                plusOneSeatNumbers: [],
+              });
+              auditRecords.push({
+                entityId: guestId,
+                data: {
+                  tableId: null,
+                  seatNumber: null,
+                  action: actionLabel,
+                },
+              });
+              updatedGuests.push({
+                ...guest,
+                tableId: null,
+                seatNumber: null,
+                plusOneSeatNumbers: [],
+              });
+            }
+          }
+
+          if (typeof client?.householdMember?.updateMany === 'function') {
+            if (explicitMemberGuestIds.length > 0) {
+              await client.householdMember.updateMany({
+                where: {
+                  invitationCodeId: { in: explicitMemberGuestIds },
+                  tableId: sourceTableId,
+                },
+                data: { tableId: null, seatNumber: null },
+              });
+            }
+            if (legacyMemberGuestIds.length > 0) {
+              await client.householdMember.updateMany({
+                where: {
+                  invitationCodeId: { in: legacyMemberGuestIds },
+                },
+                data: { tableId: null, seatNumber: null },
+              });
+            }
+          }
+
+          if (plannedUpdates.length > 0) {
+            await this.bulkUpdateInvitationCodeSeats(client, plannedUpdates);
+            await createBatchAuditSnapshots('InvitationCode', auditRecords, author, client);
+          }
+
+          return {
+            updatedGuests,
+          };
+        }
+
+        for (const guestId of uniqueIds) {
+          const guest = guestById.get(guestId);
+          if (guest && guest.tableId !== sourceTableId) continue;
+          plannedUpdates.push({
+            guestId,
+            tableId: null,
+            seatNumber: null,
+            plusOneSeatNumbers: [],
           });
         }
       } else {
@@ -2671,20 +3001,36 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
 
       const relInclude = this.getGuestRelationalInclude(client);
 
-      // 1. Query all tables with their current occupants
-      const tables = await client.seatingTable.findMany({
+      // 1. Query all tables with their current occupants (including split householdMembers via lazy hydration)
+      const rawTables = await client.seatingTable.findMany({
         include: {
           invitationCodes: {
             orderBy: { seatNumber: 'asc' },
             ...(relInclude ? { include: relInclude } : {}),
           },
+          ...(relInclude
+            ? {
+              householdMembers: {
+                orderBy: { seatNumber: 'asc' as const },
+                select: { invitationCodeId: true },
+              },
+            }
+            : {}),
         },
         orderBy: { name: 'asc' },
       });
+      const tables = await SeatingTableAdminService.hydrateTableOccupants(client, rawTables || []);
 
-      // 2. Query all unassigned invitation codes and filter out ineligible/filtered entries
+      // 2. Query all unassigned invitation codes (including partially seated households with unseated members)
       const rawUnassignedGuests = await client.invitationCode.findMany({
-        where: { tableId: null },
+        where: relInclude
+          ? {
+            OR: [
+              { tableId: null },
+              { members: { some: { tableId: null } } },
+            ],
+          }
+          : { tableId: null },
         orderBy: [{ householdName: 'asc' }, { guestName: 'asc' }],
         ...(relInclude ? { include: relInclude } : {}),
       });
@@ -2694,6 +3040,8 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
         partyGroup: string | null;
         partyGroups: string[];
         partyTags: string[];
+        isPartiallySeated: boolean;
+        unseatedMemberIds: string[];
       }
 
       const metadataByGuest = new Map<any, CachedGuestPartyMetadata>();
@@ -2717,13 +3065,26 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           continue;
         }
 
-        const partySize = getGuestPartySize(guest);
+        const progress = getHouseholdSeatingProgress(guest);
+        if (progress.totalCount > 0 && progress.isFullySeated) {
+          continue;
+        }
+        const unseatedMemberIds = progress.isPartiallySeated
+          ? progress.members
+            .filter((m) => !m.tableId && Boolean(m.memberId))
+            .map((m) => m.memberId as string)
+          : [];
+        const isPartiallySeated = progress.isPartiallySeated && unseatedMemberIds.length > 0;
+        const partySize = isPartiallySeated ? unseatedMemberIds.length : getGuestPartySize(guest);
+
         unassignedGuests.push(guest);
         metadataByGuest.set(guest, {
           partySize,
           partyGroup,
           partyGroups: partyGroup ? [partyGroup] : [],
           partyTags,
+          isPartiallySeated,
+          unseatedMemberIds,
         });
         if (guest.id) {
           partySizeById.set(guest.id, partySize);
@@ -2757,8 +3118,8 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             isGuestEligibleForSeating(g)
           );
           const capacity = Number(t.capacity) || 0;
-          const { allocatePartySeats } = this.createSeatTracker(occupants, capacity);
-          const occupiedHeadcount = getGuestsHeadcount(occupants);
+          const { allocatePartySeats } = this.createSeatTracker(occupants, capacity, t.id);
+          const occupiedHeadcount = getGuestsHeadcount(occupants, t.id);
           const remainingCapacity = Math.max(0, capacity - occupiedHeadcount);
 
           const groups = new Set<string>();
@@ -2866,6 +3227,11 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       );
 
       const plannedAssignments: PlannedSeatUpdate[] = [];
+      const partialMemberSeatRows: Array<{ id: string; tableId: string | null; seatNumber: number | null }> = [];
+      const partialMemberUpdatesByGuestId = new Map<
+        string,
+        Map<string, { tableId: string; seatNumber: number | null }>
+      >();
 
       const computeAffinityScore = (
         table: TableState,
@@ -2928,6 +3294,27 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
         const gTags = meta ? meta.partyTags : extractNormalizedPartyTags(guest);
         for (const tag of gTags) {
           chosenTable.tags.add(tag);
+        }
+
+        if (meta?.isPartiallySeated && meta.unseatedMemberIds.length > 0) {
+          const seatSequence: Array<number | null> = [
+            allocation.primarySeat,
+            ...allocation.plusOneSeats,
+          ];
+          const memberMap =
+            partialMemberUpdatesByGuestId.get(guest.id) ??
+            new Map<string, { tableId: string; seatNumber: number | null }>();
+          meta.unseatedMemberIds.forEach((memberId, idx) => {
+            const seatNum = seatSequence[idx] ?? null;
+            partialMemberSeatRows.push({
+              id: memberId,
+              tableId: chosenTable.id,
+              seatNumber: seatNum,
+            });
+            memberMap.set(memberId, { tableId: chosenTable.id, seatNumber: seatNum });
+          });
+          partialMemberUpdatesByGuestId.set(guest.id, memberMap);
+          return;
         }
 
         plannedAssignments.push({
@@ -3038,7 +3425,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
 
       // Execute single batch raw SQL update and bulk audit snapshot inside transaction
       const guestById = new Map<string, any>(unassignedGuests.map((g: any) => [g.id, g]));
-      const updatedGuests = await this.applyBatchSeatUpdates(
+      const updatedFullGuests = await this.applyBatchSeatUpdates(
         client,
         plannedAssignments,
         guestById,
@@ -3046,6 +3433,61 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
         author
       );
 
+      const updatedPartialGuests: any[] = [];
+      if (partialMemberSeatRows.length > 0) {
+        await this.persistMemberTableSeats(client, partialMemberSeatRows);
+        const partialLegacyUpdates: PlannedSeatUpdate[] = [];
+        const partialAuditRecords: Array<{
+          entityId: string;
+          data: {
+            tableId: string | null;
+            seatNumber: number | null;
+            plusOneSeatNumbers?: number[];
+            action: BatchSeatAuditAction;
+          };
+        }> = [];
+
+        for (const [guestId, memberMap] of partialMemberUpdatesByGuestId.entries()) {
+          const guest = guestById.get(guestId);
+          if (!guest) continue;
+          const nextMembers = (Array.isArray(guest.members) ? guest.members : []).map((m: any) => {
+            const ov = m?.id ? memberMap.get(m.id) : undefined;
+            return ov ? { ...m, tableId: ov.tableId, seatNumber: ov.seatNumber } : m;
+          });
+          const synced = this.computeSyncedInvitationLegacyFields(guest, nextMembers);
+          partialLegacyUpdates.push({
+            guestId,
+            tableId: synced.tableId,
+            seatNumber: synced.seatNumber,
+            plusOneSeatNumbers: synced.plusOneSeatNumbers,
+          });
+          partialAuditRecords.push({
+            entityId: guestId,
+            data: {
+              tableId: synced.tableId,
+              seatNumber: synced.seatNumber,
+              ...(synced.plusOneSeatNumbers.length > 0
+                ? { plusOneSeatNumbers: synced.plusOneSeatNumbers }
+                : {}),
+              action: 'autoAssign',
+            },
+          });
+          updatedPartialGuests.push({
+            ...guest,
+            tableId: synced.tableId,
+            seatNumber: synced.seatNumber,
+            plusOneSeatNumbers: synced.plusOneSeatNumbers,
+            members: nextMembers,
+          });
+        }
+
+        if (partialLegacyUpdates.length > 0) {
+          await this.bulkUpdateInvitationCodeSeats(client, partialLegacyUpdates);
+          await createBatchAuditSnapshots('InvitationCode', partialAuditRecords, author, client);
+        }
+      }
+
+      const updatedGuests = [...updatedFullGuests, ...updatedPartialGuests];
       const assignedCount = updatedGuests.reduce(
         (sum: number, g: any) => sum + (partySizeById.get(g.id) || getGuestPartySize(g)),
         0

@@ -953,6 +953,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
       const previousAssignments: GuestSeatSnapshot[] = [];
       for (const guest of state.guests) {
         if (assignedMap.has(guest.id)) {
+          const memberSnaps = captureMemberSnapshots(guest);
           previousAssignments.push({
             invitationCodeId: guest.id,
             tableId: guest.tableId ?? null,
@@ -960,6 +961,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
             ...(Array.isArray(guest.plusOneSeatNumbers) && guest.plusOneSeatNumbers.length > 0
               ? { plusOneSeatNumbers: guest.plusOneSeatNumbers }
               : {}),
+            ...(memberSnaps ? { memberAssignments: memberSnaps } : {}),
           });
         }
       }
@@ -982,7 +984,9 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
               ? { plusOneSeatNumbers: update.plusOneSeatNumbers }
               : {}),
           };
-          return syncGuestMemberSeatNumbers(merged, nextTableId, nextSeat, nextPlusOnes);
+          return Array.isArray(update.members) && update.members.length > 0
+            ? merged
+            : syncGuestMemberSeatNumbers(merged, nextTableId, nextSeat, nextPlusOnes);
         }
         return guest;
       });
@@ -1012,6 +1016,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
       const previousAssignments: GuestSeatSnapshot[] = [];
       for (const guest of state.guests) {
         if (updateMap.has(guest.id)) {
+          const memberSnaps = captureMemberSnapshots(guest);
           previousAssignments.push({
             invitationCodeId: guest.id,
             tableId: guest.tableId ?? null,
@@ -1019,6 +1024,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
             ...(Array.isArray(guest.plusOneSeatNumbers) && guest.plusOneSeatNumbers.length > 0
               ? { plusOneSeatNumbers: guest.plusOneSeatNumbers }
               : {}),
+            ...(memberSnaps ? { memberAssignments: memberSnaps } : {}),
           });
         }
       }
@@ -1027,6 +1033,25 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
         const upd = updateMap.get(guest.id);
         if (upd) {
           const nextPlusOnes = upd.tableId ? (upd.plusOneSeatNumbers ?? []) : [];
+          if (
+            Array.isArray(upd.memberAssignments) &&
+            upd.memberAssignments.length > 0 &&
+            Array.isArray(guest.members) &&
+            guest.members.length > 0
+          ) {
+            const overrideById = new Map(upd.memberAssignments.map((ma) => [ma.memberId, ma]));
+            const nextMembers = guest.members.map((m) => {
+              const ov = m.id ? overrideById.get(m.id) : undefined;
+              return ov ? { ...m, tableId: ov.tableId, seatNumber: ov.seatNumber } : m;
+            });
+            return {
+              ...guest,
+              tableId: upd.tableId,
+              seatNumber: upd.seatNumber,
+              plusOneSeatNumbers: nextPlusOnes,
+              members: nextMembers,
+            };
+          }
           const updated: InvitationCodeDTO = {
             ...guest,
             tableId: upd.tableId,
@@ -1078,7 +1103,9 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
               ? { plusOneSeatNumbers: upd.plusOneSeatNumbers }
               : {}),
           };
-          return syncGuestMemberSeatNumbers(merged, nextTableId, nextSeat, nextPlusOnes);
+          return Array.isArray(upd.members) && upd.members.length > 0
+            ? merged
+            : syncGuestMemberSeatNumbers(merged, nextTableId, nextSeat, nextPlusOnes);
         }
         return guest;
       });
@@ -1101,6 +1128,25 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
         const prev = prevMap.get(guest.id);
         if (prev) {
           const nextPlusOnes = prev.plusOneSeatNumbers ?? [];
+          if (
+            Array.isArray(prev.memberAssignments) &&
+            prev.memberAssignments.length > 0 &&
+            Array.isArray(guest.members) &&
+            guest.members.length > 0
+          ) {
+            const overrideById = new Map(prev.memberAssignments.map((ma) => [ma.memberId, ma]));
+            const nextMembers = guest.members.map((m) => {
+              const ov = m.id ? overrideById.get(m.id) : undefined;
+              return ov ? { ...m, tableId: ov.tableId, seatNumber: ov.seatNumber } : m;
+            });
+            return {
+              ...guest,
+              tableId: prev.tableId,
+              seatNumber: prev.seatNumber,
+              plusOneSeatNumbers: nextPlusOnes,
+              members: nextMembers,
+            };
+          }
           const reverted: InvitationCodeDTO = {
             ...guest,
             tableId: prev.tableId,
@@ -2174,7 +2220,8 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
     async (
       guestIds: string[],
       tableId: string | null,
-      snapshotLabel?: string
+      snapshotLabel?: string,
+      sourceTableId?: string
     ): Promise<boolean> => {
       const uniqueIds = Array.from(new Set((guestIds || []).filter(Boolean)));
       if (uniqueIds.length === 0) {
@@ -2214,14 +2261,18 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         }
       }
 
-      const previousAssignments: GuestSeatSnapshot[] = affectedGuests.map((g) => ({
-        invitationCodeId: g.id,
-        tableId: g.tableId ?? null,
-        seatNumber: g.seatNumber ?? null,
-        ...(Array.isArray(g.plusOneSeatNumbers) && g.plusOneSeatNumbers.length > 0
-          ? { plusOneSeatNumbers: g.plusOneSeatNumbers }
-          : {}),
-      }));
+      const previousAssignments: GuestSeatSnapshot[] = affectedGuests.map((g) => {
+        const memberSnaps = captureMemberSnapshots(g);
+        return {
+          invitationCodeId: g.id,
+          tableId: g.tableId ?? null,
+          seatNumber: g.seatNumber ?? null,
+          ...(Array.isArray(g.plusOneSeatNumbers) && g.plusOneSeatNumbers.length > 0
+            ? { plusOneSeatNumbers: g.plusOneSeatNumbers }
+            : {}),
+          ...(memberSnaps ? { memberAssignments: memberSnaps } : {}),
+        };
+      });
 
       const plannedUpdates: GuestSeatSnapshot[] = [];
       if (targetTableId) {
@@ -2335,12 +2386,59 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         }
       } else {
         for (const id of uniqueIds) {
-          if (!currentState.guests.some((g) => g.id === id)) continue;
-          plannedUpdates.push({
-            invitationCodeId: id,
-            tableId: null,
-            seatNumber: null,
-          });
+          const existing = currentState.guests.find((g) => g.id === id);
+          if (!existing) continue;
+          if (sourceTableId && Array.isArray(existing.members) && existing.members.length > 0) {
+            const hasExplicitMemberTables = existing.members.some(
+              (m) => typeof m.tableId === 'string' && m.tableId.length > 0
+            );
+            const nextMembers = existing.members.map((m) => {
+              const effectiveTid = hasExplicitMemberTables
+                ? (typeof m.tableId === 'string' && m.tableId.length > 0 ? m.tableId : null)
+                : (existing.tableId ?? null);
+              return effectiveTid === sourceTableId
+                ? { ...m, tableId: null, seatNumber: null }
+                : m;
+            });
+            const remainingSeated = nextMembers.filter(
+              (m) => typeof m.tableId === 'string' && m.tableId.length > 0
+            );
+            const nextTableId = remainingSeated[0]?.tableId ?? null;
+            const sameTableRemaining = nextTableId
+              ? remainingSeated.filter((m) => m.tableId === nextTableId)
+              : [];
+            const nextPrimarySeat =
+              typeof sameTableRemaining[0]?.seatNumber === 'number'
+                ? sameTableRemaining[0].seatNumber
+                : null;
+            const nextPlusOnes = sameTableRemaining
+              .slice(1)
+              .map((m) => m.seatNumber)
+              .filter((s): s is number => typeof s === 'number' && s >= 1);
+            const memberAssignments: MemberSeatSnapshot[] = nextMembers
+              .filter((m): m is typeof m & { id: string } => Boolean(m.id))
+              .map((m) => ({
+                memberId: m.id,
+                tableId: typeof m.tableId === 'string' && m.tableId.length > 0 ? m.tableId : null,
+                seatNumber:
+                  typeof m.tableId === 'string' && m.tableId.length > 0 && typeof m.seatNumber === 'number'
+                    ? m.seatNumber
+                    : null,
+              }));
+            plannedUpdates.push({
+              invitationCodeId: id,
+              tableId: nextTableId,
+              seatNumber: nextPrimarySeat,
+              ...(nextPlusOnes.length > 0 ? { plusOneSeatNumbers: nextPlusOnes } : {}),
+              ...(memberAssignments.length > 0 ? { memberAssignments } : {}),
+            });
+          } else {
+            plannedUpdates.push({
+              invitationCodeId: id,
+              tableId: null,
+              seatNumber: null,
+            });
+          }
         }
       }
 
@@ -2363,6 +2461,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
           body: JSON.stringify({
             invitationCodeIds: uniqueIds,
             tableId: targetTableId,
+            ...(sourceTableId ? { sourceTableId } : {}),
             action: targetTableId ? 'assignBatch' : 'clearTable',
           }),
         });
@@ -2412,7 +2511,11 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
       const currentState = stateRef.current;
       const targetTable = currentState.tables.find((t) => t.id === tableId);
       const seatedGuestIds = currentState.guests
-        .filter((g) => g.tableId === tableId)
+        .filter(
+          (g) =>
+            g.tableId === tableId ||
+            (Array.isArray(g.members) && g.members.some((m) => m.tableId === tableId))
+        )
         .map((g) => g.id);
       if (seatedGuestIds.length === 0) {
         return true;
@@ -2420,7 +2523,8 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
       return assignGuestsToTable(
         seatedGuestIds,
         null,
-        targetTable ? `Clear ${targetTable.name}` : 'Clear Seats'
+        targetTable ? `Clear ${targetTable.name}` : 'Clear Seats',
+        tableId
       );
     },
     [assignGuestsToTable]

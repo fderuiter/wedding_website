@@ -16,9 +16,10 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
 
   try {
     if ('invitationCodeIds' in parsed.data) {
-      const { invitationCodeIds, tableId, action } = parsed.data;
+      const { invitationCodeIds, tableId, sourceTableId, action } = parsed.data;
       const result = await seatingService.assignSeatsBatch(invitationCodeIds, tableId, {
         action,
+        ...(sourceTableId ? { sourceTableId } : {}),
       });
       return NextResponse.json(result);
     }

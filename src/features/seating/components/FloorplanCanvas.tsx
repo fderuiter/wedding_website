@@ -143,7 +143,7 @@ interface FloorplanCanvasProps {
     options?: AssignSeatOptions
   ) => void;
   onDropGuestsOnTable?: (guestIds: string[], tableId: string) => void;
-  onUnassignGuest: (guestId: string) => void;
+  onUnassignGuest: (guestId: string, options?: AssignSeatOptions) => void;
   searchQuery?: string;
   onOpenSeatAssignModal?: (tableId: string, seatNumber: number) => void;
   onAddTable?: () => void;
@@ -209,6 +209,7 @@ interface ResolvedSeatSummary {
   isCompanionSeat: boolean;
   memberId?: string;
   companionIndex: number;
+  attendeeName: string;
   seatDisplayLabel: string;
   seatInitials: string;
   dietaryBadges: DietaryBadgeInfo[];
@@ -254,13 +255,15 @@ interface FloorplanTableNodeProps {
   onSeatDoubleClick: (
     table: SeatingTableDTO,
     seatNumber: number,
-    assignedGuest: InvitationCodeDTO
+    assignedGuest: InvitationCodeDTO,
+    occupant?: ResolvedSeatSummary
   ) => void;
   onSeatKeyDown: (
     e: React.KeyboardEvent,
     table: SeatingTableDTO,
     seatNumber: number,
-    assignedGuest?: InvitationCodeDTO
+    assignedGuest?: InvitationCodeDTO,
+    occupant?: ResolvedSeatSummary
   ) => void;
   onNudgeTable: (table: SeatingTableDTO, dx: number, dy: number) => void;
   onRotateTableBy: (table: SeatingTableDTO, delta: number) => void;
@@ -394,6 +397,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
           isCompanionSeat,
           memberId: occupant.memberId,
           companionIndex: occupant.companionIndex,
+          attendeeName: occupant.attendeeName,
           seatDisplayLabel,
           seatInitials: getSeatInitials(seatDisplayLabel, isCompanionSeat),
           dietaryBadges,
@@ -577,10 +581,10 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
             onDoubleClick={(e) => {
               e.stopPropagation();
               if (assignedGuest) {
-                onSeatDoubleClick(table, i, assignedGuest);
+                onSeatDoubleClick(table, i, assignedGuest, occupant);
               }
             }}
-            onKeyDown={(e) => onSeatKeyDown(e, table, i, assignedGuest)}
+            onKeyDown={(e) => onSeatKeyDown(e, table, i, assignedGuest, occupant)}
             data-testid={isMatch ? 'matching-seat' : undefined}
             data-seat-side={isOneSided ? 'single' : undefined}
             data-is-companion={isCompanionSeat ? 'true' : undefined}
@@ -1297,10 +1301,30 @@ function FloorplanCanvasContent({
       if (!table.invitationCodes) continue;
       const tableMatchedIds: string[] = [];
       for (const guest of table.invitationCodes) {
-        const nameMatch = guest.guestName.toLowerCase().includes(normalizedQuery);
-        const plusOneMatch =
-          getGuestPlusOneNamesList(guest).some((n) => n.toLowerCase().includes(normalizedQuery)) ||
-          formatGuestPlusOneNames(guest).toLowerCase().includes(normalizedQuery);
+        const hasExplicitMemberTables =
+          Array.isArray(guest.members) &&
+          guest.members.some((m) => typeof m.tableId === 'string' && m.tableId.length > 0);
+        const scopedMembers = hasExplicitMemberTables
+          ? (guest.members || []).filter((m) => m.tableId === table.id)
+          : (guest.members || []);
+        if (hasExplicitMemberTables && scopedMembers.length === 0) {
+          continue;
+        }
+        const memberNameMatch = scopedMembers.some((m) =>
+          [m.fullName, m.firstName, m.lastName]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(normalizedQuery)
+        );
+        const nameMatch =
+          !hasExplicitMemberTables || guest.tableId === table.id
+            ? guest.guestName.toLowerCase().includes(normalizedQuery)
+            : false;
+        const plusOneMatch = !hasExplicitMemberTables
+          ? getGuestPlusOneNamesList(guest).some((n) => n.toLowerCase().includes(normalizedQuery)) ||
+            formatGuestPlusOneNames(guest).toLowerCase().includes(normalizedQuery)
+          : false;
         const codeMatch = guest.code ? guest.code.toLowerCase().includes(normalizedQuery) : false;
         const householdMatch = guest.householdName
           ? guest.householdName.toLowerCase().includes(normalizedQuery)
@@ -1308,9 +1332,13 @@ function FloorplanCanvasContent({
         const groupMatch = guest.partyGroup
           ? guest.partyGroup.toLowerCase().includes(normalizedQuery)
           : false;
-        const dietaryMatch = guest.dietaryNotes
-          ? guest.dietaryNotes.toLowerCase().includes(normalizedQuery)
-          : false;
+        const dietaryMatch = hasExplicitMemberTables
+          ? scopedMembers.some((m) =>
+            m.dietaryNotes ? m.dietaryNotes.toLowerCase().includes(normalizedQuery) : false
+          )
+          : guest.dietaryNotes
+            ? guest.dietaryNotes.toLowerCase().includes(normalizedQuery)
+            : false;
         const tagMatch = guest.partyTags
           ? guest.partyTags.some((t) => t.toLowerCase().includes(normalizedQuery))
           : false;
@@ -1323,6 +1351,7 @@ function FloorplanCanvasContent({
 
         if (
           nameMatch ||
+          memberNameMatch ||
           plusOneMatch ||
           codeMatch ||
           householdMatch ||
@@ -1905,9 +1934,24 @@ function FloorplanCanvasContent({
   );
 
   const handleSeatDoubleClick = useCallback(
-    (table: SeatingTableDTO, seatNumber: number, assignedGuest: InvitationCodeDTO) => {
-      canvasContextRef.current.onUnassignGuest(assignedGuest.id);
-      setLiveAnnouncement(`${assignedGuest.guestName} unassigned from ${table.name} Seat ${seatNumber}`);
+    (
+      table: SeatingTableDTO,
+      seatNumber: number,
+      assignedGuest: InvitationCodeDTO,
+      occupant?: ResolvedSeatSummary
+    ) => {
+      const partySize = getGuestPartySize(assignedGuest);
+      if (partySize > 1 && occupant) {
+        canvasContextRef.current.onUnassignGuest(assignedGuest.id, {
+          scope: 'attendee',
+          ...(occupant.memberId ? { memberId: occupant.memberId } : {}),
+          ...(occupant.isCompanionSeat ? { companionIndex: occupant.companionIndex } : {}),
+        });
+      } else {
+        canvasContextRef.current.onUnassignGuest(assignedGuest.id);
+      }
+      const announcedName = occupant?.attendeeName || assignedGuest.guestName;
+      setLiveAnnouncement(`${announcedName} unassigned from ${table.name} Seat ${seatNumber}`);
     },
     []
   );
@@ -1918,7 +1962,8 @@ function FloorplanCanvasContent({
       e: React.KeyboardEvent,
       table: SeatingTableDTO,
       seatNumber: number,
-      assignedGuest?: InvitationCodeDTO
+      assignedGuest?: InvitationCodeDTO,
+      occupant?: ResolvedSeatSummary
     ) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
@@ -1927,8 +1972,18 @@ function FloorplanCanvasContent({
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && assignedGuest) {
         e.preventDefault();
         e.stopPropagation();
-        canvasContextRef.current.onUnassignGuest(assignedGuest.id);
-        setLiveAnnouncement(`${assignedGuest.guestName} unassigned from ${table.name} Seat ${seatNumber}`);
+        const partySize = getGuestPartySize(assignedGuest);
+        if (partySize > 1 && occupant) {
+          canvasContextRef.current.onUnassignGuest(assignedGuest.id, {
+            scope: 'attendee',
+            ...(occupant.memberId ? { memberId: occupant.memberId } : {}),
+            ...(occupant.isCompanionSeat ? { companionIndex: occupant.companionIndex } : {}),
+          });
+        } else {
+          canvasContextRef.current.onUnassignGuest(assignedGuest.id);
+        }
+        const announcedName = occupant?.attendeeName || assignedGuest.guestName;
+        setLiveAnnouncement(`${announcedName} unassigned from ${table.name} Seat ${seatNumber}`);
       }
     },
     []

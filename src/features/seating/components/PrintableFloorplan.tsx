@@ -16,6 +16,7 @@ import {
 } from '../seatLayout';
 import {
   getGuestsHeadcount,
+  getHouseholdSeatingProgress,
   getSeatingPartyDisplaySummary,
   getSeatingShapeLabel,
   isGuestEligibleForSeating,
@@ -553,18 +554,60 @@ interface PrintableUnassignedSectionProps {
 const PrintableUnassignedSection = React.memo(
   function PrintableUnassignedSection({ unassignedGuests }: PrintableUnassignedSectionProps) {
     const printableUnassignedGuests = useMemo(
-      () => unassignedGuests.filter((g) => isGuestEligibleForSeating(g)),
+      () =>
+        unassignedGuests.filter((g) => {
+          if (!isGuestEligibleForSeating(g)) return false;
+          const progress = getHouseholdSeatingProgress(g);
+          return progress.totalCount > 0 ? progress.unseatedCount > 0 : !g.tableId;
+        }),
       [unassignedGuests]
     );
 
     const unassignedHeadcount = useMemo(
-      () => getGuestsHeadcount(printableUnassignedGuests),
+      () =>
+        printableUnassignedGuests.reduce((sum, guest) => {
+          const progress = getHouseholdSeatingProgress(guest);
+          return sum + (progress.totalCount > 0 ? progress.unseatedCount : getGuestsHeadcount([guest]));
+        }, 0),
       [printableUnassignedGuests]
     );
 
     const unassignedGuestCards = useMemo(
       () =>
         printableUnassignedGuests.map((guest) => {
+          const progress = getHouseholdSeatingProgress(guest);
+          if (progress.isPartiallySeated) {
+            const unseatedMembers = progress.members.filter((m) => !m.tableId);
+            const leadName = unseatedMembers[0]?.attendeeName || guest.guestName;
+            const companions = unseatedMembers.slice(1).map((m) => m.attendeeName);
+            const companionSuffix =
+              companions.length > 0 ? ` (+${companions.length}: ${companions.join(', ')})` : '';
+            const badgeMap = new Map<string, (typeof unseatedMembers)[number]['dietaryBadges'][number]>();
+            for (const member of unseatedMembers) {
+              for (const badge of member.dietaryBadges) {
+                if (!badgeMap.has(badge.category)) {
+                  badgeMap.set(badge.category, badge);
+                }
+              }
+            }
+            const mealSelections = unseatedMembers
+              .filter((m) => Boolean(m.mealChoice))
+              .map((m) =>
+                unseatedMembers.length > 1
+                  ? `${m.attendeeName}: ${m.mealChoice}`
+                  : (m.mealChoice as string)
+              )
+              .join(', ');
+            return {
+              guest,
+              leadName,
+              dietaryBadges: Array.from(badgeMap.values()),
+              companionSuffix,
+              mealSelections,
+              customAnswers: '',
+            };
+          }
+
           const { leadName, companionNames: companions, dietaryBadges } =
             getSeatingPartyDisplaySummary(guest);
           const hasNamedCompanion = companions.some(

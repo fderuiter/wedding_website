@@ -95,6 +95,7 @@ const BatchAssignSeatIdsSchema = z.object({
     .array(z.string().min(1, 'Invitation code ID is required.'))
     .min(1, 'At least one invitation code ID is required.'),
   tableId: z.string().nullable(),
+  sourceTableId: z.string().min(1).optional(),
   action: BatchSeatActionEnum.optional(),
 });
 
