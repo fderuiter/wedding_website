@@ -39,14 +39,12 @@ function normalizeAddressPart(value: unknown): string {
 
 function hasVenueAddressChanged(
   existing: {
-    venueName?: string | null;
     venueAddress?: string | null;
     venueCity?: string | null;
     venueState?: string | null;
     venueZip?: string | null;
   },
   incoming: {
-    venueName?: string | null;
     venueAddress?: string | null;
     venueCity?: string | null;
     venueState?: string | null;
@@ -54,7 +52,6 @@ function hasVenueAddressChanged(
   },
 ): boolean {
   const hasExistingVenueFields =
-    existing.venueName !== undefined ||
     existing.venueAddress !== undefined ||
     existing.venueCity !== undefined ||
     existing.venueState !== undefined ||
@@ -63,7 +60,6 @@ function hasVenueAddressChanged(
     return false;
   }
   return (
-    normalizeAddressPart(existing.venueName) !== normalizeAddressPart(incoming.venueName) ||
     normalizeAddressPart(existing.venueAddress) !== normalizeAddressPart(incoming.venueAddress) ||
     normalizeAddressPart(existing.venueCity) !== normalizeAddressPart(incoming.venueCity) ||
     normalizeAddressPart(existing.venueState) !== normalizeAddressPart(incoming.venueState) ||
@@ -120,7 +116,7 @@ async function resolveVenueCoordinates<
       longitude: match.longitude,
     };
   }
-  if (!addressChanged && existing && hasValidCoordinates(existing.latitude, existing.longitude)) {
+  if (existing && hasValidCoordinates(existing.latitude, existing.longitude)) {
     return {
       ...data,
       latitude: existing.latitude as number,

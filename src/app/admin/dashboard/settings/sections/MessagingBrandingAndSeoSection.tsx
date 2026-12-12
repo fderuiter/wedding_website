@@ -447,7 +447,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
           <div className="flex items-center gap-4">
             <Input
               type="file"
-              accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp"
+              accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
               onChange={(e) => onUpload(e, 'brandLogoUrl')}
               className="file:pt-1"
             />
@@ -464,6 +464,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
               </div>
             )}
           </div>
+          <FormMessage>Supported: JPG, PNG, WebP up to 5 MB</FormMessage>
         </FormGroup>
       </div>
 
@@ -497,7 +498,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
             <div className="flex items-center gap-4">
               <Input
                 type="file"
-                accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp"
+                accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
                 onChange={(e) => onUpload(e, 'heroImageUrl')}
                 className="file:pt-1"
               />
@@ -514,6 +515,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
                 </div>
               )}
             </div>
+            <FormMessage>Supported: JPG, PNG, WebP up to 5 MB</FormMessage>
           </FormGroup>
         </div>
       </div>
@@ -548,7 +550,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
             <div className="flex items-center gap-4">
               <Input
                 type="file"
-                accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp"
+                accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
                 onChange={(e) => onUpload(e, 'brandWatermarkUrl')}
                 className="file:pt-1"
               />
@@ -565,6 +567,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
                 </div>
               )}
             </div>
+            <FormMessage>Supported: JPG, PNG, WebP up to 5 MB</FormMessage>
           </FormGroup>
         </div>
       </div>
@@ -599,7 +602,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
             <div className="flex items-center gap-4">
               <Input
                 type="file"
-                accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp"
+                accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
                 onChange={(e) => onUpload(e, 'badgeGraphicUrl')}
                 className="file:pt-1"
               />
@@ -616,6 +619,7 @@ export const BrandingAssetsSection = React.memo(function BrandingAssetsSection({
                 </div>
               )}
             </div>
+            <FormMessage>Supported: JPG, PNG, WebP up to 5 MB</FormMessage>
           </FormGroup>
         </div>
       </div>

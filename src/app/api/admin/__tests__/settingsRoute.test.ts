@@ -1386,7 +1386,7 @@ describe('toAppConfigDbPayload mapper', () => {
     expect(snapshotCall.data.data.smtpPass).toBeUndefined();
   });
 
-  it('re-geocodes when venue address changes with stale non-zero coordinates and resets to (0, 0) on geocode miss', async () => {
+  it('re-geocodes when venue address changes with stale non-zero coordinates and preserves existing valid coordinates on geocode miss', async () => {
     mockIsAdminRequest.mockResolvedValue(true);
     const mockGeocode = geocodeBestMatch as jest.MockedFunction<
       typeof geocodeBestMatch
@@ -1440,7 +1440,7 @@ describe('toAppConfigDbPayload mapper', () => {
       }),
     );
 
-    // 2. Address edited -> geocode returns null -> resets to (0, 0)
+    // 2. Address edited -> geocode returns null -> preserves existing valid coordinates instead of writing (0, 0)
     (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
       ...updatedConfig,
       id: 'global',
@@ -1470,8 +1470,89 @@ describe('toAppConfigDbPayload mapper', () => {
     expect(mockPrisma.appConfig.update).toHaveBeenLastCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          latitude: 0,
-          longitude: 0,
+          latitude: 47.6062,
+          longitude: -122.3321,
+        }),
+      }),
+    );
+  });
+
+  it('preserves existing valid coordinates without re-geocoding when only venueName changes, and respects explicit manual coordinate overrides', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    const mockGeocode = geocodeBestMatch as jest.MockedFunction<
+      typeof geocodeBestMatch
+    >;
+    mockGeocode.mockClear();
+
+    // 1. Editing only venueName keeps verified coordinates without calling geocodeBestMatch
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      id: 'global',
+      venueName: 'Golden Gate Conservatory',
+      venueAddress: '100 John F Kennedy Dr',
+      venueCity: 'San Francisco',
+      venueState: 'CA',
+      venueZip: '94118',
+      latitude: 37.7749,
+      longitude: -122.4194,
+    });
+
+    const renameRes = await PUT(
+      makeAuthReq({
+        ...validConfigData,
+        venueName: 'The Conservatory at Golden Gate',
+        venueAddress: '100 John F Kennedy Dr',
+        venueCity: 'San Francisco',
+        venueState: 'CA',
+        venueZip: '94118',
+        latitude: 37.7749,
+        longitude: -122.4194,
+      }),
+    );
+    expect(renameRes.status).toBe(200);
+    expect(mockGeocode).not.toHaveBeenCalled();
+    expect(mockPrisma.appConfig.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          venueName: 'The Conservatory at Golden Gate',
+          latitude: 37.7749,
+          longitude: -122.4194,
+        }),
+      }),
+    );
+
+    // 2. Explicit manual coordinate override persists without geocoding
+    (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+      ...updatedConfig,
+      id: 'global',
+      venueName: 'The Conservatory at Golden Gate',
+      venueAddress: '100 John F Kennedy Dr',
+      venueCity: 'San Francisco',
+      venueState: 'CA',
+      venueZip: '94118',
+      latitude: 37.7749,
+      longitude: -122.4194,
+    });
+
+    const manualRes = await PUT(
+      makeAuthReq({
+        ...validConfigData,
+        venueName: 'The Conservatory at Golden Gate',
+        venueAddress: '200 Manual Override Way',
+        venueCity: 'San Francisco',
+        venueState: 'CA',
+        venueZip: '94118',
+        latitude: 37.7726,
+        longitude: -122.4602,
+      }),
+    );
+    expect(manualRes.status).toBe(200);
+    expect(mockGeocode).not.toHaveBeenCalled();
+    expect(mockPrisma.appConfig.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          latitude: 37.7726,
+          longitude: -122.4602,
         }),
       }),
     );

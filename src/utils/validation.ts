@@ -240,11 +240,11 @@ export const AdminUploadSchema = z.object({
   file: z.any()
     .refine((val) => val !== null && val !== undefined, { message: 'No file provided' })
     .refine((file) => file?.size <= MAX_UPLOAD_SIZE, { message: 'File size exceeds 5MB limit' })
-    .refine((file) => ACCEPTED_IMAGE_TYPES.includes(file?.type), { message: 'Invalid file format. Only JPG, PNG, and ICO are supported' })
+    .refine((file) => ACCEPTED_IMAGE_TYPES.includes(file?.type), { message: 'Invalid file format. Only JPG, PNG, WebP, and ICO are supported' })
     .refine((file) => {
       const ext = getFileExtension(file?.name);
       return ALLOWED_EXTENSIONS.includes(ext);
-    }, { message: 'Invalid file extension. Only JPG, PNG, and ICO are supported' })
+    }, { message: 'Invalid file extension. Only JPG, PNG, WebP, and ICO are supported' })
     .refine((file) => {
       const ext = getFileExtension(file?.name);
       const allowedExts = MIME_TO_EXTENSIONS[file?.type] || [];

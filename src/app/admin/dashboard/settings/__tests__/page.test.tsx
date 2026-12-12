@@ -5,23 +5,35 @@ import { axe, toHaveNoViolations } from 'jest-axe';
 import AdminSettingsPage from '../page';
 import { checkAdminClient as mockCheckAdminClient } from '@/core/auth/auth.client';
 import { QueryClient, QueryClientProvider, MutationCache } from '@tanstack/react-query';
-import { ToastProvider } from '@/components/ui/ToastProvider';
+import { ToastProvider, useToast } from '@/components/ui/ToastProvider';
 
 expect.extend(toHaveNoViolations);
 
+function MutationToastBridge({ children }: { children: React.ReactNode }) {
+  const { addToast } = useToast();
+  const [queryClient] = React.useState(
+    () =>
+      new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+        mutationCache: new MutationCache({
+          onSuccess: (_data, _variables, _context, mutation) => {
+            if (mutation.meta?.successMessage) {
+              addToast(mutation.meta.successMessage as string, 'success');
+            } else if (mutation.meta?.showSuccessToast !== false) {
+              addToast('Operation completed successfully!', 'success');
+            }
+          },
+        }),
+      })
+  );
+  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+}
+
 const render = (ui: React.ReactElement) => {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-    mutationCache: new MutationCache({
-      onSuccess: (_data, _variables, _context) => {
-        // We can just rely on the test wrapper injecting toasts
-      }
-    })
-  });
   return tlRender(
-    <QueryClientProvider client={queryClient}>
-      <ToastProvider>{ui}</ToastProvider>
-    </QueryClientProvider>
+    <ToastProvider>
+      <MutationToastBridge>{ui}</MutationToastBridge>
+    </ToastProvider>
   );
 };
 
@@ -215,8 +227,9 @@ describe('AdminSettingsPage - handleUpload', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText('faviconUrl uploaded successfully.')).toBeInTheDocument();
+      expect(screen.getByText('Favicon uploaded successfully.')).toBeInTheDocument();
     });
+    expect(screen.queryByText('faviconUrl uploaded successfully.')).not.toBeInTheDocument();
   });
 
   it('updates ogImageUrl in config state and shows success message on successful upload', async () => {
@@ -255,8 +268,138 @@ describe('AdminSettingsPage - handleUpload', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText('ogImageUrl uploaded successfully.')).toBeInTheDocument();
+      expect(screen.getByText('Social sharing image uploaded successfully.')).toBeInTheDocument();
     });
+    expect(screen.queryByText('ogImageUrl uploaded successfully.')).not.toBeInTheDocument();
+  });
+
+  it('omits SVG from branding file inputs, displays format hints, and uploads WebP with human-readable toast', async () => {
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (typeof url === 'string' && url.startsWith('/api/admin/settings')) {
+        if (url.includes('list=true')) {
+          return Promise.resolve({ ok: true, json: async () => [mockConfig] });
+        }
+        return Promise.resolve({ ok: true, json: async () => mockConfig });
+      }
+      if (url === '/api/admin/upload' && options?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ url: '/uploads/brand-logo.webp' }),
+        });
+      }
+      return Promise.reject(new Error(`Unhandled: ${url}`));
+    });
+
+    renderWithProviders(<AdminSettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Loading settings...')).not.toBeInTheDocument();
+    });
+
+    const brandingLabels = [
+      'Upload Brand Logo File',
+      'Upload Hero Background File',
+      'Upload Brand Watermark File',
+      'Upload Badge Graphic File',
+    ];
+    for (const label of brandingLabels) {
+      const input = screen.getByLabelText(label);
+      const acceptAttr = input.getAttribute('accept') || '';
+      expect(acceptAttr).not.toContain('.svg');
+      expect(acceptAttr).not.toContain('image/svg+xml');
+      expect(acceptAttr).toContain('.webp');
+      expect(acceptAttr).toContain('image/webp');
+    }
+
+    expect(screen.getAllByText('Supported: JPG, PNG, WebP up to 5 MB')).toHaveLength(4);
+
+    const logoInput = screen.getByLabelText('Upload Brand Logo File') as HTMLInputElement;
+    const webpFile = new File(['webp-data'], 'brand-logo.webp', { type: 'image/webp' });
+    Object.defineProperty(webpFile, 'size', { value: 1024, configurable: true });
+
+    await act(async () => {
+      Object.defineProperty(logoInput, 'files', {
+        value: [webpFile],
+        configurable: true,
+      });
+      fireEvent.change(logoInput);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Brand logo uploaded successfully.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('brandLogoUrl uploaded successfully.')).not.toBeInTheDocument();
+    expect(logoInput.value).toBe('');
+  });
+
+  it('resets file input value after a failed upload so retrying the same filename succeeds', async () => {
+    let uploadAttempt = 0;
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (typeof url === 'string' && url.startsWith('/api/admin/settings')) {
+        if (url.includes('list=true')) {
+          return Promise.resolve({ ok: true, json: async () => [mockConfig] });
+        }
+        return Promise.resolve({ ok: true, json: async () => mockConfig });
+      }
+      if (url === '/api/admin/upload' && options?.method === 'POST') {
+        uploadAttempt += 1;
+        if (uploadAttempt === 1) {
+          return Promise.resolve({
+            ok: false,
+            json: async () => ({ error: 'Temporary server error' }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ url: '/uploads/retry-logo.webp' }),
+        });
+      }
+      return Promise.reject(new Error(`Unhandled: ${url}`));
+    });
+
+    renderWithProviders(<AdminSettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Loading settings...')).not.toBeInTheDocument();
+    });
+
+    const logoInput = screen.getByLabelText('Upload Brand Logo File') as HTMLInputElement;
+    let trackedValue = 'C:\\fakepath\\brand-logo.webp';
+    Object.defineProperty(logoInput, 'value', {
+      get: () => trackedValue,
+      set: (val: string) => {
+        trackedValue = val;
+      },
+      configurable: true,
+    });
+
+    const sameFile = new File(['webp-data'], 'brand-logo.webp', { type: 'image/webp' });
+    Object.defineProperty(sameFile, 'size', { value: 1024, configurable: true });
+
+    await act(async () => {
+      Object.defineProperty(logoInput, 'files', {
+        value: [sameFile],
+        configurable: true,
+      });
+      fireEvent.change(logoInput);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Upload failed: Temporary server error')).toBeInTheDocument();
+    });
+    expect(trackedValue).toBe('');
+
+    // Re-selecting the same filename triggers a fresh upload and succeeds
+    trackedValue = 'C:\\fakepath\\brand-logo.webp';
+    await act(async () => {
+      fireEvent.change(logoInput);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Brand logo uploaded successfully.')).toBeInTheDocument();
+    });
+    expect(uploadAttempt).toBe(2);
+    expect(trackedValue).toBe('');
   });
 
   it('shows error message when upload API returns an error', async () => {
@@ -1237,26 +1380,97 @@ describe('AdminSettingsPage Unsaved Draft Guard & Secret Storage Safety', () => 
 
     expect(screen.getByTestId('settings-venue-lookup-verified-badge')).toBeInTheDocument();
 
-    // Edit venue name -> clears stale coordinates and shows pending badge + starter copy sync notice
+    // Edit venue name -> preserves verified coordinates and badge while previewing starter copy sync
     fireEvent.change(screen.getByLabelText('Venue Name'), {
-      target: { value: 'Botanical Conservatory' },
+      target: { name: 'venueName', value: 'Botanical Conservatory' },
+    });
+
+    expect(screen.getByTestId('settings-venue-lookup-verified-badge')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-venue-lookup-pending-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('venue-starter-copy-sync-note')).toHaveTextContent(
+      /Unmodified starter.*will update.*automatically on save/i
+    );
+
+    // Saving after only a Venue Name edit preserves verified coordinates
+    fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+    await waitFor(() => {
+      expect(putPayloads.length).toBe(1);
+    });
+    expect(putPayloads[0].latitude).toBe(41.88);
+    expect(putPayloads[0].longitude).toBe(-87.63);
+
+    // Edit street address -> clears stale coordinates and shows pending badge
+    fireEvent.change(screen.getByLabelText(/^Address$/i), {
+      target: { name: 'venueAddress', value: '250 Conservatory Way' },
     });
 
     expect(screen.getByTestId('settings-venue-lookup-pending-badge')).toHaveTextContent(
       'Pin updates on save'
     );
     expect(screen.getByRole('button', { name: 'Re-verify Now' })).toBeInTheDocument();
-    expect(screen.getByTestId('venue-starter-copy-sync-note')).toHaveTextContent(
-      /Unmodified starter.*will update.*automatically on save/i
-    );
 
     // Saving sends cleared (0, 0) coordinates so the backend re-geocodes
     fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
     await waitFor(() => {
-      expect(putPayloads.length).toBe(1);
+      expect(putPayloads.length).toBe(2);
     });
-    expect(putPayloads[0].latitude).toBe(0);
-    expect(putPayloads[0].longitude).toBe(0);
+    expect(putPayloads[1].latitude).toBe(0);
+    expect(putPayloads[1].longitude).toBe(0);
+  });
+
+  it('emits exactly one success toast on settings save and on staging profile creation', async () => {
+    const multisiteConfig = { ...mockConfig, multisiteEnabled: true };
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (typeof url === 'string' && url.startsWith('/api/admin/settings')) {
+        if (options?.method === 'PUT') {
+          const parsed = JSON.parse(String(options.body || '{}'));
+          return Promise.resolve({ ok: true, json: async () => ({ ...multisiteConfig, ...parsed }) });
+        }
+        if (options?.method === 'POST') {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ ...multisiteConfig, id: 'staging-1', subdomain: 'staging' }),
+          });
+        }
+        if (url.includes('list=true')) {
+          return Promise.resolve({ ok: true, json: async () => [multisiteConfig] });
+        }
+        return Promise.resolve({ ok: true, json: async () => multisiteConfig });
+      }
+      return Promise.reject(new Error(`Unhandled: ${url}`));
+    });
+
+    render(<AdminSettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Loading settings...')).not.toBeInTheDocument();
+    });
+
+    // Save settings -> single toast from MutationCache.onSuccess, no duplicate toast
+    fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText('Settings saved successfully.')).toHaveLength(1);
+    });
+    expect(screen.queryByText('Branding profile saved successfully.')).not.toBeInTheDocument();
+
+    // Create staging profile -> single toast from MutationCache.onSuccess, no duplicate toast
+    fireEvent.click(screen.getByRole('button', { name: /New Profile/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Partner 1 Name/i), {
+      target: { value: 'Jordan' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Partner 2 Name/i), {
+      target: { value: 'Casey' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Testing Subdomain/i), {
+      target: { value: 'staging' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /Create Profile/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Profile created successfully.')).toHaveLength(1);
+    });
+    expect(screen.queryByText('Staging profile created successfully!')).not.toBeInTheDocument();
   });
 
   it('renders and saves the RSVP Entry Policy (rsvpAccessMode) selector', async () => {

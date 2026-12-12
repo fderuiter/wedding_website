@@ -2,6 +2,7 @@ import {
   AdminEntityBatchUpdateSchema,
   AdminLoginSchema,
   AdminSetupSchema,
+  AdminUploadSchema,
   GuestLoginSchema,
   GuestPhotoBatchEnvelopeSchema,
   ScrapeUrlSchema,
@@ -227,6 +228,43 @@ describe('ScrapeUrlSchema and AdminEntityBatchUpdateSchema', () => {
         isVisible: true,
         category: 'Featured',
       });
+    }
+  });
+});
+
+describe('AdminUploadSchema', () => {
+  it('accepts valid JPG, PNG, WebP, and ICO files up to 5MB', () => {
+    const validFiles = [
+      { size: 1024, type: 'image/jpeg', name: 'logo.jpg' },
+      { size: 1024, type: 'image/png', name: 'logo.png' },
+      { size: 1024, type: 'image/webp', name: 'brand-logo.webp' },
+      { size: 1024, type: 'image/x-icon', name: 'favicon.ico' },
+    ];
+
+    for (const file of validFiles) {
+      expect(AdminUploadSchema.safeParse({ file }).success).toBe(true);
+    }
+  });
+
+  it('rejects SVG files and MIME/extension mismatches with updated format copy', () => {
+    const svgResult = AdminUploadSchema.safeParse({
+      file: { size: 512, type: 'image/svg+xml', name: 'logo.svg' },
+    });
+    expect(svgResult.success).toBe(false);
+    if (!svgResult.success) {
+      expect(svgResult.error.issues[0].message).toBe(
+        'Invalid file format. Only JPG, PNG, WebP, and ICO are supported'
+      );
+    }
+
+    const mismatchResult = AdminUploadSchema.safeParse({
+      file: { size: 512, type: 'image/webp', name: 'logo.png' },
+    });
+    expect(mismatchResult.success).toBe(false);
+    if (!mismatchResult.success) {
+      expect(mismatchResult.error.issues[0].message).toBe(
+        'File extension does not match the declared MIME type'
+      );
     }
   });
 });

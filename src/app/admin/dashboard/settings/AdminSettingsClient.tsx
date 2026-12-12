@@ -575,7 +575,6 @@ export default function AdminSettingsPage() {
         config: nextSavedConfig,
         rows: themeOverrideRows,
       });
-      addToast('Branding profile saved successfully.', 'success');
     } catch (err: unknown) {
       addToast(getSettingsErrorMessage(err, 'Failed to save profile'), 'error');
     }
@@ -586,7 +585,6 @@ export default function AdminSettingsPage() {
     setCreateError('');
     try {
       const created = (await createProfile(newProfileData)) as { id?: string } | null;
-      addToast('Staging profile created successfully!', 'success');
       setIsCreateOpen(false);
       setNewProfileData({ partner1Name: '', partner2Name: '', subdomain: '' });
       if (created && created.id) {
@@ -605,28 +603,41 @@ export default function AdminSettingsPage() {
 
   const handleUpload = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>, fieldName: string) => {
-      const file = e.target.files?.[0];
+      const input = e.target;
+      const file = input.files?.[0];
       if (!file) return;
 
-      if (file.size > MAX_UPLOAD_SIZE) {
-        addToast('File size exceeds 5MB limit', 'error');
-        return;
-      }
-
-      if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
-        addToast('Invalid file format. Only JPG, PNG, and ICO are supported', 'error');
-        return;
-      }
-
-      const formData = new FormData();
-      formData.append('file', file);
+      const uploadFieldLabels: Record<string, string> = {
+        brandLogoUrl: 'Brand logo',
+        heroImageUrl: 'Hero background image',
+        brandWatermarkUrl: 'Brand watermark',
+        badgeGraphicUrl: 'Badge graphic',
+        faviconUrl: 'Favicon',
+        ogImageUrl: 'Social sharing image',
+      };
 
       try {
+        if (file.size > MAX_UPLOAD_SIZE) {
+          addToast('File size exceeds 5MB limit', 'error');
+          return;
+        }
+
+        if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
+          addToast('Invalid file format. Only JPG, PNG, WebP, and ICO are supported', 'error');
+          return;
+        }
+
+        const formData = new FormData();
+        formData.append('file', file);
+
         const { url } = await apiClient.post<{ url: string }>('/api/admin/upload', formData);
         setLocalConfig((prev) => ({ ...(prev ?? {}), [fieldName]: url }));
-        addToast(`${fieldName} uploaded successfully.`, 'success');
+        const fieldLabel = uploadFieldLabels[fieldName] ?? 'Image';
+        addToast(`${fieldLabel} uploaded successfully.`, 'success');
       } catch (err: unknown) {
         addToast(`Upload failed: ${getSettingsErrorMessage(err, 'Unknown error')}`, 'error');
+      } finally {
+        input.value = '';
       }
     },
     [addToast, setLocalConfig]
@@ -636,7 +647,6 @@ export default function AdminSettingsPage() {
     (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
       const { name, value } = e.target;
       const isVenueAddressField =
-        name === 'venueName' ||
         name === 'venueAddress' ||
         name === 'venueCity' ||
         name === 'venueState' ||
