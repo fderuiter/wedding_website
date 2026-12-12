@@ -399,6 +399,7 @@ export interface DemoHouseholdMemberRecord {
   dietaryNotes: string | null;
   tags: string[];
   displayOrder: number;
+  tableId?: string | null;
   seatNumber: number | null;
   createdAt: string;
   updatedAt: string;

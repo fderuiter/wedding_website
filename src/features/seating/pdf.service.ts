@@ -15,6 +15,7 @@ import {
   getDietaryBadges,
   getGuestCompanionNames,
   getGuestsHeadcount,
+  getHouseholdSeatingProgress,
   getInvitationPartyMembers,
   getSeatingShapeLabel,
   isGuestEligibleForSeating,
@@ -90,9 +91,11 @@ export async function generateSeatingChartPdf(
             isGuestEligibleForSeating(g)
           ),
         }));
-      const eligibleUnassignedGuests = unassignedGuests.filter((g) =>
-        isGuestEligibleForSeating(g)
-      );
+      const eligibleUnassignedGuests = unassignedGuests.filter((g) => {
+        if (!isGuestEligibleForSeating(g)) return false;
+        const progress = getHouseholdSeatingProgress(g);
+        return progress.totalCount > 0 ? progress.unseatedCount > 0 : !g.tableId;
+      });
 
       const guestTables = visibleTables.filter((t) => !isLandmarkTable(t));
       const landmarkTables = visibleTables.filter((t) => isLandmarkTable(t));
@@ -104,7 +107,10 @@ export async function generateSeatingChartPdf(
         totalCapacity += t.capacity;
         totalSeated += getGuestsHeadcount(t.invitationCodes || [], t.id);
       });
-      const unassignedCount = getGuestsHeadcount(eligibleUnassignedGuests);
+      const unassignedCount = eligibleUnassignedGuests.reduce((sum, g) => {
+        const progress = getHouseholdSeatingProgress(g);
+        return sum + (progress.totalCount > 0 ? progress.unseatedCount : getGuestsHeadcount([g]));
+      }, 0);
 
       // ==========================================
       // PAGE 1: VISUAL FLOORPLAN SCHEMATIC
@@ -615,9 +621,16 @@ export async function generateSeatingChartPdf(
 
           for (let idx = 0; idx < eligibleUnassignedGuests.length; idx++) {
             const guest = eligibleUnassignedGuests[idx];
-            const partyMembers = getInvitationPartyMembers(guest);
+            const allPartyMembers = getInvitationPartyMembers(guest);
+            const hasPartiallySeatedMembers = allPartyMembers.some((m) => Boolean(m.tableId));
+            const partyMembers = hasPartiallySeatedMembers
+              ? allPartyMembers.filter((m) => !m.tableId)
+              : allPartyMembers;
+            if (partyMembers.length === 0) continue;
             const hasRelational = partyMembers.some((m) => Boolean(m.memberId));
-            const companions = getGuestCompanionNames(guest);
+            const companions = hasRelational
+              ? partyMembers.slice(1).map((m) => m.attendeeName)
+              : getGuestCompanionNames(guest);
             const primaryUnassignedName = hasRelational
               ? partyMembers[0]?.attendeeName || guest.guestName
               : guest.guestName;

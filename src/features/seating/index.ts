@@ -12,6 +12,7 @@ export { getGuestAttendanceStatus } from './utils/seatingHelpers';
 export { getGuestPartySize } from './utils/seatingHelpers';
 export { getGuestPlusOneNamesList } from './utils/seatingHelpers';
 export { getGuestsHeadcount } from './utils/seatingHelpers';
+export { getHouseholdSeatingProgress } from './utils/seatingHelpers';
 export { getInvitationPartyMembers } from './utils/seatingHelpers';
 export { getSeatingPartyDisplaySummary } from './utils/seatingHelpers';
 export { getSeatingShapeLabel } from './utils/seatingHelpers';

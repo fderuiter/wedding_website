@@ -1486,17 +1486,22 @@ describe('FloorplanCanvas component', () => {
       expect(onSelectTable).toHaveBeenCalledWith('table-couple');
       expect(onUnassignGuest).not.toHaveBeenCalled();
 
-      // Double-click unassigns the guest and announces via aria-live
+      // Double-click unassigns the focused attendee and announces their name via aria-live
       fireEvent.doubleClick(companionSeat);
-      expect(onUnassignGuest).toHaveBeenCalledWith('g-couple-1');
+      expect(onUnassignGuest).toHaveBeenCalledWith('g-couple-1', {
+        scope: 'attendee',
+        companionIndex: 0,
+      });
       expect(
-        screen.getByText('Jordan Taylor unassigned from Garden Table Seat 2')
+        screen.getByText('Morgan Taylor unassigned from Garden Table Seat 2')
       ).toBeInTheDocument();
 
-      // Keyboard Delete still unassigns
+      // Keyboard Delete unassigns the focused primary attendee
       onUnassignGuest.mockClear();
       fireEvent.keyDown(primarySeat, { key: 'Delete' });
-      expect(onUnassignGuest).toHaveBeenCalledWith('g-couple-1');
+      expect(onUnassignGuest).toHaveBeenCalledWith('g-couple-1', {
+        scope: 'attendee',
+      });
 
       const results = await axe(container);
       expect(results).toHaveNoViolations();
@@ -2211,9 +2216,9 @@ describe('FloorplanCanvas component', () => {
       fireEvent.drop(destOpenSeatBtn, { dataTransfer: mockDataTransfer });
       expect(onDropGuestOnTable).toHaveBeenCalledWith('g-party-2', 'tbl-move-dest', 3);
 
-      // 4. Delete and Backspace keyboard shortcuts still unassign seated guests
+      // 4. Delete and Backspace keyboard shortcuts unassign the focused attendee
       fireEvent.keyDown(primarySeatBtn, { key: 'Delete' });
-      expect(onUnassignGuest).toHaveBeenCalledWith('g-party-2');
+      expect(onUnassignGuest).toHaveBeenCalledWith('g-party-2', { scope: 'attendee' });
 
       expect(await axe(container)).toHaveNoViolations();
     });

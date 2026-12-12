@@ -726,6 +726,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
 
     return (
       <div
+        id={`guest-member-rows-${guest.id}`}
         data-testid={`guest-member-rows-${guest.id}`}
         className="mt-2 pt-2 border-t border-gray-200 dark:border-gray-700 space-y-1.5"
         role="list"
@@ -758,7 +759,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                 key={member.memberId || member.attendeeName}
                 role="listitem"
                 data-testid="seated-member-subrow"
-                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-gray-100/80 dark:bg-gray-800/60 text-gray-500 dark:text-gray-400"
+                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-gray-100/80 dark:bg-gray-800/60 text-gray-700 dark:text-gray-200"
               >
                 <div className="min-w-0 flex items-center gap-1.5">
                   <svg
@@ -1191,6 +1192,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                                     toggleGuestExpanded(guest.id, isExpanded);
                                   }}
                                   aria-expanded={isExpanded}
+                                  aria-controls={`guest-member-rows-${guest.id}`}
                                   aria-label={`${isExpanded ? 'Collapse' : 'Expand'} members for ${leadName}`}
                                   data-testid={`expand-members-btn-${guest.id}`}
                                   className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
@@ -1279,6 +1281,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
                           toggleGuestExpanded(guest.id, isExpanded);
                         }}
                         aria-expanded={isExpanded}
+                        aria-controls={`guest-member-rows-${guest.id}`}
                         aria-label={`${isExpanded ? 'Collapse' : 'Expand'} members for ${leadName}`}
                         data-testid={`expand-members-btn-${guest.id}`}
                         className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"

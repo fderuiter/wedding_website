@@ -18,6 +18,8 @@ import {
   getGuestPartySize,
   getGuestPlusOneNamesList,
   getGuestsHeadcount,
+  getHouseholdSeatingProgress,
+  getInvitationPartyMembers,
   getSeatingPartyDisplaySummary,
   getSeatingShapeLabel,
   isGuestEligibleForSeating,
@@ -46,7 +48,7 @@ interface SelectedTableInspectorProps {
   onTogglePlacementMode: (tableId: string) => void;
   onNudgeTable: (table: SeatingTableDTO, dx: number, dy: number) => void;
   onUpdateTableRotation: (tableId: string, rotation: number) => void;
-  onUnassignGuest: (guestId: string) => void;
+  onUnassignGuest: (guestId: string, options?: AssignSeatOptions) => void;
   onClearTableSeats: (tableId: string) => void;
   onEditTable: (table: SeatingTableDTO) => void;
   onRequestDeleteTable: (table: SeatingTableDTO) => void;
@@ -90,6 +92,7 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
       return [];
     }
     const seatsByGuestId = new Map<string, number[]>();
+    const detailedByGuestId = new Map<string, ResolvedSeatOccupant[]>();
     const plusOneSeatsByGuestId = new Map<
       string,
       Array<{ seatNumber: number; attendeeName: string }>
@@ -102,6 +105,12 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
       } else {
         seatsByGuestId.set(entry.guest.id, [entry.seatNumber]);
       }
+      const dList = detailedByGuestId.get(entry.guest.id);
+      if (dList) {
+        dList.push(entry);
+      } else {
+        detailedByGuestId.set(entry.guest.id, [entry]);
+      }
       if (entry.isPlusOne) {
         const poList = plusOneSeatsByGuestId.get(entry.guest.id) ?? [];
         poList.push({ seatNumber: entry.seatNumber, attendeeName: entry.attendeeName });
@@ -109,16 +118,74 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
       }
     }
 
-    return table.invitationCodes.map((guest) => {
+    const chips: Array<{
+      chipKey: string;
+      guest: InvitationCodeDTO;
+      leadName: string;
+      dietaryNotesSummary: string | null;
+      isDeclined: boolean;
+      dietaryBadges: ReturnType<typeof getSeatingPartyDisplaySummary>['dietaryBadges'];
+      companionNames: string;
+      mealSelections: string;
+      customAnswers: string;
+      visibleTags: string[];
+      companions: string[];
+      seatPrefix: string;
+      plusOneSeats: Array<{ seatNumber: number; attendeeName: string }>;
+      unassignOptions?: AssignSeatOptions;
+      unassignLabel: string;
+    }> = [];
+
+    for (const guest of table.invitationCodes) {
       const isDeclined = getGuestAttendanceStatus(guest) === 'declined';
+      const visibleTags = (guest.partyTags || []).filter(
+        (tag) => tag.trim().toLowerCase() !== ADDRESS_COLLECTION_TAG
+      );
+      const allMembers = !isDeclined ? getInvitationPartyMembers(guest) : [];
+      const tableMembers = !isDeclined ? getInvitationPartyMembers(guest, table.id) : [];
+
+      if (!isDeclined && allMembers.length > 0 && tableMembers.length === 0) {
+        continue;
+      }
+
+      const isSplitAtTable =
+        !isDeclined && tableMembers.length > 0 && tableMembers.length < allMembers.length;
+
+      if (isSplitAtTable) {
+        const tableEntries = detailedByGuestId.get(guest.id) || [];
+        if (tableEntries.length > 0) {
+          for (const entry of tableEntries) {
+            chips.push({
+              chipKey: `${guest.id}:${entry.memberId ?? entry.companionIndex ?? entry.seatNumber}`,
+              guest,
+              leadName: entry.attendeeName,
+              dietaryNotesSummary: entry.dietaryNotesText || '',
+              isDeclined: false,
+              dietaryBadges: entry.dietaryBadges,
+              companionNames: '',
+              mealSelections: entry.mealChoice || '',
+              customAnswers: '',
+              visibleTags,
+              companions: [],
+              seatPrefix: `Seat ${entry.seatNumber}`,
+              plusOneSeats: [],
+              unassignOptions: {
+                scope: 'attendee',
+                ...(entry.memberId ? { memberId: entry.memberId } : {}),
+                ...(entry.isCompanion ? { companionIndex: entry.companionIndex } : {}),
+              },
+              unassignLabel: entry.attendeeName,
+            });
+          }
+          continue;
+        }
+      }
+
       const partySummary = getSeatingPartyDisplaySummary(guest);
       const dietaryBadges = partySummary.dietaryBadges;
       const companionNames = !isDeclined ? partySummary.companionNames.join(', ') : '';
       const mealSelections = formatGuestMealSelections(guest);
       const customAnswers = formatGuestCustomAnswers(guest);
-      const visibleTags = (guest.partyTags || []).filter(
-        (tag) => tag.trim().toLowerCase() !== ADDRESS_COLLECTION_TAG
-      );
       const resolvedSeats = seatsByGuestId.get(guest.id) || [];
       const companions = !isDeclined ? partySummary.companionNames : [];
       const seatPrefix =
@@ -127,7 +194,8 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
           : `Seat ${resolvedSeats[0] || guest.seatNumber || '?'}`;
       const plusOneSeats = plusOneSeatsByGuestId.get(guest.id) || [];
 
-      return {
+      chips.push({
+        chipKey: guest.id,
         guest,
         leadName: partySummary.leadName,
         dietaryNotesSummary: partySummary.dietaryNotesSummary,
@@ -140,9 +208,12 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
         companions,
         seatPrefix,
         plusOneSeats,
-      };
-    });
-  }, [isLandmark, table.invitationCodes, detailedSeats]);
+        unassignLabel: guest.guestName,
+      });
+    }
+
+    return chips;
+  }, [isLandmark, table.id, table.invitationCodes, detailedSeats]);
 
   const minBounds = useMemo(
     () =>
@@ -183,6 +254,7 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {guestChips.map((chip) => {
               const {
+                chipKey,
                 guest,
                 leadName,
                 dietaryNotesSummary,
@@ -195,11 +267,13 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
                 companions,
                 seatPrefix,
                 plusOneSeats,
+                unassignOptions,
+                unassignLabel,
               } = chip;
 
               return (
                 <span
-                  key={guest.id}
+                  key={chipKey}
                   data-testid={isDeclined ? 'inspector-declined-guest-chip' : 'inspector-guest-chip'}
                   className={`inline-flex items-center flex-wrap gap-1 text-[11px] px-2 py-0.5 rounded ${
                     isDeclined
@@ -284,6 +358,16 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
                       aria-label={`Release seat for declined guest ${guest.guestName}`}
                     >
                       Release Seat
+                    </button>
+                  ) : unassignOptions ? (
+                    <button
+                      type="button"
+                      onClick={() => onUnassignGuest(guest.id, unassignOptions)}
+                      className="min-w-6 min-h-6 inline-flex items-center justify-center text-gray-700 hover:text-red-700 dark:text-gray-200 dark:hover:text-red-300 font-bold ml-0.5 rounded"
+                      title={`Unassign ${unassignLabel}`}
+                      aria-label={`Unassign ${unassignLabel}`}
+                    >
+                      ×
                     </button>
                   ) : (
                     <button
@@ -851,7 +935,7 @@ function ManageSeatDialogContent({
               `Unassigned ${partySummary.leadName} from ${sourceTable.name}.`
             );
           }}
-          className="text-xs font-semibold text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300"
+          className="min-h-[28px] min-w-[28px] px-2.5 py-1 rounded-lg text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-950/70 transition-colors"
         >
           {scope === 'attendee' && partySize > 1 ? 'Unassign Attendee' : 'Unassign Seat'}
         </button>
@@ -954,6 +1038,14 @@ function SeatingChartAdminContent() {
       }
       return (
         g.guestName.toLowerCase().includes(normalizedQuery) ||
+        (Array.isArray(g.members) &&
+          g.members.some((m) =>
+            [m.fullName, m.firstName, m.lastName]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase()
+              .includes(normalizedQuery)
+          )) ||
         getGuestPlusOneNamesList(g).some((n) => n.toLowerCase().includes(normalizedQuery)) ||
         formatGuestPlusOneNames(g).toLowerCase().includes(normalizedQuery) ||
         (g.code ? g.code.toLowerCase().includes(normalizedQuery) : false) ||
@@ -1038,12 +1130,23 @@ function SeatingChartAdminContent() {
   }, []);
 
   const handleUnassignGuestWithAnnouncement = useCallback(
-    (guestId: string) => {
+    (guestId: string, options?: AssignSeatOptions) => {
       const targetGuest = allGuests.find((g) => g.id === guestId);
-      const guestLabel = targetGuest
+      let guestLabel = targetGuest
         ? getSeatingPartyDisplaySummary(targetGuest).leadName
         : 'Guest';
-      handleUnassignGuest(guestId);
+      if (targetGuest && options?.scope === 'attendee') {
+        const attendees = getInvitationPartyMembers(targetGuest);
+        const matched = options.memberId
+          ? attendees.find((a) => a.memberId === options.memberId)
+          : typeof options.companionIndex === 'number'
+            ? attendees.find((a) => a.plusOneIndex === options.companionIndex)
+            : attendees.find((a) => !a.isPlusOne);
+        if (matched?.attendeeName) {
+          guestLabel = matched.attendeeName;
+        }
+      }
+      handleUnassignGuest(guestId, options);
       setInspectorAnnouncement(`Unassigned ${guestLabel}.`);
     },
     [allGuests, handleUnassignGuest]
@@ -1502,49 +1605,162 @@ function SeatingChartAdminContent() {
 
               const getOpenSeatsForGuest = (guest: InvitationCodeDTO): number => {
                 if (!modalTable) return Infinity;
-                const isSameTable =
-                  guest.tableId === modalTable.id ||
-                  modalTableOccupants.some((occ) => occ.id === guest.id);
-                const effectiveOccupied = isSameTable
-                  ? Math.max(0, totalSeatedAtModalTable - getGuestPartySize(guest))
-                  : totalSeatedAtModalTable;
+                const guestSeatedAtModalTable = modalTableOccupants.some((occ) => occ.id === guest.id)
+                  ? getGuestsHeadcount([guest], modalTable.id)
+                  : 0;
+                const effectiveOccupied = Math.max(
+                  0,
+                  totalSeatedAtModalTable - guestSeatedAtModalTable
+                );
                 return Math.max(0, modalTable.capacity - effectiveOccupied);
               };
 
-              const seatedTableGroups = tables
+              const getOpenSeatsForSingleMember = (memberCurrentTableId?: string | null): number => {
+                if (!modalTable) return Infinity;
+                const effectiveOccupied =
+                  memberCurrentTableId === modalTable.id
+                    ? Math.max(0, totalSeatedAtModalTable - 1)
+                    : totalSeatedAtModalTable;
+                return Math.max(0, modalTable.capacity - effectiveOccupied);
+              };
+
+              interface EmptySeatOptionItem {
+                value: string;
+                label: string;
+                fits: boolean;
+                guestId: string;
+                guestLabel: string;
+                options?: AssignSeatOptions;
+              }
+
+              const unassignedOptions: EmptySeatOptionItem[] = [];
+              for (const g of unassignedGuests) {
+                const pSize = getGuestPartySize(g);
+                const partySummary = getSeatingPartyDisplaySummary(g);
+                const progress = getHouseholdSeatingProgress(g);
+                const wholeFits = pSize <= getOpenSeatsForGuest(g);
+
+                unassignedOptions.push({
+                  value: g.id,
+                  label:
+                    `${partySummary.leadName}` +
+                    `${partySummary.companionNames.length > 0 ? ` (+1: ${partySummary.companionNames.join(', ')})` : ''}` +
+                    `${pSize > 1 ? ` — ${pSize} seats` : ''}` +
+                    `${!wholeFits ? ' (insufficient open seats)' : ''}`,
+                  fits: wholeFits,
+                  guestId: g.id,
+                  guestLabel: partySummary.leadName,
+                });
+
+                const unseatedRelationalMembers = progress.members.filter(
+                  (m) => !m.tableId && Boolean(m.memberId)
+                );
+                if (progress.members.length > 1 && unseatedRelationalMembers.length > 0) {
+                  const singleFits = 1 <= getOpenSeatsForSingleMember(null);
+                  for (const member of unseatedRelationalMembers) {
+                    unassignedOptions.push({
+                      value: `member:${g.id}:${member.memberId}`,
+                      label:
+                        `↳ ${member.attendeeName} (${g.householdName || partySummary.leadName}) — 1 seat` +
+                        `${!singleFits ? ' (insufficient open seats)' : ''}`,
+                      fits: singleFits,
+                      guestId: g.id,
+                      guestLabel: member.attendeeName,
+                      options: {
+                        scope: 'attendee',
+                        memberId: member.memberId,
+                      },
+                    });
+                  }
+                }
+              }
+
+              const seatedTableOptionGroups = tables
                 .filter((t) => !isLandmarkTable(t) && !t.isSample)
                 .map((t) => {
                   const eligibleCodes = (t.invitationCodes || []).filter((g) =>
                     isGuestEligibleForSeating(g)
                   );
-                  const seatMap = resolveSeatAssignments(eligibleCodes, t.capacity);
-                  const resolvedPrimarySeatById = new Map<string, number>();
-                  seatMap.forEach((g, seatNum) => {
-                    if (g.id) resolvedPrimarySeatById.set(g.id, seatNum);
-                  });
+                  const detailedMap = resolveDetailedSeatAssignments(eligibleCodes, t.capacity, t.id);
+                  const resolvedEntries = Array.from(detailedMap.values()).sort(
+                    (a, b) => a.seatNumber - b.seatNumber
+                  );
+                  const entriesByGuestId = new Map<string, ResolvedSeatOccupant[]>();
+                  for (const entry of resolvedEntries) {
+                    const list = entriesByGuestId.get(entry.guest.id) ?? [];
+                    list.push(entry);
+                    entriesByGuestId.set(entry.guest.id, list);
+                  }
 
-                  const entries = eligibleCodes
-                    .map((guest) => ({
-                      guest,
-                      resolvedSeat: guest.seatNumber ?? resolvedPrimarySeatById.get(guest.id) ?? null,
-                    }))
-                    .filter(
-                      ({ resolvedSeat }) =>
-                        !(
+                  const groupOptions: EmptySeatOptionItem[] = [];
+                  for (const guest of eligibleCodes) {
+                    const guestEntries = entriesByGuestId.get(guest.id) ?? [];
+                    if (guestEntries.length === 0) continue;
+                    const primarySeat = guestEntries[0]?.seatNumber ?? guest.seatNumber ?? null;
+                    const pSize = getGuestPartySize(guest);
+                    const partySummary = getSeatingPartyDisplaySummary(guest);
+                    const isSameTargetSeat =
+                      t.id === assignSeatTarget.tableId &&
+                      primarySeat === assignSeatTarget.seatNumber;
+
+                    if (!isSameTargetSeat) {
+                      const wholeFits = pSize <= getOpenSeatsForGuest(guest);
+                      groupOptions.push({
+                        value: guest.id,
+                        label:
+                          `${partySummary.leadName}` +
+                          `${partySummary.companionNames.length > 0 ? ` (+1: ${partySummary.companionNames.join(', ')})` : ''}` +
+                          `${primarySeat ? ` · Seat ${primarySeat}` : ' · Seated'}` +
+                          `${pSize > 1 ? ` — ${pSize} seats` : ''}` +
+                          `${!wholeFits ? ' (insufficient open seats)' : ''}`,
+                        fits: wholeFits,
+                        guestId: guest.id,
+                        guestLabel: partySummary.leadName,
+                      });
+                    }
+
+                    if (pSize > 1) {
+                      const singleFits = 1 <= getOpenSeatsForSingleMember(t.id);
+                      for (const entry of guestEntries) {
+                        if (
                           t.id === assignSeatTarget.tableId &&
-                          resolvedSeat === assignSeatTarget.seatNumber
-                        )
-                    );
+                          entry.seatNumber === assignSeatTarget.seatNumber
+                        ) {
+                          continue;
+                        }
+                        if (!entry.memberId && !entry.isCompanion) {
+                          continue;
+                        }
+                        const optValue = entry.memberId
+                          ? `member:${guest.id}:${entry.memberId}`
+                          : `companion:${guest.id}:${entry.companionIndex}`;
+                        groupOptions.push({
+                          value: optValue,
+                          label:
+                            `↳ ${entry.attendeeName} · Seat ${entry.seatNumber} — 1 seat` +
+                            `${!singleFits ? ' (insufficient open seats)' : ''}`,
+                          fits: singleFits,
+                          guestId: guest.id,
+                          guestLabel: entry.attendeeName,
+                          options: {
+                            scope: 'attendee',
+                            ...(entry.memberId ? { memberId: entry.memberId } : {}),
+                            ...(entry.isCompanion ? { companionIndex: entry.companionIndex } : {}),
+                          },
+                        });
+                      }
+                    }
+                  }
 
-                  return { table: t, entries };
+                  return { table: t, options: groupOptions };
                 })
-                .filter((group) => group.entries.length > 0);
+                .filter((group) => group.options.length > 0);
 
-              const allSeatedCandidates = seatedTableGroups.flatMap((group) =>
-                group.entries.map((entry) => entry.guest)
-              );
+              const allSeatedOptions = seatedTableOptionGroups.flatMap((group) => group.options);
+              const allOptionItems = [...unassignedOptions, ...allSeatedOptions];
+              const optionByValue = new Map(allOptionItems.map((item) => [item.value, item]));
 
-              if (unassignedGuests.length === 0 && allSeatedCandidates.length === 0) {
+              if (allOptionItems.length === 0) {
                 return (
                   <div className="space-y-3">
                     <p className="text-xs text-gray-600 dark:text-gray-300">
@@ -1563,49 +1779,26 @@ function SeatingChartAdminContent() {
                 );
               }
 
-              const firstFittingUnassigned = unassignedGuests.find(
-                (g) => getGuestPartySize(g) <= getOpenSeatsForGuest(g)
-              );
-              const firstFittingSeated = allSeatedCandidates.find(
-                (g) => getGuestPartySize(g) <= getOpenSeatsForGuest(g)
-              );
-              const firstFittingGuest = firstFittingUnassigned || firstFittingSeated;
-              const fallbackGuest = unassignedGuests[0] || allSeatedCandidates[0];
-
-              const renderGuestOption = (g: InvitationCodeDTO, seatSuffix?: string) => {
-                const pSize = getGuestPartySize(g);
-                const partySummary = getSeatingPartyDisplaySummary(g);
-                const fits = pSize <= getOpenSeatsForGuest(g);
-                return (
-                  <option key={g.id} value={g.id} disabled={!fits}>
-                    {partySummary.leadName}
-                    {partySummary.companionNames.length > 0
-                      ? ` (+1: ${partySummary.companionNames.join(', ')})`
-                      : ''}
-                    {seatSuffix ? ` · ${seatSuffix}` : ''}
-                    {pSize > 1 ? ` — ${pSize} seats` : ''}
-                    {!fits ? ' (insufficient open seats)' : ''}
-                  </option>
-                );
-              };
+              const firstFittingOption =
+                unassignedOptions.find((opt) => opt.fits) ||
+                allSeatedOptions.find((opt) => opt.fits);
+              const fallbackOption = unassignedOptions[0] || allSeatedOptions[0];
 
               return (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     const formData = new FormData(e.currentTarget);
-                    const guestId = formData.get('guestId') as string;
-                    if (guestId && assignSeatTarget) {
-                      const chosenGuest =
-                        unassignedGuests.find((g) => g.id === guestId) ??
-                        allSeatedCandidates.find((g) => g.id === guestId);
-                      const guestLabel = chosenGuest
-                        ? getSeatingPartyDisplaySummary(chosenGuest).leadName
-                        : 'Guest';
+                    const selectedValue = formData.get('guestId') as string;
+                    if (selectedValue && assignSeatTarget) {
+                      const chosen = optionByValue.get(selectedValue);
+                      const guestId = chosen ? chosen.guestId : selectedValue;
+                      const guestLabel = chosen ? chosen.guestLabel : 'Guest';
                       handleAssignGuestToTable(
                         guestId,
                         assignSeatTarget.tableId,
-                        assignSeatTarget.seatNumber
+                        assignSeatTarget.seatNumber,
+                        chosen?.options
                       );
                       setInspectorAnnouncement(
                         `Assigned ${guestLabel} to ${modalTable?.name || 'Table'} (Seat ${assignSeatTarget.seatNumber}).`
@@ -1626,15 +1819,19 @@ function SeatingChartAdminContent() {
                       id="modal-assign-guest"
                       name="guestId"
                       required
-                      defaultValue={firstFittingGuest?.id || fallbackGuest?.id || ''}
+                      defaultValue={firstFittingOption?.value || fallbackOption?.value || ''}
                       className="w-full min-h-[32px] px-3 py-1.5 text-xs rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100"
                     >
-                      {unassignedGuests.length > 0 && (
+                      {unassignedOptions.length > 0 && (
                         <optgroup label="Unassigned Guests">
-                          {unassignedGuests.map((g) => renderGuestOption(g))}
+                          {unassignedOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value} disabled={!opt.fits}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </optgroup>
                       )}
-                      {seatedTableGroups.map(({ table: groupTable, entries }) => (
+                      {seatedTableOptionGroups.map(({ table: groupTable, options }) => (
                         <optgroup
                           key={groupTable.id}
                           label={
@@ -1643,12 +1840,11 @@ function SeatingChartAdminContent() {
                               : `${groupTable.name} (Move Seated)`
                           }
                         >
-                          {entries.map(({ guest, resolvedSeat }) =>
-                            renderGuestOption(
-                              guest,
-                              resolvedSeat ? `Seat ${resolvedSeat}` : 'Seated'
-                            )
-                          )}
+                          {options.map((opt) => (
+                            <option key={`${groupTable.id}:${opt.value}`} value={opt.value} disabled={!opt.fits}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </optgroup>
                       ))}
                     </select>
@@ -1663,7 +1859,7 @@ function SeatingChartAdminContent() {
                     </button>
                     <button
                       type="submit"
-                      disabled={!firstFittingGuest}
+                      disabled={!firstFittingOption}
                       className="min-h-[30px] px-3 py-1.5 text-xs bg-primary text-white font-medium rounded-lg hover:bg-primary/90 disabled:opacity-50"
                     >
                       Assign Guest

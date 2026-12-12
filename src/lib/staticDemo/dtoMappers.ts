@@ -356,8 +356,13 @@ export function toSeatingTableDto(
   snapshot: StaticDemoSnapshot,
   table: DemoSeatingTableRecord,
 ): Record<string, unknown> {
+  const splitInviteIds = new Set(
+    (snapshot.householdMember ?? [])
+      .filter((m) => m.tableId === table.id)
+      .map((m) => m.invitationCodeId),
+  );
   const invitationCodes = snapshot.invitationCode
-    .filter((inv) => inv.tableId === table.id)
+    .filter((inv) => inv.tableId === table.id || splitInviteIds.has(inv.id))
     .sort((a, b) => (a.seatNumber ?? 999) - (b.seatNumber ?? 999))
     .map((inv) => ({
       ...inv,
