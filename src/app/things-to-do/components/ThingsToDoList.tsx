@@ -114,62 +114,176 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
     }
   }, []);
 
-  let effectiveCenter = defaultCenter;
-  let effectiveVenue = venue;
-  if (demo?.isDemoMode) {
-    const overrideLat = demo.configOverrides.latitude;
-    const overrideLng = demo.configOverrides.longitude;
-    if (
-      typeof overrideLat === 'number' &&
-      typeof overrideLng === 'number' &&
-      Number.isFinite(overrideLat) &&
-      Number.isFinite(overrideLng) &&
-      (overrideLat !== 0 || overrideLng !== 0)
+  const defaultCenterLat = defaultCenter?.[0];
+  const defaultCenterLng = defaultCenter?.[1];
+  const hasDefaultCenter = Array.isArray(defaultCenter);
+  const venueName = venue?.name;
+  const venueAddress = venue?.address;
+  const venueLat = venue?.latitude;
+  const venueLng = venue?.longitude;
+  const hasVenueProp = Boolean(venue);
+  const isVenueNull = venue === null;
+
+  const isDemoMode = Boolean(demo?.isDemoMode);
+  const demoOverrideLat = demo?.configOverrides.latitude;
+  const demoOverrideLng = demo?.configOverrides.longitude;
+  const demoOverrideVenueName = demo?.configOverrides.venueName;
+  const demoOverrideVenueAddress = demo?.configOverrides.venueAddress;
+  const demoArchetype = demo?.archetype;
+
+  const staticOverrideLat = demoOverrides?.config?.latitude;
+  const staticOverrideLng = demoOverrides?.config?.longitude;
+  const staticOverrideVenueName = demoOverrides?.config?.venueName;
+  const staticOverrideVenueAddress = demoOverrides?.config?.venueAddress;
+  const hasStaticOverrideConfig = Boolean(demoOverrides?.config);
+
+  const effectiveCenter = useMemo<[number, number] | undefined>(() => {
+    if (isDemoMode) {
+      if (
+        typeof demoOverrideLat === 'number' &&
+        typeof demoOverrideLng === 'number' &&
+        Number.isFinite(demoOverrideLat) &&
+        Number.isFinite(demoOverrideLng) &&
+        (demoOverrideLat !== 0 || demoOverrideLng !== 0)
+      ) {
+        return [demoOverrideLat, demoOverrideLng];
+      }
+      if (demoArchetype === 'destination') {
+        return [25.7743, -80.1304];
+      }
+      if (demoArchetype === 'romantic') {
+        return [38.2975, -122.2869];
+      }
+    } else if (
+      hasStaticOverrideConfig &&
+      typeof staticOverrideLat === 'number' &&
+      typeof staticOverrideLng === 'number' &&
+      Number.isFinite(staticOverrideLat) &&
+      Number.isFinite(staticOverrideLng) &&
+      (staticOverrideLat !== 0 || staticOverrideLng !== 0)
     ) {
-      effectiveCenter = [overrideLat, overrideLng];
-      effectiveVenue = {
-        name: demo.configOverrides.venueName?.trim() || venue?.name || 'Wedding Venue',
-        address: demo.configOverrides.venueAddress?.trim() || venue?.address || '',
-        latitude: overrideLat,
-        longitude: overrideLng,
-      };
-    } else if (demo.archetype === 'destination') {
-      effectiveCenter = [25.7743, -80.1304];
-      effectiveVenue = {
-        name: 'Oceanview Palms Beachfront Pavilion',
-        address: '450 Ocean Drive, Miami Beach, FL 33139',
-        latitude: 25.7743,
-        longitude: -80.1304,
-      };
-    } else if (demo.archetype === 'romantic') {
-      effectiveCenter = [38.2975, -122.2869];
-      effectiveVenue = {
-        name: 'Willow Creek Botanical Arbor',
-        address: '1120 Silverado Trail, Napa, CA 94558',
-        latitude: 38.2975,
-        longitude: -122.2869,
+      return [staticOverrideLat, staticOverrideLng];
+    }
+
+    if (hasDefaultCenter && typeof defaultCenterLat === 'number' && typeof defaultCenterLng === 'number') {
+      return [defaultCenterLat, defaultCenterLng];
+    }
+
+    return undefined;
+  }, [
+    isDemoMode,
+    demoOverrideLat,
+    demoOverrideLng,
+    demoArchetype,
+    hasStaticOverrideConfig,
+    staticOverrideLat,
+    staticOverrideLng,
+    hasDefaultCenter,
+    defaultCenterLat,
+    defaultCenterLng,
+  ]);
+
+  const effectiveVenue = useMemo<VenueMapPin | null | undefined>(() => {
+    if (isDemoMode) {
+      if (
+        typeof demoOverrideLat === 'number' &&
+        typeof demoOverrideLng === 'number' &&
+        Number.isFinite(demoOverrideLat) &&
+        Number.isFinite(demoOverrideLng) &&
+        (demoOverrideLat !== 0 || demoOverrideLng !== 0)
+      ) {
+        return {
+          name: demoOverrideVenueName?.trim() || venueName || 'Wedding Venue',
+          address: demoOverrideVenueAddress?.trim() || venueAddress || '',
+          latitude: demoOverrideLat,
+          longitude: demoOverrideLng,
+        };
+      }
+      if (demoArchetype === 'destination') {
+        return {
+          name: 'Oceanview Palms Beachfront Pavilion',
+          address: '450 Ocean Drive, Miami Beach, FL 33139',
+          latitude: 25.7743,
+          longitude: -80.1304,
+        };
+      }
+      if (demoArchetype === 'romantic') {
+        return {
+          name: 'Willow Creek Botanical Arbor',
+          address: '1120 Silverado Trail, Napa, CA 94558',
+          latitude: 38.2975,
+          longitude: -122.2869,
+        };
+      }
+    } else if (
+      hasStaticOverrideConfig &&
+      typeof staticOverrideLat === 'number' &&
+      typeof staticOverrideLng === 'number' &&
+      Number.isFinite(staticOverrideLat) &&
+      Number.isFinite(staticOverrideLng) &&
+      (staticOverrideLat !== 0 || staticOverrideLng !== 0)
+    ) {
+      return {
+        name: staticOverrideVenueName?.trim() || venueName || 'Wedding Venue',
+        address: staticOverrideVenueAddress?.trim() || venueAddress || '',
+        latitude: staticOverrideLat,
+        longitude: staticOverrideLng,
       };
     }
-  } else if (
-    demoOverrides?.config &&
-    Number.isFinite(demoOverrides.config.latitude) &&
-    Number.isFinite(demoOverrides.config.longitude) &&
-    (demoOverrides.config.latitude !== 0 || demoOverrides.config.longitude !== 0)
-  ) {
-    effectiveCenter = [demoOverrides.config.latitude, demoOverrides.config.longitude];
-    effectiveVenue = {
-      name: demoOverrides.config.venueName?.trim() || venue?.name || 'Wedding Venue',
-      address: demoOverrides.config.venueAddress?.trim() || venue?.address || '',
-      latitude: demoOverrides.config.latitude,
-      longitude: demoOverrides.config.longitude,
-    };
-  }
 
-  const venueCoords = effectiveVenue
-    ? { latitude: effectiveVenue.latitude, longitude: effectiveVenue.longitude }
-    : effectiveCenter
-      ? { latitude: effectiveCenter[0], longitude: effectiveCenter[1] }
-      : undefined;
+    if (!hasVenueProp) {
+      return isVenueNull ? null : undefined;
+    }
+
+    return {
+      name: venueName,
+      address: venueAddress,
+      latitude: venueLat,
+      longitude: venueLng,
+    };
+  }, [
+    isDemoMode,
+    demoOverrideLat,
+    demoOverrideLng,
+    demoOverrideVenueName,
+    demoOverrideVenueAddress,
+    demoArchetype,
+    hasStaticOverrideConfig,
+    staticOverrideLat,
+    staticOverrideLng,
+    staticOverrideVenueName,
+    staticOverrideVenueAddress,
+    hasVenueProp,
+    isVenueNull,
+    venueName,
+    venueAddress,
+    venueLat,
+    venueLng,
+  ]);
+
+  const effectiveVenueLat = effectiveVenue?.latitude;
+  const effectiveVenueLng = effectiveVenue?.longitude;
+  const hasEffectiveVenue = Boolean(effectiveVenue);
+  const effectiveCenterLat = effectiveCenter?.[0];
+  const effectiveCenterLng = effectiveCenter?.[1];
+  const hasEffectiveCenter = Boolean(effectiveCenter);
+
+  const venueCoords = useMemo(() => {
+    if (hasEffectiveVenue) {
+      return { latitude: effectiveVenueLat, longitude: effectiveVenueLng };
+    }
+    if (hasEffectiveCenter) {
+      return { latitude: effectiveCenterLat, longitude: effectiveCenterLng };
+    }
+    return undefined;
+  }, [
+    hasEffectiveVenue,
+    effectiveVenueLat,
+    effectiveVenueLng,
+    hasEffectiveCenter,
+    effectiveCenterLat,
+    effectiveCenterLng,
+  ]);
 
   const effectiveTimezone =
     (demo?.isDemoMode ? demo.configOverrides.timezone : demoOverrides?.config?.timezone) ??
