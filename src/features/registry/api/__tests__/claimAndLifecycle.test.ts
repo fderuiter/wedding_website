@@ -498,6 +498,250 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
         sendEmailSpy.mockRestore();
       }
     });
+
+    it('defers confirm alert via after() in claim and admin confirm routes while keeping admin remind synchronous', async () => {
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+      (isAdminRequest as jest.Mock).mockResolvedValue(true);
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          return { success: true };
+        });
+
+      try {
+        // 1. POST /api/registry/claim confirm defers couple alert via after()
+        const confirmToken = await signContributorActionToken({
+          contributorId: 'c-deferred-claim-1',
+          action: 'confirm',
+        });
+        (registryService.getContributorWithItem as jest.Mock).mockResolvedValueOnce({
+          contributor: {
+            id: 'c-deferred-claim-1',
+            name: 'Deferred Claim Guest',
+            email: 'claim-guest@example.com',
+            amount: 95,
+            refundedAmount: 0,
+            status: 'RESERVED',
+          },
+          item: {
+            id: 'item-deferred-claim-1',
+            name: 'Stand Mixer',
+            itemType: 'PHYSICAL',
+            isGroupGift: false,
+            isSample: false,
+            price: 95,
+            amountContributed: 95,
+            purchased: true,
+            contributors: [],
+          },
+        });
+        (registryService.confirmContribution as jest.Mock).mockResolvedValueOnce({
+          changed: true,
+          previousStatus: 'RESERVED',
+          contributor: {
+            id: 'c-deferred-claim-1',
+            name: 'Deferred Claim Guest',
+            email: 'claim-guest@example.com',
+            amount: 95,
+            refundedAmount: 0,
+            status: 'CONFIRMED',
+          },
+          item: {
+            id: 'item-deferred-claim-1',
+            name: 'Stand Mixer',
+            itemType: 'PHYSICAL',
+            isGroupGift: false,
+            price: 95,
+            amountContributed: 95,
+            purchased: true,
+            contributors: [],
+          },
+        });
+
+        const claimScope = await runWithAfterScope(() =>
+          claimPOST(
+            new NextRequest('http://localhost:3000/api/registry/claim', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ token: confirmToken }),
+            })
+          )
+        );
+        expect(claimScope.result.status).toBe(200);
+        const claimJson = await claimScope.result.json();
+        expect(claimJson.data.status).toBe('CONFIRMED');
+        expect(claimScope.pendingCount()).toBe(1);
+        expect(sendEmailSpy).not.toHaveBeenCalled();
+
+        await claimScope.flush();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        expect(sendEmailSpy.mock.calls[0][0].to).toBe('couple@wedding.test');
+
+        // 2. POST /api/admin/contributors/[id]/action confirm defers couple alert via after()
+        (registryService.confirmContribution as jest.Mock).mockResolvedValueOnce({
+          changed: true,
+          previousStatus: 'RESERVED',
+          contributor: {
+            id: 'c-deferred-admin-1',
+            name: 'Admin Confirmed Guest',
+            email: 'admin-confirm@example.com',
+            amount: 150,
+            refundedAmount: 0,
+            status: 'CONFIRMED',
+            reminderEmailSentAt: null,
+          },
+          item: {
+            id: 'item-deferred-admin-1',
+            name: 'Espresso Machine',
+            itemType: 'PHYSICAL',
+            isGroupGift: false,
+            price: 150,
+            amountContributed: 150,
+            purchased: true,
+            contributors: [],
+          },
+        });
+
+        const adminConfirmScope = await runWithAfterScope(() =>
+          adminActionPOST(
+            new NextRequest('http://localhost:3000/api/admin/contributors/c-deferred-admin-1/action', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'confirm' }),
+            }),
+            { params: Promise.resolve({ id: 'c-deferred-admin-1' }) }
+          )
+        );
+        expect(adminConfirmScope.result.status).toBe(200);
+        const adminConfirmJson = await adminConfirmScope.result.json();
+        expect(adminConfirmJson.data.contributor.status).toBe('CONFIRMED');
+        expect(adminConfirmScope.pendingCount()).toBe(1);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+
+        await adminConfirmScope.flush();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+        expect(sendEmailSpy.mock.calls[1][0].to).toBe('couple@wedding.test');
+
+        // 3. Outside request scope, admin confirm falls back to inline execution
+        (registryService.confirmContribution as jest.Mock).mockResolvedValueOnce({
+          changed: true,
+          previousStatus: 'RESERVED',
+          contributor: {
+            id: 'c-inline-admin-1',
+            name: 'Inline Admin Guest',
+            email: 'inline-admin@example.com',
+            amount: 60,
+            refundedAmount: 0,
+            status: 'CONFIRMED',
+            reminderEmailSentAt: null,
+          },
+          item: {
+            id: 'item-inline-admin-1',
+            name: 'Kettle',
+            itemType: 'PHYSICAL',
+            isGroupGift: false,
+            price: 60,
+            amountContributed: 60,
+            purchased: true,
+            contributors: [],
+          },
+        });
+        const inlineAdminConfirmRes = await adminActionPOST(
+          new NextRequest('http://localhost:3000/api/admin/contributors/c-inline-admin-1/action', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'confirm' }),
+          }),
+          { params: Promise.resolve({ id: 'c-inline-admin-1' }) }
+        );
+        expect(inlineAdminConfirmRes.status).toBe(200);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(3);
+
+        // 4. POST /api/admin/contributors/[id]/action remind remains synchronous inside after() scope
+        (registryService.getContributorWithItem as jest.Mock).mockResolvedValueOnce({
+          contributor: {
+            id: 'c-sync-remind-1',
+            name: 'Sync Remind Guest',
+            email: 'sync-remind@example.com',
+            amount: 80,
+            refundedAmount: 0,
+            status: 'RESERVED',
+          },
+          item: {
+            id: 'item-sync-remind-1',
+            name: 'Toaster',
+            itemType: 'PHYSICAL',
+          },
+        });
+        (registryService.markContributorReminderSent as jest.Mock).mockResolvedValueOnce({
+          id: 'c-sync-remind-1',
+          status: 'RESERVED',
+          refundedAmount: 0,
+          reminderEmailSentAt: '2026-11-22T12:00:00.000Z',
+        });
+
+        const remindScope = await runWithAfterScope(() =>
+          adminActionPOST(
+            new NextRequest('http://localhost:3000/api/admin/contributors/c-sync-remind-1/action', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'remind' }),
+            }),
+            { params: Promise.resolve({ id: 'c-sync-remind-1' }) }
+          )
+        );
+        expect(remindScope.result.status).toBe(200);
+        expect(remindScope.pendingCount()).toBe(0);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(4);
+        expect(registryService.markContributorReminderSent).toHaveBeenCalledWith('c-sync-remind-1');
+
+        // 5. Remind returns HTTP 400 when email delivery fails without marking reminder sent
+        sendEmailSpy.mockResolvedValueOnce({ success: false, error: 'SMTP rejected recipient' });
+        (registryService.getContributorWithItem as jest.Mock).mockResolvedValueOnce({
+          contributor: {
+            id: 'c-sync-remind-fail',
+            name: 'Failing Remind Guest',
+            email: 'fail-remind@example.com',
+            amount: 80,
+            refundedAmount: 0,
+            status: 'RESERVED',
+          },
+          item: {
+            id: 'item-sync-remind-1',
+            name: 'Toaster',
+            itemType: 'PHYSICAL',
+          },
+        });
+
+        const failedRemindScope = await runWithAfterScope(() =>
+          adminActionPOST(
+            new NextRequest('http://localhost:3000/api/admin/contributors/c-sync-remind-fail/action', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ action: 'remind' }),
+            }),
+            { params: Promise.resolve({ id: 'c-sync-remind-fail' }) }
+          )
+        );
+        expect(failedRemindScope.result.status).toBe(400);
+        expect(failedRemindScope.pendingCount()).toBe(0);
+        expect(registryService.markContributorReminderSent).not.toHaveBeenCalledWith(
+          'c-sync-remind-fail'
+        );
+      } finally {
+        sendEmailSpy.mockRestore();
+      }
+    });
   });
 
   describe('Multi-tenant contributor action token isolation', () => {
