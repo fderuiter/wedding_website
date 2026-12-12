@@ -1473,6 +1473,32 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           to: 'jose.garcia@example.org',
         })
       );
+      expect(mockFindMany).toHaveBeenCalledTimes(2);
+      expect(mockFindMany.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          select: expect.objectContaining({
+            members: expect.objectContaining({
+              where: { role: { not: 'CHILD' } },
+              orderBy: { displayOrder: 'asc' },
+            }),
+          }),
+        })
+      );
+      expect(mockFindMany.mock.calls[1][0]).toEqual(
+        expect.objectContaining({
+          where: {
+            isSample: false,
+            NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+          },
+          select: expect.objectContaining({
+            members: expect.objectContaining({
+              where: { role: { not: 'CHILD' } },
+              orderBy: { displayOrder: 'asc' },
+            }),
+          }),
+          take: 500,
+        })
+      );
 
       sendEmailSpy.mockClear();
       mockFindMany.mockResolvedValueOnce([hyphenatedHousehold]);
@@ -1493,6 +1519,81 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           to: 'anne.marie@example.org',
         })
       );
+    });
+
+    it('uses schema-qualified $queryRaw fallback with CHILD exclusion on /api/guest/recover when $queryRaw is available', async () => {
+      const accentedHousehold = {
+        id: 'inv-recover-accent-raw',
+        code: 'RODRIGUEZ26',
+        guestName: 'Sofía Rodríguez',
+        householdName: 'Rodríguez Household',
+        email: 'sofia.rodriguez@example.org',
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        partyTags: [],
+        extraFields: null,
+        isSample: false,
+        members: [],
+      };
+      const originalDatabaseUrl = process.env.DATABASE_URL;
+      const mockQueryRaw = jest.fn().mockResolvedValueOnce([{ id: 'inv-recover-accent-raw' }]);
+      (prisma as unknown as { $queryRaw?: jest.Mock }).$queryRaw = mockQueryRaw;
+      process.env.DATABASE_URL =
+        'postgresql://wedding:secret@localhost:5432/wedding_db?schema=custom_schema';
+
+      try {
+        mockFindMany.mockResolvedValueOnce([]).mockResolvedValueOnce([accentedHousehold]);
+
+        const res = await recoverPost(
+          new NextRequest('http://localhost:3000/api/guest/recover', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-forwarded-for': '198.51.100.132',
+            },
+            body: JSON.stringify({ identifier: 'Sofia Rodriguez' }),
+          })
+        );
+        expect(res.status).toBe(200);
+        await BroadcastService.flushPendingRecoveryDispatches();
+        expect(sendEmailSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: 'sofia.rodriguez@example.org',
+          })
+        );
+
+        expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+        const sqlArg = mockQueryRaw.mock.calls[0][0] as { sql: string; values: unknown[] };
+        expect(sqlArg.sql).toContain('FROM "custom_schema"."InvitationCode" ic');
+        expect(sqlArg.sql).toContain('FROM "custom_schema"."HouseholdMember" hm');
+        expect(sqlArg.sql).toContain("AND hm.role <> 'CHILD'");
+        expect(sqlArg.values).toEqual([500]);
+
+        expect(mockFindMany).toHaveBeenCalledTimes(2);
+        expect(mockFindMany.mock.calls[1][0]).toEqual(
+          expect.objectContaining({
+            where: {
+              isSample: false,
+              NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
+              id: { in: ['inv-recover-accent-raw'] },
+            },
+            select: expect.objectContaining({
+              members: expect.objectContaining({
+                where: { role: { not: 'CHILD' } },
+                orderBy: { displayOrder: 'asc' },
+              }),
+            }),
+            take: 500,
+          })
+        );
+      } finally {
+        delete (prisma as unknown as { $queryRaw?: jest.Mock }).$queryRaw;
+        if (originalDatabaseUrl === undefined) {
+          delete process.env.DATABASE_URL;
+        } else {
+          process.env.DATABASE_URL = originalDatabaseUrl;
+        }
+      }
     });
   });
 });

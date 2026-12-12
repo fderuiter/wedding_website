@@ -1,5 +1,11 @@
 import { after } from 'next/server';
 import { Prisma } from '@prisma/client';
+import {
+  ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
+  ELIGIBLE_GUEST_INVITATION_WHERE,
+  buildGuestNameSearchWhere,
+  findFallbackGuestSearchCandidates,
+} from '@/core/auth/guestSearch.server';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import {
@@ -516,15 +522,10 @@ export class BroadcastService {
       parsed: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>
     ) => string[][]
   ): Prisma.InvitationCodeWhereInput {
-    const baseConditions: Prisma.InvitationCodeWhereInput = {
-      isSample: false,
-      NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
-    };
-
     if (parsedIdentifier.kind === 'email') {
       const targetEmail = parsedIdentifier.email;
       return {
-        ...baseConditions,
+        ...ELIGIBLE_GUEST_INVITATION_WHERE,
         OR: [
           { email: { equals: targetEmail, mode: 'insensitive' } },
           {
@@ -555,34 +556,7 @@ export class BroadcastService {
       };
     }
 
-    const nameGroups = extractNameGroups(parsedIdentifier);
-    const groupPredicates: Prisma.InvitationCodeWhereInput[] = nameGroups.map((variants) => ({
-      OR: variants.flatMap((term): Prisma.InvitationCodeWhereInput[] => [
-        { guestName: { contains: term, mode: 'insensitive' } },
-        { plusOneFirstName: { contains: term, mode: 'insensitive' } },
-        { plusOneLastName: { contains: term, mode: 'insensitive' } },
-        {
-          members: {
-            some: {
-              role: { not: 'CHILD' },
-              OR: [
-                { fullName: { contains: term, mode: 'insensitive' } },
-                { firstName: { contains: term, mode: 'insensitive' } },
-                { lastName: { contains: term, mode: 'insensitive' } },
-              ],
-            },
-          },
-        },
-      ]),
-    }));
-
-    return {
-      ...baseConditions,
-      OR: [
-        { guestName: { equals: parsedIdentifier.fullName, mode: 'insensitive' } },
-        ...(groupPredicates.length > 0 ? [{ AND: groupPredicates }] : []),
-      ],
-    };
+    return buildGuestNameSearchWhere(parsedIdentifier, extractNameGroups);
   }
 
   /**
@@ -623,19 +597,7 @@ export class BroadcastService {
       partyTags: true,
       extraFields: true,
       isSample: true,
-      members: {
-        where: { role: { not: 'CHILD' } },
-        orderBy: { displayOrder: 'asc' as const },
-        select: {
-          fullName: true,
-          firstName: true,
-          lastName: true,
-          role: true,
-          email: true,
-          phone: true,
-          displayOrder: true,
-        },
-      },
+      members: ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
     };
 
     const candidates = await prisma.invitationCode.findMany({
@@ -652,58 +614,9 @@ export class BroadcastService {
       params.parsedIdentifier.kind === 'name' &&
       findMatchingInvitationsByName(candidates, params.parsedIdentifier).length === 0
     ) {
-      const FALLBACK_RECOVERY_LIMIT = 500;
-      const baseEligibleWhere: Prisma.InvitationCodeWhereInput = {
-        isSample: false,
-        NOT: [{ code: '' }, { partyTags: { has: 'address-collection' } }],
-      };
-      let fallbackCandidates: typeof candidates | undefined;
-      if (typeof prisma.$queryRaw === 'function') {
-        const accentedRows = await prisma.$queryRaw<Array<{ id: string }>>`
-          SELECT ic.id
-          FROM "InvitationCode" ic
-          WHERE ic."isSample" = false
-            AND ic.code <> ''
-            AND NOT ('address-collection' = ANY(ic."partyTags"))
-            AND (
-              ic."guestName" ~ '[^[:ascii:]]'
-              OR ic."plusOneFirstName" ~ '[^[:ascii:]]'
-              OR ic."plusOneLastName" ~ '[^[:ascii:]]'
-              OR EXISTS (
-                SELECT 1
-                FROM "HouseholdMember" hm
-                WHERE hm."invitationCodeId" = ic.id
-                  AND hm.role <> 'CHILD'
-                  AND (
-                    hm."fullName" ~ '[^[:ascii:]]'
-                    OR hm."firstName" ~ '[^[:ascii:]]'
-                    OR hm."lastName" ~ '[^[:ascii:]]'
-                  )
-              )
-            )
-          LIMIT ${FALLBACK_RECOVERY_LIMIT}
-        `;
-        if (Array.isArray(accentedRows)) {
-          fallbackCandidates =
-            accentedRows.length > 0
-              ? await prisma.invitationCode.findMany({
-                where: {
-                  ...baseEligibleWhere,
-                  id: { in: accentedRows.map((row) => row.id) },
-                },
-                select: recoverySelect,
-                take: FALLBACK_RECOVERY_LIMIT,
-              })
-              : [];
-        }
-      }
-      if (fallbackCandidates === undefined) {
-        fallbackCandidates = await prisma.invitationCode.findMany({
-          where: baseEligibleWhere,
-          select: recoverySelect,
-          take: FALLBACK_RECOVERY_LIMIT,
-        });
-      }
+      const fallbackCandidates = await findFallbackGuestSearchCandidates({
+        select: recoverySelect,
+      });
       if (Array.isArray(fallbackCandidates) && fallbackCandidates.length > 0) {
         matched = findUnambiguousRecoverableInvitation(
           fallbackCandidates,
