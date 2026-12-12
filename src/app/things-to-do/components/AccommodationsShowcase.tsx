@@ -17,7 +17,7 @@ interface AccommodationsShowcaseProps {
  * Renders the dedicated full-width "Accommodations & Hotel Blocks" section
  * above the local attractions explorer. Returns null when no hotels exist.
  */
-export const AccommodationsShowcase: React.FC<AccommodationsShowcaseProps> = ({
+export const AccommodationsShowcase: React.FC<AccommodationsShowcaseProps> = React.memo(({
   hotels,
   venueCoords,
   timezone,
@@ -57,4 +57,5 @@ export const AccommodationsShowcase: React.FC<AccommodationsShowcaseProps> = ({
       </div>
     </section>
   );
-};
+});
+AccommodationsShowcase.displayName = 'AccommodationsShowcase';

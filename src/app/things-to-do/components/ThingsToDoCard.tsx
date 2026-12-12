@@ -63,7 +63,7 @@ const isSafeUrl = (url?: string): url is string => {
  * @param {ThingsToDoCardProps} props - The props for the component.
  * @returns {JSX.Element} The rendered ThingsToDoCard component.
  */
-const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
+const ThingsToDoCard: React.FC<ThingsToDoCardProps> = React.memo(({
   attraction,
   venueCoords,
   headingLevel = 'h2',
@@ -182,6 +182,7 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = ({
       </div>
     </article>
   );
-};
+});
+ThingsToDoCard.displayName = 'ThingsToDoCard';
 
 export default ThingsToDoCard;

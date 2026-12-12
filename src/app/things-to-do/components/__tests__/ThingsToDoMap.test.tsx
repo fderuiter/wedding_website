@@ -1,5 +1,6 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import L from 'leaflet';
 import ThingsToDoMap, {
   calculateBoundsAndCentroid,
   createClusterMarkerIcon,
@@ -601,5 +602,371 @@ describe('ThingsToDoMap', () => {
         value: originalInnerWidth,
       });
     }
+  });
+
+  describe('clustered marker selection and lazy popup portal optimizations', () => {
+    const fiveAttractions = [
+      ...attractions,
+      {
+        id: '3',
+        name: 'Riverfront Museum',
+        description: 'Art and history',
+        category: 'activity',
+        website: 'https://museum.example.com',
+        directions: 'https://maps.example.com/museum',
+        latitude: 45.2,
+        longitude: -90.2,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+      {
+        id: '4',
+        name: 'Harbor Hotel',
+        description: 'Hotel block',
+        category: 'hotel',
+        roomRate: '$199/night',
+        website: 'https://hotel.example.com',
+        directions: 'https://maps.example.com/hotel',
+        latitude: 45.3,
+        longitude: -90.3,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+      {
+        id: '5',
+        name: 'Botanical Cafe',
+        description: 'Coffee and pastries',
+        category: 'food',
+        website: 'https://cafe.example.com',
+        directions: 'https://maps.example.com/cafe',
+        latitude: 45.4,
+        longitude: -90.4,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+    ] as any;
+
+    type ClusteredMapMock = typeof mockMap & {
+      addLayer?: jest.Mock;
+      removeLayer?: jest.Mock;
+      on?: jest.Mock;
+      off?: jest.Mock;
+      closePopup?: jest.Mock;
+    };
+
+    interface TrackedMarker {
+      title: string;
+      marker: L.Marker;
+      container: HTMLElement | null;
+      setIconSpy: jest.SpyInstance;
+      setZIndexOffsetSpy: jest.SpyInstance;
+      listeners: Record<string, Array<(ev: any) => void>>;
+      popup: {
+        update: jest.Mock;
+        getElement: () => HTMLElement | null;
+        _source: { getElement: () => HTMLElement | null };
+      };
+    }
+
+    function setupClusteredTestHarness() {
+      const typedMockMap = mockMap as ClusteredMapMock;
+      const originalAddLayer = typedMockMap.addLayer;
+      const originalRemoveLayer = typedMockMap.removeLayer;
+      const originalOn = typedMockMap.on;
+      const originalOff = typedMockMap.off;
+      const originalClosePopup = typedMockMap.closePopup;
+
+      const mapListeners: Record<string, Array<(ev: any) => void>> = {};
+      typedMockMap.addLayer = jest.fn();
+      typedMockMap.removeLayer = jest.fn();
+      typedMockMap.on = jest.fn((event: string, cb: (ev: any) => void) => {
+        mapListeners[event] = mapListeners[event] ?? [];
+        mapListeners[event].push(cb);
+      });
+      typedMockMap.off = jest.fn((event: string, cb: (ev: any) => void) => {
+        mapListeners[event] = (mapListeners[event] ?? []).filter((fn) => fn !== cb);
+      });
+      typedMockMap.closePopup = jest.fn();
+
+      const trackedMarkers: TrackedMarker[] = [];
+      const originalMarker = L.marker.bind(L);
+      const markerSpy = jest.spyOn(L, 'marker').mockImplementation((latlng, options) => {
+        const marker = originalMarker(latlng, options);
+        const setIconSpy = jest.spyOn(marker, 'setIcon');
+        const setZIndexOffsetSpy = jest.spyOn(marker, 'setZIndexOffset');
+        const listeners: Record<string, Array<(ev: any) => void>> = {};
+        const record: TrackedMarker = {
+          title: options?.title ?? '',
+          marker,
+          container: null,
+          setIconSpy,
+          setZIndexOffsetSpy,
+          listeners,
+          popup: {
+            update: jest.fn(),
+            getElement: () => null,
+            _source: { getElement: () => null },
+          },
+        };
+
+        jest.spyOn(marker, 'bindPopup').mockImplementation((content: any) => {
+          if (content instanceof HTMLElement) {
+            record.container = content;
+          }
+          return marker;
+        });
+        jest.spyOn(marker, 'getPopup').mockImplementation(() => record.popup as unknown as L.Popup);
+        jest.spyOn(marker, 'on').mockImplementation(((event: any, handler: any) => {
+          if (typeof event === 'string' && typeof handler === 'function') {
+            listeners[event] = listeners[event] ?? [];
+            listeners[event].push(handler);
+          }
+          return marker;
+        }) as typeof marker.on);
+
+        trackedMarkers.push(record);
+        return marker;
+      });
+
+      const restore = () => {
+        markerSpy.mockRestore();
+        typedMockMap.addLayer = originalAddLayer;
+        typedMockMap.removeLayer = originalRemoveLayer;
+        typedMockMap.on = originalOn;
+        typedMockMap.off = originalOff;
+        typedMockMap.closePopup = originalClosePopup;
+      };
+
+      return { trackedMarkers, mapListeners, restore };
+    }
+
+    it('calls setIcon and setZIndexOffset only on previous and next markers when selection changes', () => {
+      const { trackedMarkers, restore } = setupClusteredTestHarness();
+
+      try {
+        const { rerender, unmount } = render(
+          <ThingsToDoMap attractions={fiveAttractions} selectedAttractionId={null} />
+        );
+
+        expect(trackedMarkers).toHaveLength(5);
+        for (const item of trackedMarkers) {
+          expect(item.setIconSpy).not.toHaveBeenCalled();
+          expect(item.setZIndexOffsetSpy).not.toHaveBeenCalled();
+        }
+
+        // Initial selection: only marker 1 updates
+        rerender(<ThingsToDoMap attractions={fiveAttractions} selectedAttractionId="1" />);
+        expect(trackedMarkers[0].setIconSpy).toHaveBeenCalledTimes(1);
+        expect(trackedMarkers[0].setZIndexOffsetSpy).toHaveBeenCalledWith(1000);
+        for (let i = 1; i < trackedMarkers.length; i += 1) {
+          expect(trackedMarkers[i].setIconSpy).not.toHaveBeenCalled();
+          expect(trackedMarkers[i].setZIndexOffsetSpy).not.toHaveBeenCalled();
+        }
+
+        for (const item of trackedMarkers) {
+          item.setIconSpy.mockClear();
+          item.setZIndexOffsetSpy.mockClear();
+        }
+
+        // Switching selection 1 -> 3: only 2 markers call setIcon and setZIndexOffset
+        rerender(<ThingsToDoMap attractions={fiveAttractions} selectedAttractionId="3" />);
+        const totalSetIconCalls = trackedMarkers.reduce(
+          (sum, item) => sum + item.setIconSpy.mock.calls.length,
+          0
+        );
+        expect(totalSetIconCalls).toBe(2);
+        expect(trackedMarkers[0].setIconSpy).toHaveBeenCalledTimes(1);
+        expect(trackedMarkers[0].setZIndexOffsetSpy).toHaveBeenCalledWith(0);
+        expect(trackedMarkers[2].setIconSpy).toHaveBeenCalledTimes(1);
+        expect(trackedMarkers[2].setZIndexOffsetSpy).toHaveBeenCalledWith(1000);
+        expect(trackedMarkers[1].setIconSpy).not.toHaveBeenCalled();
+        expect(trackedMarkers[3].setIconSpy).not.toHaveBeenCalled();
+        expect(trackedMarkers[4].setIconSpy).not.toHaveBeenCalled();
+
+        unmount();
+      } finally {
+        restore();
+      }
+    });
+
+    it('mounts only the active popup portal lazily, calls popup.update(), and preserves B portal on rapid A->B switch', () => {
+      const { trackedMarkers, restore } = setupClusteredTestHarness();
+
+      try {
+        const { rerender, unmount } = render(
+          <ThingsToDoMap
+            attractions={fiveAttractions}
+            venue={{ name: 'Willow Creek Arbor', latitude: 45.05, longitude: -90.05 }}
+            onViewCard={jest.fn()}
+          />
+        );
+
+        // 1 venue marker + 5 attraction markers; zero portals mounted before any popup opens
+        expect(trackedMarkers).toHaveLength(6);
+        for (const item of trackedMarkers) {
+          expect(item.container?.childElementCount).toBe(0);
+        }
+
+        const markerA = trackedMarkers[1]; // attraction id '1'
+        const markerB = trackedMarkers[2]; // attraction id '2'
+
+        // Open popup A
+        act(() => {
+          for (const cb of markerA.listeners.popupopen ?? []) {
+            cb({ popup: markerA.popup });
+          }
+        });
+
+        expect(markerA.container?.querySelector('[data-testid="map-popup-1"]')).not.toBeNull();
+        expect(markerB.container?.childElementCount).toBe(0);
+        expect(trackedMarkers[0].container?.childElementCount).toBe(0);
+        expect(markerA.popup.update).toHaveBeenCalledTimes(1);
+
+        // Rapid switch A -> B where B's popupopen fires before A's popupclose
+        act(() => {
+          for (const cb of markerB.listeners.popupopen ?? []) {
+            cb({ popup: markerB.popup });
+          }
+          for (const cb of markerA.listeners.popupclose ?? []) {
+            cb({ popup: markerA.popup });
+          }
+        });
+
+        expect(markerB.container?.querySelector('[data-testid="map-popup-2"]')).not.toBeNull();
+        expect(markerA.container?.childElementCount).toBe(0);
+        expect(markerB.popup.update).toHaveBeenCalledTimes(1);
+
+        // Filtering / DRAFT_UPDATE clears stale activePopupKey and detached portals
+        const filteredAttractions = [fiveAttractions[2], fiveAttractions[3]];
+        rerender(
+          <ThingsToDoMap
+            attractions={filteredAttractions}
+            venue={{ name: 'Willow Creek Arbor', latitude: 45.05, longitude: -90.05 }}
+            selectedAttractionId="3"
+            onViewCard={jest.fn()}
+          />
+        );
+
+        expect(markerB.container?.childElementCount).toBe(0);
+        const latestMarkers = trackedMarkers.slice(6);
+        expect(latestMarkers).toHaveLength(3); // venue + 2 filtered attractions
+        expect(latestMarkers[1].setIconSpy).toHaveBeenCalledTimes(1);
+        expect(latestMarkers[1].setZIndexOffsetSpy).toHaveBeenCalledWith(1000);
+        for (const item of latestMarkers) {
+          expect(item.container?.childElementCount).toBe(0);
+        }
+
+        unmount();
+      } finally {
+        restore();
+      }
+    });
+
+    it('moves keyboard focus into lazily mounted popup controls via MapController MutationObserver/rAF loop', async () => {
+      const { trackedMarkers, mapListeners, restore } = setupClusteredTestHarness();
+      const originalRaf = window.requestAnimationFrame;
+      const originalCancelRaf = window.cancelAnimationFrame;
+      const rafCallbacks: FrameRequestCallback[] = [];
+
+      window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      }) as typeof window.requestAnimationFrame;
+      window.cancelAnimationFrame = jest.fn();
+
+      try {
+        const { unmount } = render(
+          <ThingsToDoMap attractions={attractions} onViewCard={jest.fn()} />
+        );
+
+        const markerA = trackedMarkers[0];
+        const markerEl = document.createElement('div');
+        markerEl.className = 'leaflet-marker-icon';
+        markerEl.tabIndex = 0;
+        document.body.appendChild(markerEl);
+
+        const popupEl = document.createElement('div');
+        popupEl.className = 'leaflet-popup';
+        const contentEl = document.createElement('div');
+        contentEl.className = 'leaflet-popup-content';
+        contentEl.appendChild(markerA.container as HTMLElement);
+        const closeBtn = document.createElement('a');
+        closeBtn.className = 'leaflet-popup-close-button';
+        closeBtn.href = '#close';
+        closeBtn.textContent = '×';
+        popupEl.appendChild(contentEl);
+        popupEl.appendChild(closeBtn);
+        document.body.appendChild(popupEl);
+
+        markerA.popup.getElement = () => popupEl;
+        markerA.popup._source = { getElement: () => markerEl };
+
+        markerEl.focus();
+        expect(markerEl).toHaveFocus();
+
+        // Simulate Leaflet opening the popup before the lazy portal commits
+        act(() => {
+          for (const cb of mapListeners.popupopen ?? []) {
+            cb({ popup: markerA.popup });
+          }
+          for (const cb of markerA.listeners.popupopen ?? []) {
+            cb({ popup: markerA.popup });
+          }
+        });
+
+        // Flush scheduled rAF / MutationObserver microtasks after portal commit
+        await act(async () => {
+          while (rafCallbacks.length > 0) {
+            const cb = rafCallbacks.shift();
+            cb?.(16);
+          }
+          await Promise.resolve();
+        });
+
+        const viewCardButton = popupEl.querySelector('button') as HTMLButtonElement;
+        expect(viewCardButton).not.toBeNull();
+        expect(viewCardButton).toHaveFocus();
+
+        popupEl.remove();
+        markerEl.remove();
+        unmount();
+      } finally {
+        window.requestAnimationFrame = originalRaf;
+        window.cancelAnimationFrame = originalCancelRaf;
+        restore();
+      }
+    });
+
+    it('skips icon rebuilds for unchanged markers in non-clustered fallback mode', () => {
+      const divIconSpy = jest.spyOn(L, 'divIcon');
+
+      try {
+        const { rerender, unmount } = render(
+          <ThingsToDoMap attractions={fiveAttractions} selectedAttractionId={null} />
+        );
+
+        expect(divIconSpy).toHaveBeenCalledTimes(5);
+        divIconSpy.mockClear();
+
+        // Select marker 1: only 1 icon rebuilt
+        rerender(<ThingsToDoMap attractions={fiveAttractions} selectedAttractionId="1" />);
+        expect(divIconSpy).toHaveBeenCalledTimes(1);
+        divIconSpy.mockClear();
+
+        // Switch 1 -> 2: only 2 icons rebuilt (not 5)
+        rerender(<ThingsToDoMap attractions={fiveAttractions} selectedAttractionId="2" />);
+        expect(divIconSpy).toHaveBeenCalledTimes(2);
+
+        unmount();
+      } finally {
+        divIconSpy.mockRestore();
+      }
+    });
   });
 });

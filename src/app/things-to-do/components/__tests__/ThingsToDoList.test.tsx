@@ -1,5 +1,14 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import ThingsToDoList from '../ThingsToDoList';
+import { formatDistanceFromVenue } from '@/utils/maps';
+
+jest.mock('@/utils/maps', () => {
+  const actual = jest.requireActual<typeof import('@/utils/maps')>('@/utils/maps');
+  return {
+    ...actual,
+    formatDistanceFromVenue: jest.fn(actual.formatDistanceFromVenue),
+  };
+});
 
 const attractions = [
   {
@@ -336,5 +345,75 @@ describe('ThingsToDoList', () => {
     expect(document.getElementById('attraction-card-2')).toHaveAttribute('data-selected', 'true');
     expect(document.getElementById('attraction-card-1')).not.toHaveAttribute('data-selected');
     expect(scrollIntoViewMock).toHaveBeenCalled();
+  });
+
+  it('does not re-render unselected ThingsToDoCard instances and keeps map venue/center props referentially stable on selection changes', async () => {
+    Element.prototype.scrollIntoView = jest.fn();
+    const distanceSpy = formatDistanceFromVenue as jest.MockedFunction<
+      typeof formatDistanceFromVenue
+    >;
+
+    const fourAttractions = [
+      ...attractions,
+      {
+        id: '3',
+        name: 'Third Spot',
+        description: 'Another place',
+        category: 'activity',
+        website: 'https://third.example.com',
+        directions: 'Go right',
+        latitude: 45.2,
+        longitude: -90.2,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+      {
+        id: 'hotel-1',
+        name: 'The Grand Hotel',
+        description: 'Official wedding hotel block',
+        category: 'hotel',
+        website: 'https://hotel.example.com',
+        directions: 'https://maps.google.com',
+        latitude: 45.05,
+        longitude: -90.05,
+        isVisible: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        image: null,
+      },
+    ];
+
+    render(
+      <ThingsToDoList
+        attractions={fourAttractions as any}
+        defaultCenter={[45.0, -90.0]}
+        venue={{ name: 'Willow Creek Arbor', latitude: 45.0, longitude: -90.0 }}
+      />
+    );
+    await screen.findByTestId('things-to-do-map');
+
+    const initialMapProps = mapCalls[mapCalls.length - 1];
+    distanceSpy.mockClear();
+
+    // Selecting card 1 should only re-render card 1 (not cards 2, 3, or hotel-1)
+    fireEvent.click(screen.getByRole('button', { name: 'Show on map for Test Food Place' }));
+    expect(distanceSpy).toHaveBeenCalledTimes(1);
+    expect(distanceSpy.mock.calls[0][1]).toMatchObject({ id: '1' });
+
+    const afterFirstSelectMapProps = mapCalls[mapCalls.length - 1];
+    expect(afterFirstSelectMapProps.defaultCenter).toBe(initialMapProps.defaultCenter);
+    expect(afterFirstSelectMapProps.venue).toBe(initialMapProps.venue);
+
+    distanceSpy.mockClear();
+
+    // Switching selection 1 -> 2 should only re-render cards 1 and 2 (not card 3 or hotel-1)
+    act(() => {
+      afterFirstSelectMapProps.onViewCard('2');
+    });
+    expect(distanceSpy).toHaveBeenCalledTimes(2);
+    const renderedIds = distanceSpy.mock.calls.map((call) => (call[1] as { id?: string })?.id);
+    expect(renderedIds).toEqual(['1', '2']);
   });
 });

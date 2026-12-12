@@ -40,6 +40,7 @@ export interface MapSelectionRequest {
   seq: number;
 }
 
+const DEFAULT_MAP_CENTER: [number, number] = [0.0, 0.0];
 const TEMPERATE_FALLBACK_CENTER: [number, number] = [40.7128, -74.006];
 const MAP_PAN_STEP_PX = 120;
 const MOBILE_PAN_COLLAPSE_BREAKPOINT_PX = 640;
@@ -112,7 +113,7 @@ function getAttractionMarkerIcon(attraction: AttractionDTO, isSelected: boolean)
  */
 export function calculateBoundsAndCentroid(
   attractions: AttractionDTO[],
-  defaultCenter: [number, number] = [0.0, 0.0],
+  defaultCenter: [number, number] = DEFAULT_MAP_CENTER,
   venue?: VenueMapPin | null
 ) {
   const validAttractions = attractions.filter((a) =>
@@ -186,7 +187,7 @@ interface AttractionPopupContentProps {
   onViewCard?: (attractionId: string) => void;
 }
 
-const AttractionPopupContent: React.FC<AttractionPopupContentProps> = ({
+const AttractionPopupContent = React.memo<AttractionPopupContentProps>(({
   attraction,
   venueCoords,
   onViewCard,
@@ -246,7 +247,8 @@ const AttractionPopupContent: React.FC<AttractionPopupContentProps> = ({
       ) : null}
     </div>
   );
-};
+});
+AttractionPopupContent.displayName = 'AttractionPopupContent';
 
 interface VenuePopupContentProps {
   venueTitle: string;
@@ -254,7 +256,7 @@ interface VenuePopupContentProps {
   venueDirectionsUrl?: string;
 }
 
-const VenuePopupContent: React.FC<VenuePopupContentProps> = ({
+const VenuePopupContent = React.memo<VenuePopupContentProps>(({
   venueTitle,
   venueAddress,
   venueDirectionsUrl,
@@ -279,7 +281,8 @@ const VenuePopupContent: React.FC<VenuePopupContentProps> = ({
       </div>
     )}
   </div>
-);
+));
+VenuePopupContent.displayName = 'VenuePopupContent';
 
 interface MapControllerProps {
   attractions: AttractionDTO[];
@@ -605,7 +608,43 @@ interface PortalPopupEntry {
   isVenue?: boolean;
 }
 
-const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
+interface FallbackAttractionMarkerProps {
+  attraction: AttractionDTO;
+  isSelected: boolean;
+  venueCoords?: LatLonCoordinates | null;
+  onViewCard?: (attractionId: string) => void;
+}
+
+const FallbackAttractionMarker = React.memo<FallbackAttractionMarkerProps>(({
+  attraction,
+  isSelected,
+  venueCoords,
+  onViewCard,
+}) => {
+  const position = useMemo<[number, number]>(
+    () => [attraction.latitude, attraction.longitude],
+    [attraction.latitude, attraction.longitude]
+  );
+  const icon = useMemo(
+    () => getAttractionMarkerIcon(attraction, isSelected),
+    [attraction, isSelected]
+  );
+
+  return (
+    <Marker position={position} icon={icon}>
+      <Popup>
+        <AttractionPopupContent
+          attraction={attraction}
+          venueCoords={venueCoords}
+          onViewCard={onViewCard}
+        />
+      </Popup>
+    </Marker>
+  );
+});
+FallbackAttractionMarker.displayName = 'FallbackAttractionMarker';
+
+const ClusteredMarkers = React.memo<ClusteredMarkersProps>(({
   attractions,
   hasValidVenue,
   venue,
@@ -623,6 +662,9 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
   const markersByIdRef = useRef<Map<string, { marker: L.Marker; attraction: AttractionDTO }>>(
     new Map()
   );
+  const markersByKeyRef = useRef<Map<string, L.Marker>>(new Map());
+  const prevSelectedIdRef = useRef<string | null>(null);
+  const activePopupRef = useRef<L.Popup | null>(null);
   const onSelectAttractionRef = useRef(onSelectAttraction);
 
   useEffect(() => {
@@ -661,10 +703,29 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
     return entries;
   }, [canCluster, hasValidVenue, venueLat, venueLng, attractions]);
 
+  const [activePopup, setActivePopup] = useState<{
+    key: string;
+    entries: PortalPopupEntry[];
+  } | null>(null);
+
+  const activePopupKey =
+    activePopup && activePopup.entries === portalEntries ? activePopup.key : null;
+
+  const activePortalEntry = useMemo(
+    () =>
+      activePopupKey
+        ? portalEntries.find((entry) => entry.key === activePopupKey) ?? null
+        : null,
+    [activePopupKey, portalEntries]
+  );
+
   useEffect(() => {
     if (!canCluster || !map) {
       return;
     }
+
+    prevSelectedIdRef.current = null;
+    activePopupRef.current = null;
 
     const clusterGroup = new MarkerClusterGroup({
       maxClusterRadius: 52,
@@ -678,6 +739,26 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
     });
 
     const nextMarkersById = new Map<string, { marker: L.Marker; attraction: AttractionDTO }>();
+    const nextMarkersByKey = new Map<string, L.Marker>();
+
+    const attachPopupLifecycleListeners = (marker: L.Marker, key: string) => {
+      if (typeof marker.on !== 'function') {
+        return;
+      }
+      marker.on('popupopen', (event: L.PopupEvent) => {
+        activePopupRef.current = event?.popup ?? marker.getPopup?.() ?? null;
+        setActivePopup({ key, entries: portalEntries });
+      });
+      marker.on('popupclose', (event: L.PopupEvent) => {
+        const closingPopup = event?.popup ?? marker.getPopup?.() ?? null;
+        if (closingPopup && activePopupRef.current === closingPopup) {
+          activePopupRef.current = null;
+        }
+        setActivePopup((prev) =>
+          prev && prev.key === key && prev.entries === portalEntries ? null : prev
+        );
+      });
+    };
 
     for (const entry of portalEntries) {
       if (entry.isVenue && hasValidVenue && hasValidCoordinates(venueLat, venueLng)) {
@@ -686,7 +767,9 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
           title: `Wedding Venue: ${venueTitle}`,
         });
         venueMarker.bindPopup(entry.container, { maxWidth: 260, minWidth: 180 });
+        attachPopupLifecycleListeners(venueMarker, entry.key);
         clusterGroup.addLayer(venueMarker);
+        nextMarkersByKey.set(entry.key, venueMarker);
       } else if (entry.attraction) {
         const attraction = entry.attraction;
         const marker = L.marker([attraction.latitude, attraction.longitude], {
@@ -696,6 +779,7 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
         });
 
         marker.bindPopup(entry.container, { maxWidth: 260, minWidth: 200 });
+        attachPopupLifecycleListeners(marker, entry.key);
         marker.on('click', () => {
           if (attraction.id) {
             onSelectAttractionRef.current?.(attraction.id);
@@ -703,6 +787,7 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
         });
 
         clusterGroup.addLayer(marker);
+        nextMarkersByKey.set(entry.key, marker);
         if (attraction.id) {
           nextMarkersById.set(attraction.id, { marker, attraction });
         }
@@ -714,6 +799,7 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
     map.addLayer(clusterLayer);
     clusterGroupRef.current = clusterGroup;
     markersByIdRef.current = nextMarkersById;
+    markersByKeyRef.current = nextMarkersByKey;
 
     return () => {
       if (typeof map.removeLayer === 'function') {
@@ -722,6 +808,9 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
       clusterGroup.clearLayers();
       clusterGroupRef.current = null;
       markersByIdRef.current.clear();
+      markersByKeyRef.current.clear();
+      prevSelectedIdRef.current = null;
+      activePopupRef.current = null;
     };
   }, [
     canCluster,
@@ -734,19 +823,64 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
     prefersReducedMotion,
   ]);
 
-  // Update marker icon highlight state without recreating the cluster group
+  // Update only previous and next marker icon highlight states without scanning every marker
   useEffect(() => {
     if (!canCluster) return;
-    for (const [id, entry] of markersByIdRef.current.entries()) {
-      const isSelected = selectedAttractionId === id;
-      if (typeof entry.marker.setIcon === 'function') {
-        entry.marker.setIcon(getAttractionMarkerIcon(entry.attraction, isSelected));
-      }
-      if (typeof entry.marker.setZIndexOffset === 'function') {
-        entry.marker.setZIndexOffset(isSelected ? 1000 : 0);
+
+    const prevId = prevSelectedIdRef.current;
+    const nextId = selectedAttractionId ?? null;
+
+    if (prevId === nextId) {
+      return;
+    }
+
+    if (prevId) {
+      const prevEntry = markersByIdRef.current.get(prevId);
+      if (prevEntry) {
+        if (typeof prevEntry.marker.setIcon === 'function') {
+          prevEntry.marker.setIcon(getAttractionMarkerIcon(prevEntry.attraction, false));
+        }
+        if (typeof prevEntry.marker.setZIndexOffset === 'function') {
+          prevEntry.marker.setZIndexOffset(0);
+        }
       }
     }
-  }, [canCluster, selectedAttractionId, portalEntries]);
+
+    let nextEntry: { marker: L.Marker; attraction: AttractionDTO } | undefined;
+    if (nextId) {
+      nextEntry = markersByIdRef.current.get(nextId);
+      if (nextEntry) {
+        if (typeof nextEntry.marker.setIcon === 'function') {
+          nextEntry.marker.setIcon(getAttractionMarkerIcon(nextEntry.attraction, true));
+        }
+        if (typeof nextEntry.marker.setZIndexOffset === 'function') {
+          nextEntry.marker.setZIndexOffset(1000);
+        }
+      }
+    }
+
+    prevSelectedIdRef.current = nextEntry ? nextId : null;
+  }, [
+    canCluster,
+    map,
+    portalEntries,
+    hasValidVenue,
+    venueLat,
+    venueLng,
+    venueTitle,
+    prefersReducedMotion,
+    selectedAttractionId,
+  ]);
+
+  // Resize and pan Leaflet popup accurately once the lazily mounted portal commits
+  useEffect(() => {
+    if (!canCluster || !activePopupKey) return;
+    const marker = markersByKeyRef.current.get(activePopupKey);
+    const popup = activePopupRef.current ?? marker?.getPopup?.() ?? null;
+    if (popup && typeof popup.update === 'function') {
+      popup.update();
+    }
+  }, [canCluster, activePopupKey, portalEntries]);
 
   // Focus pin and expand any cluster when requested from a card's "Show on map" button
   useEffect(() => {
@@ -782,53 +916,46 @@ const ClusteredMarkers: React.FC<ClusteredMarkersProps> = ({
             </Popup>
           </Marker>
         )}
-        {attractions.map((attraction) => {
-          const isSelected = Boolean(attraction.id && selectedAttractionId === attraction.id);
-          const icon = getAttractionMarkerIcon(attraction, isSelected);
-          return (
-            <Marker
-              key={attraction.id || attraction.name}
-              position={[attraction.latitude, attraction.longitude]}
-              icon={icon}
-            >
-              <Popup>
-                <AttractionPopupContent
-                  attraction={attraction}
-                  venueCoords={venueCoords}
-                  onViewCard={onViewCard}
-                />
-              </Popup>
-            </Marker>
-          );
-        })}
+        {attractions.map((attraction) => (
+          <FallbackAttractionMarker
+            key={attraction.id || attraction.name}
+            attraction={attraction}
+            isSelected={Boolean(attraction.id && selectedAttractionId === attraction.id)}
+            venueCoords={venueCoords}
+            onViewCard={onViewCard}
+          />
+        ))}
       </>
     );
   }
 
+  if (!activePortalEntry) {
+    return null;
+  }
+
   return (
     <>
-      {portalEntries.map((entry) =>
-        createPortal(
-          entry.isVenue ? (
-            <VenuePopupContent
-              venueTitle={venueTitle}
-              venueAddress={venue?.address}
-              venueDirectionsUrl={venueDirectionsUrl}
-            />
-          ) : entry.attraction ? (
-            <AttractionPopupContent
-              attraction={entry.attraction}
-              venueCoords={venueCoords}
-              onViewCard={onViewCard}
-            />
-          ) : null,
-          entry.container,
-          entry.key
-        )
+      {createPortal(
+        activePortalEntry.isVenue ? (
+          <VenuePopupContent
+            venueTitle={venueTitle}
+            venueAddress={venue?.address}
+            venueDirectionsUrl={venueDirectionsUrl}
+          />
+        ) : activePortalEntry.attraction ? (
+          <AttractionPopupContent
+            attraction={activePortalEntry.attraction}
+            venueCoords={venueCoords}
+            onViewCard={onViewCard}
+          />
+        ) : null,
+        activePortalEntry.container,
+        activePortalEntry.key
       )}
     </>
   );
-};
+});
+ClusteredMarkers.displayName = 'ClusteredMarkers';
 
 const MapPanControls: React.FC = () => {
   const map = useMap();
@@ -1011,7 +1138,7 @@ interface ThingsToDoMapProps {
  */
 const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
   attractions,
-  defaultCenter = [0.0, 0.0],
+  defaultCenter = DEFAULT_MAP_CENTER,
   venue,
   selectedAttractionId,
   selectionRequest,
@@ -1020,12 +1147,25 @@ const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
 }) => {
   const { resolvedTheme } = useTheme();
 
-  const hasValidDefaultCenter = hasValidCoordinates(defaultCenter?.[0], defaultCenter?.[1]);
-  const hasValidVenue = Boolean(venue && hasValidCoordinates(venue.latitude, venue.longitude));
+  const defaultLat = defaultCenter?.[0];
+  const defaultLng = defaultCenter?.[1];
+  const venueLat = venue?.latitude;
+  const venueLng = venue?.longitude;
+  const hasValidDefaultCenter = hasValidCoordinates(defaultLat, defaultLng);
+  const hasValidVenue = Boolean(venue && hasValidCoordinates(venueLat, venueLng));
   const { validAttractions, centroid } = useMemo(
     () => calculateBoundsAndCentroid(attractions, defaultCenter, venue),
     [attractions, defaultCenter, venue]
   );
+  const venueCoords = useMemo<LatLonCoordinates | null>(() => {
+    if (hasValidVenue && hasValidCoordinates(venueLat, venueLng)) {
+      return { latitude: venueLat as number, longitude: venueLng as number };
+    }
+    if (hasValidDefaultCenter && hasValidCoordinates(defaultLat, defaultLng)) {
+      return { latitude: defaultLat as number, longitude: defaultLng as number };
+    }
+    return null;
+  }, [hasValidVenue, venueLat, venueLng, hasValidDefaultCenter, defaultLat, defaultLng]);
 
   if (typeof window === 'undefined') {
     return null;
@@ -1086,11 +1226,6 @@ const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
       directions: venue?.address || venueTitle,
     })
     : undefined;
-  const venueCoords: LatLonCoordinates | null = hasValidVenue
-    ? { latitude: venue!.latitude, longitude: venue!.longitude }
-    : hasValidDefaultCenter
-      ? { latitude: defaultCenter[0], longitude: defaultCenter[1] }
-      : null;
 
   return (
     <MapContainer
