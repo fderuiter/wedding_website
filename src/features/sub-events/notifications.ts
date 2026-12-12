@@ -1,7 +1,12 @@
-import { z } from 'zod';
 import { getAppConfig } from '@/lib/config';
 import { logger } from '@/lib/logger';
 import { prisma } from '@/lib/prisma';
+import {
+  isEmailProviderActive,
+  isValidEmail,
+  preloadBroadcastMessagingHelpers,
+  sanitizeEmailFailureReason,
+} from '@/utils/emailNotifications';
 import { normalizeMealOptions } from '@/utils/rsvpPrompts';
 
 type RsvpEmailReceiptStatusCode =
@@ -13,48 +18,6 @@ type RsvpEmailReceiptStatusCode =
 export interface RsvpEmailReceipt {
   status: RsvpEmailReceiptStatusCode;
   maskedEmail?: string;
-}
-
-const VALID_EMAIL_SCHEMA = z.email();
-const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
-
-type BroadcastMessagingModule = Pick<
-  typeof import('@/features/broadcast'),
-  'MultiChannelMessagingProvider' | 'escapeHtmlEntities' | 'sanitizeEmailSubject'
->;
-
-let broadcastMessagingPromise: Promise<BroadcastMessagingModule> | null = null;
-
-function preloadBroadcastMessagingHelpers(): Promise<BroadcastMessagingModule> {
-  if (!broadcastMessagingPromise) {
-    broadcastMessagingPromise = import('@/features/broadcast').catch((err) => {
-      broadcastMessagingPromise = null;
-      throw err;
-    });
-  }
-  return broadcastMessagingPromise;
-}
-
-function isValidEmail(value: string | null | undefined): value is string {
-  if (!value) return false;
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  return VALID_EMAIL_SCHEMA.safeParse(trimmed).success;
-}
-
-function isEmailProviderConfigured(config: Record<string, unknown> | null | undefined): boolean {
-  const provider =
-    typeof config?.emailProvider === 'string' ? config.emailProvider.trim().toLowerCase() : '';
-  if (provider === 'smtp') {
-    return typeof config?.smtpHost === 'string' && config.smtpHost.trim().length > 0;
-  }
-  if (provider === 'resend') {
-    return typeof config?.resendApiKey === 'string' && config.resendApiKey.trim().length > 0;
-  }
-  if (provider === 'sendgrid') {
-    return typeof config?.sendgridApiKey === 'string' && config.sendgridApiKey.trim().length > 0;
-  }
-  return false;
 }
 
 function maskEmailAddress(email: string): string {
@@ -72,31 +35,6 @@ function maskEmailAddress(email: string): string {
     return `${local[0]}***${domain}`;
   }
   return `${local[0]}***${local[local.length - 1]}${domain}`;
-}
-
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function sanitizeFailureReason(
-  rawReason: unknown,
-  sensitiveValues: Array<string | null | undefined>
-): string {
-  const baseMessage =
-    rawReason instanceof Error
-      ? rawReason.message
-      : typeof rawReason === 'string'
-        ? rawReason
-        : 'Email dispatch failed';
-
-  let sanitized = baseMessage.replace(EMAIL_PATTERN, '[REDACTED_EMAIL]');
-  for (const candidate of sensitiveValues) {
-    const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
-    if (trimmed.length >= 2) {
-      sanitized = sanitized.replace(new RegExp(escapeRegExp(trimmed), 'gi'), '[REDACTED]');
-    }
-  }
-  return sanitized.slice(0, 240);
 }
 
 function formatEventDateForEmail(rawDate: Date | string | null | undefined, timezone: string): string {
@@ -189,7 +127,7 @@ export async function sendRsvpConfirmationEmail(
       (params.config as Record<string, unknown> | null | undefined) ??
       ((await getAppConfig()) as Record<string, unknown> | null | undefined);
 
-    if (!isEmailProviderConfigured(activeConfig)) {
+    if (!isEmailProviderActive(activeConfig)) {
       return { status: 'skipped_unconfigured' };
     }
 
@@ -348,7 +286,11 @@ export async function sendRsvpConfirmationEmail(
       logger.warn('Failed to send RSVP confirmation receipt email', {
         invitationCodeId: invite.id,
         provider: String(activeConfig?.emailProvider || 'smtp').toLowerCase(),
-        reason: sanitizeFailureReason(result.error, [candidateEmail, invite.guestName, invite.code]),
+        reason: sanitizeEmailFailureReason(
+          result.error,
+          [candidateEmail, invite.guestName, invite.code],
+          240,
+        ),
       });
       return { status: 'failed' };
     }
@@ -359,7 +301,7 @@ export async function sendRsvpConfirmationEmail(
     };
   } catch (err: unknown) {
     logger.warn('Unexpected error sending RSVP confirmation receipt email', {
-      reason: sanitizeFailureReason(err, [invitationCode]),
+      reason: sanitizeEmailFailureReason(err, [invitationCode], 240),
     });
     return { status: 'failed' };
   }

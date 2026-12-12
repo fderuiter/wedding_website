@@ -1,7 +1,12 @@
-import { z } from 'zod';
 import { getAppConfig } from '@/lib/config';
 import { logger } from '@/lib/logger';
 import { prisma } from '@/lib/prisma';
+import {
+  isEmailProviderActive,
+  isValidEmail,
+  preloadBroadcastMessagingHelpers,
+  sanitizeEmailFailureReason,
+} from '@/utils/emailNotifications';
 import { formatCurrency } from '@/utils/intl';
 import { signContributorActionToken } from './lib/contributorToken';
 import { registryRepository } from './repository';
@@ -10,27 +15,9 @@ import type { IRegistryRepository } from './types';
 import { hasAddressCollectionTag } from './utils/invitation';
 import { getPaymentUrl, resolveEffectivePaymentHandle } from './utils/paymentUrls';
 
-const VALID_EMAIL_SCHEMA = z.email();
-const ACTIVE_EMAIL_PROVIDERS = new Set(['smtp', 'resend', 'sendgrid']);
-const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+export { preloadBroadcastMessagingHelpers };
+
 const contributionDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
-
-type BroadcastMessagingModule = Pick<
-  typeof import('@/features/broadcast'),
-  'MultiChannelMessagingProvider' | 'escapeHtmlEntities' | 'sanitizeEmailSubject'
->;
-
-let broadcastMessagingPromise: Promise<BroadcastMessagingModule> | null = null;
-
-export function preloadBroadcastMessagingHelpers(): Promise<BroadcastMessagingModule> {
-  if (!broadcastMessagingPromise) {
-    broadcastMessagingPromise = import('@/features/broadcast').catch((err) => {
-      broadcastMessagingPromise = null;
-      throw err;
-    });
-  }
-  return broadcastMessagingPromise;
-}
 
 interface ContributorCandidate {
   id?: string;
@@ -99,19 +86,6 @@ interface DispatchContributionNotificationsParams {
   allowPasscodeReservationEmail?: boolean;
 }
 
-function isEmailProviderConfigured(config: Record<string, any> | null | undefined): boolean {
-  const raw =
-    typeof config?.emailProvider === 'string' ? config.emailProvider.trim().toLowerCase() : '';
-  return ACTIVE_EMAIL_PROVIDERS.has(raw);
-}
-
-function isValidEmail(value: string | null | undefined): value is string {
-  if (!value) return false;
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  return VALID_EMAIL_SCHEMA.safeParse(trimmed).success;
-}
-
 function resolveBaseUrl(
   config: Record<string, any> | null | undefined,
   requestUrl?: string
@@ -157,31 +131,6 @@ function formatContributionDate(
   } catch {
     return getContributionDateFormatter('UTC').format(effectiveDate);
   }
-}
-
-function escapeRegExp(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function sanitizeProviderFailureReason(
-  rawReason: unknown,
-  sensitiveValues: Array<string | null | undefined>
-): string {
-  const baseMessage =
-    rawReason instanceof Error
-      ? rawReason.message
-      : typeof rawReason === 'string'
-        ? rawReason
-        : 'Email dispatch failed';
-
-  let sanitized = baseMessage.replace(EMAIL_PATTERN, '[REDACTED_EMAIL]');
-  for (const candidate of sensitiveValues) {
-    const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
-    if (trimmed.length >= 2) {
-      sanitized = sanitized.replace(new RegExp(escapeRegExp(trimmed), 'gi'), '[REDACTED]');
-    }
-  }
-  return sanitized.slice(0, 300);
 }
 
 async function resolveSavedContributor(
@@ -729,7 +678,7 @@ export async function dispatchContributionNotifications(
 
   try {
     const activeConfig = params.config ?? (await getAppConfig());
-    if (!isEmailProviderConfigured(activeConfig)) {
+    if (!isEmailProviderActive(activeConfig)) {
       return;
     }
 
@@ -949,7 +898,7 @@ export async function dispatchContributionNotifications(
                   contributorId: savedContributor.id,
                   recipientRole: 'guest',
                   provider: providerName,
-                  reason: sanitizeProviderFailureReason(result.error, sensitiveLiterals),
+                  reason: sanitizeEmailFailureReason(result.error, sensitiveLiterals),
                 });
               }
             }
@@ -962,7 +911,7 @@ export async function dispatchContributionNotifications(
               contributorId: savedContributor.id,
               recipientRole: 'guest',
               provider: providerName,
-              reason: sanitizeProviderFailureReason(guestErr, sensitiveLiterals),
+              reason: sanitizeEmailFailureReason(guestErr, sensitiveLiterals),
             });
           }
         })()
@@ -1026,7 +975,7 @@ export async function dispatchContributionNotifications(
                   contributorId: savedContributor.id,
                   recipientRole: 'couple',
                   provider: providerName,
-                  reason: sanitizeProviderFailureReason(result.error, sensitiveLiterals),
+                  reason: sanitizeEmailFailureReason(result.error, sensitiveLiterals),
                 });
               }
             }
@@ -1039,7 +988,7 @@ export async function dispatchContributionNotifications(
               contributorId: savedContributor.id,
               recipientRole: 'couple',
               provider: providerName,
-              reason: sanitizeProviderFailureReason(alertErr, sensitiveLiterals),
+              reason: sanitizeEmailFailureReason(alertErr, sensitiveLiterals),
             });
           }
         })()
@@ -1052,7 +1001,7 @@ export async function dispatchContributionNotifications(
   } catch (err: unknown) {
     logger.warn('Registry notification pipeline encountered an unexpected error', {
       itemId,
-      reason: sanitizeProviderFailureReason(err, [
+      reason: sanitizeEmailFailureReason(err, [
         contribution.email,
         typeof params.config?.contactEmail === 'string' ? params.config.contactEmail : undefined,
         contribution.name,
@@ -1082,7 +1031,7 @@ export async function dispatchConfirmedContributionAlert(params: {
   let dbClient: any = prisma;
   try {
     const activeConfig = params.config ?? (await getAppConfig());
-    if (!isEmailProviderConfigured(activeConfig)) {
+    if (!isEmailProviderActive(activeConfig)) {
       return;
     }
 
@@ -1195,7 +1144,7 @@ export async function dispatchConfirmedContributionAlert(params: {
         contributorId: contributor.id,
         recipientRole: 'couple',
         provider: providerName,
-        reason: sanitizeProviderFailureReason(result.error, sensitiveLiterals),
+        reason: sanitizeEmailFailureReason(result.error, sensitiveLiterals),
       });
     }
   } catch (err: unknown) {
@@ -1205,7 +1154,7 @@ export async function dispatchConfirmedContributionAlert(params: {
     logger.warn('Unexpected error sending confirmed contribution couple alert email', {
       itemId: item?.id,
       contributorId: contributor.id,
-      reason: sanitizeProviderFailureReason(err, [
+      reason: sanitizeEmailFailureReason(err, [
         contributor.email,
         contributor.name,
         contributor.message,
@@ -1242,7 +1191,7 @@ export async function dispatchPoliteReminderNotification(params: {
 
   try {
     const activeConfig = params.config ?? (await getAppConfig());
-    if (!isEmailProviderConfigured(activeConfig)) {
+    if (!isEmailProviderActive(activeConfig)) {
       return {
         sent: false,
         error: 'Email provider is not configured on this deployment.',
@@ -1372,7 +1321,7 @@ export async function dispatchPoliteReminderNotification(params: {
         itemId: item?.id,
         contributorId: contributor.id,
         provider: providerName,
-        reason: sanitizeProviderFailureReason(result.error, [guestEmailRaw, contributorName]),
+        reason: sanitizeEmailFailureReason(result.error, [guestEmailRaw, contributorName]),
       });
       return {
         sent: false,
@@ -1385,7 +1334,7 @@ export async function dispatchPoliteReminderNotification(params: {
     logger.warn('Unexpected error sending registry polite reminder email', {
       itemId: item?.id,
       contributorId: contributor.id,
-      reason: sanitizeProviderFailureReason(err, [guestEmailRaw, contributor.name]),
+      reason: sanitizeEmailFailureReason(err, [guestEmailRaw, contributor.name]),
     });
     return {
       sent: false,
@@ -1410,7 +1359,7 @@ export async function dispatchLedgerAdjustmentNotification(params: {
 
   try {
     const activeConfig = params.config ?? (await getAppConfig());
-    if (!isEmailProviderConfigured(activeConfig)) {
+    if (!isEmailProviderActive(activeConfig)) {
       return;
     }
 
@@ -1511,7 +1460,7 @@ export async function dispatchLedgerAdjustmentNotification(params: {
         contributorId: contributor.id,
         eventType,
         provider: providerName,
-        reason: sanitizeProviderFailureReason(result.error, [coupleEmailRaw, contributorName]),
+        reason: sanitizeEmailFailureReason(result.error, [coupleEmailRaw, contributorName]),
       });
     }
   } catch (err: unknown) {
@@ -1519,7 +1468,7 @@ export async function dispatchLedgerAdjustmentNotification(params: {
       itemId: item?.id,
       contributorId: contributor.id,
       eventType,
-      reason: sanitizeProviderFailureReason(err, [contributor.email, contributor.name]),
+      reason: sanitizeEmailFailureReason(err, [contributor.email, contributor.name]),
     });
   }
 }

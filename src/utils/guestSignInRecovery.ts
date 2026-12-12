@@ -1,3 +1,5 @@
+import { isAllowedSmtpPort } from './smtpPorts';
+
 const RECOVERY_EMAIL_PATTERN =
   /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
 
@@ -10,8 +12,6 @@ export const RECOVERY_CONFIRMATION_MESSAGE =
 
 const HOUSEHOLD_RECOVERY_COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_COOLDOWN_ENTRIES = 5_000;
-
-const ALLOWED_SMTP_PORTS = new Set([25, 465, 587, 2525]);
 
 const HONORIFIC_AND_CONNECTOR_TOKENS = new Set([
   '&',
@@ -52,7 +52,10 @@ function hasNonEmptyString(value: unknown): boolean {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-function isValidSmtpPort(rawPort: unknown): boolean {
+function isValidSmtpPort(
+  rawPort: unknown,
+  isPortAllowed: (port: number) => boolean = isAllowedSmtpPort,
+): boolean {
   if (rawPort === undefined || rawPort === null || rawPort === '') {
     return true;
   }
@@ -62,11 +65,12 @@ function isValidSmtpPort(rawPort: unknown): boolean {
       : typeof rawPort === 'string' && /^\d+$/.test(rawPort.trim())
         ? Number(rawPort.trim())
         : Number.NaN;
-  return Number.isInteger(parsed) && ALLOWED_SMTP_PORTS.has(parsed);
+  return Number.isInteger(parsed) && isPortAllowed(parsed);
 }
 
 export function isEmailProviderActive(
   config: OutboundMessagingConfigLike | null | undefined,
+  options?: { isPortAllowed?: (port: number) => boolean },
 ): boolean {
   if (!config || typeof config !== 'object') {
     return false;
@@ -83,7 +87,10 @@ export function isEmailProviderActive(
     return hasNonEmptyString(config.sendgridApiKey) || config.hasSendgridApiKey === true;
   }
   if (provider === 'smtp') {
-    if (!hasNonEmptyString(config.smtpHost) || !isValidSmtpPort(config.smtpPort)) {
+    if (
+      !hasNonEmptyString(config.smtpHost) ||
+      !isValidSmtpPort(config.smtpPort, options?.isPortAllowed ?? isAllowedSmtpPort)
+    ) {
       return false;
     }
     if (hasNonEmptyString(config.smtpUser)) {

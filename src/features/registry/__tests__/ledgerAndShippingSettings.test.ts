@@ -546,6 +546,7 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
         },
         config: {
           emailProvider: 'resend',
+          resendApiKey: 're_test_key',
           contactEmail: 'couple@example.com',
           baseUrl: 'https://wedding.example.com',
           timezone: 'UTC',
