@@ -660,7 +660,11 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
             subEventId: '11111111-1111-4111-8111-111111111111',
             status: 'attending',
           }),
-        ])
+        ]),
+        undefined,
+        expect.objectContaining({
+          onReceiptSnapshot: expect.any(Function),
+        })
       );
     });
 
