@@ -799,4 +799,226 @@ describe('POST /api/registry/webhook/stripe', () => {
       warnSpy.mockRestore();
     }
   });
+
+  describe('Deferred Next.js after() notification scheduling', () => {
+    const getRunWithAfterScope = () =>
+      (
+        globalThis as unknown as {
+          __runWithAfterScope: <T>(cb: () => Promise<T>) => Promise<{
+            result: T;
+            flush: () => Promise<void>;
+            pendingCount: () => number;
+          }>;
+        }
+      ).__runWithAfterScope;
+
+    it('defers payment_intent.succeeded emails via after() without blocking HTTP 200', async () => {
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          return { success: true };
+        });
+
+      try {
+        (getAppConfig as jest.Mock).mockResolvedValueOnce({
+          modules: ['registry', 'groupGifting'],
+          emailProvider: 'resend',
+          resendApiKey: 're_deferred_webhook_1',
+          contactEmail: 'couple@wedding.test',
+          baseUrl: 'https://couple.wedding.test',
+        });
+        (prisma.contributor.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+
+        const mockPaymentIntent = {
+          id: 'pi_deferred_webhook_1',
+          status: 'succeeded',
+          amount: 5000,
+          amount_received: 5000,
+          currency: 'usd',
+          latest_charge: 'ch_deferred_1',
+          created: 1731763200,
+          metadata: {
+            itemId: 'item-cash-fund-1',
+            contributorName: 'Deferred Guest',
+            contributorEmail: 'deferred@example.com',
+            coverFee: 'false',
+            baseAmount: '50.00',
+          },
+        };
+        mockConstructEvent.mockReturnValueOnce({
+          type: 'payment_intent.succeeded',
+          data: { object: mockPaymentIntent },
+        });
+        (registryService.contributeToItem as jest.Mock).mockResolvedValueOnce({
+          id: 'item-cash-fund-1',
+          name: 'Cash Fund',
+          itemType: 'CASH_FUND',
+          amountContributed: 50,
+          contributors: [
+            {
+              id: 'contrib-deferred-1',
+              name: 'Deferred Guest',
+              email: 'deferred@example.com',
+              amount: 50,
+              stripePaymentIntentId: 'pi_deferred_webhook_1',
+            },
+          ],
+        });
+
+        const runWithAfterScope = getRunWithAfterScope();
+        const { result: response, flush, pendingCount } = await runWithAfterScope(() =>
+          POST(
+            new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+              method: 'POST',
+              headers: { 'stripe-signature': 't=12345,v1=validsig' },
+              body: JSON.stringify({
+                type: 'payment_intent.succeeded',
+                data: { object: mockPaymentIntent },
+              }),
+            })
+          )
+        );
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ received: true });
+        expect(pendingCount()).toBe(1);
+        expect(sendEmailSpy).not.toHaveBeenCalled();
+
+        await flush();
+        expect(pendingCount()).toBe(0);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        sendEmailSpy.mockRestore();
+      }
+    });
+
+    it('defers charge.refunded and charge.dispute.created alerts via after() without blocking HTTP 200', async () => {
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          return { success: true };
+        });
+
+      try {
+        (getAppConfig as jest.Mock).mockResolvedValue({
+          modules: ['registry', 'groupGifting'],
+          emailProvider: 'smtp',
+          smtpHost: 'smtp.wedding.test',
+          contactEmail: 'couple@wedding.test',
+          baseUrl: 'https://couple.wedding.test',
+        });
+
+        const runWithAfterScope = getRunWithAfterScope();
+
+        // 1. charge.refunded
+        mockConstructEvent.mockReturnValueOnce({
+          id: 'evt_deferred_refund_1',
+          type: 'charge.refunded',
+          data: {
+            object: {
+              id: 'ch_deferred_refund_1',
+              payment_intent: 'pi_deferred_refund_1',
+              amount: 10000,
+              amount_refunded: 4000,
+              refunded: false,
+            },
+          },
+        });
+        (registryService.reconcileStripeAdjustment as jest.Mock).mockResolvedValueOnce({
+          matched: true,
+          changed: true,
+          contributor: {
+            id: 'c-def-ref-1',
+            name: 'Refund Guest',
+            amount: 100,
+            refundedAmount: 40,
+            status: 'CONFIRMED',
+          },
+          item: {
+            id: 'item-1',
+            name: 'Honeymoon Fund',
+            amountContributed: 60,
+            purchased: false,
+          },
+          previousStatus: 'CONFIRMED',
+          previousRefundedAmount: 0,
+          refundedAmount: 40,
+        });
+
+        const refundScope = await runWithAfterScope(() =>
+          POST(
+            new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+              method: 'POST',
+              headers: { 'stripe-signature': 't=12345,v1=validsig' },
+              body: JSON.stringify({ type: 'charge.refunded' }),
+            })
+          )
+        );
+        expect(refundScope.result.status).toBe(200);
+        expect(await refundScope.result.json()).toEqual({ received: true });
+        expect(refundScope.pendingCount()).toBe(1);
+        expect(sendEmailSpy).not.toHaveBeenCalled();
+
+        await refundScope.flush();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+        expect(sendEmailSpy.mock.calls[0][0].subject).toContain('Partial Refund Processed');
+
+        // 2. charge.dispute.created
+        mockConstructEvent.mockReturnValueOnce({
+          id: 'evt_deferred_dispute_1',
+          type: 'charge.dispute.created',
+          data: {
+            object: {
+              id: 'dp_deferred_1',
+              charge: 'ch_deferred_dispute_1',
+              payment_intent: 'pi_deferred_dispute_1',
+              amount: 10000,
+            },
+          },
+        });
+        (registryService.reconcileStripeAdjustment as jest.Mock).mockResolvedValueOnce({
+          matched: true,
+          changed: true,
+          contributor: {
+            id: 'c-def-disp-1',
+            name: 'Dispute Guest',
+            amount: 100,
+            refundedAmount: 100,
+            status: 'REFUNDED',
+          },
+          item: {
+            id: 'item-2',
+            name: 'Espresso Machine',
+            amountContributed: 0,
+            purchased: false,
+          },
+          previousStatus: 'CONFIRMED',
+          previousRefundedAmount: 0,
+          refundedAmount: 100,
+        });
+
+        const disputeScope = await runWithAfterScope(() =>
+          POST(
+            new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+              method: 'POST',
+              headers: { 'stripe-signature': 't=12345,v1=validsig' },
+              body: JSON.stringify({ type: 'charge.dispute.created' }),
+            })
+          )
+        );
+        expect(disputeScope.result.status).toBe(200);
+        expect(await disputeScope.result.json()).toEqual({ received: true });
+        expect(disputeScope.pendingCount()).toBe(1);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(1);
+
+        await disputeScope.flush();
+        expect(sendEmailSpy).toHaveBeenCalledTimes(2);
+        expect(sendEmailSpy.mock.calls[1][0].subject).toContain('Card Dispute Opened');
+      } finally {
+        sendEmailSpy.mockRestore();
+      }
+    });
+  });
 });

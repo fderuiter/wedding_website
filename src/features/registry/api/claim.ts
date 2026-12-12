@@ -13,6 +13,7 @@ import {
 import { maskRegistryItem } from '../lib/masking';
 import { dispatchConfirmedContributionAlert } from '../notifications';
 import { registryService } from '../service';
+import { runAfterOrInline } from './stripeSettlementHelpers';
 import type { ClaimHubHold, ClaimHubResponse, ContributorWithItemRecord } from '../types';
 import {
   extractShippingAddressFromConfig,
@@ -321,12 +322,15 @@ export const POST = withApiMiddleware(
         })
         : await registryService.confirmContribution(tokenPayload.contributorId, 'Guest');
 
-      await dispatchConfirmedContributionAlert({
-        contributor: result.contributor,
-        item: result.item ?? existing.item,
-        config,
-        requestUrl: request.url,
-      });
+      const requestUrl = request.url;
+      await runAfterOrInline(() =>
+        dispatchConfirmedContributionAlert({
+          contributor: result.contributor,
+          item: result.item ?? existing.item,
+          config,
+          requestUrl,
+        })
+      );
 
       return NextResponse.json({
         action: 'confirm',

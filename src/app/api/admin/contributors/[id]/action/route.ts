@@ -8,6 +8,7 @@ import {
   dispatchConfirmedContributionAlert,
   dispatchPoliteReminderNotification,
   registryService,
+  runAfterOrInline,
   sanitizeRegistryItem,
 } from '@/features/registry';
 
@@ -29,12 +30,15 @@ export const POST = withApiMiddleware(
 
     if (action === 'confirm') {
       const result = await registryService.confirmContribution(contributorId, 'Admin');
+      const requestUrl = req.url;
 
-      await dispatchConfirmedContributionAlert({
-        contributor: result.contributor,
-        item: result.item,
-        requestUrl: req.url,
-      });
+      await runAfterOrInline(() =>
+        dispatchConfirmedContributionAlert({
+          contributor: result.contributor,
+          item: result.item,
+          requestUrl,
+        })
+      );
 
       return NextResponse.json({
         action: 'confirm',

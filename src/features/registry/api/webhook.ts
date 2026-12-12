@@ -7,6 +7,7 @@ import {
 } from '../notifications';
 import {
   mapStripeMetadataToContributor,
+  runAfterOrInline,
   runContributionNotifications,
   validateSettlementPaymentIntent,
 } from './stripeSettlementHelpers';
@@ -107,7 +108,7 @@ export async function POST(request: NextRequest) {
             config,
             requestUrl: request.url,
           },
-          { mode: 'inline' }
+          { mode: 'after' }
         );
       } catch (err: unknown) {
         // Log error without PII and return 200 to Stripe if already processed or handled gracefully
@@ -145,14 +146,17 @@ export async function POST(request: NextRequest) {
         });
 
         if (reconciled.matched && reconciled.changed && reconciled.contributor) {
-          await dispatchLedgerAdjustmentNotification({
-            eventType:
-              reconciled.contributor.status === 'REFUNDED' ? 'refund' : 'partial_refund',
-            contributor: reconciled.contributor,
-            item: reconciled.item,
-            refundedAmount: reconciled.refundedAmount,
-            requestUrl: request.url,
-          });
+          const { contributor, item, refundedAmount } = reconciled;
+          const requestUrl = request.url;
+          await runAfterOrInline(() =>
+            dispatchLedgerAdjustmentNotification({
+              eventType: contributor.status === 'REFUNDED' ? 'refund' : 'partial_refund',
+              contributor,
+              item,
+              refundedAmount,
+              requestUrl,
+            })
+          );
         }
       } catch (err: unknown) {
         logger.error('Error processing webhook charge.refunded', {
@@ -188,13 +192,17 @@ export async function POST(request: NextRequest) {
         });
 
         if (reconciled.matched && reconciled.changed && reconciled.contributor) {
-          await dispatchLedgerAdjustmentNotification({
-            eventType: 'dispute',
-            contributor: reconciled.contributor,
-            item: reconciled.item,
-            refundedAmount: reconciled.refundedAmount,
-            requestUrl: request.url,
-          });
+          const { contributor, item, refundedAmount } = reconciled;
+          const requestUrl = request.url;
+          await runAfterOrInline(() =>
+            dispatchLedgerAdjustmentNotification({
+              eventType: 'dispute',
+              contributor,
+              item,
+              refundedAmount,
+              requestUrl,
+            })
+          );
         }
       } catch (err: unknown) {
         logger.error('Error processing webhook charge.dispute.created', {
