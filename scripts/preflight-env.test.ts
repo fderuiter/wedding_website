@@ -548,4 +548,51 @@ describe('scripts/preflight-env.ts', () => {
     expect(missingRes.exitCode).toBe(1);
     expect(missingRes.stderr).toContain('[DB_PASSWORD]');
   });
+
+  it('emits a non-blocking development warning for placeholder ADMIN_PASSWORD without leaking raw hashes or secrets', () => {
+    const exampleCopy = path.join(tempDir, '.env');
+    fs.copyFileSync(path.join(repoRoot, '.env.example'), exampleCopy);
+
+    const fileResult = runEnvPreflightFile({
+      cwd: tempDir,
+      envFile: '.env',
+      mode: 'development',
+    });
+    expect(fileResult.ok).toBe(true);
+    expect(fileResult.issues).toHaveLength(0);
+    expect(fileResult.warnings).toHaveLength(1);
+    expect(fileResult.warnings[0].key).toBe('ADMIN_PASSWORD');
+    expect(fileResult.warnings[0].rule).toBe('placeholder-admin-hash-dev');
+
+    const cliRes = runPreflightCli(['--env-file', exampleCopy], tempDir);
+    expect(cliRes.exitCode).toBe(0);
+    expect(cliRes.stderr).toBe('');
+    expect(cliRes.stdout).toContain('Environment preflight passed');
+    expect(cliRes.stdout).toContain('Warnings (1):');
+    expect(cliRes.stdout).toContain('[ADMIN_PASSWORD]');
+    expect(cliRes.stdout).toContain('npm run setup:local');
+    expect(cliRes.stdout).toContain('node scripts/generate-password-hash.mjs');
+    expect(cliRes.stdout).not.toContain('scrypt:AAAAAAAAAAAAAAAAAAAAAA==');
+    expect(cliRes.stdout).not.toContain('your-dedicated-guest-session-secret');
+    expect(cliRes.stdout).not.toContain('postgresql://wedding:wedding123@');
+
+    const prodCliRes = runPreflightCli(['--mode', 'production', '--env-file', exampleCopy], tempDir);
+    expect(prodCliRes.exitCode).toBe(1);
+    expect(prodCliRes.stderr).toContain('[ADMIN_PASSWORD]');
+
+    // A real generated scrypt hash produces zero warnings in development mode
+    const validHash = generateValidAdminScryptHash();
+    const realEnvContent = fs
+      .readFileSync(exampleCopy, 'utf8')
+      .replace(/^ADMIN_PASSWORD=.*$/m, `ADMIN_PASSWORD="${validHash}"`);
+    fs.writeFileSync(exampleCopy, realEnvContent, 'utf8');
+    const cleanResult = runEnvPreflightFile({
+      cwd: tempDir,
+      envFile: '.env',
+      mode: 'development',
+    });
+    expect(cleanResult.ok).toBe(true);
+    expect(cleanResult.warnings).toHaveLength(0);
+    expect(formatPreflightReport(cleanResult)).not.toContain('Warnings');
+  });
 });

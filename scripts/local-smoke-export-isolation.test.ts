@@ -287,6 +287,8 @@ describe('local smoke isolation, staged static exports, and untracked next-env.d
         encoding: 'utf8',
       });
       expect(res.status).toBe(0);
+      expect(res.stdout).toContain(path.join(tempDir, 'out'));
+      expect(res.stdout).toContain('npm run preview:export');
       expect(fs.existsSync(path.join(tempDir, 'src', 'app', 'api', 'route.ts'))).toBe(true);
       expect(fs.existsSync(path.join(tempDir, 'out', 'index.html'))).toBe(true);
       expect(fs.existsSync(path.join(tempDir, '.next', 'export-stage'))).toBe(false);

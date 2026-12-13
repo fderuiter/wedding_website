@@ -40,6 +40,18 @@ Before installing the application, verify that your machine meets the minimum sy
 
 The platform relies on environment variables for database connections, administrative credentials, and runtime features.
 
+### Automated Local Bootstrap (`npm run setup:local`)
+
+To configure `.env`, generate a working 64-byte scrypt `ADMIN_PASSWORD` hash, replace placeholder guest secrets, start healthy PostgreSQL via Docker Compose, validate `.env`, and run Prisma migrations in a single command:
+
+```bash
+npm run setup:local
+```
+
+The script copies `.env.example` to `.env` if `.env` does not exist (pass `--force` to overwrite), prints the generated admin password once (or pass `--password "your_password"`), and starts PostgreSQL with `docker compose up -d --wait db` (pass `--skip-docker` if using an external PostgreSQL instance).
+
+### Manual Configuration
+
 1. **Create an environment file:**
 
    Copy the provided [`.env.example`](../.env.example) template to `.env` (or `.env.local` / `.env.development`):
@@ -97,10 +109,11 @@ The platform relies on environment variables for database connections, administr
 
 1. **Start Local PostgreSQL (if using Docker Compose) & Run Migrations:**
 
-   Start the PostgreSQL container and apply the Prisma schema to create application tables:
+   Start the PostgreSQL container, wait until it reports healthy, and apply the Prisma schema to create application tables:
 
    ```bash
-   docker compose up -d db
+   docker compose up -d --wait db
+   npm run preflight:env
    npm run migrate:dev
    ```
 
@@ -144,12 +157,19 @@ If you start `npm run dev` with an **unseeded** database, navigating to `http://
 4. **Step 4 — Guest List Import:** Import a guest list CSV spreadsheet (`CsvImportWizardModal`) to issue invitation codes right away, or skip for later.
 5. **Step 5 — Complete Setup:** Optionally manage wedding party members (`WeddingPartyManagerModal`) and local attractions (`AttractionsManagerModal`), then open `/admin/dashboard`. Once `AppConfig` is initialized, `/api/admin/setup` is sealed against unauthenticated replay attacks (`403 Forbidden`), and unauthenticated `/` requests redirect to `/guest/login`.
 
-### Database-Free Static Showcase Preview (`npm run build:export`)
+### Database-Free Static Showcase Preview (`npm run demo:local` & `npm run build:export`)
 
-To compile and inspect the database-free GitHub Pages showcase locally without PostgreSQL:
+To compile and inspect the database-free GitHub Pages showcase locally without Docker or PostgreSQL in one command:
+
+```bash
+npm run demo:local
+```
+
+`npm run demo:local` ([`scripts/demo-local.mjs`](../scripts/demo-local.mjs)) runs `npm run build:export` when `out/index.html` is missing (pass `--rebuild` to force a fresh export) and serves `out/` at `http://127.0.0.1:4173/` via [`scripts/serve-static-export.mjs`](../scripts/serve-static-export.mjs). You can also run the build and preview steps separately:
 
 ```bash
 npm run build:export
+npm run preview:export
 ```
 
 `npm run build:export` ([`scripts/build-export.mjs`](../scripts/build-export.mjs)) exports static HTML into `out/` (supporting optional `NEXT_PUBLIC_BASE_PATH` subpath prefixes via `resolveShowcasePath` in [`src/lib/basePath.ts`](../src/lib/basePath.ts)). In static export mode, `RootLayoutClient` ([`src/components/layout/RootLayoutClient.tsx`](../src/components/layout/RootLayoutClient.tsx)) enables `DemoProvider` ([`src/components/demo/DemoContext.tsx`](../src/components/demo/DemoContext.tsx)) and `DemoToolbar` ([`src/components/demo/DemoToolbar.tsx`](../src/components/demo/DemoToolbar.tsx)), hydrating `wedding_static_demo_v2` `localStorage` state via `createDemoStore` in [`src/lib/staticDemo/store.ts`](../src/lib/staticDemo/store.ts) from deterministic archetype datasets built by `buildArchetypeSeedData` in [`src/lib/sampleData/builder.ts`](../src/lib/sampleData/builder.ts), intercepting `/api/*` and `/api/admin/*` mutations via `installStaticDemoFetchRouter` in [`src/lib/staticDemo/runtime.ts`](../src/lib/staticDemo/runtime.ts), simulating non-charging card contributions via `SimulatedCardCheckout` (`SIMULATED_TEST_CARDS`) in [`src/features/registry/components/SimulatedCardCheckout.tsx`](../src/features/registry/components/SimulatedCardCheckout.tsx), and rendering `<SetupWizard />` on `/admin/setup` via `AdminSetupPage` in [`src/app/admin/setup/page.tsx`](../src/app/admin/setup/page.tsx). *(Remove `out/` after local inspection so `npm run check:identifiers` and Git status stay clean.)*

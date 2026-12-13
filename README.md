@@ -108,16 +108,30 @@ Requires **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvm
 git clone https://github.com/fderuiter/wedding_website.git
 cd wedding_website
 nvm use
+corepack enable
 npm ci
+npm run setup:local
+npm run dev
+```
+
+`npm run setup:local` copies `.env.example` to `.env` if absent, generates a valid 64-byte scrypt hash for `ADMIN_PASSWORD` (printing the temporary password once), replaces placeholder guest secrets, starts healthy PostgreSQL via `docker compose up -d --wait db`, runs `npm run preflight:env`, and applies Prisma migrations. Open `http://localhost:3000` to complete the First-Run Setup Wizard.
+
+To evaluate the database-free static HTML showcase (`out/`) without Docker or PostgreSQL, run `npm run demo:local` (builds `out/` when missing and serves it at `http://127.0.0.1:4173/`, or run `npm run build:export` followed by `npm run preview:export`; supports optional `NEXT_PUBLIC_BASE_PATH` subpath routing; see [docs/developer-setup.md](./docs/developer-setup.md) for the interactive demo runtime).
+
+<details>
+<summary><strong>Manual Local Setup Steps</strong></summary>
+
+```bash
 cp .env.example .env
-docker compose up -d db
+node scripts/generate-password-hash.mjs "your_password"
+# Paste the generated scrypt hash into ADMIN_PASSWORD in .env
+docker compose up -d --wait db
+npm run preflight:env
 npm run migrate:dev
 npm run dev
 ```
 
-Generate a 64-byte scrypt hash for `ADMIN_PASSWORD` in `.env` using `node scripts/generate-password-hash.mjs "your_password"`, then open `http://localhost:3000` to run the First-Run Setup Wizard.
-
-To build a database-free static HTML showcase (`out/`) with seeded sample archetypes, run `npm run build:export` (supports optional `NEXT_PUBLIC_BASE_PATH` subpath routing; see [docs/developer-setup.md](./docs/developer-setup.md) for the interactive demo runtime).
+</details>
 
 <details>
 <summary><strong>Environment Variables Quick Reference (.env.example)</strong></summary>

@@ -455,7 +455,7 @@ describe('verify-setup-guides contract check', () => {
       readmePath,
       fs
         .readFileSync(readmePath, 'utf8')
-        .replace('\ndocker compose up -d db\n', '\nDB_PASSWORD=wedding123 docker compose up -d db\n')
+        .replace(/\ndocker compose up -d(?: --wait)? db\n/, '\nDB_PASSWORD=wedding123 docker compose up -d --wait db\n')
     );
 
     const errors = verifySetupGuides(tempDir);

@@ -249,8 +249,9 @@ function runBuildExport(targetRoot = rootDir) {
         return;
       }
 
+      let promotedOutDir;
       try {
-        promoteStagedExportOutput(targetRoot, stageDir);
+        promotedOutDir = promoteStagedExportOutput(targetRoot, stageDir);
       } catch (err) {
         console.error('Failed to promote static export output:', err);
         cleanup();
@@ -258,6 +259,8 @@ function runBuildExport(targetRoot = rootDir) {
         return;
       }
       cleanup();
+      console.log(`Static export ready at ${promotedOutDir}`);
+      console.log('Preview locally with: npm run preview:export');
       process.exit(0);
     });
   } catch (error) {

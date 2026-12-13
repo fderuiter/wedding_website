@@ -38,6 +38,7 @@ export interface PreflightResult {
   checkedKeysCount: number;
   composeRequiredGuards: string[];
   issues: PreflightIssue[];
+  warnings: PreflightIssue[];
 }
 
 export interface CliRunResult {
@@ -298,13 +299,19 @@ function resolveInitialPreflightMode(explicitMode?: PreflightMode): PreflightMod
 export function validateOperatorEnv(
   entries: Map<string, ParsedDotenvEntry>,
   options: PreflightValidationOptions = {}
-): { issues: PreflightIssue[]; composeRequiredGuards: string[]; mode: PreflightMode } {
+): {
+  issues: PreflightIssue[];
+  warnings: PreflightIssue[];
+  composeRequiredGuards: string[];
+  mode: PreflightMode;
+} {
   const target: PreflightTarget = options.target ?? 'compose';
   const composeRequiredGuards =
     target === 'compose' && options.composeContent
       ? extractComposeRequiredGuards(options.composeContent)
       : [];
   const issues: PreflightIssue[] = [];
+  const warnings: PreflightIssue[] = [];
 
   const getVal = (key: string): string | undefined => resolveEffectiveValue(entries.get(key), target);
 
@@ -553,6 +560,13 @@ export function validateOperatorEnv(
       message: 'ADMIN_PASSWORD must not use a repository placeholder, build fallback, or E2E test hash in production.',
       remediation: 'Generate a unique production hash via: node scripts/generate-password-hash.mjs "<your-strong-password>"',
     });
+  } else if (effectiveMode === 'development' && BLOCKED_PROD_ADMIN_HASHES.has(adminPassword)) {
+    warnings.push({
+      key: 'ADMIN_PASSWORD',
+      rule: 'placeholder-admin-hash-dev',
+      message: 'ADMIN_PASSWORD uses a placeholder hash that blocks First-Run Setup Wizard and admin login.',
+      remediation: 'Run "npm run setup:local" or generate a hash via: node scripts/generate-password-hash.mjs "<your-password>"',
+    });
   }
 
   // 5. GUEST_PASSCODE (non-empty & non-default/placeholder in production)
@@ -762,7 +776,7 @@ export function validateOperatorEnv(
     });
   }
 
-  return { issues, composeRequiredGuards, mode: effectiveMode };
+  return { issues, warnings, composeRequiredGuards, mode: effectiveMode };
 }
 
 export function runEnvPreflightFile(options: {
@@ -803,6 +817,7 @@ export function runEnvPreflightFile(options: {
               'Copy .env.example to .env or .env.local (`cp .env.example .env`), or pass `--env-file <path>`.',
           },
         ],
+        warnings: [],
       };
     }
 
@@ -831,6 +846,7 @@ export function runEnvPreflightFile(options: {
               'Copy .env.example to .env or .env.local (`cp .env.example .env`), or pass `--env-file <path>`.',
           },
         ],
+        warnings: [],
       };
     }
 
@@ -866,12 +882,13 @@ export function runEnvPreflightFile(options: {
             remediation: 'Run from the repository root containing docker-compose.yml, pass `--compose-file <path>`, or pass `--no-compose` for host/standalone checks.',
           },
         ],
+        warnings: [],
       };
     }
     composeContent = fs.readFileSync(composePath, 'utf8');
   }
 
-  const { issues, composeRequiredGuards, mode: effectiveMode } = validateOperatorEnv(entries, {
+  const { issues, warnings, composeRequiredGuards, mode: effectiveMode } = validateOperatorEnv(entries, {
     target,
     mode: initialMode,
     composeContent,
@@ -885,6 +902,7 @@ export function runEnvPreflightFile(options: {
     checkedKeysCount: entries.size,
     composeRequiredGuards,
     issues,
+    warnings,
   };
 }
 
@@ -907,6 +925,15 @@ function formatUsageText(): string {
 }
 
 export function formatPreflightReport(result: PreflightResult): string {
+  const warningLines: string[] = [];
+  if (result.warnings.length > 0) {
+    warningLines.push('', `⚠️  Warnings (${result.warnings.length}):`);
+    for (const warning of result.warnings) {
+      warningLines.push(`  - [${warning.key}] ${warning.message}`);
+      warningLines.push(`    Remediation: ${warning.remediation}`);
+    }
+  }
+
   if (result.ok) {
     const composeNote =
       result.target === 'compose'
@@ -914,7 +941,8 @@ export function formatPreflightReport(result: PreflightResult): string {
         : '';
     const rulesLabel =
       result.mode === 'production' ? 'production secret rules' : 'development env rules';
-    return `✅ Environment preflight passed for "${result.envFilePath}" [target=${result.target}] [mode=${result.mode}]: ${result.checkedKeysCount} variable(s) verified against ${rulesLabel}${composeNote}.`;
+    const summary = `✅ Environment preflight passed for "${result.envFilePath}" [target=${result.target}] [mode=${result.mode}]: ${result.checkedKeysCount} variable(s) verified against ${rulesLabel}${composeNote}.`;
+    return [summary, ...warningLines].join('\n');
   }
 
   const lines: string[] = [
@@ -927,6 +955,7 @@ export function formatPreflightReport(result: PreflightResult): string {
     lines.push(`    Remediation: ${issue.remediation}`);
   }
 
+  lines.push(...warningLines);
   return lines.join('\n');
 }
 
