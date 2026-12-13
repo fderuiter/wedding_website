@@ -214,6 +214,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   let effectiveMessage: string | null | undefined = message;
   let effectiveAddressFields = buildOptionalAddressFields(parseResult.data);
   let effectiveAmount = amount;
+  let effectiveUnitCount: number | null | undefined = unitCount;
   let effectiveCoverFee = isPayableGroupGift && !paymentIntentId ? false : Boolean(coverFee);
 
   let stripePaymentIntentId: string | null = null;
@@ -272,6 +273,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     effectiveEmail = mapped.email;
     effectiveCode = mapped.code;
     effectiveMessage = mapped.message;
+    effectiveUnitCount = mapped.unitCount ?? unitCount;
     effectiveAddressFields = mapped.addressFields;
   }
 
@@ -289,7 +291,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     name: effectiveName,
     email: effectiveEmail,
     amount: effectiveAmount,
-    ...(unitCount !== undefined ? { unitCount } : {}),
+    ...(effectiveUnitCount !== undefined ? { unitCount: effectiveUnitCount } : {}),
     code: effectiveCode,
     message: effectiveMessage,
     coverFee: effectiveCoverFee,
@@ -326,7 +328,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
         name: notificationName,
         email: notificationEmail,
         amount: effectiveAmount,
-        ...(unitCount !== undefined ? { unitCount } : {}),
+        ...(effectiveUnitCount !== undefined ? { unitCount: effectiveUnitCount } : {}),
         message: effectiveMessage,
         coverFee: effectiveCoverFee,
         stripePaymentIntentId,

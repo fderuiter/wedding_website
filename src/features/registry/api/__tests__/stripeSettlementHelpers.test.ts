@@ -649,5 +649,48 @@ describe('stripeSettlementHelpers', () => {
         })
       ).not.toThrow();
     });
+
+    it('round-trips positive integer unitCount through Stripe metadata and safely ignores legacy or malformed values', () => {
+      const serialized = serializeStripePaymentIntentMetadata({
+        itemId: 'phys-1',
+        itemName: 'Ceramic Dinnerware Set',
+        baseAmount: 240,
+        feeAmount: 6,
+        coverFee: true,
+        totalChargeAmount: 246,
+        unitCount: 2,
+        contributorName: 'Jordan Lee',
+        contributorEmail: 'jordan@example.com',
+      });
+      expect(serialized.unitCount).toBe('2');
+
+      const parsed = mapStripeMetadataToContributor(serialized, { trimIdentity: true });
+      expect(parsed.unitCount).toBe(2);
+
+      // Clearing unitCount with null serializes an empty string and parses back as undefined
+      const cleared = serializeStripePaymentIntentMetadata({
+        itemId: 'phys-1',
+        itemName: 'Ceramic Dinnerware Set',
+        baseAmount: 150,
+        feeAmount: 0,
+        coverFee: false,
+        totalChargeAmount: 150,
+        unitCount: null,
+      });
+      expect(cleared.unitCount).toBe('');
+      expect(mapStripeMetadataToContributor(cleared, { trimIdentity: true }).unitCount).toBeUndefined();
+
+      // Legacy metadata lacking unitCount or containing invalid values parses as undefined
+      for (const rawUnitCount of [undefined, '', '   ', '0', '-2', '1.5', '2px', 'NaN']) {
+        const mapped = mapStripeMetadataToContributor(
+          {
+            contributorName: 'Legacy Guest',
+            ...(rawUnitCount !== undefined ? { unitCount: rawUnitCount } : {}),
+          },
+          { trimIdentity: true }
+        );
+        expect(mapped.unitCount).toBeUndefined();
+      }
+    });
   });
 });

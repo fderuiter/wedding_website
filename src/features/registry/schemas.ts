@@ -485,6 +485,12 @@ export const PaymentIntentRequestSchema = z.object({
   amount: z.coerce
     .number({ message: 'Contribution amount must be a positive number.' })
     .positive('Contribution amount must be a positive number.'),
+  unitCount: z.coerce
+    .number({ message: 'Unit count must be a positive integer.' })
+    .int('Unit count must be a positive integer.')
+    .positive('Unit count must be a positive integer.')
+    .nullable()
+    .optional(),
   coverFee: z.boolean().optional().default(false),
   paymentIntentId: z.string().trim().optional(),
   clientSecret: z.string().trim().optional(),

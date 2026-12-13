@@ -3292,5 +3292,46 @@ describe('RegistryItemCard Component', () => {
       });
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
+
+    it('does not render Retry Payment Setup button on HTTP 403 access errors and keeps Submit disabled', async () => {
+      const cardOnlyFund: RegistryItem = {
+        ...dualModeCashFund,
+        id: 'passcode-403-no-retry-fund',
+        paymentHandleType: null,
+        paymentHandle: null,
+      };
+      const server403Message =
+        'Please sign in with the wedding passcode or verify your household invitation code before making a card contribution.';
+
+      (apiClient.post as jest.Mock).mockImplementation((url: string) => {
+        if (url === '/api/registry/payment-intent') {
+          return Promise.reject(new ApiError(403, server403Message));
+        }
+        return Promise.resolve({});
+      });
+
+      render(
+        <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={cardOnlyFund}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+              cardCheckoutEnabled={true}
+              stripePublishableKey="pk_test_51MockValidPublishableKey1234567890"
+              giftAccessTier="PASSCODE_GUESTS"
+            />
+          </Overlay>
+        </GuestSessionProvider>
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '$100' }));
+
+      const alertMessage = await screen.findByRole('alert');
+      expect(alertMessage).toHaveTextContent(server403Message);
+      expect(screen.getByTestId('submission-error-passcode-signin-link')).toBeInTheDocument();
+      expect(screen.queryByTestId('retry-payment-setup-button')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Submit Contribution' })).toBeDisabled();
+    });
   });
 });

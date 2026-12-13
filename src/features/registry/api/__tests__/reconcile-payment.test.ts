@@ -411,4 +411,82 @@ describe('POST /api/registry/payment-intent/reconcile', () => {
     expect(allowedRes.status).toBe(200);
     expect(registryService.contributeToItem).toHaveBeenCalledTimes(1);
   });
+
+  it('propagates unitCount from Stripe PaymentIntent metadata to contributeToItem and notifications during redirect reconciliation', async () => {
+    const physicalGroupItem = {
+      ...baseItem,
+      id: 'phys-dinnerware-reconcile',
+      name: 'Ceramic Dinnerware Set',
+      price: 120,
+      quantity: 6,
+      itemType: 'PHYSICAL',
+      isGroupGift: true,
+      amountContributed: 0,
+    };
+    (registryService.getItemById as jest.Mock).mockResolvedValueOnce(physicalGroupItem);
+    mockPaymentIntentsRetrieve.mockResolvedValueOnce({
+      id: 'pi_reconcile_units_2',
+      client_secret: 'pi_reconcile_units_2_secret',
+      status: 'succeeded',
+      currency: 'usd',
+      amount: 24000,
+      amount_received: 24000,
+      metadata: {
+        itemId: 'phys-dinnerware-reconcile',
+        baseAmount: '240.00',
+        coverFee: 'false',
+        unitCount: '2',
+        contributorName: 'Jordan Lee',
+        contributorEmail: 'jordan@example.com',
+      },
+    });
+    (registryService.contributeToItem as jest.Mock).mockResolvedValueOnce({
+      ...physicalGroupItem,
+      amountContributed: 240,
+      contributors: [
+        {
+          id: 'contrib-units-2',
+          name: 'Jordan Lee',
+          email: 'jordan@example.com',
+          amount: 240,
+          unitCount: 2,
+          stripePaymentIntentId: 'pi_reconcile_units_2',
+        },
+      ],
+    });
+
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentIntentId: 'pi_reconcile_units_2',
+          clientSecret: 'pi_reconcile_units_2_secret',
+          itemId: 'phys-dinnerware-reconcile',
+        }),
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(registryService.contributeToItem).toHaveBeenCalledWith(
+      'phys-dinnerware-reconcile',
+      expect.objectContaining({
+        name: 'Jordan Lee',
+        amount: 240,
+        unitCount: 2,
+        stripePaymentIntentId: 'pi_reconcile_units_2',
+      })
+    );
+    expect(dispatchContributionNotifications).toHaveBeenCalledWith(
+      expect.objectContaining({
+        itemId: 'phys-dinnerware-reconcile',
+        contribution: expect.objectContaining({
+          name: 'Jordan Lee',
+          amount: 240,
+          unitCount: 2,
+          stripePaymentIntentId: 'pi_reconcile_units_2',
+        }),
+      })
+    );
+  });
 });
