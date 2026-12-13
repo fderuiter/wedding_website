@@ -87,7 +87,7 @@ describe('ProjectInfo Page', () => {
     expect(screen.queryByTestId('project-info-showcase-links')).not.toBeInTheDocument();
   });
 
-  it('renders all external links with accessible new tab warnings and links CONTRIBUTING.md to .github/CONTRIBUTING.md', () => {
+  it('renders all external links with accessible new tab warnings and links CONTRIBUTING.md to root CONTRIBUTING.md', () => {
     render(<ProjectInfo />);
 
     const externalLinks = [
@@ -109,7 +109,7 @@ describe('ProjectInfo Page', () => {
       },
       {
         name: /contributing\.md \(opens in a new tab\)/i,
-        href: 'https://github.com/fderuiter/wedding_website/blob/main/.github/CONTRIBUTING.md',
+        href: 'https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md',
       },
       {
         name: /^github \(opens in a new tab\)$/i,

@@ -115,6 +115,6 @@ All new utility functions placed in the global `src/utils/` folder must follow t
 
 ## Code of Conduct
 
-Basically, don't be a jerk. Treat everyone with respect. If you see someone violating this simple rule, let me know.
+Participation in this project is governed by the [Code of Conduct](../CODE_OF_CONDUCT.md). Please review it before participating, and report unacceptable behavior using the contact channel listed there.
 
 Thanks again for helping out!

@@ -1,0 +1,21 @@
+{
+  "description": "Self-hosted wedding website & gift registry built with Next.js, TypeScript, Prisma, and PostgreSQL. Includes RSVP, seating chart, 3D heart, and Docker deploy.",
+  "topics": [
+    "wedding-website",
+    "self-hosted",
+    "nextjs",
+    "typescript",
+    "prisma",
+    "postgresql",
+    "docker",
+    "open-source",
+    "rsvp",
+    "gift-registry",
+    "seating-chart",
+    "tailwindcss",
+    "react-three-fiber",
+    "agpl-3-0"
+  ],
+  "has_issues": true,
+  "has_discussions": true
+}

@@ -116,6 +116,7 @@ jobs:
           skip-next-typegen: 'true'
 
       - name: Run Unified Static Quality Checks
+        timeout-minutes: 5
         run: npm run check:static -- --skip-doc-sync --skip-action-pins
 
       - name: Security Dependency Audit
@@ -570,8 +571,10 @@ jobs:
         timeout-minutes: 10
         run: npm run build
       - name: Verify Standalone Output Portability
+        timeout-minutes: 3
         run: npm run check:standalone -- --standalone-only
       - name: Run Standalone Execution Smoke Test
+        timeout-minutes: 5
         run: npm run test:standalone
       - name: Upload Next.js Build Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -604,6 +607,7 @@ jobs:
           skip-next-typegen: 'true'
 
       - name: Set up Docker Buildx
+        timeout-minutes: 3
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Expose GitHub Runtime for BuildKit Cache
@@ -629,6 +633,7 @@ jobs:
             buildkit-next-amd64-${{ hashFiles('package-lock.json') }}-
 
       - name: Hydrate BuildKit Cache Mounts (amd64)
+        timeout-minutes: 5
         env:
           TARGET_PLATFORM: linux/amd64
           MOUNT_CACHE_DIR: /tmp/buildkit-mounts
@@ -723,6 +728,7 @@ jobs:
           exit-code: '1'
 
       - name: Run OCI Container & Clean Database Smoke Test
+        timeout-minutes: 10
         env:
           SKIP_IMAGE_BUILD: 'true'
           GHA_CACHE_SCOPE: app-amd64
@@ -745,6 +751,7 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Set up Docker Buildx
+        timeout-minutes: 3
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Expose GitHub Runtime for BuildKit Cache
@@ -770,6 +777,7 @@ jobs:
             buildkit-next-arm64-${{ hashFiles('package-lock.json') }}-
 
       - name: Hydrate BuildKit Cache Mounts (arm64)
+        timeout-minutes: 5
         env:
           TARGET_PLATFORM: linux/arm64
           MOUNT_CACHE_DIR: /tmp/buildkit-mounts
@@ -864,6 +872,7 @@ jobs:
           exit-code: '1'
 
       - name: Run Native ARM64 OCI Container & Clean Database Smoke Test
+        timeout-minutes: 10
         env:
           SKIP_IMAGE_BUILD: 'true'
           GHA_CACHE_SCOPE: app-arm64
@@ -905,6 +914,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-next-export-${{ needs.changes.outputs.demo_base_path }}-${{ hashFiles('package-lock.json') }}-
       - name: Build static HTML showcase
+        timeout-minutes: 10
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ needs.changes.outputs.demo_base_path }}
         run: |
@@ -932,6 +942,7 @@ jobs:
         timeout-minutes: 8
         uses: ./.github/actions/setup-playwright
       - name: Audit static HTML showcase runtime and WCAG 2.2 AA accessibility
+        timeout-minutes: 10
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ needs.changes.outputs.demo_base_path }}
         run: npm run test:e2e:static
@@ -1004,6 +1015,7 @@ jobs:
         timeout-minutes: 8
         uses: ./.github/actions/setup-playwright
       - name: Migrate & Seed Test Database
+        timeout-minutes: 5
         env:
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
           ADMIN_PASSWORD: scrypt:d2VkZGluZy1lMmUtc2FsdA==:q++ok9TyDBa8bSKUlVR+j/tjiVTGj95CWT5HK8KkpIHzWRnv2t2hAhDz2PkdPUDsMO+ulGpXGCFQAqDKwK7Lxw==
@@ -1011,6 +1023,7 @@ jobs:
           npx prisma migrate deploy
           npm run db:seed
       - name: Run e2e tests
+        timeout-minutes: 15
         env:
           DATABASE_URL: postgresql://wedding:wedding123@localhost:5432/wedding_test?schema=public
           ADMIN_PASSWORD: scrypt:d2VkZGluZy1lMmUtc2FsdA==:q++ok9TyDBa8bSKUlVR+j/tjiVTGj95CWT5HK8KkpIHzWRnv2t2hAhDz2PkdPUDsMO+ulGpXGCFQAqDKwK7Lxw==
@@ -1277,6 +1290,7 @@ jobs:
         timeout-minutes: 8
         uses: ./.github/actions/setup-playwright
       - name: Verify unified GitHub Pages showcase bundle
+        timeout-minutes: 10
         env:
           PAGES_BASE_PATH: ${{ needs.changes.outputs.portal_base_path }}
         run: npm run pages:verify

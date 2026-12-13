@@ -7,8 +7,10 @@ WORKDIR /app
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean && \
-    apt-get update && apt-get upgrade -y --no-install-recommends && \
-    apt-get install -y --no-install-recommends \
+    set -- -o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Dpkg::Use-Pty=0 && \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" update && \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" upgrade -y --no-install-recommends && \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" install -y --no-install-recommends \
     openssl \
     ca-certificates \
     binutils && \
@@ -22,7 +24,7 @@ WORKDIR /opt/prisma-cli
 COPY docker/prisma-cli/package.json docker/prisma-cli/package-lock.json docker/prisma-cli/engine-digests.json ./
 COPY docker/prisma-cli/stubs ./stubs
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
-    npm ci --ignore-scripts --install-links --omit=dev --no-audit --no-fund && \
+    npm ci --ignore-scripts --install-links --omit=dev --no-audit --no-fund --fetch-timeout=30000 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=15000 && \
     PLATFORM="$(node -p 'process.arch === "x64" ? "linux/amd64" : process.arch === "arm64" ? "linux/arm64" : ""')" && \
     [ -n "$PLATFORM" ] && \
     BINARY_NAME="$(node -p 'require("./engine-digests.json").platforms[process.argv[1]].binaryName' "$PLATFORM")" && \
@@ -40,7 +42,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
         (async () => { \
           for (let attempt = 1; attempt <= 3; attempt++) { \
             try { \
-              const res = await fetch(url); \
+              const res = await fetch(url, { signal: AbortSignal.timeout(30_000) }); \
               if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`); \
               fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer())); \
               return; \
@@ -117,7 +119,7 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
 FROM base AS builder
 COPY package.json package-lock.json .npmrc ./
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
-    npm ci --ignore-scripts
+    npm ci --ignore-scripts --fetch-timeout=30000 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=15000
 
 COPY prisma ./prisma
 COPY prisma.config.ts next.config.ts postcss.config.mjs tsconfig.json tsconfig.build.json ./
@@ -128,7 +130,7 @@ COPY scripts/generate-password-hash.mjs ./scripts/generate-password-hash.mjs
 
 # Generate Prisma Client once and build standalone Next.js output without linters or doc generators
 RUN --mount=type=cache,target=/app/.next/cache,sharing=locked \
-    npm run build:docker && \
+    NEXT_TELEMETRY_DISABLED=1 npm run build:docker && \
     rm -rf \
       /app/public/mockServiceWorker.js \
       /app/.next/standalone/public/mockServiceWorker.js \
@@ -170,8 +172,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     : "${RUNNER_APT_EPOCH}" && \
     rm -f /etc/apt/apt.conf.d/docker-clean && \
-    apt-get update && apt-get upgrade -y --no-install-recommends && \
-    apt-get install -y --no-install-recommends \
+    set -- -o Acquire::ForceIPv4=true -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Dpkg::Use-Pty=0 && \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" update && \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" upgrade -y --no-install-recommends && \
+    DEBIAN_FRONTEND=noninteractive apt-get "$@" install -y --no-install-recommends \
     openssl \
     ca-certificates \
     tini \
