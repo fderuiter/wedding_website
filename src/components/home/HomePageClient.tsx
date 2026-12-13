@@ -852,6 +852,7 @@ export default function HomePageClient({
                         <ThemedHeartBackdrop
                           sceneStyle={heartShowcaseSceneStyle}
                           variant="card"
+                          isPaused
                         />
                         <div className="relative z-10 w-44 h-44 sm:w-48 sm:h-48 flex items-center justify-center">
                           {activeScene3d.asset === 'extruded-heart' ? (

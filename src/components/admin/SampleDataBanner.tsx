@@ -138,10 +138,10 @@ export function SampleDataBanner() {
     >
       <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="flex items-center space-x-3 text-sm">
-          <span className="flex h-3 w-3 relative">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500"></span>
-          </span>
+          <span
+            aria-hidden="true"
+            className="inline-flex h-3 w-3 shrink-0 rounded-full bg-amber-500 ring-2 ring-amber-400/50 dark:ring-amber-400/40"
+          />
           <div>
             <span className="font-bold">Sample Data Active:</span>{' '}
             <span>

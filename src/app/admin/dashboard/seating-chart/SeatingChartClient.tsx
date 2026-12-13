@@ -1460,7 +1460,7 @@ function SeatingChartAdminContent() {
             <div className="flex items-center gap-2 text-xs" aria-live="polite">
               {matchingGuestCount > 0 ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
-                  <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                  <span aria-hidden="true" className="w-2 h-2 rounded-full bg-amber-600 dark:bg-amber-400"></span>
                   Found {matchingGuestCount} match{matchingGuestCount === 1 ? '' : 'es'} ({matchingSeatedCount} seated, {matchingUnassignedCount} unassigned)
                 </span>
               ) : (
@@ -1478,7 +1478,7 @@ function SeatingChartAdminContent() {
             politeness="polite"
             className="p-4 bg-blue-50 border border-blue-200 text-blue-800 text-xs rounded-xl flex items-center gap-2"
           >
-            <span className="w-2 h-2 rounded-full bg-blue-600 animate-ping"></span>
+            <span aria-hidden="true" className="w-2 h-2 rounded-full bg-blue-600 dark:bg-blue-400"></span>
             Loading floorplan tables and guest list...
           </LiveStatusRegion>
         )}
