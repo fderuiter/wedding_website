@@ -1,6 +1,6 @@
 'use client';
 
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
@@ -59,7 +59,7 @@ const ProjectInfo = () => {
     <MotionProvider>
       <div className="min-h-screen bg-[var(--color-background)] text-[var(--color-foreground)] selection:bg-primary selection:text-[var(--color-text-on-primary)] dark:selection:bg-primary pb-24">
         {/* Hero Section */}
-        <motion.div
+        <m.div
           className="max-w-3xl mx-auto text-center py-20 px-4"
           initial="hidden"
           whileInView="visible"
@@ -114,10 +114,10 @@ const ProjectInfo = () => {
               </AccessibleExternalLink>
             </nav>
           )}
-        </motion.div>
+        </m.div>
 
         {/* Features & Tech Stack */}
-        <motion.div
+        <m.div
           className="max-w-5xl mx-auto grid md:grid-cols-2 gap-10 px-4"
           initial="hidden"
           whileInView="visible"
@@ -147,10 +147,10 @@ const ProjectInfo = () => {
               ))}
             </ul>
           </div>
-        </motion.div>
+        </m.div>
 
         {/* Architecture & Structure */}
-        <motion.div
+        <m.div
           className="max-w-4xl mx-auto mt-16 px-4"
           initial="hidden"
           whileInView="visible"
@@ -169,7 +169,7 @@ const ProjectInfo = () => {
               <li><strong>Open Source:</strong> Distributed under the GNU AGPLv3 license.</li>
             </ul>
           </div>
-        </motion.div>
+        </m.div>
 
         {/* Deployment & Contribution */}
         <div className="max-w-4xl mx-auto mt-12 px-4 grid md:grid-cols-2 gap-8">

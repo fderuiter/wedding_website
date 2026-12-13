@@ -33,63 +33,68 @@ jest.mock('framer-motion', () => {
     'custom'
   ];
 
+  const motionProxy = new Proxy(
+    {
+      create: (tag: string) =>
+        function MotionCreateMock({
+          children,
+          style,
+          ref,
+          ...props
+        }: Record<string, unknown> & {
+          children?: React.ReactNode;
+          style?: Record<string, unknown>;
+          ref?: React.Ref<unknown>;
+        }) {
+          const filteredProps = Object.keys(props).reduce((acc, key) => {
+            if (!framerMotionProps.includes(key)) {
+              acc[key] = props[key];
+            }
+            return acc;
+          }, {} as Record<string, unknown>);
+          if (style) {
+            const {
+              transformPerspective: _tp,
+              rotateX: _rx,
+              rotateY: _ry,
+              ...restStyle
+            } = style;
+            filteredProps.style = restStyle;
+          }
+          return React.createElement(tag, { ref, ...filteredProps }, children);
+        },
+    },
+    {
+      get: (target, tag) => {
+        if (tag in target) {
+          return target[tag as keyof typeof target];
+        }
+        return function MotionProxyMock({
+          children,
+          ref,
+          ...props
+        }: Record<string, unknown> & {
+          children?: React.ReactNode;
+          ref?: React.Ref<unknown>;
+        }) {
+          const filteredProps = Object.keys(props).reduce((acc, key) => {
+            if (!framerMotionProps.includes(key)) {
+              acc[key] = props[key];
+            }
+            return acc;
+          }, {} as Record<string, unknown>);
+          return React.createElement(tag as string, { ref, ...filteredProps }, children);
+        };
+      },
+    }
+  );
+
   return {
     __esModule: true,
-    motion: new Proxy(
-      {
-        create: (tag: string) =>
-          function MotionCreateMock({
-            children,
-            style,
-            ref,
-            ...props
-          }: Record<string, unknown> & {
-            children?: React.ReactNode;
-            style?: Record<string, unknown>;
-            ref?: React.Ref<unknown>;
-          }) {
-            const filteredProps = Object.keys(props).reduce((acc, key) => {
-              if (!framerMotionProps.includes(key)) {
-                acc[key] = props[key];
-              }
-              return acc;
-            }, {} as Record<string, unknown>);
-            if (style) {
-              const {
-                transformPerspective: _tp,
-                rotateX: _rx,
-                rotateY: _ry,
-                ...restStyle
-              } = style;
-              filteredProps.style = restStyle;
-            }
-            return React.createElement(tag, { ref, ...filteredProps }, children);
-          },
-      },
-      {
-        get: (target, tag) => {
-          if (tag in target) {
-            return target[tag as keyof typeof target];
-          }
-          return function MotionProxyMock({
-            children,
-            ref,
-            ...props
-          }: Record<string, unknown> & {
-            children?: React.ReactNode;
-            ref?: React.Ref<unknown>;
-          }) {
-            const filteredProps = Object.keys(props).reduce((acc, key) => {
-              if (!framerMotionProps.includes(key)) {
-                acc[key] = props[key];
-              }
-              return acc;
-            }, {} as Record<string, unknown>);
-            return React.createElement(tag as string, { ref, ...filteredProps }, children);
-          };
-        },
-      }
-    ),
+    m: motionProxy,
+    motion: motionProxy,
+    LazyMotion: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    domAnimation: {},
     AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     useMotionValue: (initial: number) => ({
       get: () => initial,

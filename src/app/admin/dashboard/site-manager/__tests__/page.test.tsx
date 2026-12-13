@@ -9,16 +9,20 @@ expect.extend(toHaveNoViolations);
 
 jest.mock('framer-motion', () => {
   const React = jest.requireActual('react');
+  const motionProxy = new Proxy({}, {
+    get: (_target, tag) => {
+      function MotionComponent({ children, ref, ...props }: any) {
+        return React.createElement(tag as string, { ref, ...props }, children);
+      }
+      return MotionComponent;
+    },
+  });
   return {
     __esModule: true,
-    motion: new Proxy({}, {
-      get: (_target, tag) => {
-        function MotionComponent({ children, ref, ...props }: any) {
-          return React.createElement(tag as string, { ref, ...props }, children);
-        }
-        return MotionComponent;
-      },
-    }),
+    m: motionProxy,
+    motion: motionProxy,
+    LazyMotion: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    domAnimation: {},
     AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   };
 });

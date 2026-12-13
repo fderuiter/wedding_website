@@ -3,8 +3,8 @@ import RegistryItemProgressBar from '../RegistryItemProgressBar';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 
 jest.mock('@/hooks/useReducedMotion');
-jest.mock('framer-motion', () => ({
-  motion: {
+jest.mock('framer-motion', () => {
+  const motionTags = {
     div: ({ children, transition, className }: any) => (
       <div
         className={className}
@@ -14,8 +14,14 @@ jest.mock('framer-motion', () => ({
         {children}
       </div>
     ),
-  },
-}));
+  };
+  return {
+    m: motionTags,
+    motion: motionTags,
+    LazyMotion: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    domAnimation: {},
+  };
+});
 
 const mockUseReducedMotion = useReducedMotion as jest.MockedFunction<typeof useReducedMotion>;
 

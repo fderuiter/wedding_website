@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
@@ -432,7 +432,7 @@ export default function HomePageClient({
         const cleanedStory = cleanOptionalSetupText(config.storyText);
         const storyParagraphs = splitParagraphs(cleanedStory || starterCopy.storyText);
         return (
-          <motion.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+          <m.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
             <h2 className="text-center type-h2 text-primary">{feature.title || 'Our Story'}</h2>
             {storyParagraphs.length > 0 ? (
               storyParagraphs.map((paragraph, i) => (
@@ -441,7 +441,7 @@ export default function HomePageClient({
             ) : (
               <p className="text-center text-gray-600 dark:text-gray-300">Story details coming soon...</p>
             )}
-          </motion.section>
+          </m.section>
         );
       }
       case 'details': {
@@ -454,7 +454,7 @@ export default function HomePageClient({
           const showRespondAction = !isAdminPreview && !hasDraftContent;
           return (
             <div key={feature.id} id="schedule" className="scroll-mt-24">
-              <motion.div id={innerSectionId} initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+              <m.div id={innerSectionId} initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
                 <InteractiveTimeline
                   events={contentNodes}
                   timezone={config.timezone}
@@ -488,7 +488,7 @@ export default function HomePageClient({
                     ) : undefined
                   }
                 />
-              </motion.div>
+              </m.div>
             </div>
           );
         }
@@ -496,15 +496,15 @@ export default function HomePageClient({
         const detailsNode = logisticsNodes.find(n => n.ceremonyTitle);
         if (!detailsNode) return (
           <div key={feature.id} id="schedule" className="scroll-mt-24">
-            <motion.section id={innerSectionId} className="px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+            <m.section id={innerSectionId} className="px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
               <h2 className="text-center type-h2 text-primary mb-10">{feature.title || 'Wedding Day Details'}</h2>
               <div className="text-center text-gray-600 dark:text-gray-300">Details coming soon...</div>
-            </motion.section>
+            </m.section>
           </div>
         );
         return (
           <div key={feature.id} id="schedule" className="scroll-mt-24">
-            <motion.section id={innerSectionId} className="px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+            <m.section id={innerSectionId} className="px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
               <h2 className="text-center type-h2 text-primary mb-10">{feature.title || 'Wedding Day Details'}</h2>
               <div className="mx-auto grid max-w-5xl gap-10 md:grid-cols-2">
                 <div className="rounded-2xl border border-primary dark:border-primary bg-white dark:bg-gray-800 p-8 shadow-[var(--shadow-lg)] transition-transform hover:scale-[1.02]" style={{ boxShadow: 'var(--shadow-lg)' }}>
@@ -524,7 +524,7 @@ export default function HomePageClient({
                   </ul>
                 </div>
               </div>
-            </motion.section>
+            </m.section>
           </div>
         );
       }
@@ -544,7 +544,7 @@ export default function HomePageClient({
             ? initialVenueCoords
             : { latitude: config.latitude, longitude: config.longitude };
         return (
-          <motion.section key={feature.id} id={feature.id} className="mx-auto max-w-5xl space-y-8 px-4 py-20 text-center sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+          <m.section key={feature.id} id={feature.id} className="mx-auto max-w-5xl space-y-8 px-4 py-20 text-center sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
             <h2 className="type-h2 text-primary">{accNode?.title || feature.title || 'Accommodations'}</h2>
             {accNode?.description && (
               <p className="mx-auto max-w-xl type-body">{accNode.description}</p>
@@ -570,7 +570,7 @@ export default function HomePageClient({
             ) : !accNode?.description ? (
               <div className="text-center text-gray-600 dark:text-gray-300">Accommodation details coming soon...</div>
             ) : null}
-          </motion.section>
+          </m.section>
         );
       }
       case 'venue': {
@@ -590,7 +590,7 @@ export default function HomePageClient({
         const venueParagraphs = splitParagraphs(cleanOptionalSetupText(config.venueDescription));
 
         return (
-          <motion.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 text-center sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+          <m.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 text-center sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
             <h2 className="type-h2 text-primary">{feature.title || 'About Our Venue'}</h2>
             {hasVenueLocationSummary && (
               <div
@@ -625,7 +625,7 @@ export default function HomePageClient({
             ) : !hasVenueLocationSummary ? (
               <div className="text-center text-gray-600 dark:text-gray-300">Venue details coming soon...</div>
             ) : null}
-          </motion.section>
+          </m.section>
         );
       }
       case 'travel': {
@@ -634,7 +634,7 @@ export default function HomePageClient({
         const hasTravelContent = travelParagraphs.length > 0 || travelNodes.length > 0;
         const isAttractionsEnabled = isFeatureEnabled('attractions', config.modules);
         return (
-          <motion.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 text-center sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+          <m.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 text-center sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
             <h2 className="type-h2 text-primary">{feature.title || 'Travel & Things to Do'}</h2>
             {travelParagraphs.length > 0 && (
               <div className="space-y-4">
@@ -675,7 +675,7 @@ export default function HomePageClient({
                 </Link>
               </div>
             )}
-          </motion.section>
+          </m.section>
         );
       }
       case 'faq':
@@ -683,7 +683,7 @@ export default function HomePageClient({
           return null;
         }
         return (
-          <motion.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+          <m.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
             <h2 className="text-center type-h2 text-primary mb-8">{feature.title || 'Questions You Probably Have'}</h2>
             {visibleFaqNodes.length === 0 && isAdminPreview ? (
               <div
@@ -700,16 +700,16 @@ export default function HomePageClient({
             ) : (
               <FaqAccordion faqs={visibleFaqNodes as FAQItemInput[]} />
             )}
-          </motion.section>
+          </m.section>
         );
       case 'custom':
         return (
-          <motion.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
+          <m.section key={feature.id} id={feature.id} className="mx-auto max-w-3xl space-y-8 px-4 py-20 sm:px-6 lg:px-8" initial="hidden" whileInView="visible" viewport={{ once: true }} variants={fadeUp} custom={index * 0.1}>
             <h2 className="text-center type-h2 text-primary">{feature.title}</h2>
             {feature.content?.split('\n\n').map((paragraph: string, i: number) => (
               <p key={i} className="type-body">{paragraph}</p>
             ))}
-          </motion.section>
+          </m.section>
         );
       default:
         return null;
@@ -792,14 +792,14 @@ export default function HomePageClient({
                   className="mb-6 h-16 w-auto object-contain"
                 />
               )}
-              <motion.h1 className="mb-6 type-display text-transparent bg-clip-text bg-gradient-to-r from-primary to-secondary" variants={fadeUp} initial="hidden" animate="visible" custom={0}>
+              <m.h1 className="mb-6 type-display text-transparent bg-clip-text bg-gradient-to-r from-primary to-secondary" variants={fadeUp} initial="hidden" animate="visible" custom={0}>
                 {resolvedHeroTitle}
-              </motion.h1>
-              <motion.p className="mb-4 type-body" variants={fadeUp} initial="hidden" animate="visible" custom={1}>
+              </m.h1>
+              <m.p className="mb-4 type-body" variants={fadeUp} initial="hidden" animate="visible" custom={1}>
                 {resolvedHeroSubtitle}
-              </motion.p>
+              </m.p>
               {config.showCountdown && isFeatureEnabled('countdown', config.modules) && (
-                <motion.div className="mb-8 text-2xl font-semibold text-primary" variants={fadeUp} initial="hidden" animate="visible" custom={2}>
+                <m.div className="mb-8 text-2xl font-semibold text-primary" variants={fadeUp} initial="hidden" animate="visible" custom={2}>
                   <Countdown
                     targetDate={
                       hasValidWeddingDate
@@ -808,9 +808,9 @@ export default function HomePageClient({
                     }
                     timeZone={config.timezone}
                   />
-                </motion.div>
+                </m.div>
               )}
-              <motion.nav aria-label="Primary navigation" role="navigation" className="flex flex-col items-center gap-3 sm:flex-row sm:gap-6" variants={fadeUp} initial="hidden" animate="visible" custom={3}>
+              <m.nav aria-label="Primary navigation" role="navigation" className="flex flex-col items-center gap-3 sm:flex-row sm:gap-6" variants={fadeUp} initial="hidden" animate="visible" custom={3}>
                 <a href="#story" className="group inline-flex items-center gap-2 rounded-full bg-primary bg-gradient-to-r from-primary to-secondary px-8 py-3 text-white visited:text-white shadow-lg transition hover:shadow-xl">
                   Our Story
                   <Icon name="ChevronDown" className="h-5 w-5 transition-transform group-hover:translate-y-1" />
@@ -820,17 +820,17 @@ export default function HomePageClient({
                     View Photos
                   </Link>
                 )}
-              </motion.nav>
+              </m.nav>
               {calendarEvent && resolvedShowAddToCalendar && (
-                <motion.div className="mt-8" variants={fadeUp} initial="hidden" animate="visible" custom={4}>
+                <m.div className="mt-8" variants={fadeUp} initial="hidden" animate="visible" custom={4}>
                   <AddToCalendar
                     event={calendarEvent}
                     downloadUrl={hasExportableSubEvents ? '/api/schedule/ics?scope=all' : undefined}
                   />
-                </motion.div>
+                </m.div>
               )}
               {isFeatureEnabled('interactive3D', config.modules) && (
-                <motion.div
+                <m.div
                   data-testid="home-heart-showcase-card"
                   data-theme-preset={heartShowcaseSceneStyle.preset}
                   data-scene-asset={activeScene3d.asset}
@@ -905,7 +905,7 @@ export default function HomePageClient({
                       </div>
                     </div>
                   </div>
-                </motion.div>
+                </m.div>
               )}
             </div>
           </section>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { Icon, IconName } from '@/components/ui/Icon';
 import { apiClient } from '@/lib/apiClient';
@@ -164,7 +164,7 @@ const Forecast: React.FC = () => {
 
   return (
     <MotionProvider>
-      <motion.div
+      <m.div
         initial={{ opacity: 0, y: 'calc(20px * var(--scale-factor, 1))' }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration, ease: parseMotionEasing(presetTokens['--motion-ease-default']) }}
@@ -204,23 +204,23 @@ const Forecast: React.FC = () => {
         </div>
 
         <div className="mt-8 pt-6 border-t border-white/20 grid grid-cols-1 sm:grid-cols-3 gap-[var(--grid-gap)] text-center">
-          <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
+          <m.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
             <Icon name="Droplets" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
             <p className="font-bold mt-1">Precipitation</p>
             <p className="text-lg">{today.precipitation}%</p>
-          </motion.div>
-          <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
+          </m.div>
+          <m.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
             <Icon name="Wind" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
             <p className="font-bold mt-1">Wind</p>
             <p className="text-lg">{today.windSpeed} mph</p>
-          </motion.div>
-          <motion.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
+          </m.div>
+          <m.div whileHover={{ scale: 1.05 }} className="flex flex-col items-center">
             <Icon name="Thermometer" className="opacity-70" style={{ width: 'calc(24px * var(--scale-factor, 1))', height: 'calc(24px * var(--scale-factor, 1))' }} />
             <p className="font-bold mt-1">Feels Like</p>
             <p className="text-lg">{today.feelsLikeHigh}°</p>
-          </motion.div>
+          </m.div>
         </div>
-      </motion.div>
+      </m.div>
     </MotionProvider>
   );
 };

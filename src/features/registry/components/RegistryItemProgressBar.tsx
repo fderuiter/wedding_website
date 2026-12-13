@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { getPresetTokens, parseDurationSec } from '@/lib/theme/presets';
@@ -47,7 +47,7 @@ const RegistryItemProgressBar: React.FC<RegistryItemProgressBarProps> = ({ contr
         aria-valuetext={formattedValueText}
         aria-label="Gift funding progress"
       >
-        <motion.div
+        <m.div
           className="bg-blue-600 dark:bg-blue-400 h-2.5 rounded-full"
           initial={{ width: 0 }}
           animate={{ width: `${percent}%` }}

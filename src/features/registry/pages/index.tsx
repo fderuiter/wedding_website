@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { motion } from 'framer-motion';
+import { m } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { Dialog } from '@/components/ui/Dialog';
 import { VisibilitySentinel } from '@/components/VisibilitySentinel';
@@ -566,7 +566,7 @@ function RegistryPageContent({
         <LiveStatusRegion data-testid="registry-pagination-live-status">
           {liveAnnouncement}
         </LiveStatusRegion>
-        <motion.h1
+        <m.h1
           className={`text-5xl font-extrabold text-center ${
             hasVisibleExternalStores ? 'mb-8' : 'mb-12'
           } pt-12 text-primary tracking-tight drop-shadow-lg`}
@@ -576,7 +576,7 @@ function RegistryPageContent({
           aria-label="Wedding Registry"
         >
           Wedding Registry
-        </motion.h1>
+        </m.h1>
         <ExternalStoreRegistriesSection stores={externalStores} />
 
         {showExternalStoreShippingSection && (
@@ -1125,14 +1125,14 @@ function RegistryPageContent({
             />
           )
         ) : visibleItems.length > 0 ? (
-          <motion.div
+          <m.div
             className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-10 max-w-7xl mx-auto"
             variants={gridVariants}
             initial="hidden"
             animate="visible"
           >
             {visibleItems.map((item) => (
-              <motion.div key={item.id} variants={cardVariants}>
+              <m.div key={item.id} variants={cardVariants}>
                 <RegistryCard
                   item={item}
                   onClick={handleCardClick}
@@ -1145,9 +1145,9 @@ function RegistryPageContent({
                   onEdit={handleEdit}
                   onDelete={handleDelete}
                 />
-              </motion.div>
+              </m.div>
             ))}
-          </motion.div>
+          </m.div>
         ) : (
           <EmptyState
             role="status"

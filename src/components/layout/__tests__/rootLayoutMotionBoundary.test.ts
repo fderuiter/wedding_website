@@ -115,6 +115,108 @@ function findStaticImportChains(entryRelativePath: string, targetPackage: string
   return chains;
 }
 
+const DISALLOWED_FRAMER_MOTION_EXPORTS = new Set(['motion', 'domMax']);
+const EXCLUDED_DIR_NAMES = new Set(['__tests__', 'mocks', 'testing']);
+
+function collectProductionSourceFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (EXCLUDED_DIR_NAMES.has(entry.name)) {
+        continue;
+      }
+      results.push(...collectProductionSourceFiles(path.join(dir, entry.name)));
+      continue;
+    }
+
+    if (!entry.isFile()) {
+      continue;
+    }
+
+    const name = entry.name;
+    if (
+      name.endsWith('.d.ts') ||
+      name.includes('.test.') ||
+      name.includes('.spec.') ||
+      name.includes('.stories.')
+    ) {
+      continue;
+    }
+
+    if (RESOLVE_EXTENSIONS.some((ext) => name.endsWith(ext))) {
+      results.push(path.join(dir, name));
+    }
+  }
+  return results;
+}
+
+function findDisallowedFramerMotionImports(filePath: string): string[] {
+  const sourceText = fs.readFileSync(filePath, 'utf8');
+  const scriptKind = filePath.endsWith('.tsx')
+    ? ts.ScriptKind.TSX
+    : filePath.endsWith('.jsx')
+      ? ts.ScriptKind.JSX
+      : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind);
+  const violations: string[] = [];
+
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      if (statement.importClause?.isTypeOnly || !ts.isStringLiteral(statement.moduleSpecifier)) {
+        continue;
+      }
+      const specifier = statement.moduleSpecifier.text;
+      if (specifier !== 'framer-motion' && !specifier.startsWith('framer-motion/')) {
+        continue;
+      }
+      const namedBindings = statement.importClause?.namedBindings;
+      if (!namedBindings) {
+        continue;
+      }
+      if (ts.isNamespaceImport(namedBindings)) {
+        violations.push(`${path.relative(REPO_ROOT, filePath)}: namespace import from '${specifier}'`);
+      } else if (ts.isNamedImports(namedBindings)) {
+        for (const el of namedBindings.elements) {
+          if (el.isTypeOnly) {
+            continue;
+          }
+          const importedName = el.propertyName?.text ?? el.name.text;
+          if (DISALLOWED_FRAMER_MOTION_EXPORTS.has(importedName)) {
+            violations.push(`${path.relative(REPO_ROOT, filePath)}: imports '${importedName}' from '${specifier}'`);
+          }
+        }
+      }
+    } else if (ts.isExportDeclaration(statement)) {
+      if (
+        statement.isTypeOnly ||
+        !statement.moduleSpecifier ||
+        !ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        continue;
+      }
+      const specifier = statement.moduleSpecifier.text;
+      if (specifier !== 'framer-motion' && !specifier.startsWith('framer-motion/')) {
+        continue;
+      }
+      if (!statement.exportClause) {
+        violations.push(`${path.relative(REPO_ROOT, filePath)}: wildcard re-export from '${specifier}'`);
+      } else if (ts.isNamedExports(statement.exportClause)) {
+        for (const el of statement.exportClause.elements) {
+          if (el.isTypeOnly) {
+            continue;
+          }
+          const exportedName = el.propertyName?.text ?? el.name.text;
+          if (DISALLOWED_FRAMER_MOTION_EXPORTS.has(exportedName)) {
+            violations.push(`${path.relative(REPO_ROOT, filePath)}: re-exports '${exportedName}' from '${specifier}'`);
+          }
+        }
+      }
+    }
+  }
+
+  return violations;
+}
+
 describe('Root layout framer-motion bundle boundary', () => {
   it.each([
     'src/app/layout.tsx',
@@ -123,5 +225,13 @@ describe('Root layout framer-motion bundle boundary', () => {
   ])('%s has zero static runtime import chains to framer-motion', (entryPath) => {
     const chains = findStaticImportChains(entryPath, 'framer-motion');
     expect(chains).toEqual([]);
+  });
+
+  it('forbids static runtime imports of motion or domMax from framer-motion across src/', () => {
+    const productionFiles = collectProductionSourceFiles(SRC_ROOT);
+    expect(productionFiles.length).toBeGreaterThan(0);
+
+    const violations = productionFiles.flatMap(findDisallowedFramerMotionImports);
+    expect(violations).toEqual([]);
   });
 });

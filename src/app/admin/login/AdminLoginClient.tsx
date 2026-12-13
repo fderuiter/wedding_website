@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 
 import Link from 'next/link';
 import { Icon } from '@/components/ui/Icon';
-import { motion, Variants } from 'framer-motion';
+import { m, Variants } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 // eslint-disable-next-line no-restricted-imports
 import { apiClient } from '@/features/admin/apiClient';
@@ -83,7 +83,7 @@ export default function LoginPage() {
   return (
     <MotionProvider>
       <div className="min-h-screen flex items-center justify-center bg-[var(--color-background)] px-4 py-12 text-[var(--color-foreground)]">
-        <motion.div
+        <m.div
           initial="hidden"
           animate="visible"
           variants={fadeUp}
@@ -114,7 +114,7 @@ export default function LoginPage() {
             </div>
 
             {error && (
-              <motion.p
+              <m.p
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 id="login-error"
@@ -122,7 +122,7 @@ export default function LoginPage() {
                 className="text-red-700 dark:text-red-200 text-sm font-medium bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800/50 p-3 rounded-xl text-center"
               >
                 {error}
-              </motion.p>
+              </m.p>
             )}
 
             <div className="flex flex-col gap-2">
@@ -168,7 +168,7 @@ export default function LoginPage() {
               )}
             </button>
           </form>
-        </motion.div>
+        </m.div>
       </div>
     </MotionProvider>
   );
