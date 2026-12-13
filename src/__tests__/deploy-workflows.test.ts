@@ -3911,15 +3911,23 @@ exit 0
       attestations: 'read',
     });
     expect(parsedDbMigrate.jobs?.migrate?.needs).toEqual(['preflight']);
+    const migrateSteps = parsedDbMigrate.jobs?.migrate?.steps ?? [];
     expect(
-      parsedDbMigrate.jobs?.migrate?.steps?.some(
+      migrateSteps.some(
         (step) =>
-          step.run === 'npm ci --ignore-scripts' ||
-          (step.uses === './.github/actions/setup-node-deps' &&
-            (step as { with?: Record<string, unknown> }).with?.['ignore-scripts'] === 'true')
+          typeof step.uses === 'string' &&
+          /^actions\/setup-node@[a-f0-9]{40}$/.test(step.uses) &&
+          step.with?.['node-version-file'] === '.nvmrc' &&
+          step.with?.cache === 'npm'
       )
     ).toBe(true);
-    expect(parsedDbMigrate.jobs?.migrate?.steps?.some((step) => step.run === 'npm ci')).toBe(false);
+    expect(migrateSteps.some((step) => step.run === 'npm ci --ignore-scripts')).toBe(true);
+    expect(
+      migrateSteps.some(
+        (step) => typeof step.uses === 'string' && step.uses.startsWith('./.github/actions/')
+      )
+    ).toBe(false);
+    expect(migrateSteps.some((step) => step.run === 'npm ci')).toBe(false);
 
     const bareOrigin = path.join(tempDir, 'origin-shared-gate.git');
     const workRepo = path.join(tempDir, 'work-shared-gate');

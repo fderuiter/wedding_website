@@ -664,8 +664,14 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       /preflight:[\s\S]*?permissions:\n\s+contents: read\n\s+actions: read\n\s+packages: read\n\s+attestations: read/
     );
     expect(migrateWorkflow).toMatch(/migrate:\n\s+name: Execute Database Migrations\n\s+needs: \[preflight\]/);
-    expect(migrateWorkflow).toContain('uses: ./.github/actions/setup-node-deps');
-    expect(migrateWorkflow).toContain("ignore-scripts: 'true'");
+    expect(migrateWorkflow).toMatch(
+      /uses:\s*actions\/setup-node@[a-f0-9]{40}\s+#\s*v\d+\.\d+\.\d+[\s\S]*?node-version-file:\s*'\.nvmrc'[\s\S]*?cache:\s*'npm'/
+    );
+    expect(migrateWorkflow).toContain('run: npm ci --ignore-scripts');
+    const migrateCheckoutIdx = migrateWorkflow.indexOf('ref: ${{ inputs.commit_sha }}');
+    expect(migrateCheckoutIdx).toBeGreaterThan(-1);
+    expect(migrateWorkflow.slice(migrateCheckoutIdx)).not.toContain('./.github/actions/');
+    expect(migrateWorkflow).not.toContain('./.github/actions/');
     const schemaJobChunk = deployWorkflow.split('  schema-compatibility:\n')[1]?.split(/\n  [a-z-]+:\n/)[0] ?? '';
     expect(schemaJobChunk).toContain('deployments: read');
     expect(schemaJobChunk).not.toContain('actions: read');

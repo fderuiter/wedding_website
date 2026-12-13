@@ -1485,4 +1485,47 @@ describe('verify-deployment-runbooks', () => {
     );
     expect(errors.join('\n')).not.toContain(secret);
   });
+
+  it('rejects local ./.github/actions/* composite calls after dynamic-ref actions/checkout or git checkout --detach', () => {
+    const syntheticWorkflowPath = path.join(tempDir, '.github/workflows/synthetic-detached-audit.yml');
+    fs.writeFileSync(
+      syntheticWorkflowPath,
+      [
+        'name: Synthetic Detached Audit',
+        'on:',
+        '  workflow_dispatch:',
+        'jobs:',
+        '  dynamic-ref-job:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+        '        with:',
+        '          ref: ${{ inputs.commit_sha }}',
+        '      - uses: ./.github/actions/setup-node-deps',
+        '        with:',
+        "          ignore-scripts: 'true'",
+        '  detached-checkout-job:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+        '      - name: Detach HEAD',
+        '        run: git checkout --detach "$TARGET_SHA"',
+        '      - uses: ./.github/actions/setup-playwright',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          '.github/workflows/synthetic-detached-audit.yml (job "dynamic-ref-job"): Local composite action `./.github/actions/setup-node-deps` must not be invoked after dynamic-ref `actions/checkout`'
+        ),
+        expect.stringContaining(
+          '.github/workflows/synthetic-detached-audit.yml (job "detached-checkout-job"): Local composite action `./.github/actions/setup-playwright` must not be invoked after `git checkout --detach`'
+        ),
+      ])
+    );
+  });
 });
