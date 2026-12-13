@@ -6,7 +6,7 @@ import InteractiveTimeline, {
 } from '@/components/schedule/InteractiveTimeline';
 import { Button } from '@/components/ui/Button';
 import { useDirtyConfirmClose } from '@/components/ui/Dialog';
-import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
+import { FormGroup, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { EnsureToastProvider, useOptionalToast } from '@/components/ui/ToastProvider';
 import {
@@ -14,7 +14,7 @@ import {
   getSafeHostEmailLink,
   getSafeHostPhoneLink,
 } from '@/components/guest/GuestHelpModal';
-import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
+import { GuestHouseholdUnlockPanel } from '@/components/guest/GuestHouseholdUnlockPanel';
 import { HouseholdRsvpWorkspace } from '@/components/guest/HouseholdRsvpWorkspace';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useTheme } from '@/components/ThemeProvider';
@@ -55,24 +55,12 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
   const [rsvpStatus, setRsvpStatus] = useState<ScheduleRsvpStatusInfo | null>(null);
   const [draftStatusLabel, setDraftStatusLabel] = useState<string | null>(null);
   const [fallbackSwitchStatus, setFallbackSwitchStatus] = useState('');
-  const [selectedLookupTab, setSelectedLookupTab] = useState<'name' | 'code' | null>(null);
-  const [fullNameQuery, setFullNameQuery] = useState('');
-  const [verifierQuery, setVerifierQuery] = useState('');
-  const [requiresVerifier, setRequiresVerifier] = useState(false);
-  const [verifierPrompt, setVerifierPrompt] = useState('');
-  const [nameLookupError, setNameLookupError] = useState<string | null>(null);
   const codeInputRef = useRef<HTMLInputElement | null>(null);
   const fullNameInputRef = useRef<HTMLInputElement | null>(null);
-  const verifierInputRef = useRef<HTMLInputElement | null>(null);
   const { requestFocusHandoff } = useFocusHandoff();
 
   const onSwitchHouseholdClick = useCallback(async () => {
     await handleSwitchHousehold();
-    setFullNameQuery('');
-    setVerifierQuery('');
-    setRequiresVerifier(false);
-    setVerifierPrompt('');
-    setNameLookupError(null);
     if (!toastContext) {
       setFallbackSwitchStatus(
         'Switched out of household invitation. Enter another invitation code or look up another household anytime.'
@@ -96,77 +84,6 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
     target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     target?.focus();
   }, []);
-
-  const handleSelectLookupTab = useCallback(
-    (tab: 'name' | 'code') => {
-      setSelectedLookupTab(tab);
-      setNameLookupError(null);
-      clearAuthError();
-      if (tab === 'code') {
-        setRequiresVerifier(false);
-        setVerifierPrompt('');
-        setVerifierQuery('');
-      }
-    },
-    [clearAuthError]
-  );
-
-  const handleNameLookupSubmit = useCallback(
-    async (e: React.FormEvent<HTMLFormElement>) => {
-      e.preventDefault();
-      setNameLookupError(null);
-
-      const trimmedName = fullNameQuery.trim();
-      if (!trimmedName) {
-        setNameLookupError('Please enter your full first and last name as shown on your invitation.');
-        fullNameInputRef.current?.focus();
-        return;
-      }
-
-      const trimmedVerifier = verifierQuery.trim();
-      if (requiresVerifier && !trimmedVerifier) {
-        setNameLookupError(
-          'Please enter a partner name, email address, or postal code to confirm your household.'
-        );
-        verifierInputRef.current?.focus();
-        return;
-      }
-
-      const result = await handleLookupByName(
-        trimmedName,
-        requiresVerifier ? trimmedVerifier : undefined
-      );
-
-      if (result.ok) {
-        setFullNameQuery('');
-        setVerifierQuery('');
-        setRequiresVerifier(false);
-        setVerifierPrompt('');
-        setNameLookupError(null);
-        return;
-      }
-
-      if (result.requiresVerifier) {
-        setRequiresVerifier(true);
-        setVerifierPrompt(
-          result.message ||
-            'Multiple households match that name. Please enter a partner name, email address, or postal code to confirm your household.'
-        );
-        setTimeout(() => verifierInputRef.current?.focus(), 0);
-        return;
-      }
-
-      if (result.error) {
-        setNameLookupError(result.error);
-        if (requiresVerifier) {
-          verifierInputRef.current?.focus();
-        } else {
-          fullNameInputRef.current?.focus();
-        }
-      }
-    },
-    [fullNameQuery, handleLookupByName, requiresVerifier, verifierQuery]
-  );
 
   const emailContact = useMemo(
     () => getSafeHostEmailLink(theme.contactEmail),
@@ -220,289 +137,45 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
   }
 
   if (!isAuthenticated) {
-    const isPasscodeVisitor = sessionType === 'passcode';
-    const canUseNameLookup =
-      theme.rsvpAccessMode === 'OPEN_NAME_LOOKUP' ||
-      (theme.rsvpAccessMode === 'PASSCODE_AND_NAME' && isPasscodeVisitor);
-    const activeTab: 'name' | 'code' = canUseNameLookup
-      ? (selectedLookupTab ?? 'name')
-      : 'code';
+    const isPasscodeVisitor = sessionType === 'passcode' || state.hasPasscodeSession;
     const codeEntryCard = (
-      <div
-        className={`w-full ${
-          isPasscodeVisitor || canUseNameLookup ? 'max-w-2xl mx-auto' : 'max-w-md'
-        } bg-white dark:bg-zinc-800 rounded-3xl shadow-xl p-8 border border-gray-100 dark:border-zinc-700 space-y-6`}
-      >
-        {!toastContext && (
-          <LiveStatusRegion data-testid="guest-portal-switch-status">
-            {fallbackSwitchStatus}
-          </LiveStatusRegion>
-        )}
-        <div className="text-center space-y-2">
-          <h1 className="text-2xl font-bold text-[var(--color-primary-text)] dark:text-red-300">
-            Guest RSVP &amp; Address Portal
-          </h1>
-          <p className="text-sm text-gray-600 dark:text-zinc-300">
-            {isPasscodeVisitor && canUseNameLookup
-              ? 'You are signed in with the shared website passcode. Look up your household by name or enter your personal invitation code to unlock RSVPs, meal selections, and mailing address updates.'
-              : isPasscodeVisitor
-                ? 'You are signed in with the shared website passcode. Enter your personal household invitation code to unlock RSVPs, meal selections, private events, and mailing address updates.'
-                : canUseNameLookup
-                  ? 'Look up your household by name or enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'
-                  : 'Enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'}
-          </p>
-        </div>
-
-        {canUseNameLookup && (
-          <div
-            role="tablist"
-            aria-label="Household lookup method"
-            className="grid grid-cols-2 rounded-xl bg-gray-100 dark:bg-zinc-900/70 p-1"
-          >
-            <button
-              id="tab-find-by-name"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'name'}
-              aria-controls="panel-find-by-name"
-              onClick={() => handleSelectLookupTab('name')}
-              className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
-                activeTab === 'name'
-                  ? 'bg-white dark:bg-zinc-800 font-semibold text-gray-900 dark:text-zinc-100 shadow-sm'
-                  : 'font-medium text-gray-600 dark:text-zinc-300 hover:text-gray-900 dark:hover:text-zinc-100'
-              }`}
-            >
-              Find by Name
-            </button>
-            <button
-              id="tab-enter-code"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'code'}
-              aria-controls="panel-enter-code"
-              onClick={() => handleSelectLookupTab('code')}
-              className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
-                activeTab === 'code'
-                  ? 'bg-white dark:bg-zinc-800 font-semibold text-gray-900 dark:text-zinc-100 shadow-sm'
-                  : 'font-medium text-gray-600 dark:text-zinc-300 hover:text-gray-900 dark:hover:text-zinc-100'
-              }`}
-            >
-              Enter Invite Code
-            </button>
-          </div>
-        )}
-
-        {activeTab === 'name' && canUseNameLookup ? (
-          <div
-            id="panel-find-by-name"
-            role="tabpanel"
-            aria-labelledby="tab-find-by-name"
-            className="space-y-4"
-          >
-            {requiresVerifier && verifierPrompt && (
-              <div
-                role="status"
-                data-testid="guest-name-lookup-disambiguation"
-                className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 p-4 text-sm text-amber-950 dark:text-amber-100 space-y-2"
-              >
-                <div className="flex items-start gap-2.5">
-                  <Icon
-                    name="HelpCircle"
-                    className="h-5 w-5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5"
-                  />
-                  <p className="font-medium leading-snug">{verifierPrompt}</p>
-                </div>
-              </div>
-            )}
-
-            <form onSubmit={handleNameLookupSubmit} noValidate className="space-y-4">
-              <FormGroup state={nameLookupError && !requiresVerifier ? 'error' : 'default'} busy={isValidating}>
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="guest-full-name-input" className="mb-0">
-                    Full Name on Invitation
-                  </Label>
-                  <GuestHelpTrigger defaultCategory="passcode" label="Need Help?" />
-                </div>
-                <Input
-                  ref={fullNameInputRef}
-                  id="guest-full-name-input"
-                  name="fullName"
-                  type="text"
-                  autoComplete="name"
-                  value={fullNameQuery}
-                  onChange={(e) => {
-                    setFullNameQuery(e.target.value);
-                    setNameLookupError(null);
-                    if (requiresVerifier) {
-                      setRequiresVerifier(false);
-                      setVerifierPrompt('');
-                      setVerifierQuery('');
-                    }
-                  }}
-                  placeholder="e.g. Eleanor Vance"
-                  busy={isValidating}
-                  aria-describedby={
-                    nameLookupError && !requiresVerifier
-                      ? 'guest-name-lookup-error'
-                      : 'guest-full-name-hint'
-                  }
-                  required
-                />
-                <p id="guest-full-name-hint" className="text-xs text-gray-500 dark:text-zinc-400">
-                  Enter your first and last name as shown on your wedding invitation.
-                </p>
-                {nameLookupError && !requiresVerifier && (
-                  <FormMessage id="guest-name-lookup-error">
-                    {nameLookupError}
-                  </FormMessage>
-                )}
-              </FormGroup>
-
-              {requiresVerifier && (
-                <FormGroup state={nameLookupError ? 'error' : 'default'} busy={isValidating}>
-                  <Label htmlFor="guest-lookup-verifier">
-                    Partner Name, Email, or Postal Code
-                  </Label>
-                  <Input
-                    ref={verifierInputRef}
-                    id="guest-lookup-verifier"
-                    name="verifier"
-                    type="text"
-                    value={verifierQuery}
-                    onChange={(e) => {
-                      setVerifierQuery(e.target.value);
-                      setNameLookupError(null);
-                    }}
-                    placeholder="e.g. partner name, email, or ZIP/postal code"
-                    busy={isValidating}
-                    aria-describedby={nameLookupError ? 'guest-lookup-verifier-error' : undefined}
-                    required
-                  />
-                  {nameLookupError && (
-                    <FormMessage id="guest-lookup-verifier-error">
-                      {nameLookupError}
-                    </FormMessage>
-                  )}
-                </FormGroup>
-              )}
-
-              <Button type="submit" className="w-full" busy={isValidating}>
-                {isValidating
-                  ? 'Finding Household...'
-                  : requiresVerifier
-                    ? 'Confirm My Household'
-                    : 'Find My Household'}
-              </Button>
-
-              {requiresVerifier && (
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectLookupTab('code')}
-                    className="text-xs font-semibold text-[var(--color-primary-text)] dark:text-red-300 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded"
-                  >
-                    Or enter your personal invitation code instead
-                  </button>
-                </div>
-              )}
-            </form>
-          </div>
-        ) : (
-          <div
-            id="panel-enter-code"
-            role={canUseNameLookup ? 'tabpanel' : undefined}
-            aria-labelledby={canUseNameLookup ? 'tab-enter-code' : undefined}
-            className="space-y-4"
-          >
-            {codeGuidance && (
-              <div
-                role="status"
-                data-testid="guest-portal-passcode-guidance"
-                className="rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 p-4 text-sm text-amber-950 dark:text-amber-100"
-              >
-                <div className="flex items-start gap-2.5">
-                  <Icon
-                    name="HelpCircle"
-                    className="h-5 w-5 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5"
-                  />
-                  <p className="font-medium leading-snug">{codeGuidance}</p>
-                </div>
-              </div>
-            )}
-
-            {error && status === 'error' && (
-              <div
-                id="guest-portal-error-alert"
-                role={hasActiveErrorToast ? undefined : 'alert'}
-                data-testid="guest-portal-error-alert"
-                className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 p-4 text-sm text-rose-800 dark:text-rose-200 space-y-3"
-              >
-                <div className="flex items-start gap-2.5">
-                  <Icon
-                    name="AlertTriangle"
-                    className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5"
-                  />
-                  <p className="font-medium leading-snug">{error}</p>
-                </div>
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleRetry}
-                    busy={isValidating}
-                  >
-                    Retry
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            <form onSubmit={handleValidateCode} noValidate className="space-y-4">
-              <FormGroup state={error ? 'error' : 'default'} busy={isValidating}>
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="guest-invitation-code" className="mb-0">
-                    Invitation Code
-                  </Label>
-                  <GuestHelpTrigger defaultCategory="passcode" label="Need Help?" />
-                </div>
-                <Input
-                  ref={codeInputRef}
-                  id="guest-invitation-code"
-                  type="text"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. LOVE2026"
-                  className="uppercase font-mono tracking-wider"
-                  busy={isValidating}
-                  aria-describedby={
-                    error && status === 'error' ? 'guest-portal-error-alert' : undefined
-                  }
-                  required
-                />
-                {error && status !== 'error' && (
-                  <FormMessage
-                    id="guest-invitation-code-error"
-                    role={hasActiveErrorToast ? 'none' : undefined}
-                  >
-                    {error}
-                  </FormMessage>
-                )}
-              </FormGroup>
-
-              <Button type="submit" className="w-full" busy={isValidating}>
-                {isValidating ? 'Verifying Code...' : 'Access Guest Portal'}
-              </Button>
-            </form>
-          </div>
-        )}
-
-        {theme.isMessagingActive && (
-          <div className="pt-2 border-t border-gray-100 dark:border-zinc-700 space-y-4">
-            <GuestSignInLinkRecovery headingLevel="h2" />
-          </div>
-        )}
-      </div>
+      <GuestHouseholdUnlockPanel
+        variant="card"
+        heading="Guest RSVP & Address Portal"
+        headingLevel="h1"
+        recoveryHeadingLevel="h2"
+        description={({ canUseNameLookup, isPasscodeVisitor: hasPasscode }) =>
+          hasPasscode && canUseNameLookup
+            ? 'You are signed in with the shared website passcode. Look up your household by name or enter your personal invitation code to unlock RSVPs, meal selections, and mailing address updates.'
+            : hasPasscode
+              ? 'You are signed in with the shared website passcode. Enter your personal household invitation code to unlock RSVPs, meal selections, private events, and mailing address updates.'
+              : canUseNameLookup
+                ? 'Look up your household by name or enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'
+                : 'Enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'
+        }
+        submitLabel="Access Guest Portal"
+        code={code}
+        onCodeChange={setCode}
+        error={error}
+        status={status}
+        codeGuidance={codeGuidance}
+        sessionType={sessionType}
+        hasPasscodeSession={state.hasPasscodeSession}
+        isValidating={isValidating}
+        onValidateCode={handleValidateCode}
+        onLookupByName={handleLookupByName}
+        onClearAuthError={clearAuthError}
+        onRetry={handleRetry}
+        codeInputRef={codeInputRef}
+        fullNameInputRef={fullNameInputRef}
+        topContent={
+          !toastContext ? (
+            <LiveStatusRegion data-testid="guest-portal-switch-status">
+              {fallbackSwitchStatus}
+            </LiveStatusRegion>
+          ) : undefined
+        }
+      />
     );
 
     if (isPasscodeVisitor) {

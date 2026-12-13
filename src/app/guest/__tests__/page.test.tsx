@@ -1343,6 +1343,61 @@ describe('GuestAddressPage (/guest)', () => {
     expect(screen.queryByRole('tab', { name: /Find by Name/i })).not.toBeInTheDocument();
   });
 
+  it('shows Find by Name tab for unauthenticated visitors without a passcode session under OPEN_NAME_LOOKUP', async () => {
+    globalFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { status: 'none', isVerified: false, hasPasscodeSession: false },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/name-lookup') && init?.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            status: 'authenticated',
+            valid: true,
+            guestName: 'Eleanor Vance',
+            code: 'VANCE26',
+            bootstrap: {
+              guest: {
+                guestName: 'Eleanor Vance',
+                code: 'VANCE26',
+                addressLine1: '100 Garden Way',
+              },
+              events: [],
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+
+    render(
+      <ThemeProvider config={{ rsvpAccessMode: 'OPEN_NAME_LOOKUP', isMessagingActive: true }}>
+        <GuestAddressPage />
+      </ThemeProvider>
+    );
+
+    const findByNameTab = await screen.findByRole('tab', { name: /Find by Name/i });
+    expect(findByNameTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('guest-signin-link-recovery')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Full Name on Invitation/i), {
+      target: { value: 'Eleanor Vance' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Find My Household/i }));
+
+    expect(await screen.findByText('Eleanor Vance')).toBeInTheDocument();
+  });
+
   it('keeps venue timezone context visible in closed-RSVP, no-deadline authenticated, and passcode states without duplication', async () => {
     // 1. Authenticated guest with RSVPs closed sees timezone inside guest-rsvp-closed-banner
     globalFetch.mockImplementation(async (input: unknown) => {
