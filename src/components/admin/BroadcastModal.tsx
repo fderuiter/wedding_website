@@ -203,6 +203,7 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
     manualSelectionCount ?? initialRecipientCount ?? null
   );
   const [serverAudienceCounts, setServerAudienceCounts] = useState<{
+    countKey: string;
     matchedCount: number;
     missingContactCount: number;
   } | null>(null);
@@ -222,14 +223,17 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
     [effectiveTargetFilters]
   );
 
+  const countKey = `${channel}:${filtersKey}`;
+
   const usesRsvpUrl = body.includes('{{rsvpUrl}}') || subject.includes('{{rsvpUrl}}');
   const hasServerCountFn = typeof countRecipients === 'function';
   const shouldFetchCount =
     hasServerCountFn && (!isManualSelection || (usesRsvpUrl && !hasCheckedBaseUrl));
 
+  const isCountPending = shouldFetchCount && resolvedCountKey !== countKey;
+
   const countingRecipients =
-    shouldFetchCount &&
-    resolvedCountKey !== filtersKey &&
+    isCountPending &&
     (!Array.isArray(guests) || Boolean(effectiveTargetFilters?.subEventId));
 
   useEffect(() => {
@@ -239,7 +243,7 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
 
     let cancelled = false;
 
-    countRecipients(effectiveTargetFilters)
+    countRecipients(effectiveTargetFilters, channel)
       .then((res) => {
         if (cancelled) return;
         if (typeof res?.recipientCount === 'number') {
@@ -250,6 +254,7 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
           typeof res?.missingContactCount === 'number'
         ) {
           setServerAudienceCounts({
+            countKey,
             matchedCount: res.matchedCount,
             missingContactCount: res.missingContactCount,
           });
@@ -262,14 +267,14 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
       })
       .finally(() => {
         if (!cancelled) {
-          setResolvedCountKey(filtersKey);
+          setResolvedCountKey(countKey);
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [shouldFetchCount, countRecipients, filtersKey, effectiveTargetFilters]);
+  }, [shouldFetchCount, countRecipients, countKey, channel, effectiveTargetFilters]);
 
   const currentPreviewSignature = useMemo(
     () =>
@@ -295,16 +300,7 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
       };
     }
 
-    const localStats =
-      Array.isArray(guests) && !effectiveTargetFilters?.subEventId
-        ? summarizeBroadcastAudience(guests, effectiveTargetFilters, channel)
-        : null;
-
-    if (
-      serverAudienceCounts &&
-      resolvedCountKey === filtersKey &&
-      (channel === 'EMAIL' || localStats === null)
-    ) {
+    if (serverAudienceCounts && serverAudienceCounts.countKey === countKey) {
       return {
         matchedCount: serverAudienceCounts.matchedCount,
         missingContactCount: serverAudienceCounts.missingContactCount,
@@ -313,22 +309,20 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
       };
     }
 
+    const localStats =
+      Array.isArray(guests) && !effectiveTargetFilters?.subEventId
+        ? summarizeBroadcastAudience(guests, effectiveTargetFilters, channel)
+        : null;
+
     if (localStats !== null) {
-      if (
-        serverAudienceCounts &&
-        resolvedCountKey === filtersKey &&
-        serverAudienceCounts.matchedCount !== localStats.matchedCount
-      ) {
-        return {
-          matchedCount: serverAudienceCounts.matchedCount,
-          missingContactCount: localStats.missingContactCount,
-          reachableCount: Math.max(
-            0,
-            serverAudienceCounts.matchedCount - localStats.missingContactCount
-          ),
-        };
+      const serverSuggestsPartialSlice =
+        (serverAudienceCounts !== null &&
+          serverAudienceCounts.matchedCount !== localStats.matchedCount) ||
+        (typeof initialRecipientCount === 'number' &&
+          initialRecipientCount > guests!.length);
+      if (!serverSuggestsPartialSlice) {
+        return localStats;
       }
-      return localStats;
     }
 
     return null;
@@ -338,15 +332,15 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
     channel,
     previewResult,
     serverAudienceCounts,
-    resolvedCountKey,
-    filtersKey,
+    countKey,
+    initialRecipientCount,
   ]);
 
   const effectiveRecipientCount = useMemo(() => {
     if (isManualSelection) {
       return manualSelectionCount ?? audienceStats?.matchedCount ?? null;
     }
-    if (hasServerCountFn && resolvedCountKey === filtersKey && recipientCount !== null) {
+    if (hasServerCountFn && resolvedCountKey === countKey && recipientCount !== null) {
       return recipientCount;
     }
     if (effectiveTargetFilters?.subEventId) {
@@ -361,7 +355,7 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
     manualSelectionCount,
     hasServerCountFn,
     resolvedCountKey,
-    filtersKey,
+    countKey,
     effectiveTargetFilters?.subEventId,
     guests,
     audienceStats,
@@ -401,6 +395,8 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
       }
     }
     setChannel(nextChannel);
+    setPreviewResult(null);
+    setLastPreviewSignature(null);
   };
 
   const handleApplyStarterTemplate = (template: BroadcastStarterTemplate) => {
@@ -721,23 +717,37 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
           </div>
         </div>
 
-        {audienceStats !== null && (
+        {(audienceStats !== null || isCountPending) && (
           <div
             data-testid="broadcast-audience-counts"
+            role="status"
+            aria-live="polite"
             className="flex flex-wrap items-center gap-2 pt-0.5"
           >
-            <span className="inline-flex items-center px-2 py-0.5 rounded bg-white dark:bg-zinc-800 border border-gray-300 dark:border-zinc-600 font-semibold text-gray-800 dark:text-zinc-100">
-              {audienceStats.matchedCount} matched {audienceStats.matchedCount === 1 ? 'guest' : 'guests'}
-            </span>
-            <span
-              className={
-                audienceStats.missingContactCount > 0
-                  ? 'inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 border border-amber-400 dark:border-amber-700 font-semibold text-amber-900 dark:text-amber-200'
-                  : 'inline-flex items-center px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 font-semibold text-emerald-900 dark:text-emerald-200'
-              }
-            >
-              {audienceStats.missingContactCount} missing {missingContactLabel}
-            </span>
+            {audienceStats !== null && (
+              <>
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-white dark:bg-zinc-800 border border-gray-300 dark:border-zinc-600 font-semibold text-gray-800 dark:text-zinc-100">
+                  {audienceStats.matchedCount} matched {audienceStats.matchedCount === 1 ? 'guest' : 'guests'}
+                </span>
+                <span
+                  className={
+                    audienceStats.missingContactCount > 0
+                      ? 'inline-flex items-center px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 border border-amber-400 dark:border-amber-700 font-semibold text-amber-900 dark:text-amber-200'
+                      : 'inline-flex items-center px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 font-semibold text-emerald-900 dark:text-emerald-200'
+                  }
+                >
+                  {audienceStats.missingContactCount} missing {missingContactLabel}
+                </span>
+              </>
+            )}
+            {isCountPending && (
+              <span
+                data-testid="broadcast-audience-loading"
+                className="inline-flex items-center px-2 py-0.5 rounded bg-white dark:bg-zinc-800 border border-gray-300 dark:border-zinc-600 font-medium text-gray-700 dark:text-zinc-200"
+              >
+                Updating {missingContactLabel} counts...
+              </span>
+            )}
           </div>
         )}
 
@@ -1067,7 +1077,7 @@ const BroadcastModalForm: React.FC<BroadcastModalProps> = ({
       <StickyBar
         edge="bottom"
         scope="scroll-region"
-        className="sticky bottom-0 z-20 bg-white dark:bg-zinc-900 flex justify-end space-x-3 pt-3 pb-1 border-t border-gray-200 dark:border-zinc-800"
+        className="[@media(min-height:520px)]:sticky [@media(min-height:520px)]:bottom-0 z-20 bg-white dark:bg-zinc-900 flex flex-wrap items-center justify-end gap-2 sm:gap-3 pt-3 pb-1 border-t border-gray-200 dark:border-zinc-800"
       >
         <Button variant="secondary" onClick={onClose} disabled={sending || sendingTest}>
           Cancel
@@ -1113,6 +1123,7 @@ export const BroadcastModal: React.FC<BroadcastModalProps> = (props) => {
       isOpen={isOpen}
       onClose={onClose}
       title="Compose Multi-Channel Broadcast"
+      showCloseButton
       className="max-w-2xl"
       contentClassName="px-6 py-4 max-h-[82vh] overflow-y-auto"
     >

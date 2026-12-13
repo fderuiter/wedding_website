@@ -321,7 +321,7 @@ describe('BroadcastModal Component', () => {
 
     fireEvent.change(screen.getByLabelText('RSVP Status'), { target: { value: 'pending' } });
     await waitFor(() => {
-      expect(mockCountRecipients).toHaveBeenLastCalledWith({ attendanceStatus: 'pending' });
+      expect(mockCountRecipients).toHaveBeenLastCalledWith({ attendanceStatus: 'pending' }, 'EMAIL');
       expect(screen.getByTestId('broadcast-recipient-count')).toHaveTextContent('5 matching recipients');
     });
 
@@ -331,12 +331,15 @@ describe('BroadcastModal Component', () => {
     fireEvent.change(subEventStatusSelect, { target: { value: 'pending' } });
 
     await waitFor(() => {
-      expect(mockCountRecipients).toHaveBeenLastCalledWith({
-        attendanceStatus: 'pending',
-        addressStatus: 'missing',
-        subEventId: 'sub-rehearsal',
-        subEventRsvpStatus: 'pending',
-      });
+      expect(mockCountRecipients).toHaveBeenLastCalledWith(
+        {
+          attendanceStatus: 'pending',
+          addressStatus: 'missing',
+          subEventId: 'sub-rehearsal',
+          subEventRsvpStatus: 'pending',
+        },
+        'EMAIL'
+      );
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'RSVP Reminder' }));
@@ -604,7 +607,7 @@ describe('BroadcastModal Component', () => {
     render(<BroadcastModal {...defaultProps} guests={partialGuestsSlice} />);
 
     await waitFor(() => {
-      expect(mockCountRecipients).toHaveBeenCalledWith(undefined);
+      expect(mockCountRecipients).toHaveBeenCalledWith(undefined, 'EMAIL');
       expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('122 matched guests');
       expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('4 missing email');
     });
@@ -614,7 +617,7 @@ describe('BroadcastModal Component', () => {
     });
 
     await waitFor(() => {
-      expect(mockCountRecipients).toHaveBeenCalledWith({ attendanceStatus: 'attending' });
+      expect(mockCountRecipients).toHaveBeenCalledWith({ attendanceStatus: 'attending' }, 'EMAIL');
       expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('80 matched guests');
     });
   });
@@ -675,5 +678,196 @@ describe('BroadcastModal Component', () => {
     rerender(<BroadcastModal {...defaultProps} />);
     expect(screen.getByRole('button', { name: 'Sending Test...' })).toBeDisabled();
     expect(await axe(dialog, axeRules)).toHaveNoViolations();
+  });
+
+  it('requests SMS server counts on channel switch, prioritizes server counts over page-1 slices, and announces via polite live region', async () => {
+    let resolveSmsCount: ((value: unknown) => void) | undefined;
+    const smsCountPromise = new Promise((resolve) => {
+      resolveSmsCount = resolve;
+    });
+
+    mockCountRecipients = jest
+      .fn()
+      .mockResolvedValueOnce({
+        recipientCount: 122,
+        matchedCount: 122,
+        missingContactCount: 4,
+      })
+      .mockImplementationOnce(() => smsCountPromise)
+      .mockResolvedValueOnce({
+        recipientCount: 122,
+        matchedCount: 122,
+        missingContactCount: 4,
+      });
+
+    // Page-1 slice with 50 rows that all lack phone numbers (would misleadingly show 50 missing phone if used)
+    const partialGuestsSlice = Array.from({ length: 50 }, (_, idx) => ({
+      id: `g-${idx + 1}`,
+      guestName: `Household ${idx + 1}`,
+      email: `guest${idx + 1}@example.com`,
+      used: false,
+    }));
+
+    render(<BroadcastModal {...defaultProps} guests={partialGuestsSlice} />);
+
+    await waitFor(() => {
+      expect(mockCountRecipients).toHaveBeenCalledWith(undefined, 'EMAIL');
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('122 matched guests');
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('4 missing email');
+    });
+
+    const audienceCountsEl = screen.getByTestId('broadcast-audience-counts');
+    expect(audienceCountsEl).toHaveAttribute('role', 'status');
+    expect(audienceCountsEl).toHaveAttribute('aria-live', 'polite');
+
+    // Switch to SMS: triggers SMS count request and shows loading indicator
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'SMS' } });
+    expect(mockCountRecipients).toHaveBeenCalledWith(undefined, 'SMS');
+    expect(screen.getByTestId('broadcast-audience-loading')).toHaveTextContent('Updating phone counts...');
+
+    // Resolve SMS server counts (full DB total: 19 missing phone, not 50 from page-1 slice)
+    resolveSmsCount?.({
+      recipientCount: 122,
+      matchedCount: 122,
+      missingContactCount: 19,
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('broadcast-audience-loading')).not.toBeInTheDocument();
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('122 matched guests');
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('19 missing phone');
+    });
+
+    // Switching back to EMAIL restores exact email missing count
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'EMAIL' } });
+    await waitFor(() => {
+      expect(mockCountRecipients).toHaveBeenLastCalledWith(undefined, 'EMAIL');
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('4 missing email');
+    });
+  });
+
+  it('ignores stale/cancelled count responses during rapid channel switches', async () => {
+    let resolveSlowSms: ((value: unknown) => void) | undefined;
+    const slowSmsPromise = new Promise((resolve) => {
+      resolveSlowSms = resolve;
+    });
+
+    mockCountRecipients = jest
+      .fn()
+      .mockResolvedValueOnce({
+        recipientCount: 60,
+        matchedCount: 60,
+        missingContactCount: 2,
+      })
+      .mockImplementationOnce(() => slowSmsPromise)
+      .mockResolvedValueOnce({
+        recipientCount: 60,
+        matchedCount: 60,
+        missingContactCount: 2,
+      });
+
+    render(<BroadcastModal {...defaultProps} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('2 missing email');
+    });
+
+    // Rapidly switch EMAIL -> SMS -> EMAIL before SMS resolves
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'SMS' } });
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'EMAIL' } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('2 missing email');
+    });
+
+    // Stale SMS response resolves late and must be ignored
+    resolveSlowSms?.({
+      recipientCount: 60,
+      matchedCount: 60,
+      missingContactCount: 33,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('2 missing email');
+      expect(screen.getByTestId('broadcast-audience-counts')).not.toHaveTextContent('33');
+    });
+  });
+
+  it('clears stale previewResult and lastPreviewSignature when switching channels', async () => {
+    mockPreviewBroadcast
+      .mockResolvedValueOnce({
+        subject: 'Email Subject',
+        body: 'Email preview body for Jane',
+        sampleGuestName: 'Jane',
+        destination: 'jane@example.com',
+        matchedCount: 10,
+        missingContactCount: 1,
+      })
+      .mockResolvedValueOnce({
+        body: 'SMS preview body for Jane',
+        sampleGuestName: 'Jane',
+        destination: '+15551234567',
+        matchedCount: 10,
+        missingContactCount: 4,
+      });
+
+    render(<BroadcastModal {...defaultProps} />);
+
+    fireEvent.change(screen.getByLabelText('Message Body'), {
+      target: { value: 'Hello {{guestName}}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Preview$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Email preview body for Jane')).toBeInTheDocument();
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('1 missing email');
+    });
+
+    // Switch back to Compose and change channel to SMS
+    fireEvent.click(screen.getByRole('tab', { name: /Compose Message/i }));
+    fireEvent.change(screen.getByLabelText('Channel'), { target: { value: 'SMS' } });
+
+    // Stale Email preview counts should be cleared immediately
+    expect(screen.queryByTestId('broadcast-audience-counts')).not.toBeInTheDocument();
+
+    // Switching to Live Preview triggers a fresh SMS preview (lastPreviewSignature was cleared)
+    fireEvent.click(screen.getByRole('tab', { name: /Live Preview/i }));
+
+    await waitFor(() => {
+      expect(mockPreviewBroadcast).toHaveBeenCalledTimes(2);
+      expect(mockPreviewBroadcast).toHaveBeenLastCalledWith({
+        channel: 'SMS',
+        subject: undefined,
+        body: 'Hello {{guestName}}',
+        targetFilters: undefined,
+      });
+      expect(screen.getByText('SMS preview body for Jane')).toBeInTheDocument();
+      expect(screen.getByTestId('broadcast-audience-counts')).toHaveTextContent('4 missing phone');
+    });
+  });
+
+  it('renders a responsive wrapping StickyBar footer with min-height sticky guard and exposes the Dialog close button', () => {
+    const onClose = jest.fn();
+    render(<BroadcastModal {...defaultProps} onClose={onClose} />);
+
+    // Dialog header close button
+    const closeBtn = screen.getByRole('button', { name: 'Close dialog' });
+    expect(closeBtn).toBeInTheDocument();
+    fireEvent.click(closeBtn);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // StickyBar footer wrapping & responsive classes
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+    const footer = cancelBtn.parentElement;
+    expect(footer).not.toBeNull();
+    expect(footer).toHaveClass('flex', 'flex-wrap', 'items-center', 'justify-end', 'gap-2', 'sm:gap-3');
+    expect(footer).toHaveClass('[@media(min-height:520px)]:sticky', '[@media(min-height:520px)]:bottom-0');
+    expect(footer).not.toHaveClass('space-x-3');
+
+    // Verify DOM/tab order of footer action buttons
+    const footerButtons = Array.from(footer!.querySelectorAll('button')).map((btn) =>
+      btn.textContent?.trim()
+    );
+    expect(footerButtons).toEqual(['Cancel', 'Preview', 'Send Test to Me', 'Send Email']);
   });
 });
