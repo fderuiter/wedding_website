@@ -44,16 +44,21 @@ jest.mock('framer-motion', () => {
     return MockedMotionTag;
   };
 
+  const motionTags = {
+    create: createTag,
+    div: createTag('div'),
+    article: createTag('article'),
+    h1: createTag('h1'),
+    p: createTag('p'),
+    nav: createTag('nav'),
+    section: createTag('section'),
+  };
+
   return {
-    motion: {
-      create: createTag,
-      div: createTag('div'),
-      article: createTag('article'),
-      h1: createTag('h1'),
-      p: createTag('p'),
-      nav: createTag('nav'),
-      section: createTag('section'),
-    },
+    m: motionTags,
+    motion: motionTags,
+    LazyMotion: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
+    domAnimation: {},
     AnimatePresence: ({ children }: any) => <>{children}</>,
     useMotionValue: (initial: number) => ({
       get: () => initial,

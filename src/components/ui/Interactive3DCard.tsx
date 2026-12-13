@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useEffect, useCallback, type ElementType, type ComponentPropsWithRef } from 'react';
-import { motion, useMotionValue, useSpring, useTransform } from 'framer-motion';
+import { m, useMotionValue, useSpring, useTransform } from 'framer-motion';
 import { MotionProvider } from './MotionProvider';
 import { useUnified3DInput } from '../../hooks/useUnified3DInput';
 import { useTheme } from '../ThemeProvider';
@@ -12,7 +12,7 @@ const motionComponentCache = new Map<ElementType, any>();
 
 function getMotionComponent(Component: ElementType) {
   if (!motionComponentCache.has(Component)) {
-    const MotionComponent = (motion as any).create ? (motion as any).create(Component) : (motion as any)(Component);
+    const MotionComponent = (m as any).create ? (m as any).create(Component) : (m as any)(Component);
     motionComponentCache.set(Component, MotionComponent);
   }
   return motionComponentCache.get(Component);

@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
-import { motion, Variants } from 'framer-motion';
+import { m, Variants } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { Overlay } from '@/components/ui/Overlay';
@@ -591,7 +591,7 @@ export default function GuestLoginPage({ hostContactMailtoUrl }: GuestLoginClien
   return (
     <MotionProvider>
       <div className="min-h-screen flex items-center justify-center bg-[var(--color-background)] px-4 py-12 text-[var(--color-foreground)]">
-        <motion.div
+        <m.div
           initial="hidden"
           animate="visible"
           variants={fadeUp}
@@ -605,7 +605,7 @@ export default function GuestLoginPage({ hostContactMailtoUrl }: GuestLoginClien
           }>
             <GuestLoginForm hostContactMailtoUrl={hostContactMailtoUrl} />
           </Suspense>
-        </motion.div>
+        </m.div>
       </div>
     </MotionProvider>
   );

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { CategoryFilter } from '@/components/ui/CategoryFilter';
 import { Input, FormGroup, Label } from '@/components/ui/forms';
@@ -381,7 +381,7 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
 
                   <AnimatePresence initial={false}>
                     {isOpen && (
-                      <motion.div
+                      <m.div
                         id={answerId}
                         role="region"
                         aria-labelledby={headerId}
@@ -409,7 +409,7 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
                             </div>
                           )}
                         </div>
-                      </motion.div>
+                      </m.div>
                     )}
                   </AnimatePresence>
                 </div>
