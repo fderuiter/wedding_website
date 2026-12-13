@@ -5,7 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { a11yConfig } from '../src/a11y-config';
-import { getPortalBaseUrl, resolveShowcasePath, withBasePath } from '../src/lib/basePath';
+import { resolveShowcasePath, withBasePath } from '../src/lib/basePath';
 
 const BUNDLE_DIR = path.resolve(
   process.cwd(),
@@ -295,10 +295,7 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
 
     await page.goto(`${origin}${DEMO_BASE_PATH}/`, { waitUntil: 'domcontentloaded' });
     await waitForDemoHydration(page);
-    await expect(page.getByTestId('demo-portal-link')).toHaveAttribute(
-      'href',
-      getPortalBaseUrl(DEMO_BASE_PATH)
-    );
+    await expect(page.getByTestId('demo-portal-link')).toHaveCount(0);
     await expect(page.getByTestId('demo-link-docs')).toHaveAttribute(
       'href',
       resolveShowcasePath('/', DEMO_BASE_PATH)
@@ -311,6 +308,42 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       'href',
       resolveShowcasePath('/storybook/', DEMO_BASE_PATH)
     );
+    const githubLink = page.getByTestId('demo-link-github');
+    await expect(githubLink).toBeVisible();
+    await expect(githubLink).toHaveAttribute(
+      'href',
+      'https://github.com/fderuiter/wedding_website'
+    );
+    await expect(githubLink).toHaveAttribute('target', '_blank');
+    await expect(githubLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+    // Verify Star on GitHub remains visible when toolbar is collapsed
+    await page.getByTestId('demo-toolbar-toggle').click();
+    await expect(page.getByTestId('demo-toolbar-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    await expect(githubLink).toBeVisible();
+    await page.getByTestId('demo-toolbar-toggle').click();
+    await expect(page.getByTestId('demo-toolbar-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    );
+
+    // Verify Explore flagship quick links
+    await expect(page.getByTestId('demo-explore-heart')).toHaveAttribute(
+      'href',
+      new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/heart/?$`)
+    );
+    await expect(page.getByTestId('demo-explore-registry')).toHaveAttribute(
+      'href',
+      new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/registry/?$`)
+    );
+    await expect(page.getByTestId('demo-explore-seating')).toHaveAttribute(
+      'href',
+      new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/admin/dashboard/seating-chart/?$`)
+    );
+
     await expect(page.locator('main#main-content')).toBeVisible();
     await expectZeroAxeViolations(page);
 
@@ -458,10 +491,22 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
 
     await page.goto(`${origin}${DEMO_BASE_PATH}/`, { waitUntil: 'load' });
     await waitForDemoHydration(page);
+    // Clicking Seating Chart quick link activates Couple Admin persona and navigates directly
+    await page.getByTestId('demo-explore-seating').click();
+    await expect(page).toHaveURL(
+      new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/admin/dashboard/seating-chart/?$`)
+    );
+    await waitForDemoHydration(page);
+    await expect(page.getByTestId('demo-persona-admin')).toHaveAttribute('aria-pressed', 'true');
+
+    // Switching back to guest returns to homepage, then selecting Couple Admin opens /admin/dashboard
+    await page.getByTestId('demo-persona-guest').click();
+    await expect(page).toHaveURL(new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/?$`));
+    await waitForDemoHydration(page);
     await page.getByTestId('demo-persona-admin').click();
-    await page.goto(`${origin}${DEMO_BASE_PATH}/admin/dashboard`, {
-      waitUntil: 'load',
-    });
+    await expect(page).toHaveURL(
+      new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/admin/dashboard/?$`)
+    );
     await waitForDemoHydration(page);
     await expect(page.locator('body')).toContainText('Dashboard');
     await page.screenshot({ path: '/tmp/pages-demo-admin.png', animations: 'disabled' });
@@ -506,5 +551,40 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     expect(monitors.pageErrors).toEqual([]);
     expect(monitors.failedResponses).toEqual([]);
     expect(monitors.consoleErrors).toEqual([]);
+  });
+
+  test('starts DemoToolbar collapsed on 390px mobile viewport with empty localStorage and keeps Star on GitHub visible', async ({
+    browser,
+  }) => {
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    });
+    await stubExternalRequests(mobileContext);
+    const mobilePage = await mobileContext.newPage();
+    const monitors = attachStrictRuntimeMonitors(mobilePage);
+
+    try {
+      await mobilePage.goto(`${origin}${DEMO_BASE_PATH}/`, { waitUntil: 'domcontentloaded' });
+      await waitForDemoHydration(mobilePage);
+
+      const toggleBtn = mobilePage.getByTestId('demo-toolbar-toggle');
+      await expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(mobilePage.getByTestId('demo-link-github')).toBeVisible();
+      await expect(mobilePage.getByTestId('demo-link-github')).toHaveAttribute(
+        'href',
+        'https://github.com/fderuiter/wedding_website'
+      );
+      await expectZeroAxeViolations(mobilePage);
+      await mobilePage.screenshot({
+        path: '/tmp/pages-demo-mobile-collapsed.png',
+        animations: 'disabled',
+      });
+
+      expect(monitors.pageErrors).toEqual([]);
+      expect(monitors.failedResponses).toEqual([]);
+      expect(monitors.consoleErrors).toEqual([]);
+    } finally {
+      await mobileContext.close();
+    }
   });
 });

@@ -20,7 +20,10 @@ export interface DemoContextValue {
   activeDataset: DemoActiveDataset;
   shippingAddress: RegistryShippingAddress;
   resetCounter: number;
-  setPersona: (persona: DemoPersona) => void;
+  setPersona: (
+    persona: DemoPersona,
+    options?: { navigateTo?: string; skipNavigation?: boolean }
+  ) => void;
   setArchetype: (archetype: ArchetypeId) => void;
   setThemePreset: (preset: ThemePreset) => void;
   setToolbarCollapsed: (collapsed: boolean) => void;

@@ -3275,7 +3275,11 @@ export function verifyDeploymentRunbooks(
   const pagesShowcaseSpecPath = path.join(repoRoot, 'e2e/pages-showcase.spec.ts');
   if (fs.existsSync(pagesShowcaseSpecPath)) {
     const pagesShowcaseSpecRaw = fs.readFileSync(pagesShowcaseSpecPath, 'utf8');
-    if (/\/wedding_website\b/.test(pagesShowcaseSpecRaw)) {
+    const pagesShowcaseSpecWithoutGitHubRepoUrls = pagesShowcaseSpecRaw.replace(
+      /https?:\/\/github\.com\/[A-Za-z0-9_.-]+\/wedding_website\b/g,
+      ''
+    );
+    if (/\/wedding_website\b/.test(pagesShowcaseSpecWithoutGitHubRepoUrls)) {
       errors.push(
         'e2e/pages-showcase.spec.ts: Must not hardcode `/wedding_website` base-path strings; parameterize routes and `window.fetch` endpoints via `PAGES_BASE_PATH`'
       );

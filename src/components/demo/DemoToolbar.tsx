@@ -1,20 +1,40 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StickyBar } from '@/components/ui/useStickyOffset';
-import { getPortalBaseUrl, resolveShowcasePath } from '@/lib/basePath';
+import { resolveShowcasePath } from '@/lib/basePath';
 import { ARCHETYPE_PRESETS, type ArchetypeId } from '@/lib/sampleData/archetypes';
 import { THEME_PRESET_KEYS, type ThemePreset } from '@/lib/theme/presets';
 import type { DemoPersona } from '@/lib/staticDemo/types';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 
+const GITHUB_REPO_URL = 'https://github.com/fderuiter/wedding_website';
+
 const PERSONA_OPTIONS: Array<{ id: DemoPersona; label: string; testId: string }> = [
   { id: 'guest', label: 'Invited Guest', testId: 'demo-persona-guest' },
   { id: 'admin', label: 'Couple Admin', testId: 'demo-persona-admin' },
   { id: 'setup', label: 'First-Run Setup', testId: 'demo-persona-setup' },
+];
+
+const EXPLORE_LINKS: Array<{
+  href: string;
+  label: string;
+  testId: string;
+  requiresAdmin?: boolean;
+}> = [
+  { href: '/heart', label: 'Interactive 3D', testId: 'demo-explore-heart' },
+  { href: '/registry', label: 'Gift Registry', testId: 'demo-explore-registry' },
+  {
+    href: '/admin/dashboard/seating-chart',
+    label: 'Seating Chart',
+    testId: 'demo-explore-seating',
+    requiresAdmin: true,
+  },
 ];
 
 const ARCHETYPE_IDS: ArchetypeId[] = ['classic', 'destination', 'romantic'];
@@ -32,6 +52,7 @@ const SHOWCASE_LINK_CLASS =
 
 export function DemoToolbar() {
   const demo = useOptionalDemo();
+  const pathname = usePathname();
   const [copiedCode, setCopiedCode] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -63,6 +84,8 @@ export function DemoToolbar() {
   const apiHref = resolveShowcasePath('/api/');
   const storybookHref = resolveShowcasePath('/storybook/');
   const sampleCode = ARCHETYPE_PRESETS[archetype]?.guests[0]?.code ?? 'SMITH2026';
+  const normalizedPathname =
+    pathname && pathname !== '/' ? pathname.replace(/\/+$/, '') : pathname;
 
   const handleCopySampleCode = async () => {
     try {
@@ -145,16 +168,18 @@ export function DemoToolbar() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <a
-              href={getPortalBaseUrl()}
-              data-testid="demo-portal-link"
+          <div className="flex flex-wrap items-center gap-2">
+            <AccessibleExternalLink
+              href={GITHUB_REPO_URL}
+              data-testid="demo-link-github"
               data-static-demo-bypass="true"
-              className="inline-flex items-center gap-1.5 min-h-[32px] min-w-[32px] px-3 py-1 rounded-md text-xs font-semibold border border-slate-300 dark:border-slate-600 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100"
+              showIcon
+              iconClassName="w-3.5 h-3.5 shrink-0"
+              className="inline-flex items-center gap-1.5 min-h-[32px] min-w-[32px] px-3 py-1 rounded-md text-xs font-semibold border border-slate-900 dark:border-slate-100 bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-950 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 dark:focus-visible:ring-offset-slate-900"
             >
-              <Icon name="Globe" className="w-3.5 h-3.5" />
-              <span>Docs Portal</span>
-            </a>
+              <Icon name="Star" className="w-3.5 h-3.5 shrink-0" />
+              <span>Star on GitHub</span>
+            </AccessibleExternalLink>
 
             <button
               type="button"
@@ -186,7 +211,7 @@ export function DemoToolbar() {
         {!isToolbarCollapsed && (
           <div
             id="demo-toolbar-controls-panel"
-            className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+            className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
           >
             {/* Persona / Role Switcher */}
             <div className="flex flex-wrap items-center gap-2">
@@ -222,6 +247,55 @@ export function DemoToolbar() {
                 })}
               </div>
             </div>
+
+            {/* Flagship Feature Explore Strip */}
+            <nav
+              aria-label="Explore flagship features"
+              data-testid="demo-explore-links"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Explore:
+              </span>
+              {EXPLORE_LINKS.map((item) => {
+                const isCurrent = normalizedPathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    data-testid={item.testId}
+                    aria-current={isCurrent ? 'page' : undefined}
+                    onClick={
+                      item.requiresAdmin
+                        ? (e) => {
+                          if (
+                            e.metaKey ||
+                              e.ctrlKey ||
+                              e.shiftKey ||
+                              e.altKey ||
+                              e.button !== 0
+                          ) {
+                            if (persona !== 'admin') {
+                              setPersona('admin', { skipNavigation: true });
+                            }
+                            return;
+                          }
+                          e.preventDefault();
+                          setPersona('admin', { navigateTo: item.href });
+                        }
+                        : undefined
+                    }
+                    className={`inline-flex items-center min-h-[32px] min-w-[32px] px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100 ${
+                      isCurrent
+                        ? 'border-slate-900 dark:border-slate-100 bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950'
+                        : 'border-slate-300 dark:border-slate-600 bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
 
             {/* Archetype + Sample Code + Theme Preset Selectors */}
             <div className="flex flex-wrap items-center gap-3">

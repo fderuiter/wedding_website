@@ -136,20 +136,8 @@ export type ShowcaseRoute = '/' | '/api/' | '/storybook/';
  * - `'/org/preview/demo'` -> `'/org/preview'`
  */
 export function getShowcasePortalBasePath(basePathOverride?: string): string {
-  const basePath =
-    basePathOverride !== undefined
-      ? normalizeBasePath(basePathOverride)
-      : getBasePath();
-
-  if (!basePath || basePath === '/demo') {
-    return '';
-  }
-
-  if (basePath.endsWith('/demo')) {
-    return basePath.slice(0, -'/demo'.length);
-  }
-
-  return basePath;
+  const portalUrl = getPortalBaseUrl(basePathOverride);
+  return portalUrl === '/' ? '' : portalUrl.slice(0, -1);
 }
 
 /**

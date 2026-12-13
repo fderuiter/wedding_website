@@ -1413,7 +1413,20 @@ describe('verify-deployment-runbooks', () => {
     fs.writeFileSync(ciPath, brokenCi);
 
     const specPath = path.join(tempDir, 'e2e/pages-showcase.spec.ts');
-    const brokenSpec = `${fs.readFileSync(specPath, 'utf8')}\n// Regression: '/wedding_website/demo'\n`;
+    const originalSpec = fs.readFileSync(specPath, 'utf8');
+    fs.writeFileSync(
+      specPath,
+      `${originalSpec}\n// Allowed external repo URL: 'https://github.com/fderuiter/wedding_website'\n`
+    );
+    expect(verifyDeploymentRunbooks(tempDir)).not.toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          'e2e/pages-showcase.spec.ts: Must not hardcode `/wedding_website` base-path strings'
+        ),
+      ])
+    );
+
+    const brokenSpec = `${originalSpec}\n// Regression: '/wedding_website/demo'\n`;
     fs.writeFileSync(specPath, brokenSpec);
 
     const errors = verifyDeploymentRunbooks(tempDir);
