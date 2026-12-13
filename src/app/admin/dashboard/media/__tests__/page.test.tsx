@@ -1420,4 +1420,265 @@ describe('MediaDashboardPage', () => {
       expect(document.activeElement).toBe(trigger);
     });
   });
+
+  it('refetches only /api/media on Next and Previous pagination without refetching moderation or QR endpoints', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return {
+          pendingCount: 1,
+          photos: [
+            {
+              id: 'pending-1',
+              url: '/uploads/photos/pending.jpg',
+              caption: 'Pending Guest Photo',
+              uploaderName: 'Guest One',
+              createdAt: '2026-06-20T20:00:00.000Z',
+              data: { url: '/uploads/photos/pending.jpg', status: 'PENDING' },
+            },
+          ],
+          pagination: { page: 1, limit: 50, total: 1, totalPages: 1 },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1-signed',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      if (url.startsWith('/api/media')) {
+        const parsed = new URL(url, 'http://localhost');
+        const reqPage = Number(parsed.searchParams.get('page') || '1');
+        return {
+          data: [
+            {
+              id: `media-page-${reqPage}`,
+              url: `/uploads/page-${reqPage}.jpg`,
+              altText: `Page ${reqPage} Photo`,
+              isDecorative: false,
+            },
+          ],
+          total: 40,
+          page: reqPage,
+          limit: 20,
+          totalPages: 2,
+        };
+      }
+      return [];
+    });
+
+    render(<MediaDashboardPage />);
+
+    // Initial mount: page 1 (P = 1 -> 1 + 2 = 3 total GET requests)
+    await waitFor(() => {
+      expect(screen.getByText('Page 1 Photo')).toBeInTheDocument();
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('1');
+    });
+
+    // Navigate Next -> page 2 (P = 2 -> 2 + 2 = 4 total GET requests)
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => {
+      expect(screen.getByText('Page 2 Photo')).toBeInTheDocument();
+    });
+
+    // Navigate Previous -> page 1 (P = 3 -> 3 + 2 = 5 total GET requests)
+    fireEvent.click(screen.getByRole('button', { name: 'Previous page' }));
+    await waitFor(() => {
+      expect(screen.getByText('Page 1 Photo')).toBeInTheDocument();
+    });
+
+    const requestedUrls = mockGet.mock.calls.map(([url]) => String(url));
+    const mediaCalls = requestedUrls.filter((url) => url.startsWith('/api/media'));
+    const moderationCalls = requestedUrls.filter((url) =>
+      url.startsWith('/api/admin/photos/moderation')
+    );
+    const qrCalls = requestedUrls.filter((url) => url === '/api/admin/photos/qr');
+
+    expect(mediaCalls).toEqual([
+      '/api/media?page=1&limit=20',
+      '/api/media?page=2&limit=20',
+      '/api/media?page=1&limit=20',
+    ]);
+    expect(moderationCalls).toHaveLength(1);
+    expect(qrCalls).toHaveLength(1);
+    // P = 3 page loads => P + 2 = 5 requests (rather than 3 * P = 9)
+    expect(requestedUrls).toHaveLength(mediaCalls.length + 2);
+  });
+
+  it('does not cancel in-flight initial moderation and QR fetches during rapid pagination', async () => {
+    let resolveModeration!: (value: unknown) => void;
+    let resolveQr!: (value: unknown) => void;
+    let resolvePage2Media!: (value: unknown) => void;
+
+    const moderationPromise = new Promise((resolve) => {
+      resolveModeration = resolve;
+    });
+    const qrPromise = new Promise((resolve) => {
+      resolveQr = resolve;
+    });
+    const page2MediaPromise = new Promise((resolve) => {
+      resolvePage2Media = resolve;
+    });
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return moderationPromise;
+      }
+      if (url === '/api/admin/photos/qr') {
+        return qrPromise;
+      }
+      if (url === '/api/media?page=1&limit=20') {
+        return Promise.resolve({
+          data: [
+            {
+              id: 'media-p1',
+              url: '/uploads/p1.jpg',
+              altText: 'Page 1 Shot',
+              isDecorative: false,
+            },
+          ],
+          total: 60,
+          page: 1,
+          limit: 20,
+          totalPages: 3,
+        });
+      }
+      if (url === '/api/media?page=2&limit=20') {
+        return page2MediaPromise;
+      }
+      if (url === '/api/media?page=3&limit=20') {
+        return Promise.resolve({
+          data: [
+            {
+              id: 'media-p3',
+              url: '/uploads/p3.jpg',
+              altText: 'Page 3 Shot',
+              isDecorative: false,
+            },
+          ],
+          total: 60,
+          page: 3,
+          limit: 20,
+          totalPages: 3,
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Page 1 Shot')).toBeInTheDocument();
+    });
+
+    // Moderation and QR are still in-flight while user navigates to page 2
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+    // Resolve page 2 and immediately navigate to page 3 while moderation/QR remain pending
+    resolvePage2Media({
+      data: [
+        {
+          id: 'media-p2',
+          url: '/uploads/p2.jpg',
+          altText: 'Page 2 Shot',
+          isDecorative: false,
+        },
+      ],
+      total: 60,
+      page: 2,
+      limit: 20,
+      totalPages: 3,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Page 2 Shot')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => {
+      expect(screen.getByText('Page 3 Shot')).toBeInTheDocument();
+    });
+
+    // Now resolve the initial mount moderation and QR promises; they must NOT have been cancelled
+    resolveModeration({
+      pendingCount: 4,
+      photos: [
+        {
+          id: 'p-delayed',
+          url: '/uploads/photos/delayed.jpg',
+          caption: 'Delayed Guest Photo',
+          createdAt: '2026-06-20T20:00:00.000Z',
+          data: { url: '/uploads/photos/delayed.jpg', status: 'PENDING' },
+        },
+      ],
+      pagination: { page: 1, limit: 50, total: 4, totalPages: 1 },
+    });
+    resolveQr({
+      success: true,
+      uploadUrl: 'https://wedding.example.com/photos?qr=v1-delayed',
+      tokenVersion: 1,
+      autoApproveGuestPhotos: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('4');
+      expect(screen.getByTestId('auto-approve-guest-photos-toggle')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+    });
+
+    const requestedUrls = mockGet.mock.calls.map(([url]) => String(url));
+    expect(requestedUrls.filter((u) => u.startsWith('/api/admin/photos/moderation'))).toHaveLength(1);
+    expect(requestedUrls.filter((u) => u === '/api/admin/photos/qr')).toHaveLength(1);
+  });
+
+  it('cancels all in-flight media, moderation, and QR updates cleanly on unmount', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let rejectMedia!: (err: Error) => void;
+    let rejectModeration!: (err: Error) => void;
+    let rejectQr!: (err: Error) => void;
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/media')) {
+        return new Promise((_resolve, reject) => {
+          rejectMedia = reject;
+        });
+      }
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return new Promise((_resolve, reject) => {
+          rejectModeration = reject;
+        });
+      }
+      if (url === '/api/admin/photos/qr') {
+        return new Promise((_resolve, reject) => {
+          rejectQr = reject;
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    try {
+      const { unmount } = render(<MediaDashboardPage />);
+
+      expect(mockGet).toHaveBeenCalledWith('/api/media?page=1&limit=20');
+      expect(mockGet).toHaveBeenCalledWith('/api/admin/photos/moderation');
+      expect(mockGet).toHaveBeenCalledWith('/api/admin/photos/qr');
+
+      unmount();
+
+      // Rejecting all in-flight promises after unmount should be ignored by cancelled guards
+      rejectMedia(new Error('media aborted'));
+      rejectModeration(new Error('moderation aborted'));
+      rejectQr(new Error('qr aborted'));
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

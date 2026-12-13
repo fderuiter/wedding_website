@@ -1909,12 +1909,6 @@ export default function MediaDashboardPage() {
   const [pendingLimit, setPendingLimit] = useState(50);
   const [pendingTotal, setPendingTotal] = useState(0);
   const [pendingTotalPages, setPendingTotalPages] = useState(1);
-  const pendingPageRef = useRef(pendingPage);
-  const pendingLimitRef = useRef(pendingLimit);
-  useEffect(() => {
-    pendingPageRef.current = pendingPage;
-    pendingLimitRef.current = pendingLimit;
-  }, [pendingPage, pendingLimit]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [a11yNotice, setA11yNotice] = useState<string>('');
 
@@ -2083,7 +2077,7 @@ export default function MediaDashboardPage() {
   useEffect(() => {
     let cancelled = false;
 
-    const mediaTask = requestMediaSnapshot(page, limit)
+    void requestMediaSnapshot(page, limit)
       .then((snapshot) => {
         if (cancelled) return;
         applyMediaSnapshot(snapshot, {
@@ -2101,7 +2095,15 @@ export default function MediaDashboardPage() {
         }
       });
 
-    const pendingTask = requestPendingPhotos(pendingPageRef.current, pendingLimitRef.current)
+    return () => {
+      cancelled = true;
+    };
+  }, [page, limit]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const pendingTask = requestPendingPhotos()
       .then((snapshot) => {
         if (!cancelled && snapshot !== null) {
           applyPendingSnapshot(snapshot);
@@ -2125,12 +2127,12 @@ export default function MediaDashboardPage() {
         }
       });
 
-    void Promise.all([mediaTask, pendingTask, qrTask]);
+    void Promise.all([pendingTask, qrTask]);
 
     return () => {
       cancelled = true;
     };
-  }, [page, limit, applyPhotoQrSnapshot, applyPendingSnapshot]);
+  }, [applyPendingSnapshot, applyPhotoQrSnapshot]);
 
   const handleRetry = async () => {
     await Promise.all([fetchMedia(page), fetchPendingPhotos(pendingPage)]);
