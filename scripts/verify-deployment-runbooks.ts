@@ -2288,33 +2288,47 @@ export function verifyDeploymentRunbooks(
       let jobHasCheckout = false;
       let jobInvokesNodeRuntime = false;
       let jobInvokesNpmOrNpx = false;
+      let detachedOrDynamicRefReason: string | null = null;
       for (const stepItem of stepsNode.items) {
         if (!isMap(stepItem)) {
           continue;
         }
         const runNode: unknown = stepItem.get('run', true);
-        if (
-          isScalar(runNode) &&
-          typeof runNode.value === 'string' &&
-          /(?:^|\s|&&|\|\||;)(?:node|npm|npx)\s/.test(runNode.value)
-        ) {
-          jobInvokesNodeRuntime = true;
-          if (/(?:^|\s|&&|\|\||;)(?:npm|npx)\s/.test(runNode.value)) {
-            jobInvokesNpmOrNpx = true;
+        if (isScalar(runNode) && typeof runNode.value === 'string') {
+          if (/(?:^|\s|&&|\|\||;)(?:node|npm|npx)\s/.test(runNode.value)) {
+            jobInvokesNodeRuntime = true;
+            if (/(?:^|\s|&&|\|\||;)(?:npm|npx)\s/.test(runNode.value)) {
+              jobInvokesNpmOrNpx = true;
+            }
+          }
+          if (/\bgit\s+(?:-[^\n;&|]*\s+)?checkout\b[^\n;&|]*--detach\b/.test(runNode.value)) {
+            detachedOrDynamicRefReason ??= '`git checkout --detach`';
           }
         }
         const usesNode: unknown = stepItem.get('uses', true);
-        if (
-          isScalar(usesNode) &&
-          typeof usesNode.value === 'string' &&
-          usesNode.value.trim().startsWith('actions/checkout@')
-        ) {
-          jobHasCheckout = true;
-        }
         const usesStr =
           isScalar(usesNode) && typeof usesNode.value === 'string'
             ? usesNode.value.trim()
             : '';
+        if (usesStr === 'actions/checkout' || usesStr.startsWith('actions/checkout@')) {
+          jobHasCheckout = true;
+          const checkoutWith: unknown = stepItem.get('with', true);
+          const checkoutRef: unknown = isMap(checkoutWith)
+            ? checkoutWith.get('ref', true)
+            : undefined;
+          if (
+            isScalar(checkoutRef) &&
+            typeof checkoutRef.value === 'string' &&
+            /\$\{\{[\s\S]*\}\}/.test(checkoutRef.value)
+          ) {
+            detachedOrDynamicRefReason ??= 'dynamic-ref `actions/checkout`';
+          }
+        }
+        if (detachedOrDynamicRefReason && usesStr.startsWith('./.github/actions/')) {
+          errors.push(
+            `${wfRelPath} (job "${jobKey}"): Local composite action \`${usesStr}\` must not be invoked after ${detachedOrDynamicRefReason}; inline pinned external actions instead because historical commits may lack \`.github/actions/\``
+          );
+        }
         if (usesStr === './.github/actions/setup-node-deps') {
           const actionPath = path.join(repoRoot, '.github', 'actions', 'setup-node-deps', 'action.yml');
           if (fs.existsSync(actionPath)) {

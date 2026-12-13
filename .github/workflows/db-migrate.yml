@@ -166,10 +166,14 @@ jobs:
             git checkout --detach "$TARGET_SHA"
           fi
 
-      - name: Setup Node.js and install dependencies
-        uses: ./.github/actions/setup-node-deps
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          ignore-scripts: 'true'
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
 
       - name: Run preflight migration linter
         id: lint_migrations
