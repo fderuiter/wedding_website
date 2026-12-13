@@ -1640,4 +1640,526 @@ describe('useSeatingState & seatingReducer', () => {
       );
     });
   });
+
+  describe('Table-scoped reducers, batch assignment, undo pruning, and split-household rollbacks', () => {
+    const mainTable: SeatingTableDTO = {
+      id: 'tbl-main',
+      name: 'Main Table',
+      shape: 'round',
+      capacity: 6,
+      x: 50,
+      y: 50,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      isSample: false,
+      invitationCodes: [],
+    };
+
+    const kidsTable: SeatingTableDTO = {
+      id: 'tbl-kids',
+      name: 'Kids Table',
+      shape: 'round',
+      capacity: 6,
+      x: 250,
+      y: 50,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      isSample: false,
+      invitationCodes: [],
+    };
+
+    const splitChenGuest: InvitationCodeDTO = {
+      id: 'g-chen',
+      code: 'CHEN1',
+      guestName: 'Elena Chen',
+      tableId: 'tbl-main',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      plusOneAllocations: 2,
+      used: true,
+      members: [
+        {
+          id: 'm-elena',
+          invitationCodeId: 'g-chen',
+          fullName: 'Elena Chen',
+          role: 'PRIMARY',
+          displayOrder: 0,
+          tableId: 'tbl-main',
+          seatNumber: 1,
+        },
+        {
+          id: 'm-david',
+          invitationCodeId: 'g-chen',
+          fullName: 'David Chen',
+          role: 'PARTNER',
+          displayOrder: 1,
+          tableId: 'tbl-main',
+          seatNumber: 2,
+        },
+        {
+          id: 'm-leo',
+          invitationCodeId: 'g-chen',
+          fullName: 'Leo Chen',
+          role: 'CHILD',
+          displayOrder: 2,
+          tableId: 'tbl-kids',
+          seatNumber: 5,
+        },
+      ],
+    } as InvitationCodeDTO;
+
+    it('UPDATE_TABLE preserves split-household members on other tables and repacks only members at the edited table', () => {
+      const startState: SeatingState = {
+        ...initialSeatingState,
+        tables: [mainTable, kidsTable],
+        guests: [splitChenGuest],
+      };
+
+      // Rename & shrink Kids Table from capacity 6 -> 2 (server returns updated table without pre-repacked members)
+      const nextState = seatingReducer(startState, {
+        type: 'UPDATE_TABLE',
+        payload: {
+          ...kidsTable,
+          name: 'Little Kids Table',
+          capacity: 2,
+          invitationCodes: [
+            {
+              ...splitChenGuest,
+              // Server echoes members with Leo still at seat 5 before client repack or already updated
+              members: splitChenGuest.members,
+            },
+          ],
+        },
+      });
+
+      const updatedChen = nextState.guests.find((g) => g.id === 'g-chen')!;
+      // Primary & partner at Main Table are completely untouched
+      expect(updatedChen.tableId).toBe('tbl-main');
+      expect(updatedChen.seatNumber).toBe(1);
+      expect(updatedChen.plusOneSeatNumbers).toEqual([2]);
+      expect(updatedChen.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+      expect(updatedChen.members?.find((m) => m.id === 'm-david')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 2 })
+      );
+      // Leo at Kids Table was repacked from seat 5 into seat 1..2
+      const leo = updatedChen.members?.find((m) => m.id === 'm-leo');
+      expect(leo?.tableId).toBe('tbl-kids');
+      expect(leo?.seatNumber).toBe(1);
+    });
+
+    it('DELETE_TABLE prunes undo entries referencing the deleted table in memberAssignments', () => {
+      const stateWithSplitUndo: SeatingState = {
+        ...initialSeatingState,
+        tables: [mainTable, kidsTable],
+        guests: [splitChenGuest],
+        undoStack: [
+          {
+            label: 'Split Leo to Kids Table',
+            assignments: [
+              {
+                invitationCodeId: 'g-chen',
+                tableId: 'tbl-main',
+                seatNumber: 1,
+                plusOneSeatNumbers: [2],
+                memberAssignments: [
+                  { memberId: 'm-elena', tableId: 'tbl-main', seatNumber: 1 },
+                  { memberId: 'm-david', tableId: 'tbl-main', seatNumber: 2 },
+                  { memberId: 'm-leo', tableId: 'tbl-kids', seatNumber: 5 },
+                ],
+              },
+            ],
+          },
+          {
+            label: 'Unrelated Main Table Assignment',
+            assignments: [
+              {
+                invitationCodeId: 'g-other',
+                tableId: 'tbl-main',
+                seatNumber: 3,
+                memberAssignments: [
+                  { memberId: 'm-other', tableId: 'tbl-main', seatNumber: 3 },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const afterDelete = seatingReducer(stateWithSplitUndo, {
+        type: 'DELETE_TABLE',
+        payload: { tableId: 'tbl-kids' },
+      });
+
+      // The undo snapshot referencing tbl-kids via memberAssignments was pruned; unrelated one remains
+      expect(afterDelete.undoStack).toHaveLength(1);
+      expect(afterDelete.undoStack?.[0].label).toBe('Unrelated Main Table Assignment');
+      // Only Leo was unseated; Elena and David remain at tbl-main
+      const chen = afterDelete.guests.find((g) => g.id === 'g-chen')!;
+      expect(chen.tableId).toBe('tbl-main');
+      expect(chen.members?.find((m) => m.id === 'm-leo')).toEqual(
+        expect.objectContaining({ tableId: null, seatNumber: null })
+      );
+      expect(chen.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+    });
+
+    it('APPLY_UNDO_OPTIMISTIC displaces only colliding members on matching tables without collapsing split households', () => {
+      const collidingSplitGuest: InvitationCodeDTO = {
+        id: 'g-patel',
+        code: 'PATEL1',
+        guestName: 'Priya Patel',
+        tableId: 'tbl-main',
+        seatNumber: 4,
+        used: true,
+        members: [
+          {
+            id: 'm-priya',
+            invitationCodeId: 'g-patel',
+            fullName: 'Priya Patel',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            tableId: 'tbl-main',
+            seatNumber: 4,
+          },
+          {
+            id: 'm-rohan',
+            invitationCodeId: 'g-patel',
+            fullName: 'Rohan Patel',
+            role: 'CHILD',
+            displayOrder: 1,
+            tableId: 'tbl-kids',
+            seatNumber: 5,
+          },
+        ],
+      } as InvitationCodeDTO;
+
+      const stateBeforeUndo: SeatingState = {
+        ...initialSeatingState,
+        tables: [mainTable, kidsTable],
+        guests: [
+          {
+            ...splitChenGuest,
+            members: [
+              splitChenGuest.members![0],
+              splitChenGuest.members![1],
+              { ...splitChenGuest.members![2], tableId: null, seatNumber: null },
+            ],
+          },
+          collidingSplitGuest,
+        ],
+        undoStack: [
+          {
+            label: 'Clear Kids Table',
+            assignments: [
+              {
+                invitationCodeId: 'g-chen',
+                tableId: 'tbl-main',
+                seatNumber: 1,
+                plusOneSeatNumbers: [2],
+                memberAssignments: [
+                  { memberId: 'm-elena', tableId: 'tbl-main', seatNumber: 1 },
+                  { memberId: 'm-david', tableId: 'tbl-main', seatNumber: 2 },
+                  { memberId: 'm-leo', tableId: 'tbl-kids', seatNumber: 5 },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+
+      const afterUndo = seatingReducer(stateBeforeUndo, {
+        type: 'APPLY_UNDO_OPTIMISTIC',
+      });
+
+      const patel = afterUndo.guests.find((g) => g.id === 'g-patel')!;
+      // Rohan collided with Leo's restored seat 5 at tbl-kids, so only Rohan's seatNumber is cleared
+      expect(patel.members?.find((m) => m.id === 'm-rohan')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: null })
+      );
+      // Priya at tbl-main seat 4 is completely preserved (not collapsed onto tbl-kids or cleared)
+      expect(patel.members?.find((m) => m.id === 'm-priya')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 4 })
+      );
+      expect(patel.tableId).toBe('tbl-main');
+      expect(patel.seatNumber).toBe(4);
+    });
+
+    it('REVERT_DELETE_TABLE restores split-household memberAssignments without collapsing households', () => {
+      const afterDeleteState: SeatingState = {
+        ...initialSeatingState,
+        tables: [mainTable],
+        guests: [
+          {
+            ...splitChenGuest,
+            members: [
+              splitChenGuest.members![0],
+              splitChenGuest.members![1],
+              { ...splitChenGuest.members![2], tableId: null, seatNumber: null },
+            ],
+          },
+        ],
+      };
+
+      const reverted = seatingReducer(afterDeleteState, {
+        type: 'REVERT_DELETE_TABLE',
+        payload: {
+          table: kidsTable,
+          affectedGuests: [
+            {
+              id: 'g-chen',
+              tableId: 'tbl-main',
+              seatNumber: 1,
+              plusOneSeatNumbers: [2],
+              memberAssignments: [
+                { memberId: 'm-elena', tableId: 'tbl-main', seatNumber: 1 },
+                { memberId: 'm-david', tableId: 'tbl-main', seatNumber: 2 },
+                { memberId: 'm-leo', tableId: 'tbl-kids', seatNumber: 5 },
+              ],
+            },
+          ],
+          previousUndoStack: [],
+        },
+      });
+
+      const chen = reverted.guests.find((g) => g.id === 'g-chen')!;
+      expect(chen.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+      expect(chen.members?.find((m) => m.id === 'm-leo')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 5 })
+      );
+    });
+
+    it('assignGuestsToTable counts non-primary split members at targetTableId and rejects over-capacity batches', async () => {
+      const smallKidsTable: SeatingTableDTO = {
+        ...kidsTable,
+        capacity: 2,
+      };
+      const incomingCouple: InvitationCodeDTO = {
+        id: 'g-new',
+        code: 'NEW1',
+        guestName: 'Alex Rivera',
+        tableId: null,
+        seatNumber: null,
+        plusOneAllocations: 1,
+        used: true,
+        members: [
+          {
+            id: 'm-alex',
+            invitationCodeId: 'g-new',
+            fullName: 'Alex Rivera',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            tableId: null,
+            seatNumber: null,
+          },
+          {
+            id: 'm-jordan',
+            invitationCodeId: 'g-new',
+            fullName: 'Jordan Rivera',
+            role: 'PARTNER',
+            displayOrder: 1,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+      } as InvitationCodeDTO;
+      const incomingSolo: InvitationCodeDTO = {
+        id: 'g-solo',
+        code: 'SOLO1',
+        guestName: 'Sam Lee',
+        tableId: null,
+        seatNumber: null,
+      } as InvitationCodeDTO;
+
+      const splitWithLeoAtSeat1: InvitationCodeDTO = {
+        ...splitChenGuest,
+        members: [
+          splitChenGuest.members![0],
+          splitChenGuest.members![1],
+          { ...splitChenGuest.members![2], tableId: 'tbl-kids', seatNumber: 1 },
+        ],
+      };
+
+      const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/admin/seating-tables')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [mainTable, smallKidsTable] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [splitWithLeoAtSeat1, incomingCouple, incomingSolo] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/seating/assign')) {
+          return {
+            ok: true,
+            json: async () => ({
+              data: {
+                updatedGuests: [{ ...incomingSolo, tableId: 'tbl-kids', seatNumber: 2 }],
+              },
+            }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const { result } = renderHook(() => useSeatingState({ autoFetch: true }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Leo occupies 1 of 2 seats at tbl-kids (even though g-chen.tableId === 'tbl-main').
+      // Assigning a couple (headcount 2) must be rejected because 1 + 2 > 2.
+      let rejected = true;
+      await act(async () => {
+        rejected = await result.current.assignGuestsToTable(['g-new'], 'tbl-kids');
+      });
+      expect(rejected).toBe(false);
+      expect(mockAddToast).toHaveBeenCalledWith(
+        expect.stringContaining('maximum capacity of 2'),
+        'error'
+      );
+
+      // Assigning a solo guest (headcount 1) succeeds and takes free seat 2 (avoiding Leo at seat 1)
+      let accepted = false;
+      await act(async () => {
+        accepted = await result.current.assignGuestsToTable(['g-solo'], 'tbl-kids');
+      });
+      expect(accepted).toBe(true);
+      const sam = result.current.allGuests.find((g) => g.id === 'g-solo');
+      expect(sam?.tableId).toBe('tbl-kids');
+      expect(sam?.seatNumber).toBe(2);
+    });
+
+    it('deleteTable captures memberAssignments for non-primary split occupants and restores them on network failure', async () => {
+      const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/admin/seating-tables') && init?.method === 'DELETE') {
+          return { ok: false, status: 500, json: async () => ({ error: 'Server error' }) } as Response;
+        }
+        if (url.includes('/api/admin/seating-tables')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [mainTable, kidsTable] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [splitChenGuest] }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const { result } = renderHook(() => useSeatingState({ autoFetch: true }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      let deleted = true;
+      await act(async () => {
+        deleted = await result.current.deleteTable('tbl-kids');
+      });
+      expect(deleted).toBe(false);
+
+      // Failed delete must restore Leo at tbl-kids seat 5 while keeping Elena & David at tbl-main
+      const chen = result.current.allGuests.find((g) => g.id === 'g-chen')!;
+      expect(chen.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+      expect(chen.members?.find((m) => m.id === 'm-leo')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 5 })
+      );
+    });
+
+    it('undoLastBatchAction captures memberAssignments and restores split households via REVERT_BATCH_ASSIGN on failure', async () => {
+      const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/admin/seating-tables')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [mainTable, kidsTable] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [splitChenGuest] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/seating/assign')) {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.action === 'clearTable') {
+            return {
+              ok: true,
+              json: async () => ({
+                data: {
+                  updatedGuests: [
+                    {
+                      ...splitChenGuest,
+                      members: [
+                        splitChenGuest.members![0],
+                        splitChenGuest.members![1],
+                        { ...splitChenGuest.members![2], tableId: null, seatNumber: null },
+                      ],
+                    },
+                  ],
+                },
+              }),
+            } as Response;
+          }
+          if (body.action === 'undo') {
+            return { ok: false, status: 500, json: async () => ({ error: 'Undo failed' }) } as Response;
+          }
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const { result } = renderHook(() => useSeatingState({ autoFetch: true }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Clear Kids Table (creates undo snapshot with split memberAssignments)
+      await act(async () => {
+        await result.current.clearTableSeats('tbl-kids');
+      });
+      expect(
+        result.current.allGuests.find((g) => g.id === 'g-chen')?.members?.find((m) => m.id === 'm-leo')
+          ?.tableId
+      ).toBeNull();
+
+      // Attempt undo which fails on network -> REVERT_BATCH_ASSIGN restores pre-undo state without collapsing Elena/David
+      let undoOk = true;
+      await act(async () => {
+        undoOk = await result.current.undoLastBatchAction();
+      });
+      expect(undoOk).toBe(false);
+
+      const chenAfterRevert = result.current.allGuests.find((g) => g.id === 'g-chen')!;
+      expect(chenAfterRevert.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+      expect(chenAfterRevert.members?.find((m) => m.id === 'm-david')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 2 })
+      );
+      expect(chenAfterRevert.members?.find((m) => m.id === 'm-leo')).toEqual(
+        expect.objectContaining({ tableId: null, seatNumber: null })
+      );
+    });
+  });
 });

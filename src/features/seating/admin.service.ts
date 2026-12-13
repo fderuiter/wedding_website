@@ -1398,15 +1398,36 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             const hasExplicit = attList.some(
               (m) => typeof m.tableId === 'string' && m.tableId.length > 0
             );
-            const attIdSet = new Set(attList.map((m) => m.id).filter(Boolean));
-            return rawList.map((m: any) => ({
-              ...m,
-              tableId: hasExplicit
-                ? (m.tableId ?? null)
-                : attIdSet.has(m.id)
-                  ? (guestObj.tableId ?? null)
-                  : null,
-            }));
+            if (hasExplicit) {
+              return rawList.map((m: any) => ({
+                ...m,
+                tableId: m.tableId ?? null,
+              }));
+            }
+            const legacyPlusOnes: number[] = Array.isArray(guestObj?.plusOneSeatNumbers)
+              ? guestObj.plusOneSeatNumbers
+              : [];
+            const attIndexById = new Map<string, number>();
+            attList.forEach((m, idx) => {
+              if (m.id) attIndexById.set(m.id, idx);
+            });
+            return rawList.map((m: any) => {
+              const attIdx = m.id ? attIndexById.get(m.id) : undefined;
+              if (attIdx === undefined) {
+                return { ...m, tableId: null, seatNumber: null };
+              }
+              const legacySeat =
+                attIdx === 0
+                  ? (typeof guestObj?.seatNumber === 'number' ? guestObj.seatNumber : null)
+                  : (typeof legacyPlusOnes[attIdx - 1] === 'number'
+                    ? legacyPlusOnes[attIdx - 1]
+                    : null);
+              return {
+                ...m,
+                tableId: guestObj?.tableId ?? null,
+                seatNumber: typeof m.seatNumber === 'number' ? m.seatNumber : legacySeat,
+              };
+            });
           };
 
           const resolvedSourceSeat = async (): Promise<number | null> => {
@@ -1446,16 +1467,27 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
               return m;
             });
 
-            const memberUpdates: Array<{ id: string; tableId: string | null; seatNumber: number | null }> = [
-              { id: targetMember.id, tableId, seatNumber: destSeat },
-            ];
-            if (destEntry.memberId) {
-              memberUpdates.push({
-                id: destEntry.memberId,
-                tableId: sourceTableId,
-                seatNumber: sourceSeatNum,
-              });
-            }
+            const memberUpdates: Array<{ id: string; tableId: string | null; seatNumber: number | null }> =
+              !hasExplicitMemberTableIds
+                ? nextMembers
+                  .filter((m: any) => Boolean(m?.id))
+                  .map((m: any) => ({
+                    id: m.id,
+                    tableId: m.tableId ?? null,
+                    seatNumber: typeof m.seatNumber === 'number' ? m.seatNumber : null,
+                  }))
+                : [
+                  { id: targetMember.id, tableId, seatNumber: destSeat },
+                  ...(destEntry.memberId
+                    ? [
+                      {
+                        id: destEntry.memberId,
+                        tableId: sourceTableId,
+                        seatNumber: sourceSeatNum,
+                      },
+                    ]
+                    : []),
+                ];
 
             const synced = this.computeSyncedInvitationLegacyFields(targetGuest, nextMembers);
             const updatedGuest = await client.invitationCode.update({
@@ -1513,6 +1545,12 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
               nextSourceMembers
             );
 
+            const peerAttendingMembers = peerGuest
+              ? getAttendingHouseholdMembersForSeating(peerGuest)
+              : [];
+            const peerHasExplicitMemberTableIds = peerAttendingMembers.some(
+              (m) => typeof m.tableId === 'string' && m.tableId.length > 0
+            );
             const normalizedPeerMembers = normalizeMembersWithEffectiveTable(peerGuest);
             const peerTargetMemberId =
               destEntry.memberId ||
@@ -1555,10 +1593,27 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
               },
             });
 
-            const memberUpdates: Array<{ id: string; tableId: string | null; seatNumber: number | null }> = [
-              { id: targetMember.id, tableId, seatNumber: destSeat },
-            ];
-            if (peerTargetMemberId) {
+            const memberUpdates: Array<{ id: string; tableId: string | null; seatNumber: number | null }> =
+              !hasExplicitMemberTableIds
+                ? nextSourceMembers
+                  .filter((m: any) => Boolean(m?.id))
+                  .map((m: any) => ({
+                    id: m.id,
+                    tableId: m.tableId ?? null,
+                    seatNumber: typeof m.seatNumber === 'number' ? m.seatNumber : null,
+                  }))
+                : [{ id: targetMember.id, tableId, seatNumber: destSeat }];
+            if (nextPeerMembers.length > 0 && !peerHasExplicitMemberTableIds) {
+              for (const pm of nextPeerMembers) {
+                if (pm?.id) {
+                  memberUpdates.push({
+                    id: pm.id,
+                    tableId: pm.tableId ?? null,
+                    seatNumber: typeof pm.seatNumber === 'number' ? pm.seatNumber : null,
+                  });
+                }
+              }
+            } else if (peerTargetMemberId) {
               memberUpdates.push({
                 id: peerTargetMemberId,
                 tableId: sourceTableId,
@@ -1633,9 +1688,18 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             },
           });
 
-          await this.persistMemberTableSeats(client, [
-            { id: targetMember.id, tableId, seatNumber: destSeat },
-          ]);
+          const memberUpdates: Array<{ id: string; tableId: string | null; seatNumber: number | null }> =
+            !hasExplicitMemberTableIds
+              ? nextMembers
+                .filter((m: any) => Boolean(m?.id))
+                .map((m: any) => ({
+                  id: m.id,
+                  tableId: m.tableId ?? null,
+                  seatNumber: typeof m.seatNumber === 'number' ? m.seatNumber : null,
+                }))
+              : [{ id: targetMember.id, tableId, seatNumber: destSeat }];
+
+          await this.persistMemberTableSeats(client, memberUpdates);
 
           await createAuditSnapshot(
             'InvitationCode',
@@ -2248,17 +2312,35 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
         const hasExplicit = attendingMembers.some(
           (m) => typeof m.tableId === 'string' && m.tableId.length > 0
         );
-        const attIdSet = new Set(attendingMembers.map((m) => m.id).filter(Boolean));
+        const legacyPlusOnes: number[] = Array.isArray(targetGuest.plusOneSeatNumbers)
+          ? targetGuest.plusOneSeatNumbers
+          : [];
+        const attIndexById = new Map<string, number>();
+        attendingMembers.forEach((m, idx) => {
+          if (m.id) attIndexById.set(m.id, idx);
+        });
         const nextMembers = targetGuest.members.map((m: any) => {
           if (m.id === targetMember.id) {
             return { ...m, tableId: null, seatNumber: null };
           }
-          const effTable = hasExplicit
-            ? (m.tableId ?? null)
-            : attIdSet.has(m.id)
-              ? (targetGuest.tableId ?? null)
-              : null;
-          return { ...m, tableId: effTable };
+          if (hasExplicit) {
+            return { ...m, tableId: m.tableId ?? null };
+          }
+          const attIdx = m.id ? attIndexById.get(m.id) : undefined;
+          if (attIdx === undefined) {
+            return { ...m, tableId: null, seatNumber: null };
+          }
+          const legacySeat =
+            attIdx === 0
+              ? (typeof targetGuest.seatNumber === 'number' ? targetGuest.seatNumber : null)
+              : (typeof legacyPlusOnes[attIdx - 1] === 'number'
+                ? legacyPlusOnes[attIdx - 1]
+                : null);
+          return {
+            ...m,
+            tableId: targetGuest.tableId ?? null,
+            seatNumber: typeof m.seatNumber === 'number' ? m.seatNumber : legacySeat,
+          };
         });
 
         const synced = this.computeSyncedInvitationLegacyFields(targetGuest, nextMembers);
@@ -2278,9 +2360,18 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
               : { tableId: null, seatNumber: null },
         });
 
-        await this.persistMemberTableSeats(client, [
-          { id: targetMember.id, tableId: null, seatNumber: null },
-        ]);
+        const memberUpdates: Array<{ id: string; tableId: string | null; seatNumber: number | null }> =
+          !hasExplicit
+            ? nextMembers
+              .filter((m: any) => Boolean(m?.id))
+              .map((m: any) => ({
+                id: m.id,
+                tableId: m.tableId ?? null,
+                seatNumber: typeof m.seatNumber === 'number' ? m.seatNumber : null,
+              }))
+            : [{ id: targetMember.id, tableId: null, seatNumber: null }];
+
+        await this.persistMemberTableSeats(client, memberUpdates);
 
         await createAuditSnapshot(
           'InvitationCode',

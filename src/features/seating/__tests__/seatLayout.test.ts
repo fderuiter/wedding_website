@@ -410,4 +410,60 @@ describe('seatLayout shared seating geometry and seat resolution', () => {
       ).toEqual({ minX: 0, minY: 60 });
     });
   });
+
+  describe('repackTableSeatNumbers with tableId scoping', () => {
+    it('passes tableId to resolveDetailedSeatAssignments so split-household siblings at other tables do not inflate seat counts', () => {
+      const splitHousehold = createMockInvitationCode({
+        id: 'g-split',
+        guestName: 'Elena Chen',
+        tableId: 'tbl-main',
+        seatNumber: 4,
+        used: true,
+        plusOneAllocations: 2,
+        members: [
+          {
+            id: 'm-elena',
+            invitationCodeId: 'g-split',
+            fullName: 'Elena Chen',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: 'tbl-main',
+            seatNumber: 4,
+          },
+          {
+            id: 'm-david',
+            invitationCodeId: 'g-split',
+            fullName: 'David Chen',
+            role: 'PARTNER',
+            tags: [],
+            displayOrder: 1,
+            tableId: 'tbl-other',
+            seatNumber: 1,
+          },
+          {
+            id: 'm-leo',
+            invitationCodeId: 'g-split',
+            fullName: 'Leo Chen',
+            role: 'CHILD',
+            tags: [],
+            displayOrder: 2,
+            tableId: 'tbl-other',
+            seatNumber: 2,
+          },
+        ],
+      });
+      const soloAtMain = createMockInvitationCode({
+        id: 'g-solo',
+        guestName: 'Sam Patel',
+        tableId: 'tbl-main',
+        seatNumber: 1,
+      });
+
+      // With tableId='tbl-main', splitHousehold only occupies 1 seat at tbl-main (capacity 2)
+      const repacked = repackTableSeatNumbers([soloAtMain, splitHousehold], 2, 'tbl-main');
+      expect(repacked.get('g-solo')).toBe(1);
+      expect(repacked.get('g-split')).toBe(2);
+    });
+  });
 });

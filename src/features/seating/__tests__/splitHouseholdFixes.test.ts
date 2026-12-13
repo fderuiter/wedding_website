@@ -558,4 +558,242 @@ describe('Split-household seating backend, export, PDF, and static demo fixes', 
       expect(snap.householdMember.find((m) => m.id === 'demo-m-leo')?.tableId).toBeNull();
     });
   });
+
+  describe('Requirement 6: Lazy legacy relational member materialization in assignSeat', () => {
+    beforeEach(() => {
+      mockPrisma.seatingTable.findUnique.mockReset();
+      mockPrisma.invitationCode.findMany.mockReset();
+      mockPrisma.invitationCode.findUnique.mockReset();
+      mockPrisma.invitationCode.update.mockReset();
+    });
+
+    const tableMain = {
+      id: 'tbl-main',
+      name: 'Main Table',
+      shape: 'round',
+      capacity: 6,
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      isSample: false,
+      invitationCodes: [] as unknown[],
+    };
+    const tableKids = {
+      id: 'tbl-kids',
+      name: 'Kids Table',
+      shape: 'round',
+      capacity: 4,
+      x: 300,
+      y: 100,
+      width: 120,
+      height: 120,
+      rotation: 0,
+      isSample: false,
+      invitationCodes: [] as unknown[],
+    };
+
+    const makeLegacyHousehold = (overrides: Record<string, unknown> = {}) => ({
+      id: 'inv-legacy',
+      code: 'LEG1',
+      guestName: 'Elena Chen',
+      tableId: 'tbl-main',
+      seatNumber: 1,
+      plusOneSeatNumbers: [2],
+      plusOneAllocations: 1,
+      used: true,
+      isSample: false,
+      partyTags: [],
+      subEventRsvps: [],
+      members: [
+        {
+          id: 'm-elena',
+          invitationCodeId: 'inv-legacy',
+          fullName: 'Elena Chen',
+          role: 'PRIMARY',
+          displayOrder: 0,
+          tableId: null,
+          seatNumber: null,
+        },
+        {
+          id: 'm-david',
+          invitationCodeId: 'inv-legacy',
+          fullName: 'David Chen',
+          role: 'PARTNER',
+          displayOrder: 1,
+          tableId: null,
+          seatNumber: null,
+        },
+      ],
+      ...overrides,
+    });
+
+    const getHouseholdMemberUpdateCalls = () =>
+      mockPrisma.$executeRaw.mock.calls.filter(([sqlArg]: [{ strings?: string[] }]) =>
+        Array.isArray(sqlArg?.strings) && sqlArg.strings.some((s) => s.includes('HouseholdMember'))
+      );
+
+    it('materializes all normalized household members in one SQL call during a single-member move to an empty chair', async () => {
+      const legacyGuest = makeLegacyHousehold();
+      mockPrisma.seatingTable.findUnique.mockResolvedValue({ ...tableKids, invitationCodes: [] });
+      mockPrisma.invitationCode.findMany.mockResolvedValue([]);
+      mockPrisma.invitationCode.findUnique.mockResolvedValue(legacyGuest);
+      mockPrisma.invitationCode.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...legacyGuest,
+        ...data,
+      }));
+
+      const result = await service.assignSeat('inv-legacy', 'tbl-kids', 2, 'admin@example.com', {
+        scope: 'attendee',
+        memberId: 'm-david',
+      });
+
+      const hmUpdates = getHouseholdMemberUpdateCalls();
+      expect(hmUpdates).toHaveLength(1);
+      const sqlArg = hmUpdates[0][0] as { values?: unknown[] };
+      // Both m-elena (tbl-main, seat 1) and m-david (tbl-kids, seat 2) must be persisted in the single VALUES batch
+      expect(sqlArg.values).toEqual(
+        expect.arrayContaining(['m-elena', 'tbl-main', 1, 'm-david', 'tbl-kids', 2])
+      );
+      expect((result as unknown as InvitationCodeDTO).members).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'm-elena', tableId: 'tbl-main', seatNumber: 1 }),
+          expect.objectContaining({ id: 'm-david', tableId: 'tbl-kids', seatNumber: 2 }),
+        ])
+      );
+    });
+
+    it('materializes all normalized household members in one SQL call during an intra-household swap', async () => {
+      const legacyGuest = makeLegacyHousehold();
+      mockPrisma.seatingTable.findUnique.mockResolvedValue({
+        ...tableMain,
+        invitationCodes: [legacyGuest],
+      });
+      mockPrisma.invitationCode.findMany.mockResolvedValue([legacyGuest]);
+      mockPrisma.invitationCode.findUnique.mockResolvedValue(legacyGuest);
+      mockPrisma.invitationCode.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...legacyGuest,
+        ...data,
+      }));
+
+      await service.assignSeat('inv-legacy', 'tbl-main', 2, 'admin@example.com', {
+        scope: 'attendee',
+        memberId: 'm-elena',
+        swapWithSeatNumber: 2,
+      });
+
+      const hmUpdates = getHouseholdMemberUpdateCalls();
+      expect(hmUpdates).toHaveLength(1);
+      const sqlArg = hmUpdates[0][0] as { values?: unknown[] };
+      expect(sqlArg.values).toEqual(
+        expect.arrayContaining(['m-elena', 'tbl-main', 2, 'm-david', 'tbl-main', 1])
+      );
+    });
+
+    it('materializes all normalized members for both legacy target and legacy peer in one SQL call during a cross-household swap', async () => {
+      const legacyTarget = makeLegacyHousehold();
+      const legacyPeer = {
+        id: 'inv-peer',
+        code: 'PEER1',
+        guestName: 'Priya Patel',
+        tableId: 'tbl-kids',
+        seatNumber: 1,
+        plusOneSeatNumbers: [2],
+        plusOneAllocations: 1,
+        used: true,
+        isSample: false,
+        partyTags: [],
+        subEventRsvps: [],
+        members: [
+          {
+            id: 'm-priya',
+            invitationCodeId: 'inv-peer',
+            fullName: 'Priya Patel',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            tableId: null,
+            seatNumber: null,
+          },
+          {
+            id: 'm-rohan',
+            invitationCodeId: 'inv-peer',
+            fullName: 'Rohan Patel',
+            role: 'PARTNER',
+            displayOrder: 1,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+      };
+
+      mockPrisma.seatingTable.findUnique
+        .mockResolvedValueOnce({ ...tableKids, invitationCodes: [legacyPeer] })
+        .mockResolvedValueOnce({ ...tableMain, invitationCodes: [legacyTarget] });
+      mockPrisma.invitationCode.findMany
+        .mockResolvedValueOnce([legacyPeer])
+        .mockResolvedValueOnce([legacyTarget]);
+      mockPrisma.invitationCode.findUnique.mockResolvedValue(legacyTarget);
+      mockPrisma.invitationCode.update.mockImplementation(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+        ...(where.id === 'inv-legacy' ? legacyTarget : legacyPeer),
+        ...data,
+      }));
+
+      await service.assignSeat('inv-legacy', 'tbl-kids', 1, 'admin@example.com', {
+        scope: 'attendee',
+        memberId: 'm-david',
+        swapWithSeatNumber: 1,
+      });
+
+      const hmUpdates = getHouseholdMemberUpdateCalls();
+      expect(hmUpdates).toHaveLength(1);
+      const sqlArg = hmUpdates[0][0] as { values?: unknown[] };
+      // Target household: m-elena stays at tbl-main seat 1, m-david moves to tbl-kids seat 1
+      // Peer household: m-priya moves to tbl-main seat 2, m-rohan stays at tbl-kids seat 2
+      expect(sqlArg.values).toEqual(
+        expect.arrayContaining([
+          'm-elena',
+          'tbl-main',
+          1,
+          'm-david',
+          'tbl-kids',
+          1,
+          'm-priya',
+          'tbl-main',
+          2,
+          'm-rohan',
+          'tbl-kids',
+          2,
+        ])
+      );
+    });
+
+    it('materializes sibling tableId and seatNumber in one SQL call when unassigning one member of a legacy relational household', async () => {
+      const legacyGuest = makeLegacyHousehold();
+      mockPrisma.invitationCode.findUnique.mockResolvedValue(legacyGuest);
+      mockPrisma.invitationCode.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...legacyGuest,
+        ...data,
+      }));
+
+      const result = await service.assignSeat('inv-legacy', null, null, 'admin@example.com', {
+        scope: 'attendee',
+        memberId: 'm-david',
+      });
+
+      const hmUpdates = getHouseholdMemberUpdateCalls();
+      expect(hmUpdates).toHaveLength(1);
+      const sqlArg = hmUpdates[0][0] as { values?: unknown[] };
+      // m-elena is materialized at tbl-main seat 1 while m-david is explicitly cleared to null/null
+      expect(sqlArg.values).toEqual(
+        expect.arrayContaining(['m-elena', 'tbl-main', 1, 'm-david', null, null])
+      );
+      expect((result as unknown as InvitationCodeDTO).members).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'm-elena', tableId: 'tbl-main', seatNumber: 1 }),
+          expect.objectContaining({ id: 'm-david', tableId: null, seatNumber: null }),
+        ])
+      );
+    });
+  });
 });
