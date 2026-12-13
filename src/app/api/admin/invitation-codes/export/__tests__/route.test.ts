@@ -32,18 +32,37 @@ jest.mock('next/server', () => {
       }
     }
 
+    get body() {
+      return this.bodyContent;
+    }
+
     json() {
       return Promise.resolve(typeof this.bodyContent === 'string' ? JSON.parse(this.bodyContent) : this.bodyContent);
     }
 
-    text() {
-      return Promise.resolve(
-        typeof this.bodyContent === 'string'
-          ? this.bodyContent
-          : this.bodyContent instanceof Uint8Array || Buffer.isBuffer(this.bodyContent)
-            ? Buffer.from(this.bodyContent).toString('utf-8')
-            : JSON.stringify(this.bodyContent)
-      );
+    async text() {
+      if (this.bodyContent && typeof this.bodyContent.getReader === 'function') {
+        const reader = this.bodyContent.getReader();
+        const decoder = new TextDecoder();
+        let result = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value !== undefined) {
+            result +=
+              typeof value === 'string'
+                ? value
+                : decoder.decode(value, { stream: true });
+          }
+        }
+        result += decoder.decode();
+        return result;
+      }
+      return typeof this.bodyContent === 'string'
+        ? this.bodyContent
+        : this.bodyContent instanceof Uint8Array || Buffer.isBuffer(this.bodyContent)
+          ? Buffer.from(this.bodyContent).toString('utf-8')
+          : JSON.stringify(this.bodyContent);
     }
   }
 
@@ -237,6 +256,28 @@ describe('Invitation Codes Export API Route (GET /api/admin/invitation-codes/exp
     expect(lines[4]).toContain('Malformed JSON Guest,MAL2026,http://localhost:3000/guest?code=MAL2026,mal@example.com,,');
   });
 
+  const expectedSelect = {
+    id: true,
+    code: true,
+    guestName: true,
+    email: true,
+    addressLine1: true,
+    addressLine2: true,
+    city: true,
+    state: true,
+    zipCode: true,
+    country: true,
+    dietaryNotes: true,
+    plusOneAllocations: true,
+    plusOneFirstName: true,
+    plusOneLastName: true,
+    householdName: true,
+    partyGroup: true,
+    partyTags: true,
+    extraFields: true,
+    used: true,
+  };
+
   it('passes search, status, partyGroup, partyTags, and household filters to Prisma', async () => {
     mockIsAdminRequest.mockResolvedValue(true);
     mockPrisma.invitationCode.findMany.mockResolvedValue([]);
@@ -247,6 +288,7 @@ describe('Invitation Codes Export API Route (GET /api/admin/invitation-codes/exp
     const res = await GET(req);
 
     expect(res.status).toBe(200);
+    await res.text();
     expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith({
       where: {
         used: false,
@@ -264,7 +306,9 @@ describe('Invitation Codes Export API Route (GET /api/admin/invitation-codes/exp
           { partyTags: { has: 'Smith' } },
         ],
       },
-      orderBy: { guestName: 'asc' },
+      select: expectedSelect,
+      take: 500,
+      orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
     });
   });
 
@@ -276,12 +320,89 @@ describe('Invitation Codes Export API Route (GET /api/admin/invitation-codes/exp
     const res = await GET(req);
 
     expect(res.status).toBe(200);
+    await res.text();
     expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith({
       where: {
         id: { in: ['id1', 'id2', 'id3'] },
       },
-      orderBy: { guestName: 'asc' },
+      select: expectedSelect,
+      take: 500,
+      orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
     });
+  });
+
+  it('pre-filters complete addresses in Prisma where.AND while excluding whitespace-only values with isAddressComplete', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    mockPrisma.invitationCode.findMany.mockResolvedValue([
+      {
+        id: 'ic-addr-ok',
+        guestName: 'Complete Address Guest',
+        code: 'ADDR1',
+        email: 'ok@example.com',
+        addressLine1: '123 Main St',
+        addressLine2: null,
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+        country: 'USA',
+        dietaryNotes: null,
+        plusOneAllocations: 0,
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        householdName: null,
+        partyGroup: null,
+        partyTags: [],
+        extraFields: null,
+        used: false,
+      },
+      {
+        id: 'ic-addr-ws',
+        guestName: 'Whitespace Address Guest',
+        code: 'ADDR2',
+        email: 'ws@example.com',
+        addressLine1: '   ',
+        addressLine2: null,
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+        country: 'USA',
+        dietaryNotes: null,
+        plusOneAllocations: 0,
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        householdName: null,
+        partyGroup: null,
+        partyTags: [],
+        extraFields: null,
+        used: false,
+      },
+    ] as any);
+
+    const req = new NextRequest('http://localhost:3000/api/admin/invitation-codes/export?address=complete');
+    const res = await GET(req);
+    const csvText = await res.text();
+    const lines = csvText.trim().split('\n');
+
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith({
+      where: {
+        AND: [
+          { addressLine1: { not: null } },
+          { addressLine1: { not: '' } },
+          { city: { not: null } },
+          { city: { not: '' } },
+          { state: { not: null } },
+          { state: { not: '' } },
+          { zipCode: { not: null } },
+          { zipCode: { not: '' } },
+        ],
+      },
+      select: expectedSelect,
+      take: 500,
+      orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
+    });
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('Complete Address Guest');
+    expect(csvText).not.toContain('Whitespace Address Guest');
   });
 
   it('neutralizes formula injection characters in invitation codes CSV export fields', async () => {
@@ -594,5 +715,207 @@ describe('Invitation Codes Export API Route (GET /api/admin/invitation-codes/exp
         process.env.ALLOWED_HOSTS = prevAllowedHosts;
       }
     }
+  });
+
+  it('streams multiple 500-row batches using cursor pagination', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+
+    const makeRow = (index: number) => ({
+      id: `ic-${String(index).padStart(4, '0')}`,
+      guestName: `Guest ${String(index).padStart(4, '0')}`,
+      code: `CODE${index}`,
+      email: `guest${index}@example.com`,
+      plusOneFirstName: null,
+      plusOneLastName: null,
+      householdName: null,
+      partyGroup: null,
+      partyTags: [],
+      addressLine1: null,
+      addressLine2: null,
+      city: null,
+      state: null,
+      zipCode: null,
+      country: null,
+      dietaryNotes: null,
+      plusOneAllocations: 0,
+      used: false,
+      extraFields: null,
+    });
+
+    const batch1 = Array.from({ length: 500 }, (_, i) => makeRow(i + 1));
+    const batch2 = Array.from({ length: 500 }, (_, i) => makeRow(i + 501));
+    const batch3 = Array.from({ length: 12 }, (_, i) => makeRow(i + 1001));
+
+    mockPrisma.invitationCode.findMany
+      .mockResolvedValueOnce(batch1)
+      .mockResolvedValueOnce(batch2)
+      .mockResolvedValueOnce(batch3);
+
+    const req = new NextRequest('http://localhost:3000/api/admin/invitation-codes/export');
+    const res = await GET(req);
+    const csvText = await res.text();
+    const lines = csvText.trim().split('\n');
+
+    expect(lines).toHaveLength(1 + 1012);
+    expect(lines[1]).toContain('Guest 0001,CODE1,');
+    expect(lines[501]).toContain('Guest 0501,CODE501,');
+    expect(lines[1012]).toContain('Guest 1012,CODE1012,');
+
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledTimes(3);
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenNthCalledWith(1, {
+      where: {},
+      select: expectedSelect,
+      take: 500,
+      orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
+    });
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenNthCalledWith(2, {
+      where: {},
+      select: expectedSelect,
+      take: 500,
+      orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
+      cursor: { id: 'ic-0500' },
+      skip: 1,
+    });
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenNthCalledWith(3, {
+      where: {},
+      select: expectedSelect,
+      take: 500,
+      orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
+      cursor: { id: 'ic-1000' },
+      skip: 1,
+    });
+  });
+
+  it('advances cursor from raw batch rows and continues streaming when an intermediate batch is completely filtered out', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+
+    const batch1 = Array.from({ length: 500 }, (_, i) => ({
+      id: `ic-b1-${i}`,
+      guestName: `Non-Vegan ${i}`,
+      code: `NV${i}`,
+      email: null,
+      plusOneFirstName: null,
+      plusOneLastName: null,
+      householdName: null,
+      partyGroup: null,
+      partyTags: [],
+      addressLine1: null,
+      addressLine2: null,
+      city: null,
+      state: null,
+      zipCode: null,
+      country: null,
+      dietaryNotes: 'None',
+      plusOneAllocations: 0,
+      used: false,
+      extraFields: null,
+    }));
+
+    const batch2 = [
+      {
+        id: 'ic-b2-vegan',
+        guestName: 'Vegan Guest After Empty Batch',
+        code: 'VEG2026',
+        email: 'vegan@example.com',
+        plusOneFirstName: null,
+        plusOneLastName: null,
+        householdName: null,
+        partyGroup: null,
+        partyTags: [],
+        addressLine1: null,
+        addressLine2: null,
+        city: null,
+        state: null,
+        zipCode: null,
+        country: null,
+        dietaryNotes: 'Vegan',
+        plusOneAllocations: 0,
+        used: true,
+        extraFields: null,
+      },
+    ];
+
+    mockPrisma.invitationCode.findMany
+      .mockResolvedValueOnce(batch1)
+      .mockResolvedValueOnce(batch2);
+
+    const req = new NextRequest('http://localhost:3000/api/admin/invitation-codes/export?dietary=vegan');
+    const res = await GET(req);
+    const csvText = await res.text();
+    const lines = csvText.trim().split('\n');
+
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('Vegan Guest After Empty Batch,VEG2026,');
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenNthCalledWith(2, {
+      where: {},
+      select: expectedSelect,
+      take: 500,
+      orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
+      cursor: { id: 'ic-b1-499' },
+      skip: 1,
+    });
+  });
+
+  it('stops fetching further batches cleanly when the response stream is cancelled', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+
+    const batch1 = Array.from({ length: 500 }, (_, i) => ({
+      id: `ic-cancel-${i}`,
+      guestName: `Guest ${i}`,
+      code: `C${i}`,
+      email: null,
+      plusOneFirstName: null,
+      plusOneLastName: null,
+      householdName: null,
+      partyGroup: null,
+      partyTags: [],
+      addressLine1: null,
+      addressLine2: null,
+      city: null,
+      state: null,
+      zipCode: null,
+      country: null,
+      dietaryNotes: null,
+      plusOneAllocations: 0,
+      used: false,
+      extraFields: null,
+    }));
+
+    let resolveBatch1!: (rows: typeof batch1) => void;
+    const pendingBatch1 = new Promise<typeof batch1>((resolve) => {
+      resolveBatch1 = resolve;
+    });
+
+    mockPrisma.invitationCode.findMany
+      .mockReturnValueOnce(pendingBatch1)
+      .mockResolvedValueOnce(batch1);
+
+    const req = new NextRequest('http://localhost:3000/api/admin/invitation-codes/export');
+    const res = await GET(req);
+
+    // Header arrives immediately before the pending database query resolves
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const firstChunk = await reader.read();
+    expect(firstChunk.done).toBe(false);
+    expect(new TextDecoder().decode(firstChunk.value)).toContain('Guest Name,Invitation Code,RSVP Link');
+
+    // Cancel while batch 1 fetch is still in-flight (pre-pulled by ReadableStream highWaterMark=1)
+    await reader.cancel();
+    resolveBatch1(batch1);
+    await Promise.resolve();
+
+    // No subsequent cursor batch should be fetched after cancellation
+    expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates database errors through the ReadableStream controller', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    mockPrisma.invitationCode.findMany.mockRejectedValueOnce(new Error('DB connection lost'));
+
+    const req = new NextRequest('http://localhost:3000/api/admin/invitation-codes/export');
+    const res = await GET(req);
+
+    await expect(res.text()).rejects.toThrow('DB connection lost');
   });
 });
