@@ -2281,4 +2281,122 @@ describe('check-docker-build', () => {
       }
     });
   });
+
+  describe('CI path classifier drift checks', () => {
+    function installClassifierFixture(workspaceDir: string): string {
+      const scriptsDir = path.join(workspaceDir, 'scripts');
+      fs.mkdirSync(scriptsDir, { recursive: true });
+      const classifierDest = path.join(scriptsDir, 'classify-ci-changes.mjs');
+      fs.copyFileSync(
+        path.join(REPO_ROOT, 'scripts', 'classify-ci-changes.mjs'),
+        classifierDest
+      );
+      fs.writeFileSync(
+        path.join(scriptsDir, 'test-container.mjs'),
+        [
+          "import { runSmokeRouteProbes } from './smoke-runner.mjs';",
+          'export const COMPOSE_ARGS = [',
+          "  '--env-file', '.env.ci',",
+          "  '-f', 'docker-compose.yml',",
+          "  '-f', 'docker-compose.ci.yml',",
+          '];',
+          'void runSmokeRouteProbes;',
+          '',
+        ].join('\n')
+      );
+      const ciPath = path.join(workspaceDir, '.github', 'workflows', 'ci.yml');
+      const existingCi = fs.readFileSync(ciPath, 'utf8');
+      fs.writeFileSync(
+        ciPath,
+        [
+          existingCi.trimEnd(),
+          '  changes:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - name: Classify Changed Paths',
+          '        id: filter',
+          '        run: node scripts/classify-ci-changes.mjs',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - run: bash scripts/persist-buildkit-mounts.sh',
+          '      - run: node scripts/test-container.mjs --container-migration',
+          '',
+        ].join('\n')
+      );
+      return classifierDest;
+    }
+
+    it('passes when scripts/classify-ci-changes.mjs covers all Dockerfile COPY sources, compose/env files, and CI helper scripts', () => {
+      installClassifierFixture(tempDir);
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('fails when a Dockerfile host COPY source is omitted from scripts/classify-ci-changes.mjs', () => {
+      const classifierDest = installClassifierFixture(tempDir);
+      const original = fs.readFileSync(classifierDest, 'utf8');
+      fs.writeFileSync(
+        classifierDest,
+        original.replace("  'prisma.config.ts',\n", '')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: 'Dockerfile',
+            imageRef: 'prisma.config.ts',
+            reason: expect.stringContaining('not classified with docker_or_deps=true'),
+          }),
+        ])
+      );
+    });
+
+    it('fails when a compose or env file from scripts/test-container.mjs is omitted from scripts/classify-ci-changes.mjs', () => {
+      const classifierDest = installClassifierFixture(tempDir);
+      const original = fs.readFileSync(classifierDest, 'utf8');
+      fs.writeFileSync(
+        classifierDest,
+        original
+          .replace("  '.env.ci',\n", '')
+          .replace("  'docker-compose.ci.yml',\n", '')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: 'scripts/test-container.mjs',
+            imageRef: '.env.ci',
+            reason: expect.stringContaining('not classified with docker_or_deps=true'),
+          }),
+          expect.objectContaining({
+            imageRef: 'docker-compose.ci.yml',
+            reason: expect.stringContaining('not classified with docker_or_deps=true'),
+          }),
+        ])
+      );
+    });
+
+    it('fails when a container helper script referenced in ci.yml is omitted from scripts/classify-ci-changes.mjs', () => {
+      const classifierDest = installClassifierFixture(tempDir);
+      const original = fs.readFileSync(classifierDest, 'utf8');
+      fs.writeFileSync(
+        classifierDest,
+        original.replace("  'scripts/persist-buildkit-mounts.sh',\n", '')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/workflows/ci.yml',
+            imageRef: 'scripts/persist-buildkit-mounts.sh',
+            reason: expect.stringContaining('not classified with docker_or_deps=true'),
+          }),
+        ])
+      );
+    });
+  });
 });

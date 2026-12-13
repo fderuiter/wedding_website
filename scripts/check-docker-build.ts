@@ -1,3 +1,4 @@
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -2169,7 +2170,463 @@ export function checkDockerBuild(
     );
   }
 
+  // 7. Verify CI path classifier covers all Dockerfile COPY sources, compose/env files, and container helper scripts
+  const dockerfileTextForClassifier = fs.existsSync(dockerfilePath)
+    ? fs.readFileSync(dockerfilePath, 'utf8')
+    : '';
+  validateCiPathClassifierCoverage(rootDir, dockerfileTextForClassifier, violations);
+
   return { violations };
+}
+
+interface ExtractedContainerInput {
+  probePath: string;
+  displayPath: string;
+  sourceFile: string;
+  lineNumber: number;
+  lineContent: string;
+  origin: string;
+}
+
+const DOCKERFILE_APP_ONLY_COPY_SOURCES: ReadonlySet<string> = new Set([
+  'assets',
+  'public',
+  'src',
+  'next.config.ts',
+  'postcss.config.mjs',
+  'tsconfig.json',
+  'tsconfig.build.json',
+]);
+
+function normalizeExtractedRepoPath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+}
+
+function toClassifierProbePath(rootDir: string, normalizedRelPath: string): string {
+  if (!normalizedRelPath) {
+    return normalizedRelPath;
+  }
+  const absPath = path.join(rootDir, normalizedRelPath);
+  if (fs.existsSync(absPath) && fs.statSync(absPath).isDirectory()) {
+    return `${normalizedRelPath}/__probe__`;
+  }
+  if (normalizedRelPath === 'prisma' || normalizedRelPath === 'docker') {
+    return `${normalizedRelPath}/__probe__`;
+  }
+  return normalizedRelPath;
+}
+
+function parseDockerfileCopyArgs(instructionText: string): {
+  fromStage: string | null;
+  sources: string[];
+} | null {
+  const match = instructionText.match(/^COPY\s+(.+)$/i);
+  if (!match) {
+    return null;
+  }
+  let remainder = match[1].trim();
+  let fromStage: string | null = null;
+
+  while (remainder.startsWith('--')) {
+    const flagMatch = remainder.match(/^(--[^\s]+)\s+(.+)$/);
+    if (!flagMatch) {
+      return null;
+    }
+    const flag = flagMatch[1];
+    remainder = flagMatch[2].trim();
+    if (flag.startsWith('--from=')) {
+      fromStage = flag.slice('--from='.length).trim();
+    }
+  }
+
+  if (remainder.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(remainder) as unknown;
+      if (Array.isArray(parsed) && parsed.length >= 2) {
+        return {
+          fromStage,
+          sources: parsed.slice(0, -1).map((item) => String(item)),
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  const tokens = remainder.split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) {
+    return null;
+  }
+  return {
+    fromStage,
+    sources: tokens.slice(0, -1),
+  };
+}
+
+function extractScriptPathsFromShellText(shellText: string): string[] {
+  const results: string[] = [];
+  const pattern = /\b(?:node|bash|sh|tsx)\s+(?:\.\/)?((?:scripts|src)\/[A-Za-z0-9._/-]+\.(?:mjs|cjs|js|ts|sh))\b/g;
+  let match: RegExpExecArray | null = pattern.exec(shellText);
+  while (match !== null) {
+    results.push(normalizeExtractedRepoPath(match[1]));
+    match = pattern.exec(shellText);
+  }
+  return results;
+}
+
+function findLineNumberContaining(content: string, needle: string): number {
+  const lines = content.split(/\r?\n/);
+  const idx = lines.findIndex((line) => line.includes(needle));
+  return idx === -1 ? 1 : idx + 1;
+}
+
+function extractContainerClassifierInputs(
+  rootDir: string,
+  dockerfileContent: string
+): ExtractedContainerInput[] {
+  const inputs: ExtractedContainerInput[] = [];
+  const seenProbes = new Set<string>();
+
+  const addInput = (
+    rawRelPath: string,
+    sourceFile: string,
+    lineNumber: number,
+    lineContent: string,
+    origin: string
+  ): void => {
+    const normalized = normalizeExtractedRepoPath(rawRelPath);
+    if (!normalized) {
+      return;
+    }
+    const probePath = toClassifierProbePath(rootDir, normalized);
+    if (seenProbes.has(probePath)) {
+      return;
+    }
+    seenProbes.add(probePath);
+    inputs.push({
+      probePath,
+      displayPath: normalized,
+      sourceFile,
+      lineNumber,
+      lineContent,
+      origin,
+    });
+  };
+
+  // 1. Root Dockerfile, .dockerignore, and docker-compose*.yml files
+  if (fs.existsSync(path.join(rootDir, 'Dockerfile'))) {
+    addInput('Dockerfile', 'Dockerfile', 1, '', 'root Dockerfile');
+  }
+  if (fs.existsSync(path.join(rootDir, '.dockerignore'))) {
+    addInput('.dockerignore', '.dockerignore', 1, '', 'root .dockerignore');
+  }
+  for (const entry of fs.readdirSync(rootDir)) {
+    if (/^docker-compose(?:\.[^/]+)?\.ya?ml$/.test(entry)) {
+      addInput(entry, entry, 1, '', 'root Docker Compose file');
+    }
+  }
+
+  // 2. Dockerfile host COPY sources and runner COPY --from=builder /app/<repo-file> sources
+  if (dockerfileContent) {
+    const instructions = parseDockerfileInstructions(dockerfileContent);
+    for (const instruction of instructions) {
+      const parsedCopy = parseDockerfileCopyArgs(instruction.text);
+      if (!parsedCopy) {
+        continue;
+      }
+      if (parsedCopy.fromStage === null) {
+        for (const rawSrc of parsedCopy.sources) {
+          const normalized = normalizeExtractedRepoPath(rawSrc);
+          if (!normalized || DOCKERFILE_APP_ONLY_COPY_SOURCES.has(normalized)) {
+            continue;
+          }
+          addInput(
+            normalized,
+            'Dockerfile',
+            instruction.startLine,
+            instruction.firstLineContent,
+            'Dockerfile host COPY'
+          );
+        }
+      } else if (parsedCopy.fromStage === 'builder') {
+        for (const rawSrc of parsedCopy.sources) {
+          if (!rawSrc.startsWith('/app/')) {
+            continue;
+          }
+          const relFromApp = normalizeExtractedRepoPath(rawSrc.slice('/app/'.length));
+          if (
+            !relFromApp ||
+            relFromApp === '.next' ||
+            relFromApp.startsWith('.next/') ||
+            relFromApp === 'public'
+          ) {
+            continue;
+          }
+          addInput(
+            relFromApp,
+            'Dockerfile',
+            instruction.startLine,
+            instruction.firstLineContent,
+            'Dockerfile runner COPY --from=builder'
+          );
+        }
+      }
+    }
+  }
+
+  // 3. package.json build:docker script helpers
+  let pkgScripts: Record<string, string> = {};
+  const pkgPath = path.join(rootDir, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkgRaw = fs.readFileSync(pkgPath, 'utf8');
+      const parsedPkg = JSON.parse(pkgRaw) as { scripts?: Record<string, string> };
+      pkgScripts = parsedPkg.scripts ?? {};
+      const buildDockerCmd = pkgScripts['build:docker'];
+      if (typeof buildDockerCmd === 'string') {
+        const lineNum = findLineNumberContaining(pkgRaw, '"build:docker"');
+        for (const scriptPath of extractScriptPathsFromShellText(buildDockerCmd)) {
+          addInput(
+            scriptPath,
+            'package.json',
+            lineNum,
+            `"build:docker": ${JSON.stringify(buildDockerCmd)}`,
+            'package.json scripts["build:docker"]'
+          );
+        }
+      }
+    } catch {
+      // package.json parse errors are already reported earlier in checkDockerBuild
+    }
+  }
+
+  // 4. scripts/test-container.mjs compose/env files and local helper imports
+  const testContainerRelPath = 'scripts/test-container.mjs';
+  const testContainerAbsPath = path.join(rootDir, testContainerRelPath);
+  if (fs.existsSync(testContainerAbsPath)) {
+    const testContainerContent = fs.readFileSync(testContainerAbsPath, 'utf8');
+    const composeArgsBlockMatch = testContainerContent.match(
+      /COMPOSE_ARGS\s*=\s*\[([\s\S]*?)\]/
+    );
+    const composeSearchText = composeArgsBlockMatch
+      ? composeArgsBlockMatch[1]
+      : testContainerContent;
+    const composeArgPattern = /['"](--env-file|-f)['"]\s*,\s*['"]([^'"]+)['"]/g;
+    let composeMatch: RegExpExecArray | null = composeArgPattern.exec(composeSearchText);
+    while (composeMatch !== null) {
+      const flag = composeMatch[1];
+      const fileRef = composeMatch[2];
+      if (!fileRef.includes('{{')) {
+        addInput(
+          fileRef,
+          testContainerRelPath,
+          findLineNumberContaining(testContainerContent, fileRef),
+          `${flag} ${fileRef}`,
+          `scripts/test-container.mjs ${flag}`
+        );
+      }
+      composeMatch = composeArgPattern.exec(composeSearchText);
+    }
+
+    const localImportPattern = /from\s+['"](\.\/[^'"]+)['"]/g;
+    let importMatch: RegExpExecArray | null = localImportPattern.exec(testContainerContent);
+    while (importMatch !== null) {
+      const importRef = importMatch[1];
+      const resolvedRel = normalizeExtractedRepoPath(
+        path.posix.join('scripts', importRef.slice(2))
+      );
+      addInput(
+        resolvedRel,
+        testContainerRelPath,
+        findLineNumberContaining(testContainerContent, importRef),
+        importMatch[0],
+        'scripts/test-container.mjs local import'
+      );
+      importMatch = localImportPattern.exec(testContainerContent);
+    }
+  }
+
+  // 5. Helper scripts invoked in .github/workflows/ci.yml container jobs and path classifier step
+  const ciRelPath = '.github/workflows/ci.yml';
+  const ciAbsPath = path.join(rootDir, ciRelPath);
+  if (fs.existsSync(ciAbsPath)) {
+    const ciContent = fs.readFileSync(ciAbsPath, 'utf8');
+    try {
+      const doc = parseDocument(ciContent, { version: '1.2' });
+      const parsed = doc.toJS() as {
+        jobs?: Record<
+          string,
+          {
+            steps?: Array<{
+              id?: string;
+              name?: string;
+              run?: string;
+            }>;
+          }
+        >;
+      };
+
+      const containerJobs = ['build', 'container-arm64'] as const;
+      for (const jobId of containerJobs) {
+        const steps = parsed.jobs?.[jobId]?.steps ?? [];
+        for (const step of steps) {
+          if (typeof step.run !== 'string') {
+            continue;
+          }
+          for (const scriptPath of extractScriptPathsFromShellText(step.run)) {
+            addInput(
+              scriptPath,
+              ciRelPath,
+              findLineNumberContaining(ciContent, scriptPath),
+              step.run.trim().split(/\r?\n/)[0] ?? '',
+              `.github/workflows/ci.yml job "${jobId}"`
+            );
+          }
+          const npmRunPattern = /\bnpm\s+run\s+([A-Za-z0-9:_-]+)/g;
+          let npmMatch: RegExpExecArray | null = npmRunPattern.exec(step.run);
+          while (npmMatch !== null) {
+            const scriptName = npmMatch[1];
+            const resolvedCmd = pkgScripts[scriptName];
+            if (typeof resolvedCmd === 'string') {
+              for (const scriptPath of extractScriptPathsFromShellText(resolvedCmd)) {
+                addInput(
+                  scriptPath,
+                  ciRelPath,
+                  findLineNumberContaining(ciContent, npmMatch[0]),
+                  step.run.trim().split(/\r?\n/)[0] ?? '',
+                  `.github/workflows/ci.yml job "${jobId}" (npm run ${scriptName})`
+                );
+              }
+            }
+            npmMatch = npmRunPattern.exec(step.run);
+          }
+        }
+      }
+
+      const changesSteps = parsed.jobs?.changes?.steps ?? [];
+      for (const step of changesSteps) {
+        if (
+          typeof step.run === 'string' &&
+          (step.id === 'filter' || step.name === 'Classify Changed Paths')
+        ) {
+          for (const scriptPath of extractScriptPathsFromShellText(step.run)) {
+            addInput(
+              scriptPath,
+              ciRelPath,
+              findLineNumberContaining(ciContent, scriptPath),
+              step.run.trim().split(/\r?\n/)[0] ?? '',
+              '.github/workflows/ci.yml job "changes" (Classify Changed Paths)'
+            );
+          }
+        }
+      }
+    } catch {
+      // Workflow YAML parse errors are validated elsewhere
+    }
+  }
+
+  return inputs;
+}
+
+function validateCiPathClassifierCoverage(
+  rootDir: string,
+  dockerfileContent: string,
+  violations: Violation[]
+): void {
+  const classifierRelPath = 'scripts/classify-ci-changes.mjs';
+  const classifierAbsPath = path.join(rootDir, classifierRelPath);
+  const ciAbsPath = path.join(rootDir, '.github', 'workflows', 'ci.yml');
+  const ciReferencesClassifier =
+    fs.existsSync(ciAbsPath) &&
+    fs.readFileSync(ciAbsPath, 'utf8').includes(classifierRelPath);
+
+  if (!fs.existsSync(classifierAbsPath)) {
+    if (ciReferencesClassifier && fs.existsSync(path.join(rootDir, 'scripts'))) {
+      violations.push({
+        filePath: '.github/workflows/ci.yml',
+        lineNumber: findLineNumberContaining(
+          fs.readFileSync(ciAbsPath, 'utf8'),
+          classifierRelPath
+        ),
+        lineContent: classifierRelPath,
+        imageRef: classifierRelPath,
+        reason: `.github/workflows/ci.yml invokes "${classifierRelPath}", but that file is missing.`,
+      });
+    }
+    return;
+  }
+
+  const extractedInputs = extractContainerClassifierInputs(rootDir, dockerfileContent);
+  if (extractedInputs.length === 0) {
+    return;
+  }
+
+  const probePaths = extractedInputs.map((item) => item.probePath);
+  const runResult = spawnSync(
+    process.execPath,
+    [classifierAbsPath, '--classify-each-json'],
+    {
+      cwd: rootDir,
+      input: JSON.stringify(probePaths),
+      encoding: 'utf8',
+    }
+  );
+
+  if (runResult.status !== 0) {
+    violations.push({
+      filePath: classifierRelPath,
+      lineNumber: 1,
+      lineContent: '',
+      imageRef: classifierRelPath,
+      reason: `Failed to execute "${classifierRelPath} --classify-each-json" (exit ${runResult.status ?? 'unknown'}): ${(runResult.stderr || runResult.stdout || '').trim()}`,
+    });
+    return;
+  }
+
+  let classificationMap: Record<
+    string,
+    { docs_only?: boolean; app_or_tests?: boolean; docker_or_deps?: boolean }
+  >;
+  try {
+    classificationMap = JSON.parse(runResult.stdout) as Record<
+      string,
+      { docs_only?: boolean; app_or_tests?: boolean; docker_or_deps?: boolean }
+    >;
+  } catch (err) {
+    violations.push({
+      filePath: classifierRelPath,
+      lineNumber: 1,
+      lineContent: '',
+      imageRef: classifierRelPath,
+      reason: `Invalid JSON output from "${classifierRelPath} --classify-each-json": ${(err as Error).message}`,
+    });
+    return;
+  }
+
+  for (const input of extractedInputs) {
+    const result = classificationMap[input.probePath];
+    if (
+      !result ||
+      result.docker_or_deps !== true ||
+      result.app_or_tests !== true ||
+      result.docs_only !== false
+    ) {
+      violations.push({
+        filePath: input.sourceFile,
+        lineNumber: input.lineNumber,
+        lineContent: input.lineContent,
+        imageRef: input.displayPath,
+        reason: `Container input "${input.displayPath}" (discovered from ${input.origin}) is not classified with docker_or_deps=true by "${classifierRelPath}". Add it to DOCKER_OR_DEPS_EXACT_PATHS or DOCKER_OR_DEPS_PREFIXES in ${classifierRelPath}.`,
+      });
+    }
+  }
 }
 
 interface ParsedSemver {

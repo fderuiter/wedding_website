@@ -4160,4 +4160,139 @@ process.exit(1);
       deployProviderDoc
     );
   });
+
+  it('wires Classify Changed Paths in ci.yml to scripts/classify-ci-changes.mjs and classifies all 19 container inputs, docs-only paths, label overrides, and fail-closed fallbacks', async () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const filterStep = ciJobs.changes?.steps?.find(
+      (step) => step.name === 'Classify Changed Paths'
+    );
+    expect(filterStep?.id).toBe('filter');
+    expect(filterStep?.run?.trim()).toBe('node scripts/classify-ci-changes.mjs');
+    expect(ciJobs.build?.if).toContain("needs.changes.outputs.docker_or_deps == 'true'");
+    expect(ciJobs['container-arm64']?.if).toContain("needs.changes.outputs.docker_or_deps == 'true'");
+
+    const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-classify-step-'));
+    const outputFile = path.join(tempRepo, 'github_output.txt');
+    try {
+      fs.mkdirSync(path.join(tempRepo, 'scripts'), { recursive: true });
+      fs.copyFileSync(
+        path.join(process.cwd(), 'scripts', 'classify-ci-changes.mjs'),
+        path.join(tempRepo, 'scripts', 'classify-ci-changes.mjs')
+      );
+
+      const git = (args: string[]) => {
+        const res = spawnSync('git', args, { cwd: tempRepo, encoding: 'utf8' });
+        if (res.status !== 0) {
+          throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+        }
+      };
+
+      const runFilterStep = async (eventName: string, hasContainerLabel: string) => {
+        fs.writeFileSync(outputFile, '');
+        const res = await runBashAsync(filterStep!.run!, {
+          cwd: tempRepo,
+          env: {
+            NODE_ENV: process.env.NODE_ENV,
+            PATH: process.env.PATH,
+            EVENT_NAME: eventName,
+            HAS_CONTAINER_LABEL: hasContainerLabel,
+            GITHUB_OUTPUT: outputFile,
+          },
+        });
+        expect(res.status).toBe(0);
+        return Object.fromEntries(
+          fs
+            .readFileSync(outputFile, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map((line) => line.split('='))
+        );
+      };
+
+      git(['init']);
+      git(['config', 'user.email', 'ci@example.com']);
+      git(['config', 'user.name', 'CI Test']);
+      fs.writeFileSync(path.join(tempRepo, 'README.md'), '# Base\n');
+      git(['add', 'README.md']);
+      git(['commit', '-m', 'Initial commit']);
+
+      // 1. Missing HEAD^1 fails closed to full matrix
+      expect(await runFilterStep('pull_request', 'false')).toEqual({
+        docs_only: 'false',
+        app_or_tests: 'true',
+        docker_or_deps: 'true',
+      });
+
+      // 2. Empty diff fails closed to full matrix
+      git(['commit', '--allow-empty', '-m', 'Empty commit']);
+      expect(await runFilterStep('pull_request', 'false')).toEqual({
+        docs_only: 'false',
+        app_or_tests: 'true',
+        docker_or_deps: 'true',
+      });
+
+      // 3. Docs-only commit skips app and container jobs, unless ci:container label or non-PR event
+      fs.writeFileSync(path.join(tempRepo, 'README.md'), '# Docs update\n');
+      git(['add', 'README.md']);
+      git(['commit', '-m', 'Docs update']);
+      expect(await runFilterStep('pull_request', 'false')).toEqual({
+        docs_only: 'true',
+        app_or_tests: 'false',
+        docker_or_deps: 'false',
+      });
+      expect(await runFilterStep('pull_request', 'true')).toEqual({
+        docs_only: 'false',
+        app_or_tests: 'true',
+        docker_or_deps: 'true',
+      });
+      expect(await runFilterStep('push', 'false')).toEqual({
+        docs_only: 'false',
+        app_or_tests: 'true',
+        docker_or_deps: 'true',
+      });
+
+      // 4. All 19 container inputs + classifier itself trigger docker_or_deps=true
+      const containerInputs = [
+        'Dockerfile',
+        'docker/prisma-cli/package.json',
+        'package.json',
+        'package-lock.json',
+        '.npmrc',
+        'prisma/schema.prisma',
+        'docker-entrypoint.sh',
+        '.dockerignore',
+        '.env.ci',
+        'docker-compose.yml',
+        'docker-compose.ci.yml',
+        'docker-compose.rollout.yml',
+        'prisma.config.ts',
+        'scripts/generate-password-hash.mjs',
+        'scripts/test-container.mjs',
+        'scripts/smoke-runner.mjs',
+        'scripts/persist-buildkit-mounts.sh',
+        'src/lib/patch-standalone-server.js',
+        'src/lib/postgres-url.js',
+        'scripts/classify-ci-changes.mjs',
+      ];
+      for (const relPath of containerInputs) {
+        const absPath = path.join(tempRepo, relPath);
+        fs.mkdirSync(path.dirname(absPath), { recursive: true });
+        if (relPath === 'scripts/classify-ci-changes.mjs') {
+          fs.appendFileSync(absPath, '\n// touch\n');
+        } else {
+          fs.writeFileSync(absPath, `# touched ${relPath}\n`);
+        }
+        git(['add', relPath]);
+        git(['commit', '-m', `Touch ${relPath}`]);
+        expect(await runFilterStep('pull_request', 'false')).toEqual({
+          docs_only: 'false',
+          app_or_tests: 'true',
+          docker_or_deps: 'true',
+        });
+      }
+    } finally {
+      fs.rmSync(tempRepo, { recursive: true, force: true });
+    }
+  });
 });
