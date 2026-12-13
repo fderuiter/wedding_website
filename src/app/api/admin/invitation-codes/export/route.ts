@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type { Prisma } from '@prisma/client';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { prisma } from '@/lib/prisma';
-import { generateCsvContent } from '@/utils/csv';
+import { escapeCsvCell } from '@/utils/csv';
 import { resolveRequestOrigin } from '@/utils/hostValidation';
 import {
   matchDietaryCategory,
@@ -12,6 +13,34 @@ import {
   formatGuestCustomAnswers,
   isAddressComplete,
 } from '@/features/registry';
+
+const EXPORT_BATCH_SIZE = 500;
+
+const INVITATION_CODE_EXPORT_SELECT = {
+  id: true,
+  code: true,
+  guestName: true,
+  email: true,
+  addressLine1: true,
+  addressLine2: true,
+  city: true,
+  state: true,
+  zipCode: true,
+  country: true,
+  dietaryNotes: true,
+  plusOneAllocations: true,
+  plusOneFirstName: true,
+  plusOneLastName: true,
+  householdName: true,
+  partyGroup: true,
+  partyTags: true,
+  extraFields: true,
+  used: true,
+} as const;
+
+type InvitationCodeExportRow = Prisma.InvitationCodeGetPayload<{
+  select: typeof INVITATION_CODE_EXPORT_SELECT;
+}>;
 
 function parseExtraFieldsRecord(extraFields: unknown): Record<string, unknown> | null {
   if (!extraFields) return null;
@@ -108,28 +137,36 @@ const HEADERS = [
   'Custom Answers',
 ];
 
-interface InvitationCodeExportRecord extends Record<string, unknown> {
-  'Guest Name': string;
-  'Invitation Code': string;
-  'RSVP Link': string;
-  'Email': string;
-  'Phone Number': string;
-  'Plus-One Name': string;
-  'Household Name': string;
-  'Party Group': string;
-  'Party Tags': string;
-  'Address Line 1': string;
-  'Address Line 2': string;
-  'City': string;
-  'State': string;
-  'ZIP Code': string;
-  'Country': string;
-  'Dietary Notes': string;
-  'Plus Ones': number;
-  'Status': string;
-  'Attendance': string;
-  'Meal Selections': string;
-  'Custom Answers': string;
+function serializeExportRow(item: InvitationCodeExportRow, baseUrl: string): string {
+  const plusOneName = formatGuestPlusOneNames(item);
+  const rsvpLink = item.code ? `${baseUrl}/guest?code=${encodeURIComponent(item.code)}` : '';
+  const phoneNumber = extractPhoneNumber(item.extraFields);
+
+  return (
+    [
+      escapeCsvCell(item.guestName || ''),
+      escapeCsvCell(item.code || ''),
+      escapeCsvCell(rsvpLink),
+      escapeCsvCell(item.email || ''),
+      escapeCsvCell(phoneNumber),
+      escapeCsvCell(plusOneName),
+      escapeCsvCell(item.householdName || ''),
+      escapeCsvCell(item.partyGroup || ''),
+      escapeCsvCell(Array.isArray(item.partyTags) ? item.partyTags.join(', ') : ''),
+      escapeCsvCell(item.addressLine1 || ''),
+      escapeCsvCell(item.addressLine2 || ''),
+      escapeCsvCell(item.city || ''),
+      escapeCsvCell(item.state || ''),
+      escapeCsvCell(item.zipCode || ''),
+      escapeCsvCell(item.country || ''),
+      escapeCsvCell(item.dietaryNotes || ''),
+      escapeCsvCell(resolveExportPlusOneCount(item)),
+      escapeCsvCell(item.used ? 'Redeemed' : 'Unused'),
+      escapeCsvCell(formatAttendanceLabel(item as any)),
+      escapeCsvCell(formatGuestMealSelections(item)),
+      escapeCsvCell(formatGuestCustomAnswers(item)),
+    ].join(',') + '\n'
+  );
 }
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
@@ -146,7 +183,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const addressFilter = (searchParams.get('address') || 'all').trim().toLowerCase();
   const idsParam = (searchParams.get('ids') || '').trim();
 
-  const where: any = {};
+  const where: Prisma.InvitationCodeWhereInput = {};
 
   // Filter by IDs if specified
   if (idsParam) {
@@ -195,69 +232,127 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     ];
   }
 
-  // Query database directly
-  let dbRecords = await prisma.invitationCode.findMany({
-    where,
-    orderBy: { guestName: 'asc' },
-  });
-
-  // Apply in-memory secondary filters for dietary, attendance, and address if specified
-  if (dietaryFilter && dietaryFilter !== 'all') {
-    dbRecords = dbRecords.filter((item) =>
-      matchDietaryCategory(item.dietaryNotes, dietaryFilter, item.extraFields)
-    );
-  }
-
-  if (attendanceFilter && attendanceFilter !== 'all') {
-    dbRecords = dbRecords.filter((item) => getAttendanceStatus(item as any) === attendanceFilter);
-  }
-
-  if (addressFilter && addressFilter !== 'all') {
-    if (addressFilter === 'complete') {
-      dbRecords = dbRecords.filter((item) => isAddressComplete(item));
-    } else if (addressFilter === 'missing') {
-      dbRecords = dbRecords.filter((item) => !isAddressComplete(item));
-    }
+  // Pre-filter non-null, non-empty required address columns in SQL when address=complete
+  // (whitespace-only values are still caught by isAddressComplete below)
+  if (addressFilter === 'complete') {
+    const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
+    where.AND = [
+      ...existingAnd,
+      { addressLine1: { not: null } },
+      { addressLine1: { not: '' } },
+      { city: { not: null } },
+      { city: { not: '' } },
+      { state: { not: null } },
+      { state: { not: '' } },
+      { zipCode: { not: null } },
+      { zipCode: { not: '' } },
+    ];
   }
 
   // Determine validated base URL for complete RSVP links
   const baseUrl = resolveRequestOrigin(request);
-
-  // Map to export format
-  const exportRecords: InvitationCodeExportRecord[] = dbRecords.map((item) => {
-    const plusOneName = formatGuestPlusOneNames(item);
-    const rsvpLink = item.code ? `${baseUrl}/guest?code=${encodeURIComponent(item.code)}` : '';
-    const phoneNumber = extractPhoneNumber(item.extraFields);
-
-    return {
-      'Guest Name': item.guestName || '',
-      'Invitation Code': item.code || '',
-      'RSVP Link': rsvpLink,
-      'Email': item.email || '',
-      'Phone Number': phoneNumber,
-      'Plus-One Name': plusOneName,
-      'Household Name': item.householdName || '',
-      'Party Group': item.partyGroup || '',
-      'Party Tags': Array.isArray(item.partyTags) ? item.partyTags.join(', ') : '',
-      'Address Line 1': item.addressLine1 || '',
-      'Address Line 2': item.addressLine2 || '',
-      'City': item.city || '',
-      'State': item.state || '',
-      'ZIP Code': item.zipCode || '',
-      'Country': item.country || '',
-      'Dietary Notes': item.dietaryNotes || '',
-      'Plus Ones': resolveExportPlusOneCount(item),
-      'Status': item.used ? 'Redeemed' : 'Unused',
-      'Attendance': formatAttendanceLabel(item as any),
-      'Meal Selections': formatGuestMealSelections(item),
-      'Custom Answers': formatGuestCustomAnswers(item),
-    };
-  });
-
-  const csvContent = generateCsvContent(exportRecords, HEADERS);
   const todayStr = new Date().toISOString().split('T')[0];
 
-  return new NextResponse(csvContent, {
+  const encoder = new TextEncoder();
+  let headerSent = false;
+  let cursor: string | undefined = undefined;
+  let done = false;
+  let cancelled = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (cancelled || done) {
+        return;
+      }
+
+      try {
+        if (!headerSent) {
+          headerSent = true;
+          const headerRow = HEADERS.map(escapeCsvCell).join(',') + '\n';
+          controller.enqueue(encoder.encode(headerRow));
+          return;
+        }
+
+        while (!cancelled) {
+          const batch = await prisma.invitationCode.findMany({
+            where,
+            select: INVITATION_CODE_EXPORT_SELECT,
+            take: EXPORT_BATCH_SIZE,
+            orderBy: [{ guestName: 'asc' }, { id: 'asc' }],
+            ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+          });
+
+          if (cancelled) {
+            return;
+          }
+
+          if (!batch || batch.length === 0) {
+            done = true;
+            controller.close();
+            return;
+          }
+
+          // Advance cursor from the last raw database row BEFORE applying secondary filters
+          const lastId = batch[batch.length - 1]?.id;
+          const hasMore =
+            batch.length >= EXPORT_BATCH_SIZE &&
+            typeof lastId === 'string' &&
+            Boolean(lastId) &&
+            lastId !== cursor;
+
+          if (hasMore) {
+            cursor = lastId;
+          } else {
+            done = true;
+          }
+
+          // Apply secondary in-memory filters for dietary, attendance, and address
+          let filtered = batch;
+          if (dietaryFilter && dietaryFilter !== 'all') {
+            filtered = filtered.filter((item) =>
+              matchDietaryCategory(item.dietaryNotes, dietaryFilter, item.extraFields)
+            );
+          }
+
+          if (attendanceFilter && attendanceFilter !== 'all') {
+            filtered = filtered.filter((item) => getAttendanceStatus(item as any) === attendanceFilter);
+          }
+
+          if (addressFilter === 'complete') {
+            filtered = filtered.filter((item) => isAddressComplete(item));
+          } else if (addressFilter === 'missing') {
+            filtered = filtered.filter((item) => !isAddressComplete(item));
+          }
+
+          if (filtered.length > 0) {
+            let chunkCsv = '';
+            for (const item of filtered) {
+              chunkCsv += serializeExportRow(item, baseUrl);
+            }
+            controller.enqueue(encoder.encode(chunkCsv));
+            if (done) {
+              controller.close();
+            }
+            return;
+          }
+
+          if (done) {
+            controller.close();
+            return;
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          controller.error(err);
+        }
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+
+  return new NextResponse(stream, {
     status: 200,
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
