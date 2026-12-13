@@ -926,66 +926,78 @@ test.describe('Standalone Static Showcase Runtime & WCAG 2.2 AA Audit @a11y-stat
         const targetUrl = `${origin}${basePath}${routePath === '/' ? '/' : `${routePath}/`}`;
         await navigateAndSettleStaticRoute(page, targetUrl, 'light');
 
-        const violations = await page.evaluate((currentRoute) => {
-          const hasControlMatching = (root: ParentNode, pattern: RegExp) =>
-            Array.from(root.querySelectorAll('button, [role="button"]')).some((btn) => {
-              const label = (
-                btn.getAttribute('aria-label') ||
-                btn.textContent ||
-                ''
-              ).trim();
-              return pattern.test(label);
-            });
+        const collectUncontrolledInfiniteAnimations = () =>
+          page.evaluate((currentRoute) => {
+            const hasControlMatching = (root: ParentNode, pattern: RegExp) =>
+              Array.from(root.querySelectorAll('button, [role="button"]')).some((btn) => {
+                const label = (
+                  btn.getAttribute('aria-label') ||
+                  btn.textContent ||
+                  ''
+                ).trim();
+                return pattern.test(label);
+              });
 
-          const hasHeartPauseControl =
-            currentRoute === '/heart' &&
-            hasControlMatching(document, /pause animation|resume animation/i);
-          const hasSlideshowPauseControl =
-            currentRoute === '/photos/slideshow' &&
-            hasControlMatching(document, /pause|play/i);
+            const hasHeartPauseControl =
+              currentRoute === '/heart' &&
+              hasControlMatching(document, /pause animation|resume animation/i);
+            const hasSlideshowPauseControl =
+              currentRoute === '/photos/slideshow' &&
+              hasControlMatching(document, /pause|play/i);
 
-          const issues: string[] = [];
-          for (const animation of document.getAnimations()) {
-            if (animation.playState !== 'running') continue;
-            const timing = animation.effect?.getComputedTiming();
-            if (timing?.iterations !== Infinity) continue;
+            const issues: string[] = [];
+            for (const animation of document.getAnimations()) {
+              if (animation.playState !== 'running') continue;
+              const timing = animation.effect?.getComputedTiming();
+              if (timing?.iterations !== Infinity) continue;
 
-            const target = (animation.effect as KeyframeEffect | null)?.target;
-            const el = target instanceof Element ? target : null;
-            if (el) {
-              if (!el.isConnected) continue;
-              const style = window.getComputedStyle(el);
-              if (style.display === 'none' || style.visibility === 'hidden') continue;
-              if (el.closest('[data-wcag-motion-exempt="true"]')) continue;
-              const controlledRegion = el.closest(
-                '[data-testid="countdown-timer"], [data-testid="reception-slideshow"], [data-testid="webgl-fallback-heart"]'
-              );
-              if (
-                controlledRegion &&
-                hasControlMatching(controlledRegion, /pause|stop|hide|resume|play/i)
-              ) {
+              const target = (animation.effect as KeyframeEffect | null)?.target;
+              const el = target instanceof Element ? target : null;
+              if (el) {
+                if (!el.isConnected) continue;
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                if (el.closest('[data-wcag-motion-exempt="true"]')) continue;
+                const controlledRegion = el.closest(
+                  '[data-testid="countdown-timer"], [data-testid="reception-slideshow"], [data-testid="webgl-fallback-heart"]'
+                );
+                if (
+                  controlledRegion &&
+                  hasControlMatching(controlledRegion, /pause|stop|hide|resume|play/i)
+                ) {
+                  continue;
+                }
+              }
+
+              if (hasHeartPauseControl || hasSlideshowPauseControl) {
                 continue;
               }
-            }
 
-            if (hasHeartPauseControl || hasSlideshowPauseControl) {
-              continue;
+              const cssAnim = animation as CSSAnimation;
+              const animName = cssAnim.animationName || animation.id || 'anonymous';
+              const tag = el ? el.tagName.toLowerCase() : 'unknown';
+              const testId = el?.getAttribute('data-testid');
+              const className =
+                el && typeof el.className === 'string'
+                  ? el.className.trim().slice(0, 100)
+                  : '';
+              issues.push(
+                `${currentRoute}: uncontrolled infinite CSS animation "${animName}" on <${tag}${testId ? ` data-testid="${testId}"` : ''}${className ? ` class="${className}"` : ''}>`
+              );
             }
+            return issues;
+          }, routePath);
 
-            const cssAnim = animation as CSSAnimation;
-            const animName = cssAnim.animationName || animation.id || 'anonymous';
-            const tag = el ? el.tagName.toLowerCase() : 'unknown';
-            const testId = el?.getAttribute('data-testid');
-            const className =
-              el && typeof el.className === 'string'
-                ? el.className.trim().slice(0, 100)
-                : '';
-            issues.push(
-              `${currentRoute}: uncontrolled infinite CSS animation "${animName}" on <${tag}${testId ? ` data-testid="${testId}"` : ''}${className ? ` class="${className}"` : ''}>`
-            );
-          }
-          return issues;
-        }, routePath);
+        // WCAG 2.2 SC 2.2.2 applies to auto-starting motion lasting more than 5 seconds.
+        // Polling up to 5 seconds allows transient loading skeletons (such as AdminViewState
+        // or next/dynamic chunk fallbacks like DragDropSkeleton on /admin/dashboard/site-manager)
+        // to unmount on slower CI runners while still failing on persistent infinite animations.
+        let violations = await collectUncontrolledInfiniteAnimations();
+        const settleDeadline = Date.now() + 5_000;
+        while (violations.length > 0 && Date.now() < settleDeadline) {
+          await page.waitForTimeout(150);
+          violations = await collectUncontrolledInfiniteAnimations();
+        }
 
         infiniteAnimationFailures.push(...violations);
 
