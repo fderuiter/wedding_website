@@ -92,72 +92,11 @@ jobs:
 
       - name: Classify Changed Paths
         id: filter
+        timeout-minutes: 2
         env:
           EVENT_NAME: ${{ github.event_name }}
           HAS_CONTAINER_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:container') }}
-        run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "Non-PR event (${EVENT_NAME}): enabling full CI matrix."
-            {
-              echo "docs_only=false"
-              echo "app_or_tests=true"
-              echo "docker_or_deps=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            echo "Unable to resolve PR merge base parent (HEAD^1): enabling full CI matrix."
-            {
-              echo "docs_only=false"
-              echo "app_or_tests=true"
-              echo "docker_or_deps=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          CHANGED_FILES=$(git diff --name-only HEAD^1 HEAD)
-          if [ -z "$CHANGED_FILES" ]; then
-            echo "No changed files detected in diff: enabling full CI matrix."
-            {
-              echo "docs_only=false"
-              echo "app_or_tests=true"
-              echo "docker_or_deps=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          ALL_DOCS=true
-          DOCKER_OR_DEPS=false
-          if [ "$HAS_CONTAINER_LABEL" = "true" ]; then
-            DOCKER_OR_DEPS=true
-          fi
-
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
-            if [[ ! "$file" =~ ^(docs/|docs-portal/|.*\.md$|\.markdownlint.*|LICENSE|CHANGELOG.*) ]]; then
-              ALL_DOCS=false
-            fi
-            if [[ "$file" =~ ^(Dockerfile|docker/|package\.json$|package-lock\.json$|\.npmrc$|prisma/|\.github/workflows/|\.github/actions/) ]]; then
-              DOCKER_OR_DEPS=true
-            fi
-          done <<< "$CHANGED_FILES"
-
-          if [ "$ALL_DOCS" = "true" ] && [ "$HAS_CONTAINER_LABEL" != "true" ]; then
-            DOCS_ONLY=true
-            APP_OR_TESTS=false
-            DOCKER_OR_DEPS=false
-          else
-            DOCS_ONLY=false
-            APP_OR_TESTS=true
-          fi
-
-          echo "Path filter results: docs_only=${DOCS_ONLY}, app_or_tests=${APP_OR_TESTS}, docker_or_deps=${DOCKER_OR_DEPS}"
-          {
-            echo "docs_only=${DOCS_ONLY}"
-            echo "app_or_tests=${APP_OR_TESTS}"
-            echo "docker_or_deps=${DOCKER_OR_DEPS}"
-          } >> "$GITHUB_OUTPUT"
+        run: node scripts/classify-ci-changes.mjs
 
   verify:
     needs: [changes]
