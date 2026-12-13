@@ -23,6 +23,11 @@ const MAX_CONCURRENT_UPLOADS = 2;
 const MAX_FILES_PER_BATCH = 10;
 const GUEST_PENDING_UPLOAD_RECEIPTS_KEY = 'wedding_guest_pending_uploads_v1';
 const MAX_STORED_PENDING_RECEIPTS = 50;
+const PERMANENT_SERVER_ERROR_CODES = new Set([
+  'FILE_TOO_LARGE',
+  'UNSUPPORTED_FORMAT',
+  'CORRUPT_IMAGE',
+]);
 
 export interface PendingUploadReceipt {
   id: string;
@@ -71,6 +76,8 @@ export interface UploadStatus {
   size: number;
   progress: number;
   status: 'staged' | 'pending' | 'uploading' | 'success' | 'error';
+  retryable?: boolean;
+  errorKind?: 'validation' | 'server_validation' | 'transient';
   errorMessage?: string;
   recoveryHint?: string;
   url?: string;
@@ -204,6 +211,106 @@ function resolveFormatLabel(filename: string): string {
   if (ext === 'JPEG') return 'JPG';
   if (ext === 'HEIF') return 'HEIC';
   return ext;
+}
+
+function isItemRetryable(item: UploadStatus): boolean {
+  return Boolean(item.file && item.retryable !== false);
+}
+
+interface UploadResponsePayload {
+  success?: boolean;
+  error?: string;
+  code?: string;
+  data?: UploadedPhoto | UploadedPhoto[];
+  results?: BatchUploadItemResult[];
+}
+
+type ParsedUploadResponse =
+  | {
+    ok: true;
+    payload: UploadResponsePayload;
+  }
+  | {
+    ok: false;
+    retryable: boolean;
+    errorKind: 'server_validation' | 'transient';
+    errorMessage: string;
+    recoveryHint: string;
+  };
+
+function mapHttpStatusFallbackError(status: number): Omit<Extract<ParsedUploadResponse, { ok: false }>, 'ok'> {
+  if (status === 413) {
+    return {
+      retryable: false,
+      errorKind: 'server_validation',
+      errorMessage: 'This photo exceeds the server 10 MB upload limit.',
+      recoveryHint:
+        'Export or resize the photo under 10 MB, or choose another JPEG, PNG, WebP, or HEIC image.',
+    };
+  }
+  if (status === 429) {
+    return {
+      retryable: true,
+      errorKind: 'transient',
+      errorMessage: 'Too many uploads right now. Your photo was not lost.',
+      recoveryHint: 'Wait a moment and select Retry to try again.',
+    };
+  }
+  if (status >= 500) {
+    return {
+      retryable: true,
+      errorKind: 'transient',
+      errorMessage: 'The upload service is temporarily unavailable. Your photo was not lost.',
+      recoveryHint: 'Wait a moment and select Retry to try again.',
+    };
+  }
+  return {
+    retryable: true,
+    errorKind: 'transient',
+    errorMessage: 'The upload service returned an unexpected response. Your photo was not lost.',
+    recoveryHint: 'Wait a moment and select Retry to try again.',
+  };
+}
+
+async function parseUploadResponse(response: Response): Promise<ParsedUploadResponse> {
+  const status = typeof response.status === 'number' ? response.status : response.ok ? 200 : 500;
+  const contentType =
+    typeof response.headers?.get === 'function'
+      ? (response.headers.get('content-type') ?? '').toLowerCase()
+      : '';
+
+  if (contentType && !contentType.includes('json')) {
+    return {
+      ok: false,
+      ...mapHttpStatusFallbackError(status),
+    };
+  }
+
+  if (typeof response.json !== 'function') {
+    return {
+      ok: false,
+      ...mapHttpStatusFallbackError(status),
+    };
+  }
+
+  try {
+    const parsed: unknown = await response.json();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        ...mapHttpStatusFallbackError(status),
+      };
+    }
+    return {
+      ok: true,
+      payload: parsed as UploadResponsePayload,
+    };
+  } catch {
+    return {
+      ok: false,
+      ...mapHttpStatusFallbackError(status),
+    };
+  }
 }
 
 export function GuestPhotoDropzone({
@@ -445,17 +552,55 @@ export function GuestPhotoDropzone({
           signal: controller.signal,
         });
 
-        const json = await response.json();
+        const parsedResponse = await parseUploadResponse(response);
 
         const activeBatch = activeBatchesRef.current.get(batchId);
         const remainingIds = activeBatch ? new Set(activeBatch.itemIds) : batchItemIds;
 
+        if (!parsedResponse.ok) {
+          if (isMountedRef.current) {
+            setUploads((prev) => {
+              const next = prev.map((item) => {
+                if (!remainingIds.has(item.id)) return item;
+                return {
+                  ...item,
+                  status: 'error' as const,
+                  retryable: parsedResponse.retryable,
+                  errorKind: parsedResponse.errorKind,
+                  progress: 0,
+                  errorMessage: parsedResponse.errorMessage,
+                  recoveryHint: parsedResponse.recoveryHint,
+                };
+              });
+              uploadsRef.current = next;
+              return next;
+            });
+          }
+          return;
+        }
+
+        const json = parsedResponse.payload;
         const structuredResults: BatchUploadItemResult[] | null = Array.isArray(json?.results)
           ? (json.results as BatchUploadItemResult[])
           : null;
 
         if ((!response.ok || !json.success) && !structuredResults) {
-          const rawErrorMsg = json.error || 'Failed to upload photo';
+          const responseStatus = typeof response.status === 'number' ? response.status : 500;
+          const isPermanentTopLevel =
+            responseStatus === 413 ||
+            Boolean(json.code && PERMANENT_SERVER_ERROR_CODES.has(json.code));
+          const fallbackForStatus = mapHttpStatusFallbackError(responseStatus);
+          const rawErrorMsg =
+            responseStatus === 413
+              ? fallbackForStatus.errorMessage
+              : responseStatus === 429 || responseStatus >= 500
+                ? json.error || fallbackForStatus.errorMessage
+                : json.error || 'Failed to upload photo';
+          const recoveryHint = isPermanentTopLevel
+            ? 'Export or resize the photo under 10 MB, or choose another JPEG, PNG, WebP, or HEIC image.'
+            : responseStatus === 429 || responseStatus >= 500
+              ? fallbackForStatus.recoveryHint
+              : 'Retry this photo or choose another JPEG, PNG, WebP, or HEIC image under 10 MB.';
           if (isMountedRef.current) {
             setUploads((prev) => {
               const next = prev.map((item) => {
@@ -466,10 +611,13 @@ export function GuestPhotoDropzone({
                 return {
                   ...item,
                   status: 'error' as const,
+                  retryable: !isPermanentTopLevel,
+                  errorKind: isPermanentTopLevel
+                    ? ('server_validation' as const)
+                    : ('transient' as const),
                   progress: 0,
                   errorMessage: identifiedError,
-                  recoveryHint:
-                    'Retry this photo or choose another JPEG, PNG, WebP, or HEIC image under 10 MB.',
+                  recoveryHint,
                 };
               });
               uploadsRef.current = next;
@@ -488,7 +636,13 @@ export function GuestPhotoDropzone({
         const outcomeByItemId = new Map<
           string,
           | { ok: true; photo?: UploadedPhoto }
-          | { ok: false; errorMessage: string; recoveryHint?: string }
+          | {
+            ok: false;
+            retryable: boolean;
+            errorKind: 'server_validation' | 'transient';
+            errorMessage: string;
+            recoveryHint?: string;
+          }
         >();
 
         if (structuredResults && structuredResults.length > 0) {
@@ -500,6 +654,8 @@ export function GuestPhotoDropzone({
               const fallbackErr = json.error || 'Failed to upload photo';
               outcomeByItemId.set(item.id, {
                 ok: false,
+                retryable: true,
+                errorKind: 'transient',
                 errorMessage: fallbackErr.includes(item.filename)
                   ? fallbackErr
                   : `${item.filename}: ${fallbackErr}`,
@@ -519,9 +675,14 @@ export function GuestPhotoDropzone({
                 photo: matched.data ?? matched.photo ?? dataItems[index],
               });
             } else {
+              const isPermanentServerValidation = Boolean(
+                matched.code && PERMANENT_SERVER_ERROR_CODES.has(matched.code)
+              );
               const rawItemErr = matched.error || json.error || 'Failed to upload photo';
               outcomeByItemId.set(item.id, {
                 ok: false,
+                retryable: !isPermanentServerValidation,
+                errorKind: isPermanentServerValidation ? 'server_validation' : 'transient',
                 errorMessage: rawItemErr.includes(item.filename)
                   ? rawItemErr
                   : `${item.filename}: ${rawItemErr}`,
@@ -601,6 +762,8 @@ export function GuestPhotoDropzone({
                 return {
                   ...item,
                   status: 'error' as const,
+                  retryable: outcome.retryable,
+                  errorKind: outcome.errorKind,
                   progress: 0,
                   errorMessage: outcome.errorMessage,
                   recoveryHint: outcome.recoveryHint,
@@ -617,6 +780,8 @@ export function GuestPhotoDropzone({
                 nodeId: matchedPhoto?.nodeId ?? item.nodeId,
                 mediaId: matchedPhoto?.id ?? item.mediaId,
                 status: 'success' as const,
+                retryable: undefined,
+                errorKind: undefined,
                 progress: 100,
                 errorMessage: undefined,
                 recoveryHint: undefined,
@@ -663,20 +828,18 @@ export function GuestPhotoDropzone({
         }
 
         if (!isMountedRef.current) return;
-        const rawErrMessage = err instanceof Error ? err.message : 'Network error during upload';
         setUploads((prev) => {
           const next = prev.map((item) => {
             if (!remainingIds.has(item.id)) return item;
-            const identifiedMsg = rawErrMessage.includes(item.filename)
-              ? rawErrMessage
-              : `${item.filename}: ${rawErrMessage}`;
             return {
               ...item,
               status: 'error' as const,
+              retryable: true,
+              errorKind: 'transient' as const,
               progress: 0,
-              errorMessage: identifiedMsg,
+              errorMessage: 'Could not reach the upload service. Your photo was not lost.',
               recoveryHint:
-                'Check your Wi-Fi connection and select Retry Failed to upload again.',
+                'Check your Wi-Fi connection and select Retry to try uploading again.',
             };
           });
           uploadsRef.current = next;
@@ -782,11 +945,12 @@ export function GuestPhotoDropzone({
             size: file.size,
             progress: 0,
             status: 'error',
+            retryable: false,
+            errorKind: 'validation',
             errorMessage: validationFailure.errorMessage,
             recoveryHint: validationFailure.recoveryHint,
             isHeic: heic,
             formatLabel,
-            file,
             order: uploadCounterRef.current++,
           });
         } else {
@@ -867,7 +1031,7 @@ export function GuestPhotoDropzone({
   const handleRetry = useCallback(
     (uploadId: string) => {
       const item = uploadsRef.current.find((u) => u.id === uploadId);
-      if (!item || !item.file) return;
+      if (!item || !isItemRetryable(item) || !item.file) return;
 
       const validationFailure = validateFile(item.file);
       if (validationFailure) {
@@ -877,6 +1041,9 @@ export function GuestPhotoDropzone({
               ? {
                 ...u,
                 status: 'error' as const,
+                retryable: false,
+                errorKind: 'validation' as const,
+                file: undefined,
                 progress: 0,
                 errorMessage: validationFailure.errorMessage,
                 recoveryHint: validationFailure.recoveryHint,
@@ -899,6 +1066,8 @@ export function GuestPhotoDropzone({
               ...u,
               idempotencyKey: u.idempotencyKey || generateClientIdempotencyKey(),
               status: 'pending' as const,
+              retryable: undefined,
+              errorKind: undefined,
               progress: 0,
               errorMessage: undefined,
               recoveryHint: undefined,
@@ -923,7 +1092,7 @@ export function GuestPhotoDropzone({
 
     setUploads((prev) => {
       const next = prev.map((item) => {
-        if (item.status !== 'error' || !item.file) {
+        if (item.status !== 'error' || !isItemRetryable(item) || !item.file) {
           return item;
         }
         const validationFailure = validateFile(item.file);
@@ -931,6 +1100,9 @@ export function GuestPhotoDropzone({
           return {
             ...item,
             status: 'error' as const,
+            retryable: false,
+            errorKind: 'validation' as const,
+            file: undefined,
             progress: 0,
             errorMessage: validationFailure.errorMessage,
             recoveryHint: validationFailure.recoveryHint,
@@ -941,6 +1113,8 @@ export function GuestPhotoDropzone({
           ...item,
           idempotencyKey: item.idempotencyKey || generateClientIdempotencyKey(),
           status: 'pending' as const,
+          retryable: undefined,
+          errorKind: undefined,
           progress: 0,
           errorMessage: undefined,
           recoveryHint: undefined,
@@ -1061,7 +1235,7 @@ export function GuestPhotoDropzone({
   ).length;
   const errorItems = uploads.filter((item) => item.status === 'error');
   const errorCount = errorItems.length;
-  const retryableFailedCount = errorItems.filter((item) => Boolean(item.file)).length;
+  const retryableFailedCount = errorItems.filter(isItemRetryable).length;
   const pendingReviewCount = uploads.filter(
     (item) => item.status === 'success' && !item.publishedLive
   ).length;
@@ -1309,8 +1483,9 @@ export function GuestPhotoDropzone({
 
           <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1" data-testid="staged-photo-list">
             {uploads.map((item) => {
+              const itemRetryable = isItemRetryable(item);
               const showCaptionInput =
-                item.status === 'staged' || (item.status === 'error' && Boolean(item.file));
+                item.status === 'staged' || (item.status === 'error' && itemRetryable);
               const showHeicBadge = Boolean(item.isHeic) || (!item.previewUrl && Boolean(item.previewFailed));
               const errorElementId = `upload-error-${item.id}`;
               const hasItemError = item.status === 'error' && Boolean(item.errorMessage);
@@ -1426,9 +1601,9 @@ export function GuestPhotoDropzone({
                                 data-testid="upload-error-badge"
                               >
                                 <Icon name="AlertTriangle" className="w-3.5 h-3.5 shrink-0" />
-                                <span>Failed</span>
+                                <span>{itemRetryable ? 'Failed' : 'Invalid file'}</span>
                               </span>
-                              {item.file && (
+                              {itemRetryable && (
                                 <Button
                                   type="button"
                                   variant="outline"
