@@ -223,7 +223,7 @@ describe('DemoToolbar & DemoProvider', () => {
     }
   });
 
-  it('renders subpath-safe showcase links to /, /api/, and /storybook/ in both expanded and collapsed toolbar states', async () => {
+  it('renders subpath-safe showcase links to /, /api/, and /storybook/ plus persistent Star on GitHub CTA in both expanded and collapsed toolbar states', async () => {
     process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
     const { unmount } = renderDemoShell(true);
 
@@ -231,6 +231,10 @@ describe('DemoToolbar & DemoProvider', () => {
       const docsLink = screen.getByTestId('demo-link-docs');
       const apiLink = screen.getByTestId('demo-link-api');
       const storybookLink = screen.getByTestId('demo-link-storybook');
+      const githubLink = screen.getByTestId('demo-link-github');
+
+      expect(screen.queryByTestId('demo-portal-link')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('link', { name: /Docs Portal/i })).toHaveLength(1);
 
       expect(docsLink).toHaveAttribute('href', `${expectedPrefix}/`);
       expect(docsLink).toHaveAttribute('data-static-demo-bypass', 'true');
@@ -240,6 +244,12 @@ describe('DemoToolbar & DemoProvider', () => {
       expect(storybookLink).toHaveAttribute('data-static-demo-bypass', 'true');
       expect(storybookLink).toHaveAttribute('target', '_blank');
       expect(storybookLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+      expect(githubLink).toHaveAttribute('href', 'https://github.com/fderuiter/wedding_website');
+      expect(githubLink).toHaveAttribute('data-static-demo-bypass', 'true');
+      expect(githubLink).toHaveAttribute('target', '_blank');
+      expect(githubLink).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(githubLink).toHaveTextContent(/Star on GitHub.*\(opens in a new tab\)/i);
     };
 
     // Expanded state on repository subpath
@@ -302,6 +312,7 @@ describe('DemoToolbar & DemoProvider', () => {
     fireEvent.click(screen.getByTestId('demo-persona-admin'));
 
     expect(screen.getByTestId('demo-persona-admin')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).toHaveBeenCalledWith('/admin/dashboard');
     expect(await checkAdminClient()).toBe(true);
     expect(screen.getAllByRole('link', { name: /^Dashboard$/i })[0]).toHaveAttribute(
       'href',
@@ -478,15 +489,77 @@ describe('DemoToolbar & DemoProvider', () => {
     document.documentElement.classList.remove('dark');
   });
 
-  it('resolves the parent Docs Portal link across root and GitHub Pages subpath base paths', async () => {
+  it('renders flagship Explore quick links and activates admin persona before navigating to Seating Chart', async () => {
+    renderDemoShell(true);
+    expect(await screen.findByTestId('demo-toolbar')).toBeInTheDocument();
+
+    const exploreNav = screen.getByTestId('demo-explore-links');
+    expect(exploreNav).toBeInTheDocument();
+    expect(screen.getByTestId('demo-explore-heart')).toHaveAttribute('href', '/heart');
+    expect(screen.getByTestId('demo-explore-registry')).toHaveAttribute('href', '/registry');
+    const seatingLink = screen.getByTestId('demo-explore-seating');
+    expect(seatingLink).toHaveAttribute('href', '/admin/dashboard/seating-chart');
+
+    expect(screen.getByTestId('demo-persona-guest')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(seatingLink);
+
+    expect(screen.getByTestId('demo-persona-admin')).toHaveAttribute('aria-pressed', 'true');
+    expect(await checkAdminClient()).toBe(true);
+    expect(mockPush).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith('/admin/dashboard/seating-chart');
+  });
+
+  it('navigates back to / when switching to Invited Guest from an /admin route and stays on /admin when already there', async () => {
+    mockPathname = '/admin/dashboard/seating-chart';
+    renderDemoShell(true);
+    expect(await screen.findByTestId('demo-toolbar')).toBeInTheDocument();
+
+    // Selecting admin while already on /admin should not trigger redundant redirect
+    fireEvent.click(screen.getByTestId('demo-persona-admin'));
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Selecting guest from /admin redirects to /
+    fireEvent.click(screen.getByTestId('demo-persona-guest'));
+    expect(mockPush).toHaveBeenCalledWith('/');
+  });
+
+  it('defaults DemoToolbar to collapsed on mobile viewports (< 768px) with empty localStorage while keeping Star on GitHub visible', async () => {
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+
+    try {
+      renderDemoShell(true);
+      const toggleBtn = await screen.findByTestId('demo-toolbar-toggle');
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('demo-explore-links')).not.toBeInTheDocument();
+      expect(screen.getByTestId('demo-link-github')).toBeVisible();
+      expect(screen.getByTestId('demo-link-github')).toHaveAttribute(
+        'href',
+        'https://github.com/fderuiter/wedding_website'
+      );
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+    }
+  });
+
+  it('resolves the single Docs Portal link across GitHub Pages subpath base paths and sets staticDemo document attribute', async () => {
     const prevBase = process.env.NEXT_PUBLIC_BASE_PATH;
     try {
       process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
       const { unmount } = renderDemoShell(true);
-      expect(await screen.findByTestId('demo-portal-link')).toHaveAttribute(
+      expect(await screen.findByTestId('demo-link-docs')).toHaveAttribute(
         'href',
         '/wedding_website/'
       );
+      expect(screen.queryByTestId('demo-portal-link')).not.toBeInTheDocument();
       expect(document.documentElement.dataset.staticDemo).toBe('true');
       unmount();
       expect(document.documentElement.dataset.staticDemo).toBeUndefined();

@@ -5,6 +5,7 @@ import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 import { normalizePartyTags } from '@/utils/invitationValidation';
 import {
   buildArchetypeSeedSnapshot,
+  getDefaultToolbarCollapsed,
   isValidArchetypeId,
   synthesizeDemoHouseholdMembersFromInvitations,
   synthesizeDemoSubEventMemberRsvps,
@@ -227,7 +228,7 @@ function hydrateSnapshotRelations(snapshot: StaticDemoSnapshot): StaticDemoSnaps
     snapshot.themePreset = isValidThemePreset(cfgPreset) ? cfgPreset : 'classic';
   }
   if (typeof snapshot.isToolbarCollapsed !== 'boolean') {
-    snapshot.isToolbarCollapsed = false;
+    snapshot.isToolbarCollapsed = getDefaultToolbarCollapsed();
   }
   if (typeof snapshot.setupAuthenticated !== 'boolean') {
     snapshot.setupAuthenticated = false;

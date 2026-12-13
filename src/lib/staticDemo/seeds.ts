@@ -29,6 +29,31 @@ import {
   type StaticDemoSnapshot,
 } from './types';
 
+const MOBILE_TOOLBAR_COLLAPSE_BREAKPOINT_PX = 768;
+
+/**
+ * Collapses DemoToolbar by default on mobile viewports (< 768px) when no persisted
+ * user preference exists, while keeping it expanded on desktop and during SSR.
+ */
+export function getDefaultToolbarCollapsed(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  if (typeof window.innerWidth === 'number' && window.innerWidth > 0) {
+    return window.innerWidth < MOBILE_TOOLBAR_COLLAPSE_BREAKPOINT_PX;
+  }
+  if (typeof window.matchMedia === 'function') {
+    try {
+      return window.matchMedia(
+        `(max-width: ${MOBILE_TOOLBAR_COLLAPSE_BREAKPOINT_PX - 1}px)`,
+      ).matches;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export const DEMO_SHIPPING_ADDRESS: RegistryShippingAddress = {
   recipientName: 'Alex & Taylor',
   addressLine1: '742 Evergreen Terrace',
@@ -1032,7 +1057,7 @@ export function buildArchetypeSeedSnapshot(
     activeArchetype: resolvedArchetype,
     persona: 'admin',
     themePreset: 'classic',
-    isToolbarCollapsed: false,
+    isToolbarCollapsed: getDefaultToolbarCollapsed(),
     setupAuthenticated: false,
     activeModules: [...ALL_DEMO_MODULES],
     configOverrides: {},

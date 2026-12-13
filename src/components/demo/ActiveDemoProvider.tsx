@@ -43,6 +43,7 @@ function getServerDemoSnapshot(): StaticDemoSnapshot {
     const seed = buildArchetypeSeedSnapshot('classic');
     seed.persona = 'guest';
     seed.isAdminAuthenticated = false;
+    seed.isToolbarCollapsed = false;
     serverSnapshot = seed;
   }
   return serverSnapshot;
@@ -186,9 +187,21 @@ export default function ActiveDemoProvider({
   ]);
 
   const handleSetPersona = useCallback(
-    (nextPersona: DemoPersona) => {
+    (
+      nextPersona: DemoPersona,
+      options?: { navigateTo?: string; skipNavigation?: boolean },
+    ) => {
       getActiveStore()?.setPersona(nextPersona);
-      if (nextPersona === 'guest' && pathname?.startsWith('/admin')) {
+      if (options?.navigateTo) {
+        router.push(options.navigateTo);
+        return;
+      }
+      if (options?.skipNavigation) {
+        return;
+      }
+      if (nextPersona === 'admin' && !pathname?.startsWith('/admin')) {
+        router.push('/admin/dashboard');
+      } else if (nextPersona === 'guest' && pathname?.startsWith('/admin')) {
         router.push('/');
       }
     },
